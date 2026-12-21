@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using SLForge.Host.Loader;
-using SLForge.InProcess;
+using SLForge.PackageModel;
 
 namespace SLForge.Host.Packages;
 
@@ -30,7 +30,7 @@ public sealed class ManagedPackageBatch
         var batch = new ManagedPackageBatch();
         var contracts = EmbeddedAssemblyPlan.ReadTrustedContracts(pluginContract.Assembly);
         if (embeddedEnabled) batch.CaptureEmbedded(root, contracts, pluginContract, null);
-        batch.CaptureLegacy(Path.Combine(root, "Plugins"), contracts, pluginContract, embeddedEnabled, null);
+        batch.CaptureSidecar(Path.Combine(root, "Plugins"), contracts, pluginContract, embeddedEnabled, null);
         return batch;
     }
 
@@ -48,7 +48,7 @@ public sealed class ManagedPackageBatch
         bool mixed = scopes.Any(scope => scope.EmbeddedRoot is not null);
         foreach (InstallationScope scope in scopes)
         {
-            batch.CaptureLegacy(scope.Plugins, contracts, pluginContract, mixed, scope);
+            batch.CaptureSidecar(scope.Plugins, contracts, pluginContract, mixed, scope);
             if (scope.EmbeddedRoot is { } root) batch.CaptureEmbedded(root, contracts, pluginContract, scope);
         }
         return batch;
@@ -148,7 +148,7 @@ public sealed class ManagedPackageBatch
         }
     }
 
-    private void CaptureLegacy(string packages, IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts,
+    private void CaptureSidecar(string packages, IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts,
         Type pluginContract, bool embeddedEnabled, InstallationScope? storage)
     {
         if (!Directory.Exists(packages))
@@ -170,11 +170,11 @@ public sealed class ManagedPackageBatch
             try
             {
                 EmbeddedScopeSnapshot.CheckDirectory(directory);
-                string manifestPath = Path.Combine(directory, LegacyPackages.ManifestLeaf);
+                string manifestPath = Path.Combine(directory, SidecarPackages.ManifestLeaf);
                 try { _ = File.GetAttributes(manifestPath); }
                 catch (FileNotFoundException) { continue; }
-                manifestBytes = LegacyPackages.ReadManifest(directory);
-                manifest = LegacyPackages.Parse(manifestBytes);
+                manifestBytes = SidecarPackages.ReadManifest(directory);
+                manifest = SidecarPackages.Parse(manifestBytes);
             }
             catch (Exception e) when (IsInputError(e))
             {
@@ -185,21 +185,23 @@ public sealed class ManagedPackageBatch
             if (sources.Count == PluginDiscoveryPlan.MaxCandidates)
                 throw new InvalidDataException("Too many packages to establish a complete scope inventory.");
             // Preserve a readable manifest's ID claim even when its DLL or closure is invalid.
-            var claim = new PluginDiscoveryPlan.Candidate(directory, manifest, PluginDiscoveryPlan.Layout.LegacySidecarDirectory);
+            var claim = new PluginDiscoveryPlan.Candidate(directory, manifest, PluginDiscoveryPlan.Layout.SidecarDirectory);
             try
             {
-                if (!PackageManifest.IsDllName(manifest.EntryAssembly) || manifest.SharedAssemblies is { Length: > 0 })
-                    throw new InvalidDataException("This managed package has an unsupported entry or shared assembly requirement.");
+                if (!PackageManifest.IsDllName(manifest.EntryAssembly))
+                    throw new InvalidDataException("This managed package has an unsupported entry assembly requirement.");
                 if (manifest.ApiVersion != PackageManifest.CurrentApiVersion)
                     throw new InvalidDataException(PackageManifest.ApiVersionRefusal(manifest.ApiVersion));
                 var extra = Directory.EnumerateFileSystemEntries(directory).FirstOrDefault(path =>
-                    !names.Equals(Path.GetFileName(path), LegacyPackages.ManifestLeaf) && !names.Equals(Path.GetFileName(path), manifest.EntryAssembly));
+                    !names.Equals(Path.GetFileName(path), SidecarPackages.ManifestLeaf) && !names.Equals(Path.GetFileName(path), manifest.EntryAssembly) &&
+                    !(manifest.SharedAssemblies ?? []).Contains(Path.GetFileName(path), names));
                 if (extra is not null) throw new InvalidDataException("Legacy package has additional files and needs its original provider.");
-                var policy = embeddedEnabled ? LegacyPackages.EmbeddedManifestPolicy.RequireAgreement : LegacyPackages.EmbeddedManifestPolicy.Ignore;
-                var openPinnedPackage = LegacyPackages.Pin(directory, manifest, manifestBytes, contracts, pluginContract, policy);
+                var policy = embeddedEnabled ? SidecarPackages.EmbeddedManifestPolicy.RequireAgreement : SidecarPackages.EmbeddedManifestPolicy.Ignore;
+                var openPinnedPackage = SidecarPackages.Pin(directory, manifest, manifestBytes, contracts, pluginContract, policy,
+                    storage?.Dependencies);
                 sources.Add(new(claim, storage is null ? openPinnedPackage : () => openPinnedPackage() with
                 {
-                    Storage = storage.LegacyStorage(Path.GetFileName(directory))
+                    Storage = storage.SidecarStorage(Path.GetFileName(directory))
                 }));
             }
             catch (Exception e) when (IsInputError(e))

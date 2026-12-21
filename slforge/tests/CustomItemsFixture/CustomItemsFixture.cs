@@ -38,10 +38,10 @@ public sealed class CustomItemsFixture : Plugin
             _ = RunOnServerAsync(RunPhase);
             return "queued";
         });
-        Events.ItemPickedUp(e => LogLine($"picked:{e.ConnectionId}:{e.Serial}"));
-        Events.ItemDropped(e => LogLine($"dropped:{e.ConnectionId}:{e.Serial}:{(int)e.Reason}"));
-        Events.ItemRemoved(e => LogLine($"removed:{e.ConnectionId}:{e.Serial}:{(int)e.Cause}"));
-        Events.BeforeCustomEffectApplied(e =>
+        Events.Inventory.ItemPickedUp(e => LogLine($"picked:{e.ConnectionId}:{e.Serial}"));
+        Events.Inventory.ItemDropped(e => LogLine($"dropped:{e.ConnectionId}:{e.Serial}:{(int)e.Reason}"));
+        Events.Inventory.ItemRemoved(e => LogLine($"removed:{e.ConnectionId}:{e.Serial}:{(int)e.Cause}"));
+        Events.Effect.BeforeCustomEffectApplied(e =>
         {
             if (e.TypeId != Regen) return;
             if (e.Intensity == 99) { e.Cancel(); LogLine("fx-cancel"); }
@@ -55,14 +55,14 @@ public sealed class CustomItemsFixture : Plugin
                 catch (GameApiUnavailableException) { LogLine("fx-reentry-rejected"); }
             }
         });
-        Events.CustomEffectApplied(e =>
+        Events.Effect.CustomEffectApplied(e =>
         {
             LogLine($"fx-applied:{e.ConnectionId}:{e.InstanceGeneration}");
             if (e.Intensity == 3) appliedRegen = e;
         });
-        Events.CustomEffectTicked(e => LogLine($"fx-tick:{e.ConnectionId}:{e.InstanceGeneration}"));
-        Events.CustomEffectRemoved(e => LogLine($"fx-removed:{e.ConnectionId}:{e.InstanceGeneration}:{e.Cause}"));
-        Events.ItemUse.Completed(e =>
+        Events.Effect.CustomEffectTicked(e => LogLine($"fx-tick:{e.ConnectionId}:{e.InstanceGeneration}"));
+        Events.Effect.CustomEffectRemoved(e => LogLine($"fx-removed:{e.ConnectionId}:{e.InstanceGeneration}:{e.Cause}"));
+        Events.Inventory.ItemUseCompleted(e =>
         {
             LogLine($"use-completed:{e.ConnectionId}:{e.Serial}");
             // The serial is retired by completion; use the captured tonic

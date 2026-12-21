@@ -280,7 +280,7 @@ public sealed class ToggleHealedProbe : Plugin
     public override void OnDisabled() => DisableCount++;
     public void SetSubscribed(bool value)
     {
-        if (value) subscription ??= Events.PlayerHealed(_ => Count++);
+        if (value) subscription ??= Events.Player.Healed(_ => Count++);
         else { subscription?.Dispose(); subscription = null; }
     }
 }
@@ -288,7 +288,7 @@ public sealed class ToggleHealedProbe : Plugin
 public abstract class VirtualHealedProbe : Plugin
 {
     public int Count { get; private set; }
-    public override void OnEnabled() => Events.PlayerHealed(_ => Count++);
+    public override void OnEnabled() => Events.Player.Healed(_ => Count++);
 }
 
 public sealed class InheritedHealedProbe : VirtualHealedProbe { }
@@ -297,7 +297,7 @@ public sealed class FailedHealedSubscription : Plugin
 {
     public override void OnEnabled()
     {
-        Events.PlayerHealed(static _ => { });
+        Events.Player.Healed(static _ => { });
         throw new InvalidOperationException("expected partial enable");
     }
 }
@@ -306,7 +306,7 @@ public sealed class UnadmittedHealedOverride : Plugin
 {
     public override void OnEnabled()
     {
-        Events.PlayerDied(static _ => { });
+        Events.Player.Died(static _ => { });
         throw new InvalidOperationException("expected partial enable");
     }
 }

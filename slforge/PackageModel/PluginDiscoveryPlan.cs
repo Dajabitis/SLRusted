@@ -1,10 +1,10 @@
-namespace SLForge.InProcess;
+namespace SLForge.PackageModel;
 
 /// <summary>Source-independent plan; no activation, ALC or filesystem mutation.</summary>
 internal static class PluginDiscoveryPlan
 {
     internal const int MaxCandidates = 256;
-    internal enum Layout { LegacySidecarDirectory, EmbeddedFlatDll }
+    internal enum Layout { SidecarDirectory, EmbeddedFlatDll }
     internal sealed record Candidate(string Origin, Manifest Manifest, Layout Format);
     internal sealed record Refusal(string Id, string Reason, IReadOnlyList<string> Origins);
     internal sealed record Result(IReadOnlyList<Candidate> Ordered, IReadOnlyList<Refusal> Rejected);

@@ -9,7 +9,7 @@ public sealed class AimCounterPlugin : Plugin
 
     public override void OnEnabled()
     {
-        Events.FirearmAdsChanged(CountAimStart);
+        Events.Firearm.FirearmAdsChanged(CountAimStart);
     }
 
     private void CountAimStart(FirearmAdsChangedEvent change)

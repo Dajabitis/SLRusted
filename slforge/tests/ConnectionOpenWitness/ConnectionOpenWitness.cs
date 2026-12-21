@@ -33,7 +33,7 @@ public sealed class ConnectionOpenWitness : ConnectionOpenLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.ConnectionOpened(value => Record("typed", value));
+        Events.Server.ConnectionOpened(value => Record("typed", value));
     }
 
     private void Record(string kind, ConnectionEvent value) =>

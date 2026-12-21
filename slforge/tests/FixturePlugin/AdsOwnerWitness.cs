@@ -23,7 +23,7 @@ public sealed class AdsOwnerWitness : Plugin
     public override void OnEnabled()
     {
         CheckOwner();
-        Events.FirearmAdsChanged(Observe, priority: 7);
+        Events.Firearm.FirearmAdsChanged(Observe, priority: 7);
         Write("enable");
     }
 

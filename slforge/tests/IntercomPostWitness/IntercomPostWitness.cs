@@ -32,8 +32,8 @@ public sealed class IntercomPostWitness : IntercomPostLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.IntercomUsageStarted(v => Record("typed", v));
-        Events.IntercomUsageEnded(v => Record("typed", v));
+        Events.Communication.IntercomUsageStarted(v => Record("typed", v));
+        Events.Communication.IntercomUsageEnded(v => Record("typed", v));
     }
 
     private void Record(string stage, IntercomUsageStartedEvent v) =>

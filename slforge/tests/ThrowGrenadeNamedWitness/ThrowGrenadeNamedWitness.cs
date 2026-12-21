@@ -22,9 +22,9 @@ public class ThrowGrenadeNamedWitness : Plugin
 
     private void Subscribe()
     {
-        Events.ThrowableThrown(value => Mark(FormattableString.Invariant(
+        Events.Inventory.ThrowableThrown(value => Mark(FormattableString.Invariant(
             $"typed;49;{value.ConnectionId};{value.NetId};{value.PlayerId};{value.PlayerIncarnation};{value.Serial};{(int)value.ItemType};{value.ProjectileNetId};{(value.Full ? 1 : 0)};{(value.Cooked ? 1 : 0)}")));
-        Events.GrenadeExploded(value =>
+        Events.Inventory.GrenadeExploded(value =>
         {
             var attacker = value.AttackerIdentity is { } id
                 ? FormattableString.Invariant($"{id.ConnectionId};{id.NetId};{id.PlayerId};{id.Incarnation}")

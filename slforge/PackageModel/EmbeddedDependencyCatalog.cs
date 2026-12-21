@@ -3,7 +3,7 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 
-namespace SLForge.InProcess;
+namespace SLForge.PackageModel;
 
 /// <summary>Full-identity metadata index for an admitted snapshot of the flat Dependencies folder.</summary>
 /// <remarks>Does not load code, enumerate Plugins, or consult any default/global load context.</remarks>

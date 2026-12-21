@@ -38,7 +38,7 @@ public sealed class Scp914OutcomeOffWitness : Scp914OutcomeLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        using (Events.Scp914ItemOutcome(_ => throw new InvalidOperationException(
+        using (Events.Scp.Scp914ItemOutcome(_ => throw new InvalidOperationException(
             "A disposed SCP-914 item outcome subscription received a callback.")))
         {
         }
@@ -54,7 +54,7 @@ public sealed class Scp914OutcomeWitness : Scp914OutcomeLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.Scp914ItemOutcome(value =>
+        Events.Scp.Scp914ItemOutcome(value =>
         {
             // Keep the copied event and format it only after the native callback returned.
             first ??= value;

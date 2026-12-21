@@ -32,7 +32,7 @@ public sealed class AbilityUsedNamedWitness : AbilityUsedNamedLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.AbilityUsed(v => Record(v));
+        Events.Scp.AbilityUsed(v => Record(v));
     }
 
     private void Record(AbilityUsedEvent v) =>

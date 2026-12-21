@@ -11,8 +11,8 @@ public sealed partial class GameNotifications
 {
     internal void Scp049ResurrectionCompleted(Scp049ResurrectionPostPayload value) =>
         Deliver(value, static row => row.ToEvent(),
-            static plugin => plugin.HasScp049ResurrectionSubscribers,
-            static (plugin, payload) => plugin.DispatchScp049ResurrectionTyped(payload),
+            static plugin => plugin.EventChannels.Scp049ResurrectionCompletedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.Scp049ResurrectionCompletedChannel.Publish(payload),
             "scp049_resurrection_completed");
 
     // Stay on one generation-pinned roster view. The C#12 generic Deliver
@@ -28,7 +28,7 @@ public sealed partial class GameNotifications
         for (int i = 0, count = active.Count; i < count; i++)
         {
             ActivePlugin<Plugin> item = active[i];
-            if (!item.Instance.HasScp914OutcomeSubscribers) continue;
+            if (!item.Instance.EventChannels.Scp914ItemOutcomeChannel.HasSubscribers) continue;
             if (payload is null)
             {
                 // No pointers escape into the owned SDK outcome, and no
@@ -52,7 +52,7 @@ public sealed partial class GameNotifications
             try
             {
                 SlForgeNative.SubscriptionTag = item.Owner;
-                item.Instance.DispatchScp914OutcomeTyped(payload);
+                item.Instance.EventChannels.Scp914ItemOutcomeChannel.Publish(payload);
             }
             catch (Exception error)
             {

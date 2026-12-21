@@ -33,8 +33,8 @@ public sealed class FirearmFireNamedWitness : FirearmFireLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.ShotFired(OnShot);
-        Events.DryFired(OnDry);
+        Events.Firearm.ShotFired(OnShot);
+        Events.Firearm.DryFired(OnDry);
     }
 
     private void OnShot(ShotFiredEvent v) =>

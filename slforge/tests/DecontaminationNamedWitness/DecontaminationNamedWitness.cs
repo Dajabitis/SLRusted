@@ -32,7 +32,7 @@ public sealed class DecontaminationNamedWitness : DecontaminationNamedLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.DecontaminationPhaseChanged(v => Record(v));
+        Events.Facility.DecontaminationPhaseChanged(v => Record(v));
     }
 
     private void Record(DecontaminationPhaseChangedEvent v) =>

@@ -7,7 +7,7 @@ namespace SLForge.ManifestTool;
 
 public sealed class GeneratePluginManifest : Microsoft.Build.Utilities.Task
 {
-    // Keep in sync with SLForge.InProcess.PackageManifest.CurrentApiVersion.
+    // Keep in sync with SLForge.PackageModel.PackageManifest.CurrentApiVersion.
     private const int ApiVersion = 2;
     private const int MaxManifestBytes = 1024 * 1024;
     private const string Generated = "generated";

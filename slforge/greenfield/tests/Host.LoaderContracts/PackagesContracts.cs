@@ -39,7 +39,7 @@ internal static class PackagesContracts
                 throw new InvalidDataException($"apiVersion 1 package was not refused with the current-contract diagnostic: id={refusal.Id} empty={empty} reason={refusal.Reason}");
             // No entry DLL exists: capture must give the version diagnostic rather than trying to read it.
             ExpectInvalidData(
-                () => LegacyPackages.CaptureStandalone(package, Digest(manifest), MismatchedEntryHash, typeof(PackagesContracts)),
+                () => SidecarPackages.CaptureStandalone(package, Digest(manifest), MismatchedEntryHash, typeof(PackagesContracts)),
                 "Unsupported plugin API version 1; this Host requires API version 2. Recompile the plugin against the current SLForge SDK.");
             Console.WriteLine("PASS: batch discovery and pinned standalone capture refuse apiVersion 1 before opening the entry DLL");
         }
@@ -84,7 +84,7 @@ internal static class PackagesContracts
                 id = "standalone.v2", apiVersion = 2, entryAssembly, entryType = "Standalone", dependencies, sharedAssemblies
             });
             File.WriteAllBytes(Path.Combine(root, "plugin.json"), manifest);
-            LegacyPackages.CaptureStandalone(root, Digest(manifest), MismatchedEntryHash, typeof(PackagesContracts));
+            SidecarPackages.CaptureStandalone(root, Digest(manifest), MismatchedEntryHash, typeof(PackagesContracts));
         }
     }
 
@@ -130,7 +130,7 @@ internal static class PackagesContracts
             Console.WriteLine("PASS: known duplicate sidecar fields are refused before entry access; unique mixed-case v2 fields still parse");
 
             void Capture(byte[] manifest) =>
-                LegacyPackages.CaptureStandalone(package, Digest(manifest), MismatchedEntryHash, typeof(PackagesContracts));
+                SidecarPackages.CaptureStandalone(package, Digest(manifest), MismatchedEntryHash, typeof(PackagesContracts));
         }
         finally
         {

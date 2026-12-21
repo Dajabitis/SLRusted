@@ -34,8 +34,8 @@ public sealed class CustomEffectPostWitness : CustomEffectPostLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.CustomEffectApplied(v => Record("typed", v));
-        Events.CustomEffectRemoved(v => Record("typed", v));
+        Events.Effect.CustomEffectApplied(v => Record("typed", v));
+        Events.Effect.CustomEffectRemoved(v => Record("typed", v));
     }
     private void Record(string stage, CustomEffectAppliedEvent v) =>
         Append(FormattableString.Invariant($"{stage};75;{v.ConnectionId};{v.NetId};{v.PlayerId};{v.PlayerIncarnation};{v.TypeId};{v.InstanceGeneration};{v.Intensity};{v.DurationSeconds}"));

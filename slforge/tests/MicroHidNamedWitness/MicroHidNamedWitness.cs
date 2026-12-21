@@ -32,9 +32,9 @@ public sealed class MicroHidNamedProbe : MicroHidNamedLifecycle
 {
     protected override void Subscribe()
     {
-        _ = Events.MicroHidExploded(value => Write(FormattableString.Invariant(
+        _ = Events.Inventory.MicroHidExploded(value => Write(FormattableString.Invariant(
             $"typed;72;{value.ConnectionId};{value.NetId};{value.PlayerId};{value.PlayerIncarnation};{value.Serial}")));
-        _ = Events.MicroHidWindDown(value => Write(FormattableString.Invariant(
+        _ = Events.Inventory.MicroHidWindDown(value => Write(FormattableString.Invariant(
             $"typed;73;{value.ConnectionId};{value.NetId};{value.PlayerId};{value.PlayerIncarnation};{value.Serial};{BitConverter.SingleToInt32Bits(value.Readiness)}")));
     }
 }

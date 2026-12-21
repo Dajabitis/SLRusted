@@ -16,8 +16,8 @@ public sealed partial class GameNotifications
     {
         Deliver((connectionId, netId, playerId, incarnation, amount, healthAfter),
             static s => new PlayerHealedEvent(s.connectionId, s.netId, s.playerId, s.incarnation, s.amount, s.healthAfter),
-            static plugin => plugin.HasHealedSubscribers,
-            static (plugin, value) => plugin.DispatchHealedTyped(value),
+            static plugin => plugin.EventChannels.PlayerHealedChannel.HasSubscribers,
+            static (plugin, value) => plugin.EventChannels.PlayerHealedChannel.Publish(value),
             "player_healed", eager: true);
     }
 
@@ -31,7 +31,7 @@ public sealed partial class GameNotifications
         {
             ActivePlugin<Plugin> item = active[i];
             var plugin = item.Instance;
-            if (!plugin.HasDamageSubscribers) continue;
+            if (!plugin.EventChannels.HasDamageSubscribers) continue;
 
             var args = BeforeDamageEvent.FromHost(input.Victim, input.VictimNetId, input.VictimPlayerId, input.VictimIncarnation,
                 input.HasAttacker != 0 ? input.Attacker : null, input.AttackerNetId, input.AttackerPlayerId, input.AttackerIncarnation,
@@ -70,14 +70,14 @@ public sealed partial class GameNotifications
     internal void PlayerHandcuffed(HandcuffedPostV1 value) =>
         Deliver(value, static v => new PlayerHandcuffedEvent(v.Victim.ConnectionId, v.Victim.NetId,
                 v.Victim.PlayerId, v.Victim.Incarnation, v.Attacker.ConnectionId >= 0 ? v.Attacker.ConnectionId : null, v.Attacker.NetId, v.Attacker.PlayerId, v.Attacker.Incarnation),
-            static plugin => plugin.HasPlayerHandcuffedSubscribers,
-            static (plugin, payload) => plugin.DispatchPlayerHandcuffedTyped(payload), "player_handcuffed");
+            static plugin => plugin.EventChannels.PlayerHandcuffedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.PlayerHandcuffedChannel.Publish(payload), "player_handcuffed");
 
     internal void PlayerHandcuffsRemoved(HandcuffsRemovedPostV1 value) =>
         Deliver(value, static v => new PlayerHandcuffsRemovedEvent(v.Victim.ConnectionId, v.Victim.NetId,
                 v.Victim.PlayerId, v.Victim.Incarnation, (HandcuffsRemovedCause)v.Cause),
-            static plugin => plugin.HasPlayerHandcuffsRemovedSubscribers,
-            static (plugin, payload) => plugin.DispatchPlayerHandcuffsRemovedTyped(payload), "player_handcuffs_removed");
+            static plugin => plugin.EventChannels.PlayerHandcuffsRemovedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.PlayerHandcuffsRemovedChannel.Publish(payload), "player_handcuffs_removed");
 
     internal void PlayerAdded(PlayerEvent value) =>
         Deliver(value, static v => v,
@@ -94,16 +94,16 @@ public sealed partial class GameNotifications
     internal void PlayerEscaped(PlayerEscapedPostV1 value) =>
         Deliver(value, static v => new PlayerEscapedEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId,
                 v.Actor.Incarnation, (EscapeScenario)v.Scenario, (RoleTypeId)v.NewRole),
-            static plugin => plugin.HasPlayerEscapedSubscribers,
-            static (plugin, payload) => plugin.DispatchPlayerEscapedTyped(payload),
+            static plugin => plugin.EventChannels.PlayerEscapedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.PlayerEscapedChannel.Publish(payload),
             "player_escaped");
 
     internal void PlayerTeleported(PlayerTeleportedPostV1 value) =>
         Deliver(value, static v => new PlayerTeleportedEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId,
                 v.Actor.Incarnation, new System.Numerics.Vector3(v.FromX, v.FromY, v.FromZ),
                 new System.Numerics.Vector3(v.ToX, v.ToY, v.ToZ)),
-            static plugin => plugin.HasPlayerTeleportedSubscribers,
-            static (plugin, payload) => plugin.DispatchPlayerTeleportedTyped(payload),
+            static plugin => plugin.EventChannels.PlayerTeleportedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.PlayerTeleportedChannel.Publish(payload),
             "player_teleported");
 
     internal void PlayerLeaving(PlayerIdentityV1 value) =>
@@ -114,17 +114,17 @@ public sealed partial class GameNotifications
 
     internal void SpectatingTargetChanged(LocalObservationPayloads.Spectating value) =>
         Deliver(value, static v => v.ToEvent(),
-            static plugin => plugin.HasSpectatingTargetChangedSubscribers,
-            static (plugin, payload) => plugin.DispatchSpectatingTargetChangedTyped(payload),
+            static plugin => plugin.EventChannels.SpectatingTargetChangedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.SpectatingTargetChangedChannel.Publish(payload),
             "spectating_target_changed");
 
     internal void RoleChanged(RoleChangedEvent value) =>
-        Deliver(value, static v => v, static p => p.HasRoleChangedSubscribers,
-            static (p, v) => p.DispatchRoleChangedTyped(v),
+        Deliver(value, static v => v, static p => p.EventChannels.RoleChangedChannel.HasSubscribers,
+            static (p, v) => p.EventChannels.RoleChangedChannel.Publish(v),
             "role_changed");
 
     internal void PlayerDied(PlayerDiedEvent value) =>
-        Deliver(value, static v => v, static p => p.HasDiedSubscribers,
-            static (p, v) => p.DispatchDiedTyped(v),
+        Deliver(value, static v => v, static p => p.EventChannels.PlayerDiedChannel.HasSubscribers,
+            static (p, v) => p.EventChannels.PlayerDiedChannel.Publish(v),
             "player_died");
 }

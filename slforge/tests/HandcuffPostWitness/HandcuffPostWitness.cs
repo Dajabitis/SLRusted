@@ -32,8 +32,8 @@ public sealed class HandcuffPostWitness : HandcuffPostLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.PlayerHandcuffed(v => Record("typed", v));
-        Events.PlayerHandcuffsRemoved(v => Record("typed", v));
+        Events.Player.Handcuffed(v => Record("typed", v));
+        Events.Player.HandcuffsRemoved(v => Record("typed", v));
     }
 
     private void Record(string stage, PlayerHandcuffedEvent v)

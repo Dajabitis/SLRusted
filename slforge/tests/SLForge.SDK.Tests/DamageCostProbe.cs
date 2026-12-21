@@ -15,7 +15,7 @@ public sealed class DamageCostProbe : Plugin
                 Events.Player.Hurting(static ev => { if (ev.Damage > 0) ev.Damage += 1; });
                 continue;
             }
-            Events.BeforeDamage(static ev => { if (ev.Damage > 0) ev.SetDamage(ev.Damage + 1); });
+            Events.Player.Hurting(static ev => { if (ev.Damage > 0) ev.SetDamage(ev.Damage + 1); });
         }
     }
 }

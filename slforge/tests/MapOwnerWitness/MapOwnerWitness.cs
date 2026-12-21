@@ -15,7 +15,7 @@ public sealed class MapOwnerWitness : Plugin
     public override void OnEnabled()
     {
         Write("enable", null, false);
-        Events.RoundRestarted(_ =>
+        Events.Server.RoundRestarted(_ =>
         {
             Require(++restarts == 1 && captures == 1, "unexpected restart or no initial capture");
             Require(TryPostToOwner(() => Capture(afterRestart: true)), "restart owner capture was not queued");

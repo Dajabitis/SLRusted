@@ -10,12 +10,12 @@ public sealed class OrdinaryDoorRouteWitness : Plugin
     public override void OnEnabled()
     {
         owner = Environment.CurrentManagedThreadId;
-        Events.DoorInteracted(value => Record("typed", value));
+        Events.Facility.DoorInteracted(value => Record("typed", value));
         pairLog = Environment.GetEnvironmentVariable("SLFORGE_FACILITY_PAIR_LOG");
         if (pairLog is not null)
         {
-            Events.ElevatorUsed(value => Elevator("typed", value));
-            Events.LockerToggled(value => Locker("typed", value));
+            Events.Facility.ElevatorUsed(value => Elevator("typed", value));
+            Events.Facility.LockerToggled(value => Locker("typed", value));
             Pair("enable");
         }
         Console.WriteLine("DOOR_ROUTE_WITNESS enable");

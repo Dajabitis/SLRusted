@@ -1,3 +1,4 @@
+using SLForge.PackageModel;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using SLForge.SDK.Plugin;
@@ -32,7 +33,7 @@ sealed unsafe partial class PluginManager
                                 throw new InvalidDataException("Plugin directory must be a direct child of its scope.");
                             var manifest = ReadManifest(directory);
                             candidates.Add(new MixedCandidate(new PluginDiscoveryPlan.Candidate(directory,manifest,
-                                PluginDiscoveryPlan.Layout.LegacySidecarDirectory),() => LoadPinnedLegacy(directory,manifest)));
+                                PluginDiscoveryPlan.Layout.SidecarDirectory),() => LoadPinnedLegacy(directory,manifest)));
                         }
                         catch (Exception error) { Console.Error.WriteLine($"SLForge discovery {directory}: {error.Message}"); }
                     }

@@ -15,7 +15,7 @@ public sealed class ReadyViewProbe : Plugin
     private int adsCallbacks;
 
     public override void OnEnabled() =>
-        Events.FirearmAdsChanged(RecordAds);
+        Events.Firearm.FirearmAdsChanged(RecordAds);
 
     private void RecordAds(FirearmAdsChangedEvent edge)
     {

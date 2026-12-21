@@ -95,7 +95,7 @@ public sealed class SceneProbe : Plugin
     public override void OnEnabled()
     {
         Patches.Damage.Prefix("scene-probe:damage", static args => DamagePrefix.Continue(args.Amount + 2.0f));
-        Events.RoundRestarted(args =>
+        Events.Server.RoundRestarted(args =>
         {
             Reject(() => _ = retained!.Position, "stale_epoch");
             Require(Trace.Count(s => s == "retired") == 1, "Previous round not retired exactly once");

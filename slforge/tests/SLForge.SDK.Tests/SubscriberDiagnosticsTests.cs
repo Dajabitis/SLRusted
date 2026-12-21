@@ -8,25 +8,25 @@ internal static unsafe partial class Program
         var second = new CountingPlugin { Id = "sdk-b" };
         var delivered = new List<string>();
         var report = new FirearmAdsChangedEvent(default, 1, 2, true);
-        using var firstBad = first.Events.FirearmAdsChanged(static _ => throw new InvalidOperationException("first"), 10);
-        using var firstGood = first.Events.FirearmAdsChanged(_ => delivered.Add("first"));
-        using var secondBad = second.Events.FirearmAdsChanged(static _ => throw new InvalidOperationException("second"));
-        using var nested = first.Events.ConnectionOpened(value =>
+        using var firstBad = first.Events.Firearm.FirearmAdsChanged(static _ => throw new InvalidOperationException("first"), 10);
+        using var firstGood = first.Events.Firearm.FirearmAdsChanged(_ => delivered.Add("first"));
+        using var secondBad = second.Events.Firearm.FirearmAdsChanged(static _ => throw new InvalidOperationException("second"));
+        using var nested = first.Events.Server.ConnectionOpened(value =>
         {
-            first.DispatchConnectionClosedTyped(value);
-            first.DispatchConnectionOpenedTyped(value);
+            first.EventChannels.ConnectionClosedChannel.Publish(value);
+            first.EventChannels.ConnectionOpenedChannel.Publish(value);
         });
-        using var closed = first.Events.ConnectionClosed(_ => delivered.Add("closed"));
-        using var afterNested = first.Events.ConnectionOpened(_ => delivered.Add("after nested"), -1);
+        using var closed = first.Events.Server.ConnectionClosed(_ => delivered.Add("closed"));
+        using var afterNested = first.Events.Server.ConnectionOpened(_ => delivered.Add("after nested"), -1);
         using var capture = new StringWriter();
         var previousError = Console.Error;
         try
         {
             Console.SetError(capture);
-            first.DispatchFirearmAdsChangedTyped(report);
-            second.DispatchFirearmAdsChangedTyped(report);
+            first.EventChannels.FirearmAdsChangedChannel.Publish(report);
+            second.EventChannels.FirearmAdsChangedChannel.Publish(report);
             first.Id = "sdk-renamed";
-            first.DispatchConnectionOpenedTyped(new ConnectionEvent(17));
+            first.EventChannels.ConnectionOpenedChannel.Publish(new ConnectionEvent(17));
         }
         finally
         {
@@ -49,9 +49,9 @@ internal static unsafe partial class Program
         var resurrection = new Scp049ResurrectionCompletedEvent(default, default);
         void Deliver()
         {
-            observer.DispatchFirearmAdsChangedTyped(report);
-            observer.DispatchScp914OutcomeTyped(outcome);
-            observer.DispatchScp049ResurrectionTyped(resurrection);
+            observer.EventChannels.FirearmAdsChangedChannel.Publish(report);
+            observer.EventChannels.Scp914ItemOutcomeChannel.Publish(outcome);
+            observer.EventChannels.Scp049ResurrectionCompletedChannel.Publish(resurrection);
         }
 
         Deliver();
@@ -61,9 +61,9 @@ internal static unsafe partial class Program
             "empty channels allocate no per-delivery exception reporters after warm-up");
 
         int notifications = 0;
-        using var aimed = observer.Events.FirearmAdsChanged(_ => notifications++);
-        using var converted = observer.Events.Scp914ItemOutcome(_ => notifications++);
-        using var revived = observer.Events.Scp049ResurrectionCompleted(_ => notifications++);
+        using var aimed = observer.Events.Firearm.FirearmAdsChanged(_ => notifications++);
+        using var converted = observer.Events.Scp.Scp914ItemOutcome(_ => notifications++);
+        using var revived = observer.Events.Scp.Scp049ResurrectionCompleted(_ => notifications++);
         Deliver();
         before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 256; i++) Deliver();

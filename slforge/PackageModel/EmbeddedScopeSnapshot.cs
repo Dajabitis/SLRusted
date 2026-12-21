@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 
-namespace SLForge.InProcess;
+namespace SLForge.PackageModel;
 
 /// <summary>Stable owned images for new flat managed Plugins/ and Dependencies/ folders.</summary>
 internal sealed class EmbeddedScopeSnapshot

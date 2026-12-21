@@ -20,7 +20,7 @@ public sealed class BeforeCustomEffectWitness : IdleBeforeCustomEffectWitness
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.BeforeCustomEffectApplied(e =>
+        Events.Effect.BeforeCustomEffectApplied(e =>
         {
             Mark(FormattableString.Invariant($"typed;{e.ConnectionId};{e.NetId};{e.PlayerId};{e.PlayerIncarnation};{e.TypeId};{e.Intensity};{e.IsCancelled}"));
             if (e.Intensity == 2)
@@ -34,14 +34,14 @@ public sealed class BeforeCustomEffectWitness : IdleBeforeCustomEffectWitness
             else if (e.Intensity == 3) { e.SetHealPerSecond(7); e.Cancel(); }
             else if (e.Intensity == 4) e.SetDurationSeconds(3);
         }, 10);
-        Events.BeforeCustomEffectApplied(e =>
+        Events.Effect.BeforeCustomEffectApplied(e =>
         {
             if (e.Intensity != 20) return;
             Mark("typed-throw");
             e.SetIntensity(31); e.Cancel();
             throw new InvalidOperationException("test typed rollback");
         });
-        Events.BeforeCustomEffectApplied(e =>
+        Events.Effect.BeforeCustomEffectApplied(e =>
         {
             Mark(FormattableString.Invariant($"after;{e.Intensity};{e.IsCancelled}"));
             if (e.Intensity == 20 && !e.IsCancelled) e.SetHealPerSecond(8);

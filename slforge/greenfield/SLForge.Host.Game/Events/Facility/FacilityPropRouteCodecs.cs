@@ -29,13 +29,13 @@ public sealed partial class GameNotifications
 {
     internal void AdminToyInteracted(FacilityPropPayloads.AdminToy value) =>
         Deliver(value, static row => row.ToEvent(),
-            static plugin => plugin.HasAdminToyInteractedSubscribers,
-            static (plugin, payload) => plugin.DispatchAdminToyInteractedTyped(payload),
+            static plugin => plugin.EventChannels.AdminToyInteractedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.AdminToyInteractedChannel.Publish(payload),
             "admin_toy_interacted");
 
     internal void AudioLogPlaybackStarted(FacilityPropPayloads.AudioLog value) =>
         Deliver(value, static row => row.ToEvent(),
-            static plugin => plugin.HasAudioLogPlaybackStartedSubscribers,
-            static (plugin, payload) => plugin.DispatchAudioLogPlaybackStartedTyped(payload),
+            static plugin => plugin.EventChannels.AudioLogPlaybackStartedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.AudioLogPlaybackStartedChannel.Publish(payload),
             "audio_log_playback_started");
 }

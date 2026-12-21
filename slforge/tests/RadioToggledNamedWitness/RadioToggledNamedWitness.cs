@@ -33,7 +33,7 @@ public sealed class RadioToggledNamedWitness : RadioToggledNamedLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.RadioToggled(Record);
+        Events.Inventory.RadioToggled(Record);
     }
 
     private void Record(RadioToggledEvent v)

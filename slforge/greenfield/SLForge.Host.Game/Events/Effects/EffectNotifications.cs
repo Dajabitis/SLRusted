@@ -18,8 +18,8 @@ public sealed partial class GameNotifications
             var v = row.value;
             return new EffectStateChangedEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId, v.Actor.Incarnation,
                 row.name, (byte)v.Intensity, v.Enabled != 0);
-        }, static plugin => plugin.HasEffectSubscribers,
-            static (plugin, payload) => plugin.DispatchEffectTyped(payload), "effect_changed");
+        }, static plugin => plugin.EventChannels.EffectStateChangedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.EffectStateChangedChannel.Publish(payload), "effect_changed");
 
     internal void CustomEffectApplied(CustomEffectPostV1 value, string type) =>
         Deliver((value, type), static row =>
@@ -27,8 +27,8 @@ public sealed partial class GameNotifications
             var v = row.value;
             return new CustomEffectAppliedEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation,
                 row.type, v.InstanceGeneration, v.Intensity, v.Remaining);
-        }, static plugin => plugin.HasCustomEffectAppliedSubscribers,
-            static (plugin, payload) => plugin.DispatchCustomEffectAppliedTyped(payload), "custom_effect_applied");
+        }, static plugin => plugin.EventChannels.CustomEffectAppliedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.CustomEffectAppliedChannel.Publish(payload), "custom_effect_applied");
 
     internal void CustomEffectRemoved(CustomEffectPostV1 value, string type) =>
         Deliver((value, type), static row =>
@@ -36,8 +36,8 @@ public sealed partial class GameNotifications
             var v = row.value;
             return new CustomEffectRemovedEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation,
                 row.type, v.InstanceGeneration, (CustomEffectRemovedCause)v.Cause);
-        }, static plugin => plugin.HasCustomEffectRemovedSubscribers,
-            static (plugin, payload) => plugin.DispatchCustomEffectRemovedTyped(payload), "custom_effect_removed");
+        }, static plugin => plugin.EventChannels.CustomEffectRemovedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.CustomEffectRemovedChannel.Publish(payload), "custom_effect_removed");
 
     internal CustomEffectProposal BeforeCustomEffectApplied(PlayerIdentityV1 owner, string typeId, CustomEffectProposal staged)
     {
@@ -47,7 +47,7 @@ public sealed partial class GameNotifications
         {
             ActivePlugin<Plugin> item = active[i];
             var plugin = item.Instance;
-            if (!plugin.HasBeforeCustomEffectAppliedSubscribers) continue;
+            if (!plugin.EventChannels.HasBeforeCustomEffectAppliedSubscribers) continue;
             var args = new BeforeCustomEffectAppliedEvent(owner.ConnectionId, owner.NetId, owner.PlayerId,
                 owner.Incarnation, typeId, staged.Intensity, staged.Duration, staged.HealPerSec, staged.Cancelled != 0);
             long started = Stopwatch.GetTimestamp();

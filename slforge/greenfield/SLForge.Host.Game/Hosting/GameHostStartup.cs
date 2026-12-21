@@ -103,7 +103,7 @@ public static unsafe partial class GameIngress
         }
     }
 
-    private static void LogError(string operation, Exception error)
+    internal static void LogError(string operation, Exception error)
     {
         try { Console.Error.WriteLine($"SLForge: {operation}: {error}"); }
         catch (Exception) { Log(operation + ": exception details unavailable."); }

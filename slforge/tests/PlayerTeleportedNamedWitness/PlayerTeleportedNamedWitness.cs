@@ -32,7 +32,7 @@ public sealed class PlayerTeleportedNamedWitness : PlayerTeleportedNamedLifecycl
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.PlayerTeleported(Record);
+        Events.Player.Teleported(Record);
     }
 
     private void Record(PlayerTeleportedEvent v) =>

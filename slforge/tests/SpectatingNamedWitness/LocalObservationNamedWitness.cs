@@ -35,7 +35,7 @@ public abstract class LocalObservationProbe : Plugin
 
 public sealed class SpectatingObservationProbe : LocalObservationProbe
 {
-    protected override void Subscribe() => Events.SpectatingTargetChanged(value =>
+    protected override void Subscribe() => Events.Player.SpectatingTargetChanged(value =>
     {
         var actor = Identity(value.ConnectionId, value.NetId, value.PlayerId, value.PlayerIncarnation);
         var previous = OptionalIdentity(value.PreviousTargetIdentity);

@@ -8,8 +8,8 @@ internal static unsafe partial class Program
         IPluginEvents events = scope;
         var life = new PlayerIncarnationIdentity(0, 15, 3, 5);
         var observed = new List<(int Handler, FirearmAdsChangedEvent Report)>();
-        using var late = events.FirearmAdsChanged(e => observed.Add((0, e)));
-        using var early = events.FirearmAdsChanged(e => observed.Add((1, e)), priority: 1);
+        using var late = events.Firearm.FirearmAdsChanged(e => observed.Add((0, e)));
+        using var early = events.Firearm.FirearmAdsChanged(e => observed.Add((1, e)), priority: 1);
         Check(scope.FirearmAdsChangedChannel.HasSubscribers, "ADS channel has typed subscribers");
         var aim = new FirearmAdsChangedEvent(life, 19, 40, true);
         scope.FirearmAdsChangedChannel.Dispatch(aim, error => throw error);

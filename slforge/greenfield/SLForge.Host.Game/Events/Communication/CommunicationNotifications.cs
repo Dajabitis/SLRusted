@@ -14,37 +14,37 @@ public sealed partial class GameNotifications
 {
     internal void IntercomUsageStarted(PlayerIdentityV1 value) =>
         Deliver(value, static v => new IntercomUsageStartedEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation),
-            static plugin => plugin.HasIntercomUsageStartedSubscribers,
-            static (plugin, payload) => plugin.DispatchIntercomUsageStartedTyped(payload), "intercom_usage_started");
+            static plugin => plugin.EventChannels.IntercomUsageStartedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.IntercomUsageStartedChannel.Publish(payload), "intercom_usage_started");
 
     internal void IntercomUsageEnded() =>
         Deliver(0, static _ => new IntercomUsageEndedEvent(),
-            static plugin => plugin.HasIntercomUsageEndedSubscribers,
-            static (plugin, payload) => plugin.DispatchIntercomUsageEndedTyped(payload), "intercom_usage_ended");
+            static plugin => plugin.EventChannels.IntercomUsageEndedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.IntercomUsageEndedChannel.Publish(payload), "intercom_usage_ended");
 
     internal void VoiceChannelChanged(VoiceChannelChangedPostV1 value) =>
         Deliver(value, static v => new VoiceChannelChangedEvent(v.Actor.ConnectionId, v.Actor.NetId,
                 v.Actor.PlayerId, v.Actor.Incarnation, (VoiceChannel)v.Channel),
-            static plugin => plugin.HasVoiceChannelChangedSubscribers,
-            static (plugin, payload) => plugin.DispatchVoiceChannelChangedTyped(payload),
+            static plugin => plugin.EventChannels.VoiceChannelChangedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.VoiceChannelChangedChannel.Publish(payload),
             "voice_channel_changed");
 
     internal void MuteFlagsChanged(MuteFlagsChangedPostV1 value) =>
         Deliver(value, static v => new MuteFlagsChangedEvent(v.Actor.ConnectionId, v.Actor.NetId,
                 v.Actor.PlayerId, v.Actor.Incarnation, (SLForge.SDK.Features.Players.VoiceMuteFlags)v.Flags),
-            static plugin => plugin.HasMuteFlagsChangedSubscribers,
-            static (plugin, payload) => plugin.DispatchMuteFlagsChangedTyped(payload),
+            static plugin => plugin.EventChannels.MuteFlagsChangedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.MuteFlagsChangedChannel.Publish(payload),
             "mute_flags_changed");
 
     internal void VoiceStartedTransmitting(PlayerIdentityV1 value) =>
         Deliver(value, static v => new VoiceStartedTransmittingEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation),
-            static plugin => plugin.HasVoiceStartedTransmittingSubscribers,
-            static (plugin, payload) => plugin.DispatchVoiceStartedTransmittingTyped(payload),
+            static plugin => plugin.EventChannels.VoiceStartedTransmittingChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.VoiceStartedTransmittingChannel.Publish(payload),
             "voice_started_transmitting");
 
     internal void LandlineUsed(LocalObservationPayloads.Landline value) =>
         Deliver(value, static v => v.ToEvent(),
-            static plugin => plugin.HasLandlineUsedSubscribers,
-            static (plugin, payload) => plugin.DispatchLandlineUsedTyped(payload),
+            static plugin => plugin.EventChannels.LandlineUsedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.LandlineUsedChannel.Publish(payload),
             "landline_used");
 }

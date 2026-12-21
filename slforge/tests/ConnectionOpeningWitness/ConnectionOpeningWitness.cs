@@ -25,7 +25,7 @@ public sealed class ConnectionOpeningWitness : IdleConnectionOpeningWitness
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.ConnectionOpening(e =>
+        Events.Server.ConnectionOpening(e =>
         {
             Mark(FormattableString.Invariant($"typed:{e.ConnectionId}:{(e.IsCancelled ? "true" : "false")}"));
             if (e.ConnectionId == 41)
@@ -34,11 +34,11 @@ public sealed class ConnectionOpeningWitness : IdleConnectionOpeningWitness
                 throw new InvalidOperationException("typed veto rollback");
             }
         });
-        Events.ConnectionOpening(e =>
+        Events.Server.ConnectionOpening(e =>
         {
             if (e.ConnectionId == 42 && ++attempts == 1) e.Cancel();
         });
-        Events.ConnectionOpening(e =>
+        Events.Server.ConnectionOpening(e =>
         {
             Mark(FormattableString.Invariant($"after:{e.ConnectionId}:{(e.IsCancelled ? "true" : "false")}"));
             if (e.ConnectionId is 41 or 43) e.Cancel();

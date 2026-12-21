@@ -19,8 +19,8 @@ public sealed class PlayerLeavingWitness : IdlePlayerLeavingWitness
     {
         base.OnEnabled();
         // Same actor receipt on the existing Joined route, no live player lookup.
-        Events.PlayerJoined(v => Mark("joined;" + Actor(v)));
-        Events.PlayerLeaving(v => Mark("typed;" + Actor(v)));
+        Events.Player.JoinedSnapshot(v => Mark("joined;" + Actor(v)));
+        Events.Player.Leaving(v => Mark("typed;" + Actor(v)));
     }
     private static string Actor(PlayerEvent v) => FormattableString.Invariant(
         $"{v.ConnectionId};{v.NetId};{v.PlayerId};{v.PlayerIncarnation}");

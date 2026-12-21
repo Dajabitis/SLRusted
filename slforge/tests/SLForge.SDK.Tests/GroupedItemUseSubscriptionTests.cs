@@ -14,17 +14,17 @@ internal static unsafe partial class Program
         var errors = new List<Exception>();
 
         Check(!scope.ItemUse.HasSubscribers && !scope.PlayerHealedChannel.HasSubscribers, "no initial interest");
-        var low = events.ItemUse.Started(_ => callbacks.Add("ordinary-start"), priority: 1);
-        var high = events.ItemUse.Started(_ => callbacks.Add("grouped-start"), priority: 5);
-        var tied = events.ItemUse.Started(_ =>
+        var low = events.Inventory.ItemUseStarted(_ => callbacks.Add("ordinary-start"), priority: 1);
+        var high = events.Inventory.ItemUseStarted(_ => callbacks.Add("grouped-start"), priority: 5);
+        var tied = events.Inventory.ItemUseStarted(_ =>
         {
             callbacks.Add("grouped-tie");
             throw new InvalidOperationException("handler sentinel");
         }, priority: 5);
-        var completed = events.ItemUse.Completed(_ => callbacks.Add("complete"));
-        var activated = events.ItemUse.Activated(_ => callbacks.Add("activate"));
-        var cancelled = events.ItemUse.Cancelled(_ => callbacks.Add("cancel"));
-        var healed = events.PlayerHealed(_ => callbacks.Add("heal"));
+        var completed = events.Inventory.ItemUseCompleted(_ => callbacks.Add("complete"));
+        var activated = events.Inventory.ItemUseActivated(_ => callbacks.Add("activate"));
+        var cancelled = events.Inventory.ItemUseCancelled(_ => callbacks.Add("cancel"));
+        var healed = events.Player.Healed(_ => callbacks.Add("heal"));
 
         Check(interestChanges == 7 && scope.ItemUse.HasSubscribers && scope.PlayerHealedChannel.HasSubscribers,
             "grouped registration and ordinary notification publish interest synchronously");
@@ -58,7 +58,7 @@ internal static unsafe partial class Program
         healed.Dispose();
 
         var rejected = false;
-        try { events.ItemUse.Completed(static _ => { }); }
+        try { events.Inventory.ItemUseCompleted(static _ => { }); }
         catch (ObjectDisposedException) { rejected = true; }
         Check(rejected, "stale grouped facet cannot subscribe after generation retirement");
     }

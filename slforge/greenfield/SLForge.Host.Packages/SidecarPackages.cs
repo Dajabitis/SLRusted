@@ -1,11 +1,11 @@
 using System.Security.Cryptography;
 using System.Text;
 using SLForge.Host.Loader;
-using SLForge.InProcess;
+using SLForge.PackageModel;
 
 namespace SLForge.Host.Packages;
 
-public static class LegacyPackages
+public static class SidecarPackages
 {
     internal const string ManifestLeaf = "plugin.json";
     private const int MaxManifestBytes = 64 * 1024;
@@ -35,17 +35,19 @@ public static class LegacyPackages
 
     // Keep the readable ID claim with the batch, but own both sides of legacy pin verification here.
     internal static Func<PluginImageSource> Pin(string directory, Manifest manifest, byte[] manifestBytes,
-        IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts, Type pluginContract, EmbeddedManifestPolicy policy)
+        IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts, Type pluginContract, EmbeddedManifestPolicy policy,
+        IReadOnlyList<string>? dependencyRoots = null)
     {
         string entryLeaf = manifest.EntryAssembly;
         string manifestHash = Digest(manifestBytes);
         string entryHash = Digest(EmbeddedScopeSnapshot.ReadStableLeaf(
             Path.Combine(directory, entryLeaf), directory, EmbeddedManifestReader.MaxImageBytes));
+        var shared = SharedContracts.Capture(directory, dependencyRoots ?? [], manifest.SharedAssemblies ?? []);
         return () =>
         {
             ReadPinnedLeaf(directory, ManifestLeaf, MaxManifestBytes, manifestHash);
             byte[] image = ReadPinnedLeaf(directory, entryLeaf, EmbeddedManifestReader.MaxImageBytes, entryHash);
-            return Bind(manifest, image, contracts, pluginContract, policy);
+            return Bind(manifest, image, SharedContracts.Bind(pluginContract.Assembly, contracts, shared), pluginContract, policy);
         };
     }
 
@@ -53,7 +55,7 @@ public static class LegacyPackages
     {
         using var stream = new MemoryStream(bytes, writable: false);
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        return PackageManifest.ParseLegacy(reader.ReadToEnd());
+        return PackageManifest.ParseSidecar(reader.ReadToEnd());
     }
 
     private static PluginImageSource Bind(Manifest manifest, byte[] image, IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts,

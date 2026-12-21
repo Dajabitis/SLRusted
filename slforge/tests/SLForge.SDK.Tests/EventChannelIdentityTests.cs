@@ -11,21 +11,21 @@ internal static unsafe partial class Program
         var neighbor = new CountingPlugin { Id = "sdk-channel-neighbor" };
         var delivered = new List<string>();
         IDisposable? localClose = null;
-        localClose = owner.Events.ConnectionClosed(value =>
+        localClose = owner.Events.Server.ConnectionClosed(value =>
         {
             delivered.Add($"closed;{value.ConnectionId}");
             localClose!.Dispose();
             // The outer open channel is still active, so A -> B -> A
             // must diagnose true recursion, not start a second open.
-            owner.DispatchConnectionOpenedTyped(value);
+            owner.EventChannels.ConnectionOpenedChannel.Publish(value);
         });
-        using var remoteOpen = neighbor.Events.ConnectionOpened(value =>
+        using var remoteOpen = neighbor.Events.Server.ConnectionOpened(value =>
             delivered.Add($"other-owner;{value.ConnectionId}"));
-        using var open = owner.Events.ConnectionOpened(value =>
+        using var open = owner.Events.Server.ConnectionOpened(value =>
         {
             delivered.Add($"opened;{value.ConnectionId}");
-            owner.DispatchConnectionClosedTyped(value);
-            neighbor.DispatchConnectionOpenedTyped(value);
+            owner.EventChannels.ConnectionClosedChannel.Publish(value);
+            neighbor.EventChannels.ConnectionOpenedChannel.Publish(value);
             delivered.Add("after nested");
         });
         using var capture = new StringWriter();
@@ -33,8 +33,8 @@ internal static unsafe partial class Program
         try
         {
             Console.SetError(capture);
-            owner.DispatchConnectionOpenedTyped(new ConnectionEvent(17));
-            owner.DispatchConnectionClosedTyped(new ConnectionEvent(19));
+            owner.EventChannels.ConnectionOpenedChannel.Publish(new ConnectionEvent(17));
+            owner.EventChannels.ConnectionClosedChannel.Publish(new ConnectionEvent(19));
         }
         finally { Console.SetError(previousError); }
 

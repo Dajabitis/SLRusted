@@ -39,65 +39,45 @@ internal static unsafe partial class Program
 
         (string Name, Type Payload)[] unnumbered =
         [
-            (nameof(IPluginEvents.Scp914ItemOutcome), typeof(Scp914ItemOutcomeEvent)),
-            (nameof(IPluginEvents.FirearmAdsChanged), typeof(FirearmAdsChangedEvent)),
-            (nameof(IPluginEvents.Scp049ResurrectionCompleted), typeof(Scp049ResurrectionCompletedEvent)),
-            (nameof(IPluginEvents.WaitingForPlayersEntered), typeof(WaitingForPlayersEnteredEvent)),
-            (nameof(IPluginEvents.AudioLogPlaybackStarted), typeof(AudioLogPlaybackStartedEvent)),
+            ("Scp914ItemOutcome", typeof(Scp914ItemOutcomeEvent)),
+            ("FirearmAdsChanged", typeof(FirearmAdsChangedEvent)),
+            ("Scp049ResurrectionCompleted", typeof(Scp049ResurrectionCompletedEvent)),
+            ("WaitingForPlayersEntered", typeof(WaitingForPlayersEnteredEvent)),
+            ("AudioLogPlaybackStarted", typeof(AudioLogPlaybackStartedEvent)),
         ];
-        var changed = unnumbered.Where(static entry => !HasSubscriptionSignature(typeof(IPluginEvents), entry.Name, entry.Payload))
-            .Select(static entry => entry.Name).ToArray();
-        Check(changed.Length == 0, $"unnumbered subscription signatures changed: {string.Join(", ", changed)}");
-
+        Check(unnumbered.All(static entry => HasDomainSubscription(entry.Name, entry.Payload)),
+            "all unnumbered routes have exactly one typed domain subscription");
         Check(unnumbered.All(static item => !Enum.TryParse<EventKind>(item.Name, out _)
             && item.Payload.GetMethod("Cancel", Type.EmptyTypes) is null),
             "versioned notifications remain unnumbered and informational");
-
-        Check(!HasSubscriptionSignature(typeof(IPluginEvents), nameof(IPluginEvents.ConnectionOpened), typeof(ConnectionOpeningEvent))
-            && !HasSubscriptionSignature(typeof(ReloadSubscriptions), nameof(ReloadSubscriptions.Started), typeof(ItemUseStartedEvent)),
+        Check(!HasDomainSubscription("ConnectionOpened", typeof(ConnectionOpeningEvent)) &&
+              !HasDomainSubscription("ReloadStarted", typeof(ItemUseStartedEvent)),
             "a known method name is insufficient when the callback payload changes");
     }
 
-    private static bool HasTypedSubscription(EventKind kind) => kind switch
+    private static bool HasTypedSubscription(EventKind kind)
     {
-        EventKind.ItemUseStarted => HasGroupedSubscription<ItemUseSubscriptions, ItemUseStartedEvent>(
-            kind, nameof(IPluginEvents.ItemUse), nameof(ItemUseSubscriptions.Started)),
-        EventKind.ItemUseActivated => HasGroupedSubscription<ItemUseSubscriptions, ItemUseActivatedEvent>(
-            kind, nameof(IPluginEvents.ItemUse), nameof(ItemUseSubscriptions.Activated)),
-        EventKind.ItemUseCompleted => HasGroupedSubscription<ItemUseSubscriptions, ItemUseCompletedEvent>(
-            kind, nameof(IPluginEvents.ItemUse), nameof(ItemUseSubscriptions.Completed)),
-        EventKind.ItemUseCancelled => HasGroupedSubscription<ItemUseSubscriptions, ItemUseCancelledEvent>(
-            kind, nameof(IPluginEvents.ItemUse), nameof(ItemUseSubscriptions.Cancelled)),
-        EventKind.ReloadStarted => HasGroupedSubscription<ReloadSubscriptions, ReloadStartedEvent>(
-            kind, nameof(IPluginEvents.Reload), nameof(ReloadSubscriptions.Started)),
-        EventKind.ReloadCompleted => HasGroupedSubscription<ReloadSubscriptions, ReloadCompletedEvent>(
-            kind, nameof(IPluginEvents.Reload), nameof(ReloadSubscriptions.Completed)),
-        EventKind.ReloadCancelled => HasGroupedSubscription<ReloadSubscriptions, ReloadCancelledEvent>(
-            kind, nameof(IPluginEvents.Reload), nameof(ReloadSubscriptions.Cancelled)),
-        EventKind.PlayerAdded or EventKind.PlayerJoined or EventKind.PlayerLeaving =>
-            HasSubscriptionSignature(typeof(IPluginEvents), kind.ToString(), typeof(PlayerEvent)),
-        EventKind.ConnectionOpened or EventKind.ConnectionClosed =>
-            HasSubscriptionSignature(typeof(IPluginEvents), kind.ToString(), typeof(ConnectionEvent)),
-        _ => HasNamedPayloadSubscription(kind),
-    };
-
-    private static bool HasNamedPayloadSubscription(EventKind kind)
-    {
-        var eventsType = typeof(IPluginEvents);
-        var payload = eventsType.Assembly.GetType($"{eventsType.Namespace}.{kind}Event");
-        return payload is not null && HasSubscriptionSignature(eventsType, kind.ToString(), payload);
+        var payload = kind switch
+        {
+            EventKind.PlayerAdded or EventKind.PlayerJoined or EventKind.PlayerLeaving => typeof(PlayerEvent),
+            EventKind.ConnectionOpened or EventKind.ConnectionClosed => typeof(ConnectionEvent),
+            _ => typeof(IPluginEvents).Assembly.GetType($"SLForge.SDK.Events.{kind}Event"),
+        };
+        return payload is not null && HasDomainSubscription(kind.ToString(), payload);
     }
 
-    private static bool HasGroupedSubscription<TGroup, TEvent>(EventKind kind, string groupName, string memberName)
+    private static bool HasDomainSubscription(string name, Type payload)
     {
-        var eventsType = typeof(IPluginEvents);
-        var group = eventsType.GetProperty(groupName);
-        if (group?.PropertyType != typeof(TGroup) || group.CanWrite || group.GetIndexParameters().Length != 0
-            || group.GetMethod is not { IsPublic: true, IsStatic: false }
-            || HasSubscriptionSignature(eventsType, kind.ToString(), typeof(TEvent)))
-            return false;
-
-        return HasSubscriptionSignature(typeof(TGroup), memberName, typeof(TEvent));
+        string member = name switch
+        {
+            "PlayerAdded" => "Added", "PlayerJoined" => "JoinedSnapshot", "PlayerLeaving" => "Leaving",
+            "PlayerDied" => "Died", "PlayerHealed" => "Healed", "PlayerEscaped" => "Escaped",
+            "PlayerTeleported" => "Teleported", "PlayerHandcuffed" => "Handcuffed",
+            "PlayerHandcuffsRemoved" => "HandcuffsRemoved", "BeforeDamage" => "Hurting",
+            "BeforeRoleChange" => "ChangingRole", _ => name,
+        };
+        return typeof(IPluginEvents).GetProperties().Count(group =>
+            HasSubscriptionSignature(group.PropertyType, member, payload)) == 1;
     }
 
     private static bool HasSubscriptionSignature(Type surface, string memberName, Type payload)

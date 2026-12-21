@@ -34,7 +34,7 @@ public sealed class SceneObject : IEquatable<SceneObject>
             {
                 // First use only. No global hook or interest when unused.
                 var next = new SceneScope(tag);
-                try { restart ??= events.RoundRestarted(_ => EndRound(), int.MaxValue); }
+                try { restart ??= events.Server.RoundRestarted(_ => EndRound(), int.MaxValue); }
                 catch { next.Wire.Dispose(); throw; }
                 active = next;
             }

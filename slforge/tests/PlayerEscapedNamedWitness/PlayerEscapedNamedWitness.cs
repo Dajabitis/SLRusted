@@ -32,7 +32,7 @@ public sealed class PlayerEscapedNamedWitness : PlayerEscapedNamedLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.PlayerEscaped(Record);
+        Events.Player.Escaped(Record);
     }
 
     private void Record(PlayerEscapedEvent v) =>

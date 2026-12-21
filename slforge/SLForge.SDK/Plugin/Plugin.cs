@@ -30,9 +30,6 @@ public abstract partial class Plugin
     private readonly PluginCustomItemRegistry customItems;
     private readonly PluginCustomEffectRegistry customEffects;
 
-    private static readonly Action<(Plugin Owner, string EventName), Exception> reportSubscriberError =
-        static (context, error) => context.Owner.Log.Error($"{context.EventName} handler failed: {error}");
-
     private readonly Action<Exception> playerError;
     private readonly Action<Exception> damageError;
     private readonly Action<Exception> beforeRoleError;
@@ -41,7 +38,7 @@ public abstract partial class Plugin
 
     protected Plugin()
     {
-        subscriptions = new(Defer);
+        subscriptions = new(Defer, (name, error) => Log.Error($"{name} handler failed: {error}"));
         commands = new(action => TryPostToOwner(action));
         customItems = new(() => Id);
         customEffects = new(() => Id);
@@ -147,15 +144,10 @@ public abstract partial class Plugin
 
     internal int ClearCustomEffectRegistrations() => customEffects.Clear();
 
-    internal bool HasRoleChangedSubscribers => subscriptions.RoleChangedChannel.HasSubscribers;
-
     internal bool HasPlayerSubscribers(int kind) => subscriptions.HasPlayerSubscribers(kind);
 
     internal void DispatchPlayerTyped(int kind, PlayerEvent value) =>
         subscriptions.DispatchPlayer(kind, value, playerError);
-
-    internal void DispatchRoleChangedTyped(RoleChangedEvent value) =>
-        DispatchSubscribers(subscriptions.RoleChangedChannel, value, "RoleChanged");
 
     partial void InitializePublicContent();
     partial void ClearPublicContent();

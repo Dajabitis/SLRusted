@@ -118,8 +118,8 @@ public abstract class PickupProbeBase : Plugin
     {
         enabledOwner = ReadTag() ?? throw new InvalidOperationException("Missing activation owner.");
         enabledThread = Environment.CurrentManagedThreadId;
-        Events.ItemPickedUp(value => Trace("typed", value));
-        Events.ItemPickedUp(value =>
+        Events.Inventory.ItemPickedUp(value => Trace("typed", value));
+        Events.Inventory.ItemPickedUp(value =>
         {
             Trace("key", value);
             if (ThrowOnKey) throw new InvalidOperationException("expected pickup failure");

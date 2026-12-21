@@ -2,11 +2,12 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using SLForge.Host.Loader;
-using SLForge.InProcess;
+using SLForge.PackageModel;
 
 namespace SLForge.Host.Packages;
 
-internal sealed record InstallationScope(string Plugins, string Configs, string Data, string? EmbeddedRoot)
+internal sealed record InstallationScope(string Plugins, string Configs, string Data, string? EmbeddedRoot,
+    IReadOnlyList<string> Dependencies)
 {
     internal static IReadOnlyList<InstallationScope> Read(ReadOnlyMemory<byte> json)
     {
@@ -31,9 +32,9 @@ internal sealed record InstallationScope(string Plugins, string Configs, string 
                 throw new InvalidDataException("Scope is missing required field 'dependencies'.");
             if (deps.ValueKind != JsonValueKind.Array || deps.GetArrayLength() > 16)
                 throw new InvalidDataException("Expected an explicit bounded array of dependency paths.");
-            foreach (JsonElement dependency in deps.EnumerateArray()) ReadPath(dependency, paths, true);
+            var dependencies = deps.EnumerateArray().Select(dependency => ReadPath(dependency, paths, true)).ToArray();
             string? embedded = row.TryGetProperty("embeddedRoot", out var optIn) ? ReadPath(optIn, paths, false) : null;
-            scopes.Add(new(plugins, configs, data, embedded));
+            scopes.Add(new(plugins, configs, data, embedded, dependencies));
         }
         return scopes;
     }
@@ -68,7 +69,7 @@ internal sealed record InstallationScope(string Plugins, string Configs, string 
         return path;
     }
 
-    internal PluginStorage LegacyStorage(string name)
+    internal PluginStorage SidecarStorage(string name)
     {
         StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (EmbeddedRoot is not null && name.Equals("embedded", comparison))

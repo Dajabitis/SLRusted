@@ -32,9 +32,9 @@ public sealed class InventoryStateWitness : InventoryStateLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.ItemSelected(v => Record("typed", v));
-        Events.ItemRemoved(v => Record("typed", v));
-        Events.AttachmentChanged(v => Record("typed", v));
+        Events.Inventory.ItemSelected(v => Record("typed", v));
+        Events.Inventory.ItemRemoved(v => Record("typed", v));
+        Events.Firearm.AttachmentChanged(v => Record("typed", v));
     }
 
     private void Record(string stage, ItemSelectedEvent v) =>

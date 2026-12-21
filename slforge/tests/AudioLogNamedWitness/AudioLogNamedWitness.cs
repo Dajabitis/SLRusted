@@ -31,7 +31,7 @@ public sealed class AudioLogNamedOffWitness : AudioLogNamedLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        var subscription = Events.AudioLogPlaybackStarted(_ =>
+        var subscription = Events.Facility.AudioLogPlaybackStarted(_ =>
         {
             throw new InvalidOperationException("Disposed audio log subscription was invoked.");
         });
@@ -45,7 +45,7 @@ public sealed class AudioLogNamedWitness : AudioLogNamedLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.AudioLogPlaybackStarted(value =>
+        Events.Facility.AudioLogPlaybackStarted(value =>
             Append(FormattableString.Invariant($"typed;{value.AudioLogNetId}")));
     }
 }

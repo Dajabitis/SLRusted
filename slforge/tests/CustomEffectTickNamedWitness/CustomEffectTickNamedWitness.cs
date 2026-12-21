@@ -47,11 +47,11 @@ public sealed class CustomEffectTickNamedWitness : IdleCustomEffectTickNamedWitn
         };
         if (mode == "dispose")
         {
-            tickSubscription = Events.CustomEffectTicked(OnTick);
+            tickSubscription = Events.Effect.CustomEffectTicked(OnTick);
             Mark("interest;initial-installed");
         }
-        Events.PlayerHealed(OnHeal);
-        Events.CustomEffectRemoved(OnRemoved);
+        Events.Player.Healed(OnHeal);
+        Events.Effect.CustomEffectRemoved(OnRemoved);
     }
 
     private void OnHeal(PlayerHealedEvent value)
@@ -61,7 +61,7 @@ public sealed class CustomEffectTickNamedWitness : IdleCustomEffectTickNamedWitn
         changed = true;
         if (mode == "add")
         {
-            tickSubscription = Events.CustomEffectTicked(OnTick);
+            tickSubscription = Events.Effect.CustomEffectTicked(OnTick);
         }
         else
         {

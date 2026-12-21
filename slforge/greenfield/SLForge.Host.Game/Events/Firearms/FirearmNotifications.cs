@@ -17,47 +17,47 @@ public sealed partial class GameNotifications
         if (player.ConnectionId < 0 || !player.IsComplete) throw new ArgumentException("Firearm ADS requires a live player identity.", nameof(player));
         Deliver((player, serial, itemType, aimed),
             static state => new FirearmAdsChangedEvent(state.player, state.serial, state.itemType, state.aimed),
-            static plugin => plugin.HasFirearmAdsSubscribers,
-            static (plugin, value) => plugin.DispatchFirearmAdsChangedTyped(value),
+            static plugin => plugin.EventChannels.FirearmAdsChangedChannel.HasSubscribers,
+            static (plugin, value) => plugin.EventChannels.FirearmAdsChangedChannel.Publish(value),
             "firearm_ads_changed");
     }
 
     internal void AttachmentChanged(AttachmentChangedPostV1 value) =>
         Deliver(value, static v => new AttachmentChangedEvent(v.ConnectionId, v.NetId, v.PlayerId,
                 v.Incarnation, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType, v.OldCode, v.NewCode),
-            static plugin => plugin.HasAttachmentChangedSubscribers,
-            static (plugin, payload) => plugin.DispatchAttachmentChangedTyped(payload), "attachment_changed");
+            static plugin => plugin.EventChannels.AttachmentChangedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.AttachmentChangedChannel.Publish(payload), "attachment_changed");
 
     internal void ReloadStarted(ReloadPostV1 value) =>
         Deliver(value, static v => new ReloadStartedEvent(v.ConnectionId, v.NetId, v.PlayerId,
                 v.Incarnation, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType, v.Unloading != 0),
-            static plugin => plugin.HasReloadStartedSubscribers,
-            static (plugin, payload) => plugin.DispatchReloadStartedTyped(payload), "reload_started");
+            static plugin => plugin.EventChannels.Reload.StartedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.Reload.StartedChannel.Publish(payload), "reload_started");
 
     internal void ReloadCompleted(ReloadPostV1 value) =>
         Deliver(value, static v => new ReloadCompletedEvent(v.ConnectionId, v.NetId, v.PlayerId,
                 v.Incarnation, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType, v.Unloading != 0),
-            static plugin => plugin.HasReloadCompletedSubscribers,
-            static (plugin, payload) => plugin.DispatchReloadCompletedTyped(payload), "reload_completed");
+            static plugin => plugin.EventChannels.Reload.CompletedChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.Reload.CompletedChannel.Publish(payload), "reload_completed");
 
     internal void ReloadCancelled(ReloadPostV1 value) =>
         Deliver(value, static v => new ReloadCancelledEvent(v.ConnectionId, v.NetId, v.PlayerId,
                 v.Incarnation, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType, v.Unloading != 0),
-            static plugin => plugin.HasReloadCancelledSubscribers,
-            static (plugin, payload) => plugin.DispatchReloadCancelledTyped(payload), "reload_cancelled");
+            static plugin => plugin.EventChannels.Reload.CancelledChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.Reload.CancelledChannel.Publish(payload), "reload_cancelled");
 
     internal void ShotFired(ShotFiredPostV1 value) =>
         Deliver(value, static v => new ShotFiredEvent(v.Actor.ConnectionId, v.Actor.NetId,
                 v.Actor.PlayerId, v.Actor.Incarnation, v.Serial, (ItemTypeId)v.ItemType,
                 (ItemTypeId)v.AmmoType, v.Bullets),
-            static plugin => plugin.HasShotFiredSubscribers,
-            static (plugin, payload) => plugin.DispatchShotFiredTyped(payload),
+            static plugin => plugin.EventChannels.ShotFiredChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.ShotFiredChannel.Publish(payload),
             "shot_fired");
 
     internal void DryFired(DryFiredPostV1 value) =>
         Deliver(value, static v => new DryFiredEvent(v.Actor.ConnectionId, v.Actor.NetId,
                 v.Actor.PlayerId, v.Actor.Incarnation, v.Serial, (ItemTypeId)v.ItemType),
-            static plugin => plugin.HasDryFiredSubscribers,
-            static (plugin, payload) => plugin.DispatchDryFiredTyped(payload),
+            static plugin => plugin.EventChannels.DryFiredChannel.HasSubscribers,
+            static (plugin, payload) => plugin.EventChannels.DryFiredChannel.Publish(payload),
             "dry_fired");
 }

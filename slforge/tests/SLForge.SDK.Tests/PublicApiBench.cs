@@ -18,7 +18,7 @@ internal static unsafe partial class Program
         public override void OnEnabled()
         {
             // dx-begin:cs-old
-            Events.PlayerJoined(ev =>
+            Events.Player.JoinedSnapshot(ev =>
             {
                 var id = ev.IncarnationIdentity;
                 if (!id.IsComplete) return;
@@ -29,7 +29,7 @@ internal static unsafe partial class Program
                     if (player.IsAlive) player.Inventory.Give(ItemTypeId.Medkit);
                 });
             });
-            Events.BeforeDamage(ev =>
+            Events.Player.Hurting(ev =>
             {
                 if (ev.Damage > 0) ev.SetDamage(ev.Damage * 0.5);
             });

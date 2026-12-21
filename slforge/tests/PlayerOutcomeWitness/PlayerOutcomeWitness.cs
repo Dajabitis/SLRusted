@@ -19,8 +19,8 @@ public sealed class PlayerOutcomeWitness : IdlePlayerOutcomeWitness
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.RoleChanged(v => Mark("typed;" + Role(v)));
-        Events.PlayerDied(v => Mark("typed;" + Death(v)));
+        Events.Player.RoleChanged(v => Mark("typed;" + Role(v)));
+        Events.Player.Died(v => Mark("typed;" + Death(v)));
     }
 
     private static string Role(RoleChangedEvent v) => FormattableString.Invariant(

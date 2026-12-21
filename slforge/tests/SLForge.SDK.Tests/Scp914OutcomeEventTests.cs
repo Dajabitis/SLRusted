@@ -16,7 +16,7 @@ internal static unsafe partial class Program
         };
         var snapshot = rows.ToArray();
         var reports = new List<Scp914ItemOutcomeEvent>();
-        using var sub = events.Scp914ItemOutcome(reports.Add);
+        using var sub = events.Scp.Scp914ItemOutcome(reports.Add);
         Check(scope.Scp914ItemOutcomeChannel.HasSubscribers, "SCP-914 outcome interest");
         foreach (int count in new[] { 0, 1, 3 })
         {

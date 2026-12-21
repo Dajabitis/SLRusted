@@ -111,13 +111,13 @@ sealed unsafe partial class PluginManager
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasScp914OutcomeSubscribers) continue;
+                if (!item.Instance.EventChannels.Scp914ItemOutcomeChannel.HasSubscribers) continue;
                 if (args is null && !value.TryCopy(out args)) return 1;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
-                        item.Instance.DispatchScp914OutcomeTyped(args!);
+                        item.Instance.EventChannels.Scp914ItemOutcomeChannel.Publish(args!);
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} SCP-914 item outcome: {error}"); }
                 finally { Measure(id, "scp914_item_outcome", started); }

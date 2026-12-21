@@ -18,7 +18,7 @@ public sealed class RoundTrip : Plugin
 
     public override void OnEnabled()
     {
-        Events.RoleChanged(change =>
+        Events.Player.RoleChanged(change =>
         {
             if (change.ConnectionId == 1 && change.NewRole == RoleTypeId.Scientist)
                 roleChanges++;

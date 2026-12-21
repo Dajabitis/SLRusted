@@ -8,7 +8,7 @@ Related documents:
 
 - [SLForge breaking cleanup](SLFORGE-BREAKING-CLEANUP.md) - removed mechanisms, before/after
   plugin code and intentionally preserved semantics.
-- [SDK v9 developer kit](SLFORGE-SDK-V9.md) - current source organization, inventory/role helpers,
+- [SDK v10 developer kit](SLFORGE-SDK-V10.md) - current source organization, inventory/role helpers,
   scoped subscriptions and the integration candidate's supported capabilities.
 - [SLForge plugin quickstart](../slforge/README.md) - buildable examples and author-facing rules.
 - [SLForge long-form reference](SLFORGE.md) - historical and native ABI detail; sections written
@@ -17,8 +17,8 @@ Related documents:
 
 Alpha policy: **one current SDK + one current Host contract**. Plugins and dependencies built
 against an older SDK are unsupported and must be rebuilt. See the admission rules below.
-Named (`SLForge.InProcess`, ABI 22) stays operational as the functional/performance reference
-until independent parity acceptance;
+Greenfield is the single supported target architecture. Named remains temporarily in this
+source checkpoint because the frozen Greenfield native boundary lacks necessary capabilities;
 Greenfield (`SLForge.Host.Game` + owner-scoped Services v1) is the current target host, but its
 event/command cohorts are still opt-in and it does not yet provide the Named host's mutating
 gameplay API.
@@ -64,38 +64,38 @@ Public plugin events are subscribed **only** through typed methods on the plugin
 
 Kept canonical forms:
 
-- Direct typed subscriptions, for example `Events.RoleChanged(...)`, `Events.PlayerAdded(...)`,
-  `Events.PlayerJoined(...)`, `Events.PlayerLeaving(...)`, `Events.PlayerDied(...)`,
-  `Events.PlayerHealed(...)`, `Events.EffectStateChanged(...)`, `Events.ConnectionOpened(...)`,
-  `Events.ConnectionClosed(...)`, `Events.ItemPickedUp(...)`, `Events.ItemDropped(...)`,
-  `Events.ItemSelected(...)`, `Events.ItemRemoved(...)`, `Events.ShotFired(...)`,
-  `Events.AttachmentChanged(...)`, `Events.DoorInteracted(...)`, `Events.ElevatorUsed(...)`,
-  `Events.LockerToggled(...)`, `Events.RoundStarted(...)`, `Events.RoundEnded(...)`,
-  `Events.WaveSpawned(...)`, `Events.WarheadStarted(...)`, `Events.WarheadDetonated(...)`,
-  `Events.AbilityUsed(...)`, `Events.GeneratorStarted(...)`, `Events.GeneratorEngaged(...)`,
-  `Events.TeslaShocked(...)`, `Events.DecontaminationPhaseChanged(...)`,
-  `Events.PlayerEscaped(...)`, `Events.PlayerTeleported(...)`, `Events.AdminToyInteracted(...)`,
-  `Events.LandlineUsed(...)`, `Events.PlayerHandcuffed(...)`,
-  `Events.PlayerHandcuffsRemoved(...)`, `Events.IntercomUsageStarted(...)`,
-  `Events.IntercomUsageEnded(...)`, `Events.CustomEffectApplied(...)`,
-  `Events.CustomEffectRemoved(...)`, `Events.CustomEffectTicked(...)`,
-  `Events.FirearmAdsChanged(...)`, `Events.Scp914ItemOutcome(...)`,
-  `Events.Scp049ResurrectionCompleted(...)`, `Events.WaitingForPlayersEntered(...)`,
-  `Events.AudioLogPlaybackStarted(...)`, and the remaining typed methods on `IPluginEvents`.
+- Direct typed subscriptions, for example `Events.Player.RoleChanged(...)`, `Events.Player.Added(...)`,
+  `Events.Player.JoinedSnapshot(...)`, `Events.Player.Leaving(...)`, `Events.Player.Died(...)`,
+  `Events.Player.Healed(...)`, `Events.Effect.EffectStateChanged(...)`, `Events.Server.ConnectionOpened(...)`,
+  `Events.Server.ConnectionClosed(...)`, `Events.Inventory.ItemPickedUp(...)`, `Events.Inventory.ItemDropped(...)`,
+  `Events.Inventory.ItemSelected(...)`, `Events.Inventory.ItemRemoved(...)`, `Events.Firearm.ShotFired(...)`,
+  `Events.Firearm.AttachmentChanged(...)`, `Events.Facility.DoorInteracted(...)`, `Events.Facility.ElevatorUsed(...)`,
+  `Events.Facility.LockerToggled(...)`, `Events.Server.RoundStarted(...)`, `Events.Server.RoundEnded(...)`,
+  `Events.Server.WaveSpawned(...)`, `Events.Facility.WarheadStarted(...)`, `Events.Facility.WarheadDetonated(...)`,
+  `Events.Scp.AbilityUsed(...)`, `Events.Facility.GeneratorStarted(...)`, `Events.Facility.GeneratorEngaged(...)`,
+  `Events.Facility.TeslaShocked(...)`, `Events.Facility.DecontaminationPhaseChanged(...)`,
+  `Events.Player.Escaped(...)`, `Events.Player.Teleported(...)`, `Events.Facility.AdminToyInteracted(...)`,
+  `Events.Communication.LandlineUsed(...)`, `Events.Player.Handcuffed(...)`,
+  `Events.Player.HandcuffsRemoved(...)`, `Events.Communication.IntercomUsageStarted(...)`,
+  `Events.Communication.IntercomUsageEnded(...)`, `Events.Effect.CustomEffectApplied(...)`,
+  `Events.Effect.CustomEffectRemoved(...)`, `Events.Effect.CustomEffectTicked(...)`,
+  `Events.Firearm.FirearmAdsChanged(...)`, `Events.Scp.Scp914ItemOutcome(...)`,
+  `Events.Scp.Scp049ResurrectionCompleted(...)`, `Events.Server.WaitingForPlayersEntered(...)`,
+  `Events.Facility.AudioLogPlaybackStarted(...)`, and the remaining typed methods on `IPluginEvents`.
   Every method takes `(Action<T> handler, int priority = 0)` and returns `IDisposable`.
-- Grouped item-use subscriptions: `Events.ItemUse.Started`, `Events.ItemUse.Activated`,
-  `Events.ItemUse.Completed`, `Events.ItemUse.Cancelled`.
-- Grouped reload/unload subscriptions: `Events.Reload.Started`, `Events.Reload.Completed`,
-  `Events.Reload.Cancelled`.
+- Grouped item-use subscriptions: `Events.Inventory.ItemUseStarted`, `Events.Inventory.ItemUseActivated`,
+  `Events.Inventory.ItemUseCompleted`, `Events.Inventory.ItemUseCancelled`.
+- Grouped reload/unload subscriptions: `Events.Firearm.ReloadStarted`, `Events.Firearm.ReloadCompleted`,
+  `Events.Firearm.ReloadCancelled`.
 - Player facade: `Events.Player.Joined(handler, priority)` (deferred live-player callback, see
   below) and `Events.Player.Hurting(handler, priority)` (the same staged channel as
-  `Events.BeforeDamage`).
+  `Events.Player.Hurting`).
 
-Recent integrated routes use the same typed surface: `Events.EffectStateChanged` (#9),
-`Events.ConnectionOpened`/`Events.ConnectionClosed` (#11/#12), `Events.RoleChanged` (#1),
-`Events.PlayerDied` (#7), `Events.IntercomUsageStarted`/`Events.IntercomUsageEnded` (#46/#47),
-`Events.CustomEffectApplied`/`Events.CustomEffectRemoved` (#75/#76),
-`Events.PlayerHandcuffed`/`Events.PlayerHandcuffsRemoved` (#51/#52).
+Recent integrated routes use the same typed surface: `Events.Effect.EffectStateChanged` (#9),
+`Events.Server.ConnectionOpened`/`Events.Server.ConnectionClosed` (#11/#12), `Events.Player.RoleChanged` (#1),
+`Events.Player.Died` (#7), `Events.Communication.IntercomUsageStarted`/`Events.Communication.IntercomUsageEnded` (#46/#47),
+`Events.Effect.CustomEffectApplied`/`Events.Effect.CustomEffectRemoved` (#75/#76),
+`Events.Player.Handcuffed`/`Events.Player.HandcuffsRemoved` (#51/#52).
 
 Removed from the SDK and both hosts:
 
@@ -105,7 +105,7 @@ Removed from the SDK and both hosts:
   constructor virtual-slot binding;
 - the `PluginNotifications` catalog and generic `Events.Subscribe<T>(PluginNotification<T>, ...)`;
 - flat duplicate forwarders `Events.ItemUseStarted/Activated/Completed/Cancelled` and
-  `Events.ReloadStarted/Completed/Cancelled` (use `Events.ItemUse.*` / `Events.Reload.*`).
+  `Events.ReloadStarted/Completed/Cancelled` (use `Events.Inventory.ItemUse*` / `Events.Firearm.Reload*`).
 
 ### Dispatch rules
 
@@ -131,7 +131,7 @@ Removed from the SDK and both hosts:
 
 ### Staged decision events
 
-`BeforeDamage` (`Events.Player.Hurting` / `Events.BeforeDamage`), `BeforeRoleChange`,
+`BeforeDamage` (`Events.Player.Hurting`), `BeforeRoleChange`,
 `ConnectionOpening` and `BeforeCustomEffectApplied` are synchronous staged decisions, not
 after-the-fact notifications:
 
@@ -236,7 +236,7 @@ Legend: **Yes** = provided by that host today; **No** = not provided (throws/ref
 | Command sender live `Player` (`TryGetPlayer`, `GetPlayer`, `TryPostForSender`) | Yes | No; `PluginCommandContext.TryGetScopedSenderIdentity` returns a copied `PlayerIdentity` only inside the queued/dispatch owner scope |
 | Custom item/effect registration and behavior hooks (`OnUsed`, `OnApplied`, `OnTick`, `OnRemoved`) | Yes | No (Named-only native tables) |
 | Patches (`Patches.Damage`, `Patches.Medkit*`) | Yes | No (Named-only) |
-| CLR-only `Context.Services.Register<T>` / `Get<T>` | Yes | Scoped managed registry. Startup-only registration, declared dependent lookup, same CLR type identity, owner-thread access and generation cleanup. Declared shared-package contract admission remains unavailable. |
+| CLR-only `Context.Services.Register<T>` / `Get<T>` | Yes | Scoped managed registry. Startup-only registration, declared dependent lookup, owner-thread access and generation cleanup. Declared sidecar contract DLLs share a bounded CLR context with immutable identity. |
 | Native services, `ISlForgeAbiService`, `SlForgeNative`, negotiated services, `SceneObject`/scene wire | Yes | Unavailable without the corresponding native service transport and registration lifecycle. |
 | Operator console commands | `slforge list`, `info`, `status`, `costs`, `load`, `enable`, `disable`, `reload`, `unload`, `drain` | `slforge status`, `slforge costs` only; other subcommands report that the Greenfield backend exposes only status and costs |
 
@@ -272,40 +272,40 @@ reference host all of these typed events are available without Greenfield flags.
 
 | Flag (`=1`) | Typed events enabled |
 |---|---|
-| `SLFORGE_PRIVATE_PLAYER_OUTCOME_POST` | `Events.RoleChanged` (#1), `Events.PlayerDied` (#7) |
-| `SLFORGE_PRIVATE_CONNECTION_STATE_POST` | `Events.ConnectionOpened` (#11), `Events.ConnectionClosed` (#12) |
-| `SLFORGE_PRIVATE_STOCK_EFFECT_STATE` | `Events.EffectStateChanged` (#9) |
-| `SLFORGE_PRIVATE_BEFORE_DAMAGE` | `Events.Player.Hurting` / `Events.BeforeDamage` (staged) |
-| `SLFORGE_PRIVATE_BEFORE_ROLE_CHANGE` | `Events.BeforeRoleChange` (staged) |
-| `SLFORGE_PRIVATE_CONNECTION_OPENING` | `Events.ConnectionOpening` (staged) |
-| `SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT` | `Events.BeforeCustomEffectApplied` (staged) |
-| `SLFORGE_PRIVATE_PLAYER_ARRIVAL` | `Events.PlayerAdded`, `Events.PlayerJoined` (identity payloads only; live player resolution still unprovided) |
-| `SLFORGE_PRIVATE_ROUND_COHORT` | `Events.RoundStarted`, `Events.RoundEnded`, `Events.RoundRestarted` |
-| `SLFORGE_PRIVATE_GENERATOR_COHORT` | `Events.GeneratorStarted`, `GeneratorEngaged`, `GeneratorUnlocked`, `GeneratorDoorToggled`, `GeneratorActivationStopped` |
-| `SLFORGE_PRIVATE_FACILITY_COHORT` | `Events.DoorInteracted`, `ElevatorUsed`, `LockerToggled` |
-| `SLFORGE_PRIVATE_SCP914_POST` | `Events.Scp914Activated`, `Scp914KnobChanged`, `Scp914CycleCompleted` |
-| `SLFORGE_PRIVATE_HANDCUFF_POST` | `Events.PlayerHandcuffed` (#51), `Events.PlayerHandcuffsRemoved` (#52) |
-| `SLFORGE_PRIVATE_INTERCOM_POST` | `Events.IntercomUsageStarted` (#46), `Events.IntercomUsageEnded` (#47) |
-| `SLFORGE_PRIVATE_WARHEAD_POST` | `Events.WarheadStarted`, `WarheadDetonated`, `WarheadCancelled`, `WarheadLeverToggled`, `WarheadPanelUnlocked` |
-| `SLFORGE_PRIVATE_CUSTOM_EFFECT_POST` | `Events.CustomEffectApplied` (#75), `Events.CustomEffectRemoved` (#76) |
-| `SLFORGE_PRIVATE_ITEM_USE_COMPLETED` | `Events.ItemUse.Completed` |
-| `SLFORGE_PRIVATE_INVENTORY_STATE_POST` | `Events.ItemSelected`, `ItemRemoved`, `AttachmentChanged` |
-| `SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST` | `Events.ItemUse.Started/Activated/Cancelled`, `Events.Reload.Started/Completed/Cancelled` |
-| `SLFORGE_PRIVATE_POCKET_POST` | `Events.PocketDimensionCaptured`, `PocketDimensionEscaped`, `PocketDimensionFailed` |
-| `SLFORGE_PRIVATE_FACILITY_PROPS_POST` | `Events.AdminToyInteracted`, `AudioLogPlaybackStarted` |
-| `SLFORGE_PRIVATE_SCP049_RESURRECTION_POST` | `Events.Scp049ResurrectionCompleted` |
-| `SLFORGE_PRIVATE_SCP914_ITEM_OUTCOME` | `Events.Scp914ItemOutcome` |
-| `SLFORGE_PRIVATE_VOICE_OBSERVATIONS` | `Events.VoiceChannelChanged`, `MuteFlagsChanged`, `VoiceStartedTransmitting` |
-| `SLFORGE_PRIVATE_FIREARM_FIRE_POST` | `Events.ShotFired`, `DryFired` |
-| `SLFORGE_PRIVATE_THROWN_GRENADE_POST` | `Events.ThrowableThrown`, `GrenadeExploded` |
-| `SLFORGE_PRIVATE_CASSIE_RADIO_POST` | `Events.CassieAnnouncementQueued`, `RadioToggled` |
-| `SLFORGE_PRIVATE_STOCK_ITEM_POST` | `Events.JailbirdAttacked`, `JailbirdExploded`, `MicroHidExploded`, `MicroHidWindDown` |
-| `SLFORGE_PRIVATE_LOCAL_OBSERVATIONS_POST` | `Events.LandlineUsed`, `SpectatingTargetChanged` |
-| `SLFORGE_PRIVATE_ROUND_OBSERVATIONS` | `Events.WaveSpawned`, `RoundRestartRequested`, `WaitingForPlayersEntered` |
-| `SLFORGE_PRIVATE_PLAYER_TRANSITIONS` | `Events.PlayerEscaped`, `PlayerTeleported` |
-| `SLFORGE_PRIVATE_SESSION_OBSERVATIONS` | `Events.AbilityUsed`, `TeslaShocked`, `DecontaminationPhaseChanged` |
-| `SLFORGE_PRIVATE_PLAYER_LEAVING` | `Events.PlayerLeaving` |
-| `SLFORGE_PRIVATE_CUSTOM_EFFECT_TICK` | `Events.CustomEffectTicked` |
+| `SLFORGE_PRIVATE_PLAYER_OUTCOME_POST` | `Events.Player.RoleChanged` (#1), `Events.Player.Died` (#7) |
+| `SLFORGE_PRIVATE_CONNECTION_STATE_POST` | `Events.Server.ConnectionOpened` (#11), `Events.Server.ConnectionClosed` (#12) |
+| `SLFORGE_PRIVATE_STOCK_EFFECT_STATE` | `Events.Effect.EffectStateChanged` (#9) |
+| `SLFORGE_PRIVATE_BEFORE_DAMAGE` | `Events.Player.Hurting` (staged) |
+| `SLFORGE_PRIVATE_BEFORE_ROLE_CHANGE` | `Events.Player.ChangingRole` (staged) |
+| `SLFORGE_PRIVATE_CONNECTION_OPENING` | `Events.Server.ConnectionOpening` (staged) |
+| `SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT` | `Events.Effect.BeforeCustomEffectApplied` (staged) |
+| `SLFORGE_PRIVATE_PLAYER_ARRIVAL` | `Events.Player.Added`, `Events.Player.JoinedSnapshot` (identity payloads only; live player resolution still unprovided) |
+| `SLFORGE_PRIVATE_ROUND_COHORT` | `Events.Server.RoundStarted`, `Events.Server.RoundEnded`, `Events.Server.RoundRestarted` |
+| `SLFORGE_PRIVATE_GENERATOR_COHORT` | `Events.Facility.GeneratorStarted`, `GeneratorEngaged`, `GeneratorUnlocked`, `GeneratorDoorToggled`, `GeneratorActivationStopped` |
+| `SLFORGE_PRIVATE_FACILITY_COHORT` | `Events.Facility.DoorInteracted`, `ElevatorUsed`, `LockerToggled` |
+| `SLFORGE_PRIVATE_SCP914_POST` | `Events.Scp.Scp914Activated`, `Scp914KnobChanged`, `Scp914CycleCompleted` |
+| `SLFORGE_PRIVATE_HANDCUFF_POST` | `Events.Player.Handcuffed` (#51), `Events.Player.HandcuffsRemoved` (#52) |
+| `SLFORGE_PRIVATE_INTERCOM_POST` | `Events.Communication.IntercomUsageStarted` (#46), `Events.Communication.IntercomUsageEnded` (#47) |
+| `SLFORGE_PRIVATE_WARHEAD_POST` | `Events.Facility.WarheadStarted`, `WarheadDetonated`, `WarheadCancelled`, `WarheadLeverToggled`, `WarheadPanelUnlocked` |
+| `SLFORGE_PRIVATE_CUSTOM_EFFECT_POST` | `Events.Effect.CustomEffectApplied` (#75), `Events.Effect.CustomEffectRemoved` (#76) |
+| `SLFORGE_PRIVATE_ITEM_USE_COMPLETED` | `Events.Inventory.ItemUseCompleted` |
+| `SLFORGE_PRIVATE_INVENTORY_STATE_POST` | `Events.Inventory.ItemSelected`, `ItemRemoved`, `AttachmentChanged` |
+| `SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST` | `Events.Inventory.ItemUseStarted/Activated/Cancelled`, `Events.Firearm.ReloadStarted/Completed/Cancelled` |
+| `SLFORGE_PRIVATE_POCKET_POST` | `Events.Scp.PocketDimensionCaptured`, `PocketDimensionEscaped`, `PocketDimensionFailed` |
+| `SLFORGE_PRIVATE_FACILITY_PROPS_POST` | `Events.Facility.AdminToyInteracted`, `AudioLogPlaybackStarted` |
+| `SLFORGE_PRIVATE_SCP049_RESURRECTION_POST` | `Events.Scp.Scp049ResurrectionCompleted` |
+| `SLFORGE_PRIVATE_SCP914_ITEM_OUTCOME` | `Events.Scp.Scp914ItemOutcome` |
+| `SLFORGE_PRIVATE_VOICE_OBSERVATIONS` | `Events.Communication.VoiceChannelChanged`, `MuteFlagsChanged`, `VoiceStartedTransmitting` |
+| `SLFORGE_PRIVATE_FIREARM_FIRE_POST` | `Events.Firearm.ShotFired`, `DryFired` |
+| `SLFORGE_PRIVATE_THROWN_GRENADE_POST` | `Events.Inventory.ThrowableThrown`, `GrenadeExploded` |
+| `SLFORGE_PRIVATE_CASSIE_RADIO_POST` | `Events.Communication.CassieAnnouncementQueued`, `RadioToggled` |
+| `SLFORGE_PRIVATE_STOCK_ITEM_POST` | `Events.Inventory.JailbirdAttacked`, `JailbirdExploded`, `MicroHidExploded`, `MicroHidWindDown` |
+| `SLFORGE_PRIVATE_LOCAL_OBSERVATIONS_POST` | `Events.Communication.LandlineUsed`, `SpectatingTargetChanged` |
+| `SLFORGE_PRIVATE_ROUND_OBSERVATIONS` | `Events.Server.WaveSpawned`, `RoundRestartRequested`, `WaitingForPlayersEntered` |
+| `SLFORGE_PRIVATE_PLAYER_TRANSITIONS` | `Events.Player.Escaped`, `PlayerTeleported` |
+| `SLFORGE_PRIVATE_SESSION_OBSERVATIONS` | `Events.Scp.AbilityUsed`, `TeslaShocked`, `DecontaminationPhaseChanged` |
+| `SLFORGE_PRIVATE_PLAYER_LEAVING` | `Events.Player.Leaving` |
+| `SLFORGE_PRIVATE_CUSTOM_EFFECT_TICK` | `Events.Effect.CustomEffectTicked` |
 | `SLFORGE_PRIVATE_GREENFIELD_COMMANDS` | Command dispatch (`GetGameCommands`/`GameCommandDispatcher`); not an event cohort |
 
 The full-82 candidate includes source implementations for the listed routes. Both hosts expose

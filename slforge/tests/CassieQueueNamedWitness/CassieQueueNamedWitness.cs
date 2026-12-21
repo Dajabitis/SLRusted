@@ -37,7 +37,7 @@ public sealed class CassieQueueIdleProbe : CassieQueueNamedLifecycle
 
 public sealed class CassieQueueActiveProbe : CassieQueueNamedLifecycle
 {
-    protected override void Subscribe() => Events.CassieAnnouncementQueued(value =>
+    protected override void Subscribe() => Events.Communication.CassieAnnouncementQueued(value =>
     {
         var mode = (int)value.SubtitleMode;
         var bits = BitConverter.SingleToInt32Bits(value.Priority).ToString("x8", CultureInfo.InvariantCulture);

@@ -21,23 +21,23 @@ public sealed class NvdAdsPilot : Plugin
 
     public override void OnEnabled()
     {
-        registrations.Add(Events.FirearmAdsChanged(Observe));
-        registrations.Add(Events.ItemSelected(e =>
+        registrations.Add(Events.Firearm.FirearmAdsChanged(Observe));
+        registrations.Add(Events.Inventory.ItemSelected(e =>
         {
             if (sample is { } active && active.Owner == e.IncarnationIdentity && active.Serial != e.Serial)
                 sample = null;
         }));
-        registrations.Add(Events.ItemDropped(e => ForgetItem(e.IncarnationIdentity, e.Serial)));
-        registrations.Add(Events.ItemRemoved(e => ForgetItem(e.IncarnationIdentity, e.Serial)));
-        registrations.Add(Events.RoleChanged(e =>
+        registrations.Add(Events.Inventory.ItemDropped(e => ForgetItem(e.IncarnationIdentity, e.Serial)));
+        registrations.Add(Events.Inventory.ItemRemoved(e => ForgetItem(e.IncarnationIdentity, e.Serial)));
+        registrations.Add(Events.Player.RoleChanged(e =>
         {
             if (sample?.Owner.ConnectionId == e.ConnectionId) sample = null;
         }));
-        registrations.Add(Events.PlayerLeaving(e =>
+        registrations.Add(Events.Player.Leaving(e =>
         {
             if (sample?.Owner == e.IncarnationIdentity) sample = null;
         }));
-        registrations.Add(Events.RoundRestarted(_ => sample = null));
+        registrations.Add(Events.Server.RoundRestarted(_ => sample = null));
         registrations.Add(Commands.Register("nvd-ads-pilot", Command));
     }
 

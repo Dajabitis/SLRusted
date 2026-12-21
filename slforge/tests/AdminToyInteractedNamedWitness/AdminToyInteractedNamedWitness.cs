@@ -28,7 +28,7 @@ public abstract class AdminToyInteractedProbe : Plugin
 
 public sealed class AdminToyInteractedActiveProbe : AdminToyInteractedProbe
 {
-    protected override void Subscribe() => Events.AdminToyInteracted(value => Write(FormattableString.Invariant(
+    protected override void Subscribe() => Events.Facility.AdminToyInteracted(value => Write(FormattableString.Invariant(
         $"typed;41;{value.ConnectionId};{value.NetId};{value.PlayerId};{value.PlayerIncarnation};{value.ToyNetId};{value.ColliderId};{(value.Permitted ? 1 : 0)};{(value.Destroyed ? 1 : 0)}")));
 }
 

@@ -32,12 +32,12 @@ public sealed class ItemLifecycleWitness : ItemLifecycleLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.ItemUse.Started(v => Record("typed", 17, v));
-        Events.ItemUse.Activated(v => Record("typed", 18, v));
-        Events.ItemUse.Cancelled(v => Record("typed", 20, v));
-        Events.Reload.Started(v => Record("typed", 23, v));
-        Events.Reload.Completed(v => Record("typed", 24, v));
-        Events.Reload.Cancelled(v => Record("typed", 25, v));
+        Events.Inventory.ItemUseStarted(v => Record("typed", 17, v));
+        Events.Inventory.ItemUseActivated(v => Record("typed", 18, v));
+        Events.Inventory.ItemUseCancelled(v => Record("typed", 20, v));
+        Events.Firearm.ReloadStarted(v => Record("typed", 23, v));
+        Events.Firearm.ReloadCompleted(v => Record("typed", 24, v));
+        Events.Firearm.ReloadCancelled(v => Record("typed", 25, v));
     }
 
     private void Record(string stage, int route, ItemUseEvent v) =>

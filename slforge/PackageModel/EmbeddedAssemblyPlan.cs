@@ -4,7 +4,7 @@ using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 
-namespace SLForge.InProcess;
+namespace SLForge.PackageModel;
 
 /// <summary>Preflight a closed, exact private assembly graph before loading plugin code.</summary>
 internal sealed class EmbeddedAssemblyPlan
@@ -140,7 +140,7 @@ internal sealed class EmbeddedAssemblyPlan
         return result;
     }
 
-    static (EmbeddedDependencyCatalog.Identity, EmbeddedDependencyCatalog.Identity[]) ReadReferences(Stream image)
+    internal static (EmbeddedDependencyCatalog.Identity, EmbeddedDependencyCatalog.Identity[]) ReadReferences(Stream image)
     {
         using var pe = new PEReader(image, PEStreamOptions.LeaveOpen);
         var cli = pe.PEHeaders.CorHeader;

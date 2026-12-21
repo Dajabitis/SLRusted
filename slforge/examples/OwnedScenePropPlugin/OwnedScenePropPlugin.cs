@@ -20,8 +20,8 @@ public sealed class OwnedScenePropPlugin : Plugin
         scene = new Scene();
         // These are informational callbacks; they must not touch the live World API.
         // Invalidate queued requests before scene replacement, not at the first new-scene drain.
-        Events.RoundRestartRequested(_ => scene = null);
-        Events.RoundRestarted(_ => scene = new Scene());
+        Events.Server.RoundRestartRequested(_ => scene = null);
+        Events.Server.RoundRestarted(_ => scene = new Scene());
         Commands.RegisterAdmin("owned-scene-prop", AdminPermission.FacilityManagement, HandleCommand);
     }
 

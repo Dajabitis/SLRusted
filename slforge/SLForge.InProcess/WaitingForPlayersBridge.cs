@@ -32,12 +32,12 @@ sealed unsafe partial class PluginManager
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasWaitingForPlayersEnteredSubscribers) continue;
+                if (!item.Instance.EventChannels.WaitingForPlayersEnteredChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
-                        item.Instance.DispatchWaitingForPlayersEnteredTyped(
+                        item.Instance.EventChannels.WaitingForPlayersEnteredChannel.Publish(
                             args ??= new WaitingForPlayersEnteredEvent(sceneId));
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} lobby entry: {error}"); }

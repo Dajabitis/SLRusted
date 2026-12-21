@@ -32,11 +32,11 @@ public sealed class WarheadPostWitness : WarheadPostLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.WarheadStarted(v => Record("typed", v));
-        Events.WarheadDetonated(v => Record("typed", v));
-        Events.WarheadCancelled(v => Record("typed", v));
-        Events.WarheadLeverToggled(v => Record("typed", v));
-        Events.WarheadPanelUnlocked(v => Record("typed", v));
+        Events.Facility.WarheadStarted(v => Record("typed", v));
+        Events.Facility.WarheadDetonated(v => Record("typed", v));
+        Events.Facility.WarheadCancelled(v => Record("typed", v));
+        Events.Facility.WarheadLeverToggled(v => Record("typed", v));
+        Events.Facility.WarheadPanelUnlocked(v => Record("typed", v));
     }
 
     private void Record(string stage, WarheadStartedEvent v) =>

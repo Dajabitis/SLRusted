@@ -1,7 +1,7 @@
 using System.Text.Json;
 using SLForge.ManifestFormat;
 
-namespace SLForge.InProcess;
+namespace SLForge.PackageModel;
 
 internal static class EmbeddedManifestReader
 {

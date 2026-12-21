@@ -1,5 +1,5 @@
 using SLForge.Host.Loader;
-using SLForge.InProcess;
+using SLForge.PackageModel;
 
 namespace SLForge.Host.Packages;
 

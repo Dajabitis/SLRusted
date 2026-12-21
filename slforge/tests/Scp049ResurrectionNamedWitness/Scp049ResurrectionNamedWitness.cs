@@ -53,7 +53,7 @@ public sealed class Scp049ResurrectionNamedOffWitness : Scp049ResurrectionNamedL
     protected override void Enable()
     {
         string id = Id;
-        var subscription = Events.Scp049ResurrectionCompleted(value => Record(TypedRow(id, value)));
+        var subscription = Events.Scp.Scp049ResurrectionCompleted(value => Record(TypedRow(id, value)));
         subscription.Dispose();
         Record(LifecycleRow("disposed"));
     }
@@ -64,6 +64,6 @@ public sealed class Scp049ResurrectionNamedWitness : Scp049ResurrectionNamedLife
     protected override void Enable()
     {
         string id = Id;
-        Events.Scp049ResurrectionCompleted(value => Record(TypedRow(id, value)));
+        Events.Scp.Scp049ResurrectionCompleted(value => Record(TypedRow(id, value)));
     }
 }

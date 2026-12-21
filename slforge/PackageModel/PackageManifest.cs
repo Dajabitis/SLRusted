@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace SLForge.InProcess;
+namespace SLForge.PackageModel;
 
 internal sealed record Manifest(string Id, string EntryAssembly, string EntryType, int ApiVersion,
     string[]? Dependencies, string[]? SharedAssemblies);
@@ -25,7 +25,7 @@ internal static class PackageManifest
         nameof(Manifest.ApiVersion), nameof(Manifest.Dependencies), nameof(Manifest.SharedAssemblies)
     };
 
-    internal static Manifest ParseLegacy(string json)
+    internal static Manifest ParseSidecar(string json)
     {
         using var document = JsonDocument.Parse(json);
         JsonElement root = document.RootElement;

@@ -8,8 +8,8 @@ public sealed class PlayerArrivalWitness : Plugin
     public override void OnEnabled()
     {
         thread = Environment.CurrentManagedThreadId;
-        Events.PlayerAdded(value => Write("added", "typed", value));
-        Events.PlayerJoined(value => Write("joined", "typed", value));
+        Events.Player.Added(value => Write("added", "typed", value));
+        Events.Player.JoinedSnapshot(value => Write("joined", "typed", value));
         Console.WriteLine("ARRIVAL:enabled");
     }
     public override void OnDisabled() => Console.WriteLine("ARRIVAL:disabled");

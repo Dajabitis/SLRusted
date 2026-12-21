@@ -139,7 +139,7 @@ public sealed class PartialEnableProbe : Plugin
 
     public override void OnEnabled()
     {
-        Events.FirearmAdsChanged(static _ =>
+        Events.Firearm.FirearmAdsChanged(static _ =>
             throw new InvalidOperationException("The failing generation received a published event."));
         Action<Plugin> observer = AfterSubscription ?? throw new InvalidOperationException("Missing partial activation observer.");
         AfterSubscription = null;

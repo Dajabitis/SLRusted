@@ -81,13 +81,13 @@ internal sealed unsafe class GameEventInterest(PluginManager<Plugin> plugins, Na
         if (token == 0 || Interlocked.Exchange(ref dirty, 0) == 0) return;
         try
         {
-            bool interested = enabling is not null && enabling.HasHealedSubscribers;
+            bool interested = enabling is not null && enabling.EventChannels.PlayerHealedChannel.HasSubscribers;
             using (var active = plugins.EnterCallbacks())
             {
                 for (int i = 0, count = active.Count; !interested && i < count; i++)
                 {
                     Plugin plugin = active[i].Instance;
-                    interested = plugin.HasHealedSubscribers;
+                    interested = plugin.EventChannels.PlayerHealedChannel.HasSubscribers;
                 }
             }
             if (lastPublished == interested) return;

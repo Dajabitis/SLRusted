@@ -15,11 +15,11 @@ public class RoundPostWitness : Plugin
         file = Environment.GetEnvironmentVariable("SLFORGE_ROUND_POST_LOG")
             ?? throw new InvalidOperationException("Missing witness path.");
         owner = Environment.CurrentManagedThreadId;
-        Events.RoundStarted(v => Append($"typed;29;{v.PlayersSpawned}"));
-        Events.RoundEnded(v => Append($"typed;30;{(int)v.Winner}"));
+        Events.Server.RoundStarted(v => Append($"typed;29;{v.PlayersSpawned}"));
+        Events.Server.RoundEnded(v => Append($"typed;30;{(int)v.Winner}"));
         if (ObserveRoundRestarted)
         {
-            Events.RoundRestarted(_ => Append("typed;63;-"));
+            Events.Server.RoundRestarted(_ => Append("typed;63;-"));
         }
         Append("enable");
     }
@@ -43,6 +43,6 @@ public sealed class RoundRequestWitness : RoundPostWitness
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.RoundRestartRequested(v => Append($"typed;62;{(v.Automatic ? 1 : 0)}"));
+        Events.Server.RoundRestartRequested(v => Append($"typed;62;{(v.Automatic ? 1 : 0)}"));
     }
 }

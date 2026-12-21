@@ -1,3 +1,4 @@
+using SLForge.PackageModel;
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
@@ -117,197 +118,197 @@ sealed unsafe partial class PluginManager : IDisposable
         // 281474976710656 round-restart-requested, 562949953421312 round-restarted,
         // 1125899906842624 scp914-knob, 2251799813685248 grenade-exploded. Mask is ulong.
         ulong mask = 0;
-        if (plugins.Values.Any(p => p.Instance.HasDamageSubscribers)
-            || extra?.HasDamageSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.HasDamageSubscribers)
+            || extra?.EventChannels.HasDamageSubscribers == true)
             mask |= 1u;
-        if (plugins.Values.Any(p => p.Instance.HasBeforeRoleSubscribers)
-            || extra?.HasBeforeRoleSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.HasBeforeRoleSubscribers)
+            || extra?.EventChannels.HasBeforeRoleSubscribers == true)
             mask |= 2u;
-        if (plugins.Values.Any(p => p.Instance.HasDiedSubscribers)
-            || extra?.HasDiedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.PlayerDiedChannel.HasSubscribers)
+            || extra?.EventChannels.PlayerDiedChannel.HasSubscribers == true)
             mask |= 4u;
-        if (plugins.Values.Any(p => p.Instance.HasHealedSubscribers)
-            || extra?.HasHealedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.PlayerHealedChannel.HasSubscribers)
+            || extra?.EventChannels.PlayerHealedChannel.HasSubscribers == true)
             mask |= 8u;
-        if (plugins.Values.Any(p => p.Instance.HasEffectSubscribers)
-            || extra?.HasEffectSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.EffectStateChangedChannel.HasSubscribers)
+            || extra?.EventChannels.EffectStateChangedChannel.HasSubscribers == true)
             mask |= 16u;
-        if (plugins.Values.Any(p => p.Instance.HasItemPickedUpSubscribers)
-            || extra?.HasItemPickedUpSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.ItemPickedUpChannel.HasSubscribers)
+            || extra?.EventChannels.ItemPickedUpChannel.HasSubscribers == true)
             mask |= 32u;
-        if (plugins.Values.Any(p => p.Instance.HasItemDroppedSubscribers)
-            || extra?.HasItemDroppedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.ItemDroppedChannel.HasSubscribers)
+            || extra?.EventChannels.ItemDroppedChannel.HasSubscribers == true)
             mask |= 64u;
-        if (plugins.Values.Any(p => p.Instance.HasItemSelectedSubscribers)
-            || extra?.HasItemSelectedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.ItemSelectedChannel.HasSubscribers)
+            || extra?.EventChannels.ItemSelectedChannel.HasSubscribers == true)
             mask |= 128u;
-        if (plugins.Values.Any(p => p.Instance.HasItemRemovedSubscribers)
-            || extra?.HasItemRemovedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.ItemRemovedChannel.HasSubscribers)
+            || extra?.EventChannels.ItemRemovedChannel.HasSubscribers == true)
             mask |= 256u;
-        if (plugins.Values.Any(p => p.Instance.HasItemUseSubscribers)
-            || extra?.HasItemUseSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.ItemUse.HasSubscribers)
+            || extra?.EventChannels.ItemUse.HasSubscribers == true)
             mask |= 512u;
-        if (plugins.Values.Any(p => p.Instance.HasShotFiredSubscribers)
-            || extra?.HasShotFiredSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.ShotFiredChannel.HasSubscribers)
+            || extra?.EventChannels.ShotFiredChannel.HasSubscribers == true)
             mask |= 1024u;
-        if (plugins.Values.Any(p => p.Instance.HasAttachmentChangedSubscribers)
-            || extra?.HasAttachmentChangedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.AttachmentChangedChannel.HasSubscribers)
+            || extra?.EventChannels.AttachmentChangedChannel.HasSubscribers == true)
             mask |= 2048u;
-        if (plugins.Values.Any(p => p.Instance.HasReloadSubscribers)
-            || extra?.HasReloadSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.Reload.HasSubscribers)
+            || extra?.EventChannels.Reload.HasSubscribers == true)
             mask |= 4096u;
-        if (plugins.Values.Any(p => p.Instance.HasDoorInteractedSubscribers)
-            || extra?.HasDoorInteractedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.DoorInteractedChannel.HasSubscribers)
+            || extra?.EventChannels.DoorInteractedChannel.HasSubscribers == true)
             mask |= 8192u;
-        if (plugins.Values.Any(p => p.Instance.HasElevatorUsedSubscribers)
-            || extra?.HasElevatorUsedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.ElevatorUsedChannel.HasSubscribers)
+            || extra?.EventChannels.ElevatorUsedChannel.HasSubscribers == true)
             mask |= 16384u;
-        if (plugins.Values.Any(p => p.Instance.HasLockerToggledSubscribers)
-            || extra?.HasLockerToggledSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.LockerToggledChannel.HasSubscribers)
+            || extra?.EventChannels.LockerToggledChannel.HasSubscribers == true)
             mask |= 32768u;
-        if (plugins.Values.Any(p => p.Instance.HasRoundStartedSubscribers)
-            || extra?.HasRoundStartedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.RoundStartedChannel.HasSubscribers)
+            || extra?.EventChannels.RoundStartedChannel.HasSubscribers == true)
             mask |= 65536u;
-        if (plugins.Values.Any(p => p.Instance.HasRoundEndedSubscribers)
-            || extra?.HasRoundEndedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.RoundEndedChannel.HasSubscribers)
+            || extra?.EventChannels.RoundEndedChannel.HasSubscribers == true)
             mask |= 131072u;
-        if (plugins.Values.Any(p => p.Instance.HasWaveSpawnedSubscribers)
-            || extra?.HasWaveSpawnedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.WaveSpawnedChannel.HasSubscribers)
+            || extra?.EventChannels.WaveSpawnedChannel.HasSubscribers == true)
             mask |= 262144u;
-        if (plugins.Values.Any(p => p.Instance.HasWarheadSubscribers)
-            || extra?.HasWarheadSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.HasWarheadSubscribers)
+            || extra?.EventChannels.HasWarheadSubscribers == true)
             mask |= 524288u;
-        if (plugins.Values.Any(p => p.Instance.HasAbilityUsedSubscribers)
-            || extra?.HasAbilityUsedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.AbilityUsedChannel.HasSubscribers)
+            || extra?.EventChannels.AbilityUsedChannel.HasSubscribers == true)
             mask |= 1048576u;
-        if (plugins.Values.Any(p => p.Instance.HasGeneratorStartedSubscribers)
-            || extra?.HasGeneratorStartedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.GeneratorStartedChannel.HasSubscribers)
+            || extra?.EventChannels.GeneratorStartedChannel.HasSubscribers == true)
             mask |= 2097152u;
-        if (plugins.Values.Any(p => p.Instance.HasGeneratorEngagedSubscribers)
-            || extra?.HasGeneratorEngagedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.GeneratorEngagedChannel.HasSubscribers)
+            || extra?.EventChannels.GeneratorEngagedChannel.HasSubscribers == true)
             mask |= 4194304u;
-        if (plugins.Values.Any(p => p.Instance.HasTeslaShockedSubscribers)
-            || extra?.HasTeslaShockedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.TeslaShockedChannel.HasSubscribers)
+            || extra?.EventChannels.TeslaShockedChannel.HasSubscribers == true)
             mask |= 8388608u;
-        if (plugins.Values.Any(p => p.Instance.HasDecontaminationPhaseChangedSubscribers)
-            || extra?.HasDecontaminationPhaseChangedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.DecontaminationPhaseChangedChannel.HasSubscribers)
+            || extra?.EventChannels.DecontaminationPhaseChangedChannel.HasSubscribers == true)
             mask |= 16777216u;
-        if (plugins.Values.Any(p => p.Instance.HasPlayerEscapedSubscribers)
-            || extra?.HasPlayerEscapedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.PlayerEscapedChannel.HasSubscribers)
+            || extra?.EventChannels.PlayerEscapedChannel.HasSubscribers == true)
             mask |= 33554432u;
-        if (plugins.Values.Any(p => p.Instance.HasPlayerTeleportedSubscribers)
-            || extra?.HasPlayerTeleportedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.PlayerTeleportedChannel.HasSubscribers)
+            || extra?.EventChannels.PlayerTeleportedChannel.HasSubscribers == true)
             mask |= 67108864u;
-        if (plugins.Values.Any(p => p.Instance.HasAdminToyInteractedSubscribers)
-            || extra?.HasAdminToyInteractedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.AdminToyInteractedChannel.HasSubscribers)
+            || extra?.EventChannels.AdminToyInteractedChannel.HasSubscribers == true)
             mask |= 134217728u;
-        if (plugins.Values.Any(p => p.Instance.HasLandlineUsedSubscribers)
-            || extra?.HasLandlineUsedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.LandlineUsedChannel.HasSubscribers)
+            || extra?.EventChannels.LandlineUsedChannel.HasSubscribers == true)
             mask |= 268435456u;
-        if (plugins.Values.Any(p => p.Instance.HasPocketDimensionCapturedSubscribers)
-            || extra?.HasPocketDimensionCapturedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.PocketDimensionCapturedChannel.HasSubscribers)
+            || extra?.EventChannels.PocketDimensionCapturedChannel.HasSubscribers == true)
             mask |= 536870912u;
-        if (plugins.Values.Any(p => p.Instance.HasPocketDimensionEscapedSubscribers)
-            || extra?.HasPocketDimensionEscapedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.PocketDimensionEscapedChannel.HasSubscribers)
+            || extra?.EventChannels.PocketDimensionEscapedChannel.HasSubscribers == true)
             mask |= 1073741824u;
-        if (plugins.Values.Any(p => p.Instance.HasPocketDimensionFailedSubscribers)
-            || extra?.HasPocketDimensionFailedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.PocketDimensionFailedChannel.HasSubscribers)
+            || extra?.EventChannels.PocketDimensionFailedChannel.HasSubscribers == true)
             mask |= 2147483648u;
-        if (plugins.Values.Any(p => p.Instance.HasIntercomUsageStartedSubscribers)
-            || extra?.HasIntercomUsageStartedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.IntercomUsageStartedChannel.HasSubscribers)
+            || extra?.EventChannels.IntercomUsageStartedChannel.HasSubscribers == true)
             mask |= 4294967296u;
-        if (plugins.Values.Any(p => p.Instance.HasIntercomUsageEndedSubscribers)
-            || extra?.HasIntercomUsageEndedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.IntercomUsageEndedChannel.HasSubscribers)
+            || extra?.EventChannels.IntercomUsageEndedChannel.HasSubscribers == true)
             mask |= 8589934592u;
-        if (plugins.Values.Any(p => p.Instance.HasScp914ActivatedSubscribers)
-            || extra?.HasScp914ActivatedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.Scp914ActivatedChannel.HasSubscribers)
+            || extra?.EventChannels.Scp914ActivatedChannel.HasSubscribers == true)
             mask |= 17179869184u;
-        if (plugins.Values.Any(p => p.Instance.HasThrowableThrownSubscribers)
-            || extra?.HasThrowableThrownSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.ThrowableThrownChannel.HasSubscribers)
+            || extra?.EventChannels.ThrowableThrownChannel.HasSubscribers == true)
             mask |= 34359738368u;
-        if (plugins.Values.Any(p => p.Instance.HasWarheadCancelledSubscribers)
-            || extra?.HasWarheadCancelledSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.WarheadCancelledChannel.HasSubscribers)
+            || extra?.EventChannels.WarheadCancelledChannel.HasSubscribers == true)
             mask |= 68719476736u;
-        if (plugins.Values.Any(p => p.Instance.HasPlayerHandcuffedSubscribers)
-            || extra?.HasPlayerHandcuffedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.PlayerHandcuffedChannel.HasSubscribers)
+            || extra?.EventChannels.PlayerHandcuffedChannel.HasSubscribers == true)
             mask |= 137438953472u;
-        if (plugins.Values.Any(p => p.Instance.HasPlayerHandcuffsRemovedSubscribers)
-            || extra?.HasPlayerHandcuffsRemovedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.PlayerHandcuffsRemovedChannel.HasSubscribers)
+            || extra?.EventChannels.PlayerHandcuffsRemovedChannel.HasSubscribers == true)
             mask |= 274877906944u;
-        if (plugins.Values.Any(p => p.Instance.HasCassieAnnouncementQueuedSubscribers)
-            || extra?.HasCassieAnnouncementQueuedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.CassieAnnouncementQueuedChannel.HasSubscribers)
+            || extra?.EventChannels.CassieAnnouncementQueuedChannel.HasSubscribers == true)
             mask |= 549755813888u;
-        if (plugins.Values.Any(p => p.Instance.HasSpectatingTargetChangedSubscribers)
-            || extra?.HasSpectatingTargetChangedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.SpectatingTargetChangedChannel.HasSubscribers)
+            || extra?.EventChannels.SpectatingTargetChangedChannel.HasSubscribers == true)
             mask |= 1099511627776u;
-        if (plugins.Values.Any(p => p.Instance.HasRadioToggledSubscribers)
-            || extra?.HasRadioToggledSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.RadioToggledChannel.HasSubscribers)
+            || extra?.EventChannels.RadioToggledChannel.HasSubscribers == true)
             mask |= 2199023255552u;
-        if (plugins.Values.Any(p => p.Instance.HasWarheadLeverToggledSubscribers)
-            || extra?.HasWarheadLeverToggledSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.WarheadLeverToggledChannel.HasSubscribers)
+            || extra?.EventChannels.WarheadLeverToggledChannel.HasSubscribers == true)
             mask |= 4398046511104u;
-        if (plugins.Values.Any(p => p.Instance.HasGeneratorUnlockedSubscribers)
-            || extra?.HasGeneratorUnlockedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.GeneratorUnlockedChannel.HasSubscribers)
+            || extra?.EventChannels.GeneratorUnlockedChannel.HasSubscribers == true)
             mask |= 8796093022208u;
-        if (plugins.Values.Any(p => p.Instance.HasGeneratorDoorToggledSubscribers)
-            || extra?.HasGeneratorDoorToggledSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.GeneratorDoorToggledChannel.HasSubscribers)
+            || extra?.EventChannels.GeneratorDoorToggledChannel.HasSubscribers == true)
             mask |= 17592186044416u;
-        if (plugins.Values.Any(p => p.Instance.HasGeneratorActivationStoppedSubscribers)
-            || extra?.HasGeneratorActivationStoppedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.GeneratorActivationStoppedChannel.HasSubscribers)
+            || extra?.EventChannels.GeneratorActivationStoppedChannel.HasSubscribers == true)
             mask |= 35184372088832u;
-        if (plugins.Values.Any(p => p.Instance.HasVoiceChannelChangedSubscribers)
-            || extra?.HasVoiceChannelChangedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.VoiceChannelChangedChannel.HasSubscribers)
+            || extra?.EventChannels.VoiceChannelChangedChannel.HasSubscribers == true)
             mask |= 70368744177664u;
-        if (plugins.Values.Any(p => p.Instance.HasMuteFlagsChangedSubscribers)
-            || extra?.HasMuteFlagsChangedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.MuteFlagsChangedChannel.HasSubscribers)
+            || extra?.EventChannels.MuteFlagsChangedChannel.HasSubscribers == true)
             mask |= 140737488355328u;
-        if (plugins.Values.Any(p => p.Instance.HasRoundRestartRequestedSubscribers)
-            || extra?.HasRoundRestartRequestedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.RoundRestartRequestedChannel.HasSubscribers)
+            || extra?.EventChannels.RoundRestartRequestedChannel.HasSubscribers == true)
             mask |= 281474976710656u;
-        if (plugins.Values.Any(p => p.Instance.HasRoundRestartedSubscribers)
-            || extra?.HasRoundRestartedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.RoundRestartedChannel.HasSubscribers)
+            || extra?.EventChannels.RoundRestartedChannel.HasSubscribers == true)
             mask |= 562949953421312u;
-        if (plugins.Values.Any(p => p.Instance.HasScp914KnobChangedSubscribers)
-            || extra?.HasScp914KnobChangedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.Scp914KnobChangedChannel.HasSubscribers)
+            || extra?.EventChannels.Scp914KnobChangedChannel.HasSubscribers == true)
             mask |= 1125899906842624u;
-        if (plugins.Values.Any(p => p.Instance.HasGrenadeExplodedSubscribers)
-            || extra?.HasGrenadeExplodedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.GrenadeExplodedChannel.HasSubscribers)
+            || extra?.EventChannels.GrenadeExplodedChannel.HasSubscribers == true)
             mask |= 2251799813685248u;
-        if (plugins.Values.Any(p => p.Instance.HasJailbirdAttackedSubscribers)
-            || extra?.HasJailbirdAttackedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.JailbirdAttackedChannel.HasSubscribers)
+            || extra?.EventChannels.JailbirdAttackedChannel.HasSubscribers == true)
             mask |= 4503599627370496u;
-        if (plugins.Values.Any(p => p.Instance.HasJailbirdExplodedSubscribers)
-            || extra?.HasJailbirdExplodedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.JailbirdExplodedChannel.HasSubscribers)
+            || extra?.EventChannels.JailbirdExplodedChannel.HasSubscribers == true)
             mask |= 9007199254740992u;
-        if (plugins.Values.Any(p => p.Instance.HasScp914CycleCompletedSubscribers)
-            || extra?.HasScp914CycleCompletedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.Scp914CycleCompletedChannel.HasSubscribers)
+            || extra?.EventChannels.Scp914CycleCompletedChannel.HasSubscribers == true)
             mask |= 18014398509481984u;
-        if (plugins.Values.Any(p => p.Instance.HasWarheadPanelUnlockedSubscribers)
-            || extra?.HasWarheadPanelUnlockedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.WarheadPanelUnlockedChannel.HasSubscribers)
+            || extra?.EventChannels.WarheadPanelUnlockedChannel.HasSubscribers == true)
             mask |= 36028797018963968u;
-        if (plugins.Values.Any(p => p.Instance.HasVoiceStartedTransmittingSubscribers)
-            || extra?.HasVoiceStartedTransmittingSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.VoiceStartedTransmittingChannel.HasSubscribers)
+            || extra?.EventChannels.VoiceStartedTransmittingChannel.HasSubscribers == true)
             mask |= 72057594037927936u;
-        if (plugins.Values.Any(p => p.Instance.HasDryFiredSubscribers)
-            || extra?.HasDryFiredSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.DryFiredChannel.HasSubscribers)
+            || extra?.EventChannels.DryFiredChannel.HasSubscribers == true)
             mask |= 144115188075855872u;
-        if (plugins.Values.Any(p => p.Instance.HasMicroHidExplodedSubscribers)
-            || extra?.HasMicroHidExplodedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.MicroHidExplodedChannel.HasSubscribers)
+            || extra?.EventChannels.MicroHidExplodedChannel.HasSubscribers == true)
             mask |= 288230376151711744u;
-        if (plugins.Values.Any(p => p.Instance.HasMicroHidWindDownSubscribers)
-            || extra?.HasMicroHidWindDownSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.MicroHidWindDownChannel.HasSubscribers)
+            || extra?.EventChannels.MicroHidWindDownChannel.HasSubscribers == true)
             mask |= 576460752303423488u;
-        if (plugins.Values.Any(p => p.Instance.HasBeforeCustomEffectAppliedSubscribers)
-            || extra?.HasBeforeCustomEffectAppliedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.HasBeforeCustomEffectAppliedSubscribers)
+            || extra?.EventChannels.HasBeforeCustomEffectAppliedSubscribers == true)
             mask |= 1152921504606846976u;
-        if (plugins.Values.Any(p => p.Instance.HasCustomEffectAppliedSubscribers)
-            || extra?.HasCustomEffectAppliedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.CustomEffectAppliedChannel.HasSubscribers)
+            || extra?.EventChannels.CustomEffectAppliedChannel.HasSubscribers == true)
             mask |= 2305843009213693952u;
-        if (plugins.Values.Any(p => p.Instance.HasCustomEffectRemovedSubscribers)
-            || extra?.HasCustomEffectRemovedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.CustomEffectRemovedChannel.HasSubscribers)
+            || extra?.EventChannels.CustomEffectRemovedChannel.HasSubscribers == true)
             mask |= 4611686018427387904u;
-        if (plugins.Values.Any(p => p.Instance.HasCustomEffectTickedSubscribers)
-            || extra?.HasCustomEffectTickedSubscribers == true)
+        if (plugins.Values.Any(p => p.Instance.EventChannels.CustomEffectTickedChannel.HasSubscribers)
+            || extra?.EventChannels.CustomEffectTickedChannel.HasSubscribers == true)
             mask |= 9223372036854775808u;
         var sink512 = interestSink512;
         if (sink512 != null)
@@ -429,7 +430,7 @@ sealed unsafe partial class PluginManager : IDisposable
 
     static Manifest ReadManifest(string directory)
     {
-        return PackageManifest.ParseLegacy(File.ReadAllText(Path.Combine(directory, "plugin.json")));
+        return PackageManifest.ParseSidecar(File.ReadAllText(Path.Combine(directory, "plugin.json")));
     }
 
     internal void LoadScopes(string json)
@@ -867,7 +868,7 @@ sealed unsafe partial class PluginManager : IDisposable
             {
                 var item = plugins[id];
                 if (kind is not (1 or 2)) throw new ArgumentOutOfRangeException(nameof(kind));
-                bool hasSubscribers = kind == 1 ? item.Instance.HasConnectionOpenedSubscribers : item.Instance.HasConnectionClosedSubscribers;
+                bool hasSubscribers = kind == 1 ? item.Instance.EventChannels.ConnectionOpenedChannel.HasSubscribers : item.Instance.EventChannels.ConnectionClosedChannel.HasSubscribers;
                 if (!hasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
@@ -875,8 +876,8 @@ sealed unsafe partial class PluginManager : IDisposable
                     var plugin = item.Instance;
                     using (new TagScope(item.GenerationTag))
                     {
-                        if (kind == 1) plugin.DispatchConnectionOpenedTyped(value);
-                        else plugin.DispatchConnectionClosedTyped(value);
+                        if (kind == 1) plugin.EventChannels.ConnectionOpenedChannel.Publish(value);
+                        else plugin.EventChannels.ConnectionClosedChannel.Publish(value);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} connection event: {error}"); }
@@ -896,7 +897,7 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasConnectionOpeningSubscribers) continue;
+                if (!item.Instance.EventChannels.HasConnectionOpeningSubscribers) continue;
                 var args = new ConnectionOpeningEvent(staged.ConnectionId, staged.Cancelled != 0);
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
@@ -950,12 +951,12 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item=plugins[id];
-                if (!item.Instance.HasRoleChangedSubscribers) continue;
+                if (!item.Instance.EventChannels.RoleChangedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
-                        item.Instance.DispatchRoleChangedTyped(value);
+                        item.Instance.EventChannels.RoleChangedChannel.Publish(value);
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} role changed: {error}"); }
                 finally { Measure(id, "role_changed", started); }
@@ -1030,7 +1031,7 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasBeforeRoleSubscribers) continue;
+                if (!item.Instance.EventChannels.HasBeforeRoleSubscribers) continue;
                 var args = new BeforeRoleChangeEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
                     (RoleTypeId)value.PreviousRole, (RoleTypeId)stagedRole,
                     RoleSpawnFlagsWire.FromWireByte((byte)stagedFlags), value.Reason, cancelled);
@@ -1071,13 +1072,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasDiedSubscribers) continue;
+                if (!item.Instance.EventChannels.PlayerDiedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchDiedTyped(args);
+                        item.Instance.EventChannels.PlayerDiedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player died: {error}"); }
@@ -1098,13 +1099,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasHealedSubscribers) continue;
+                if (!item.Instance.EventChannels.PlayerHealedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchHealedTyped(args);
+                        item.Instance.EventChannels.PlayerHealedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player healed: {error}"); }
@@ -1125,13 +1126,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasEffectSubscribers) continue;
+                if (!item.Instance.EventChannels.EffectStateChangedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchEffectTyped(args);
+                        item.Instance.EventChannels.EffectStateChangedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} effect changed: {error}"); }
@@ -1152,12 +1153,12 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasItemPickedUpSubscribers) continue;
+                if (!item.Instance.EventChannels.ItemPickedUpChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
-                        item.Instance.DispatchItemPickedUpTyped(args);
+                        item.Instance.EventChannels.ItemPickedUpChannel.Publish(args);
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item picked up: {error}"); }
                 finally { Measure(id, "item_picked_up", started); }
@@ -1177,12 +1178,12 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasItemDroppedSubscribers) continue;
+                if (!item.Instance.EventChannels.ItemDroppedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
-                        item.Instance.DispatchItemDroppedTyped(args);
+                        item.Instance.EventChannels.ItemDroppedChannel.Publish(args);
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item dropped: {error}"); }
                 finally { Measure(id, "item_dropped", started); }
@@ -1202,13 +1203,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasItemSelectedSubscribers) continue;
+                if (!item.Instance.EventChannels.ItemSelectedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchItemSelectedTyped(args);
+                        item.Instance.EventChannels.ItemSelectedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item selected: {error}"); }
@@ -1229,13 +1230,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasItemRemovedSubscribers) continue;
+                if (!item.Instance.EventChannels.ItemRemovedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchItemRemovedTyped(args);
+                        item.Instance.EventChannels.ItemRemovedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item removed: {error}"); }
@@ -1256,13 +1257,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasItemUseStartedSubscribers) continue;
+                if (!item.Instance.EventChannels.ItemUse.StartedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchItemUseStartedTyped(args);
+                        item.Instance.EventChannels.ItemUse.StartedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item use started: {error}"); }
@@ -1283,13 +1284,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasItemUseActivatedSubscribers) continue;
+                if (!item.Instance.EventChannels.ItemUse.ActivatedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchItemUseActivatedTyped(args);
+                        item.Instance.EventChannels.ItemUse.ActivatedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item use activated: {error}"); }
@@ -1311,13 +1312,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasItemUseCompletedSubscribers) continue;
+                if (!item.Instance.EventChannels.ItemUse.CompletedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchItemUseCompletedTyped(args);
+                        item.Instance.EventChannels.ItemUse.CompletedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item use completed: {error}"); }
@@ -1338,13 +1339,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasItemUseCancelledSubscribers) continue;
+                if (!item.Instance.EventChannels.ItemUse.CancelledChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchItemUseCancelledTyped(args);
+                        item.Instance.EventChannels.ItemUse.CancelledChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item use cancelled: {error}"); }
@@ -1365,13 +1366,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasShotFiredSubscribers) continue;
+                if (!item.Instance.EventChannels.ShotFiredChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchShotFiredTyped(args);
+                        item.Instance.EventChannels.ShotFiredChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} shot fired: {error}"); }
@@ -1392,13 +1393,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasAttachmentChangedSubscribers) continue;
+                if (!item.Instance.EventChannels.AttachmentChangedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchAttachmentChangedTyped(args);
+                        item.Instance.EventChannels.AttachmentChangedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} attachment changed: {error}"); }
@@ -1419,13 +1420,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasReloadStartedSubscribers) continue;
+                if (!item.Instance.EventChannels.Reload.StartedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchReloadStartedTyped(args);
+                        item.Instance.EventChannels.Reload.StartedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} reload started: {error}"); }
@@ -1446,13 +1447,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasReloadCompletedSubscribers) continue;
+                if (!item.Instance.EventChannels.Reload.CompletedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchReloadCompletedTyped(args);
+                        item.Instance.EventChannels.Reload.CompletedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} reload completed: {error}"); }
@@ -1473,13 +1474,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasReloadCancelledSubscribers) continue;
+                if (!item.Instance.EventChannels.Reload.CancelledChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchReloadCancelledTyped(args);
+                        item.Instance.EventChannels.Reload.CancelledChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} reload cancelled: {error}"); }
@@ -1500,13 +1501,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasDoorInteractedSubscribers) continue;
+                if (!item.Instance.EventChannels.DoorInteractedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchDoorInteractedTyped(args);
+                        item.Instance.EventChannels.DoorInteractedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} door interacted: {error}"); }
@@ -1527,13 +1528,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasElevatorUsedSubscribers) continue;
+                if (!item.Instance.EventChannels.ElevatorUsedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchElevatorUsedTyped(args);
+                        item.Instance.EventChannels.ElevatorUsedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} elevator used: {error}"); }
@@ -1554,13 +1555,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasLockerToggledSubscribers) continue;
+                if (!item.Instance.EventChannels.LockerToggledChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchLockerToggledTyped(args);
+                        item.Instance.EventChannels.LockerToggledChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} locker toggled: {error}"); }
@@ -1580,13 +1581,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasRoundStartedSubscribers) continue;
+                if (!item.Instance.EventChannels.RoundStartedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchRoundStartedTyped(args);
+                        item.Instance.EventChannels.RoundStartedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} round started: {error}"); }
@@ -1606,13 +1607,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasRoundEndedSubscribers) continue;
+                if (!item.Instance.EventChannels.RoundEndedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchRoundEndedTyped(args);
+                        item.Instance.EventChannels.RoundEndedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} round ended: {error}"); }
@@ -1632,13 +1633,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasWaveSpawnedSubscribers) continue;
+                if (!item.Instance.EventChannels.WaveSpawnedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchWaveSpawnedTyped(args);
+                        item.Instance.EventChannels.WaveSpawnedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} wave spawned: {error}"); }
@@ -1658,13 +1659,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasWarheadStartedSubscribers) continue;
+                if (!item.Instance.EventChannels.WarheadStartedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchWarheadStartedTyped(args);
+                        item.Instance.EventChannels.WarheadStartedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} warhead started: {error}"); }
@@ -1684,13 +1685,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasWarheadDetonatedSubscribers) continue;
+                if (!item.Instance.EventChannels.WarheadDetonatedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchWarheadDetonatedTyped(args);
+                        item.Instance.EventChannels.WarheadDetonatedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} warhead detonated: {error}"); }
@@ -1711,13 +1712,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasAbilityUsedSubscribers) continue;
+                if (!item.Instance.EventChannels.AbilityUsedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchAbilityUsedTyped(args);
+                        item.Instance.EventChannels.AbilityUsedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} ability used: {error}"); }
@@ -1738,13 +1739,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasGeneratorStartedSubscribers) continue;
+                if (!item.Instance.EventChannels.GeneratorStartedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchGeneratorStartedTyped(args);
+                        item.Instance.EventChannels.GeneratorStartedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} generator started: {error}"); }
@@ -1767,13 +1768,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasGeneratorEngagedSubscribers) continue;
+                if (!item.Instance.EventChannels.GeneratorEngagedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchGeneratorEngagedTyped(args);
+                        item.Instance.EventChannels.GeneratorEngagedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} generator engaged: {error}"); }
@@ -1794,13 +1795,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasTeslaShockedSubscribers) continue;
+                if (!item.Instance.EventChannels.TeslaShockedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchTeslaShockedTyped(args);
+                        item.Instance.EventChannels.TeslaShockedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} tesla shocked: {error}"); }
@@ -1820,13 +1821,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasDecontaminationPhaseChangedSubscribers) continue;
+                if (!item.Instance.EventChannels.DecontaminationPhaseChangedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchDecontaminationPhaseChangedTyped(args);
+                        item.Instance.EventChannels.DecontaminationPhaseChangedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} decontamination phase changed: {error}"); }
@@ -1847,13 +1848,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasPlayerEscapedSubscribers) continue;
+                if (!item.Instance.EventChannels.PlayerEscapedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchPlayerEscapedTyped(args);
+                        item.Instance.EventChannels.PlayerEscapedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player escaped: {error}"); }
@@ -1875,13 +1876,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasPlayerTeleportedSubscribers) continue;
+                if (!item.Instance.EventChannels.PlayerTeleportedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchPlayerTeleportedTyped(args);
+                        item.Instance.EventChannels.PlayerTeleportedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player teleported: {error}"); }
@@ -1902,13 +1903,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasAdminToyInteractedSubscribers) continue;
+                if (!item.Instance.EventChannels.AdminToyInteractedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchAdminToyInteractedTyped(args);
+                        item.Instance.EventChannels.AdminToyInteractedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} admin toy interacted: {error}"); }
@@ -1929,13 +1930,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasLandlineUsedSubscribers) continue;
+                if (!item.Instance.EventChannels.LandlineUsedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchLandlineUsedTyped(args);
+                        item.Instance.EventChannels.LandlineUsedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} landline used: {error}"); }
@@ -1959,13 +1960,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasPocketDimensionCapturedSubscribers) continue;
+                if (!item.Instance.EventChannels.PocketDimensionCapturedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchPocketDimensionCapturedTyped(args);
+                        item.Instance.EventChannels.PocketDimensionCapturedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} pocket dimension captured: {error}"); }
@@ -1985,13 +1986,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasPocketDimensionEscapedSubscribers) continue;
+                if (!item.Instance.EventChannels.PocketDimensionEscapedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchPocketDimensionEscapedTyped(args);
+                        item.Instance.EventChannels.PocketDimensionEscapedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} pocket dimension escaped: {error}"); }
@@ -2011,13 +2012,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasPocketDimensionFailedSubscribers) continue;
+                if (!item.Instance.EventChannels.PocketDimensionFailedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchPocketDimensionFailedTyped(args);
+                        item.Instance.EventChannels.PocketDimensionFailedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} pocket dimension failed: {error}"); }
@@ -2037,13 +2038,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasIntercomUsageStartedSubscribers) continue;
+                if (!item.Instance.EventChannels.IntercomUsageStartedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchIntercomUsageStartedTyped(args);
+                        item.Instance.EventChannels.IntercomUsageStartedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} intercom usage started: {error}"); }
@@ -2063,13 +2064,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasIntercomUsageEndedSubscribers) continue;
+                if (!item.Instance.EventChannels.IntercomUsageEndedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchIntercomUsageEndedTyped(args);
+                        item.Instance.EventChannels.IntercomUsageEndedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} intercom usage ended: {error}"); }
@@ -2090,13 +2091,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasScp914ActivatedSubscribers) continue;
+                if (!item.Instance.EventChannels.Scp914ActivatedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchScp914ActivatedTyped(args);
+                        item.Instance.EventChannels.Scp914ActivatedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} scp914 activated: {error}"); }
@@ -2118,13 +2119,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasThrowableThrownSubscribers) continue;
+                if (!item.Instance.EventChannels.ThrowableThrownChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchThrowableThrownTyped(args);
+                        item.Instance.EventChannels.ThrowableThrownChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} throwable thrown: {error}"); }
@@ -2147,13 +2148,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasWarheadCancelledSubscribers) continue;
+                if (!item.Instance.EventChannels.WarheadCancelledChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchWarheadCancelledTyped(args);
+                        item.Instance.EventChannels.WarheadCancelledChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} warhead cancelled: {error}"); }
@@ -2175,13 +2176,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasPlayerHandcuffedSubscribers) continue;
+                if (!item.Instance.EventChannels.PlayerHandcuffedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchPlayerHandcuffedTyped(args);
+                        item.Instance.EventChannels.PlayerHandcuffedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player handcuffed: {error}"); }
@@ -2202,13 +2203,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasPlayerHandcuffsRemovedSubscribers) continue;
+                if (!item.Instance.EventChannels.PlayerHandcuffsRemovedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchPlayerHandcuffsRemovedTyped(args);
+                        item.Instance.EventChannels.PlayerHandcuffsRemovedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player handcuffs removed: {error}"); }
@@ -2229,13 +2230,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasCassieAnnouncementQueuedSubscribers) continue;
+                if (!item.Instance.EventChannels.CassieAnnouncementQueuedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchCassieAnnouncementQueuedTyped(args);
+                        item.Instance.EventChannels.CassieAnnouncementQueuedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} cassie announcement queued: {error}"); }
@@ -2262,13 +2263,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasSpectatingTargetChangedSubscribers) continue;
+                if (!item.Instance.EventChannels.SpectatingTargetChangedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchSpectatingTargetChangedTyped(args);
+                        item.Instance.EventChannels.SpectatingTargetChangedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} spectating target changed: {error}"); }
@@ -2289,13 +2290,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasRadioToggledSubscribers) continue;
+                if (!item.Instance.EventChannels.RadioToggledChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchRadioToggledTyped(args);
+                        item.Instance.EventChannels.RadioToggledChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} radio toggled: {error}"); }
@@ -2316,13 +2317,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasWarheadLeverToggledSubscribers) continue;
+                if (!item.Instance.EventChannels.WarheadLeverToggledChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchWarheadLeverToggledTyped(args);
+                        item.Instance.EventChannels.WarheadLeverToggledChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} warhead lever toggled: {error}"); }
@@ -2343,13 +2344,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasGeneratorUnlockedSubscribers) continue;
+                if (!item.Instance.EventChannels.GeneratorUnlockedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchGeneratorUnlockedTyped(args);
+                        item.Instance.EventChannels.GeneratorUnlockedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} generator unlocked: {error}"); }
@@ -2370,13 +2371,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasGeneratorDoorToggledSubscribers) continue;
+                if (!item.Instance.EventChannels.GeneratorDoorToggledChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchGeneratorDoorToggledTyped(args);
+                        item.Instance.EventChannels.GeneratorDoorToggledChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} generator door toggled: {error}"); }
@@ -2397,13 +2398,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasGeneratorActivationStoppedSubscribers) continue;
+                if (!item.Instance.EventChannels.GeneratorActivationStoppedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchGeneratorActivationStoppedTyped(args);
+                        item.Instance.EventChannels.GeneratorActivationStoppedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} generator activation stopped: {error}"); }
@@ -2424,13 +2425,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasVoiceChannelChangedSubscribers) continue;
+                if (!item.Instance.EventChannels.VoiceChannelChangedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchVoiceChannelChangedTyped(args);
+                        item.Instance.EventChannels.VoiceChannelChangedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} voice channel changed: {error}"); }
@@ -2451,13 +2452,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasMuteFlagsChangedSubscribers) continue;
+                if (!item.Instance.EventChannels.MuteFlagsChangedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchMuteFlagsChangedTyped(args);
+                        item.Instance.EventChannels.MuteFlagsChangedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} mute flags changed: {error}"); }
@@ -2477,13 +2478,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasRoundRestartRequestedSubscribers) continue;
+                if (!item.Instance.EventChannels.RoundRestartRequestedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchRoundRestartRequestedTyped(args);
+                        item.Instance.EventChannels.RoundRestartRequestedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} round restart requested: {error}"); }
@@ -2503,13 +2504,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasRoundRestartedSubscribers) continue;
+                if (!item.Instance.EventChannels.RoundRestartedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchRoundRestartedTyped(args);
+                        item.Instance.EventChannels.RoundRestartedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} round restarted: {error}"); }
@@ -2530,13 +2531,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasScp914KnobChangedSubscribers) continue;
+                if (!item.Instance.EventChannels.Scp914KnobChangedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchScp914KnobChangedTyped(args);
+                        item.Instance.EventChannels.Scp914KnobChangedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} scp914 knob changed: {error}"); }
@@ -2560,13 +2561,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasGrenadeExplodedSubscribers) continue;
+                if (!item.Instance.EventChannels.GrenadeExplodedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchGrenadeExplodedTyped(args);
+                        item.Instance.EventChannels.GrenadeExplodedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} grenade exploded: {error}"); }
@@ -2587,13 +2588,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasJailbirdAttackedSubscribers) continue;
+                if (!item.Instance.EventChannels.JailbirdAttackedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchJailbirdAttackedTyped(args);
+                        item.Instance.EventChannels.JailbirdAttackedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} jailbird attacked: {error}"); }
@@ -2614,13 +2615,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasJailbirdExplodedSubscribers) continue;
+                if (!item.Instance.EventChannels.JailbirdExplodedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchJailbirdExplodedTyped(args);
+                        item.Instance.EventChannels.JailbirdExplodedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} jailbird exploded: {error}"); }
@@ -2643,13 +2644,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasScp914CycleCompletedSubscribers) continue;
+                if (!item.Instance.EventChannels.Scp914CycleCompletedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchScp914CycleCompletedTyped(args);
+                        item.Instance.EventChannels.Scp914CycleCompletedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} scp914 cycle completed: {error}"); }
@@ -2670,13 +2671,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasWarheadPanelUnlockedSubscribers) continue;
+                if (!item.Instance.EventChannels.WarheadPanelUnlockedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchWarheadPanelUnlockedTyped(args);
+                        item.Instance.EventChannels.WarheadPanelUnlockedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} warhead panel unlocked: {error}"); }
@@ -2696,13 +2697,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasVoiceStartedTransmittingSubscribers) continue;
+                if (!item.Instance.EventChannels.VoiceStartedTransmittingChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchVoiceStartedTransmittingTyped(args);
+                        item.Instance.EventChannels.VoiceStartedTransmittingChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} voice started transmitting: {error}"); }
@@ -2723,13 +2724,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasDryFiredSubscribers) continue;
+                if (!item.Instance.EventChannels.DryFiredChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchDryFiredTyped(args);
+                        item.Instance.EventChannels.DryFiredChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} dry fired: {error}"); }
@@ -2750,13 +2751,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasMicroHidExplodedSubscribers) continue;
+                if (!item.Instance.EventChannels.MicroHidExplodedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchMicroHidExplodedTyped(args);
+                        item.Instance.EventChannels.MicroHidExplodedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} microhid exploded: {error}"); }
@@ -2777,13 +2778,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasMicroHidWindDownSubscribers) continue;
+                if (!item.Instance.EventChannels.MicroHidWindDownChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchMicroHidWindDownTyped(args);
+                        item.Instance.EventChannels.MicroHidWindDownChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} microhid wind down: {error}"); }
@@ -2803,7 +2804,7 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasBeforeCustomEffectAppliedSubscribers) continue;
+                if (!item.Instance.EventChannels.HasBeforeCustomEffectAppliedSubscribers) continue;
                 var args = new BeforeCustomEffectAppliedEvent(staged.ConnectionId, staged.NetId, staged.PlayerId, staged.Incarnation,
                     typeId, staged.Intensity, staged.Duration, staged.HealPerSec, staged.Cancelled != 0);
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -2847,13 +2848,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasCustomEffectAppliedSubscribers) continue;
+                if (!item.Instance.EventChannels.CustomEffectAppliedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchCustomEffectAppliedTyped(args);
+                        item.Instance.EventChannels.CustomEffectAppliedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} custom effect applied: {error}"); }
@@ -2874,13 +2875,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasCustomEffectRemovedSubscribers) continue;
+                if (!item.Instance.EventChannels.CustomEffectRemovedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchCustomEffectRemovedTyped(args);
+                        item.Instance.EventChannels.CustomEffectRemovedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} custom effect removed: {error}"); }
@@ -2901,13 +2902,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasCustomEffectTickedSubscribers) continue;
+                if (!item.Instance.EventChannels.CustomEffectTickedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
-                        item.Instance.DispatchCustomEffectTickedTyped(args);
+                        item.Instance.EventChannels.CustomEffectTickedChannel.Publish(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} custom effect ticked: {error}"); }
@@ -2928,7 +2929,7 @@ sealed unsafe partial class PluginManager : IDisposable
             {
                 // Plugins without typed damage handlers cannot mutate staged damage.
                 var item = plugins[id];
-                if (!item.Instance.HasDamageSubscribers) continue;
+                if (!item.Instance.EventChannels.HasDamageSubscribers) continue;
                 var incoming = staged.Damage;
                 var args = BeforeDamageEvent.FromHost(staged.Victim, staged.VictimNetId, staged.VictimPlayerId, staged.VictimIncarnation,
                     staged.HasAttacker != 0 ? staged.Attacker : null,

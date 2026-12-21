@@ -173,7 +173,7 @@ internal static class ReloadProvenanceContracts
 
     private static void CheckFlatDiscoveryRefusal(string scope, string path, string? id)
     {
-        var snapshot = SLForge.InProcess.EmbeddedScopeSnapshot.Capture(scope);
+        var snapshot = SLForge.PackageModel.EmbeddedScopeSnapshot.Capture(scope);
         var refusal = snapshot.Rejected.Single();
         Require(snapshot.Plugins.Count == 0 && refusal.Path == path && refusal.ValidatedPluginId == id &&
             (id is null || refusal.Reason == SharedAssemblyRefusal), "Wrong strict manifest refusal control.");

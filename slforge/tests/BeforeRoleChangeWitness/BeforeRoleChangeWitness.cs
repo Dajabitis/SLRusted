@@ -24,7 +24,7 @@ public sealed class BeforeRoleChangeWitness : IdleBeforeRoleChangeWitness
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.BeforeRoleChange(e =>
+        Events.Player.ChangingRole(e =>
         {
             Mark(FormattableString.Invariant($"before;{e.ConnectionId};{e.NetId};{e.PlayerId};{e.PlayerIncarnation};{(int)e.PreviousRole};{(int)e.NewRole};{WireFlags(e.SpawnFlags)};{e.ChangeReason};{Bit(e.IsCancelled)}"));
             switch (e.NewRole)
@@ -45,7 +45,7 @@ public sealed class BeforeRoleChangeWitness : IdleBeforeRoleChangeWitness
                     break;
             }
         }, priority: 10);
-        Events.BeforeRoleChange(e =>
+        Events.Player.ChangingRole(e =>
         {
             if (e.NewRole != RoleTypeId.FacilityGuard) return;
             e.NewRole = (RoleTypeId)128;
@@ -53,7 +53,7 @@ public sealed class BeforeRoleChangeWitness : IdleBeforeRoleChangeWitness
             e.Cancel();
             // The SDK must roll back this handler's entire mutation, including its new veto.
         }, priority: 0);
-        Events.BeforeRoleChange(e =>
+        Events.Player.ChangingRole(e =>
             Mark(FormattableString.Invariant($"after;{(int)e.NewRole};{WireFlags(e.SpawnFlags)};{Bit(e.IsCancelled)}")),
             priority: -10);
     }

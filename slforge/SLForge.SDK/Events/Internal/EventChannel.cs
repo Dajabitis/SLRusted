@@ -19,9 +19,9 @@ internal interface IGenerationEventChannel
 /// A distinct channel may dispatch synchronously, but a channel already
 /// on this thread's dispatch stack is rejected through the error callback.
 /// </summary>
-internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEventChannel
+internal sealed class EventChannel<T>(Action? onChanged = null, string? name = null, Action<string, Exception>? reportError = null) : IGenerationEventChannel
 {
-    sealed class Entry(Action<T> handler, int priority, long sequence)
+    private sealed class Entry(Action<T> handler, int priority, long sequence)
     {
         public Action<T> Handler { get; } = handler;
         public int Priority { get; } = priority;
@@ -30,24 +30,25 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
         public int InFlight;
     }
 
-    readonly object gate = new();
-    readonly List<Entry> entries = new();
-    volatile Entry[] snapshot = Array.Empty<Entry>();
-    long sequence;
-    bool stopped;
+    private readonly object gate = new();
+    private readonly List<Entry> entries = new();
+    private readonly HashSet<Entry> retiring = new();
+    private volatile Entry[] snapshot = Array.Empty<Entry>();
+    private long sequence;
+    private bool stopped;
 
     [ThreadStatic]
-    static EventChannel<T>? outerDispatch;
+    private static EventChannel<T>? outerDispatch;
 
     // The usual single-channel path does not allocate. Additional storage
     // is used only for actual nested channels with the same payload type.
     [ThreadStatic]
-    static List<EventChannel<T>>? nestedDispatches;
+    private static List<EventChannel<T>>? nestedDispatches;
 
-    bool IsDispatchingHere() =>
+    private bool IsDispatchingHere() =>
         ReferenceEquals(outerDispatch, this) || nestedDispatches?.Contains(this) == true;
 
-    bool TryBeginDispatch()
+    private bool TryBeginDispatch()
     {
         if (outerDispatch is null)
         {
@@ -59,7 +60,7 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
         return true;
     }
 
-    void EndDispatch()
+    private void EndDispatch()
     {
         if (ReferenceEquals(outerDispatch, this))
         {
@@ -90,7 +91,7 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
         return new Subscription(this, entry);
     }
 
-    void PublishLocked()
+    private void PublishLocked()
     {
         if (entries.Count == 0)
         {
@@ -107,26 +108,36 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
 
     public bool HasSubscribers => snapshot.Length != 0;
 
-    static bool TryEnter(Entry entry)
+    private bool TryEnter(Entry entry)
     {
         if (Volatile.Read(ref entry.Disposed) != 0) return false;
         Interlocked.Increment(ref entry.InFlight);
         if (Volatile.Read(ref entry.Disposed) != 0)
         {
-            Interlocked.Decrement(ref entry.InFlight);
+            Exit(entry);
             return false;
         }
         return true;
     }
 
-    static void Exit(Entry entry) => Interlocked.Decrement(ref entry.InFlight);
+    private void Exit(Entry entry)
+    {
+        if (Interlocked.Decrement(ref entry.InFlight) == 0 && Volatile.Read(ref entry.Disposed) != 0)
+        {
+            lock (gate) retiring.Remove(entry);
+        }
+    }
 
-    static void WaitDrained(Entry entry)
+    private static void WaitDrained(Entry entry)
     {
         // Only called from threads not dispatching this channel; a handler
         // disposing its own token on the dispatch thread skips the wait.
         while (Volatile.Read(ref entry.InFlight) > 0) Thread.Yield();
     }
+
+    internal void Publish(T value) =>
+        Dispatch(value, (Report: reportError ?? throw new InvalidOperationException("Missing generation error reporter"), Name: name!),
+            static (state, error) => state.Report(state.Name, error));
 
     public void Dispatch(T value, Action<Exception> onError) =>
         Dispatch(value, onError, static (handler, error) => handler(error));
@@ -203,8 +214,8 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
         lock (gate)
         {
             stopped = true;
-            drained = entries.ToArray();
-            foreach (var entry in drained) Interlocked.Exchange(ref entry.Disposed, 1);
+            foreach (var entry in entries) MarkRetiredLocked(entry);
+            drained = entries.Concat(retiring).Distinct().ToArray();
             entries.Clear();
             snapshot = Array.Empty<Entry>();
         }
@@ -213,24 +224,36 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
 
     private void FinishRemoval(ReadOnlySpan<Entry> removed, bool notify)
     {
-        if (notify) onChanged?.Invoke();
-        if (!IsDispatchingHere())
-            foreach (var entry in removed) WaitDrained(entry);
+        try
+        {
+            if (notify) onChanged?.Invoke();
+        }
+        finally
+        {
+            if (!IsDispatchingHere())
+                foreach (var entry in removed) WaitDrained(entry);
+        }
     }
 
-    void Remove(Entry entry)
+    private void Remove(Entry entry)
     {
         bool removed;
         lock (gate)
         {
-            Interlocked.Exchange(ref entry.Disposed, 1);
+            MarkRetiredLocked(entry);
             removed = entries.Remove(entry);
             if (removed) PublishLocked();
         }
         FinishRemoval([entry], notify: removed);
     }
 
-    sealed class Subscription(EventChannel<T> channel, Entry subscribed) : IDisposable
+    private void MarkRetiredLocked(Entry entry)
+    {
+        Interlocked.Exchange(ref entry.Disposed, 1);
+        if (Volatile.Read(ref entry.InFlight) != 0) retiring.Add(entry);
+    }
+
+    private sealed class Subscription(EventChannel<T> channel, Entry subscribed) : IDisposable
     {
         Entry? entry = subscribed;
 

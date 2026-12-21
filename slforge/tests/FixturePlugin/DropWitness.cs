@@ -11,7 +11,7 @@ public abstract class DropWitnessBase : Plugin
     public override void OnEnabled()
     {
         ownerThread = Environment.CurrentManagedThreadId;
-        Events.ItemDropped(ObserveTyped);
+        Events.Inventory.ItemDropped(ObserveTyped);
         Emit("enable", "");
     }
 

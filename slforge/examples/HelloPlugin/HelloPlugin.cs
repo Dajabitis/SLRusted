@@ -27,7 +27,7 @@ public sealed class HelloPlugin : Plugin<HelloConfig>
                 player.Inventory.Add(ItemTypeId.Medkit);
         });
 
-        Events.RoleChanged(ev => Log.Info($"role: {ev.PreviousRole} -> {ev.NewRole}"));
+        Events.Player.RoleChanged(ev => Log.Info($"role: {ev.PreviousRole} -> {ev.NewRole}"));
 
         // A decision is synchronous. Keep zero and the instant-kill sentinel intact.
         Events.Player.Hurting(ev =>

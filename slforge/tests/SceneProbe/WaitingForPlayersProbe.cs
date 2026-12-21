@@ -5,7 +5,7 @@ public sealed class WaitingForPlayersProbe : Plugin
     public override void OnEnabled()
     {
         // Deliberately rely on the framework's subscription cleanup on unload.
-        _ = Events.WaitingForPlayersEntered(value =>
+        _ = Events.Server.WaitingForPlayersEntered(value =>
         {
             if (!TryPostToOwner(() => Record(value.SceneId)))
                 throw new InvalidOperationException("The lobby probe could not post owner work.");

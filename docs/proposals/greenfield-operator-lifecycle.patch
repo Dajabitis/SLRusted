@@ -241,96 +241,28 @@ index 4c119d833b6052db2924512c56c589b3d56bbbe0..9fce64d742b9c52cc007399a4a4c8bcf
      Ok = 0,
 diff --git a/slforge/greenfield/SLForge.Host.Game/Runtime/PluginLifecycleIngress.cs b/slforge/greenfield/SLForge.Host.Game/Runtime/PluginLifecycleIngress.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a3e8f5ffe1c86cf68098af0017f882fb0df590ab
 --- /dev/null
 +++ b/slforge/greenfield/SLForge.Host.Game/Runtime/PluginLifecycleIngress.cs
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,22 @@
 +using System.Runtime.CompilerServices;
 +using System.Runtime.InteropServices;
-+using System.Text;
 +using SLForge.Greenfield.Wire;
-+using SLForge.Host.Game;
 +
 +namespace SLForge.Greenfield.Game;
 +
 +public static unsafe partial class GameIngress
 +{
-+    /// <summary>Retire one active generation for the trusted native local operator.</summary>
-+    /// <remarks>The owner and ID are scoped to this synchronous call. Success acknowledges
-+    /// release of the Loader lease, not collectible-context collection.</remarks>
 +    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
 +    public static int UnloadGamePlugin(nint token, byte* idUtf8, nuint idBytes) =>
-+        (int)ChangeActivePlugin(token, idUtf8, idBytes, reload: false);
++        ChangeGamePlugin(token, idUtf8, idBytes, reload: false);
 +
-+    /// <summary>Replace an installed generation with approved bytes from its original package location.</summary>
 +    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
 +    public static int ReloadGamePlugin(nint token, byte* idUtf8, nuint idBytes) =>
-+        (int)ChangeActivePlugin(token, idUtf8, idBytes, reload: true);
++        ChangeGamePlugin(token, idUtf8, idBytes, reload: true);
 +
-+    private static LifecycleStatus ChangeActivePlugin(nint token, byte* idUtf8, nuint idBytes, bool reload)
++    private static int ChangeGamePlugin(nint token, byte* idUtf8, nuint idBytes, bool reload)
 +    {
-+        if (idUtf8 == null || idBytes is 0 or > 128) return LifecycleStatus.InvalidPluginId;
-+        try
-+        {
-+            string id;
-+            try { id = WireText.StrictUtf8.GetString(new ReadOnlySpan<byte>(idUtf8, (int)idBytes)); }
-+            catch (DecoderFallbackException) { return LifecycleStatus.InvalidPluginId; }
-+            // Same identity shape as native module_id and the checked manifest; never a pathname.
-+            if (id is "." or ".." || id.Any(ch => char.IsWhiteSpace(ch) || char.IsControl(ch) || ch is '/' or '\\'))
-+                return LifecycleStatus.InvalidPluginId;
-+
-+            var admission = ManagedEventOwner.EnterPluginLifecycle(token, out var owner, out var host);
-+            if (admission != GameOwnerStatus.Ok)
-+                return admission switch
-+                {
-+                    GameOwnerStatus.UnknownOwner => LifecycleStatus.UnknownOwner,
-+                    GameOwnerStatus.BusyRetiring => LifecycleStatus.Busy,
-+                    _ => LifecycleStatus.FailedOrIncomplete,
-+                };
-+            try
-+            {
-+                long? previous = FindGeneration(host!, id);
-+                if (previous is null) return LifecycleStatus.NotActive;
-+                if (!reload)
-+                {
-+                    host!.Plugins.Unload(id);
-+                    return LifecycleStatus.Ok;
-+                }
-+                return ReloadPlugin(host!, owner!, id, previous.Value);
-+            }
-+            finally { owner!.Exit(); }
-+        }
-+        catch (Exception failure)
-+        {
-+            // A thrown hook or unacknowledged retirement can occur after unpublication.
-+            LogError("local plugin lifecycle change failed or retirement is incomplete", failure);
-+            return LifecycleStatus.FailedOrIncomplete;
-+        }
-+    }
-+
-+    private static LifecycleStatus ReloadPlugin(GameHost host, ManagedEventOwner owner, string id, long previous)
-+    {
-+        try
-+        {
-+            host.Plugins.Reload(id, owner.RecaptureConfiguredPackage(id));
-+            return LifecycleStatus.Ok;
-+        }
-+        catch (Exception failure)
-+        {
-+            LogError("local plugin reload", failure);
-+            long? current = FindGeneration(host, id);
-+            // Loader throws after restoring the old image into a fresh generation.
-+            // A missing active row may still own pending resources.
-+            if (current == previous) return LifecycleStatus.Unchanged;
-+            return current.HasValue ? LifecycleStatus.Restored : LifecycleStatus.FailedOrIncomplete;
-+        }
-+    }
-+
-+    private static long? FindGeneration(GameHost host, string id)
-+    {
-+        using var roster = host.Plugins.EnterCallbacks();
-+        for (int i = 0; i < roster.Count; i++)
-+            if (StringComparer.Ordinal.Equals(roster[i].Owner.Id, id)) return roster[i].Owner.Number;
-+        return null;
++        if (idUtf8 == null || idBytes is 0 or > 128) return (int)LifecycleStatus.InvalidPluginId;
++        return (int)PluginLifecycle.ChangeActivePlugin(token, new ReadOnlySpan<byte>(idUtf8, (int)idBytes), reload);
 +    }
 +}

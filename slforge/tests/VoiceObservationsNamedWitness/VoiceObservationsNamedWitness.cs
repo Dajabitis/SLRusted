@@ -33,9 +33,9 @@ public sealed class VoiceObservationsNamedWitness : VoiceObservationsLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.VoiceChannelChanged(OnChannel);
-        Events.MuteFlagsChanged(OnMute);
-        Events.VoiceStartedTransmitting(OnStarted);
+        Events.Communication.VoiceChannelChanged(OnChannel);
+        Events.Communication.MuteFlagsChanged(OnMute);
+        Events.Communication.VoiceStartedTransmitting(OnStarted);
     }
 
     private void OnChannel(VoiceChannelChangedEvent v) =>

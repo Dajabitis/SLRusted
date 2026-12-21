@@ -6,9 +6,9 @@ public class StockWaitingForPlayersProbe : Plugin
 {
     public override void OnEnabled()
     {
-        _ = Events.RoundRestarted(_ => Record("restart"));
+        _ = Events.Server.RoundRestarted(_ => Record("restart"));
         if (ObserveLobby)
-            _ = Events.WaitingForPlayersEntered(value =>
+            _ = Events.Server.WaitingForPlayersEntered(value =>
                 Record(FormattableString.Invariant($"lobby\t{value.SceneId}")));
         Record("enable");
     }

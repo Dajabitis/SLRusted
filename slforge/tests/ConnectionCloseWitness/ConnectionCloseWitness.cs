@@ -33,7 +33,7 @@ public sealed class ConnectionCloseWitness : ConnectionCloseLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.ConnectionClosed(value => Record("typed", value));
+        Events.Server.ConnectionClosed(value => Record("typed", value));
     }
 
     private void Record(string kind, ConnectionEvent value) =>

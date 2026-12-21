@@ -13,7 +13,7 @@ public sealed class DamageCostProbe : Plugin
     {
         if (Id.Length != 10 || Id[6] != '-' || !int.TryParse(Id.AsSpan(7), out int n)
             || n is not (0 or 1 or 10 or 100)) throw new InvalidOperationException(Id);
-        Events.PlayerAdded(ObservePlayer);
+        Events.Player.Added(ObservePlayer);
         Register(n, Id.StartsWith("facade", StringComparison.Ordinal));
     }
 
@@ -29,7 +29,7 @@ public sealed class DamageCostProbe : Plugin
             }
 #endif
             if (facade) throw new NotSupportedException();
-            Events.BeforeDamage(static ev => { if (ev.Damage > 0) ev.SetDamage(ev.Damage + 1); });
+            Events.Player.Hurting(static ev => { if (ev.Damage > 0) ev.SetDamage(ev.Damage + 1); });
         }
     }
 

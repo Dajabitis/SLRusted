@@ -39,18 +39,56 @@ internal static unsafe partial class Program
             "clear publishes the empty snapshot before draining and stale token disposal does not republish");
 
         GenerationChannelOwnershipTests();
+        RetiredInFlightHandlerDrains();
+    }
+
+    private static void RetiredInFlightHandlerDrains()
+    {
+        using var removed = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var clearing = new ManualResetEventSlim();
+        var channel = new EventChannel<int>();
+        IDisposable? token = null;
+        token = channel.Subscribe(_ =>
+        {
+            token!.Dispose();
+            removed.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(8))) throw new TimeoutException("callback not released");
+        }, 0);
+        var dispatch = Task.Factory.StartNew(() => channel.Dispatch(1, static error => throw error),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Task? retirement = null;
+        bool returnedEarly = false;
+        try
+        {
+            Check(removed.Wait(TimeSpan.FromSeconds(4)), "self-disposed callback entered");
+            retirement = Task.Factory.StartNew(() =>
+            {
+                clearing.Set();
+                channel.Clear();
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            Check(clearing.Wait(TimeSpan.FromSeconds(4)), "retirement entered");
+            returnedEarly = retirement.Wait(TimeSpan.FromMilliseconds(300));
+        }
+        finally
+        {
+            release.Set();
+            dispatch.WaitAsync(TimeSpan.FromSeconds(4)).GetAwaiter().GetResult();
+            retirement?.WaitAsync(TimeSpan.FromSeconds(4)).GetAwaiter().GetResult();
+        }
+        Check(!returnedEarly, "generation retirement drains a previously self-disposed in-flight callback");
     }
 
     private static void GenerationChannelOwnershipTests()
     {
         var scope = new PluginEventSubscriptions(static _ => throw new InvalidOperationException("Unexpected scheduling"));
         var neighbor = new PluginEventSubscriptions(static _ => throw new InvalidOperationException("Unexpected scheduling"));
-        using var neighborToken = neighbor.PlayerDied(static _ => { });
+        using var neighborToken = neighbor.Player.Died(static _ => { });
 
         var ignore = typeof(Program).GetMethod(nameof(IgnoreOwnershipEvent), BindingFlags.Static | BindingFlags.NonPublic)!;
         var registrations = new List<(string Name, Func<IDisposable> Subscribe)>();
         (Type Contract, object Target)[] surfaces =
-            [(typeof(IPluginEvents), scope), (typeof(ItemUseSubscriptions), scope.ItemUse), (typeof(ReloadSubscriptions), scope.Reload)];
+            typeof(IPluginEvents).GetProperties().Select(p => (p.PropertyType, p.GetValue(scope)!)).ToArray();
         foreach (var (contract, target) in surfaces)
         {
             foreach (var member in contract.GetMethods().Where(static method => !method.IsGenericMethod && method.ReturnType == typeof(IDisposable)))
@@ -82,15 +120,8 @@ internal static unsafe partial class Program
             $"{retirementNotifications} retirements");
         Check(registrations.Select(static r => r.Name).Distinct(StringComparer.Ordinal).Count() == registrations.Count,
             "duplicate subscription surface");
-        Check(!registrations.Any(static r => r.Name == "IPluginEvents.Subscribe" ||
-                r.Name.EndsWith(".ItemUseStarted", StringComparison.Ordinal) ||
-                r.Name.EndsWith(".ItemUseActivated", StringComparison.Ordinal) ||
-                r.Name.EndsWith(".ItemUseCompleted", StringComparison.Ordinal) ||
-                r.Name.EndsWith(".ItemUseCancelled", StringComparison.Ordinal) ||
-                r.Name.EndsWith(".ReloadStarted", StringComparison.Ordinal) ||
-                r.Name.EndsWith(".ReloadCompleted", StringComparison.Ordinal) ||
-                r.Name.EndsWith(".ReloadCancelled", StringComparison.Ordinal)),
-            "declarative or flat alias subscription surfaces must not exist");
+        Check(!registrations.Any(static r => r.Name.StartsWith("IPluginEvents.", StringComparison.Ordinal)),
+            "all typed registrations are domain members");
         Check(states.SequenceEqual(new[]
             { (true, true, true), (false, true, true), (false, false, true), (false, false, false) }),
             "gated channels publish retirement in the original order across family boundaries");

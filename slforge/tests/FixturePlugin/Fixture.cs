@@ -46,56 +46,56 @@ public sealed class Fixture : Plugin
 
     private void SubscribeEvents()
     {
-        Events.PlayerAdded(OnPlayerAddedEvent);
-        Events.PlayerJoined(player => Write("joined:" + player.ConnectionId));
-        Events.GeneratorStarted(generatorStarted => Write("generator-started:" + generatorStarted.GeneratorNetId + ":" + generatorStarted.ColliderId));
-        Events.GeneratorEngaged(generatorEngaged => Write("generator-engaged:" + generatorEngaged.GeneratorNetId + ":" + (generatorEngaged.ActorConnectionId?.ToString() ?? "none")));
-        Events.TeslaShocked(teslaShocked => Write("tesla-shocked:" + teslaShocked.TeslaGateNetId));
-        Events.DecontaminationPhaseChanged(decontaminationPhaseChanged => Write("decon-phase:" + decontaminationPhaseChanged.PhaseIndex));
-        Events.PlayerEscaped(playerEscaped => Write("player-escaped:" + (int)playerEscaped.Scenario));
-        Events.PlayerTeleported(playerTeleported => Write("player-teleported:" + playerTeleported.To.X));
-        Events.AdminToyInteracted(adminToyInteracted => Write("admin-toy:" + adminToyInteracted.ToyNetId + ":" + adminToyInteracted.Destroyed));
-        Events.LandlineUsed(landlineUsed => Write("landline:" + landlineUsed.PhoneNetId + ":" + (int)landlineUsed.State));
-        Events.PocketDimensionCaptured(pocketDimensionCaptured => Write("pocket-captured:" + (pocketDimensionCaptured.AttackerConnectionId?.ToString() ?? "none")));
-        Events.PocketDimensionEscaped(_ => Write("pocket-escaped"));
-        Events.PocketDimensionFailed(_ => Write("pocket-failed"));
-        Events.IntercomUsageStarted(_ => Write("intercom-started"));
-        Events.IntercomUsageEnded(_ => Write("intercom-ended"));
-        Events.Scp914Activated(scp914Activated => Write("scp914-activated:" + (int)scp914Activated.Setting));
-        Events.ThrowableThrown(throwableThrown => Write("throwable:" + throwableThrown.ProjectileNetId));
-        Events.WarheadCancelled(warheadCancelled => Write("warhead-cancelled:" + (warheadCancelled.ActorConnectionId?.ToString() ?? "none")));
-        Events.PlayerHandcuffed(playerHandcuffed => Write("handcuffed:" + (playerHandcuffed.AttackerConnectionId?.ToString() ?? "none")));
-        Events.PlayerHandcuffsRemoved(_ => Write("handcuffs-removed"));
-        Events.CassieAnnouncementQueued(cassieAnnouncementQueued => Write("cassie-queued:" + cassieAnnouncementQueued.Content));
-        Events.SpectatingTargetChanged(spectatingTargetChanged => Write("spectating:" + spectatingTargetChanged.PreviousTargetNetId + "->" + spectatingTargetChanged.NewTargetNetId));
-        Events.RadioToggled(radioToggled => Write("radio:" + radioToggled.Serial + ":" + radioToggled.Enabled));
-        Events.WarheadLeverToggled(warheadLeverToggled => Write("warhead-lever:" + warheadLeverToggled.PanelNetId + ":" + warheadLeverToggled.Enabled));
-        Events.GeneratorUnlocked(generatorUnlocked => Write("generator-unlocked:" + generatorUnlocked.GeneratorNetId));
-        Events.GeneratorDoorToggled(generatorDoorToggled => Write("generator-door:" + generatorDoorToggled.Opened));
-        Events.GeneratorActivationStopped(generatorActivationStopped => Write("generator-stopped:" + generatorActivationStopped.ViaCancelButton));
-        Events.VoiceChannelChanged(voiceChannelChanged => Write("voice-channel:" + (int)voiceChannelChanged.Channel));
-        Events.MuteFlagsChanged(muteFlagsChanged => Write("mute-flags:" + (int)muteFlagsChanged.Flags));
-        Events.RoundRestartRequested(roundRestartRequested => Write("round-restart-requested:" + roundRestartRequested.Automatic));
-        Events.RoundRestarted(_ => Write("round-restarted"));
-        Events.Scp914KnobChanged(scp914KnobChanged => Write("scp914-knob:" + (int)scp914KnobChanged.Previous + "->" + (int)scp914KnobChanged.Current));
-        Events.GrenadeExploded(grenadeExploded => Write("grenade-exploded:" + grenadeExploded.Position.X + ":" + (grenadeExploded.AttackerConnectionId?.ToString() ?? "none")));
-        Events.JailbirdAttacked(jailbirdAttacked => Write("jailbird-attacked:" + jailbirdAttacked.Serial + ":" + jailbirdAttacked.Charged + ":" + jailbirdAttacked.Damage));
-        Events.JailbirdExploded(jailbirdExploded => Write("jailbird-exploded:" + jailbirdExploded.Serial));
-        Events.Scp914CycleCompleted(scp914CycleCompleted => Write("scp914-cycle:" + (int)scp914CycleCompleted.Setting + ":" + scp914CycleCompleted.Mode + ":" + (scp914CycleCompleted.ActorConnectionId?.ToString() ?? "none")));
-        Events.WarheadPanelUnlocked(warheadPanelUnlocked => Write("warhead-unlocked:" + warheadPanelUnlocked.PanelNetId));
-        Events.VoiceStartedTransmitting(_ => Write("voice-started"));
-        Events.DryFired(dryFired => Write("dry-fired:" + dryFired.Serial));
-        Events.MicroHidExploded(microHidExploded => Write("microhid-exploded:" + microHidExploded.Serial));
-        Events.MicroHidWindDown(microHidWindDown => Write("microhid-winddown:" + microHidWindDown.Readiness.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-        Events.PlayerLeaving(player => Write("leaving:" + player.ConnectionId));
-        Events.RoleChanged(role =>
+        Events.Player.Added(OnPlayerAddedEvent);
+        Events.Player.JoinedSnapshot(player => Write("joined:" + player.ConnectionId));
+        Events.Facility.GeneratorStarted(generatorStarted => Write("generator-started:" + generatorStarted.GeneratorNetId + ":" + generatorStarted.ColliderId));
+        Events.Facility.GeneratorEngaged(generatorEngaged => Write("generator-engaged:" + generatorEngaged.GeneratorNetId + ":" + (generatorEngaged.ActorConnectionId?.ToString() ?? "none")));
+        Events.Facility.TeslaShocked(teslaShocked => Write("tesla-shocked:" + teslaShocked.TeslaGateNetId));
+        Events.Facility.DecontaminationPhaseChanged(decontaminationPhaseChanged => Write("decon-phase:" + decontaminationPhaseChanged.PhaseIndex));
+        Events.Player.Escaped(playerEscaped => Write("player-escaped:" + (int)playerEscaped.Scenario));
+        Events.Player.Teleported(playerTeleported => Write("player-teleported:" + playerTeleported.To.X));
+        Events.Facility.AdminToyInteracted(adminToyInteracted => Write("admin-toy:" + adminToyInteracted.ToyNetId + ":" + adminToyInteracted.Destroyed));
+        Events.Communication.LandlineUsed(landlineUsed => Write("landline:" + landlineUsed.PhoneNetId + ":" + (int)landlineUsed.State));
+        Events.Scp.PocketDimensionCaptured(pocketDimensionCaptured => Write("pocket-captured:" + (pocketDimensionCaptured.AttackerConnectionId?.ToString() ?? "none")));
+        Events.Scp.PocketDimensionEscaped(_ => Write("pocket-escaped"));
+        Events.Scp.PocketDimensionFailed(_ => Write("pocket-failed"));
+        Events.Communication.IntercomUsageStarted(_ => Write("intercom-started"));
+        Events.Communication.IntercomUsageEnded(_ => Write("intercom-ended"));
+        Events.Scp.Scp914Activated(scp914Activated => Write("scp914-activated:" + (int)scp914Activated.Setting));
+        Events.Inventory.ThrowableThrown(throwableThrown => Write("throwable:" + throwableThrown.ProjectileNetId));
+        Events.Facility.WarheadCancelled(warheadCancelled => Write("warhead-cancelled:" + (warheadCancelled.ActorConnectionId?.ToString() ?? "none")));
+        Events.Player.Handcuffed(playerHandcuffed => Write("handcuffed:" + (playerHandcuffed.AttackerConnectionId?.ToString() ?? "none")));
+        Events.Player.HandcuffsRemoved(_ => Write("handcuffs-removed"));
+        Events.Communication.CassieAnnouncementQueued(cassieAnnouncementQueued => Write("cassie-queued:" + cassieAnnouncementQueued.Content));
+        Events.Player.SpectatingTargetChanged(spectatingTargetChanged => Write("spectating:" + spectatingTargetChanged.PreviousTargetNetId + "->" + spectatingTargetChanged.NewTargetNetId));
+        Events.Inventory.RadioToggled(radioToggled => Write("radio:" + radioToggled.Serial + ":" + radioToggled.Enabled));
+        Events.Facility.WarheadLeverToggled(warheadLeverToggled => Write("warhead-lever:" + warheadLeverToggled.PanelNetId + ":" + warheadLeverToggled.Enabled));
+        Events.Facility.GeneratorUnlocked(generatorUnlocked => Write("generator-unlocked:" + generatorUnlocked.GeneratorNetId));
+        Events.Facility.GeneratorDoorToggled(generatorDoorToggled => Write("generator-door:" + generatorDoorToggled.Opened));
+        Events.Facility.GeneratorActivationStopped(generatorActivationStopped => Write("generator-stopped:" + generatorActivationStopped.ViaCancelButton));
+        Events.Communication.VoiceChannelChanged(voiceChannelChanged => Write("voice-channel:" + (int)voiceChannelChanged.Channel));
+        Events.Communication.MuteFlagsChanged(muteFlagsChanged => Write("mute-flags:" + (int)muteFlagsChanged.Flags));
+        Events.Server.RoundRestartRequested(roundRestartRequested => Write("round-restart-requested:" + roundRestartRequested.Automatic));
+        Events.Server.RoundRestarted(_ => Write("round-restarted"));
+        Events.Scp.Scp914KnobChanged(scp914KnobChanged => Write("scp914-knob:" + (int)scp914KnobChanged.Previous + "->" + (int)scp914KnobChanged.Current));
+        Events.Inventory.GrenadeExploded(grenadeExploded => Write("grenade-exploded:" + grenadeExploded.Position.X + ":" + (grenadeExploded.AttackerConnectionId?.ToString() ?? "none")));
+        Events.Inventory.JailbirdAttacked(jailbirdAttacked => Write("jailbird-attacked:" + jailbirdAttacked.Serial + ":" + jailbirdAttacked.Charged + ":" + jailbirdAttacked.Damage));
+        Events.Inventory.JailbirdExploded(jailbirdExploded => Write("jailbird-exploded:" + jailbirdExploded.Serial));
+        Events.Scp.Scp914CycleCompleted(scp914CycleCompleted => Write("scp914-cycle:" + (int)scp914CycleCompleted.Setting + ":" + scp914CycleCompleted.Mode + ":" + (scp914CycleCompleted.ActorConnectionId?.ToString() ?? "none")));
+        Events.Facility.WarheadPanelUnlocked(warheadPanelUnlocked => Write("warhead-unlocked:" + warheadPanelUnlocked.PanelNetId));
+        Events.Communication.VoiceStartedTransmitting(_ => Write("voice-started"));
+        Events.Firearm.DryFired(dryFired => Write("dry-fired:" + dryFired.Serial));
+        Events.Inventory.MicroHidExploded(microHidExploded => Write("microhid-exploded:" + microHidExploded.Serial));
+        Events.Inventory.MicroHidWindDown(microHidWindDown => Write("microhid-winddown:" + microHidWindDown.Readiness.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        Events.Player.Leaving(player => Write("leaving:" + player.ConnectionId));
+        Events.Player.RoleChanged(role =>
         {
             if (System.Environment.GetEnvironmentVariable("SLFORGE_TEST_GAMEPLAY_API_V1") != "1") return;
             Write($"role-changed:{role.ConnectionId}:{(int)role.PreviousRole}:{(int)role.NewRole}:{(byte)role.SpawnFlags}");
             try { Player.GetByConnectionId(role.ConnectionId); Write("role-event-game-api-fail"); }
             catch (System.InvalidOperationException) { Write("role-event-game-api-unavailable"); }
         });
-        Events.BeforeDamage(ObserveDamage);
+        Events.Player.Hurting(ObserveDamage);
     }
 
     private void OnPlayerAddedEvent(PlayerEvent player)
@@ -211,7 +211,7 @@ public sealed class FailingFixture : Plugin
 /// only this plugin's mutation and keep mutations made by earlier plugins in the same event.
 public sealed class CorruptFixture : Plugin
 {
-    public override void OnEnabled() => Events.BeforeDamage(damage =>
+    public override void OnEnabled() => Events.Player.Hurting(damage =>
     {
         typeof(BeforeDamageEvent).GetProperty(nameof(BeforeDamageEvent.Damage))!
             .GetSetMethod(nonPublic: true)!

@@ -10,11 +10,11 @@ internal static unsafe partial class Program
         var observed = new List<string>();
         var interestChanges = 0;
         scope.DamageInterestChanged = () => interestChanges++;
-        var reload = events.Reload;
-        using var started = reload.Started(value => observed.Add($"start:{value.Unloading}"));
-        using var completed = reload.Completed(value => observed.Add($"complete:{value.Unloading}"));
-        using var cancelled = reload.Cancelled(value => observed.Add($"cancel:{value.Unloading}"));
-        using var item = events.ItemUse.Completed(_ => observed.Add("item-complete"));
+        var reload = events.Firearm;
+        using var started = reload.ReloadStarted(value => observed.Add($"start:{value.Unloading}"));
+        using var completed = reload.ReloadCompleted(value => observed.Add($"complete:{value.Unloading}"));
+        using var cancelled = reload.ReloadCancelled(value => observed.Add($"cancel:{value.Unloading}"));
+        using var item = events.Inventory.ItemUseCompleted(_ => observed.Add("item-complete"));
 
         Check(interestChanges == 4 && scope.Reload.HasSubscribers && scope.ItemUse.HasSubscribers
               && scope.Reload.StartedChannel.HasSubscribers && scope.Reload.CompletedChannel.HasSubscribers
@@ -36,7 +36,7 @@ internal static unsafe partial class Program
             "generation clear retires both families without late delivery");
 
         var rejected = false;
-        try { reload.Started(static _ => { }); }
+        try { reload.ReloadStarted(static _ => { }); }
         catch (ObjectDisposedException) { rejected = true; }
         Check(rejected, "stale reload facade cannot subscribe after generation retirement");
     }

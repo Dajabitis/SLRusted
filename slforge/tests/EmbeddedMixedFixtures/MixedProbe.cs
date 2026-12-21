@@ -17,7 +17,7 @@ public sealed class MixedProbe : Plugin
         generation = 1 + (File.Exists(log) ? File.ReadLines(log).Count(row =>
             row.EndsWith("\tenable", StringComparison.Ordinal)) : 0);
         Mark("enable");
-        _ = Events.WaitingForPlayersEntered(ev =>
+        _ = Events.Server.WaitingForPlayersEntered(ev =>
         {
             CheckLease(false);
             if (!TryPostToOwner(() =>

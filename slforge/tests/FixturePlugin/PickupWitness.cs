@@ -11,7 +11,7 @@ public abstract class PickupWitnessBase : Plugin
     public override void OnEnabled()
     {
         ownerThread = Environment.CurrentManagedThreadId;
-        Events.ItemPickedUp(ObserveTyped);
+        Events.Inventory.ItemPickedUp(ObserveTyped);
         Emit("enable", "");
     }
 

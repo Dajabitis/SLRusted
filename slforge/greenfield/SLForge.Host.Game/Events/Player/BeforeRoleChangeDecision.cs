@@ -23,7 +23,7 @@ public sealed partial class GameNotifications
         {
             ActivePlugin<Plugin> item = active[i];
             var plugin = item.Instance;
-            if (!plugin.HasBeforeRoleSubscribers) continue;
+            if (!plugin.EventChannels.HasBeforeRoleSubscribers) continue;
             var args = new BeforeRoleChangeEvent(actor.ConnectionId, actor.NetId, actor.PlayerId,
                 actor.Incarnation, snapshot.PreviousRole, (RoleTypeId)staged.NewRole,
                 RoleSpawnFlagsWire.FromWireByte((byte)staged.SpawnFlags), snapshot.Reason, staged.Cancelled != 0);

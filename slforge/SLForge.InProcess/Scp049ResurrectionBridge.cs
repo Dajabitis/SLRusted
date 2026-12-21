@@ -52,12 +52,12 @@ sealed unsafe partial class PluginManager
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasScp049ResurrectionSubscribers) continue;
+                if (!item.Instance.EventChannels.Scp049ResurrectionCompletedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
-                        item.Instance.DispatchScp049ResurrectionTyped(args);
+                        item.Instance.EventChannels.Scp049ResurrectionCompletedChannel.Publish(args);
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} SCP-049 resurrection: {error}"); }
                 finally { Measure(id, "scp049_resurrection_completed", started); }

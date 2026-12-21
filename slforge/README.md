@@ -17,7 +17,7 @@ a server restart.
 
 1. Start with [AimCounterPlugin](examples/AimCounterPlugin) - the minimal example
    that works on the current Greenfield host with default event offers. It uses a
-   typed `Events.FirearmAdsChanged` subscription and no live gameplay API:
+   typed `Events.Firearm.FirearmAdsChanged` subscription and no live gameplay API:
 
    ```csharp
    using SLForge.SDK.Events;
@@ -31,7 +31,7 @@ a server restart.
 
        public override void OnEnabled()
        {
-           Events.FirearmAdsChanged(CountAimStart);
+           Events.Firearm.FirearmAdsChanged(CountAimStart);
        }
 
        private void CountAimStart(FirearmAdsChangedEvent change)
@@ -91,23 +91,23 @@ Inside `OnEnabled` (or `OnPluginEnabled` for a configured plugin), subscribe on
 task is needed. Events are subscribed **only** through typed `Events.*` methods:
 
 ```csharp
-Events.ItemPickedUp(item => Log.Debug($"Picked up item {item.Serial}."));
-Events.PlayerHealed(heal => Log.Debug($"Gained {heal.Amount} health."));
+Events.Inventory.ItemPickedUp(item => Log.Debug($"Picked up item {item.Serial}."));
+Events.Player.Healed(heal => Log.Debug($"Gained {heal.Amount} health."));
 
-Events.ItemUse.Started(use => Log.Debug($"Started using {use.ItemType}."));
-Events.ItemUse.Completed(use => Log.Debug($"Completed use of {use.ItemType}."));
-Events.Reload.Completed(reload => Log.Debug("Reload completed."));
+Events.Inventory.ItemUseStarted(use => Log.Debug($"Started using {use.ItemType}."));
+Events.Inventory.ItemUseCompleted(use => Log.Debug($"Completed use of {use.ItemType}."));
+Events.Firearm.ReloadCompleted(reload => Log.Debug("Reload completed."));
 ```
 
-- Direct typed methods exist for every supported event (`Events.RoleChanged`,
-  `Events.PlayerHealed`, `Events.EffectStateChanged`, `Events.ConnectionOpened`,
-  `Events.ConnectionClosed`, `Events.PlayerHandcuffed`, `Events.IntercomUsageStarted`,
-  `Events.CustomEffectApplied`, `Events.RoundStarted`, `Events.FirearmAdsChanged`, ...).
-- Item use is grouped under `Events.ItemUse.Started/Activated/Completed/Cancelled`;
-  reloads under `Events.Reload.Started/Completed/Cancelled`.
+- Direct typed methods exist for every supported event (`Events.Player.RoleChanged`,
+  `Events.Player.Healed`, `Events.Effect.EffectStateChanged`, `Events.Server.ConnectionOpened`,
+  `Events.Server.ConnectionClosed`, `Events.Player.Handcuffed`, `Events.Communication.IntercomUsageStarted`,
+  `Events.Effect.CustomEffectApplied`, `Events.Server.RoundStarted`, `Events.Firearm.FirearmAdsChanged`, ...).
+- Item use is grouped under `Events.Inventory.ItemUseStarted/Activated/Completed/Cancelled`;
+  reloads under `Events.Firearm.ReloadStarted/Completed/Cancelled`.
 - On **Named**, `Events.Player.Joined` can deliver a live `Player` at the next safe
   owner phase if the same player is still present. It does not guarantee a playable
-  role or free inventory slot. On Greenfield, the optional `Events.PlayerJoined`
+  role or free inventory slot. On Greenfield, the optional `Events.Player.JoinedSnapshot`
   notification carries identity data, not a live `Player`. Unload removes subscriptions.
 - Higher priorities run first within one plugin; equal priorities keep registration
   order. Keep the returned `IDisposable` only to remove that one registration early
@@ -121,9 +121,8 @@ Events.Reload.Completed(reload => Log.Debug("Reload completed."));
 ### Staged decision events
 
 Damage (and role-change, connection-opening and custom-effect application) are staged
-decisions, not notifications. `Events.Player.Hurting` and `Events.BeforeDamage` both
-accept `Action<BeforeDamageEvent>` and the optional `priority`; they register on the
-same staged channel.
+decisions, not notifications. `Events.Player.Hurting` accepts `Action<BeforeDamageEvent>`
+and an optional `priority`.
 
 ```csharp
 Events.Player.Hurting(ev =>
@@ -144,8 +143,8 @@ damage hook: a protected hit never reaches `Hurting`.
 
 | Need | Use | Contract |
 |---|---|---|
-| Observe ADS, pickups, drops or healing without live APIs | `Events.FirearmAdsChanged`, `Events.ItemPickedUp`, `Events.ItemDropped`, `Events.PlayerHealed` | Delivered by default on both Named and Greenfield. Read-only observation after the committed change. A pickup is a completed transfer, not every inventory insertion; a heal's `Amount` is the actual gain after clamping. |
-| Observe item use, reload, round, warhead, effect/connection state, handcuff, intercom or custom-effect post events | Typed `Events.*` / grouped `Events.ItemUse.*`, `Events.Reload.*` | Named reference host delivers its supported events; Greenfield offers these cohorts only when the matching `SLFORGE_PRIVATE_*` flag is enabled on both sides (see [capability matrix](../docs/SLFORGE-CURRENT.md#5-host-capability-matrix)). |
+| Observe ADS, pickups, drops or healing without live APIs | `Events.Firearm.FirearmAdsChanged`, `Events.Inventory.ItemPickedUp`, `Events.Inventory.ItemDropped`, `Events.Player.Healed` | Delivered by default on both Named and Greenfield. Read-only observation after the committed change. A pickup is a completed transfer, not every inventory insertion; a heal's `Amount` is the actual gain after clamping. |
+| Observe item use, reload, round, warhead, effect/connection state, handcuff, intercom or custom-effect post events | Typed `Events.*` / grouped `Events.Inventory.ItemUse*`, `Events.Firearm.Reload*` | Named reference host delivers its supported events; Greenfield offers these cohorts only when the matching `SLFORGE_PRIVATE_*` flag is enabled on both sides (see [capability matrix](../docs/SLFORGE-CURRENT.md#5-host-capability-matrix)). |
 | Read world state on current Greenfield | `Context.GameReads.ReadPlayerRoster()`, `Context.GameReads.CaptureMap()`, `Context.PlayerViews.TryGetEffectiveViewPosition(...)` | Owner work callbacks only (`OnServerReady`, `RunOnce`/`RunEvery`, `RunOnServerAsync`, `TryPostToOwner`); check `HasPlayerRoster` / `HasMap` first; reads during `OnEnabled` are rejected. Values are copied snapshots. |
 | A live player or map mutation | `Events.Player.Joined`, `Player.List`, `player.Broadcast`, `player.Inventory`, `Server.Broadcast`, `Map.*`, custom items/effects, patches | **Named reference host only today.** Greenfield does not yet provide live-player resolution or mutating gameplay APIs. |
 | Change or cancel pending damage | `Events.Player.Hurting` | Synchronous staged decision; Named always, Greenfield only with `SLFORGE_PRIVATE_BEFORE_DAMAGE=1`. |

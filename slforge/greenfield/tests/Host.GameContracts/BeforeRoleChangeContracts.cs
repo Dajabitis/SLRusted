@@ -247,7 +247,7 @@ public sealed class BeforeRoleChangeMutator : Plugin
 {
     public override void OnEnabled()
     {
-        Events.BeforeRoleChange(args =>
+        Events.Player.ChangingRole(args =>
         {
             if (args.ChangeReason == "veto") args.Cancel();
             else if (args.ChangeReason.Length != 0)
@@ -256,7 +256,7 @@ public sealed class BeforeRoleChangeMutator : Plugin
                 args.SpawnFlags = RoleSpawnFlags.All;
             }
         }, priority: 10);
-        Events.BeforeRoleChange(args =>
+        Events.Player.ChangingRole(args =>
         {
             if (args.ChangeReason.Length == 0) return;
             args.NewRole = (RoleTypeId)128;
@@ -272,7 +272,7 @@ public sealed class BeforeRoleChangeObserver : Plugin
     public BeforeRoleChangeEvent? Retained { get; private set; }
     public string? Resolver { get; private set; }
 
-    public override void OnEnabled() => Events.BeforeRoleChange(args =>
+    public override void OnEnabled() => Events.Player.ChangingRole(args =>
     {
         string tryResult, getResult;
         try { tryResult = args.TryGetPlayer(out _).ToString(); }

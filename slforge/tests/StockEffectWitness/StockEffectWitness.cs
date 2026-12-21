@@ -36,7 +36,7 @@ public sealed class StockEffectWitness : StockEffectLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.EffectStateChanged(v =>
+        Events.Effect.EffectStateChanged(v =>
         {
             first ??= v;
             Record("typed", v);

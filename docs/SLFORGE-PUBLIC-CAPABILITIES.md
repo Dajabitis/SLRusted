@@ -173,7 +173,7 @@ subscribers, and a delayed callback is skipped if its scene was replaced.
 Check `game.round()` if the callback also requires the round not to have
 started at delivery.
 
-Managed plugins can subscribe with Events.WaitingForPlayersEntered to receive
+Managed plugins can subscribe with Events.Server.WaitingForPlayersEntered to receive
 the same committed event's UInt64 SceneId. It is an observation, not a Unity
 object handle or a veto. On the managed path the callback observes the commit
 synchronously; post subsequent owner work if needed and check the target scene

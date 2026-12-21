@@ -306,8 +306,9 @@ public sealed class BeforeDamageEvent : ICancellableEvent
     double amount;
     // The immutable identities already carry connection/player IDs. Store
     // only the missing scalars; reading Player needs no allocation or FFI.
-    readonly RoleTypeId role;
-    readonly bool scp, god;
+    private readonly RoleTypeId role;
+    private readonly bool scp;
+    private readonly bool god;
     public DamagePlayerSnapshot Player => new(VictimIdentity.PlayerId, new(role, scp), god);
     public bool IsInstantKill => amount == -1;
     /// <summary>Cancellation is sticky. Setting true cannot undo a prior handler's decision.</summary>
@@ -378,7 +379,7 @@ public sealed class BeforeDamageEvent : ICancellableEvent
         IsCancelled = cancelled;
     }
 
-    static void ValidateDamage(double damage)
+    private static void ValidateDamage(double damage)
     {
         if (!double.IsFinite(damage) || damage < 0 || damage > MaxDamage)
             throw new ArgumentOutOfRangeException(nameof(damage),

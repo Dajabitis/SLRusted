@@ -32,7 +32,7 @@ public abstract class LocalObservationProbe : Plugin
 
 public sealed class LandlineObservationProbe : LocalObservationProbe
 {
-    protected override void Subscribe() => Events.LandlineUsed(value =>
+    protected override void Subscribe() => Events.Communication.LandlineUsed(value =>
     {
         var actor = Identity(value.ConnectionId, value.NetId, value.PlayerId, value.PlayerIncarnation);
         Write(FormattableString.Invariant($"typed;42;{actor};{value.PhoneNetId};{(int)value.State}"));

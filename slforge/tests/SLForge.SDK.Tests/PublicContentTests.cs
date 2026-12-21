@@ -65,31 +65,31 @@ internal static unsafe partial class Program
 
         ItemUseCompletedEvent Used(ulong typeGeneration, ulong incarnation = 7) => new(ConnectionId, NetId, PlayerId, incarnation,
             item.Serial, ItemTypeId.Medkit, itemType.Id, "dose:13", item.Generation, typeGeneration);
-        probe.DispatchItemUseCompletedTyped(Used(itemType.Generation + 1));
-        probe.DispatchItemUseCompletedTyped(new(ConnectionId, NetId, PlayerId, 7, item.Serial, ItemTypeId.Medkit));
+        probe.EventChannels.ItemUse.CompletedChannel.Publish(Used(itemType.Generation + 1));
+        probe.EventChannels.ItemUse.CompletedChannel.Publish(new(ConnectionId, NetId, PlayerId, 7, item.Serial, ItemTypeId.Medkit));
         Check(!probe.OwnerWork.HasPending, "ignore stale and vanilla uses with the same serial");
         var observed = probe.Observe();
-        probe.DispatchItemUseCompletedTyped(Used(itemType.Generation, 0));
+        probe.EventChannels.ItemUse.CompletedChannel.Publish(Used(itemType.Generation, 0));
         Check(!probe.OwnerWork.HasPending, "incomplete item identity cannot fall back to connection lookup");
-        probe.DispatchItemUseCompletedTyped(Used(itemType.Generation));
+        probe.EventChannels.ItemUse.CompletedChannel.Publish(Used(itemType.Generation));
         Check(probe.Calls.Count == 0, "item callbacks deferred");
         observed.Dispose();
         item.Destroy();
         Drain();
         Check(probe.Calls.SequenceEqual(["item:dose:13"]), "consumed item state and disposed observer");
         // Even a same-role replacement rotates the native player incarnation (now 7).
-        probe.DispatchItemUseCompletedTyped(Used(itemType.Generation, 6));
+        probe.EventChannels.ItemUse.CompletedChannel.Publish(Used(itemType.Generation, 6));
         Drain();
         Check(probe.Calls.Count == 1, "same-role replacement discards pending item callback");
-        probe.DispatchItemUseCompletedTyped(Used(itemType.Generation));
+        probe.EventChannels.ItemUse.CompletedChannel.Publish(Used(itemType.Generation));
         playerPresent = false;
         try { Drain(); }
         finally { playerPresent = true; }
         Check(probe.Calls.Count == 1, "disconnect discards a pending item callback");
-        probe.DispatchItemUseCompletedTyped(Used(itemType.Generation));
+        probe.EventChannels.ItemUse.CompletedChannel.Publish(Used(itemType.Generation));
         Check(itemType.Unregister(), "unregister typed item");
         Drain();
-        Check(probe.Calls.Count == 1 && !probe.HasItemUseCompletedSubscribers,
+        Check(probe.Calls.Count == 1 && !probe.EventChannels.ItemUse.CompletedChannel.HasSubscribers,
             "no pending item callback or interest after type retirement");
         probe.Calls.Clear();
 
@@ -112,37 +112,37 @@ internal static unsafe partial class Program
             effectType.Id, instance.Generation, 3, 2);
         var tick = new CustomEffectTickedEvent(ConnectionId, NetId, PlayerId, 7,
             effectType.Id, instance.Generation, 3, 1);
-        probe.DispatchCustomEffectAppliedTyped(new(ConnectionId, NetId, PlayerId, 0,
+        probe.EventChannels.CustomEffectAppliedChannel.Publish(new(ConnectionId, NetId, PlayerId, 0,
             effectType.Id, instance.Generation, 3, 2));
         Check(!probe.OwnerWork.HasPending, "incomplete effect identity cannot start a behavior");
-        probe.DispatchCustomEffectAppliedTyped(new(ConnectionId, NetId, PlayerId, 6,
+        probe.EventChannels.CustomEffectAppliedChannel.Publish(new(ConnectionId, NetId, PlayerId, 6,
             effectType.Id, instance.Generation, 3, 2));
         Drain();
         Check(probe.Calls.Count == 0, "effect from a previous incarnation cannot start");
 
         // A failed owner admission must not leave a phantom behavior receiving future ticks.
         for (int i = 0; i < 64; i++) probe.OwnerWork.Post(static () => { });
-        probe.DispatchCustomEffectAppliedTyped(start);
+        probe.EventChannels.CustomEffectAppliedChannel.Publish(start);
         Drain();
-        probe.DispatchCustomEffectTickedTyped(tick);
+        probe.EventChannels.CustomEffectTickedChannel.Publish(tick);
         Check(!probe.OwnerWork.HasPending, "queue rejection retires pending behavior");
         probe.RejectStart = true;
-        probe.DispatchCustomEffectAppliedTyped(start);
+        probe.EventChannels.CustomEffectAppliedChannel.Publish(start);
         Check(probe.OwnerWork.DrainOne(out var error) && error is InvalidOperationException,
             "setup error reaches owner drain");
-        probe.DispatchCustomEffectTickedTyped(tick);
+        probe.EventChannels.CustomEffectTickedChannel.Publish(tick);
         Check(!probe.OwnerWork.HasPending, "no ticking a partially initialized object");
         probe.RejectStart = false;
-        probe.DispatchCustomEffectAppliedTyped(start);
+        probe.EventChannels.CustomEffectAppliedChannel.Publish(start);
         Drain();
-        probe.DispatchCustomEffectTickedTyped(tick);
-        probe.DispatchCustomEffectTickedTyped(tick);
+        probe.EventChannels.CustomEffectTickedChannel.Publish(tick);
+        probe.EventChannels.CustomEffectTickedChannel.Publish(tick);
         Drain();
         Check(probe.Calls.SequenceEqual(["start:stack", "tick:1:3", "tick:2:3"]),
             "one managed state object across ticks");
-        probe.DispatchCustomEffectTickedTyped(tick);
+        probe.EventChannels.CustomEffectTickedChannel.Publish(tick);
         Check(player.Effects.Remove<ProbeEffect>() == 1 && !player.Effects.Has<ProbeEffect>(), "remove typed stack");
-        probe.DispatchCustomEffectRemovedTyped(new(ConnectionId, NetId, PlayerId, 7, effectType.Id,
+        probe.EventChannels.CustomEffectRemovedChannel.Publish(new(ConnectionId, NetId, PlayerId, 7, effectType.Id,
             instance.Generation, CustomEffectRemovedCause.Manual));
         Drain();
         Check(probe.Calls.Count == 4 && probe.Calls.Last() == "end:Manual" && probe.RemovedCanReachPlayer == true,
@@ -150,22 +150,22 @@ internal static unsafe partial class Program
 
         void ExpireBeforeDrain()
         {
-            probe.DispatchCustomEffectTickedTyped(tick);
-            probe.DispatchCustomEffectTickedTyped(new(ConnectionId, NetId, PlayerId, 7,
+            probe.EventChannels.CustomEffectTickedChannel.Publish(tick);
+            probe.EventChannels.CustomEffectTickedChannel.Publish(new(ConnectionId, NetId, PlayerId, 7,
                 effectType.Id, instance.Generation, 3, 0));
             instance.Remove();
-            probe.DispatchCustomEffectRemovedTyped(new(ConnectionId, NetId, PlayerId, 7,
+            probe.EventChannels.CustomEffectRemovedChannel.Publish(new(ConnectionId, NetId, PlayerId, 7,
                 effectType.Id, instance.Generation, CustomEffectRemovedCause.Expired));
         }
 
         probe.Calls.Clear();
         instance = player.Effects.Apply<ProbeEffect>(duration: 2, intensity: 3, state: "early");
-        probe.DispatchCustomEffectAppliedTyped(start);
+        probe.EventChannels.CustomEffectAppliedChannel.Publish(start);
         ExpireBeforeDrain();
         Drain();
         Check(probe.Calls.Count == 0, "expired before first drain: no behavior was started");
         instance = player.Effects.Apply<ProbeEffect>(duration: 2, intensity: 3, state: "late");
-        probe.DispatchCustomEffectAppliedTyped(start);
+        probe.EventChannels.CustomEffectAppliedChannel.Publish(start);
         Drain();
         ExpireBeforeDrain();
         Drain();
@@ -173,7 +173,7 @@ internal static unsafe partial class Program
             "expiry retains accepted ticks after setup, including the final tick, in order");
 
         instance = player.Effects.Apply<ProbeEffect>(duration: 2, intensity: 3, state: "old");
-        probe.DispatchCustomEffectAppliedTyped(start);
+        probe.EventChannels.CustomEffectAppliedChannel.Publish(start);
         Drain();
         ExpireBeforeDrain();
         playerGeneration++;
@@ -183,26 +183,26 @@ internal static unsafe partial class Program
         Check(probe.RemovedCanReachPlayer == false, "deferred removal cannot address a new life on the same connection");
 
         instance = player.Effects.Apply<ProbeEffect>(duration: 2, intensity: 3, state: "previous-role");
-        probe.DispatchCustomEffectAppliedTyped(start);
+        probe.EventChannels.CustomEffectAppliedChannel.Publish(start);
         Drain();
         instance.Remove();
-        probe.DispatchCustomEffectRemovedTyped(new(ConnectionId, NetId, PlayerId, 7, effectType.Id,
+        probe.EventChannels.CustomEffectRemovedChannel.Publish(new(ConnectionId, NetId, PlayerId, 7, effectType.Id,
             instance.Generation, CustomEffectRemovedCause.RoleChanged));
         Drain();
         Check(probe.Calls.Last() == "end:RoleChanged" && probe.RemovedCanReachPlayer == false,
             "a stale role on the same connection cannot receive a removal broadcast");
         probe.Calls.Clear();
         instance = player.Effects.Apply<ProbeEffect>(duration: 2, intensity: 3, state: "unregistered");
-        probe.DispatchCustomEffectAppliedTyped(start);
+        probe.EventChannels.CustomEffectAppliedChannel.Publish(start);
         Drain();
-        probe.DispatchCustomEffectTickedTyped(tick);
+        probe.EventChannels.CustomEffectTickedChannel.Publish(tick);
         instance.Remove();
         effectType.Dispose();
         Drain();
         Check(probe.Calls.SequenceEqual(["start:unregistered"]),
             "registration retirement suppresses pending ticks even without a removal notification");
-        Check(!probe.HasCustomEffectAppliedSubscribers && !probe.HasCustomEffectRemovedSubscribers
-            && !probe.HasCustomEffectTickedSubscribers, "no interest after last typed effect disposed");
+        Check(!probe.EventChannels.CustomEffectAppliedChannel.HasSubscribers && !probe.EventChannels.CustomEffectRemovedChannel.HasSubscribers
+            && !probe.EventChannels.CustomEffectTickedChannel.HasSubscribers, "no interest after last typed effect disposed");
         probe.ClearEventSubscriptions();
         probe.ClearCustomItemRegistrations();
         probe.ClearCustomEffectRegistrations();

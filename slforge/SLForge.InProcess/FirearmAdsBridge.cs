@@ -48,12 +48,12 @@ sealed unsafe partial class PluginManager
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Instance.HasFirearmAdsSubscribers) continue;
+                if (!item.Instance.EventChannels.FirearmAdsChangedChannel.HasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
-                        item.Instance.DispatchFirearmAdsChangedTyped(args ??=
+                        item.Instance.EventChannels.FirearmAdsChangedChannel.Publish(args ??=
                             new FirearmAdsChangedEvent(value.Identity, value.Serial, value.ItemType, value.Aimed != 0));
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} firearm ADS: {error}"); }

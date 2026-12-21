@@ -20,7 +20,7 @@ public sealed partial class GameNotifications
         for (int i = 0, count = active.Count; i < count; i++)
         {
             ActivePlugin<Plugin> item = active[i];
-            if (!item.Instance.HasCustomEffectTickedSubscribers) continue;
+            if (!item.Instance.EventChannels.CustomEffectTickedChannel.HasSubscribers) continue;
             if (payload is null)
             {
                 // Both the native span and the roster lease are synchronous.
@@ -35,7 +35,7 @@ public sealed partial class GameNotifications
             try
             {
                 SlForgeNative.SubscriptionTag = item.Owner;
-                item.Instance.DispatchCustomEffectTickedTyped(payload);
+                item.Instance.EventChannels.CustomEffectTickedChannel.Publish(payload);
             }
             catch (Exception error)
             {

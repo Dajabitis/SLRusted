@@ -9,8 +9,8 @@ public class WaveSpawnedNamedWitness : Plugin
     {
         logPath = Environment.GetEnvironmentVariable("SLFORGE_WAVE_SPAWNED_LOG")
             ?? throw new InvalidOperationException("Missing witness path.");
-        Events.RoleChanged(value => Mark("typed;" + Role(value)));
-        if (ObserveWave) Events.WaveSpawned(value => Mark("typed;" + Wave(value)));
+        Events.Player.RoleChanged(value => Mark("typed;" + Role(value)));
+        if (ObserveWave) Events.Server.WaveSpawned(value => Mark("typed;" + Wave(value)));
         Mark("enable");
     }
 

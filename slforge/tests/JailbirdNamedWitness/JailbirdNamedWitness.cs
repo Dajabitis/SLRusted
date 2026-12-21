@@ -42,7 +42,7 @@ public sealed class JailbirdActiveProbe : JailbirdNamedProbe
 {
     protected override void Subscribe()
     {
-        Events.JailbirdAttacked(value =>
+        Events.Inventory.JailbirdAttacked(value =>
         {
             var identity = value.IncarnationIdentity;
             if (identity.ConnectionId != value.ConnectionId || identity.NetId != value.NetId ||
@@ -52,7 +52,7 @@ public sealed class JailbirdActiveProbe : JailbirdNamedProbe
             Write(FormattableString.Invariant(
                 $"typed;66;{actor};{value.Serial};{(value.Charged ? 1 : 0)};{(value.HitPlayer ? 1 : 0)};{DamageBits(value.Damage)}"));
         });
-        Events.JailbirdExploded(value =>
+        Events.Inventory.JailbirdExploded(value =>
         {
             var identity = value.IncarnationIdentity;
             if (identity.ConnectionId != value.ConnectionId || identity.NetId != value.NetId ||

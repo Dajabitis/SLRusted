@@ -30,15 +30,15 @@ public sealed class MedkitPulsePlugin : Plugin
     public override void OnEnabled()
     {
         Patches.Medkit.OnActivation(Decide);
-        Events.ItemUse.Started(Started);
-        Events.ItemUse.Completed(Completed);
-        Events.ItemUse.Cancelled(Cancelled);
-        Events.RoundRestarted(_ => Clear());
-        Events.PlayerLeaving(e =>
+        Events.Inventory.ItemUseStarted(Started);
+        Events.Inventory.ItemUseCompleted(Completed);
+        Events.Inventory.ItemUseCancelled(Cancelled);
+        Events.Server.RoundRestarted(_ => Clear());
+        Events.Player.Leaving(e =>
         {
             if (lease?.Patient == e.IncarnationIdentity) Clear();
         });
-        Events.RoleChanged(e =>
+        Events.Player.RoleChanged(e =>
         {
             if (lease is { } current && current.Patient.ConnectionId == e.ConnectionId &&
                 current.Patient.Incarnation != e.PlayerIncarnation) Clear();

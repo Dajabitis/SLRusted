@@ -104,9 +104,9 @@ public sealed class FacilityPropCodecProbe : Plugin
 
     public override void OnEnabled()
     {
-        Events.AdminToyInteracted(evt => rows.Add(FormattableString.Invariant(
+        Events.Facility.AdminToyInteracted(evt => rows.Add(FormattableString.Invariant(
             $"toy;{evt.ConnectionId};{evt.NetId};{evt.PlayerId};{evt.PlayerIncarnation};{evt.ToyNetId};{evt.ColliderId};{(evt.Permitted ? 1 : 0)};{(evt.Destroyed ? 1 : 0)}")));
-        Events.AudioLogPlaybackStarted(evt => rows.Add(FormattableString.Invariant($"audio;{evt.AudioLogNetId}")));
+        Events.Facility.AudioLogPlaybackStarted(evt => rows.Add(FormattableString.Invariant($"audio;{evt.AudioLogNetId}")));
     }
 
     public string[] Observe() => rows.ToArray();

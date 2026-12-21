@@ -15,6 +15,11 @@ internal static unsafe partial class Program
 {
     private static void Main(string[] args)
     {
+        if (args is ["--shared-contracts", var root, var fixture, var contract])
+        {
+            SharedContractTests.Run(root, fixture, contract);
+            return;
+        }
         if (args is ["--production-startup", ..])
         {
             try { ProductionStartupContracts.Run(args); }
@@ -256,7 +261,7 @@ public sealed class AdsProbe : Plugin
 
     public override void OnEnabled()
     {
-        subscription = Events.FirearmAdsChanged(value =>
+        subscription = Events.Firearm.FirearmAdsChanged(value =>
         {
             var player = value.Player;
             Receipt = FormattableString.Invariant($"{player.ConnectionId}/{player.NetId}/{player.PlayerId}/{player.Incarnation:x16}/{value.Serial}/{value.ItemType}/{value.Aimed}");

@@ -9,7 +9,7 @@ public sealed class InventoryLoadoutPlugin : Plugin
     public override void OnEnabled()
     {
         Events.Player.Joined(joined => Report(joined.Player));
-        Events.ItemPickedUp(pickedUp =>
+        Events.Inventory.ItemPickedUp(pickedUp =>
         {
             var identity = pickedUp.IncarnationIdentity;
             TryPostToOwner(() =>

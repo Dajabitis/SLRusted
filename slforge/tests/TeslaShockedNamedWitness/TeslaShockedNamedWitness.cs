@@ -32,7 +32,7 @@ public sealed class TeslaShockedNamedWitness : TeslaShockedNamedLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.TeslaShocked(v => Record(v));
+        Events.Facility.TeslaShocked(v => Record(v));
     }
 
     private void Record(TeslaShockedEvent v) =>

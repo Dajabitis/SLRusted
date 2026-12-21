@@ -7,14 +7,14 @@ internal static unsafe partial class Program
         var scope = new PluginEventSubscriptions(static _ => throw new InvalidOperationException("Unexpected owner work"));
         var received = new List<(string Observer, bool Died, bool ItemUse)>();
         scope.DamageInterestChanged = () => received.Add(("first", scope.PlayerDiedChannel.HasSubscribers, scope.ItemUse.HasSubscribers));
-        var ungated = scope.RoleChanged(static _ => { });
-        var ordinary = scope.PlayerDied(static _ => { });
+        var ungated = scope.Player.RoleChanged(static _ => { });
+        var ordinary = scope.Player.Died(static _ => { });
 
         Check(received.SequenceEqual(new[] { ("first", true, false) }),
             "ungated registration stays silent; ordinary interest sees the published snapshot");
 
         scope.DamageInterestChanged = () => received.Add(("second", scope.PlayerDiedChannel.HasSubscribers, scope.ItemUse.HasSubscribers));
-        var grouped = scope.ItemUse.Started(static _ => { });
+        var grouped = scope.Inventory.ItemUseStarted(static _ => { });
         ordinary.Dispose();
         ungated.Dispose();
         Check(received.SequenceEqual(new[] { ("first", true, false), ("second", true, true), ("second", false, true) }),

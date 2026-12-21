@@ -13,9 +13,9 @@ public sealed class Scp914PostWitness : Plugin
         file = Environment.GetEnvironmentVariable("SLFORGE_SCP914_POST_LOG")
             ?? throw new InvalidOperationException("Missing witness path.");
         owner = Environment.CurrentManagedThreadId;
-        Events.Scp914Activated(v => Activated("typed", v));
-        Events.Scp914KnobChanged(v => Knob("typed", v));
-        Events.Scp914CycleCompleted(v => Completed("typed", v));
+        Events.Scp.Scp914Activated(v => Activated("typed", v));
+        Events.Scp.Scp914KnobChanged(v => Knob("typed", v));
+        Events.Scp.Scp914CycleCompleted(v => Completed("typed", v));
         Append("enable");
     }
 
