@@ -44,6 +44,7 @@ internal sealed class ManagedEventOwner
     internal bool RoundCohortEnabled => installedHost?.RoundCohortEnabled == true;
     internal bool ArrivalEnabled => installedHost?.ArrivalEnabled == true;
     internal bool Scp914PostEnabled => installedHost?.Scp914PostEnabled == true;
+    internal bool VoiceObservationsEnabled => installedHost?.VoiceObservationsEnabled == true;
     internal bool RoundObservationsEnabled => installedHost?.RoundObservationsEnabled == true;
     internal bool PlayerTransitionsEnabled => installedHost?.PlayerTransitionsEnabled == true;
     internal bool SessionObservationsEnabled => installedHost?.SessionObservationsEnabled == true;

@@ -675,6 +675,31 @@ fn project_player_joined(event: &sl_plugin_api::PlayerJoined) -> wire::PlayerIde
     }
 }
 
+fn voice_actor(connection_id: i32, net_id: u32, player_id: i32, incarnation: u64) -> wire::PlayerIdentityV1 {
+    wire::PlayerIdentityV1 { connection_id, net_id, player_id, reserved: 0, incarnation }
+}
+
+fn project_voice_channel_changed(event: &sl_plugin_api::VoiceChannelChanged) -> wire::VoiceChannelChangedPostV1 {
+    wire::VoiceChannelChangedPostV1 {
+        actor: voice_actor(event.connection_id, event.net_id, event.player_id, event.player_incarnation),
+        channel: event.channel,
+        reserved_tail: 0,
+    }
+}
+
+fn project_mute_flags_changed(event: &sl_plugin_api::MuteFlagsChanged) -> wire::MuteFlagsChangedPostV1 {
+    wire::MuteFlagsChangedPostV1 {
+        actor: voice_actor(event.connection_id, event.net_id, event.player_id, event.player_incarnation),
+        flags: event.flags,
+        reserved_tail: 0,
+    }
+}
+
+fn project_voice_started_transmitting(event: &sl_plugin_api::VoiceStartedTransmitting) -> wire::PlayerIdentityV1 {
+    voice_actor(event.connection_id, event.net_id, event.player_id, event.player_incarnation)
+}
+
+
 fn project_wave_spawned(event: &sl_plugin_api::WaveSpawned) -> wire::WaveSpawnedPostV1 {
     wire::WaveSpawnedPostV1 { wave: event.wave, spawned: event.spawned }
 }

@@ -354,6 +354,14 @@ internal struct LockerToggled
     [FieldOffset(36)] internal int Opened;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct MuteFlagsChangedPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal int Flags;
+    [FieldOffset(28)] internal uint ReservedTail;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 52)]
 internal struct PickupRow
 {
@@ -574,6 +582,14 @@ internal struct Vec4f
     [FieldOffset(12)] internal float W;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct VoiceChannelChangedPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal int Channel;
+    [FieldOffset(28)] internal uint ReservedTail;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 8)]
 internal struct WaitingForPlayersEnteredV1
 {
@@ -684,6 +700,9 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, WaveSpawnedPostV1*, int> WaveSpawned;
     internal delegate* unmanaged[Cdecl]<nint, RoundRestartRequestedPostV1*, int> RoundRestartRequested;
     internal delegate* unmanaged[Cdecl]<nint, WaitingForPlayersEnteredV1*, int> WaitingForPlayersEntered;
+    internal delegate* unmanaged[Cdecl]<nint, VoiceChannelChangedPostV1*, int> VoiceChannelChanged;
+    internal delegate* unmanaged[Cdecl]<nint, MuteFlagsChangedPostV1*, int> MuteFlagsChanged;
+    internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> VoiceStartedTransmitting;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

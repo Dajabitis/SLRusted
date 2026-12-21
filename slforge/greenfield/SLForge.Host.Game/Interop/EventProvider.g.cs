@@ -71,7 +71,19 @@ internal static unsafe class EventProvider
         WaveSpawned = &GameIngress.WaveSpawned,
         RoundRestartRequested = &GameIngress.RoundRestartRequested,
         WaitingForPlayersEntered = &GameIngress.WaitingForPlayersEntered,
+        VoiceChannelChanged = &GameIngress.VoiceChannelChanged,
+        MuteFlagsChanged = &GameIngress.MuteFlagsChanged,
+        VoiceStartedTransmitting = &GameIngress.VoiceStartedTransmitting,
     };
+
+    internal static nuint OfferVoiceObservations(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 528) return 528;
+        events.VoiceChannelChanged = null;
+        events.MuteFlagsChanged = null;
+        events.VoiceStartedTransmitting = null;
+        return 0;
+    }
 
     internal static nuint OfferRoundObservations(ref Events events, bool enabled, nuint capacity)
     {
