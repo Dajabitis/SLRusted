@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SLForge.SDK">
+      <HintPath>$(Scp049ResurrectionNamedSdkAssembly)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequirePinnedScp049ResurrectionNamedSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(Scp049ResurrectionNamedSdkAssembly)' == '' or !Exists('$(Scp049ResurrectionNamedSdkAssembly)')"
+           Text="Scp049ResurrectionNamedSdkAssembly must be the exact Named SDK2 assembly." />
+  </Target>
+</Project>
