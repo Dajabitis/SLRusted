@@ -54,9 +54,14 @@ internal static unsafe partial class EmptyRosterContracts
                     var offer = (Events*)(storage + 1);
                     if (full)
                     {
-                        Check(offer->JailbirdAttacked != null && offer->JailbirdExploded != null &&
-                            offer->MicroHidExploded != null && offer->MicroHidWindDown != null,
-                            "All four typed stock item delegates must be offered together");
+                        // Nonzero is not proof of a callable entry, especially for
+                        // four slots with different pointee extents. Pin trusted
+                        // Cdecl entry addresses before calling an advertised slot.
+                        Check((nint)offer->JailbirdAttacked == (nint)attack &&
+                            (nint)offer->JailbirdExploded == (nint)bird &&
+                            (nint)offer->MicroHidExploded == (nint)hid &&
+                            (nint)offer->MicroHidWindDown == (nint)wind,
+                            "All four stock item slots must match the exact expected Cdecl entries");
                         Check((offer->BeforeRoleChange != null) == priorEnabled, "Stock item cross-enabled role decision");
                     }
                     for (int i = 0; i < 8; i++) Check(sentinel[i] == 0xB9, "Write before output");
