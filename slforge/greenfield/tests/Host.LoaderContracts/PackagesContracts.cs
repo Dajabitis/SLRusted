@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using SLForge.Host.Loader;
@@ -18,8 +19,9 @@ internal static class PackagesContracts
             string data = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
             string dependencies = Directory.CreateDirectory(Path.Combine(root, "dependencies")).FullName;
             string package = Directory.CreateDirectory(Path.Combine(plugins, "old-v1")).FullName;
-            File.WriteAllText(Path.Combine(package, "plugin.json"),
-                "{\"id\":\"old.v1\",\"apiVersion\":1,\"entryAssembly\":\"OldV1.dll\",\"entryType\":\"OldV1\"}");
+            byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(
+                new { id = "old.v1", apiVersion = 1, entryAssembly = "OldV1.dll", entryType = "OldV1" });
+            File.WriteAllBytes(Path.Combine(package, "plugin.json"), manifest);
             string json = "[{\"plugins\":" + JsonSerializer.Serialize(plugins) +
                 ",\"configs\":" + JsonSerializer.Serialize(configs) +
                 ",\"data\":" + JsonSerializer.Serialize(data) +
@@ -35,7 +37,11 @@ internal static class PackagesContracts
                 !refusal.Reason.Contains("Recompile the plugin against the current SLForge SDK", StringComparison.Ordinal) ||
                 !empty)
                 throw new InvalidDataException($"apiVersion 1 package was not refused with the current-contract diagnostic: id={refusal.Id} empty={empty} reason={refusal.Reason}");
-            Console.WriteLine("PASS: plugin manifest apiVersion 1 is refused before opening with the current-contract diagnostic");
+            // No entry DLL exists: capture must give the version diagnostic rather than trying to read it.
+            ExpectInvalidData(
+                () => LegacyPackages.CaptureStandalone(package, Digest(manifest), MismatchedEntryHash, typeof(PackagesContracts)),
+                "Unsupported plugin API version 1; this Host requires API version 2. Recompile the plugin against the current SLForge SDK.");
+            Console.WriteLine("PASS: batch discovery and pinned standalone capture refuse apiVersion 1 before opening the entry DLL");
         }
         finally
         {
@@ -43,6 +49,59 @@ internal static class PackagesContracts
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    internal static void StandaloneV2LayoutHasSeparateDiagnostic()
+    {
+        const string entry = "Standalone.dll";
+        const string layoutError = "Expected a standalone external manifest with one entry DLL.";
+        string root = Directory.CreateTempSubdirectory("slforge-standalone-v2-").FullName;
+        try
+        {
+            // A well-formed manifest must reach the entry pin check, not fail the shape/version gates.
+            byte[] entryBytes = [1, 2, 3];
+            File.WriteAllBytes(Path.Combine(root, entry), entryBytes);
+            Require(Digest(entryBytes) != MismatchedEntryHash, "Entry pin control requires different bytes.");
+            ExpectInvalidData(() => Capture(entry, [], []), $"Pinned bytes differ for '{entry}'.");
+
+            // Every unsupported layout is still a valid v2 manifest, so report its shape, not its version.
+            ExpectInvalidData(() => Capture("Standalone.txt", [], []), layoutError);
+            ExpectInvalidData(() => Capture(entry, ["dependency"], []), layoutError);
+            ExpectInvalidData(() => Capture(entry, [], ["Shared.dll"]), layoutError);
+            Console.WriteLine("PASS: pinned standalone v2 rejects unsupported entry, dependencies and shared assemblies with the layout diagnostic");
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        void Capture(string entryAssembly, string[] dependencies, string[] sharedAssemblies)
+        {
+            byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                id = "standalone.v2", apiVersion = 2, entryAssembly, entryType = "Standalone", dependencies, sharedAssemblies
+            });
+            File.WriteAllBytes(Path.Combine(root, "plugin.json"), manifest);
+            LegacyPackages.CaptureStandalone(root, Digest(manifest), MismatchedEntryHash, typeof(PackagesContracts));
+        }
+    }
+
+    private static readonly string MismatchedEntryHash = new('0', 64);
+
+    private static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+
+    private static void ExpectInvalidData(Action action, string message)
+    {
+        try { action(); }
+        catch (InvalidDataException failure)
+        {
+            Require(StringComparer.Ordinal.Equals(failure.Message, message),
+                $"Expected '{message}' but received '{failure.Message}'.");
+            return;
+        }
+        throw new InvalidDataException($"Expected refusal: {message}");
     }
 
     internal static void InstallationScopeMissingFieldsAreRejected()
