@@ -585,6 +585,13 @@ internal struct RoundStarted
     [FieldOffset(0)] internal int PlayersSpawned;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 48)]
+internal struct Scp049ResurrectionPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Doctor;
+    [FieldOffset(24)] internal PlayerIdentityV1 Revived;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 32)]
 internal struct Scp914Activated
 {
@@ -606,6 +613,38 @@ internal struct Scp914CycleCompleted
     [FieldOffset(16)] internal ulong Incarnation;
     [FieldOffset(24)] internal int Setting;
     [FieldOffset(28)] internal int Mode;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct Scp914ItemOutcomePostV1
+{
+    [FieldOffset(0)] internal ulong Scene;
+    [FieldOffset(8)] internal uint Count;
+    [FieldOffset(12)] internal uint RowSize;
+    [FieldOffset(16)] internal int SourceItemType;
+    [FieldOffset(20)] internal uint SourceNetId;
+    [FieldOffset(24)] internal ushort SourceSerial;
+    [FieldOffset(26)] internal byte SourceKind;
+    [FieldOffset(27)] internal byte SourceWasHeld;
+    [FieldOffset(28)] internal byte Setting;
+    [FieldOffset(29)] internal byte Reserved0;
+    [FieldOffset(30)] internal byte Reserved1;
+    [FieldOffset(31)] internal byte Reserved2;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 28)]
+internal struct Scp914ItemOutcomeRowV1
+{
+    [FieldOffset(0)] internal byte Kind;
+    [FieldOffset(1)] internal byte Flags;
+    [FieldOffset(2)] internal ushort Serial;
+    [FieldOffset(4)] internal int ItemType;
+    [FieldOffset(8)] internal uint NetId;
+    [FieldOffset(12)] internal float X;
+    [FieldOffset(16)] internal float Y;
+    [FieldOffset(20)] internal float Z;
+    [FieldOffset(24)] internal ushort Rounds;
+    [FieldOffset(26)] internal ushort Reserved;
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 32)]
@@ -840,6 +879,8 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, MicroHidWindDownPostV1*, int> MicroHidWindDown;
     internal delegate* unmanaged[Cdecl]<nint, CassieAnnouncementQueuedPostV1*, byte*, int> CassieAnnouncementQueued;
     internal delegate* unmanaged[Cdecl]<nint, RadioToggledPostV1*, int> RadioToggled;
+    internal delegate* unmanaged[Cdecl]<nint, Scp049ResurrectionPostV1*, int> Scp049ResurrectionCompleted;
+    internal delegate* unmanaged[Cdecl]<nint, Scp914ItemOutcomePostV1*, Scp914ItemOutcomeRowV1*, int> Scp914ItemOutcome;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

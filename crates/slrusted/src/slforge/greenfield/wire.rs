@@ -1077,6 +1077,19 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct Scp049ResurrectionPostV1 {
+    pub(crate) doctor: PlayerIdentityV1,
+    pub(crate) revived: PlayerIdentityV1,
+}
+const _: () = {
+    assert!(core::mem::size_of::<Scp049ResurrectionPostV1>() == 48);
+    assert!(core::mem::align_of::<Scp049ResurrectionPostV1>() == 8);
+    assert!(core::mem::offset_of!(Scp049ResurrectionPostV1, doctor) == 0);
+    assert!(core::mem::offset_of!(Scp049ResurrectionPostV1, revived) == 24);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct Scp914Activated {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -1117,6 +1130,68 @@ const _: () = {
     assert!(core::mem::offset_of!(Scp914CycleCompleted, incarnation) == 16);
     assert!(core::mem::offset_of!(Scp914CycleCompleted, setting) == 24);
     assert!(core::mem::offset_of!(Scp914CycleCompleted, mode) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Scp914ItemOutcomePostV1 {
+    pub(crate) scene: u64,
+    pub(crate) count: u32,
+    pub(crate) row_size: u32,
+    pub(crate) source_item_type: i32,
+    pub(crate) source_net_id: u32,
+    pub(crate) source_serial: u16,
+    pub(crate) source_kind: u8,
+    pub(crate) source_was_held: u8,
+    pub(crate) setting: u8,
+    pub(crate) reserved0: u8,
+    pub(crate) reserved1: u8,
+    pub(crate) reserved2: u8,
+}
+const _: () = {
+    assert!(core::mem::size_of::<Scp914ItemOutcomePostV1>() == 32);
+    assert!(core::mem::align_of::<Scp914ItemOutcomePostV1>() == 8);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomePostV1, scene) == 0);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomePostV1, count) == 8);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomePostV1, row_size) == 12);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomePostV1, source_item_type) == 16);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomePostV1, source_net_id) == 20);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomePostV1, source_serial) == 24);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomePostV1, source_kind) == 26);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomePostV1, source_was_held) == 27);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomePostV1, setting) == 28);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomePostV1, reserved0) == 29);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomePostV1, reserved1) == 30);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomePostV1, reserved2) == 31);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Scp914ItemOutcomeRowV1 {
+    pub(crate) kind: u8,
+    pub(crate) flags: u8,
+    pub(crate) serial: u16,
+    pub(crate) item_type: i32,
+    pub(crate) net_id: u32,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) z: f32,
+    pub(crate) rounds: u16,
+    pub(crate) reserved: u16,
+}
+const _: () = {
+    assert!(core::mem::size_of::<Scp914ItemOutcomeRowV1>() == 28);
+    assert!(core::mem::align_of::<Scp914ItemOutcomeRowV1>() == 4);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomeRowV1, kind) == 0);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomeRowV1, flags) == 1);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomeRowV1, serial) == 2);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomeRowV1, item_type) == 4);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomeRowV1, net_id) == 8);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomeRowV1, x) == 12);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomeRowV1, y) == 16);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomeRowV1, z) == 20);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomeRowV1, rounds) == 24);
+    assert!(core::mem::offset_of!(Scp914ItemOutcomeRowV1, reserved) == 26);
 };
 
 #[repr(C)]
@@ -1476,9 +1551,11 @@ pub(crate) struct Events {
     pub(crate) micro_hid_wind_down: Option<unsafe extern "C" fn(*mut c_void, *const MicroHidWindDownPostV1) -> i32>,
     pub(crate) cassie_announcement_queued: Option<unsafe extern "C" fn(*mut c_void, *const CassieAnnouncementQueuedPostV1, *const u8) -> i32>,
     pub(crate) radio_toggled: Option<unsafe extern "C" fn(*mut c_void, *const RadioToggledPostV1) -> i32>,
+    pub(crate) scp049_resurrection_completed: Option<unsafe extern "C" fn(*mut c_void, *const Scp049ResurrectionPostV1) -> i32>,
+    pub(crate) scp914_item_outcome: Option<unsafe extern "C" fn(*mut c_void, *const Scp914ItemOutcomePostV1, *const Scp914ItemOutcomeRowV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 632);
+    assert!(core::mem::size_of::<Events>() == 648);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1557,6 +1634,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, micro_hid_wind_down) == 608);
     assert!(core::mem::offset_of!(Events, cassie_announcement_queued) == 616);
     assert!(core::mem::offset_of!(Events, radio_toggled) == 624);
+    assert!(core::mem::offset_of!(Events, scp049_resurrection_completed) == 632);
+    assert!(core::mem::offset_of!(Events, scp914_item_outcome) == 640);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1594,6 +1673,14 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_scp049_resurrection_post_offer(&self) -> bool {
+        self.bytes >= 640
+            && self.scp049_resurrection_completed.is_some()
+    }
+    pub(crate) fn has_scp914_item_outcome_offer(&self) -> bool {
+        self.bytes >= 648
+            && self.scp914_item_outcome.is_some()
+    }
     pub(crate) fn has_cassie_radio_post_offer(&self) -> bool {
         self.bytes >= 632
             && self.cassie_announcement_queued.is_some()

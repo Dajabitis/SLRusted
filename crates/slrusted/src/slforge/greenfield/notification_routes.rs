@@ -104,6 +104,14 @@ owner_notification_group! { subscribe_round_observations;
     WaitingForPlayersEntered, waiting_for_players_entered, publish_waiting_for_players_entered, project_waiting_for_players_entered;
 }
 
+owner_notification_group! { subscribe_scp049_resurrection_post;
+    Scp049ResurrectionCompleted, scp049_resurrection_completed, publish_scp049_resurrection_completed, project_scp049_resurrection_completed, filtered_notification;
+}
+
+owner_notification_group! { subscribe_scp914_item_outcome;
+    Scp914ItemOutcome, scp914_item_outcome, publish_scp914_item_outcome, project_scp914_item_outcome, filtered_borrowed_rows;
+}
+
 owner_notification_group! { subscribe_scp914_post;
     Scp914Activated, scp914_activated, publish_scp914_activated, project_scp914_activated;
     Scp914KnobChanged, scp914_knob_changed, publish_scp914_knob_changed, project_scp914_knob_changed;

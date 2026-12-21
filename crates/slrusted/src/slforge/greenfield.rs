@@ -8,6 +8,8 @@ mod command_wire;
 mod events;
 mod local_observation_payload;
 mod item_post_payload;
+mod scp049_resurrection_post_payload;
+mod scp914_item_outcome_payload;
 mod cassie_radio_payload;
 mod before_damage_probe;
 mod before_custom_effect;

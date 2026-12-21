@@ -140,6 +140,10 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let arrival_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_ARRIVAL")
             .is_some_and(|value| value == "1");
+        let scp049_resurrection_post_requested = std::env::var_os("SLFORGE_PRIVATE_SCP049_RESURRECTION_POST")
+            .is_some_and(|value| value == "1");
+        let scp914_item_outcome_requested = std::env::var_os("SLFORGE_PRIVATE_SCP914_ITEM_OUTCOME")
+            .is_some_and(|value| value == "1");
         let scp914_requested = std::env::var_os("SLFORGE_PRIVATE_SCP914_POST")
             .is_some_and(|value| value == "1");
         let voice_observations_requested = std::env::var_os("SLFORGE_PRIVATE_VOICE_OBSERVATIONS")
@@ -292,6 +296,12 @@ impl ManagedRuntime {
         if item_lifecycle_requested && !events.has_item_lifecycle_post_offer() {
             return Err("private Greenfield item lifecycle post cohort requested but its full event prefix is unsupported".into());
         }
+        if scp049_resurrection_post_requested && !events.has_scp049_resurrection_post_offer() {
+            return Err("private Greenfield SCP-049 resurrection requested but its full 640-byte event prefix is unsupported".into());
+        }
+        if scp914_item_outcome_requested && !events.has_scp914_item_outcome_offer() {
+            return Err("private Greenfield SCP-914 item outcome requested but its full 648-byte event prefix is unsupported".into());
+        }
         if scp914_requested && !events.has_scp914_post_offer() {
             return Err("private Greenfield SCP-914 post cohort requested but its full event prefix is unsupported".into());
         }
@@ -398,6 +408,16 @@ impl ManagedRuntime {
         if arrival_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
             unsafe { events::subscribe_player_arrival(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if scp049_resurrection_post_requested {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_scp049_resurrection_post(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if scp914_item_outcome_requested {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_scp914_item_outcome(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         if scp914_requested {

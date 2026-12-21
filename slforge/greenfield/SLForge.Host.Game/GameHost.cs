@@ -30,6 +30,10 @@ public sealed class GameHost
         RoundCohortEnabled = native is not null &&
             Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_ROUND_COHORT") == "1";
         ArrivalEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_PLAYER_ARRIVAL") == "1";
+        Scp049ResurrectionPostEnabled = native is not null &&
+            Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_SCP049_RESURRECTION_POST") == "1";
+        Scp914ItemOutcomeEnabled = native is not null &&
+            Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_SCP914_ITEM_OUTCOME") == "1";
         Scp914PostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_SCP914_POST") == "1";
         VoiceObservationsEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_VOICE_OBSERVATIONS") == "1";
         FirearmFirePostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_FIREARM_FIRE_POST") == "1";
@@ -95,6 +99,8 @@ public sealed class GameHost
     internal bool FacilityCohortEnabled { get; }
     internal bool RoundCohortEnabled { get; }
     internal bool ArrivalEnabled { get; }
+    internal bool Scp049ResurrectionPostEnabled { get; }
+    internal bool Scp914ItemOutcomeEnabled { get; }
     internal bool Scp914PostEnabled { get; }
     internal bool VoiceObservationsEnabled { get; }
     internal bool FirearmFirePostEnabled { get; }

@@ -87,7 +87,23 @@ internal static unsafe class EventProvider
         MicroHidWindDown = &GameIngress.MicroHidWindDown,
         CassieAnnouncementQueued = &GameIngress.CassieAnnouncementQueued,
         RadioToggled = &GameIngress.RadioToggled,
+        Scp049ResurrectionCompleted = &GameIngress.Scp049ResurrectionCompleted,
+        Scp914ItemOutcome = &GameIngress.Scp914ItemOutcome,
     };
+
+    internal static nuint OfferScp049ResurrectionPost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 640) return 640;
+        events.Scp049ResurrectionCompleted = null;
+        return 0;
+    }
+
+    internal static nuint OfferScp914ItemOutcome(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 648) return 648;
+        events.Scp914ItemOutcome = null;
+        return 0;
+    }
 
     internal static nuint OfferCassieRadioPost(ref Events events, bool enabled, nuint capacity)
     {

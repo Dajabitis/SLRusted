@@ -120,6 +120,11 @@ def validate(spec):
                 parameters, keys = ("payload",), {"shape", "payload", "publishes_interest"}
                 require(row.get("required") is False and row.get("publishes_interest") is False,
                         "borrowed notification must be optional and non-publishing")
+            elif group == "notifications" and row.get("shape") == "filtered_borrowed_rows":
+                parameters, keys = ("payload", "row_payload"), {"shape", "payload", "row_payload", "publishes_interest"}
+                require(row.get("required") is False and row.get("publishes_interest") is False
+                        and row.get("payload") != row.get("row_payload"),
+                        "borrowed row notification needs distinct optional non-publishing records")
             elif group == "notifications" and row.get("shape") == "filtered_notification":
                 parameters, keys = ("payload",), {"shape", "payload", "publishes_interest"}
                 require(row.get("required") is False and row.get("publishes_interest") is False,
@@ -205,7 +210,8 @@ def owner_groups(spec):
 
 def render_owner_routes(groups, notifications):
     projections = {row["name"]: row["shape"] for row in notifications
-                   if row.get("shape") in {"borrowed_utf8", "borrowed_utf8_pair", "filtered_borrowed_utf8", "filtered_notification"}}
+                   if row.get("shape") in {"borrowed_utf8", "borrowed_utf8_pair", "filtered_borrowed_utf8",
+                                          "filtered_borrowed_rows", "filtered_notification"}}
     owner_only = {row["name"] for row in notifications if row.get("shape") == "owner_notification"}
     lines = ["// Derived from wire.json; projection and admission remain hand-written."]
     for name, members in sorted(groups.items()):
@@ -266,7 +272,7 @@ def managed_view(spec):
 
     notifications = through(spec["notifications"], ends["notifications"])
     services = through(service_rows(spec), ends["services"])
-    records = {row["payload"] for row in notifications if "payload" in row}
+    records = {row[key] for row in notifications for key in ("payload", "row_payload") if key in row}
     decisions = [row for row in notifications if row.get("shape") in STAGED_DECISIONS]
     for row in decisions:
         records.update((row["input"], row["proposal"]))
@@ -418,6 +424,9 @@ def render_tables(spec):
             elif row.get("shape") in {"borrowed_utf8", "filtered_borrowed_utf8"}:
                 ra = f'*const {row["payload"]}, *const u8'
                 ca = f'{row["payload"]}*, byte*'
+            elif row.get("shape") == "filtered_borrowed_rows":
+                ra = f'*const {row["payload"]}, *const {row["row_payload"]}'
+                ca = f'{row["payload"]}*, {row["row_payload"]}*'
             elif row.get("shape") == "borrowed_utf8_pair":
                 ra = f'*const {row["payload"]}, *const u8, *const u8'
                 ca = f'{row["payload"]}*, byte*, byte*'

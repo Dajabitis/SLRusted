@@ -802,6 +802,41 @@ fn project_grenade_exploded(event: &sl_plugin_api::GrenadeExploded) -> Option<wi
     })
 }
 
+fn project_scp049_resurrection_completed(
+    event: &sl_plugin_api::Scp049ResurrectionCompleted,
+) -> Option<wire::Scp049ResurrectionPostV1> {
+    let value = super::scp049_resurrection_post_payload::project_scp049_resurrection_completed(event)?;
+    Some(wire::Scp049ResurrectionPostV1 { doctor: value.doctor, revived: value.revived })
+}
+
+fn project_scp914_item_outcome(
+    event: &sl_plugin_api::Scp914ItemOutcome,
+) -> Result<Option<(wire::Scp914ItemOutcomePostV1, Vec<wire::Scp914ItemOutcomeRowV1>)>, String> {
+    use super::scp914_item_outcome_payload::{ProjectionError, project_outcome};
+
+    let value = match project_outcome(event) {
+        Ok(value) => value,
+        Err(ProjectionError::Unrepresentable) => return Ok(None),
+        Err(ProjectionError::TooManyOutputs) =>
+            return Err("SCP-914 outcome exceeds managed V1 row limit".into()),
+    };
+    let rows = value.rows().map(|row| row.map(|r| {
+        let [x, y, z] = r.position;
+        wire::Scp914ItemOutcomeRowV1 {
+            kind: r.kind, flags: r.flags, serial: r.serial, item_type: r.item_type, net_id: r.net_id,
+            x, y, z, rounds: r.rounds, reserved: 0,
+        }
+    })).collect::<Result<Vec<_>, _>>();
+    let Ok(rows) = rows else { return Ok(None) };
+    let header = value.header;
+    Ok(Some((wire::Scp914ItemOutcomePostV1 {
+        scene: header.scene, count: rows.len() as u32, row_size: size_of::<wire::Scp914ItemOutcomeRowV1>() as u32,
+        source_item_type: header.source_item_type, source_net_id: header.source_net_id,
+        source_serial: header.source_serial, source_kind: header.source_kind, source_was_held: header.source_was_held,
+        setting: header.setting, reserved0: 0, reserved1: 0, reserved2: 0,
+    }, rows)))
+}
+
 fn project_cassie_announcement_queued(
     event: &sl_plugin_api::CassieAnnouncementQueued,
 ) -> Option<(wire::CassieAnnouncementQueuedPostV1, &[u8])> {
@@ -906,6 +941,15 @@ macro_rules! owner_notification_body {
         } else {
             Err(format!("managed {} failed: {status}", stringify!($slot)))
         }
+    }};
+    ($callbacks:ident, $notify:ident, $context:ident, $event:ident, $slot:ident, $project:ident, filtered_borrowed_rows) => {{
+        let Some((header, rows)) = $project($event)? else { return Ok(()) };
+        let row_pointer = if rows.is_empty() { core::ptr::null() } else { rows.as_ptr() };
+        // SAFETY: this installed owner borrows only the complete header and
+        // typed contiguous rows. The allocation remains live until it returns.
+        let status = $callbacks.with_call(|| unsafe { $notify($context, &header, row_pointer) })?;
+        if status == wire::NotificationStatus::Ok as i32 { Ok(()) }
+        else { Err(format!("managed {} failed: {status}", stringify!($slot))) }
     }};
     ($callbacks:ident, $notify:ident, $context:ident, $event:ident, $slot:ident, $project:ident, filtered_notification) => {{
         let Some(value) = $project($event) else { return Ok(()) };
