@@ -466,6 +466,8 @@
     "PlayerIdentityV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"]],
     "VoiceChannelChangedPostV1": [["PlayerIdentityV1","actor"],["i32","channel"],["u32","reserved_tail"]],
     "MuteFlagsChangedPostV1": [["PlayerIdentityV1","actor"],["i32","flags"],["u32","reserved_tail"]],
+    "ShotFiredPostV1": [["PlayerIdentityV1","actor"],["u32","serial"],["i32","item_type"],["i32","ammo_type"],["i32","bullets"]],
+    "DryFiredPostV1": [["PlayerIdentityV1","actor"],["u32","serial"],["i32","item_type"],["u32","reserved_tail"]],
     "WaveSpawnedPostV1": [["i32","wave"],["i32","spawned"]],
     "RoundRestartRequestedPostV1": [["i32","automatic"],["u32","reserved"]],
     "WaitingForPlayersEnteredV1": [["u64","scene_id"]],
@@ -793,9 +795,12 @@
     {"name":"WaitingForPlayersEntered","payload":"WaitingForPlayersEnteredV1","required":false,"publishes_interest":false},
     {"name":"VoiceChannelChanged","payload":"VoiceChannelChangedPostV1","required":false,"publishes_interest":false},
     {"name":"MuteFlagsChanged","payload":"MuteFlagsChangedPostV1","required":false,"publishes_interest":false},
-    {"name":"VoiceStartedTransmitting","payload":"PlayerIdentityV1","required":false,"publishes_interest":false}
+    {"name":"VoiceStartedTransmitting","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"ShotFired","payload":"ShotFiredPostV1","required":false,"publishes_interest":false},
+    {"name":"DryFired","payload":"DryFiredPostV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "firearm_fire_post": ["ShotFired","DryFired"],
     "voice_observations": ["VoiceChannelChanged","MuteFlagsChanged","VoiceStartedTransmitting"],
     "round_observations": ["WaveSpawned","RoundRestartRequested","WaitingForPlayersEntered"],
     "player_transitions": ["PlayerEscaped","PlayerTeleported"],
@@ -829,6 +834,7 @@
     ]
   },
   "event_offers": {
+    "FirearmFirePost": ["ShotFired","DryFired"],
     "VoiceObservations": ["VoiceChannelChanged","MuteFlagsChanged","VoiceStartedTransmitting"],
     "RoundObservations": ["WaveSpawned","RoundRestartRequested","WaitingForPlayersEntered"],
     "PlayerTransitions": ["PlayerEscaped","PlayerTeleported"],

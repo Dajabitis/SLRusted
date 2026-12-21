@@ -74,7 +74,17 @@ internal static unsafe class EventProvider
         VoiceChannelChanged = &GameIngress.VoiceChannelChanged,
         MuteFlagsChanged = &GameIngress.MuteFlagsChanged,
         VoiceStartedTransmitting = &GameIngress.VoiceStartedTransmitting,
+        ShotFired = &GameIngress.ShotFired,
+        DryFired = &GameIngress.DryFired,
     };
+
+    internal static nuint OfferFirearmFirePost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 544) return 544;
+        events.ShotFired = null;
+        events.DryFired = null;
+        return 0;
+    }
 
     internal static nuint OfferVoiceObservations(ref Events events, bool enabled, nuint capacity)
     {
