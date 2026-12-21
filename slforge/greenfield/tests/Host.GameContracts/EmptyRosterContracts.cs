@@ -26,6 +26,16 @@ internal static unsafe partial class EmptyRosterContracts
         VerifyStockItemPostOffer();
         VerifyFacilityPropsPostOffer();
         VerifyCassieRadioPostOffer();
+        // Requalify the 648 profile without the newly appended 664 group.
+        // This contract deliberately sends a 664-byte caller buffer.
+        const string facilityPropsGate = "SLFORGE_PRIVATE_FACILITY_PROPS_POST";
+        string? savedFacilityProps = Environment.GetEnvironmentVariable(facilityPropsGate);
+        try
+        {
+            Environment.SetEnvironmentVariable(facilityPropsGate, null);
+            VerifyScpOutcomeOffers();
+        }
+        finally { Environment.SetEnvironmentVariable(facilityPropsGate, savedFacilityProps); }
         VerifyScp914RetiredOffer();
         VerifyItemLifecycleRetiredOffer();
         VerifyPocketRetiredOffer();
