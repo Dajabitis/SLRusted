@@ -10,10 +10,10 @@ The pinned Embedded candidate `17fb1ea4` and previous releases are not changed.
 See the [current route matrix](slforge-event-current.csv), independently audited
 at `fdcc8f7b` (tested production-equivalent source `d7546cf5`). It has 82
 public route identities, including 77 stable numeric IDs. Greenfield implements
-61: 31 have scoped typed-only runtime proof on both Windows and Linux, 29 have
+61: 32 have scoped typed-only runtime proof on both Windows and Linux, 28 have
 historical-only evidence, and one (ADS) has no accepted parity result. Twenty-one
 remain unported; zero have switched by default or been removed from Named.
-Exact e7795e1b accounts for 23 of the paired routes, including
+Exact e7795e1b accounts for 24 of the paired routes, including BeforeDamage,
 the three independent inventory-state routes and six ItemLifecycle routes
 (SCP-914 flag co-admission only). Its Named and Greenfield hosts both restarted
 and terminated cleanly on each operating system. Five more routes (#34, #37,
@@ -23,6 +23,31 @@ libtest is exact `83f67d94`; Windows used equivalent production sources
 qualify the original game client. The
 [pre-migration lookup](slforge-event-migration.csv) is a historical `f93adcc4`
 source map, not current evidence. Stable IDs are never reassigned.
+
+### BeforeDamage evidence custody (ID 5)
+
+- Exact e7795e1b Windows five-case PASS:
+  D:/SLRusted-Coordination/BeforeDamage-Typed-Refresh-e7795e1b-01/installed-02/summary.json,
+  SHA-256 1A6A86F24CAB4970028A585F2E9EFE8646A7DA0C4C086E71B68706C48BF6DE10.
+  The original Windows attempt had a successful Named libtest but a red scorer:
+  libtest prepended its exact selector banner to the first callback marker.
+  The original immutable stdout (SHA-256 D261CB27BE6CFDD51E1FF1E4F938754416B096F031A24B98B0773E5D05E4D5FB)
+  is in the sibling installed-01/named scope. The corrected scorer removes
+  only that exact leading banner and requires a unique exact marker order.
+  Named was rescored without a rerun; the other four cases used the same
+  SDK2 witness from the single offline managed compile.
+- Exact e7795e1b Linux physical run-id7 five-case PASS:
+  D:/SLRusted-Coordination/BeforeDamage-Typed-Linux-e7795e1b-07/replay-before-damage-7/summary.json,
+  SHA-256 697D4F3AF9BD1A28C7CD94166A5D56372F9C108C5AA6467358C06FCA49DB7B03.
+  The headless Linux libtest and scorer ran in isolated namespaces against
+  the paired portable witness; every scored tuple equals its Windows peer.
+- Actual committed outcome, managed mutation/rollback, sticky earlier native
+  veto, and terminal native-only damage all matched. The fault arm injects
+  two malformed responses in the Rust test adapter after genuine managed
+  return; that is not a plugin fault or a general FFI measurement. Idle showed
+  three local decision crossings with zero managed charge; reserved/off
+  showed zero crossings and charge. This provides evidence for ID 5 only at
+  the e779 binaries, not at f9e and not for default switching or removal.
 
 ### Round observations 504: exact Windows and Linux
 
