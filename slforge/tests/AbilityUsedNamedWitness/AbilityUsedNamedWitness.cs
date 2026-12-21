@@ -32,11 +32,9 @@ public sealed class AbilityUsedNamedWitness : AbilityUsedNamedLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.AbilityUsed(v => Record("typed", v));
+        Events.AbilityUsed(v => Record(v));
     }
 
-    public override void OnAbilityUsed(AbilityUsedEvent v) => Record("virtual", v);
-
-    private void Record(string stage, AbilityUsedEvent v) =>
-        Append(FormattableString.Invariant($"{stage};34;{v.ConnectionId};{v.NetId};{v.PlayerId};{v.PlayerIncarnation};{(int)v.Role};{v.AbilityIndex}"));
+    private void Record(AbilityUsedEvent v) =>
+        Append(FormattableString.Invariant($"typed;34;{v.ConnectionId};{v.NetId};{v.PlayerId};{v.PlayerIncarnation};{(int)v.Role};{v.AbilityIndex}"));
 }

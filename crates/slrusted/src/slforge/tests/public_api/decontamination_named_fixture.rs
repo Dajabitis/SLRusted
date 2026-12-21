@@ -27,7 +27,7 @@ impl DeconTrace {
         assert_eq!(std::mem::take(&mut *self.native.lock().unwrap()), native, "{phase}: native");
         if self.deliver {
             for event in native {
-                self.expected.extend(["typed", "virtual"].map(|layer| format!("{layer};{event}")));
+                self.expected.push(format!("typed;{event}"));
             }
         }
         assert_trace(&self.log, &self.expected);

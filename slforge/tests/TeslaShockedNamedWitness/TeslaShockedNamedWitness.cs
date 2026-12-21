@@ -32,11 +32,9 @@ public sealed class TeslaShockedNamedWitness : TeslaShockedNamedLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.TeslaShocked(v => Record("typed", v));
+        Events.TeslaShocked(v => Record(v));
     }
 
-    public override void OnTeslaShocked(TeslaShockedEvent v) => Record("virtual", v);
-
-    private void Record(string stage, TeslaShockedEvent v) =>
-        Append(FormattableString.Invariant($"{stage};37;{v.ConnectionId};{v.NetId};{v.PlayerId};{v.PlayerIncarnation};{v.TeslaGateNetId}"));
+    private void Record(TeslaShockedEvent v) =>
+        Append(FormattableString.Invariant($"typed;37;{v.ConnectionId};{v.NetId};{v.PlayerId};{v.PlayerIncarnation};{v.TeslaGateNetId}"));
 }

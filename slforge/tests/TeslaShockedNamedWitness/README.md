@@ -1,5 +1,7 @@
 # Actual installed Named Tesla windup donor (source-only)
 
+The witness uses only typed subscriptions and plugin manifest API version 2.
+
 Build exact private slrusted libtest and Named/InProcess closure, then the
 witness via /p:SLForgeSdkPath after assignment of a solo validation slot.
 Run `verify_installed.py --test-bin ... --nethost ... --data ... --named-host ...
@@ -15,7 +17,7 @@ disconnects so no actor fact survives. After host stop, B triggers the same gate
 through ordinary Session updates; native fact occurs without the C# callback.
 Both actors keep full health during their respective checked windups. The
 scenario never sends a hit, applies damage, calls an instant SCP/other burst,
-or dispatches a synthetic event. Checks one typed, one legacy, one exact cost
+or dispatches a synthetic event. Checks one typed callback and one exact cost
 in active; idle stays silent, and same-tick drain or normal cooldown does not
 duplicate an event. No external traffic or actual devices are involved.
 

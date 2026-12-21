@@ -1,5 +1,7 @@
 # Actual installed Named decontamination phase donor (source-only)
 
+The witness uses only typed subscriptions and plugin manifest API version 2.
+
 Build exact private slrusted libtest and Named/InProcess closure with this
 witness via /p:SLForgeSdkPath after the combined validation slot is assigned.
 Run `verify_installed.py --test-bin ... --nethost ... --data ... --named-host ...
@@ -14,7 +16,7 @@ Session registration/start/enable and actual map simulation delta plus separate
 owner drain. It observes equality at first threshold (no event), both disabled
 and resumed clocks (stays unchanged), first real transition, two ordered
 catch-up frames with identical f32 elapsed, no duplicates, and a real native
-phase after stop. Expected three typed+virtual+cost rows active, zero managed
+phase after stop. Expected three typed callback rows and three charges active, zero managed
 rows or charges for the idle generation, four native facts in both. The
 window ends before checkpoint opening or final effects. No connected player,
 damage action/target, network/device, other source donation, ABI or Greenfield

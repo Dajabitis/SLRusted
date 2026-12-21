@@ -1,5 +1,7 @@
 # Actual installed Named ability invocation donor (source-only)
 
+The witness uses only typed subscriptions and plugin manifest API version 2.
+
 Build exact private slrusted libtest and the Named SLForge.InProcess closure, then
 the exact witness via /p:SLForgeSdkPath after assignment of a sole validation slot.
 Run `verify_installed.py --test-bin ... --nethost ... --data ... --named-host ...

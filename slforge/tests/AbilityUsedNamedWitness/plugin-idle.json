@@ -1,1 +1,1 @@
-{"id": "witness.local.ability-used", "apiVersion": 1, "dependencies": [], "entryAssembly": "AbilityUsedNamedWitness.dll", "entryType": "AbilityUsedNamedIdleWitness"}
+{"id": "witness.local.ability-used", "apiVersion": 2, "dependencies": [], "entryAssembly": "AbilityUsedNamedWitness.dll", "entryType": "AbilityUsedNamedIdleWitness"}

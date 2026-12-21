@@ -50,10 +50,10 @@ def score(root, active):
          "unexpected captured actor, gate or post-stop fact")
     expected = ["enable"]
     if active:
-        expected += [f"{layer};{rows[0][0]}" for layer in ("typed", "virtual")]
+        expected += [f"typed;{rows[0][0]}"]
     need(trace == expected + ["disable"], "wrong managed delivery or retirement")
     return {"native": [row for row, _ in rows], "typed": 1 if active else 0,
-            "virtual": 1 if active else 0, "costs_checked_per_phase_by_native_fixture": 1 if active else 0}
+            "costs_checked_per_phase_by_native_fixture": 1 if active else 0}
 
 
 def main():

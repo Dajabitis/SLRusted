@@ -50,10 +50,10 @@ def score(root, active):
          "unexpected actor, cooldown, unknown index or post-stop fact")
     expected = ["enable"]
     if active:
-        expected += [f"{layer};{row}" for row, _ in rows[:3] for layer in ("typed", "virtual")]
+        expected += [f"typed;{row}" for row, _ in rows[:3]]
     need(trace == expected + ["disable"], "wrong managed delivery or retirement")
     return {"native": [row for row, _ in rows], "typed": 3 if active else 0,
-            "virtual": 3 if active else 0, "costs_checked_per_phase_by_native_fixture": 3 if active else 0}
+            "costs_checked_per_phase_by_native_fixture": 3 if active else 0}
 
 
 def main():

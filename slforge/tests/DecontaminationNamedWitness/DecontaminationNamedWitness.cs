@@ -32,11 +32,9 @@ public sealed class DecontaminationNamedWitness : DecontaminationNamedLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.DecontaminationPhaseChanged(v => Record("typed", v));
+        Events.DecontaminationPhaseChanged(v => Record(v));
     }
 
-    public override void OnDecontaminationPhaseChanged(DecontaminationPhaseChangedEvent v) => Record("virtual", v);
-
-    private void Record(string stage, DecontaminationPhaseChangedEvent v) =>
-        Append(FormattableString.Invariant($"{stage};38;{v.PhaseIndex};{unchecked((uint)BitConverter.SingleToInt32Bits(v.Elapsed)):X8}"));
+    private void Record(DecontaminationPhaseChangedEvent v) =>
+        Append(FormattableString.Invariant($"typed;38;{v.PhaseIndex};{unchecked((uint)BitConverter.SingleToInt32Bits(v.Elapsed)):X8}"));
 }
