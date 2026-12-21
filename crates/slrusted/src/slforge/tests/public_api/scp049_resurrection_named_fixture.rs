@@ -328,6 +328,25 @@ fn resurrect(f: &mut Harness, index: u8, corpse: u32) {
         .expect("resurrect subroutine must decode");
 }
 
+// Named console drain is not a Greenfield command. Use the same owner phase
+// that the game loop uses, and prove any admitted queue converges.
+fn drain_owner_phase(f: &mut Harness) {
+    for _ in 0..32 {
+        f.runtime.drain_owner_work_in_command_phase(
+            &mut f.session,
+            &mut f.world,
+            &mut f.doors,
+            &mut f.server,
+            &f.players,
+            f.now,
+        );
+        if !f.runtime.has_pending_work() {
+            return;
+        }
+    }
+    panic!("SCP-049 witness owner queue did not converge");
+}
+
 /// Compare the real native observer, the managed witness and the selected owner cost.
 fn settled(
     f: &mut Harness,
@@ -839,7 +858,7 @@ fn installed_scp049_resurrection_controls() {
     );
     f.tick(0.0);
     f.tick(0.05);
-    f.drain();
+    drain_owner_phase(&mut f);
     assert!(
         drain_resurrect_rpcs(&mut f, params.resurrect).is_empty(),
         "same-tick and owner-drain controls must not emit a resurrect RPC"
@@ -971,7 +990,7 @@ fn installed_scp049_resurrection_controls() {
         u64::from(delivers),
     );
     f.tick(0.0);
-    f.drain();
+    drain_owner_phase(&mut f);
     assert!(
         drain_resurrect_rpcs(&mut f, params.resurrect).is_empty(),
         "second conversion same-tick/drain controls must not emit RPC"
