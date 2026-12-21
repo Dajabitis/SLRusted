@@ -70,6 +70,11 @@ internal static unsafe partial class Program
             CommandDispatchContracts.Run();
             return;
         }
+        if (args is ["--before-role-change-decision"])
+        {
+            BeforeRoleChangeContracts.Run();
+            return;
+        }
         if (args is ["--pickup-wire"])
         {
             PickupContracts.Run();

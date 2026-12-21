@@ -546,6 +546,11 @@ impl ManagedRuntime {
         self.bound.as_ref().map(|t| (t.bytes, t.before_custom_effect_applied.is_some(), t.item_use_completed.is_some()))
     }
 
+    #[cfg(test)]
+    pub(in crate::slforge) fn before_role_change_test_offer(&self) -> Option<(u32, bool)> {
+        self.bound.as_ref().map(|table| (table.bytes, table.before_role_change.is_some()))
+    }
+
     pub(in crate::slforge) fn routes_label(&self) -> &'static str {
         let drop_advertised = self.bound.as_ref().is_some_and(|table| table.item_dropped.is_some());
         match (self.sealed_empty_roster, self.flush_interest.is_some(), drop_advertised) {

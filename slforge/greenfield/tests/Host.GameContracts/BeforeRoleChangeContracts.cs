@@ -5,6 +5,7 @@ using SLForge.Greenfield.Game;
 using SLForge.Greenfield.Wire;
 using SLForge.Host.Game;
 using SLForge.SDK.Events;
+using SLForge.SDK.Exceptions;
 using SLForge.SDK.Features.Roles;
 using SLForge.SDK.Plugin;
 
@@ -13,6 +14,7 @@ namespace SLForge.Greenfield.GameContracts;
 internal static unsafe class BeforeRoleChangeContracts
 {
     private const string Gate = "SLFORGE_PRIVATE_BEFORE_ROLE_CHANGE";
+    private const string LowerGate = "SLFORGE_PRIVATE_LOCAL_OBSERVATIONS_POST";
     private const int Ok = (int)DecisionStatus.Ok;
     private const int Invalid = (int)DecisionStatus.InvalidInput;
     private const int Error = (int)DecisionStatus.HostError;
@@ -21,16 +23,23 @@ internal static unsafe class BeforeRoleChangeContracts
     internal static void Run()
     {
         string? saved = Environment.GetEnvironmentVariable(Gate);
+        string? savedLower = Environment.GetEnvironmentVariable(LowerGate);
         try
         {
+            Environment.SetEnvironmentVariable(LowerGate, "1");
             Check(sizeof(BeforeRoleChangeProposal) == 12 &&
                   Marshal.OffsetOf<BeforeRoleChangeProposal>(nameof(BeforeRoleChangeProposal.SpawnFlags)).ToInt64() == 4 &&
                   Marshal.OffsetOf<BeforeRoleChangeProposal>(nameof(BeforeRoleChangeProposal.Cancelled)).ToInt64() == 8,
                 "Decision proposal shape drift");
             CheckOwner(enabled: false, token: 9041);
             CheckOwner(enabled: true, token: 9043);
+            CheckReplacement(retired: 9043, current: 9045);
         }
-        finally { Environment.SetEnvironmentVariable(Gate, saved); }
+        finally
+        {
+            Environment.SetEnvironmentVariable(Gate, saved);
+            Environment.SetEnvironmentVariable(LowerGate, savedLower);
+        }
         Console.WriteLine("PASS: direct role decision; immutable capture, staged rollback, sticky veto and owner/refusal gates");
     }
 
@@ -58,6 +67,7 @@ internal static unsafe class BeforeRoleChangeContracts
 
             // The one-time construction flag is immutable for this owner.
             Environment.SetEnvironmentVariable(Gate, enabled ? null : "1");
+            CheckOffers(enabled, token);
             if (!enabled)
             {
                 ExpectUnchanged(Error, token, actor, 2, null, 0, seed, "disabled");
@@ -83,7 +93,8 @@ internal static unsafe class BeforeRoleChangeContracts
             ExpectUnchanged(Invalid, token, actor, 2, null, 0, badSeed, "cancel out of range");
             byte malformed = 0xff;
             ExpectUnchanged(Invalid, token, actor, 2, &malformed, 1, seed, "invalid UTF-8");
-            ExpectUnchanged(Invalid, token, actor, 2, &malformed, 4097, seed, "reason too long");
+            byte* overlong = stackalloc byte[4097];
+            ExpectUnchanged(Invalid, token, actor, 2, overlong, 4097, seed, "reason too long");
             ExpectUnchanged(Invalid, token, actor, 2, &malformed, -1, seed, "negative reason length");
             ExpectUnchanged(Invalid, token, actor, 2, null, 1, seed, "missing reason");
             Check(Invoke(token, null, 2, null, 0, &seed) == Invalid &&
@@ -91,10 +102,15 @@ internal static unsafe class BeforeRoleChangeContracts
             Check(ManagedEventOwner.TryEnter(token, out var entered), "Could not hold owner callback");
             try { ExpectUnchanged(Error, token, actor, 2, null, 0, seed, "nested owner entry"); }
             finally { entered!.Exit(); }
+            ExpectUnchanged(Error, 0, actor, 2, null, 0, seed, "zero token");
             var foreignActor = actor;
             var foreignSeed = seed;
-            Task.Run(() => ExpectUnchanged(Error, token, foreignActor, 2, null, 0, foreignSeed, "foreign owner thread"))
-                .GetAwaiter().GetResult();
+            int ownerThread = Environment.CurrentManagedThreadId;
+            Task.Run(() =>
+            {
+                Check(Environment.CurrentManagedThreadId != ownerThread, "Foreign test reused the owner thread");
+                ExpectUnchanged(Error, token, foreignActor, 2, null, 0, foreignSeed, "foreign owner thread");
+            }).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
             Check(calls.Count == 0 && failures.Count == 0, "Refusal entered a plugin");
 
             byte[] reason = Encoding.UTF8.GetBytes(Reason);
@@ -145,6 +161,44 @@ internal static unsafe class BeforeRoleChangeContracts
         }
     }
 
+    private static void CheckOffers(bool enabled, nint token)
+    {
+        delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+        foreach (nuint capacity in new nuint[] { 576, 583, 584 })
+        {
+            Events output = default;
+            bool roleOffered = enabled && capacity == 584;
+            Check(get(token, &output, capacity) == 0 &&
+                  output.Bytes == (roleOffered ? 584u : 576u) &&
+                  output.LandlineUsed != null && output.SpectatingTargetChanged != null &&
+                  (output.BeforeRoleChange != null) == roleOffered,
+                $"Cold role offer misreported capacity {capacity}");
+        }
+    }
+
+    private static void CheckReplacement(nint retired, nint current)
+    {
+        Environment.SetEnvironmentVariable(Gate, "1");
+        uint* services = stackalloc uint[2] { 8, Services.ContractMajor };
+        int calls = 0;
+        var host = GameHost.WithNativeReads(current + 1, services, 8,
+            (_, _, _) => calls++, static (_, _, _) => { });
+        var owner = ManagedEventOwner.BeginStart(current, host, new NativePluginCost());
+        try
+        {
+            host.Plugins.Load("replacement", Program.CreateProbeSource(typeof(BeforeRoleChangeObserver)));
+            owner.CompleteStart();
+            Check(owner.BindCosts(1, &Cost) == GameOwnerStatus.Ok, "Replacement costs unbound");
+            var identity = new PlayerIdentityV1 { ConnectionId = 18, NetId = 29, Incarnation = 313 };
+            var seed = new BeforeRoleChangeProposal { NewRole = 6, SpawnFlags = 0x81, Cancelled = 1 };
+            ExpectUnchanged(Error, retired, identity, 2, null, 0, seed, "retired token with replacement live");
+            Check(calls == 0 && Invoke(current, &identity, 2, null, 0, &seed) == Ok && calls == 1 &&
+                  seed.NewRole == 6 && seed.SpawnFlags == 0x81 && seed.Cancelled == 1,
+                "Same-thread fresh owner did not handle exactly one generation");
+        }
+        finally { Check(ManagedEventOwner.StopHost(current) == GameOwnerStatus.Ok, "Replacement cleanup failed"); }
+    }
+
     private static int Invoke(nint token, PlayerIdentityV1* actor, int previous, byte* reason,
         int length, BeforeRoleChangeProposal* proposal)
     {
@@ -174,6 +228,8 @@ internal static unsafe class BeforeRoleChangeContracts
         using var active = host.Plugins.EnterCallbacks();
         Check(active.Count == 2 && active[1].Owner.Id == "z-observer", "Unexpected observer owner");
         var plugin = active[1].Instance;
+        Check((string?)plugin.GetType().GetProperty(nameof(BeforeRoleChangeObserver.Resolver))!.GetValue(plugin) ==
+              "HostNotConfigured/HostNotConfigured", "Decision granted a live resolver or failed outside its scope");
         return (BeforeRoleChangeEvent)plugin.GetType().GetProperty(nameof(BeforeRoleChangeObserver.Retained))!
             .GetValue(plugin)!;
     }
@@ -214,6 +270,16 @@ public sealed class BeforeRoleChangeMutator : Plugin
 public sealed class BeforeRoleChangeObserver : Plugin
 {
     public BeforeRoleChangeEvent? Retained { get; private set; }
+    public string? Resolver { get; private set; }
 
-    public override void OnEnabled() => Events.BeforeRoleChange(args => Retained = args);
+    public override void OnEnabled() => Events.BeforeRoleChange(args =>
+    {
+        string tryResult, getResult;
+        try { tryResult = args.TryGetPlayer(out _).ToString(); }
+        catch (GameApiUnavailableException error) { tryResult = error.Reason.ToString(); }
+        try { _ = args.GetPlayer(); getResult = "resolved"; }
+        catch (GameApiUnavailableException error) { getResult = error.Reason.ToString(); }
+        Resolver = $"{tryResult}/{getResult}";
+        Retained = args;
+    });
 }
