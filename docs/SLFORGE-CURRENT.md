@@ -200,9 +200,9 @@ A sidecar manifest is a `plugin.json` placed next to the entry DLL:
   retarget a replacement player by name or connection.
 - Commands: registration, permission checks (`AdminPermission` or explicit public), built-in
   command precedence and first-loaded-plugin ownership apply before dispatch. An immediate
-  command handler has no live gameplay access; queue live work with a queued registration,
-  `RunOnServerAsync` or `TryPostToOwner`, and report admission rather than delivery. Unload
-  removes command registrations and drops pending work.
+  handler has no live gameplay access. Queue work with a queued registration, `RunOnServerAsync`
+  or `TryPostToOwner` for capabilities the host actually offers. Queue admission is not execution.
+  Unload removes registrations and drops pending work.
 - Retirement/unload: the host stops owner work and cancels `LifetimeToken` before `OnDisabled`.
   After `OnDisabled`, the host clears generation-owned event subscriptions, command registrations
   and custom-content registrations even if the hook throws. `OnDisabled` should release only
@@ -241,6 +241,21 @@ mutations must extend the existing Services v1 table append-only with paired Rus
 Host.Game wrappers and real fixtures; do not reintroduce `SlForgeGame` statics or virtual event
 hooks. No new subsystems (Network Prefabs, GameObject/Component/Transform, generic physics
 triggers) are part of this tranche.
+
+### Owner capabilities: players, roles, items and commands
+
+Greenfield's Services v1 table exposes snapshots, sender identity and event interest, not
+gameplay write calls. Rust remains the gameplay owner. The managed owner queue determines
+when an offered capability may run, not whether the capability exists.
+
+| Area | What Greenfield actually provides | Fixture for this boundary |
+|---|---|---|
+| Players and roles | Owner work can copy roster identity (`Handle`/`NetId`/`PlayerId`) or read effective view position when offered. Roster rows contain no health, current role or inventory. `Role.Read`/`TrySet`, live player lookup, health/damage/heal, movement, disarm and mute still use Named. Flagged `RoleChanged`/`PlayerDied` observe committed outcomes; `BeforeRoleChange` is not offered. Flagged `BeforeDamage` can veto or change only the staged damage proposal; it grants no live mutation access. | `scoped_game_reads_fixture::greenfield_scoped_game_reads_real_owner_work`, `Host.GameContracts --feature-read-prefixes`, `before_damage_optin::before_damage_optin_rejects_bad_managed_proposal_atomically` |
+| Items | Owner work can copy world pickup snapshots via `CaptureMap()`, not read a live inventory or refresh/mutate a pickup. Inventory give/ammo/select/remove/drop/clear, firearm attachment writes, pickup spawn/destroy and custom item registration/state remain Named-only. Pickup/drop reports, and the flagged inventory/item-use/reload cohorts, are post-commit observations. | `map_reads_fixture::native_map_readers_use_real_greenfield_owner_scope`, `inventory_state_post_boot::installed_stock_inventory_state_post_cohort`, `item_lifecycle_post_boot::installed_stock_item_lifecycle_post_cohort` |
+| Commands | `SLFORGE_PRIVATE_GREENFIELD_COMMANDS=1` enables dispatch; permissions are evaluated by Rust and owner work is scoped to the live plugin generation. `TryGetScopedSenderIdentity` copies identity for the same player incarnation inside that scope. `TryGetPlayer`, `GetPlayer` and `TryPostForSender` require Named's live player API. | `command_queue_fixture::{installed_greenfield_queued_command_sender_and_retirement,installed_greenfield_commands_flag_off}` |
+
+These fixtures check their own boundaries, not write parity or acceptance of every route on the
+current combined build.
 
 ### Greenfield event cohorts (opt-in flags)
 
