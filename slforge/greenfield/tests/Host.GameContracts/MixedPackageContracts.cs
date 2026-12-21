@@ -167,7 +167,7 @@ internal static class MixedPackageContracts
     {
         string directory = Directory.CreateDirectory(Path.Combine(scope, "Plugins", folder)).FullName;
         WriteNew(Path.Combine(directory, "plugin.json"), JsonSerializer.SerializeToUtf8Bytes(
-            new { id, apiVersion = 1, entryAssembly = file, entryType = type, dependencies }));
+            new { id, apiVersion = 2, entryAssembly = file, entryType = type, dependencies }));
         if (image is not null) WriteNew(Path.Combine(directory, file), image);
         return directory;
     }

@@ -117,200 +117,196 @@ sealed unsafe partial class PluginManager : IDisposable
         // 281474976710656 round-restart-requested, 562949953421312 round-restarted,
         // 1125899906842624 scp914-knob, 2251799813685248 grenade-exploded. Mask is ulong.
         ulong mask = 0;
-        if (plugins.Values.Any(p => p.DamageOverride || p.Instance.HasDamageSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasDamageSubscribers)
             || extra?.HasDamageSubscribers == true)
             mask |= 1u;
-        if (plugins.Values.Any(p => p.BeforeRoleOverride || p.Instance.HasBeforeRoleSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasBeforeRoleSubscribers)
             || extra?.HasBeforeRoleSubscribers == true)
             mask |= 2u;
-        if (plugins.Values.Any(p => p.DiedOverride || p.Instance.HasDiedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasDiedSubscribers)
             || extra?.HasDiedSubscribers == true)
             mask |= 4u;
-        if (plugins.Values.Any(p => p.HealedOverride || p.Instance.HasHealedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasHealedSubscribers)
             || extra?.HasHealedSubscribers == true)
             mask |= 8u;
-        if (plugins.Values.Any(p => p.EffectOverride || p.Instance.HasEffectSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasEffectSubscribers)
             || extra?.HasEffectSubscribers == true)
             mask |= 16u;
-        if (plugins.Values.Any(p => p.ItemPickedUpOverride || p.Instance.HasItemPickedUpSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasItemPickedUpSubscribers)
             || extra?.HasItemPickedUpSubscribers == true)
             mask |= 32u;
-        if (plugins.Values.Any(p => p.ItemDroppedOverride || p.Instance.HasItemDroppedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasItemDroppedSubscribers)
             || extra?.HasItemDroppedSubscribers == true)
             mask |= 64u;
-        if (plugins.Values.Any(p => p.ItemSelectedOverride || p.Instance.HasItemSelectedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasItemSelectedSubscribers)
             || extra?.HasItemSelectedSubscribers == true)
             mask |= 128u;
-        if (plugins.Values.Any(p => p.ItemRemovedOverride || p.Instance.HasItemRemovedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasItemRemovedSubscribers)
             || extra?.HasItemRemovedSubscribers == true)
             mask |= 256u;
-        if (plugins.Values.Any(p => p.ItemUseStartedOverride || p.ItemUseActivatedOverride
-                || p.ItemUseCompletedOverride || p.ItemUseCancelledOverride
-                || p.Instance.HasItemUseSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasItemUseSubscribers)
             || extra?.HasItemUseSubscribers == true)
             mask |= 512u;
-        if (plugins.Values.Any(p => p.ShotFiredOverride || p.Instance.HasShotFiredSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasShotFiredSubscribers)
             || extra?.HasShotFiredSubscribers == true)
             mask |= 1024u;
-        if (plugins.Values.Any(p => p.AttachmentChangedOverride || p.Instance.HasAttachmentChangedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasAttachmentChangedSubscribers)
             || extra?.HasAttachmentChangedSubscribers == true)
             mask |= 2048u;
-        if (plugins.Values.Any(p => p.ReloadStartedOverride || p.ReloadCompletedOverride
-                || p.ReloadCancelledOverride || p.Instance.HasReloadSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasReloadSubscribers)
             || extra?.HasReloadSubscribers == true)
             mask |= 4096u;
-        if (plugins.Values.Any(p => p.DoorInteractedOverride || p.Instance.HasDoorInteractedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasDoorInteractedSubscribers)
             || extra?.HasDoorInteractedSubscribers == true)
             mask |= 8192u;
-        if (plugins.Values.Any(p => p.ElevatorUsedOverride || p.Instance.HasElevatorUsedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasElevatorUsedSubscribers)
             || extra?.HasElevatorUsedSubscribers == true)
             mask |= 16384u;
-        if (plugins.Values.Any(p => p.LockerToggledOverride || p.Instance.HasLockerToggledSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasLockerToggledSubscribers)
             || extra?.HasLockerToggledSubscribers == true)
             mask |= 32768u;
-        if (plugins.Values.Any(p => p.RoundStartedOverride || p.Instance.HasRoundStartedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasRoundStartedSubscribers)
             || extra?.HasRoundStartedSubscribers == true)
             mask |= 65536u;
-        if (plugins.Values.Any(p => p.RoundEndedOverride || p.Instance.HasRoundEndedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasRoundEndedSubscribers)
             || extra?.HasRoundEndedSubscribers == true)
             mask |= 131072u;
-        if (plugins.Values.Any(p => p.WaveSpawnedOverride || p.Instance.HasWaveSpawnedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasWaveSpawnedSubscribers)
             || extra?.HasWaveSpawnedSubscribers == true)
             mask |= 262144u;
-        if (plugins.Values.Any(p => p.WarheadStartedOverride || p.WarheadDetonatedOverride
-                || p.Instance.HasWarheadSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasWarheadSubscribers)
             || extra?.HasWarheadSubscribers == true)
             mask |= 524288u;
-        if (plugins.Values.Any(p => p.AbilityUsedOverride || p.Instance.HasAbilityUsedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasAbilityUsedSubscribers)
             || extra?.HasAbilityUsedSubscribers == true)
             mask |= 1048576u;
-        if (plugins.Values.Any(p => p.GeneratorStartedOverride || p.Instance.HasGeneratorStartedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasGeneratorStartedSubscribers)
             || extra?.HasGeneratorStartedSubscribers == true)
             mask |= 2097152u;
-        if (plugins.Values.Any(p => p.GeneratorEngagedOverride || p.Instance.HasGeneratorEngagedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasGeneratorEngagedSubscribers)
             || extra?.HasGeneratorEngagedSubscribers == true)
             mask |= 4194304u;
-        if (plugins.Values.Any(p => p.TeslaShockedOverride || p.Instance.HasTeslaShockedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasTeslaShockedSubscribers)
             || extra?.HasTeslaShockedSubscribers == true)
             mask |= 8388608u;
-        if (plugins.Values.Any(p => p.DecontaminationPhaseChangedOverride || p.Instance.HasDecontaminationPhaseChangedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasDecontaminationPhaseChangedSubscribers)
             || extra?.HasDecontaminationPhaseChangedSubscribers == true)
             mask |= 16777216u;
-        if (plugins.Values.Any(p => p.PlayerEscapedOverride || p.Instance.HasPlayerEscapedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasPlayerEscapedSubscribers)
             || extra?.HasPlayerEscapedSubscribers == true)
             mask |= 33554432u;
-        if (plugins.Values.Any(p => p.PlayerTeleportedOverride || p.Instance.HasPlayerTeleportedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasPlayerTeleportedSubscribers)
             || extra?.HasPlayerTeleportedSubscribers == true)
             mask |= 67108864u;
-        if (plugins.Values.Any(p => p.AdminToyInteractedOverride || p.Instance.HasAdminToyInteractedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasAdminToyInteractedSubscribers)
             || extra?.HasAdminToyInteractedSubscribers == true)
             mask |= 134217728u;
-        if (plugins.Values.Any(p => p.LandlineUsedOverride || p.Instance.HasLandlineUsedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasLandlineUsedSubscribers)
             || extra?.HasLandlineUsedSubscribers == true)
             mask |= 268435456u;
-        if (plugins.Values.Any(p => p.PocketDimensionCapturedOverride || p.Instance.HasPocketDimensionCapturedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasPocketDimensionCapturedSubscribers)
             || extra?.HasPocketDimensionCapturedSubscribers == true)
             mask |= 536870912u;
-        if (plugins.Values.Any(p => p.PocketDimensionEscapedOverride || p.Instance.HasPocketDimensionEscapedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasPocketDimensionEscapedSubscribers)
             || extra?.HasPocketDimensionEscapedSubscribers == true)
             mask |= 1073741824u;
-        if (plugins.Values.Any(p => p.PocketDimensionFailedOverride || p.Instance.HasPocketDimensionFailedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasPocketDimensionFailedSubscribers)
             || extra?.HasPocketDimensionFailedSubscribers == true)
             mask |= 2147483648u;
-        if (plugins.Values.Any(p => p.IntercomUsageStartedOverride || p.Instance.HasIntercomUsageStartedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasIntercomUsageStartedSubscribers)
             || extra?.HasIntercomUsageStartedSubscribers == true)
             mask |= 4294967296u;
-        if (plugins.Values.Any(p => p.IntercomUsageEndedOverride || p.Instance.HasIntercomUsageEndedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasIntercomUsageEndedSubscribers)
             || extra?.HasIntercomUsageEndedSubscribers == true)
             mask |= 8589934592u;
-        if (plugins.Values.Any(p => p.Scp914ActivatedOverride || p.Instance.HasScp914ActivatedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasScp914ActivatedSubscribers)
             || extra?.HasScp914ActivatedSubscribers == true)
             mask |= 17179869184u;
-        if (plugins.Values.Any(p => p.ThrowableThrownOverride || p.Instance.HasThrowableThrownSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasThrowableThrownSubscribers)
             || extra?.HasThrowableThrownSubscribers == true)
             mask |= 34359738368u;
-        if (plugins.Values.Any(p => p.WarheadCancelledOverride || p.Instance.HasWarheadCancelledSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasWarheadCancelledSubscribers)
             || extra?.HasWarheadCancelledSubscribers == true)
             mask |= 68719476736u;
-        if (plugins.Values.Any(p => p.PlayerHandcuffedOverride || p.Instance.HasPlayerHandcuffedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasPlayerHandcuffedSubscribers)
             || extra?.HasPlayerHandcuffedSubscribers == true)
             mask |= 137438953472u;
-        if (plugins.Values.Any(p => p.PlayerHandcuffsRemovedOverride || p.Instance.HasPlayerHandcuffsRemovedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasPlayerHandcuffsRemovedSubscribers)
             || extra?.HasPlayerHandcuffsRemovedSubscribers == true)
             mask |= 274877906944u;
-        if (plugins.Values.Any(p => p.CassieAnnouncementQueuedOverride || p.Instance.HasCassieAnnouncementQueuedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasCassieAnnouncementQueuedSubscribers)
             || extra?.HasCassieAnnouncementQueuedSubscribers == true)
             mask |= 549755813888u;
-        if (plugins.Values.Any(p => p.SpectatingTargetChangedOverride || p.Instance.HasSpectatingTargetChangedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasSpectatingTargetChangedSubscribers)
             || extra?.HasSpectatingTargetChangedSubscribers == true)
             mask |= 1099511627776u;
-        if (plugins.Values.Any(p => p.RadioToggledOverride || p.Instance.HasRadioToggledSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasRadioToggledSubscribers)
             || extra?.HasRadioToggledSubscribers == true)
             mask |= 2199023255552u;
-        if (plugins.Values.Any(p => p.WarheadLeverToggledOverride || p.Instance.HasWarheadLeverToggledSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasWarheadLeverToggledSubscribers)
             || extra?.HasWarheadLeverToggledSubscribers == true)
             mask |= 4398046511104u;
-        if (plugins.Values.Any(p => p.GeneratorUnlockedOverride || p.Instance.HasGeneratorUnlockedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasGeneratorUnlockedSubscribers)
             || extra?.HasGeneratorUnlockedSubscribers == true)
             mask |= 8796093022208u;
-        if (plugins.Values.Any(p => p.GeneratorDoorToggledOverride || p.Instance.HasGeneratorDoorToggledSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasGeneratorDoorToggledSubscribers)
             || extra?.HasGeneratorDoorToggledSubscribers == true)
             mask |= 17592186044416u;
-        if (plugins.Values.Any(p => p.GeneratorActivationStoppedOverride || p.Instance.HasGeneratorActivationStoppedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasGeneratorActivationStoppedSubscribers)
             || extra?.HasGeneratorActivationStoppedSubscribers == true)
             mask |= 35184372088832u;
-        if (plugins.Values.Any(p => p.VoiceChannelChangedOverride || p.Instance.HasVoiceChannelChangedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasVoiceChannelChangedSubscribers)
             || extra?.HasVoiceChannelChangedSubscribers == true)
             mask |= 70368744177664u;
-        if (plugins.Values.Any(p => p.MuteFlagsChangedOverride || p.Instance.HasMuteFlagsChangedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasMuteFlagsChangedSubscribers)
             || extra?.HasMuteFlagsChangedSubscribers == true)
             mask |= 140737488355328u;
-        if (plugins.Values.Any(p => p.RoundRestartRequestedOverride || p.Instance.HasRoundRestartRequestedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasRoundRestartRequestedSubscribers)
             || extra?.HasRoundRestartRequestedSubscribers == true)
             mask |= 281474976710656u;
-        if (plugins.Values.Any(p => p.RoundRestartedOverride || p.Instance.HasRoundRestartedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasRoundRestartedSubscribers)
             || extra?.HasRoundRestartedSubscribers == true)
             mask |= 562949953421312u;
-        if (plugins.Values.Any(p => p.Scp914KnobChangedOverride || p.Instance.HasScp914KnobChangedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasScp914KnobChangedSubscribers)
             || extra?.HasScp914KnobChangedSubscribers == true)
             mask |= 1125899906842624u;
-        if (plugins.Values.Any(p => p.GrenadeExplodedOverride || p.Instance.HasGrenadeExplodedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasGrenadeExplodedSubscribers)
             || extra?.HasGrenadeExplodedSubscribers == true)
             mask |= 2251799813685248u;
-        if (plugins.Values.Any(p => p.JailbirdAttackedOverride || p.Instance.HasJailbirdAttackedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasJailbirdAttackedSubscribers)
             || extra?.HasJailbirdAttackedSubscribers == true)
             mask |= 4503599627370496u;
-        if (plugins.Values.Any(p => p.JailbirdExplodedOverride || p.Instance.HasJailbirdExplodedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasJailbirdExplodedSubscribers)
             || extra?.HasJailbirdExplodedSubscribers == true)
             mask |= 9007199254740992u;
-        if (plugins.Values.Any(p => p.Scp914CycleCompletedOverride || p.Instance.HasScp914CycleCompletedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasScp914CycleCompletedSubscribers)
             || extra?.HasScp914CycleCompletedSubscribers == true)
             mask |= 18014398509481984u;
-        if (plugins.Values.Any(p => p.WarheadPanelUnlockedOverride || p.Instance.HasWarheadPanelUnlockedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasWarheadPanelUnlockedSubscribers)
             || extra?.HasWarheadPanelUnlockedSubscribers == true)
             mask |= 36028797018963968u;
-        if (plugins.Values.Any(p => p.VoiceStartedTransmittingOverride || p.Instance.HasVoiceStartedTransmittingSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasVoiceStartedTransmittingSubscribers)
             || extra?.HasVoiceStartedTransmittingSubscribers == true)
             mask |= 72057594037927936u;
-        if (plugins.Values.Any(p => p.DryFiredOverride || p.Instance.HasDryFiredSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasDryFiredSubscribers)
             || extra?.HasDryFiredSubscribers == true)
             mask |= 144115188075855872u;
-        if (plugins.Values.Any(p => p.MicroHidExplodedOverride || p.Instance.HasMicroHidExplodedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasMicroHidExplodedSubscribers)
             || extra?.HasMicroHidExplodedSubscribers == true)
             mask |= 288230376151711744u;
-        if (plugins.Values.Any(p => p.MicroHidWindDownOverride || p.Instance.HasMicroHidWindDownSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasMicroHidWindDownSubscribers)
             || extra?.HasMicroHidWindDownSubscribers == true)
             mask |= 576460752303423488u;
-        if (plugins.Values.Any(p => p.BeforeCustomEffectAppliedOverride || p.Instance.HasBeforeCustomEffectAppliedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasBeforeCustomEffectAppliedSubscribers)
             || extra?.HasBeforeCustomEffectAppliedSubscribers == true)
             mask |= 1152921504606846976u;
-        if (plugins.Values.Any(p => p.CustomEffectAppliedOverride || p.Instance.HasCustomEffectAppliedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasCustomEffectAppliedSubscribers)
             || extra?.HasCustomEffectAppliedSubscribers == true)
             mask |= 2305843009213693952u;
-        if (plugins.Values.Any(p => p.CustomEffectRemovedOverride || p.Instance.HasCustomEffectRemovedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasCustomEffectRemovedSubscribers)
             || extra?.HasCustomEffectRemovedSubscribers == true)
             mask |= 4611686018427387904u;
-        if (plugins.Values.Any(p => p.CustomEffectTickedOverride || p.Instance.HasCustomEffectTickedSubscribers)
+        if (plugins.Values.Any(p => p.Instance.HasCustomEffectTickedSubscribers)
             || extra?.HasCustomEffectTickedSubscribers == true)
             mask |= 9223372036854775808u;
         var sink512 = interestSink512;
@@ -557,8 +553,10 @@ sealed unsafe partial class PluginManager : IDisposable
     Prepared Prepare(string directory,string shadow,string? replacing)
     {
         var manifest=ReadManifest(shadow);
-        if(manifest.ApiVersion!=1 || (replacing is null?plugins.ContainsKey(manifest.Id):manifest.Id!=replacing))
-            throw new InvalidOperationException("Unsupported API version or plugin identity");
+        if (manifest.ApiVersion != PackageManifest.CurrentApiVersion)
+            throw new InvalidDataException(PackageManifest.ApiVersionRefusal(manifest.ApiVersion));
+        if(replacing is null?plugins.ContainsKey(manifest.Id):manifest.Id!=replacing)
+            throw new InvalidOperationException("Unsupported plugin identity");
         foreach(var id in manifest.Dependencies??[])
             if(id==manifest.Id || !plugins.ContainsKey(id)) throw new InvalidOperationException($"Missing or cyclic dependency: {id}");
         if(!PackageManifest.IsDllName(manifest.EntryAssembly)) throw new InvalidDataException("Entry assembly must be a DLL file name");
@@ -636,36 +634,8 @@ sealed unsafe partial class PluginManager : IDisposable
                 plugin.Patches.Medkit.RegisterStartAdmission = null;
                 scope.Registering = false;
             }
-            // Fast path: remember whether the legacy virtuals are overridden so events
-            // can skip plugins with neither an override nor typed subscribers.
-            bool Overrides(string name)=>prepared.Type.GetMethod(name)?.DeclaringType!=typeof(Plugin);
-            var roleChangedOverride=Overrides(nameof(Plugin.OnRoleChanged));
-            plugins.Add(manifest.Id,new Loaded(prepared.Context,plugin,scope,manifest.Dependencies??[],dir,prepared.Shadow,manifest,roleChangedOverride,generationTag,
-                Overrides(nameof(Plugin.OnPlayerAdded)),Overrides(nameof(Plugin.OnPlayerJoined)),Overrides(nameof(Plugin.OnPlayerLeaving)),
-                ++loadSequence,Overrides(nameof(Plugin.OnBeforeDamage)),Overrides(nameof(Plugin.OnBeforeRoleChange)),
-                Overrides(nameof(Plugin.OnPlayerDied)),Overrides(nameof(Plugin.OnPlayerHealed)),Overrides(nameof(Plugin.OnEffectStateChanged)),
-                Overrides(nameof(Plugin.OnConnectionOpening)),Overrides(nameof(Plugin.OnConnectionOpened)),Overrides(nameof(Plugin.OnConnectionClosed)),
-                Overrides(nameof(Plugin.OnItemPickedUp)),Overrides(nameof(Plugin.OnItemDropped)),Overrides(nameof(Plugin.OnItemSelected)),Overrides(nameof(Plugin.OnItemRemoved)),
-                Overrides(nameof(Plugin.OnItemUseStarted)),Overrides(nameof(Plugin.OnItemUseActivated)),Overrides(nameof(Plugin.OnItemUseCompleted)),Overrides(nameof(Plugin.OnItemUseCancelled)),
-                Overrides(nameof(Plugin.OnShotFired)),Overrides(nameof(Plugin.OnAttachmentChanged)),
-                Overrides(nameof(Plugin.OnReloadStarted)),Overrides(nameof(Plugin.OnReloadCompleted)),Overrides(nameof(Plugin.OnReloadCancelled)),
-                Overrides(nameof(Plugin.OnDoorInteracted)),Overrides(nameof(Plugin.OnElevatorUsed)),Overrides(nameof(Plugin.OnLockerToggled)),
-                Overrides(nameof(Plugin.OnRoundStarted)),Overrides(nameof(Plugin.OnRoundEnded)),Overrides(nameof(Plugin.OnWaveSpawned)),Overrides(nameof(Plugin.OnWarheadStarted)),Overrides(nameof(Plugin.OnWarheadDetonated)),
-                Overrides(nameof(Plugin.OnAbilityUsed)),
-                Overrides(nameof(Plugin.OnGeneratorStarted)),Overrides(nameof(Plugin.OnGeneratorEngaged)),Overrides(nameof(Plugin.OnTeslaShocked)),Overrides(nameof(Plugin.OnDecontaminationPhaseChanged)),
-                Overrides(nameof(Plugin.OnPlayerEscaped)),Overrides(nameof(Plugin.OnPlayerTeleported)),Overrides(nameof(Plugin.OnAdminToyInteracted)),Overrides(nameof(Plugin.OnLandlineUsed)),
-                Overrides(nameof(Plugin.OnPocketDimensionCaptured)),Overrides(nameof(Plugin.OnPocketDimensionEscaped)),Overrides(nameof(Plugin.OnPocketDimensionFailed)),
-                Overrides(nameof(Plugin.OnIntercomUsageStarted)),Overrides(nameof(Plugin.OnIntercomUsageEnded)),Overrides(nameof(Plugin.OnScp914Activated)),
-                Overrides(nameof(Plugin.OnThrowableThrown)),Overrides(nameof(Plugin.OnWarheadCancelled)),
-                Overrides(nameof(Plugin.OnPlayerHandcuffed)),Overrides(nameof(Plugin.OnPlayerHandcuffsRemoved)),Overrides(nameof(Plugin.OnCassieAnnouncementQueued)),
-                Overrides(nameof(Plugin.OnSpectatingTargetChanged)),Overrides(nameof(Plugin.OnRadioToggled)),Overrides(nameof(Plugin.OnWarheadLeverToggled)),
-                Overrides(nameof(Plugin.OnGeneratorUnlocked)),Overrides(nameof(Plugin.OnGeneratorDoorToggled)),Overrides(nameof(Plugin.OnGeneratorActivationStopped)),
-                Overrides(nameof(Plugin.OnVoiceChannelChanged)),Overrides(nameof(Plugin.OnMuteFlagsChanged)),Overrides(nameof(Plugin.OnRoundRestartRequested)),
-                Overrides(nameof(Plugin.OnRoundRestarted)),Overrides(nameof(Plugin.OnScp914KnobChanged)),Overrides(nameof(Plugin.OnGrenadeExploded)),
-                Overrides(nameof(Plugin.OnJailbirdAttacked)),Overrides(nameof(Plugin.OnJailbirdExploded)),Overrides(nameof(Plugin.OnScp914CycleCompleted)),
-                Overrides(nameof(Plugin.OnWarheadPanelUnlocked)),Overrides(nameof(Plugin.OnVoiceStartedTransmitting)),
-                Overrides(nameof(Plugin.OnDryFired)),Overrides(nameof(Plugin.OnMicroHidExploded)),Overrides(nameof(Plugin.OnMicroHidWindDown)),
-                Overrides(nameof(Plugin.OnBeforeCustomEffectApplied)),Overrides(nameof(Plugin.OnCustomEffectApplied)),Overrides(nameof(Plugin.OnCustomEffectRemoved)),Overrides(nameof(Plugin.OnCustomEffectTicked)),prepared.Embedded));
+            plugins.Add(manifest.Id, new Loaded(prepared.Context, plugin, scope, manifest.Dependencies ?? [],
+                dir, prepared.Shadow, manifest, generationTag, ++loadSequence, prepared.Embedded));
             RebuildIds();
         }
         catch
@@ -884,26 +854,17 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                bool hasOverride = kind == 1 ? item.ConnectionOpenedOverride : item.ConnectionClosedOverride;
-                bool hasSubscribers = kind == 1 ? item.Instance.HasConnectionOpenedSubscribers : item.Instance.HasConnectionClosedSubscribers;
                 if (kind is not (1 or 2)) throw new ArgumentOutOfRangeException(nameof(kind));
-                if (!hasOverride && !hasSubscribers) continue;
+                bool hasSubscribers = kind == 1 ? item.Instance.HasConnectionOpenedSubscribers : item.Instance.HasConnectionClosedSubscribers;
+                if (!hasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     var plugin = item.Instance;
                     using (new TagScope(item.GenerationTag))
                     {
-                        if (kind == 1)
-                        {
-                            plugin.DispatchConnectionOpenedTyped(value);
-                            if (item.ConnectionOpenedOverride) plugin.OnConnectionOpened(value);
-                        }
-                        else
-                        {
-                            plugin.DispatchConnectionClosedTyped(value);
-                            if (item.ConnectionClosedOverride) plugin.OnConnectionClosed(value);
-                        }
+                        if (kind == 1) plugin.DispatchConnectionOpenedTyped(value);
+                        else plugin.DispatchConnectionClosedTyped(value);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} connection event: {error}"); }
@@ -923,25 +884,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ConnectionOpeningOverride && !item.Instance.HasConnectionOpeningSubscribers) continue;
+                if (!item.Instance.HasConnectionOpeningSubscribers) continue;
                 var args = new ConnectionOpeningEvent(staged.ConnectionId, staged.Cancelled != 0);
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
-                    {
                         item.Instance.DispatchConnectionOpeningTyped(args);
-                        if (item.ConnectionOpeningOverride)
-                        {
-                            bool snapshot = args.IsCancelled;
-                            try { item.Instance.OnConnectionOpening(args); }
-                            catch (Exception error)
-                            {
-                                args.RestoreState(snapshot);
-                                Console.Error.WriteLine($"Plugin {id} connection-opening virtual: {error}");
-                            }
-                        }
-                    }
                     // Sticky across plugins (monotonic commit).
                     if (args.IsCancelled) staged.Cancelled = 1;
                 }
@@ -964,25 +913,14 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item=plugins[id];
-                var hasOverride = kind switch
-                {
-                    1 => item.PlayerAddedOverride,
-                    2 => item.PlayerJoinedOverride,
-                    3 => item.PlayerLeavingOverride,
-                    _ => throw new ArgumentOutOfRangeException(nameof(kind)),
-                };
-                if(!hasOverride && !item.Instance.HasPlayerSubscribers(kind)) continue;
+                if (kind is < 1 or > 3) throw new ArgumentOutOfRangeException(nameof(kind));
+                if (!item.Instance.HasPlayerSubscribers(kind)) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     var plugin = item.Instance;
                     using (new TagScope(item.GenerationTag))
-                    {
-                        plugin.DispatchPlayerTyped(kind,value);
-                        if (kind == 1 && item.PlayerAddedOverride) plugin.OnPlayerAdded(value);
-                        else if (kind == 2 && item.PlayerJoinedOverride) plugin.OnPlayerJoined(value);
-                        else if (kind == 3 && item.PlayerLeavingOverride) plugin.OnPlayerLeaving(value);
-                    }
+                        plugin.DispatchPlayerTyped(kind, value);
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player event: {error}"); }
                 finally { Measure(id, kind switch { 1 => "player_added", 2 => "player_joined", 3 => "player_leaving", _ => "player_event" }, started); }
@@ -1000,16 +938,12 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item=plugins[id];
-                if(!item.RoleChangedOverride && !item.Instance.HasRoleChangedSubscribers) continue;
+                if (!item.Instance.HasRoleChangedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    // Typed subscribers (priority order) run before the legacy virtual override.
                     using (new TagScope(item.GenerationTag))
-                    {
                         item.Instance.DispatchRoleChangedTyped(value);
-                        if(item.RoleChangedOverride) item.Instance.OnRoleChanged(value);
-                    }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} role changed: {error}"); }
                 finally { Measure(id, "role_changed", started); }
@@ -1070,8 +1004,8 @@ sealed unsafe partial class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
-    /// <summary>Staged before-role-change dispatch: typed handlers then virtual per
-    /// plugin, mutations validated per step, cancellation sticky.</summary>
+    /// <summary>Staged before-role-change dispatch: typed handlers per plugin,
+    /// mutations validated per step, cancellation sticky.</summary>
     internal void BeforeRoleChange(ref NativeBeforeRoleChange value)
     {
         CheckThread();
@@ -1084,7 +1018,7 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.BeforeRoleOverride && !item.Instance.HasBeforeRoleSubscribers) continue;
+                if (!item.Instance.HasBeforeRoleSubscribers) continue;
                 var args = new BeforeRoleChangeEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
                     (RoleTypeId)value.PreviousRole, (RoleTypeId)stagedRole,
                     RoleSpawnFlagsWire.FromWireByte((byte)stagedFlags), value.Reason, cancelled);
@@ -1092,19 +1026,7 @@ sealed unsafe partial class PluginManager : IDisposable
                 try
                 {
                     using (new TagScope(item.GenerationTag))
-                    {
                         item.Instance.DispatchBeforeRoleChangeTyped(args);
-                        if (item.BeforeRoleOverride)
-                        {
-                            var snapshot = (args.NewRole, args.SpawnFlags, args.IsCancelled);
-                            try { item.Instance.OnBeforeRoleChange(args); }
-                            catch (Exception error)
-                            {
-                                args.RestoreState(snapshot.NewRole, snapshot.SpawnFlags, snapshot.IsCancelled);
-                                Console.Error.WriteLine($"Plugin {id} before-role-change virtual: {error}");
-                            }
-                        }
-                    }
                     // Cancel is sticky and commits even when role/flags are invalid.
                     if (args.IsCancelled) cancelled = true;
                     int newRole = (int)args.NewRole;
@@ -1137,14 +1059,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.DiedOverride && !item.Instance.HasDiedSubscribers) continue;
+                if (!item.Instance.HasDiedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchDiedTyped(args);
-                        if (item.DiedOverride) item.Instance.OnPlayerDied(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player died: {error}"); }
@@ -1165,14 +1086,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.HealedOverride && !item.Instance.HasHealedSubscribers) continue;
+                if (!item.Instance.HasHealedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchHealedTyped(args);
-                        if (item.HealedOverride) item.Instance.OnPlayerHealed(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player healed: {error}"); }
@@ -1193,14 +1113,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.EffectOverride && !item.Instance.HasEffectSubscribers) continue;
+                if (!item.Instance.HasEffectSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchEffectTyped(args);
-                        if (item.EffectOverride) item.Instance.OnEffectStateChanged(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} effect changed: {error}"); }
@@ -1221,12 +1140,12 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ItemPickedUpOverride && !item.Instance.HasItemPickedUpSubscribers) continue;
+                if (!item.Instance.HasItemPickedUpSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
-                        item.Instance.DispatchItemPickedUpCompat(args, item.ItemPickedUpOverride);
+                        item.Instance.DispatchItemPickedUpTyped(args);
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item picked up: {error}"); }
                 finally { Measure(id, "item_picked_up", started); }
@@ -1246,12 +1165,12 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ItemDroppedOverride && !item.Instance.HasItemDroppedSubscribers) continue;
+                if (!item.Instance.HasItemDroppedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
-                        item.Instance.DispatchItemDroppedCompat(args, item.ItemDroppedOverride);
+                        item.Instance.DispatchItemDroppedTyped(args);
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item dropped: {error}"); }
                 finally { Measure(id, "item_dropped", started); }
@@ -1271,14 +1190,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ItemSelectedOverride && !item.Instance.HasItemSelectedSubscribers) continue;
+                if (!item.Instance.HasItemSelectedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchItemSelectedTyped(args);
-                        if (item.ItemSelectedOverride) item.Instance.OnItemSelected(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item selected: {error}"); }
@@ -1299,14 +1217,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ItemRemovedOverride && !item.Instance.HasItemRemovedSubscribers) continue;
+                if (!item.Instance.HasItemRemovedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchItemRemovedTyped(args);
-                        if (item.ItemRemovedOverride) item.Instance.OnItemRemoved(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item removed: {error}"); }
@@ -1327,14 +1244,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ItemUseStartedOverride && !item.Instance.HasItemUseStartedSubscribers) continue;
+                if (!item.Instance.HasItemUseStartedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchItemUseStartedTyped(args);
-                        if (item.ItemUseStartedOverride) item.Instance.OnItemUseStarted(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item use started: {error}"); }
@@ -1355,14 +1271,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ItemUseActivatedOverride && !item.Instance.HasItemUseActivatedSubscribers) continue;
+                if (!item.Instance.HasItemUseActivatedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchItemUseActivatedTyped(args);
-                        if (item.ItemUseActivatedOverride) item.Instance.OnItemUseActivated(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item use activated: {error}"); }
@@ -1384,14 +1299,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ItemUseCompletedOverride && !item.Instance.HasItemUseCompletedSubscribers) continue;
+                if (!item.Instance.HasItemUseCompletedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchItemUseCompletedTyped(args);
-                        if (item.ItemUseCompletedOverride) item.Instance.OnItemUseCompleted(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item use completed: {error}"); }
@@ -1412,14 +1326,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ItemUseCancelledOverride && !item.Instance.HasItemUseCancelledSubscribers) continue;
+                if (!item.Instance.HasItemUseCancelledSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchItemUseCancelledTyped(args);
-                        if (item.ItemUseCancelledOverride) item.Instance.OnItemUseCancelled(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item use cancelled: {error}"); }
@@ -1440,14 +1353,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ShotFiredOverride && !item.Instance.HasShotFiredSubscribers) continue;
+                if (!item.Instance.HasShotFiredSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchShotFiredTyped(args);
-                        if (item.ShotFiredOverride) item.Instance.OnShotFired(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} shot fired: {error}"); }
@@ -1468,14 +1380,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.AttachmentChangedOverride && !item.Instance.HasAttachmentChangedSubscribers) continue;
+                if (!item.Instance.HasAttachmentChangedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchAttachmentChangedTyped(args);
-                        if (item.AttachmentChangedOverride) item.Instance.OnAttachmentChanged(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} attachment changed: {error}"); }
@@ -1496,14 +1407,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ReloadStartedOverride && !item.Instance.HasReloadStartedSubscribers) continue;
+                if (!item.Instance.HasReloadStartedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchReloadStartedTyped(args);
-                        if (item.ReloadStartedOverride) item.Instance.OnReloadStarted(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} reload started: {error}"); }
@@ -1524,14 +1434,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ReloadCompletedOverride && !item.Instance.HasReloadCompletedSubscribers) continue;
+                if (!item.Instance.HasReloadCompletedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchReloadCompletedTyped(args);
-                        if (item.ReloadCompletedOverride) item.Instance.OnReloadCompleted(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} reload completed: {error}"); }
@@ -1552,14 +1461,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ReloadCancelledOverride && !item.Instance.HasReloadCancelledSubscribers) continue;
+                if (!item.Instance.HasReloadCancelledSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchReloadCancelledTyped(args);
-                        if (item.ReloadCancelledOverride) item.Instance.OnReloadCancelled(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} reload cancelled: {error}"); }
@@ -1580,14 +1488,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.DoorInteractedOverride && !item.Instance.HasDoorInteractedSubscribers) continue;
+                if (!item.Instance.HasDoorInteractedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchDoorInteractedTyped(args);
-                        if (item.DoorInteractedOverride) item.Instance.OnDoorInteracted(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} door interacted: {error}"); }
@@ -1608,14 +1515,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ElevatorUsedOverride && !item.Instance.HasElevatorUsedSubscribers) continue;
+                if (!item.Instance.HasElevatorUsedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchElevatorUsedTyped(args);
-                        if (item.ElevatorUsedOverride) item.Instance.OnElevatorUsed(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} elevator used: {error}"); }
@@ -1636,14 +1542,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.LockerToggledOverride && !item.Instance.HasLockerToggledSubscribers) continue;
+                if (!item.Instance.HasLockerToggledSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchLockerToggledTyped(args);
-                        if (item.LockerToggledOverride) item.Instance.OnLockerToggled(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} locker toggled: {error}"); }
@@ -1663,14 +1568,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.RoundStartedOverride && !item.Instance.HasRoundStartedSubscribers) continue;
+                if (!item.Instance.HasRoundStartedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchRoundStartedTyped(args);
-                        if (item.RoundStartedOverride) item.Instance.OnRoundStarted(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} round started: {error}"); }
@@ -1690,14 +1594,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.RoundEndedOverride && !item.Instance.HasRoundEndedSubscribers) continue;
+                if (!item.Instance.HasRoundEndedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchRoundEndedTyped(args);
-                        if (item.RoundEndedOverride) item.Instance.OnRoundEnded(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} round ended: {error}"); }
@@ -1717,14 +1620,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.WaveSpawnedOverride && !item.Instance.HasWaveSpawnedSubscribers) continue;
+                if (!item.Instance.HasWaveSpawnedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchWaveSpawnedTyped(args);
-                        if (item.WaveSpawnedOverride) item.Instance.OnWaveSpawned(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} wave spawned: {error}"); }
@@ -1744,14 +1646,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.WarheadStartedOverride && !item.Instance.HasWarheadStartedSubscribers) continue;
+                if (!item.Instance.HasWarheadStartedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchWarheadStartedTyped(args);
-                        if (item.WarheadStartedOverride) item.Instance.OnWarheadStarted(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} warhead started: {error}"); }
@@ -1771,14 +1672,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.WarheadDetonatedOverride && !item.Instance.HasWarheadDetonatedSubscribers) continue;
+                if (!item.Instance.HasWarheadDetonatedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchWarheadDetonatedTyped(args);
-                        if (item.WarheadDetonatedOverride) item.Instance.OnWarheadDetonated(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} warhead detonated: {error}"); }
@@ -1799,14 +1699,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.AbilityUsedOverride && !item.Instance.HasAbilityUsedSubscribers) continue;
+                if (!item.Instance.HasAbilityUsedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchAbilityUsedTyped(args);
-                        if (item.AbilityUsedOverride) item.Instance.OnAbilityUsed(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} ability used: {error}"); }
@@ -1827,14 +1726,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.GeneratorStartedOverride && !item.Instance.HasGeneratorStartedSubscribers) continue;
+                if (!item.Instance.HasGeneratorStartedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchGeneratorStartedTyped(args);
-                        if (item.GeneratorStartedOverride) item.Instance.OnGeneratorStarted(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} generator started: {error}"); }
@@ -1857,14 +1755,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.GeneratorEngagedOverride && !item.Instance.HasGeneratorEngagedSubscribers) continue;
+                if (!item.Instance.HasGeneratorEngagedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchGeneratorEngagedTyped(args);
-                        if (item.GeneratorEngagedOverride) item.Instance.OnGeneratorEngaged(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} generator engaged: {error}"); }
@@ -1885,14 +1782,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.TeslaShockedOverride && !item.Instance.HasTeslaShockedSubscribers) continue;
+                if (!item.Instance.HasTeslaShockedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchTeslaShockedTyped(args);
-                        if (item.TeslaShockedOverride) item.Instance.OnTeslaShocked(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} tesla shocked: {error}"); }
@@ -1912,14 +1808,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.DecontaminationPhaseChangedOverride && !item.Instance.HasDecontaminationPhaseChangedSubscribers) continue;
+                if (!item.Instance.HasDecontaminationPhaseChangedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchDecontaminationPhaseChangedTyped(args);
-                        if (item.DecontaminationPhaseChangedOverride) item.Instance.OnDecontaminationPhaseChanged(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} decontamination phase changed: {error}"); }
@@ -1940,14 +1835,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.PlayerEscapedOverride && !item.Instance.HasPlayerEscapedSubscribers) continue;
+                if (!item.Instance.HasPlayerEscapedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchPlayerEscapedTyped(args);
-                        if (item.PlayerEscapedOverride) item.Instance.OnPlayerEscaped(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player escaped: {error}"); }
@@ -1969,14 +1863,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.PlayerTeleportedOverride && !item.Instance.HasPlayerTeleportedSubscribers) continue;
+                if (!item.Instance.HasPlayerTeleportedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchPlayerTeleportedTyped(args);
-                        if (item.PlayerTeleportedOverride) item.Instance.OnPlayerTeleported(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player teleported: {error}"); }
@@ -1997,14 +1890,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.AdminToyInteractedOverride && !item.Instance.HasAdminToyInteractedSubscribers) continue;
+                if (!item.Instance.HasAdminToyInteractedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchAdminToyInteractedTyped(args);
-                        if (item.AdminToyInteractedOverride) item.Instance.OnAdminToyInteracted(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} admin toy interacted: {error}"); }
@@ -2025,14 +1917,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.LandlineUsedOverride && !item.Instance.HasLandlineUsedSubscribers) continue;
+                if (!item.Instance.HasLandlineUsedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchLandlineUsedTyped(args);
-                        if (item.LandlineUsedOverride) item.Instance.OnLandlineUsed(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} landline used: {error}"); }
@@ -2056,14 +1947,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.PocketDimensionCapturedOverride && !item.Instance.HasPocketDimensionCapturedSubscribers) continue;
+                if (!item.Instance.HasPocketDimensionCapturedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchPocketDimensionCapturedTyped(args);
-                        if (item.PocketDimensionCapturedOverride) item.Instance.OnPocketDimensionCaptured(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} pocket dimension captured: {error}"); }
@@ -2083,14 +1973,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.PocketDimensionEscapedOverride && !item.Instance.HasPocketDimensionEscapedSubscribers) continue;
+                if (!item.Instance.HasPocketDimensionEscapedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchPocketDimensionEscapedTyped(args);
-                        if (item.PocketDimensionEscapedOverride) item.Instance.OnPocketDimensionEscaped(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} pocket dimension escaped: {error}"); }
@@ -2110,14 +1999,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.PocketDimensionFailedOverride && !item.Instance.HasPocketDimensionFailedSubscribers) continue;
+                if (!item.Instance.HasPocketDimensionFailedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchPocketDimensionFailedTyped(args);
-                        if (item.PocketDimensionFailedOverride) item.Instance.OnPocketDimensionFailed(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} pocket dimension failed: {error}"); }
@@ -2137,14 +2025,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.IntercomUsageStartedOverride && !item.Instance.HasIntercomUsageStartedSubscribers) continue;
+                if (!item.Instance.HasIntercomUsageStartedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchIntercomUsageStartedTyped(args);
-                        if (item.IntercomUsageStartedOverride) item.Instance.OnIntercomUsageStarted(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} intercom usage started: {error}"); }
@@ -2164,14 +2051,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.IntercomUsageEndedOverride && !item.Instance.HasIntercomUsageEndedSubscribers) continue;
+                if (!item.Instance.HasIntercomUsageEndedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchIntercomUsageEndedTyped(args);
-                        if (item.IntercomUsageEndedOverride) item.Instance.OnIntercomUsageEnded(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} intercom usage ended: {error}"); }
@@ -2192,14 +2078,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Scp914ActivatedOverride && !item.Instance.HasScp914ActivatedSubscribers) continue;
+                if (!item.Instance.HasScp914ActivatedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchScp914ActivatedTyped(args);
-                        if (item.Scp914ActivatedOverride) item.Instance.OnScp914Activated(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} scp914 activated: {error}"); }
@@ -2221,14 +2106,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ThrowableThrownOverride && !item.Instance.HasThrowableThrownSubscribers) continue;
+                if (!item.Instance.HasThrowableThrownSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchThrowableThrownTyped(args);
-                        if (item.ThrowableThrownOverride) item.Instance.OnThrowableThrown(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} throwable thrown: {error}"); }
@@ -2251,14 +2135,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.WarheadCancelledOverride && !item.Instance.HasWarheadCancelledSubscribers) continue;
+                if (!item.Instance.HasWarheadCancelledSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchWarheadCancelledTyped(args);
-                        if (item.WarheadCancelledOverride) item.Instance.OnWarheadCancelled(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} warhead cancelled: {error}"); }
@@ -2280,14 +2163,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.PlayerHandcuffedOverride && !item.Instance.HasPlayerHandcuffedSubscribers) continue;
+                if (!item.Instance.HasPlayerHandcuffedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchPlayerHandcuffedTyped(args);
-                        if (item.PlayerHandcuffedOverride) item.Instance.OnPlayerHandcuffed(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player handcuffed: {error}"); }
@@ -2308,14 +2190,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.PlayerHandcuffsRemovedOverride && !item.Instance.HasPlayerHandcuffsRemovedSubscribers) continue;
+                if (!item.Instance.HasPlayerHandcuffsRemovedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchPlayerHandcuffsRemovedTyped(args);
-                        if (item.PlayerHandcuffsRemovedOverride) item.Instance.OnPlayerHandcuffsRemoved(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player handcuffs removed: {error}"); }
@@ -2336,14 +2217,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.CassieAnnouncementQueuedOverride && !item.Instance.HasCassieAnnouncementQueuedSubscribers) continue;
+                if (!item.Instance.HasCassieAnnouncementQueuedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchCassieAnnouncementQueuedTyped(args);
-                        if (item.CassieAnnouncementQueuedOverride) item.Instance.OnCassieAnnouncementQueued(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} cassie announcement queued: {error}"); }
@@ -2370,14 +2250,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.SpectatingTargetChangedOverride && !item.Instance.HasSpectatingTargetChangedSubscribers) continue;
+                if (!item.Instance.HasSpectatingTargetChangedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchSpectatingTargetChangedTyped(args);
-                        if (item.SpectatingTargetChangedOverride) item.Instance.OnSpectatingTargetChanged(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} spectating target changed: {error}"); }
@@ -2398,14 +2277,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.RadioToggledOverride && !item.Instance.HasRadioToggledSubscribers) continue;
+                if (!item.Instance.HasRadioToggledSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchRadioToggledTyped(args);
-                        if (item.RadioToggledOverride) item.Instance.OnRadioToggled(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} radio toggled: {error}"); }
@@ -2426,14 +2304,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.WarheadLeverToggledOverride && !item.Instance.HasWarheadLeverToggledSubscribers) continue;
+                if (!item.Instance.HasWarheadLeverToggledSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchWarheadLeverToggledTyped(args);
-                        if (item.WarheadLeverToggledOverride) item.Instance.OnWarheadLeverToggled(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} warhead lever toggled: {error}"); }
@@ -2454,14 +2331,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.GeneratorUnlockedOverride && !item.Instance.HasGeneratorUnlockedSubscribers) continue;
+                if (!item.Instance.HasGeneratorUnlockedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchGeneratorUnlockedTyped(args);
-                        if (item.GeneratorUnlockedOverride) item.Instance.OnGeneratorUnlocked(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} generator unlocked: {error}"); }
@@ -2482,14 +2358,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.GeneratorDoorToggledOverride && !item.Instance.HasGeneratorDoorToggledSubscribers) continue;
+                if (!item.Instance.HasGeneratorDoorToggledSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchGeneratorDoorToggledTyped(args);
-                        if (item.GeneratorDoorToggledOverride) item.Instance.OnGeneratorDoorToggled(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} generator door toggled: {error}"); }
@@ -2510,14 +2385,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.GeneratorActivationStoppedOverride && !item.Instance.HasGeneratorActivationStoppedSubscribers) continue;
+                if (!item.Instance.HasGeneratorActivationStoppedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchGeneratorActivationStoppedTyped(args);
-                        if (item.GeneratorActivationStoppedOverride) item.Instance.OnGeneratorActivationStopped(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} generator activation stopped: {error}"); }
@@ -2538,14 +2412,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.VoiceChannelChangedOverride && !item.Instance.HasVoiceChannelChangedSubscribers) continue;
+                if (!item.Instance.HasVoiceChannelChangedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchVoiceChannelChangedTyped(args);
-                        if (item.VoiceChannelChangedOverride) item.Instance.OnVoiceChannelChanged(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} voice channel changed: {error}"); }
@@ -2566,14 +2439,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.MuteFlagsChangedOverride && !item.Instance.HasMuteFlagsChangedSubscribers) continue;
+                if (!item.Instance.HasMuteFlagsChangedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchMuteFlagsChangedTyped(args);
-                        if (item.MuteFlagsChangedOverride) item.Instance.OnMuteFlagsChanged(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} mute flags changed: {error}"); }
@@ -2593,14 +2465,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.RoundRestartRequestedOverride && !item.Instance.HasRoundRestartRequestedSubscribers) continue;
+                if (!item.Instance.HasRoundRestartRequestedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchRoundRestartRequestedTyped(args);
-                        if (item.RoundRestartRequestedOverride) item.Instance.OnRoundRestartRequested(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} round restart requested: {error}"); }
@@ -2620,14 +2491,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.RoundRestartedOverride && !item.Instance.HasRoundRestartedSubscribers) continue;
+                if (!item.Instance.HasRoundRestartedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchRoundRestartedTyped(args);
-                        if (item.RoundRestartedOverride) item.Instance.OnRoundRestarted(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} round restarted: {error}"); }
@@ -2648,14 +2518,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Scp914KnobChangedOverride && !item.Instance.HasScp914KnobChangedSubscribers) continue;
+                if (!item.Instance.HasScp914KnobChangedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchScp914KnobChangedTyped(args);
-                        if (item.Scp914KnobChangedOverride) item.Instance.OnScp914KnobChanged(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} scp914 knob changed: {error}"); }
@@ -2679,14 +2548,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.GrenadeExplodedOverride && !item.Instance.HasGrenadeExplodedSubscribers) continue;
+                if (!item.Instance.HasGrenadeExplodedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchGrenadeExplodedTyped(args);
-                        if (item.GrenadeExplodedOverride) item.Instance.OnGrenadeExploded(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} grenade exploded: {error}"); }
@@ -2707,14 +2575,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.JailbirdAttackedOverride && !item.Instance.HasJailbirdAttackedSubscribers) continue;
+                if (!item.Instance.HasJailbirdAttackedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchJailbirdAttackedTyped(args);
-                        if (item.JailbirdAttackedOverride) item.Instance.OnJailbirdAttacked(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} jailbird attacked: {error}"); }
@@ -2735,14 +2602,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.JailbirdExplodedOverride && !item.Instance.HasJailbirdExplodedSubscribers) continue;
+                if (!item.Instance.HasJailbirdExplodedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchJailbirdExplodedTyped(args);
-                        if (item.JailbirdExplodedOverride) item.Instance.OnJailbirdExploded(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} jailbird exploded: {error}"); }
@@ -2765,14 +2631,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.Scp914CycleCompletedOverride && !item.Instance.HasScp914CycleCompletedSubscribers) continue;
+                if (!item.Instance.HasScp914CycleCompletedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchScp914CycleCompletedTyped(args);
-                        if (item.Scp914CycleCompletedOverride) item.Instance.OnScp914CycleCompleted(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} scp914 cycle completed: {error}"); }
@@ -2793,14 +2658,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.WarheadPanelUnlockedOverride && !item.Instance.HasWarheadPanelUnlockedSubscribers) continue;
+                if (!item.Instance.HasWarheadPanelUnlockedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchWarheadPanelUnlockedTyped(args);
-                        if (item.WarheadPanelUnlockedOverride) item.Instance.OnWarheadPanelUnlocked(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} warhead panel unlocked: {error}"); }
@@ -2820,14 +2684,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.VoiceStartedTransmittingOverride && !item.Instance.HasVoiceStartedTransmittingSubscribers) continue;
+                if (!item.Instance.HasVoiceStartedTransmittingSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchVoiceStartedTransmittingTyped(args);
-                        if (item.VoiceStartedTransmittingOverride) item.Instance.OnVoiceStartedTransmitting(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} voice started transmitting: {error}"); }
@@ -2848,14 +2711,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.DryFiredOverride && !item.Instance.HasDryFiredSubscribers) continue;
+                if (!item.Instance.HasDryFiredSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchDryFiredTyped(args);
-                        if (item.DryFiredOverride) item.Instance.OnDryFired(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} dry fired: {error}"); }
@@ -2876,14 +2738,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.MicroHidExplodedOverride && !item.Instance.HasMicroHidExplodedSubscribers) continue;
+                if (!item.Instance.HasMicroHidExplodedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchMicroHidExplodedTyped(args);
-                        if (item.MicroHidExplodedOverride) item.Instance.OnMicroHidExploded(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} microhid exploded: {error}"); }
@@ -2904,14 +2765,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.MicroHidWindDownOverride && !item.Instance.HasMicroHidWindDownSubscribers) continue;
+                if (!item.Instance.HasMicroHidWindDownSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchMicroHidWindDownTyped(args);
-                        if (item.MicroHidWindDownOverride) item.Instance.OnMicroHidWindDown(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} microhid wind down: {error}"); }
@@ -2931,7 +2791,7 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.BeforeCustomEffectAppliedOverride && !item.Instance.HasBeforeCustomEffectAppliedSubscribers) continue;
+                if (!item.Instance.HasBeforeCustomEffectAppliedSubscribers) continue;
                 var args = new BeforeCustomEffectAppliedEvent(staged.ConnectionId, staged.NetId, staged.PlayerId, staged.Incarnation,
                     typeId, staged.Intensity, staged.Duration, staged.HealPerSec, staged.Cancelled != 0);
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -2939,19 +2799,7 @@ sealed unsafe partial class PluginManager : IDisposable
                 {
                     var incoming = (args.Intensity, args.DurationSeconds, args.HealPerSecond);
                     using (new TagScope(item.GenerationTag))
-                    {
                         item.Instance.DispatchBeforeCustomEffectAppliedTyped(args);
-                        if (item.BeforeCustomEffectAppliedOverride)
-                        {
-                            var snapshot = (args.Intensity, args.DurationSeconds, args.HealPerSecond, args.IsCancelled);
-                            try { item.Instance.OnBeforeCustomEffectApplied(args); }
-                            catch (Exception error)
-                            {
-                                args.RestoreState(snapshot.Intensity, snapshot.DurationSeconds, snapshot.HealPerSecond, snapshot.IsCancelled);
-                                Console.Error.WriteLine($"Plugin {id} custom effect virtual: {error}");
-                            }
-                        }
-                    }
                     // Cancel is sticky and commits even when other values are invalid.
                     if (args.IsCancelled) staged.Cancelled = 1;
                     bool unchanged = args.Intensity.Equals(incoming.Intensity)
@@ -2987,14 +2835,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.CustomEffectAppliedOverride && !item.Instance.HasCustomEffectAppliedSubscribers) continue;
+                if (!item.Instance.HasCustomEffectAppliedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchCustomEffectAppliedTyped(args);
-                        if (item.CustomEffectAppliedOverride) item.Instance.OnCustomEffectApplied(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} custom effect applied: {error}"); }
@@ -3015,14 +2862,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.CustomEffectRemovedOverride && !item.Instance.HasCustomEffectRemovedSubscribers) continue;
+                if (!item.Instance.HasCustomEffectRemovedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchCustomEffectRemovedTyped(args);
-                        if (item.CustomEffectRemovedOverride) item.Instance.OnCustomEffectRemoved(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} custom effect removed: {error}"); }
@@ -3043,14 +2889,13 @@ sealed unsafe partial class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.CustomEffectTickedOverride && !item.Instance.HasCustomEffectTickedSubscribers) continue;
+                if (!item.Instance.HasCustomEffectTickedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchCustomEffectTickedTyped(args);
-                        if (item.CustomEffectTickedOverride) item.Instance.OnCustomEffectTicked(args);
                     }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} custom effect ticked: {error}"); }
@@ -3069,9 +2914,9 @@ sealed unsafe partial class PluginManager : IDisposable
             var staged = value;
             foreach (var id in Ids)
             {
-                // Plugins with neither override nor typed handlers cannot mutate staged damage.
+                // Plugins without typed damage handlers cannot mutate staged damage.
                 var item = plugins[id];
-                if (!item.DamageOverride && !item.Instance.HasDamageSubscribers) continue;
+                if (!item.Instance.HasDamageSubscribers) continue;
                 var incoming = staged.Damage;
                 var args = BeforeDamageEvent.FromHost(staged.Victim, staged.VictimNetId, staged.VictimPlayerId, staged.VictimIncarnation,
                     staged.HasAttacker != 0 ? staged.Attacker : null,
@@ -3083,19 +2928,7 @@ sealed unsafe partial class PluginManager : IDisposable
                 try
                 {
                     using (new TagScope(item.GenerationTag))
-                    {
                         item.Instance.DispatchDamageTyped(args);
-                        if(item.DamageOverride)
-                        {
-                            var snapshot = (args.Damage, args.IsCancelled);
-                            try { item.Instance.OnBeforeDamage(args); }
-                            catch (Exception error)
-                            {
-                                args.RestoreState(snapshot.Damage, snapshot.IsCancelled);
-                                Console.Error.WriteLine($"Plugin {id} damage virtual: {error}");
-                            }
-                        }
-                    }
                     // Cancel is sticky and commits even when the amount is invalid.
                     if (args.IsCancelled) staged.Cancelled = 1;
                     bool unchanged = args.Damage.Equals(incoming);
@@ -3230,7 +3063,9 @@ sealed unsafe partial class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(AssemblyLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride, bool DoorInteractedOverride, bool ElevatorUsedOverride, bool LockerToggledOverride, bool RoundStartedOverride, bool RoundEndedOverride, bool WaveSpawnedOverride, bool WarheadStartedOverride, bool WarheadDetonatedOverride, bool AbilityUsedOverride, bool GeneratorStartedOverride, bool GeneratorEngagedOverride, bool TeslaShockedOverride, bool DecontaminationPhaseChangedOverride, bool PlayerEscapedOverride, bool PlayerTeleportedOverride, bool AdminToyInteractedOverride, bool LandlineUsedOverride, bool PocketDimensionCapturedOverride, bool PocketDimensionEscapedOverride, bool PocketDimensionFailedOverride, bool IntercomUsageStartedOverride, bool IntercomUsageEndedOverride, bool Scp914ActivatedOverride, bool ThrowableThrownOverride, bool WarheadCancelledOverride, bool PlayerHandcuffedOverride, bool PlayerHandcuffsRemovedOverride, bool CassieAnnouncementQueuedOverride, bool SpectatingTargetChangedOverride, bool RadioToggledOverride, bool WarheadLeverToggledOverride, bool GeneratorUnlockedOverride, bool GeneratorDoorToggledOverride, bool GeneratorActivationStoppedOverride, bool VoiceChannelChangedOverride, bool MuteFlagsChangedOverride, bool RoundRestartRequestedOverride, bool RoundRestartedOverride, bool Scp914KnobChangedOverride, bool GrenadeExplodedOverride, bool JailbirdAttackedOverride, bool JailbirdExplodedOverride, bool Scp914CycleCompletedOverride, bool WarheadPanelUnlockedOverride, bool VoiceStartedTransmittingOverride, bool DryFiredOverride, bool MicroHidExplodedOverride, bool MicroHidWindDownOverride, bool BeforeCustomEffectAppliedOverride, bool CustomEffectAppliedOverride, bool CustomEffectRemovedOverride, bool CustomEffectTickedOverride, EmbeddedGeneration? Embedded = null);
+    sealed record Loaded(AssemblyLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies,
+        string Directory, string Shadow, Manifest Manifest, object GenerationTag, long Sequence,
+        EmbeddedGeneration? Embedded = null);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)

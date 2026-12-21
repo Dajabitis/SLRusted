@@ -784,7 +784,7 @@ internal static unsafe class EmptyRosterContracts
     {
         if (!Path.IsPathFullyQualified(root) || Path.Exists(root)) throw new ArgumentException("Expected a fresh scope.", nameof(root));
         string plugins = Path.Combine(root, "plugins");
-        var manifest = new { id = "refused.same", apiVersion = 1, entryAssembly = "Probe.dll", entryType = typeof(ToggleHealedProbe).FullName };
+        var manifest = new { id = "refused.same", apiVersion = 2, entryAssembly = "Probe.dll", entryType = typeof(ToggleHealedProbe).FullName };
         foreach (string folder in new[] { "duplicate-a", "duplicate-b" })
         {
             string path = Directory.CreateDirectory(Path.Combine(plugins, folder)).FullName;
