@@ -185,3 +185,5 @@ pub(super) fn exercise_preselected_view(
     read(f, "retained", VIEWER, None);
     read(f, "current", VIEWER, Some(FRESH));
 }
+
+mod player_teleported_named_fixture;
