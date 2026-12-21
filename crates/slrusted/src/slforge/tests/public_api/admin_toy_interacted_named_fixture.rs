@@ -111,7 +111,7 @@ impl Trace {
 }
 
 fn join(f: &mut Harness) -> PlayerJoined {
-    let actor = f.connect();
+    let mut actor = f.connect();
     assert!(actor.net_id > 0 && actor.player_id > 0 && actor.player_incarnation > 0);
     f.session.set_role(
         PLAYER,
@@ -123,6 +123,14 @@ fn join(f: &mut Harness) -> PlayerJoined {
         &mut rand::thread_rng(),
     );
     assert!(f.session.role(PLAYER).expect("live role").is_alive());
+    let live = f.players.get(PLAYER).expect("same player after role assignment");
+    assert_eq!(actor.connection_id, PLAYER);
+    assert_eq!((live.net_id, live.player_id), (actor.net_id, actor.player_id));
+    // Role assignment advances the incarnation. The AdminToy owner drain reads
+    // this current value, not the pre-role connection snapshot.
+    let incarnation = f.session.plugin_player_incarnation(PLAYER);
+    assert!(incarnation > actor.player_incarnation, "role must refresh actor incarnation");
+    actor.player_incarnation = incarnation;
     actor
 }
 
