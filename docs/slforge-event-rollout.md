@@ -15,9 +15,10 @@ have historical-only proof. Exact `e7795e1b` provides paired Windows and Linux
 evidence for seventeen routes, including three independently rechecked
 inventory-state routes. Its Named and Greenfield hosts both restarted and
 terminated cleanly on each operating system. Five more routes (#34, #37, #38,
-#39, #40) passed 25 Windows cases and three controls on equivalent production
-sources from `e32ef5bb` and `83f67d94`, with two test fixtures corrected; their
-Linux run is pending. This does not qualify the original game client. ADS
+#39, #40) passed 25 cases and three controls per operating system. The Linux
+libtest is exact `83f67d94`; Windows used equivalent production sources
+`e32ef5bb` and `83f67d94`, with two test fixtures corrected. This does not
+qualify the original game client. ADS
 remains unaccepted. No route has switched
 by default or been removed from Named. The
 [pre-migration lookup](slforge-event-migration.csv) is a historical `f93adcc4`
