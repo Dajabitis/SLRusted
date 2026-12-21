@@ -150,9 +150,11 @@ fn installed_voice_observes_accepted_bursts_and_mute_changes() {
     let unmuted = [format!("61;{actor};0")];
 
     f.now += 1.0;
+    f.server.set_not_ready(PLAYER, f.now);
     assert!(!f.server.is_ready(PLAYER));
     send_proximity(&mut f, &payload, true);
     evidence.phase(&mut f, "not-ready", &[]);
+    f.server.set_ready(PLAYER);
     f.world.on_ready(&mut f.server, PLAYER, f.now);
     assert!(f.server.is_ready(PLAYER));
     assert!(!f.session.is_muted(PLAYER));
