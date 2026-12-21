@@ -235,7 +235,7 @@ fn installed_firearm_fire_delivers_committed_shots_and_dry_fires() {
     assert!(joined1.net_id != 0 && joined2.net_id != 0 && joined3.net_id != 0);
     for (conn, role_id) in [
         (PLAYER, role::CHAOS_CONSCRIPT),
-        (SECOND, role::CLASS_D),
+        (SECOND, role::SCIENTIST),
         (THIRD, role::CHAOS_CONSCRIPT),
     ] {
         f.session.set_role(
@@ -365,7 +365,14 @@ fn installed_firearm_fire_delivers_committed_shots_and_dry_fires() {
 
     let shooter_pos = f.session.role(PLAYER).expect("live shooter").position;
     assert!(shooter_pos.iter().all(|v| v.is_finite()));
-    let target_pos = [shooter_pos[0], shooter_pos[1], shooter_pos[2] + 1.0];
+    assert!(!f.session.config.friendly_fire);
+    assert!(sl_game::roles::is_enemy(
+        f.session.team_of(PLAYER),
+        f.session.team_of(SECOND),
+    ));
+    // The pinned Scientist torso center is about 0.353 above the role origin.
+    // Offset it into the standing camera plane, using the ordinary teleport.
+    let target_pos = [shooter_pos[0], shooter_pos[1] + 0.275, shooter_pos[2] + 1.0];
     place(&mut f, SECOND, target_pos);
     place(
         &mut f,
@@ -391,7 +398,7 @@ fn installed_firearm_fire_delivers_committed_shots_and_dry_fires() {
     let damage_row = format!(
         "damage;{SECOND};{:?};{};{inc2};{inc1}",
         Some(PLAYER),
-        role::CLASS_D
+        role::SCIENTIST
     );
     let retired_shot_row = format!(
         "shot;{THIRD};{};{};{inc3};{};{};{};1",
@@ -422,7 +429,7 @@ fn installed_firearm_fire_delivers_committed_shots_and_dry_fires() {
         &[shot_row.clone(), damage_row],
     );
     assert!(f.session.role(SECOND).expect("live target").is_alive());
-    assert_eq!(f.session.role(SECOND).unwrap().role, role::CLASS_D);
+    assert_eq!(f.session.role(SECOND).unwrap().role, role::SCIENTIST);
     let target_health_after = f.session.health(SECOND).expect("live target health").health;
     assert!(
         target_health_after < target_health_before,

@@ -40,8 +40,8 @@ Three eligible Ready actors are connected through the ordinary fixture Session
 (no sockets):
 
 - `PLAYER` (conn 1): Chaos Conscript, live shooter and typed witness actor.
-- `SECOND` (conn 2): Class-D, live hit/damage-resolution target for the first
-  shot only.
+- `SECOND` (conn 2): stock Scientist, live opposing-faction hit target for the
+  first shot only. The fixture keeps friendly fire disabled.
 - `THIRD` (conn 3): second Chaos Conscript, prepared and drawn while the host
   is live, then used for the native-only controls after host retirement.
 
@@ -50,8 +50,12 @@ the test ticks 60 x 0.05 s for the authored `AkAnimator` `pickup` clip
 (`ServerCycleAction` frame 49/60, `Equip` frame 86/60, length 1.6667 s) and
 asserts the resulting held state `(chambered=1, magazine=29, cocked=true)`,
 reserve 120, and selected `(serial, GunAk)`. The live shooter position is read from its real role state;
-`SECOND` is placed 1.0 m ahead along +Z and `THIRD` 50 m along +X so neither
-the live shots after the first probe nor the retired shots can hit a player.
+`SECOND` is placed 1.0 m ahead along +Z and 0.275 m above the shooter role
+origin using ordinary teleport, to put the stock Scientist torso in the
+standing camera plane. The stock role metadata is pinned by PB1
+`world/roles.json` SHA-256
+`B84EFF64EF8CB479C256ED6BF9A0CF16E24E720860108653585D9B783F82ADD2`.
+`THIRD` starts 50 m along +X; the target is moved away after the first shot.
 Trigger pulls are ordinary `AutosyncMessage` `AutomaticActionModule` shot
 commands (header 0, predicted reserve 29, correction 0, waypoint-32 origin,
 identity rotation, no target) through `Session::on_autosync` and
@@ -72,8 +76,8 @@ Live phases:
 1. `draw-complete`: no native rows, no charges; both AKs drawn `(1,29,true)`,
    reserves 120.
 2. `first-shot-before-damage-hook`: first live shot hits `SECOND`. Native rows
-   are exactly `[shot(PLAYER...), damage(2;Some(1);1;inc2;inc1)]` in that order
-   in one tick; `SECOND` stays alive as Class-D and its health drops below 100.
+   are exactly `[shot(PLAYER...), damage(2;Some(1);6;inc2;inc1)]` in that order
+   in one tick; `SECOND` stays alive as Scientist and its health drops below 100.
    `ShotFired` is dispatched in `Session::process_firearms` before `self.fire()`
    resolves hitscan and the hit's `BeforeDamage` hook. This proves ordering of
    #21 before hit/damage resolution's before-damage hook only, not post-damage
