@@ -3,6 +3,7 @@
 ## Graceful shutdown · unpublished, 2026-12-22
 
 - `quit`, SIGINT/SIGTERM and `StopNextRound` now send every client a transport Disconnect after the `RoundRestart` message, like `LiteNetLib4MirrorTransport.ServerStop` (`LiteNetManager.Stop(sendDisconnectMessages: true)`). Clients no longer see their ping climb and time out when the server stops. Covered by a unit test of `MirrorServer::disconnect_all`; original-client confirmation is pending.
+- Gate B landmark check no longer compares a fixed `resources.assets:NNNN` prefab path (it changes with every game build); platform and bridge must share one prefab root. The startup log now names the Unity version the world data was extracted from.
 
 ## Custom World infrastructure · unpublished, 2026-12-14
 

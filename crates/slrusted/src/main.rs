@@ -83,6 +83,13 @@ const REDIRECT_RESTART: u8 = 2;
 const FULL_RESTART_REJOIN_TIME: f32 = 25.0;
 
 /// `RoundRestartMessage.WriteSelf`: reconnect delay as one ceiling byte in [0, 255].
+/// `unity_version` of the extractor's `world_manifest.json`, when the file is present.
+fn data_unity_version(manifest: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(manifest).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    json.get("unity_version")?.as_str().map(str::to_owned)
+}
+
 /// `LiteNetLib4MirrorTransport.ServerStop`: deliver what is queued (the `RoundRestart` message),
 /// then send every client a Disconnect packet, so a stopping server does not leave players
 /// waiting for the transport timeout.
@@ -2529,6 +2536,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         "loaded the schema of SCP:SL {} and {} networked object templates",
         schema.game_version.as_deref().unwrap_or("?"),
         templates.scene.len() + templates.prefabs.len()
+    ));
+    // The extracted data belongs to one game build; naming it makes a mismatch with the code
+    // (a collision or door check failing after a game update) easy to recognise in the log.
+    log(format!(
+        "world data extracted from Unity {}",
+        data_unity_version(&config.world.data.join("world/world_manifest.json"))
+            .as_deref()
+            .unwrap_or("?")
     ));
 
     // The Central Server key that signs player tokens; nobody can authenticate without it. The
@@ -5434,5 +5449,23 @@ mod elevator_command_tests {
         assert_eq!(super::round_seed(&fixed), 12345);
         let random = Config::parse("[world]\nseed = -1\n", "test").unwrap();
         assert!(super::round_seed(&random) >= 1);
+    }
+}
+
+#[cfg(test)]
+mod data_build_tests {
+    use super::data_unity_version;
+
+    #[test]
+    fn manifest_unity_version_is_read_and_missing_files_are_tolerated() {
+        let dir = std::env::temp_dir().join(format!("slrusted-manifest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("world_manifest.json");
+        std::fs::write(&path, r#"{"unity_version": "6000.4.11f1"}"#).unwrap();
+        assert_eq!(data_unity_version(&path).as_deref(), Some("6000.4.11f1"));
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(data_unity_version(&path), None);
+        assert_eq!(data_unity_version(&dir.join("absent.json")), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
