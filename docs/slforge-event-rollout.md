@@ -10,12 +10,12 @@ The pinned Embedded candidate `17fb1ea4` and previous releases are not changed.
 See the [current route matrix](slforge-event-current.csv), independently audited
 at `fdcc8f7b` (tested production-equivalent source `d7546cf5`). It has 82
 public route identities, including 77 stable numeric IDs. Greenfield implements
-53, of which 14 have scoped runtime proof with the typed-only contract and 38
+53, of which 17 have scoped runtime proof with the typed-only contract and 35
 have historical-only proof. Seven also have typed-only Linux evidence from
-`d7546cf5`; PlayerLeaving has Windows proof on `e7795e1b`. The latter combined
-build passed 45 Windows scenarios, including 38 cross-checks of the preceding
-current routes and seven PlayerLeaving cases. Its Linux run is pending. ADS
-remains unaccepted. No route has switched
+`d7546cf5`. On `e7795e1b`, Windows passed 45 combined scenarios, including
+seven PlayerLeaving cases, plus four independently scored inventory-state
+rechecks (#15, #16, #22). Both ordinary Windows hosts also restarted and stopped.
+The Linux `e7795e1b` run is pending. ADS remains unaccepted. No route has switched
 by default or been removed from Named. The
 [pre-migration lookup](slforge-event-migration.csv) is a historical `f93adcc4`
 source map, not current evidence. Stable IDs are never reassigned.
