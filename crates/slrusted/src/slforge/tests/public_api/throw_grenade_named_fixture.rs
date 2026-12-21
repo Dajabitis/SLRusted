@@ -1,6 +1,6 @@
-//! Named #49 ThrowableThrown and #65 GrenadeExploded reference witness.
+//! Installed #49 ThrowableThrown and #65 GrenadeExploded reference witness.
 //! Genuine stock PB1 throwable requests and fuse detonations through Session;
-//! no event injection, no producer, SDK or ABI changes. Source-only until the
+//! no event injection and no changes to the native producer. Source-only until the
 //! coordinated build/runtime slot.
 //!
 //! Scope: #49 checks disconnect-before-drain both with no occupant and with a
@@ -302,6 +302,23 @@ fn parse_full_throw(row: &str, prefix: &str, full: &str, cooked: &str) -> u32 {
     projectile
 }
 
+fn require_witness_entry(root: &Path, entry: &str) {
+    let manifest = root.join("plugins").join(WITNESS).join("plugin.json");
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(manifest).expect("witness manifest")).unwrap();
+    assert_eq!(
+        metadata,
+        serde_json::json!({
+            "id": WITNESS,
+            "entryAssembly": "ThrowGrenadeNamedWitness.dll",
+            "entryType": entry,
+            "apiVersion": 2,
+            "dependencies": [],
+        }),
+        "off must load the active subscriber, not the idle entry point",
+    );
+}
+
 #[test]
 #[ignore = "requires exact Named or Greenfield Host, test package and pinned PB1 scene"]
 fn installed_throw_and_grenade_deliver_stock_facts() {
@@ -329,23 +346,7 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     } else {
         "ThrowGrenadeNamedWitness"
     };
-    let manifest = path("SLFORGE_PUBLIC_API_FIXTURE")
-        .join("plugins")
-        .join(WITNESS)
-        .join("plugin.json");
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(manifest).expect("witness manifest")).unwrap();
-    assert_eq!(
-        metadata,
-        serde_json::json!({
-            "id": WITNESS,
-            "entryAssembly": "ThrowGrenadeNamedWitness.dll",
-            "entryType": entry,
-            "apiVersion": 2,
-            "dependencies": [],
-        }),
-        "off must load the active subscriber, not the idle entry point",
-    );
+    require_witness_entry(&path("SLFORGE_PUBLIC_API_FIXTURE"), entry);
 
     let (mut f, _) = Harness::with_managed_backend(false, backend);
     assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
@@ -642,4 +643,56 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
         "THROW_GRENADE_PASS case={case} costs={}",
         serde_json::json!(tr.costs)
     );
+}
+
+#[test]
+#[ignore = "requires exact earlier full-544 Greenfield closure and SDK2 throw/grenade witness"]
+fn installed_previous_544_thrown_grenade_request_is_attributable() {
+    let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+    let case = std::env::var("SLFORGE_THROW_GRENADE_CASE").expect("old provider case");
+    assert!(matches!(case.as_str(), "old-on" | "old-off"));
+    let requested = case == "old-on";
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_THROWN_GRENADE_POST").ok().as_deref(),
+        requested.then_some("1"),
+    );
+    for prior_gate in [
+        "SLFORGE_PRIVATE_FIREARM_FIRE_POST",
+        "SLFORGE_PRIVATE_VOICE_OBSERVATIONS",
+        "SLFORGE_PRIVATE_ROUND_OBSERVATIONS",
+    ] {
+        assert_eq!(std::env::var(prior_gate).as_deref(), Ok("1"), "{prior_gate}");
+    }
+    let log = path("SLFORGE_THROW_GRENADE_NAMED_LOG");
+    assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
+    let root = path("SLFORGE_PUBLIC_API_FIXTURE").canonicalize().unwrap();
+    require_witness_entry(&root, "ThrowGrenadeNamedWitness");
+    let scope = ManagedScope {
+        plugins: root.join("plugins"),
+        dependencies: vec![],
+        configs: root.join("configs"),
+        data: root.join("data"),
+        embedded_root: None,
+    };
+    let settings = SlForgeSettings {
+        enabled: true,
+        mode: Default::default(),
+        plugins: scope.plugins.clone(),
+        managed_backend: ManagedBackend::Greenfield,
+        host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
+        nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(),
+    };
+    let mut server = MirrorServer::new(Default::default());
+    println!("THROW_GRENADE_OLD_ATTEMPT case={case}");
+    let runtime = Runtime::start(&settings, vec![scope], &mut server);
+    if requested {
+        assert!(runtime.is_none(), "old Host must refuse specifically the 560 request");
+    } else {
+        let mut runtime = runtime.expect("old Host must start with the new route flag absent");
+        assert!(runtime.greenfield.is_some());
+        runtime.shutdown_with_bus(server.plugin_events());
+        assert!(runtime.shutdown && runtime.greenfield.is_none());
+    }
+    check_log(&log, &["enable".into(), "disable".into()]);
+    println!("THROW_GRENADE_OLD_PASS case={case}");
 }

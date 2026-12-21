@@ -110,6 +110,11 @@ owner_notification_group! { subscribe_stock_effect_state;
     EffectStateChanged, effect_state_changed, publish_effect_state_changed, project_effect_state_changed, borrowed_utf8;
 }
 
+owner_notification_group! { subscribe_thrown_grenade_post;
+    ThrowableThrown, throwable_thrown, publish_throwable_thrown, project_throwable_thrown, filtered_notification;
+    GrenadeExploded, grenade_exploded, publish_grenade_exploded, project_grenade_exploded, filtered_notification;
+}
+
 owner_notification_group! { subscribe_voice_observations;
     VoiceChannelChanged, voice_channel_changed, publish_voice_channel_changed, project_voice_channel_changed;
     MuteFlagsChanged, mute_flags_changed, publish_mute_flags_changed, project_mute_flags_changed;

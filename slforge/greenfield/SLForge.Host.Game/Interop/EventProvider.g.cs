@@ -76,6 +76,8 @@ internal static unsafe class EventProvider
         VoiceStartedTransmitting = &GameIngress.VoiceStartedTransmitting,
         ShotFired = &GameIngress.ShotFired,
         DryFired = &GameIngress.DryFired,
+        ThrowableThrown = &GameIngress.ThrowableThrown,
+        GrenadeExploded = &GameIngress.GrenadeExploded,
     };
 
     internal static nuint OfferFirearmFirePost(ref Events events, bool enabled, nuint capacity)
@@ -83,6 +85,14 @@ internal static unsafe class EventProvider
         if (enabled && capacity >= 544) return 544;
         events.ShotFired = null;
         events.DryFired = null;
+        return 0;
+    }
+
+    internal static nuint OfferThrownGrenadePost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 560) return 560;
+        events.ThrowableThrown = null;
+        events.GrenadeExploded = null;
         return 0;
     }
 

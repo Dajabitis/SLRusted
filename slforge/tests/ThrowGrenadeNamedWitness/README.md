@@ -135,6 +135,25 @@ managed charge; it does not prove zero Rust-to-CLR crossings.
   are also encoded in the strict-pinned source-only integration test
   `crates/sl-game/tests/throw_grenade_events.rs`.
 
+## Installed old-provider control
+
+Run the exact older 544 Host and its pinned managed closure in two fresh
+processes, with round, voice and firearm gates on in both:
+
+    slforge::tests::public_api::throw_grenade_named_fixture::installed_previous_544_thrown_grenade_request_is_attributable --exact --ignored --nocapture --test-threads=1
+
+Use the active manifest. Set the case to old-on plus the new gate to 1, or
+old-off with that gate absent. Both must produce exactly enable/disable and
+exit zero. For old-on, require the exact runtime diagnostic
+"SLForge disabled: private Greenfield thrown/grenade post requested but its full event prefix is unsupported",
+real "SLForge: greenfield shutdown acknowledged", no startup-complete line,
+and exact THROW_GRENADE_OLD_PASS for old-on. For old-off, require the same
+earlier closure to reach startup-complete and acknowledge shutdown. A generic
+Rust startup refusal is not an admission result. Host.GameContracts covers
+new-provider short capacities, canaries and direct callbacks separately.
+Pin old/new providers, SDK, witness, selector, process outcome and the raw logs.
+The two earlier closures and this new runtime remain distinct proof subjects.
+
 ## Remaining gaps
 
 - Not compiled or executed in this source-only pass. No socket, Central,

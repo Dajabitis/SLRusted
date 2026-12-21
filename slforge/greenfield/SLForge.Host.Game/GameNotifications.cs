@@ -444,6 +444,23 @@ public sealed class GameNotifications
             "dry_fired", eager: false);
 
 
+    internal void ThrowableThrown(ThrowableThrownPostV1 value) =>
+        Deliver(value, static v => new ThrowableThrownEvent(v.Actor.ConnectionId, v.Actor.NetId,
+                v.Actor.PlayerId, v.Actor.Incarnation, v.Serial, (ItemTypeId)v.ItemType,
+                v.ProjectileNetId, v.Full == 1, v.Cooked == 1),
+            static plugin => plugin.HasThrowableThrownSubscribers,
+            static (plugin, payload) => plugin.DispatchThrowableThrownTyped(payload),
+            "throwable_thrown", eager: false);
+
+    internal void GrenadeExploded(GrenadeExplodedPostV1 value) =>
+        Deliver(value, static v => new GrenadeExplodedEvent(
+                v.Attacker.ConnectionId < 0 ? null : new PlayerIncarnationIdentity(v.Attacker.ConnectionId,
+                    v.Attacker.NetId, v.Attacker.PlayerId, v.Attacker.Incarnation),
+                new System.Numerics.Vector3(v.PositionX, v.PositionY, v.PositionZ)),
+            static plugin => plugin.HasGrenadeExplodedSubscribers,
+            static (plugin, payload) => plugin.DispatchGrenadeExplodedTyped(payload),
+            "grenade_exploded", eager: false);
+
     internal void WaveSpawned(WaveSpawnedPostV1 value) =>
         Deliver(value, static v => new WaveSpawnedEvent((WaveKind)v.Wave, v.Spawned),
             static plugin => plugin.HasWaveSpawnedSubscribers,

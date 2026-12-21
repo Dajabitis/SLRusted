@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440, "SessionObservations": 464, "PlayerTransitions": 480, "RoundObservations": 504, "VoiceObservations": 528, "FirearmFirePost": 544})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440, "SessionObservations": 464, "PlayerTransitions": 480, "RoundObservations": 504, "VoiceObservations": 528, "FirearmFirePost": 544, "ThrownGrenadePost": 560})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -203,8 +203,9 @@ class ContractTest(unittest.TestCase):
 
     def test_firearm_fire_post_extends_528_as_one_complete_offer(self):
         old = self.notification_prefix(65)
-        check_extension(old, self.spec)
-        prior, current = outputs(old), outputs(self.spec)
+        firearm = self.notification_prefix(67)
+        check_extension(old, firearm)
+        prior, current = outputs(old), outputs(firearm)
         self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
             "wire.rs": "4df799ced91705c00a3e3c99a7812e9f0c353add02f25bf27fff2775185e17e9",
             "Wire.cs": "d0ebbe0dbe471de5a6f289ed3d7566f31639c47789c6fd9770ebf198024c938e",
@@ -225,6 +226,32 @@ class ContractTest(unittest.TestCase):
         self.assertIn(b"if (enabled && capacity >= 544) return 544;", current["EventProvider.cs"])
         self.assertIn(b"events.ShotFired = null;", current["EventProvider.cs"])
         self.assertIn(b"events.DryFired = null;", current["EventProvider.cs"])
+
+    def test_thrown_grenade_post_extends_exact_544_as_one_complete_offer(self):
+        old = self.notification_prefix(67)
+        check_extension(old, self.spec)
+        prior, current = outputs(old), outputs(self.spec)
+        self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
+            "wire.rs": "79c99ed081f8a71c62ea27bd711e3d1e86e8271a9dd17e8b37ed3c2e9dc3b91a",
+            "Wire.cs": "5951eba00634d9d59b814aebe53968328971c0823cff6b1e3d3ff14dfe60a4c7",
+            "provider.rs": "0d152c8163d82131317e73442531851586785524eeba0f699b0d6d9ae0d18b5d",
+            "EventProvider.cs": "a879f8dbed8d7e814eef76206528b9099ee46b879bdb4996a449f2b32eda261d",
+            "notification_routes.rs": "23a23f7e75ae466ec1b58b08b7ed75327e1033e105ac4e84eb8b098f84647da0",
+            "command_wire.rs": "c8a3833dd2d6703f5564aa2a7e35418b9f3b55be001f39cb9620841bcb7c7d78",
+            "Commands.g.cs": "4093671bc7fe17c062bab00fb0cf6f97d3185d0d43651913aeb5133843e979e9",
+        })
+        records = self.spec["records"]
+        self.assertEqual(layout(records["ThrowableThrownPostV1"], records), ([0, 24, 28, 32, 36, 40, 44], 48, 8))
+        self.assertEqual(layout(records["GrenadeExplodedPostV1"], records), ([0, 24, 28, 32, 36], 40, 8))
+        self.assertIn(b"size_of::<Events>() == 544", prior["wire.rs"])
+        self.assertIn(b"size_of::<Events>() == 560", current["wire.rs"])
+        for name, offset in (("throwable_thrown", 544), ("grenade_exploded", 552)):
+            self.assertIn(f"offset_of!(Events, {name}) == {offset}".encode(), current["wire.rs"])
+            self.assertIn(f"self.{name}.is_some()".encode(), current["wire.rs"])
+            self.assertIn(f"project_{name}, filtered_notification;".encode(), current["notification_routes.rs"])
+        self.assertIn(b"if (enabled && capacity >= 560) return 560;", current["EventProvider.cs"])
+        self.assertIn(b"events.ThrowableThrown = null;", current["EventProvider.cs"])
+        self.assertIn(b"events.GrenadeExploded = null;", current["EventProvider.cs"])
 
     def test_session_observations_extends_440_as_one_complete_offer(self):
         old = self.notification_prefix(54)

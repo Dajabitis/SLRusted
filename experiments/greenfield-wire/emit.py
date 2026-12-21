@@ -118,6 +118,10 @@ def validate(spec):
                 parameters, keys = ("payload",), {"shape", "payload", "publishes_interest"}
                 require(row.get("required") is False and row.get("publishes_interest") is False,
                         "borrowed notification must be optional and non-publishing")
+            elif group == "notifications" and row.get("shape") == "filtered_notification":
+                parameters, keys = ("payload",), {"shape", "payload", "publishes_interest"}
+                require(row.get("required") is False and row.get("publishes_interest") is False,
+                        "filtered notification must be optional and non-publishing")
             elif group == "notifications":
                 parameters, keys = ("payload",), {"payload"}
                 if "publishes_interest" in row:
@@ -198,7 +202,8 @@ def owner_groups(spec):
 
 
 def render_owner_routes(groups, notifications):
-    borrowed = {row["name"]: row["shape"] for row in notifications if row.get("shape") in {"borrowed_utf8", "borrowed_utf8_pair"}}
+    projections = {row["name"]: row["shape"] for row in notifications
+                   if row.get("shape") in {"borrowed_utf8", "borrowed_utf8_pair", "filtered_notification"}}
     owner_only = {row["name"] for row in notifications if row.get("shape") == "owner_notification"}
     lines = ["// Derived from wire.json; projection and admission remain hand-written."]
     for name, members in sorted(groups.items()):
@@ -206,8 +211,8 @@ def render_owner_routes(groups, notifications):
         for slot in members:
             rust = snake(slot)
             projector = "" if slot in owner_only else f", project_{rust}"
-            if slot in borrowed:
-                projector += f", {borrowed[slot]}"
+            if slot in projections:
+                projector += f", {projections[slot]}"
             lines.append(f"    {slot}, {rust}, publish_{rust}{projector};")
         lines.extend(["}", ""])
     return "\n".join(lines).encode("utf-8")

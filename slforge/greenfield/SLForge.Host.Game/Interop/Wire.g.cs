@@ -248,6 +248,16 @@ internal struct GeneratorUnlocked
     [FieldOffset(24)] internal uint GeneratorNetId;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct GrenadeExplodedPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Attacker;
+    [FieldOffset(24)] internal float PositionX;
+    [FieldOffset(28)] internal float PositionY;
+    [FieldOffset(32)] internal float PositionZ;
+    [FieldOffset(36)] internal uint ReservedTail;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 48)]
 internal struct HandcuffedPostV1
 {
@@ -584,6 +594,18 @@ internal struct StockEffectStateV1
     [FieldOffset(36)] internal uint Reserved;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 48)]
+internal struct ThrowableThrownPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal uint Serial;
+    [FieldOffset(28)] internal int ItemType;
+    [FieldOffset(32)] internal uint ProjectileNetId;
+    [FieldOffset(36)] internal int Full;
+    [FieldOffset(40)] internal int Cooked;
+    [FieldOffset(44)] internal uint ReservedTail;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 12)]
 internal struct Vec3f
 {
@@ -724,6 +746,8 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> VoiceStartedTransmitting;
     internal delegate* unmanaged[Cdecl]<nint, ShotFiredPostV1*, int> ShotFired;
     internal delegate* unmanaged[Cdecl]<nint, DryFiredPostV1*, int> DryFired;
+    internal delegate* unmanaged[Cdecl]<nint, ThrowableThrownPostV1*, int> ThrowableThrown;
+    internal delegate* unmanaged[Cdecl]<nint, GrenadeExplodedPostV1*, int> GrenadeExploded;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

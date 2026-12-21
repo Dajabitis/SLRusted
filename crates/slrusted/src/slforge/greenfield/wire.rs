@@ -436,6 +436,25 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct GrenadeExplodedPostV1 {
+    pub(crate) attacker: PlayerIdentityV1,
+    pub(crate) position_x: f32,
+    pub(crate) position_y: f32,
+    pub(crate) position_z: f32,
+    pub(crate) reserved_tail: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<GrenadeExplodedPostV1>() == 40);
+    assert!(core::mem::align_of::<GrenadeExplodedPostV1>() == 8);
+    assert!(core::mem::offset_of!(GrenadeExplodedPostV1, attacker) == 0);
+    assert!(core::mem::offset_of!(GrenadeExplodedPostV1, position_x) == 24);
+    assert!(core::mem::offset_of!(GrenadeExplodedPostV1, position_y) == 28);
+    assert!(core::mem::offset_of!(GrenadeExplodedPostV1, position_z) == 32);
+    assert!(core::mem::offset_of!(GrenadeExplodedPostV1, reserved_tail) == 36);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct HandcuffedPostV1 {
     pub(crate) victim: PlayerIdentityV1,
     pub(crate) attacker: PlayerIdentityV1,
@@ -1076,6 +1095,29 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct ThrowableThrownPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) serial: u32,
+    pub(crate) item_type: i32,
+    pub(crate) projectile_net_id: u32,
+    pub(crate) full: i32,
+    pub(crate) cooked: i32,
+    pub(crate) reserved_tail: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ThrowableThrownPostV1>() == 48);
+    assert!(core::mem::align_of::<ThrowableThrownPostV1>() == 8);
+    assert!(core::mem::offset_of!(ThrowableThrownPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(ThrowableThrownPostV1, serial) == 24);
+    assert!(core::mem::offset_of!(ThrowableThrownPostV1, item_type) == 28);
+    assert!(core::mem::offset_of!(ThrowableThrownPostV1, projectile_net_id) == 32);
+    assert!(core::mem::offset_of!(ThrowableThrownPostV1, full) == 36);
+    assert!(core::mem::offset_of!(ThrowableThrownPostV1, cooked) == 40);
+    assert!(core::mem::offset_of!(ThrowableThrownPostV1, reserved_tail) == 44);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct Vec3f {
     pub(crate) x: f32,
     pub(crate) y: f32,
@@ -1266,9 +1308,11 @@ pub(crate) struct Events {
     pub(crate) voice_started_transmitting: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
     pub(crate) shot_fired: Option<unsafe extern "C" fn(*mut c_void, *const ShotFiredPostV1) -> i32>,
     pub(crate) dry_fired: Option<unsafe extern "C" fn(*mut c_void, *const DryFiredPostV1) -> i32>,
+    pub(crate) throwable_thrown: Option<unsafe extern "C" fn(*mut c_void, *const ThrowableThrownPostV1) -> i32>,
+    pub(crate) grenade_exploded: Option<unsafe extern "C" fn(*mut c_void, *const GrenadeExplodedPostV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 544);
+    assert!(core::mem::size_of::<Events>() == 560);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1336,6 +1380,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, voice_started_transmitting) == 520);
     assert!(core::mem::offset_of!(Events, shot_fired) == 528);
     assert!(core::mem::offset_of!(Events, dry_fired) == 536);
+    assert!(core::mem::offset_of!(Events, throwable_thrown) == 544);
+    assert!(core::mem::offset_of!(Events, grenade_exploded) == 552);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1377,6 +1423,11 @@ impl Events {
         self.bytes >= 544
             && self.shot_fired.is_some()
             && self.dry_fired.is_some()
+    }
+    pub(crate) fn has_thrown_grenade_post_offer(&self) -> bool {
+        self.bytes >= 560
+            && self.throwable_thrown.is_some()
+            && self.grenade_exploded.is_some()
     }
     pub(crate) fn has_voice_observations_offer(&self) -> bool {
         self.bytes >= 528

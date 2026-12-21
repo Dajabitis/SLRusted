@@ -743,6 +743,36 @@ fn project_dry_fired(event: &sl_plugin_api::DryFired) -> wire::DryFiredPostV1 {
     }
 }
 
+fn project_throwable_thrown(event: &sl_plugin_api::ThrowableThrown) -> Option<wire::ThrowableThrownPostV1> {
+    if event.connection_id < 0 {
+        return None;
+    }
+    Some(wire::ThrowableThrownPostV1 {
+        actor: post_player_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation),
+        serial: event.serial,
+        item_type: event.item_type,
+        projectile_net_id: event.projectile_net_id,
+        full: i32::from(event.full),
+        cooked: i32::from(event.cooked),
+        reserved_tail: 0,
+    })
+}
+
+fn project_grenade_exploded(event: &sl_plugin_api::GrenadeExploded) -> Option<wire::GrenadeExplodedPostV1> {
+    let [position_x, position_y, position_z] = event.position;
+    if !event.position.iter().all(|coordinate| coordinate.is_finite()) {
+        return None;
+    }
+    Some(wire::GrenadeExplodedPostV1 {
+        attacker: post_player_identity(event.attacker_connection_id, event.attacker_net_id,
+            event.attacker_player_id, event.attacker_incarnation),
+        position_x,
+        position_y,
+        position_z,
+        reserved_tail: 0,
+    })
+}
+
 fn project_wave_spawned(event: &sl_plugin_api::WaveSpawned) -> wire::WaveSpawnedPostV1 {
     wire::WaveSpawnedPostV1 { wave: event.wave, spawned: event.spawned }
 }
@@ -784,6 +814,11 @@ macro_rules! owner_notification_body {
         } else {
             Err(format!("managed {} failed: {status}", stringify!($slot)))
         }
+    }};
+    ($callbacks:ident, $notify:ident, $context:ident, $event:ident, $slot:ident, $project:ident, filtered_notification) => {{
+        let Some(value) = $project($event) else { return Ok(()) };
+        // SAFETY: the live owner covers the synchronous borrow of the validated row.
+        unsafe { forward_notification($callbacks, $notify, $context, &value, stringify!($slot)) }
     }};
     ($callbacks:ident, $notify:ident, $context:ident, $event:ident, $slot:ident, $project:ident) => {{
         let value = $project($event);
@@ -1092,5 +1127,79 @@ mod tests {
             ..Default::default()
         };
         assert!(!no_shot.has_firearm_fire_post_offer());
+    }
+
+    #[test]
+    fn thrown_grenade_projections_keep_native_shape_and_filter_like_named() {
+        let mut thrown = sl_plugin_api::ThrowableThrown {
+            connection_id: 0,
+            net_id: 0,
+            player_id: -9,
+            player_incarnation: 0,
+            serial: 65535,
+            item_type: sl_game::inventory::item::GRENADE_HE,
+            projectile_net_id: 77,
+            full: true,
+            cooked: false,
+        };
+        let row = project_throwable_thrown(&thrown).unwrap();
+        assert_eq!((row.actor.connection_id, row.actor.net_id, row.actor.player_id,
+            row.actor.incarnation, row.actor.reserved), (0, 0, -9, 0, 0));
+        assert_eq!((row.serial, row.item_type, row.projectile_net_id, row.full, row.cooked,
+            row.reserved_tail), (65535, sl_game::inventory::item::GRENADE_HE, 77, 1, 0, 0));
+        thrown.connection_id = -1;
+        assert!(project_throwable_thrown(&thrown).is_none());
+
+        let mut exploded = sl_plugin_api::GrenadeExploded {
+            attacker_connection_id: -1,
+            attacker_net_id: 0,
+            attacker_player_id: 0,
+            attacker_incarnation: 0,
+            position: [1.25, -0.0, -4.5],
+        };
+        let row = project_grenade_exploded(&exploded).unwrap();
+        assert_eq!((row.attacker.connection_id, row.attacker.net_id, row.attacker.player_id,
+            row.attacker.incarnation, row.attacker.reserved, row.reserved_tail), (-1, 0, 0, 0, 0, 0));
+        assert_eq!([row.position_x, row.position_y, row.position_z].map(f32::to_bits),
+            exploded.position.map(f32::to_bits));
+        exploded.position[2] = f32::INFINITY;
+        assert!(project_grenade_exploded(&exploded).is_none());
+    }
+
+    #[test]
+    fn thrown_grenade_requires_both_slots_and_a_complete_prefix() {
+        unsafe extern "C" fn required(_: *mut c_void, _: *const wire::ItemPickedUp) -> i32 { 0 }
+        unsafe extern "C" fn thrown(_: *mut c_void, _: *const wire::ThrowableThrownPostV1) -> i32 { 0 }
+        unsafe extern "C" fn exploded(_: *mut c_void, _: *const wire::GrenadeExplodedPostV1) -> i32 { 0 }
+        let mut offered = wire::Events {
+            bytes: 560,
+            major: wire::MAJOR,
+            item_picked_up: Some(required),
+            throwable_thrown: Some(thrown),
+            grenade_exploded: Some(exploded),
+            ..Default::default()
+        };
+        assert!(offered.has_thrown_grenade_post_offer());
+        for (bytes, throw_visible) in [(544, false), (552, true)] {
+            offered.bytes = bytes;
+            // Deliberately leave both pointer slots non-null in the backing
+            // allocation. The binder must trust only the declared prefix.
+            let bound = unsafe {
+                super::super::prefix::bind_events((&raw const offered).cast(),
+                    core::mem::size_of::<wire::Events>())
+            }.unwrap();
+            assert_eq!(bound.bytes, bytes);
+            assert_eq!(bound.throwable_thrown.is_some(), throw_visible);
+            assert!(bound.grenade_exploded.is_none());
+            assert!(!bound.has_thrown_grenade_post_offer());
+        }
+        offered.bytes = 559;
+        assert!(!offered.has_thrown_grenade_post_offer());
+        offered.bytes = 560;
+        offered.grenade_exploded = None;
+        assert!(!offered.has_thrown_grenade_post_offer());
+        offered.throwable_thrown = None;
+        offered.grenade_exploded = Some(exploded);
+        assert!(!offered.has_thrown_grenade_post_offer());
     }
 }
