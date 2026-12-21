@@ -1,0 +1,1 @@
+{"id": "witness.local.microhid-named", "apiVersion": 2, "dependencies": [], "entryAssembly": "MicroHidNamedWitness.dll", "entryType": "MicroHidNamedProbe"}

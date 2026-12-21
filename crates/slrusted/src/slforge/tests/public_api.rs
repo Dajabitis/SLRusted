@@ -42,6 +42,10 @@ mod marker_fixture;
 mod medical_pulse_fixture;
 mod medkit_refill_fixture;
 mod nvd_ads_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod jailbird_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod microhid_named_fixture;
 mod outcome_event_fixture;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod pickup_boot;
