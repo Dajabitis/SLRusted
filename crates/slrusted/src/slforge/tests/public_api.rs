@@ -103,6 +103,8 @@ mod firearm_fire_named_fixture;
 mod waiting_for_players_fixture;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod wave_spawned_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod throw_grenade_named_fixture;
 
 mod player_outcome_post_boot;
 
