@@ -147,6 +147,7 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} SCP-914 outcome assertions");
                 return 0;
             }
+            TypedOnlyEventContractTests();
             EventChannelCleanupTests();
             SubscriberDiagnosticsTests();
             RoomKnownZoneTests();

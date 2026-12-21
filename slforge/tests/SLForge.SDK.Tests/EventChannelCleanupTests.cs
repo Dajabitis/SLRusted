@@ -76,8 +76,21 @@ internal static unsafe partial class Program
         scope.Clear();
         foreach (var token in tokens) token.Dispose();
 
+        // Typed registration is the sole mechanism: one retirement publication per gated channel.
         Check(registrationNotifications == retirementNotifications,
-            $"one retirement publication per gated channel: {registrationNotifications} registrations; {retirementNotifications} retirements");
+            $"one retirement publication per gated channel: {registrationNotifications} registrations; " +
+            $"{retirementNotifications} retirements");
+        Check(registrations.Select(static r => r.Name).Distinct(StringComparer.Ordinal).Count() == registrations.Count,
+            "duplicate subscription surface");
+        Check(!registrations.Any(static r => r.Name == "IPluginEvents.Subscribe" ||
+                r.Name.EndsWith(".ItemUseStarted", StringComparison.Ordinal) ||
+                r.Name.EndsWith(".ItemUseActivated", StringComparison.Ordinal) ||
+                r.Name.EndsWith(".ItemUseCompleted", StringComparison.Ordinal) ||
+                r.Name.EndsWith(".ItemUseCancelled", StringComparison.Ordinal) ||
+                r.Name.EndsWith(".ReloadStarted", StringComparison.Ordinal) ||
+                r.Name.EndsWith(".ReloadCompleted", StringComparison.Ordinal) ||
+                r.Name.EndsWith(".ReloadCancelled", StringComparison.Ordinal)),
+            "declarative or flat alias subscription surfaces must not exist");
         Check(states.SequenceEqual(new[]
             { (true, true, true), (false, true, true), (false, false, true), (false, false, false) }),
             "gated channels publish retirement in the original order across family boundaries");

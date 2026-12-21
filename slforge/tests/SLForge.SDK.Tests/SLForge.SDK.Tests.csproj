@@ -8,8 +8,6 @@
     <AssemblyName>SLForge.SDK.Tests</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../examples/AimCounterPlugin/AimCounterPlugin.cs" Link="Examples/AimCounterPlugin.cs" />
-    <Compile Include="../FixturePlugin/DamageCostProbe.cs" Link="DamageCostProbe.cs" />
     <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" />
   </ItemGroup>
 </Project>

@@ -13,7 +13,7 @@ namespace SLForge.SDK.Plugin;
 public interface IModuleContext
 {
     IServiceAccess Services { get; }
-    /// <summary>Player-view reads scoped to this game and generation. An older host offers no reads.</summary>
+    /// <summary>Player-view reads scoped to this game and generation.</summary>
     PlayerViews PlayerViews => default;
     /// <summary>Optional generation-scoped roster and map reads offered by the owning host.</summary>
     OwnerGameReads GameReads => default;
