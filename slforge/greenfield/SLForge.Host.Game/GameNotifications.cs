@@ -3,6 +3,7 @@ using SLForge.Host.Loader;
 using SLForge.SDK.Events;
 using SLForge.SDK.Features.Items;
 using SLForge.SDK.Features.Players;
+using SLForge.SDK.Features.Roles;
 using SLForge.SDK.Plugin;
 using SLForge.SDK.Native;
 using SLForge.Greenfield.Wire;
