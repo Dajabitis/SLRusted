@@ -16,6 +16,7 @@ internal static unsafe partial class EmptyRosterContracts
         VerifyPlayerLeavingOffer();
         VerifySessionObservationsOffer();
         VerifyPlayerTransitionsOffer();
+        VerifyPlayerTransitionsGateIndependence();
         VerifyScp914RetiredOffer();
         VerifyItemLifecycleRetiredOffer();
         VerifyPocketRetiredOffer();
