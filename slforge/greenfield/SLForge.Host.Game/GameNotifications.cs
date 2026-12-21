@@ -10,7 +10,7 @@ using SLForge.Greenfield.Wire;
 
 namespace SLForge.Host.Game;
 
-public sealed class GameNotifications
+public sealed partial class GameNotifications
 {
     private readonly PluginManager<Plugin> plugins;
     private readonly Action<string, string, long> recordCost;

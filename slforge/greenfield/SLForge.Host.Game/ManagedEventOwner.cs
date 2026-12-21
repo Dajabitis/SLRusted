@@ -118,6 +118,16 @@ internal sealed class ManagedEventOwner
         return true;
     }
 
+    // Decisions enter from the native owner, not from an existing managed callback or owner-command pump.
+    internal static bool TryEnterBeforeRoleChange(nint token, [NotNullWhen(true)] out ManagedEventOwner? owner)
+    {
+        if (Lookup(token, out owner) != GameOwnerStatus.Ok || owner is null ||
+            !owner.ReadyForEvents || owner.depth != 0 || owner.installedHost?.BeforeRoleChangeEnabled != true)
+            return false;
+        owner.depth = 1;
+        return true;
+    }
+
     internal static GameOwnerStatus EnterOwnerWork(nint token, out ManagedEventOwner? owner, out OwnerWorkPump? pump)
     {
         pump = null;

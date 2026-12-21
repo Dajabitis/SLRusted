@@ -25,6 +25,8 @@ public sealed class GameHost
             Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_FACILITY_COHORT") == "1";
         BeforeDamageEnabled = native is not null &&
             Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_BEFORE_DAMAGE") == "1";
+        BeforeRoleChangeEnabled = native is not null &&
+            Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_BEFORE_ROLE_CHANGE") == "1";
         RoundCohortEnabled = native is not null &&
             Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_ROUND_COHORT") == "1";
         ArrivalEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_PLAYER_ARRIVAL") == "1";
@@ -85,6 +87,7 @@ public sealed class GameHost
     internal bool ConnectionOpeningEnabled { get; }
     internal bool BeforeCustomEffectEnabled { get; }
     internal bool BeforeDamageEnabled { get; }
+    internal bool BeforeRoleChangeEnabled { get; }
     internal bool FacilityCohortEnabled { get; }
     internal bool RoundCohortEnabled { get; }
     internal bool ArrivalEnabled { get; }
