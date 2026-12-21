@@ -461,6 +461,18 @@ public sealed class GameNotifications
             static (plugin, payload) => plugin.DispatchGrenadeExplodedTyped(payload),
             "grenade_exploded", eager: false);
 
+    internal void LandlineUsed(LocalObservationPayloads.Landline value) =>
+        Deliver(value, static v => v.ToEvent(),
+            static plugin => plugin.HasLandlineUsedSubscribers,
+            static (plugin, payload) => plugin.DispatchLandlineUsedTyped(payload),
+            "landline_used", eager: false);
+
+    internal void SpectatingTargetChanged(LocalObservationPayloads.Spectating value) =>
+        Deliver(value, static v => v.ToEvent(),
+            static plugin => plugin.HasSpectatingTargetChangedSubscribers,
+            static (plugin, payload) => plugin.DispatchSpectatingTargetChangedTyped(payload),
+            "spectating_target_changed", eager: false);
+
     internal void WaveSpawned(WaveSpawnedPostV1 value) =>
         Deliver(value, static v => new WaveSpawnedEvent((WaveKind)v.Wave, v.Spawned),
             static plugin => plugin.HasWaveSpawnedSubscribers,

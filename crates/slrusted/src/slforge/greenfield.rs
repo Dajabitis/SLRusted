@@ -6,6 +6,7 @@ pub(super) mod healed_probe;
 mod commands;
 mod command_wire;
 mod events;
+mod local_observation_payload;
 mod before_damage_probe;
 mod before_custom_effect;
 #[cfg(test)]

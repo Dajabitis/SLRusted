@@ -470,6 +470,8 @@
     "DryFiredPostV1": [["PlayerIdentityV1","actor"],["u32","serial"],["i32","item_type"],["u32","reserved_tail"]],
     "ThrowableThrownPostV1": [["PlayerIdentityV1","actor"],["u32","serial"],["i32","item_type"],["u32","projectile_net_id"],["i32","full"],["i32","cooked"],["u32","reserved_tail"]],
     "GrenadeExplodedPostV1": [["PlayerIdentityV1","attacker"],["f32","position_x"],["f32","position_y"],["f32","position_z"],["u32","reserved_tail"]],
+    "LandlineUsedPostV1": [["PlayerIdentityV1","actor"],["u32","phone_net_id"],["i32","state"]],
+    "SpectatingTargetChangedPostV1": [["PlayerIdentityV1","observer"],["u32","previous_target_net_id"],["u32","new_target_net_id"],["i32","new_target_connection_id"],["i32","new_target_player_id"],["u64","new_target_incarnation"],["i32","previous_target_connection_id"],["i32","previous_target_player_id"],["u64","previous_target_incarnation"]],
     "WaveSpawnedPostV1": [["i32","wave"],["i32","spawned"]],
     "RoundRestartRequestedPostV1": [["i32","automatic"],["u32","reserved"]],
     "WaitingForPlayersEnteredV1": [["u64","scene_id"]],
@@ -801,11 +803,14 @@
     {"name":"ShotFired","payload":"ShotFiredPostV1","required":false,"publishes_interest":false},
     {"name":"DryFired","payload":"DryFiredPostV1","required":false,"publishes_interest":false},
     {"name":"ThrowableThrown","shape":"filtered_notification","payload":"ThrowableThrownPostV1","required":false,"publishes_interest":false},
-    {"name":"GrenadeExploded","shape":"filtered_notification","payload":"GrenadeExplodedPostV1","required":false,"publishes_interest":false}
+    {"name":"GrenadeExploded","shape":"filtered_notification","payload":"GrenadeExplodedPostV1","required":false,"publishes_interest":false},
+    {"name":"LandlineUsed","shape":"filtered_notification","payload":"LandlineUsedPostV1","required":false,"publishes_interest":false},
+    {"name":"SpectatingTargetChanged","shape":"filtered_notification","payload":"SpectatingTargetChangedPostV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
     "firearm_fire_post": ["ShotFired","DryFired"],
     "thrown_grenade_post": ["ThrowableThrown","GrenadeExploded"],
+    "local_observations_post": ["LandlineUsed","SpectatingTargetChanged"],
     "voice_observations": ["VoiceChannelChanged","MuteFlagsChanged","VoiceStartedTransmitting"],
     "round_observations": ["WaveSpawned","RoundRestartRequested","WaitingForPlayersEntered"],
     "player_transitions": ["PlayerEscaped","PlayerTeleported"],
@@ -841,6 +846,7 @@
   "event_offers": {
     "FirearmFirePost": ["ShotFired","DryFired"],
     "ThrownGrenadePost": ["ThrowableThrown","GrenadeExploded"],
+    "LocalObservationsPost": ["LandlineUsed","SpectatingTargetChanged"],
     "VoiceObservations": ["VoiceChannelChanged","MuteFlagsChanged","VoiceStartedTransmitting"],
     "RoundObservations": ["WaveSpawned","RoundRestartRequested","WaitingForPlayersEntered"],
     "PlayerTransitions": ["PlayerEscaped","PlayerTeleported"],

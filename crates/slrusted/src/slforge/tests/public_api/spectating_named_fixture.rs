@@ -1,4 +1,4 @@
-//! Named #54 post-commit witnesses; actual offline Session transitions.
+//! Named/Greenfield #54 post-commit witnesses; actual offline Session transitions.
 use super::*;
 use sl_config::slforge::ManagedBackend;
 use sl_plugin_api::SpectatingTargetChanged;
@@ -7,7 +7,11 @@ use std::sync::Mutex;
 const SECOND: ConnectionId = 2;
 
 struct Trace {
+    case: &'static str,
+    backend: ManagedBackend,
     active: bool,
+    native_total: u64,
+    typed_cost: u64,
     log: PathBuf,
     native: Arc<Mutex<Vec<String>>>,
     expected: Vec<String>,
@@ -17,23 +21,86 @@ struct Trace {
 
 impl Trace {
     fn new(id: &'static str, operation: &'static str) -> Self {
-        let active = match std::env::var("SLFORGE_LOCAL_OBSERVATIONS_CASE").as_deref() {
-            Ok("active") => true,
-            Ok("idle") => false,
-            _ => panic!("explicit Named active/idle case required"),
-        };
+        let (case, backend, active, installs_active, flag) =
+            match std::env::var("SLFORGE_LOCAL_OBSERVATIONS_CASE").as_deref() {
+                Ok("active") => ("active", ManagedBackend::Named, true, true, None),
+                Ok("idle") => ("idle", ManagedBackend::Named, false, false, None),
+                Ok("green") => ("green", ManagedBackend::Greenfield, true, true, Some("1")),
+                Ok("green-idle") => (
+                    "green-idle",
+                    ManagedBackend::Greenfield,
+                    false,
+                    false,
+                    Some("1"),
+                ),
+                Ok("green-off") => ("green-off", ManagedBackend::Greenfield, false, true, None),
+                _ => panic!("explicit local observations case required"),
+            };
+        let requested = std::env::var_os("SLFORGE_PRIVATE_LOCAL_OBSERVATIONS_POST");
+        assert_eq!(requested.as_deref(), flag.map(std::ffi::OsStr::new));
+        let root = PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").unwrap());
+        let manifest = root.join("plugins").join(id).join("plugin.json");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+        assert_eq!(manifest["id"].as_str(), Some(id));
+        assert_eq!(manifest["apiVersion"].as_u64(), Some(2));
+        assert_eq!(
+            manifest["entryAssembly"].as_str(),
+            Some("LocalObservationNamedWitness.dll")
+        );
+        assert_eq!(
+            manifest["entryType"].as_str(),
+            Some(if installs_active {
+                "SpectatingObservationProbe"
+            } else {
+                "IdleObservationProbe"
+            })
+        );
         let log = PathBuf::from(
             std::env::var_os("SLFORGE_LOCAL_OBSERVATIONS_LOG").expect("absolute witness log"),
         );
         assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
         Self {
+            case,
+            backend,
             active,
+            native_total: 0,
+            typed_cost: 0,
             log,
             native: Default::default(),
             expected: vec!["enable".into()],
             id,
             operation,
         }
+    }
+
+    fn start(&self) -> (Harness, u32) {
+        #[cfg(not(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        )))]
+        assert_eq!(
+            self.backend,
+            ManagedBackend::Named,
+            "Greenfield is not built on this platform"
+        );
+        let (fixture, pickup) = Harness::with_managed_backend(false, self.backend);
+        assert_eq!(
+            fixture.runtime.host.is_some(),
+            self.backend == ManagedBackend::Named
+        );
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
+        assert_eq!(
+            fixture.runtime.greenfield.is_some(),
+            self.backend == ManagedBackend::Greenfield
+        );
+        self.assert_managed();
+        (fixture, pickup)
     }
 
     fn assert_managed(&self) {
@@ -51,7 +118,17 @@ impl Trace {
 
     fn stage(&mut self, f: &mut Harness, facts: &[String], retired: bool) {
         f.session.drain_pending_events(&mut f.server, &f.players);
-        assert_eq!(std::mem::take(&mut *self.native.lock().unwrap()), facts);
+        let actual = std::mem::take(&mut *self.native.lock().unwrap());
+        assert_eq!(actual.as_slice(), facts);
+        self.native_total += actual.len() as u64;
+        println!(
+            "LOCAL_OBSERVATION_STAGE route={} native={} retired={retired}",
+            self.operation,
+            actual.len()
+        );
+        for row in &actual {
+            println!("LOCAL_OBSERVATION_NATIVE {row}");
+        }
         if self.active && !retired {
             self.expected
                 .extend(facts.iter().map(|row| format!("typed;{row}")));
@@ -68,8 +145,9 @@ impl Trace {
             assert_eq!(row.plugin_id, self.id);
             assert_eq!(
                 (row.calls, row.rejections, row.dropped_records),
-                (facts.len() as u64, 0, 0)
+                (actual.len() as u64, 0, 0)
             );
+            self.typed_cost += row.calls;
         } else {
             assert!(route.is_empty(), "inactive or retired route charged");
         }
@@ -78,12 +156,23 @@ impl Trace {
     fn retire(&mut self, f: &mut Harness) {
         f.runtime.shutdown_with_bus(f.server.plugin_events());
         assert!(f.runtime.shutdown && f.runtime.host.is_none());
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
+        assert!(f.runtime.greenfield.is_none());
         self.expected.push("disable".into());
         self.assert_managed();
     }
 
-    fn case(&self) -> &'static str {
-        if self.active { "active" } else { "idle" }
+    fn report(&self, arm: &str, native: u64, active_typed: u64) {
+        assert_eq!(self.native_total, native);
+        assert_eq!(self.typed_cost, if self.active { active_typed } else { 0 });
+        println!(
+            "LOCAL_{arm}_PASS case={} native={} managed={}",
+            self.case, self.native_total, self.typed_cost
+        );
     }
 }
 
@@ -168,7 +257,7 @@ fn watch_spectating(f: &mut Harness, trace: &Trace) -> sl_plugin_api::Subscripti
 }
 
 #[test]
-#[ignore = "requires pinned local PB1 and exact Named SDK2 spectating witness"]
+#[ignore = "requires pinned local PB1 and exact Named/Greenfield SDK2 spectating witness"]
 fn installed_named_spectating_delivers_accepted_selection_after_view_commit() {
     const TARGET: [f32; 3] = [3.0, 4.0, 5.0];
     const MOVED: [f32; 3] = [8.0, 9.0, 10.0];
@@ -178,8 +267,7 @@ fn installed_named_spectating_delivers_accepted_selection_after_view_commit() {
         "witness.local.spectating-named",
         "spectating_target_changed",
     );
-    let (mut f, pickup) = Harness::with_managed_backend(false, ManagedBackend::Named);
-    assert!(f.runtime.host.is_some());
+    let (mut f, pickup) = trace.start();
     let target = f.connect();
     f.connect_at(SECOND);
     assign_role(&mut f, PLAYER, role::CLASS_D);
@@ -249,23 +337,18 @@ fn installed_named_spectating_delivers_accepted_selection_after_view_commit() {
     );
     trace.stage(&mut f, &[], true);
     assert!(f.server.plugin_events().unsubscribe(watch));
-    println!(
-        "NAMED_SPECTATING_POST_PASS case={} native=4 managed={}",
-        trace.case(),
-        if trace.active { 3 } else { 0 }
-    );
+    trace.report("SPECTATING_POST", 4, 3);
 }
 
 #[test]
-#[ignore = "requires pinned local PB1 and exact Named SDK2 spectating witness"]
+#[ignore = "requires pinned local PB1 and exact Named/Greenfield SDK2 spectating witness"]
 fn installed_named_spectating_detaches_reconnected_target_before_drain() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let mut trace = Trace::new(
         "witness.local.spectating-named",
         "spectating_target_changed",
     );
-    let (mut f, pickup) = Harness::with_managed_backend(false, ManagedBackend::Named);
-    assert!(f.runtime.host.is_some());
+    let (mut f, pickup) = trace.start();
     let original = f.connect_at(PLAYER);
     f.connect_at(SECOND);
     assign_role(&mut f, PLAYER, role::CLASS_D);
@@ -317,9 +400,5 @@ fn installed_named_spectating_detaches_reconnected_target_before_drain() {
     trace.stage(&mut f, &[], false);
     trace.retire(&mut f);
     assert!(f.server.plugin_events().unsubscribe(watch));
-    println!(
-        "NAMED_SPECTATING_RECONNECT_PASS case={} native=3 managed={}",
-        trace.case(),
-        if trace.active { 3 } else { 0 }
-    );
+    trace.report("SPECTATING_RECONNECT", 3, 3);
 }

@@ -47,6 +47,7 @@ internal sealed class ManagedEventOwner
     internal bool VoiceObservationsEnabled => installedHost?.VoiceObservationsEnabled == true;
     internal bool FirearmFirePostEnabled => installedHost?.FirearmFirePostEnabled == true;
     internal bool ThrownGrenadePostEnabled => installedHost?.ThrownGrenadePostEnabled == true;
+    internal bool LocalObservationsPostEnabled => installedHost?.LocalObservationsPostEnabled == true;
     internal bool RoundObservationsEnabled => installedHost?.RoundObservationsEnabled == true;
     internal bool PlayerTransitionsEnabled => installedHost?.PlayerTransitionsEnabled == true;
     internal bool SessionObservationsEnabled => installedHost?.SessionObservationsEnabled == true;

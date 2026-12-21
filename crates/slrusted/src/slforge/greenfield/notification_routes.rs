@@ -57,6 +57,11 @@ owner_notification_group! { subscribe_item_use_completed;
     ItemUseCompleted, item_use_completed, publish_item_use_completed, project_item_use_completed, borrowed_utf8_pair;
 }
 
+owner_notification_group! { subscribe_local_observations_post;
+    LandlineUsed, landline_used, publish_landline_used, project_landline_used, filtered_notification;
+    SpectatingTargetChanged, spectating_target_changed, publish_spectating_target_changed, project_spectating_target_changed, filtered_notification;
+}
+
 owner_notification_group! { subscribe_player_arrival;
     PlayerAdded, player_added, publish_player_added, project_player_added;
     PlayerJoined, player_joined, publish_player_joined, project_player_joined;

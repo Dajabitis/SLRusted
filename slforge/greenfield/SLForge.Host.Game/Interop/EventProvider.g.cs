@@ -78,6 +78,8 @@ internal static unsafe class EventProvider
         DryFired = &GameIngress.DryFired,
         ThrowableThrown = &GameIngress.ThrowableThrown,
         GrenadeExploded = &GameIngress.GrenadeExploded,
+        LandlineUsed = &GameIngress.LandlineUsed,
+        SpectatingTargetChanged = &GameIngress.SpectatingTargetChanged,
     };
 
     internal static nuint OfferFirearmFirePost(ref Events events, bool enabled, nuint capacity)
@@ -93,6 +95,14 @@ internal static unsafe class EventProvider
         if (enabled && capacity >= 560) return 560;
         events.ThrowableThrown = null;
         events.GrenadeExploded = null;
+        return 0;
+    }
+
+    internal static nuint OfferLocalObservationsPost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 576) return 576;
+        events.LandlineUsed = null;
+        events.SpectatingTargetChanged = null;
         return 0;
     }
 

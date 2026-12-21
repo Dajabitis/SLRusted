@@ -651,6 +651,21 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct LandlineUsedPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) phone_net_id: u32,
+    pub(crate) state: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<LandlineUsedPostV1>() == 32);
+    assert!(core::mem::align_of::<LandlineUsedPostV1>() == 8);
+    assert!(core::mem::offset_of!(LandlineUsedPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(LandlineUsedPostV1, phone_net_id) == 24);
+    assert!(core::mem::offset_of!(LandlineUsedPostV1, state) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct LockerToggled {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -1076,6 +1091,33 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct SpectatingTargetChangedPostV1 {
+    pub(crate) observer: PlayerIdentityV1,
+    pub(crate) previous_target_net_id: u32,
+    pub(crate) new_target_net_id: u32,
+    pub(crate) new_target_connection_id: i32,
+    pub(crate) new_target_player_id: i32,
+    pub(crate) new_target_incarnation: u64,
+    pub(crate) previous_target_connection_id: i32,
+    pub(crate) previous_target_player_id: i32,
+    pub(crate) previous_target_incarnation: u64,
+}
+const _: () = {
+    assert!(core::mem::size_of::<SpectatingTargetChangedPostV1>() == 64);
+    assert!(core::mem::align_of::<SpectatingTargetChangedPostV1>() == 8);
+    assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, observer) == 0);
+    assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, previous_target_net_id) == 24);
+    assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, new_target_net_id) == 28);
+    assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, new_target_connection_id) == 32);
+    assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, new_target_player_id) == 36);
+    assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, new_target_incarnation) == 40);
+    assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, previous_target_connection_id) == 48);
+    assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, previous_target_player_id) == 52);
+    assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, previous_target_incarnation) == 56);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct StockEffectStateV1 {
     pub(crate) actor: PlayerIdentityV1,
     pub(crate) intensity: i32,
@@ -1310,9 +1352,11 @@ pub(crate) struct Events {
     pub(crate) dry_fired: Option<unsafe extern "C" fn(*mut c_void, *const DryFiredPostV1) -> i32>,
     pub(crate) throwable_thrown: Option<unsafe extern "C" fn(*mut c_void, *const ThrowableThrownPostV1) -> i32>,
     pub(crate) grenade_exploded: Option<unsafe extern "C" fn(*mut c_void, *const GrenadeExplodedPostV1) -> i32>,
+    pub(crate) landline_used: Option<unsafe extern "C" fn(*mut c_void, *const LandlineUsedPostV1) -> i32>,
+    pub(crate) spectating_target_changed: Option<unsafe extern "C" fn(*mut c_void, *const SpectatingTargetChangedPostV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 560);
+    assert!(core::mem::size_of::<Events>() == 576);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1382,6 +1426,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, dry_fired) == 536);
     assert!(core::mem::offset_of!(Events, throwable_thrown) == 544);
     assert!(core::mem::offset_of!(Events, grenade_exploded) == 552);
+    assert!(core::mem::offset_of!(Events, landline_used) == 560);
+    assert!(core::mem::offset_of!(Events, spectating_target_changed) == 568);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1428,6 +1474,11 @@ impl Events {
         self.bytes >= 560
             && self.throwable_thrown.is_some()
             && self.grenade_exploded.is_some()
+    }
+    pub(crate) fn has_local_observations_post_offer(&self) -> bool {
+        self.bytes >= 576
+            && self.landline_used.is_some()
+            && self.spectating_target_changed.is_some()
     }
     pub(crate) fn has_voice_observations_offer(&self) -> bool {
         self.bytes >= 528

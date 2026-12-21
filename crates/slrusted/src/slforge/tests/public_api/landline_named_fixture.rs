@@ -1,4 +1,4 @@
-//! Named-only human and SCP-079 phone observations from actual offline Session transitions.
+//! Named/Greenfield human and SCP-079 phone observations from actual offline Session transitions.
 use super::*;
 use sl_config::slforge::ManagedBackend;
 use sl_game::map::{apply_spawn_state, map_objects};
@@ -9,7 +9,11 @@ use std::sync::Mutex;
 const SECOND: ConnectionId = 2;
 
 struct Trace {
+    case: &'static str,
+    backend: ManagedBackend,
     active: bool,
+    native_total: u64,
+    typed_cost: u64,
     log: PathBuf,
     native: Arc<Mutex<Vec<String>>>,
     expected: Vec<String>,
@@ -19,23 +23,86 @@ struct Trace {
 
 impl Trace {
     fn new(id: &'static str, operation: &'static str) -> Self {
-        let active = match std::env::var("SLFORGE_LOCAL_OBSERVATIONS_CASE").as_deref() {
-            Ok("active") => true,
-            Ok("idle") => false,
-            _ => panic!("explicit Named active/idle case required"),
-        };
+        let (case, backend, active, installs_active, flag) =
+            match std::env::var("SLFORGE_LOCAL_OBSERVATIONS_CASE").as_deref() {
+                Ok("active") => ("active", ManagedBackend::Named, true, true, None),
+                Ok("idle") => ("idle", ManagedBackend::Named, false, false, None),
+                Ok("green") => ("green", ManagedBackend::Greenfield, true, true, Some("1")),
+                Ok("green-idle") => (
+                    "green-idle",
+                    ManagedBackend::Greenfield,
+                    false,
+                    false,
+                    Some("1"),
+                ),
+                Ok("green-off") => ("green-off", ManagedBackend::Greenfield, false, true, None),
+                _ => panic!("explicit local observations case required"),
+            };
+        let requested = std::env::var_os("SLFORGE_PRIVATE_LOCAL_OBSERVATIONS_POST");
+        assert_eq!(requested.as_deref(), flag.map(std::ffi::OsStr::new));
+        let root = PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").unwrap());
+        let manifest = root.join("plugins").join(id).join("plugin.json");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+        assert_eq!(manifest["id"].as_str(), Some(id));
+        assert_eq!(manifest["apiVersion"].as_u64(), Some(2));
+        assert_eq!(
+            manifest["entryAssembly"].as_str(),
+            Some("LocalObservationNamedWitness.dll")
+        );
+        assert_eq!(
+            manifest["entryType"].as_str(),
+            Some(if installs_active {
+                "LandlineObservationProbe"
+            } else {
+                "IdleObservationProbe"
+            })
+        );
         let log = PathBuf::from(
             std::env::var_os("SLFORGE_LOCAL_OBSERVATIONS_LOG").expect("absolute witness log"),
         );
         assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
         Self {
+            case,
+            backend,
             active,
+            native_total: 0,
+            typed_cost: 0,
             log,
             native: Default::default(),
             expected: vec!["enable".into()],
             id,
             operation,
         }
+    }
+
+    fn start(&self) -> (Harness, u32) {
+        #[cfg(not(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        )))]
+        assert_eq!(
+            self.backend,
+            ManagedBackend::Named,
+            "Greenfield is not built on this platform"
+        );
+        let (fixture, pickup) = Harness::with_managed_backend(false, self.backend);
+        assert_eq!(
+            fixture.runtime.host.is_some(),
+            self.backend == ManagedBackend::Named
+        );
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
+        assert_eq!(
+            fixture.runtime.greenfield.is_some(),
+            self.backend == ManagedBackend::Greenfield
+        );
+        self.assert_managed();
+        (fixture, pickup)
     }
 
     fn assert_managed(&self) {
@@ -53,7 +120,17 @@ impl Trace {
 
     fn stage(&mut self, f: &mut Harness, facts: &[String], retired: bool) {
         f.session.drain_pending_events(&mut f.server, &f.players);
-        assert_eq!(std::mem::take(&mut *self.native.lock().unwrap()), facts);
+        let actual = std::mem::take(&mut *self.native.lock().unwrap());
+        assert_eq!(actual.as_slice(), facts);
+        self.native_total += actual.len() as u64;
+        println!(
+            "LOCAL_OBSERVATION_STAGE route={} native={} retired={retired}",
+            self.operation,
+            actual.len()
+        );
+        for row in &actual {
+            println!("LOCAL_OBSERVATION_NATIVE {row}");
+        }
         if self.active && !retired {
             self.expected
                 .extend(facts.iter().map(|row| format!("typed;{row}")));
@@ -70,8 +147,9 @@ impl Trace {
             assert_eq!(row.plugin_id, self.id);
             assert_eq!(
                 (row.calls, row.rejections, row.dropped_records),
-                (facts.len() as u64, 0, 0)
+                (actual.len() as u64, 0, 0)
             );
+            self.typed_cost += row.calls;
         } else {
             assert!(route.is_empty(), "inactive or retired route charged");
         }
@@ -80,12 +158,23 @@ impl Trace {
     fn retire(&mut self, f: &mut Harness) {
         f.runtime.shutdown_with_bus(f.server.plugin_events());
         assert!(f.runtime.shutdown && f.runtime.host.is_none());
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
+        assert!(f.runtime.greenfield.is_none());
         self.expected.push("disable".into());
         self.assert_managed();
     }
 
-    fn case(&self) -> &'static str {
-        if self.active { "active" } else { "idle" }
+    fn report(&self, arm: &str, native: u64, active_typed: u64) {
+        assert_eq!(self.native_total, native);
+        assert_eq!(self.typed_cost, if self.active { active_typed } else { 0 });
+        println!(
+            "LOCAL_{arm}_PASS case={} native={} managed={}",
+            self.case, self.native_total, self.typed_cost
+        );
     }
 }
 
@@ -191,12 +280,11 @@ fn use_phone(f: &mut Harness, conn: ConnectionId, phone: &Phone) {
 }
 
 #[test]
-#[ignore = "requires pinned local PB1 and exact Named SDK2 phone witness"]
+#[ignore = "requires pinned local PB1 and exact Named/Greenfield SDK2 phone witness"]
 fn installed_named_landline_delivers_only_state_changes_after_commit() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let mut trace = Trace::new("witness.local.landline-named", "landline_used");
-    let (mut f, _) = Harness::with_managed_backend(false, ManagedBackend::Named);
-    assert!(f.runtime.host.is_some());
+    let (mut f, _) = trace.start();
     let [a, b] = stock_phones(&mut f);
     f.connect();
     f.connect_at(SECOND);
@@ -257,11 +345,7 @@ fn installed_named_landline_delivers_only_state_changes_after_commit() {
     trace.stage(&mut f, &[format!("42;{actor_b};{};5", b.id)], true);
     trace.stage(&mut f, &[], true);
     assert!(f.server.plugin_events().unsubscribe(watch));
-    println!(
-        "NAMED_LANDLINE_POST_PASS case={} native=3 managed={}",
-        trace.case(),
-        if trace.active { 2 } else { 0 }
-    );
+    trace.report("LANDLINE_POST", 3, 2);
 }
 
 fn scp079_stock_phone_fixture(f: &mut Harness) -> ([Phone; 2], u8, u8, u16, i32) {
@@ -433,12 +517,11 @@ fn scp079_phone_updates(f: &mut Harness, phone_index: u8) -> Vec<Vec<u8>> {
 }
 
 #[test]
-#[ignore = "requires pinned local PB1 and exact Named SDK2 phone witness"]
+#[ignore = "requires pinned local PB1 and exact Named/Greenfield SDK2 phone witness"]
 fn installed_named_scp079_landline_publishes_only_committed_phone_changes() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let mut trace = Trace::new("witness.local.landline-named", "landline_used");
-    let (mut f, _) = Harness::with_managed_backend(false, ManagedBackend::Named);
-    assert!(f.runtime.host.is_some());
+    let (mut f, _) = trace.start();
     let ([near, far], camera_index, phone_index, camera, need_aux) =
         scp079_stock_phone_fixture(&mut f);
     let actor = f.connect_at(PLAYER);
@@ -553,9 +636,70 @@ fn installed_named_scp079_landline_publishes_only_committed_phone_changes() {
     trace.stage(&mut f, &[format!("42;{actor_id};{};1", near.id)], true);
     trace.stage(&mut f, &[], true);
     assert!(f.server.plugin_events().unsubscribe(watch));
-    println!(
-        "NAMED_LANDLINE_079_PASS case={} native=4 managed={}",
-        trace.case(),
-        if trace.active { 3 } else { 0 }
+    trace.report("LANDLINE_079", 4, 3);
+}
+
+/// The exact old d00e8544 GameHost must independently prove its advertised 560-byte
+/// table; this installed arm only establishes attributable startup/refusal and ACK.
+#[cfg(all(
+    feature = "greenfield-game-interop",
+    target_arch = "x86_64",
+    target_endian = "little"
+))]
+#[test]
+#[ignore = "requires exact prior full-560 GameHost, pinned SDK2 witness and offline guard"]
+fn installed_old_560_local_observations_gate() {
+    let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+    let case = std::env::var("SLFORGE_LOCAL_OBSERVATIONS_CASE").unwrap();
+    assert!(matches!(case.as_str(), "old-on" | "old-off"));
+    let requested = std::env::var_os("SLFORGE_PRIVATE_LOCAL_OBSERVATIONS_POST");
+    assert_eq!(
+        requested.as_deref(),
+        (case == "old-on").then_some(std::ffi::OsStr::new("1"))
     );
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_THROWN_GRENADE_POST").as_deref(),
+        Ok("1")
+    );
+    let path = |name| PathBuf::from(std::env::var_os(name).expect(name));
+    let log = path("SLFORGE_LOCAL_OBSERVATIONS_LOG");
+    let root = path("SLFORGE_PUBLIC_API_FIXTURE").canonicalize().unwrap();
+    assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
+    let manifest = root.join("plugins/witness.local.landline-named/plugin.json");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    assert_eq!(
+        manifest["entryType"].as_str(),
+        Some("LandlineObservationProbe")
+    );
+    let scope = ManagedScope {
+        plugins: root.join("plugins"),
+        dependencies: vec![],
+        configs: root.join("configs"),
+        data: root.join("data"),
+        embedded_root: None,
+    };
+    let settings = SlForgeSettings {
+        enabled: true,
+        mode: Default::default(),
+        managed_backend: ManagedBackend::Greenfield,
+        host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
+        nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(),
+        plugins: scope.plugins.clone(),
+    };
+    let mut server = MirrorServer::new(Default::default());
+    let running = Runtime::start(&settings, vec![scope], &mut server);
+    if case == "old-on" {
+        assert!(
+            running.is_none(),
+            "old 560 provider may not silently start an explicitly requested 576 cohort"
+        );
+    } else {
+        let mut running = running.expect("old 560 must still start with new option absent");
+        assert!(running.greenfield.is_some() && running.host.is_none());
+        running.shutdown_with_bus(server.plugin_events());
+        assert!(running.shutdown && running.greenfield.is_none());
+    }
+    assert_eq!(std::fs::read_to_string(log).unwrap(), "enable\ndisable\n");
+    println!("LOCAL_OBSERVATIONS_OLD_560_PASS case={case}");
 }

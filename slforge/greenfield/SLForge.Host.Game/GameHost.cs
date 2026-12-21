@@ -33,6 +33,8 @@ public sealed class GameHost
         FirearmFirePostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_FIREARM_FIRE_POST") == "1";
         ThrownGrenadePostEnabled = native is not null &&
             Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_THROWN_GRENADE_POST") == "1";
+        LocalObservationsPostEnabled = native is not null &&
+            Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_LOCAL_OBSERVATIONS_POST") == "1";
         RoundObservationsEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_ROUND_OBSERVATIONS") == "1";
         PlayerTransitionsEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_PLAYER_TRANSITIONS") == "1";
         SessionObservationsEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_SESSION_OBSERVATIONS") == "1";
@@ -90,6 +92,7 @@ public sealed class GameHost
     internal bool VoiceObservationsEnabled { get; }
     internal bool FirearmFirePostEnabled { get; }
     internal bool ThrownGrenadePostEnabled { get; }
+    internal bool LocalObservationsPostEnabled { get; }
     internal bool RoundObservationsEnabled { get; }
     internal bool PlayerTransitionsEnabled { get; }
     internal bool SessionObservationsEnabled { get; }

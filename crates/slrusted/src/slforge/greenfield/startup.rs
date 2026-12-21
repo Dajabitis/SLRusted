@@ -148,6 +148,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let thrown_grenade_requested = std::env::var_os("SLFORGE_PRIVATE_THROWN_GRENADE_POST")
             .is_some_and(|value| value == "1");
+        let local_observations_requested = std::env::var_os("SLFORGE_PRIVATE_LOCAL_OBSERVATIONS_POST")
+            .is_some_and(|value| value == "1");
         let round_observations_requested = std::env::var_os("SLFORGE_PRIVATE_ROUND_OBSERVATIONS")
             .is_some_and(|value| value == "1");
         let player_transitions_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_TRANSITIONS")
@@ -238,6 +240,9 @@ impl ManagedRuntime {
         }
         if thrown_grenade_requested && !events.has_thrown_grenade_post_offer() {
             return Err("private Greenfield thrown/grenade post requested but its full event prefix is unsupported".into());
+        }
+        if local_observations_requested && !events.has_local_observations_post_offer() {
+            return Err("private Greenfield local observations post requested but its full event prefix is unsupported".into());
         }
         if round_observations_requested && !events.has_round_observations_offer() {
             return Err("private Greenfield round observations requested but its full event prefix is unsupported".into());
@@ -400,6 +405,11 @@ impl ManagedRuntime {
         if thrown_grenade_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
             unsafe { events::subscribe_thrown_grenade_post(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if local_observations_requested {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_local_observations_post(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         if round_observations_requested {

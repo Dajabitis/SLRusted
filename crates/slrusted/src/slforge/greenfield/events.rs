@@ -743,6 +743,35 @@ fn project_dry_fired(event: &sl_plugin_api::DryFired) -> wire::DryFiredPostV1 {
     }
 }
 
+fn project_landline_used(event: &sl_plugin_api::LandlineUsed) -> Option<wire::LandlineUsedPostV1> {
+    let value = super::local_observation_payload::project_landline(event)?;
+    Some(wire::LandlineUsedPostV1 {
+        actor: value.actor,
+        phone_net_id: value.phone_net_id,
+        state: i32::from(value.state.to_u8()),
+    })
+}
+
+fn project_spectating_target_changed(event: &sl_plugin_api::SpectatingTargetChanged) -> Option<wire::SpectatingTargetChangedPostV1> {
+    let value = super::local_observation_payload::project_spectating(event)?;
+    let target_fields = |p: Option<wire::PlayerIdentityV1>| {
+        p.map_or((-1, 0, 0), |identity| (identity.connection_id, identity.player_id, identity.incarnation))
+    };
+    let (new_target_connection_id, new_target_player_id, new_target_incarnation) = target_fields(value.current.identity);
+    let (previous_target_connection_id, previous_target_player_id, previous_target_incarnation) = target_fields(value.previous.identity);
+    Some(wire::SpectatingTargetChangedPostV1 {
+        observer: value.observer,
+        previous_target_net_id: value.previous.raw_net_id,
+        new_target_net_id: value.current.raw_net_id,
+        new_target_connection_id,
+        new_target_player_id,
+        new_target_incarnation,
+        previous_target_connection_id,
+        previous_target_player_id,
+        previous_target_incarnation,
+    })
+}
+
 fn project_throwable_thrown(event: &sl_plugin_api::ThrowableThrown) -> Option<wire::ThrowableThrownPostV1> {
     if event.connection_id < 0 {
         return None;
@@ -1164,6 +1193,39 @@ mod tests {
             exploded.position.map(f32::to_bits));
         exploded.position[2] = f32::INFINITY;
         assert!(project_grenade_exploded(&exploded).is_none());
+    }
+
+    #[test]
+    fn local_observations_require_complete_576_and_both_slots() {
+        unsafe extern "C" fn required(_: *mut c_void, _: *const wire::ItemPickedUp) -> i32 { 0 }
+        unsafe extern "C" fn landline(_: *mut c_void, _: *const wire::LandlineUsedPostV1) -> i32 { 0 }
+        unsafe extern "C" fn spectating(_: *mut c_void, _: *const wire::SpectatingTargetChangedPostV1) -> i32 { 0 }
+        let mut offer = wire::Events {
+            bytes: 576,
+            major: wire::MAJOR,
+            item_picked_up: Some(required),
+            landline_used: Some(landline),
+            spectating_target_changed: Some(spectating),
+            ..Default::default()
+        };
+        assert!(offer.has_local_observations_post_offer());
+        for (extent, landline_visible) in [(560, false), (568, true), (575, true)] {
+            offer.bytes = extent;
+            // Deliberately keep both pointers in the backing buffer. The binder may
+            // copy complete slots, but startup must refuse an incomplete cohort.
+            let bound = unsafe { super::super::prefix::bind_events((&raw const offer).cast(),
+                core::mem::size_of::<wire::Events>()) }.unwrap();
+            assert_eq!(bound.bytes, extent);
+            assert_eq!(bound.landline_used.is_some(), landline_visible);
+            assert!(bound.spectating_target_changed.is_none());
+            assert!(!bound.has_local_observations_post_offer());
+        }
+        offer.bytes = 576;
+        offer.landline_used = None;
+        assert!(!offer.has_local_observations_post_offer());
+        offer.landline_used = Some(landline);
+        offer.spectating_target_changed = None;
+        assert!(!offer.has_local_observations_post_offer());
     }
 
     #[test]

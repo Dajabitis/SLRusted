@@ -360,6 +360,14 @@ internal struct ItemUsePostV1
     [FieldOffset(28)] internal int ItemType;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct LandlineUsedPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal uint PhoneNetId;
+    [FieldOffset(28)] internal int State;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct LockerToggled
 {
@@ -584,6 +592,20 @@ internal struct ShotFiredPostV1
     [FieldOffset(36)] internal int Bullets;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 64)]
+internal struct SpectatingTargetChangedPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Observer;
+    [FieldOffset(24)] internal uint PreviousTargetNetId;
+    [FieldOffset(28)] internal uint NewTargetNetId;
+    [FieldOffset(32)] internal int NewTargetConnectionId;
+    [FieldOffset(36)] internal int NewTargetPlayerId;
+    [FieldOffset(40)] internal ulong NewTargetIncarnation;
+    [FieldOffset(48)] internal int PreviousTargetConnectionId;
+    [FieldOffset(52)] internal int PreviousTargetPlayerId;
+    [FieldOffset(56)] internal ulong PreviousTargetIncarnation;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct StockEffectStateV1
 {
@@ -748,6 +770,8 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, DryFiredPostV1*, int> DryFired;
     internal delegate* unmanaged[Cdecl]<nint, ThrowableThrownPostV1*, int> ThrowableThrown;
     internal delegate* unmanaged[Cdecl]<nint, GrenadeExplodedPostV1*, int> GrenadeExploded;
+    internal delegate* unmanaged[Cdecl]<nint, LandlineUsedPostV1*, int> LandlineUsed;
+    internal delegate* unmanaged[Cdecl]<nint, SpectatingTargetChangedPostV1*, int> SpectatingTargetChanged;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }
