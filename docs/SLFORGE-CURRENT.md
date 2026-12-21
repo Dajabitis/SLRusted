@@ -112,11 +112,12 @@ Removed from the SDK and both hosts:
   the event callback. Do not put a generation-lifetime subscription in a local `using` inside
   `OnEnabled`; it would unsubscribe when the method returns. The host clears all subscriptions
   when the plugin generation retires.
-- Subscription lists are copy-on-write. A handler never **starts** after its token was disposed
-  or the generation was cleared (in-flight lease). Subscribing during dispatch takes effect from
-  the next dispatch.
-- Nested dispatch of an event channel on the same thread is rejected and reported as an error
-  instead of recursing. A throwing handler is logged; other handlers still run.
+- Subscription lists are copy-on-write. Disposal or generation cleanup prevents new callback
+  leases. A callback that already holds a lease may finish during self-disposal. Subscribing
+  during dispatch takes effect on the next dispatch.
+- On the managed side, a distinct channel may dispatch synchronously. A channel already on the
+  same thread's dispatch stack is rejected and reported instead of recursing. This does not
+  grant native reentry. A throwing handler is logged; other handlers still run.
 - Each delivered fact invokes a typed subscription exactly once. Hosts dispatch typed subscribers
   only; Named and Greenfield no longer reflect over or invoke virtual overrides. No-subscriber
   fast paths consult only the typed `Has*Subscribers` flags. Per-owner cost/failure recording is
