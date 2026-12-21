@@ -40,6 +40,7 @@ internal sealed class ManagedEventOwner
     internal bool ConnectionOpeningEnabled => installedHost?.ConnectionOpeningEnabled == true;
     internal bool BeforeCustomEffectEnabled => installedHost?.BeforeCustomEffectEnabled == true;
     internal bool BeforeDamageEnabled => installedHost?.BeforeDamageEnabled == true;
+    internal bool BeforeRoleChangeEnabled => installedHost?.BeforeRoleChangeEnabled == true;
     internal bool FacilityCohortEnabled => installedHost?.FacilityCohortEnabled == true;
     internal bool RoundCohortEnabled => installedHost?.RoundCohortEnabled == true;
     internal bool ArrivalEnabled => installedHost?.ArrivalEnabled == true;
@@ -122,7 +123,7 @@ internal sealed class ManagedEventOwner
     internal static bool TryEnterBeforeRoleChange(nint token, [NotNullWhen(true)] out ManagedEventOwner? owner)
     {
         if (Lookup(token, out owner) != GameOwnerStatus.Ok || owner is null ||
-            !owner.ReadyForEvents || owner.depth != 0 || owner.installedHost?.BeforeRoleChangeEnabled != true)
+            !owner.ReadyForEvents || owner.depth != 0 || !owner.BeforeRoleChangeEnabled)
             return false;
         owner.depth = 1;
         return true;

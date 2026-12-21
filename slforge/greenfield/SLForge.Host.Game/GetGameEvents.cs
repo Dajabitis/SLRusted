@@ -57,6 +57,11 @@ public static unsafe partial class GameIngress
             bound = Max(bound, EventProvider.OfferConnectionStatePost(ref advertised, owner.ConnectionStatePostEnabled, capacity));
             bound = Max(bound, EventProvider.OfferStockEffectState(ref advertised, owner.StockEffectStateEnabled, capacity));
             bound = Max(bound, EventProvider.OfferHandcuffPost(ref advertised, owner.HandcuffPostEnabled, capacity));
+            if (owner.BeforeRoleChangeEnabled && capacity >= 584)
+            {
+                advertised.BeforeRoleChange = &BeforeRoleChange;
+                bound = Max(bound, 584);
+            }
             int used = (int)(capacity < bound ? capacity : bound);
             used -= used % sizeof(nint);
             if (owner.BeforeDamageEnabled && used >= 56) advertised.BeforeDamage = &BeforeDamage;

@@ -22,6 +22,8 @@ CONSUMERS = {
     "EventProvider.cs": Path("slforge/greenfield/SLForge.Host.Game/Interop/EventProvider.g.cs"),
 }
 
+STAGED_DECISIONS = {"staged_decision", "staged_decision_utf8", "staged_decision_i32_utf8"}
+
 RUST_RESERVED = set("""abstract as async await become box break const continue crate do dyn else enum
 extern false final fn for gen if impl in let loop macro match mod move mut override priv pub ref
 return self static struct super trait true try type typeof unsafe unsized use virtual where while
@@ -109,7 +111,7 @@ def validate(spec):
             elif group == "notifications" and row.get("shape") == "owner_notification":
                 parameters, keys = (), {"shape"}
                 require(row.get("required") is False, "owner-only notification must be optional")
-            elif group == "notifications" and row.get("shape") in {"staged_decision", "staged_decision_utf8"}:
+            elif group == "notifications" and row.get("shape") in STAGED_DECISIONS:
                 parameters, keys = ("input", "proposal"), {"shape", "input", "proposal"}
                 require("DecisionStatus" in statuses, "staged decision needs DecisionStatus")
                 require(row.get("required") is False, "staged decision must be optional")
@@ -265,7 +267,7 @@ def managed_view(spec):
     notifications = through(spec["notifications"], ends["notifications"])
     services = through(service_rows(spec), ends["services"])
     records = {row["payload"] for row in notifications if "payload" in row}
-    decisions = [row for row in notifications if row.get("shape") in {"staged_decision", "staged_decision_utf8"}]
+    decisions = [row for row in notifications if row.get("shape") in STAGED_DECISIONS]
     for row in decisions:
         records.update((row["input"], row["proposal"]))
     for row in services:
@@ -404,12 +406,15 @@ def render_tables(spec):
         for row in rows:
             if row.get("shape") in {"owner_proof", "owner_notification"}:
                 ra, ca = "", ""
-            elif row.get("shape") in {"staged_decision", "staged_decision_utf8"}:
+            elif row.get("shape") in STAGED_DECISIONS:
                 ra = f'*const {row["input"]}, *mut {row["proposal"]}'
                 ca = f'{row["input"]}*, {row["proposal"]}*'
                 if row["shape"] == "staged_decision_utf8":
                     ra = f'*const {row["input"]}, *const u8, i32, *mut {row["proposal"]}'
                     ca = f'{row["input"]}*, byte*, int, {row["proposal"]}*'
+                elif row["shape"] == "staged_decision_i32_utf8":
+                    ra = f'*const {row["input"]}, i32, *const u8, i32, *mut {row["proposal"]}'
+                    ca = f'{row["input"]}*, int, byte*, int, {row["proposal"]}*'
             elif row.get("shape") == "borrowed_utf8":
                 ra = f'*const {row["payload"]}, *const u8'
                 ca = f'{row["payload"]}*, byte*'
@@ -458,7 +463,7 @@ def render_tables(spec):
     cp += ["    internal static Events Create() => new()", "    {", "        Bytes = (uint)sizeof(Events),",
            f"        Major = {major},"]
     for row in spec["notifications"]:
-        target = "null" if row.get("shape") in {"staged_decision", "staged_decision_utf8"} else f'&GameIngress.{row["name"]}'
+        target = "null" if row.get("shape") in STAGED_DECISIONS else f'&GameIngress.{row["name"]}'
         cp.append(f'        {row["name"]} = {target},')
     cp += ["    };"]
     for name, (end, members) in offers.items():

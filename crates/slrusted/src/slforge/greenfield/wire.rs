@@ -115,6 +115,21 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct BeforeRoleChangeProposal {
+    pub(crate) new_role: i32,
+    pub(crate) spawn_flags: u32,
+    pub(crate) cancelled: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<BeforeRoleChangeProposal>() == 12);
+    assert!(core::mem::align_of::<BeforeRoleChangeProposal>() == 4);
+    assert!(core::mem::offset_of!(BeforeRoleChangeProposal, new_role) == 0);
+    assert!(core::mem::offset_of!(BeforeRoleChangeProposal, spawn_flags) == 4);
+    assert!(core::mem::offset_of!(BeforeRoleChangeProposal, cancelled) == 8);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct CommandSenderRow {
     pub(crate) handle: EntityHandle,
     pub(crate) net_id: u32,
@@ -1354,9 +1369,10 @@ pub(crate) struct Events {
     pub(crate) grenade_exploded: Option<unsafe extern "C" fn(*mut c_void, *const GrenadeExplodedPostV1) -> i32>,
     pub(crate) landline_used: Option<unsafe extern "C" fn(*mut c_void, *const LandlineUsedPostV1) -> i32>,
     pub(crate) spectating_target_changed: Option<unsafe extern "C" fn(*mut c_void, *const SpectatingTargetChangedPostV1) -> i32>,
+    pub(crate) before_role_change: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1, i32, *const u8, i32, *mut BeforeRoleChangeProposal) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 576);
+    assert!(core::mem::size_of::<Events>() == 584);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1428,6 +1444,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, grenade_exploded) == 552);
     assert!(core::mem::offset_of!(Events, landline_used) == 560);
     assert!(core::mem::offset_of!(Events, spectating_target_changed) == 568);
+    assert!(core::mem::offset_of!(Events, before_role_change) == 576);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {

@@ -80,6 +80,7 @@ internal static unsafe class EventProvider
         GrenadeExploded = &GameIngress.GrenadeExploded,
         LandlineUsed = &GameIngress.LandlineUsed,
         SpectatingTargetChanged = &GameIngress.SpectatingTargetChanged,
+        BeforeRoleChange = null,
     };
 
     internal static nuint OfferFirearmFirePost(ref Events events, bool enabled, nuint capacity)

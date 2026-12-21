@@ -9,6 +9,7 @@ mod events;
 mod local_observation_payload;
 mod before_damage_probe;
 mod before_custom_effect;
+mod before_role_change;
 #[cfg(test)]
 pub(super) use before_custom_effect::take_injected as take_before_custom_effect_injections;
 mod connection_opening;

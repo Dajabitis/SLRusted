@@ -257,7 +257,7 @@ class ContractTest(unittest.TestCase):
     def test_local_observations_post_extends_exact_560_as_one_complete_offer(self):
         old = self.notification_prefix(69)
         check_extension(old, self.spec)
-        prior, current = outputs(old), outputs(self.spec)
+        prior, current = outputs(old), outputs(self.notification_prefix(71))
         self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
             "wire.rs": "580719da1f13e308870a92b6b1ad726f5343f71fb59bbe03bce9732405e2c4e6",
             "Wire.cs": "1f6e206abe95ec4ef1dbaef6224c977f7e87f8aa9decf76740478485c5f8cbba",
@@ -271,7 +271,7 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(layout(records["LandlineUsedPostV1"], records), ([0, 24, 28], 32, 8))
         self.assertEqual(layout(records["SpectatingTargetChangedPostV1"], records),
                          ([0, 24, 28, 32, 36, 40, 48, 52, 56], 64, 8))
-        self.assertEqual(len(self.spec["notifications"]), 71)
+        self.assertEqual(len(self.notification_prefix(71)["notifications"]), 71)
         self.assertEqual(event_offers(self.spec)["LocalObservationsPost"],
                          (576, ["LandlineUsed", "SpectatingTargetChanged"]))
         self.assertIn(b"size_of::<Events>() == 560", prior["wire.rs"])
@@ -283,6 +283,36 @@ class ContractTest(unittest.TestCase):
         self.assertIn(b"if (enabled && capacity >= 576) return 576;", current["EventProvider.cs"])
         self.assertIn(b"events.LandlineUsed = null;", current["EventProvider.cs"])
         self.assertIn(b"events.SpectatingTargetChanged = null;", current["EventProvider.cs"])
+
+    def test_before_role_change_appends_exact_slot_and_preserves_576(self):
+        old = self.notification_prefix(71)
+        check_extension(old, self.spec)
+        prior, current = outputs(old), outputs(self.spec)
+        self.assertEqual(len(self.spec["notifications"]), 72)
+        self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
+            "wire.rs": "9289943e255c011c73edfbb42a436dacca6f538669295d9378e07d47e2aaa228",
+            "Wire.cs": "b9016951f4e5451213adf4014c1ba2f31b5ce2fca6fea4a153502c08a4fb1057",
+            "provider.rs": "0d152c8163d82131317e73442531851586785524eeba0f699b0d6d9ae0d18b5d",
+            "EventProvider.cs": "545f1c23265e9327019ba919682f24a18355c05f0628bd7b818d8a70832e6739",
+            "notification_routes.rs": "ad71c2ce5aaf6edab7e2c0c2349008a0adb5db47147506368cf3ca582e4a904d",
+            "command_wire.rs": "c8a3833dd2d6703f5564aa2a7e35418b9f3b55be001f39cb9620841bcb7c7d78",
+            "Commands.g.cs": "4093671bc7fe17c062bab00fb0cf6f97d3185d0d43651913aeb5133843e979e9",
+        })
+        records = self.spec["records"]
+        self.assertEqual(layout(records["BeforeRoleChangeProposal"], records), ([0, 4, 8], 12, 4))
+        self.assertIn(b"size_of::<Events>() == 584", current["wire.rs"])
+        self.assertIn(b"offset_of!(Events, before_role_change) == 576", current["wire.rs"])
+        self.assertIn(b"*const PlayerIdentityV1, i32, *const u8, i32, *mut BeforeRoleChangeProposal) -> i32", current["wire.rs"])
+        self.assertIn(b"PlayerIdentityV1*, int, byte*, int, BeforeRoleChangeProposal*, int> BeforeRoleChange", current["Wire.cs"])
+        self.assertIn(b"BeforeRoleChange = null,", current["EventProvider.cs"])
+        for name in ("provider.rs", "notification_routes.rs", "command_wire.rs", "Commands.g.cs"):
+            self.assertEqual(prior[name], current[name], name)
+        for key, value in (("required", True), ("proposal", "PlayerIdentityV1"),
+                           ("shape", "staged_decision_u32_utf8"), ("publishes_interest", True)):
+            bad = copy.deepcopy(self.spec)
+            bad["notifications"][-1][key] = value
+            with self.assertRaises(ValueError):
+                validate(bad)
 
     def test_session_observations_extends_440_as_one_complete_offer(self):
         old = self.notification_prefix(54)

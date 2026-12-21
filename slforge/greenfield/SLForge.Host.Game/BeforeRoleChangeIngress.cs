@@ -2,19 +2,9 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using SLForge.Greenfield.Wire;
-using SLForge.Host.Game;
 using SLForge.SDK.Features.Roles;
 
 namespace SLForge.Greenfield.Game;
-
-// Local candidate until the common wire shape/slot is reserved. The Native side owns all borrows.
-[StructLayout(LayoutKind.Sequential)]
-internal struct BeforeRoleChangeProposal
-{
-    internal int NewRole;
-    internal uint SpawnFlags;
-    internal int Cancelled;
-}
 
 public static unsafe partial class GameIngress
 {

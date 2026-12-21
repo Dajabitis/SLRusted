@@ -26,6 +26,7 @@
     }
   },
   "records": {
+    "BeforeRoleChangeProposal": [["i32","new_role"],["u32","spawn_flags"],["i32","cancelled"]],
     "CustomEffectProposal": [["f32","intensity"],["f32","duration"],["f32","heal_per_sec"],["i32","cancelled"]],
     "ConnectionOpeningInput": [["i32", "connection_id"]],
     "ConnectionOpeningProposal": [["i32", "cancelled"]],
@@ -805,7 +806,8 @@
     {"name":"ThrowableThrown","shape":"filtered_notification","payload":"ThrowableThrownPostV1","required":false,"publishes_interest":false},
     {"name":"GrenadeExploded","shape":"filtered_notification","payload":"GrenadeExplodedPostV1","required":false,"publishes_interest":false},
     {"name":"LandlineUsed","shape":"filtered_notification","payload":"LandlineUsedPostV1","required":false,"publishes_interest":false},
-    {"name":"SpectatingTargetChanged","shape":"filtered_notification","payload":"SpectatingTargetChangedPostV1","required":false,"publishes_interest":false}
+    {"name":"SpectatingTargetChanged","shape":"filtered_notification","payload":"SpectatingTargetChangedPostV1","required":false,"publishes_interest":false},
+    {"name":"BeforeRoleChange","shape":"staged_decision_i32_utf8","input":"PlayerIdentityV1","proposal":"BeforeRoleChangeProposal","required":false}
   ],
   "owner_notification_groups": {
     "firearm_fire_post": ["ShotFired","DryFired"],

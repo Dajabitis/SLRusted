@@ -182,6 +182,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let custom_effect_requested = std::env::var_os("SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT")
             .is_some_and(|value| value == "1");
+        let role_change_requested = std::env::var_os("SLFORGE_PRIVATE_BEFORE_ROLE_CHANGE")
+            .is_some_and(|value| value == "1");
         let player_outcome_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_OUTCOME_POST")
             .is_some_and(|value| value == "1");
         let inventory = serde_json::to_vec(&scopes).map_err(|error| error.to_string())?;
@@ -297,6 +299,7 @@ impl ManagedRuntime {
         }
         let custom_effect_admitted = super::before_custom_effect::admit(custom_effect_requested, &events)?;
         let opening_admitted = super::connection_opening::admit(opening_requested, &events)?;
+        let role_change_admitted = super::before_role_change::admit(role_change_requested, &events)?;
         if events.player_healed.is_some() {
             let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
             self.flush_interest = Some(self.loader
@@ -502,6 +505,14 @@ impl ManagedRuntime {
             // SAFETY: complete validated offer and same live owner.
             unsafe { events::subscribe_player_outcome_post(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if role_change_admitted && !self.sealed_empty_roster {
+            let route = unsafe {
+                super::before_role_change::subscribe(
+                    bus, self.callbacks.view(), &events, self.events.token(), scope.clone(),
+                )
+            }?;
+            self.routes.push(route);
         }
         self.bound = Some(events);
         Ok(())

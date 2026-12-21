@@ -79,6 +79,14 @@ internal struct BeforeDamageProposal
     [FieldOffset(8)] internal int Cancelled;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 12)]
+internal struct BeforeRoleChangeProposal
+{
+    [FieldOffset(0)] internal int NewRole;
+    [FieldOffset(4)] internal uint SpawnFlags;
+    [FieldOffset(8)] internal int Cancelled;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 24)]
 internal struct CommandSenderRow
 {
@@ -772,6 +780,7 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, GrenadeExplodedPostV1*, int> GrenadeExploded;
     internal delegate* unmanaged[Cdecl]<nint, LandlineUsedPostV1*, int> LandlineUsed;
     internal delegate* unmanaged[Cdecl]<nint, SpectatingTargetChangedPostV1*, int> SpectatingTargetChanged;
+    internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int, byte*, int, BeforeRoleChangeProposal*, int> BeforeRoleChange;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }
