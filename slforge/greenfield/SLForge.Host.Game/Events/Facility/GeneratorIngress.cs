@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
-using SLForge.Host.Game;
 using SLForge.SDK.Events;
 using GeneratorStartedInput = SLForge.Greenfield.Wire.GeneratorStarted;
 using GeneratorEngagedInput = SLForge.Greenfield.Wire.GeneratorEngaged;
@@ -69,23 +68,6 @@ public static unsafe partial class GameIngress
             notifications.GeneratorActivationStopped(player, value.GeneratorNetId, value.ViaCancelButton != 0);
             return NotificationStatus.Ok;
         });
-
-    private static int ScopedNotification<T>(nint context, T* input, Predicate<ManagedEventOwner> enabled,
-        Func<GameNotifications, T, NotificationStatus> publish) where T : unmanaged
-    {
-        if (input == null) return (int)NotificationStatus.InvalidInput;
-        try
-        {
-            if (!ManagedEventOwner.TryEnter(context, out var owner)) return (int)NotificationStatus.HostError;
-            try
-            {
-                if (!enabled(owner)) return (int)NotificationStatus.HostError;
-                return (int)publish(owner.Notifications, *input);
-            }
-            finally { owner.Exit(); }
-        }
-        catch (Exception) { return (int)NotificationStatus.HostError; }
-    }
 
     private static bool TryGeneratorActor(int connection, uint net, int player, ulong incarnation,
         out PlayerIncarnationIdentity identity)

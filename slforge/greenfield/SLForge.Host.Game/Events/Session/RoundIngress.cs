@@ -28,19 +28,7 @@ public static unsafe partial class GameIngress
         });
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    internal static int RoundRestarted(nint context)
-    {
-        try
-        {
-            if (!ManagedEventOwner.TryEnter(context, out var owner)) return (int)NotificationStatus.HostError;
-            try
-            {
-                if (!owner.RoundCohortEnabled) return (int)NotificationStatus.HostError;
-                owner.Notifications.RoundRestarted();
-                return (int)NotificationStatus.Ok;
-            }
-            finally { owner.Exit(); }
-        }
-        catch (Exception) { return (int)NotificationStatus.HostError; }
-    }
+    internal static int RoundRestarted(nint context) =>
+        ScopedNotification(context, static owner => owner.RoundCohortEnabled,
+            static notifications => notifications.RoundRestarted());
 }

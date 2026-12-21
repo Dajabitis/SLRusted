@@ -16,21 +16,9 @@ public static unsafe partial class GameIngress
         });
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    internal static int WarheadDetonated(nint context)
-    {
-        try
-        {
-            if (!ManagedEventOwner.TryEnter(context, out var owner)) return (int)NotificationStatus.HostError;
-            try
-            {
-                if (!owner.WarheadPostEnabled) return (int)NotificationStatus.HostError;
-                owner.Notifications.WarheadDetonated();
-                return (int)NotificationStatus.Ok;
-            }
-            finally { owner.Exit(); }
-        }
-        catch (Exception) { return (int)NotificationStatus.HostError; }
-    }
+    internal static int WarheadDetonated(nint context) =>
+        ScopedNotification(context, static owner => owner.WarheadPostEnabled,
+            static notifications => notifications.WarheadDetonated());
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int WarheadCancelled(nint context, PlayerIdentityV1* input) =>

@@ -8,27 +8,16 @@ namespace SLForge.Greenfield.Game;
 public static unsafe partial class GameIngress
 {
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    internal static int PlayerHealed(nint token, HealedInput* input)
-    {
-        if (input == null) return (int)NotificationStatus.InvalidInput;
-        try
+    internal static int PlayerHealed(nint token, HealedInput* input) =>
+        ScopedNotification(token, input, static owner => owner.EventInterest is not null, static (notifications, value) =>
         {
-            if (!ManagedEventOwner.TryEnter(token, out var owner)) return (int)NotificationStatus.HostError;
-            try
-            {
-                if (owner.EventInterest is null) return (int)NotificationStatus.HostError;
-                HealedInput value = *input;
-                if (value.ConnectionId < 0 || !float.IsFinite(value.Amount) || value.Amount < 0 ||
-                    !float.IsFinite(value.HealthAfter) || value.HealthAfter < 0)
-                    return (int)NotificationStatus.InvalidInput;
-                owner.Notifications.PlayerHealed(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
-                    value.Amount, value.HealthAfter);
-                return (int)NotificationStatus.Ok;
-            }
-            finally { owner.Exit(); }
-        }
-        catch (Exception) { return (int)NotificationStatus.HostError; }
-    }
+            if (value.ConnectionId < 0 || !float.IsFinite(value.Amount) || value.Amount < 0 ||
+                !float.IsFinite(value.HealthAfter) || value.HealthAfter < 0)
+                return NotificationStatus.InvalidInput;
+            notifications.PlayerHealed(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Amount, value.HealthAfter);
+            return NotificationStatus.Ok;
+        });
 
     // Shared cold endpoint for the process's existing owner poll/drain; not part of event dispatch.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

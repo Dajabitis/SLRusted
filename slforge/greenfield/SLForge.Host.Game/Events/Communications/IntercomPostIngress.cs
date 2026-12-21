@@ -16,19 +16,7 @@ public static unsafe partial class GameIngress
         });
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    internal static int IntercomUsageEnded(nint context)
-    {
-        try
-        {
-            if (!ManagedEventOwner.TryEnter(context, out var owner)) return (int)NotificationStatus.HostError;
-            try
-            {
-                if (!owner.IntercomPostEnabled) return (int)NotificationStatus.HostError;
-                owner.Notifications.IntercomUsageEnded();
-                return (int)NotificationStatus.Ok;
-            }
-            finally { owner.Exit(); }
-        }
-        catch (Exception) { return (int)NotificationStatus.HostError; }
-    }
+    internal static int IntercomUsageEnded(nint context) =>
+        ScopedNotification(context, static owner => owner.IntercomPostEnabled,
+            static notifications => notifications.IntercomUsageEnded());
 }
