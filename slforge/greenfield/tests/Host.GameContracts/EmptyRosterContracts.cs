@@ -384,11 +384,14 @@ internal static unsafe partial class EmptyRosterContracts
             byte malformedUtf8 = 0xff;
             Check(call(token, &row, &malformedUtf8) == (int)NotificationStatus.HostError,
                 "Malformed UTF-8 no longer returns the Named handler failure status");
+            byte validUtf8 = (byte)'A';
+            Check(call(token, &row, &validUtf8) == (int)NotificationStatus.Ok,
+                "Active owner refused a valid UTF-8 stock effect callback");
             Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
                 ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
                 "Stock effect owner did not retire");
             attached = false;
-            Check(call(token, &row, &malformedUtf8) == (int)NotificationStatus.HostError,
+            Check(call(token, &row, &validUtf8) == (int)NotificationStatus.HostError,
                 "Retired owner accepted its copied stock effect callback");
             Console.WriteLine("PASS: stock effect short/full offers, invalid fields, UTF-8 and retired callback");
         }
