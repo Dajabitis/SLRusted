@@ -13,7 +13,7 @@ public sealed partial class GameNotifications
         Deliver(value, static row => row.ToEvent(),
             static plugin => plugin.HasScp049ResurrectionSubscribers,
             static (plugin, payload) => plugin.DispatchScp049ResurrectionTyped(payload),
-            "scp049_resurrection_completed", eager: false);
+            "scp049_resurrection_completed");
 
     // Stay on one generation-pinned roster view. The C#12 generic Deliver
     // cannot carry a ref-like borrowed span. This bounded lane must reject

@@ -31,11 +31,11 @@ public sealed partial class GameNotifications
         Deliver(value, static row => row.ToEvent(),
             static plugin => plugin.HasAdminToyInteractedSubscribers,
             static (plugin, payload) => plugin.DispatchAdminToyInteractedTyped(payload),
-            "admin_toy_interacted", eager: false);
+            "admin_toy_interacted");
 
     internal void AudioLogPlaybackStarted(FacilityPropPayloads.AudioLog value) =>
         Deliver(value, static row => row.ToEvent(),
             static plugin => plugin.HasAudioLogPlaybackStartedSubscribers,
             static (plugin, payload) => plugin.DispatchAudioLogPlaybackStartedTyped(payload),
-            "audio_log_playback_started", eager: false);
+            "audio_log_playback_started");
 }

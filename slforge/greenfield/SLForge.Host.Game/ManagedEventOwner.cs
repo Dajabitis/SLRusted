@@ -20,6 +20,7 @@ internal sealed class ManagedEventOwner
 
     private readonly GameHost? installedHost;
     private readonly NativePluginCost? costs;
+    private readonly GameRouteOptions routes;
     private bool starting;
     private bool startedEmpty;
     private bool stopping;
@@ -30,49 +31,52 @@ internal sealed class ManagedEventOwner
         Notifications = notifications;
         EventInterest = eventInterest;
         installedHost = installed;
+        routes = installed?.Routes ?? GameRouteOptions.None;
         this.costs = costs;
         starting = installed is not null;
     }
 
     internal GameNotifications Notifications { get; }
     internal GameEventInterest? EventInterest { get; }
-    internal bool GeneratorCohortEnabled => installedHost?.GeneratorCohortEnabled == true;
-    internal bool ConnectionOpeningEnabled => installedHost?.ConnectionOpeningEnabled == true;
-    internal bool BeforeCustomEffectEnabled => installedHost?.BeforeCustomEffectEnabled == true;
-    internal bool BeforeDamageEnabled => installedHost?.BeforeDamageEnabled == true;
-    internal bool BeforeRoleChangeEnabled => installedHost?.BeforeRoleChangeEnabled == true;
-    internal bool FacilityCohortEnabled => installedHost?.FacilityCohortEnabled == true;
-    internal bool RoundCohortEnabled => installedHost?.RoundCohortEnabled == true;
-    internal bool ArrivalEnabled => installedHost?.ArrivalEnabled == true;
-    internal bool FacilityPropsPostEnabled => installedHost?.FacilityPropsPostEnabled == true;
-    internal bool Scp049ResurrectionPostEnabled => installedHost?.Scp049ResurrectionPostEnabled == true;
-    internal bool Scp914ItemOutcomeEnabled => installedHost?.Scp914ItemOutcomeEnabled == true;
-    internal bool Scp914PostEnabled => installedHost?.Scp914PostEnabled == true;
-    internal bool VoiceObservationsEnabled => installedHost?.VoiceObservationsEnabled == true;
-    internal bool FirearmFirePostEnabled => installedHost?.FirearmFirePostEnabled == true;
-    internal bool ThrownGrenadePostEnabled => installedHost?.ThrownGrenadePostEnabled == true;
-    internal bool CassieRadioPostEnabled => installedHost?.CassieRadioPostEnabled == true;
-    internal bool StockItemPostEnabled => installedHost?.StockItemPostEnabled == true;
-    internal bool LocalObservationsPostEnabled => installedHost?.LocalObservationsPostEnabled == true;
-    internal bool RoundObservationsEnabled => installedHost?.RoundObservationsEnabled == true;
-    internal bool PlayerTransitionsEnabled => installedHost?.PlayerTransitionsEnabled == true;
-    internal bool SessionObservationsEnabled => installedHost?.SessionObservationsEnabled == true;
-    internal bool PlayerLeavingEnabled => installedHost?.PlayerLeavingEnabled == true;
-    internal bool ConnectionStatePostEnabled => installedHost?.ConnectionStatePostEnabled == true;
-    internal bool StockEffectStateEnabled => installedHost?.StockEffectStateEnabled == true;
-    internal bool HandcuffPostEnabled => installedHost?.HandcuffPostEnabled == true;
-    internal bool IntercomPostEnabled => installedHost?.IntercomPostEnabled == true;
-    internal bool WarheadPostEnabled => installedHost?.WarheadPostEnabled == true;
-    internal bool PlayerOutcomePostEnabled => installedHost?.PlayerOutcomePostEnabled == true;
-    internal bool CustomEffectTickEnabled => installedHost?.CustomEffectTickEnabled == true;
-    internal bool CustomEffectPostEnabled => installedHost?.CustomEffectPostEnabled == true;
-    internal bool ItemUseCompletedEnabled => installedHost?.ItemUseCompletedEnabled == true;
-    internal bool InventoryStatePostEnabled => installedHost?.InventoryStatePostEnabled == true;
-    internal bool ItemLifecyclePostEnabled => installedHost?.ItemLifecyclePostEnabled == true;
-    internal bool PocketPostEnabled => installedHost?.PocketPostEnabled == true;
+    internal bool GeneratorCohortEnabled => IsRouteEnabled(GameRouteOptions.GeneratorCohort);
+    internal bool ConnectionOpeningEnabled => IsRouteEnabled(GameRouteOptions.ConnectionOpening);
+    internal bool BeforeCustomEffectEnabled => IsRouteEnabled(GameRouteOptions.BeforeCustomEffect);
+    internal bool BeforeDamageEnabled => IsRouteEnabled(GameRouteOptions.BeforeDamage);
+    internal bool BeforeRoleChangeEnabled => IsRouteEnabled(GameRouteOptions.BeforeRoleChange);
+    internal bool FacilityCohortEnabled => IsRouteEnabled(GameRouteOptions.FacilityCohort);
+    internal bool RoundCohortEnabled => IsRouteEnabled(GameRouteOptions.RoundCohort);
+    internal bool ArrivalEnabled => IsRouteEnabled(GameRouteOptions.Arrival);
+    internal bool FacilityPropsPostEnabled => IsRouteEnabled(GameRouteOptions.FacilityPropsPost);
+    internal bool Scp049ResurrectionPostEnabled => IsRouteEnabled(GameRouteOptions.Scp049ResurrectionPost);
+    internal bool Scp914ItemOutcomeEnabled => IsRouteEnabled(GameRouteOptions.Scp914ItemOutcome);
+    internal bool Scp914PostEnabled => IsRouteEnabled(GameRouteOptions.Scp914Post);
+    internal bool VoiceObservationsEnabled => IsRouteEnabled(GameRouteOptions.VoiceObservations);
+    internal bool FirearmFirePostEnabled => IsRouteEnabled(GameRouteOptions.FirearmFirePost);
+    internal bool ThrownGrenadePostEnabled => IsRouteEnabled(GameRouteOptions.ThrownGrenadePost);
+    internal bool CassieRadioPostEnabled => IsRouteEnabled(GameRouteOptions.CassieRadioPost);
+    internal bool StockItemPostEnabled => IsRouteEnabled(GameRouteOptions.StockItemPost);
+    internal bool LocalObservationsPostEnabled => IsRouteEnabled(GameRouteOptions.LocalObservationsPost);
+    internal bool RoundObservationsEnabled => IsRouteEnabled(GameRouteOptions.RoundObservations);
+    internal bool PlayerTransitionsEnabled => IsRouteEnabled(GameRouteOptions.PlayerTransitions);
+    internal bool SessionObservationsEnabled => IsRouteEnabled(GameRouteOptions.SessionObservations);
+    internal bool PlayerLeavingEnabled => IsRouteEnabled(GameRouteOptions.PlayerLeaving);
+    internal bool ConnectionStatePostEnabled => IsRouteEnabled(GameRouteOptions.ConnectionStatePost);
+    internal bool StockEffectStateEnabled => IsRouteEnabled(GameRouteOptions.StockEffectState);
+    internal bool HandcuffPostEnabled => IsRouteEnabled(GameRouteOptions.HandcuffPost);
+    internal bool IntercomPostEnabled => IsRouteEnabled(GameRouteOptions.IntercomPost);
+    internal bool WarheadPostEnabled => IsRouteEnabled(GameRouteOptions.WarheadPost);
+    internal bool PlayerOutcomePostEnabled => IsRouteEnabled(GameRouteOptions.PlayerOutcomePost);
+    internal bool CustomEffectTickEnabled => IsRouteEnabled(GameRouteOptions.CustomEffectTick);
+    internal bool CustomEffectPostEnabled => IsRouteEnabled(GameRouteOptions.CustomEffectPost);
+    internal bool ItemUseCompletedEnabled => IsRouteEnabled(GameRouteOptions.ItemUseCompleted);
+    internal bool InventoryStatePostEnabled => IsRouteEnabled(GameRouteOptions.InventoryStatePost);
+    internal bool ItemLifecyclePostEnabled => IsRouteEnabled(GameRouteOptions.ItemLifecyclePost);
+    internal bool PocketPostEnabled => IsRouteEnabled(GameRouteOptions.PocketPost);
     internal bool ReadyForEvents => costs is null || costs.IsBound;
     private int depth;
     private bool closing;
+
+    private bool IsRouteEnabled(GameRouteOptions route) => (routes & route) != GameRouteOptions.None;
 
     // Only the trusted native bootstrap issues IDs, from its never-reused process-wide issuer.
     // The integer is not a GCHandle. A managed lookup never interprets it as an address.

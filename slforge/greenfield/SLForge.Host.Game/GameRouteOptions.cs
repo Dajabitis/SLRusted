@@ -1,0 +1,42 @@
+namespace SLForge.Host.Game;
+
+// Managed owner configuration; these bits are not wire or interest-mask slots.
+[Flags]
+internal enum GameRouteOptions : ulong
+{
+    None = 0,
+    GeneratorCohort = 1UL << 0,
+    FacilityCohort = 1UL << 1,
+    BeforeDamage = 1UL << 2,
+    BeforeRoleChange = 1UL << 3,
+    RoundCohort = 1UL << 4,
+    Arrival = 1UL << 5,
+    FacilityPropsPost = 1UL << 6,
+    Scp049ResurrectionPost = 1UL << 7,
+    Scp914ItemOutcome = 1UL << 8,
+    Scp914Post = 1UL << 9,
+    VoiceObservations = 1UL << 10,
+    FirearmFirePost = 1UL << 11,
+    ThrownGrenadePost = 1UL << 12,
+    CassieRadioPost = 1UL << 13,
+    StockItemPost = 1UL << 14,
+    LocalObservationsPost = 1UL << 15,
+    RoundObservations = 1UL << 16,
+    PlayerTransitions = 1UL << 17,
+    SessionObservations = 1UL << 18,
+    PlayerLeaving = 1UL << 19,
+    ConnectionStatePost = 1UL << 20,
+    StockEffectState = 1UL << 21,
+    HandcuffPost = 1UL << 22,
+    IntercomPost = 1UL << 23,
+    WarheadPost = 1UL << 24,
+    CustomEffectTick = 1UL << 25,
+    CustomEffectPost = 1UL << 26,
+    ItemUseCompleted = 1UL << 27,
+    InventoryStatePost = 1UL << 28,
+    ItemLifecyclePost = 1UL << 29,
+    PocketPost = 1UL << 30,
+    ConnectionOpening = 1UL << 31,
+    BeforeCustomEffect = 1UL << 32,
+    PlayerOutcomePost = 1UL << 33,
+}
