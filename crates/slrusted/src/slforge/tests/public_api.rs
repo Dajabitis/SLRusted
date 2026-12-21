@@ -96,6 +96,8 @@ mod player_transitions_boot;
 mod item_use_completed_boot;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod voice_observations_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod firearm_fire_named_fixture;
 mod waiting_for_players_fixture;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod wave_spawned_named_fixture;
