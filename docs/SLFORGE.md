@@ -1,5 +1,11 @@
 # SLForge — единая спецификация API, событий и расширений SLRusted
 
+> **Current alpha contract (2026-12-21):** this long-form reference predates the typed-only
+> cleanup and still describes legacy virtual hooks, `PluginNotifications` and manifest
+> `apiVersion: 1`. For the current contract start with
+> [SLFORGE-CURRENT.md](SLFORGE-CURRENT.md) and
+> [SLFORGE-BREAKING-CLEANUP.md](SLFORGE-BREAKING-CLEANUP.md).
+
 ABI 22: [раздельные замеры Rust, C# и полного моста](SLFORGE-DAMAGE-MEASUREMENTS.md).
 [Обёртки нативных модулей](SLFORGE-NATIVE-WRAPPER-PLAN.md) пока только в плане.
 
