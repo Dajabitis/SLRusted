@@ -24,9 +24,8 @@ internal static unsafe class Program
             string current = typeof(AdmissionProbe).Assembly.Location;
             string entryType = typeof(AdmissionProbe).FullName!;
 
-            void Rejected(string id, int apiVersion, string expected, string? also = null)
+            void Rejected(string package, string expected, string? also = null, bool recompile = false)
             {
-                string package = Stage(work, id, legacy, entryType, apiVersion);
                 TextWriter previousError = Console.Error;
                 using var diagnostic = new StringWriter();
                 int status;
@@ -40,19 +39,28 @@ internal static unsafe class Program
                     Console.SetError(previousError);
                 }
                 string message = diagnostic.ToString();
-                Check(status == 2, $"Expected a refusal for {id}; returned {status}: {message}");
+                Check(status == 2, $"Expected a refusal for {Path.GetFileName(package)}; returned {status}: {message}");
                 Check(message.Contains(expected, StringComparison.Ordinal), message);
                 if (also is not null)
                     Check(message.Contains(also, StringComparison.Ordinal), message);
-                Check(message.Contains("Recompile the plugin against the current SLForge SDK.",
-                    StringComparison.Ordinal), message);
+                if (recompile)
+                    Check(message.Contains("Recompile the plugin against the current SLForge SDK.",
+                        StringComparison.Ordinal), message);
                 Check(ReadPluginList() == "no plugins loaded", "rejected plugin registered no ID");
                 Check(!File.Exists(marker), "rejected plugin did not start its constructor or OnEnabled");
             }
 
-            Rejected("old-manifest", 1, "Unsupported plugin API version 1");
-            Rejected("old-sdk", 2, "Incompatible SLForge SDK reference: SLForge.SDK, Version=1.0.0.0",
-                "This Host requires SLForge.SDK, Version=2.0.0.0");
+            Rejected(Stage(work, "old-manifest", legacy, entryType, 1),
+                "Unsupported plugin API version 1", recompile: true);
+            Rejected(Stage(work, "old-sdk", legacy, entryType, 2),
+                "Incompatible SLForge SDK reference: SLForge.SDK, Version=1.0.0.0",
+                "This Host requires SLForge.SDK, Version=2.0.0.0", recompile: true);
+
+            string duplicate = Directory.CreateDirectory(Path.Combine(work, "duplicate-field")).FullName;
+            File.WriteAllText(Path.Combine(duplicate, "plugin.json"),
+                """{"id":"duplicate-field","apiVersion":2,"entryAssembly":"Missing.dll","entryType":"Ordinary","ENTRYTYPE":"Ordinary"}""");
+            Rejected(duplicate, "Duplicate sidecar manifest field.");
+
             Check(Load(Stage(work, "current-sdk", current, entryType, 2)) == 0, "current SDK load failed");
             Check(ReadPluginList() == "current-sdk api=2 seq=1", "current SDK registration succeeded");
             Check(File.ReadAllLines(marker).SequenceEqual(["constructed", "enabled"]),
@@ -96,7 +104,7 @@ internal static unsafe class Program
         string entryAssembly = Path.GetFileName(image);
         File.Copy(image, Path.Combine(directory, entryAssembly));
         File.WriteAllText(Path.Combine(directory, "plugin.json"),
-            JsonSerializer.Serialize(new { id, entryAssembly, entryType, apiVersion }));
+            JsonSerializer.Serialize(new { ID = id, EntryAssembly = entryAssembly, EntryType = entryType, ApiVERSION = apiVersion }));
         return directory;
     }
 

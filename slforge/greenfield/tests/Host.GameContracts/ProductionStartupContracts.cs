@@ -159,6 +159,81 @@ internal static unsafe class ProductionStartupContracts
         }
     }
 
+    internal static void RunSidecarAdmission(string[] args)
+    {
+        if (args is not [_, var root, var witnessPath, var witnessHash, var legacyPath, var legacyHash] ||
+            new[] { root, witnessPath, legacyPath }.Any(path => !Path.IsPathFullyQualified(path)) ||
+            Directory.Exists(root) || File.Exists(root))
+            throw new ArgumentException("Expected a fresh absolute root and pinned current and old-contract fixture DLLs.");
+
+        byte[] witness = MixedPackageContracts.ReadPinned(witnessPath, witnessHash);
+        byte[] legacy = MixedPackageContracts.ReadPinned(legacyPath, legacyHash);
+        string plugins = Directory.CreateDirectory(Path.Combine(root, "plugins")).FullName;
+        string configs = Directory.CreateDirectory(Path.Combine(root, "configs")).FullName;
+        string data = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+        string duplicate = Stage("duplicate-field",
+            """{"id":"duplicate-field","apiVersion":2,"entryAssembly":"Missing.dll","entryType":"Ordinary","ENTRYTYPE":"Ordinary"}""");
+        string incompatible = Stage("old-sdk",
+            """{"id":"old-sdk","apiVersion":2,"entryAssembly":"LegacyAdmissionProbe.dll","entryType":"SLForge.NamedAdmission.Tests.AdmissionProbe"}""");
+        MixedPackageContracts.WriteNew(Path.Combine(incompatible, "LegacyAdmissionProbe.dll"), legacy);
+        string current = Stage("current-sdk",
+            """{"ID":"current-sdk","ApiVERSION":2,"EntryAssembly":"RoundPostWitness.dll","EntryType":"RoundPostWitness"}""");
+        MixedPackageContracts.WriteNew(Path.Combine(current, "RoundPostWitness.dll"), witness);
+
+        byte[] scopes = JsonSerializer.SerializeToUtf8Bytes(
+            new[] { new { plugins, configs, data, dependencies = Array.Empty<string>() } });
+        const string witnessVariable = "SLFORGE_ROUND_POST_LOG";
+        const string legacyVariable = "SLFORGE_NAMED_ADMISSION_MARKER";
+        string witnessLog = Path.Combine(root, "current-lifecycle.txt");
+        string legacyLog = Path.Combine(root, "old-lifecycle.txt");
+        string? previousWitness = Environment.GetEnvironmentVariable(witnessVariable);
+        string? previousLegacy = Environment.GetEnvironmentVariable(legacyVariable);
+        using var output = new StringWriter();
+        using var errors = new StringWriter();
+        TextWriter previousOut = Console.Out;
+        TextWriter previousError = Console.Error;
+        int stopStatus;
+        try
+        {
+            Environment.SetEnvironmentVariable(witnessVariable, witnessLog);
+            Environment.SetEnvironmentVariable(legacyVariable, legacyLog);
+            Console.SetOut(output);
+            Console.SetError(errors);
+            Need(Start(scopes) == 0, "Greenfield production startup refused the ordinary scope.");
+            Need(File.ReadAllLines(witnessLog).SequenceEqual(["enable"]) && !File.Exists(legacyLog),
+                "Only the current SDK witness should activate.");
+        }
+        finally
+        {
+            stopStatus = Stop();
+            Console.SetOut(previousOut);
+            Console.SetError(previousError);
+            Environment.SetEnvironmentVariable(witnessVariable, previousWitness);
+            Environment.SetEnvironmentVariable(legacyVariable, previousLegacy);
+            previousOut.Write(output.ToString());
+            previousError.Write(errors.ToString());
+        }
+
+        string[] refusals = errors.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Need(stopStatus == 0 && File.ReadAllLines(witnessLog).SequenceEqual(["enable", "disable"]) &&
+            !File.Exists(legacyLog) && output.ToString().Contains("started: 1 active, 2 refused.", StringComparison.Ordinal),
+            "Wrong Greenfield active roster or SDK2 lifecycle.");
+        Need(refusals.Length == 2 && refusals.Any(line => line.Contains(
+                $"refused '<unknown>' in '{duplicate}': Duplicate sidecar manifest field.", StringComparison.Ordinal)) &&
+            refusals.Any(line => line.Contains($"refused 'old-sdk' in '{incompatible}': Trusted contract mismatch.", StringComparison.Ordinal) &&
+                line.Contains("Demanded: SLForge.SDK, Version=1.0.0.0", StringComparison.Ordinal) &&
+                line.Contains("Found: SLForge.SDK, Version=2.0.0.0", StringComparison.Ordinal)),
+            "Sidecar ambiguity or the SDK assembly contract was not refused at the expected boundary.");
+        Console.WriteLine("PASS: Greenfield refused duplicate sidecar fields and the old SDK reference; mixed-case SDK2 witness activated and stopped.");
+
+        string Stage(string folder, string manifest)
+        {
+            string package = Directory.CreateDirectory(Path.Combine(plugins, folder)).FullName;
+            MixedPackageContracts.WriteNew(Path.Combine(package, "plugin.json"), Encoding.UTF8.GetBytes(manifest));
+            return package;
+        }
+    }
+
     private static int Start(byte[] scopes)
     {
         Services services = new() {Bytes=(uint)sizeof(Services), Major=Services.ContractMajor};

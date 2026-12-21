@@ -25,6 +25,11 @@ internal static unsafe partial class Program
             }
             return;
         }
+        if (args is ["--sidecar-admission", ..])
+        {
+            ProductionStartupContracts.RunSidecarAdmission(args);
+            return;
+        }
         if (args is ["--partial-enable-rollback", ..])
         {
             CheckPartialEnableRollback(args);
