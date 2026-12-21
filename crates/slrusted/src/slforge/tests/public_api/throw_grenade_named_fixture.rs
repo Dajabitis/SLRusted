@@ -484,10 +484,7 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     tr.expect(&mut f, "actor-cooked-snowball-observed-quiet", &[]);
     assert!(f.session.teleport(PLAYER, [0.0, 1.0, 0.0], &mut f.server, f.now));
 
-    // 4. Primed drop is the other #49 producer: full=false, cooked=false.
-    let serial = give(&mut f, item::GRENADE_HE);
-    assert!(throw(&mut f, serial, 0));
-    step(&mut f, 3.0);
+    // A voluntary drop is ignored while the equipped throwable is locked.
     let dropped = drop_request(serial);
     assert!(f.session.on_drop(
         PLAYER,
@@ -497,9 +494,29 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
         &mut f.server,
         f.now
     ));
-    assert_ne!(
+    assert_eq!(
         f.session.inventories().unwrap().current(PLAYER),
-        Some((serial, item::GRENADE_HE))
+        Some((serial, item::GRENADE_HE)),
+        "voluntary drop must leave the primed item equipped"
+    );
+    step(&mut f, 0.0);
+    assert!(tr.take().is_empty(), "voluntary drop emits no throwable callback");
+
+    // Forced disarm releases the primed projectile without replacing its actor.
+    assert!(f.session.admin_disarm(
+        PLAYER,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now
+    ));
+    assert!(
+        f.session
+            .inventories()
+            .unwrap()
+            .item_by_serial(PLAYER, serial)
+            .is_none(),
+        "forced release consumed the primed inventory serial"
     );
     step(&mut f, 0.0);
     let rows = tr.take();

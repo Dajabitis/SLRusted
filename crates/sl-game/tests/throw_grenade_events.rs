@@ -380,7 +380,7 @@ fn primed_drop_releases_a_non_full_non_cooked_projectile() {
     let identity = f.actor(1);
     assert!(f.throw(1, serial, 0));
     f.tick_without_drain_at(2.0);
-    // Dropping the held, primed grenade is the second native #49 producer.
+    // A voluntary drop is ignored while the equipped throwable is locked.
     let dropped = drop_request(serial);
     assert!(f.session.on_drop(
         1,
@@ -390,10 +390,30 @@ fn primed_drop_releases_a_non_full_non_cooked_projectile() {
         &mut f.server,
         f.now
     ));
-    assert_ne!(
+    assert_eq!(
         f.session.inventories().unwrap().current(1),
         Some((serial, item::GRENADE_HE)),
-        "release consumed the primed inventory item"
+        "voluntary drop must leave the primed item equipped"
+    );
+    f.drain();
+    assert!(throws.lock().unwrap().is_empty());
+    assert!(booms.lock().unwrap().is_empty());
+
+    // Forced disarm releases the primed projectile without replacing its actor.
+    assert!(f.session.admin_disarm(
+        1,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now
+    ));
+    assert!(
+        f.session
+            .inventories()
+            .unwrap()
+            .item_by_serial(1, serial)
+            .is_none(),
+        "forced release consumed the primed inventory serial"
     );
     f.drain();
     let got = std::mem::take(&mut *throws.lock().unwrap());
