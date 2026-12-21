@@ -93,8 +93,9 @@ fn installed_named_tesla_is_windup_not_damage() {
     put(&mut f, PLAYER, far);
     put(&mut f, SECOND, far);
     let assets = sl_proto::Templates::load(&f.schema, &path("SLRUSTED_TEST_DATA").join("world/identities.json")).unwrap();
-    let template = assets.nested.values().find(|t| t.asset_id == 299746732 &&
-        t.behaviour_index("TeslaGate").is_some()).expect("pinned stock gate");
+    let template = assets.prefabs.get(&299746732)
+        .filter(|t| t.behaviour_index("TeslaGate").is_some())
+        .expect("pinned stock gate");
     let settings = &template.behaviours[template.behaviour_index("TeslaGate").unwrap()].settings;
     assert_eq!(settings["windupTime"].as_f64(), Some(0.75));
     assert_eq!(settings["cooldownTime"].as_f64(), Some(1.0));
