@@ -10,10 +10,11 @@ public enum CommandSenderKind
 }
 
 /// <summary>
-/// One plugin command invocation. Live Game API is unavailable while the handler runs;
-/// resolve the sender with <see cref="TryGetPlayer"/> from an owner command instead
-/// (for example queued through <c>RunOnServerAsync</c> or a queued command registration),
-/// which re-checks the incarnation.
+/// One plugin command invocation. Immediate handlers cannot use the live gameplay API.
+/// For later owner work, queue the handler and use the capabilities the active host offers.
+/// Named can resolve the sender to a live player with <see cref="TryGetPlayer"/>.
+/// Greenfield can copy the sender identity with <see cref="TryGetScopedSenderIdentity"/>,
+/// but does not provide a live player. Both resolvers re-check the sender's incarnation.
 /// Return a response string to print it to the sender, or null for no output.
 /// Built-in server commands always win: plugin commands only run for names the
 /// server does not already have, on every command surface (server console does not
@@ -50,8 +51,9 @@ public sealed class PluginCommandContext
 
     internal Func<int, ulong, SLForge.SDK.Features.Players.PlayerIdentity?>? ScopedSenderResolver { private get; set; }
 
-    /// <summary>Copies the sender identity during its live scoped owner callback.
-    /// No global gameplay capability is implied by a returned identity.</summary>
+    /// <summary>Copies the sender identity when Greenfield offers scoped sender resolution.
+    /// Returns false for an unsupported resolver, a non-player sender or a stale incarnation.
+    /// Calling an offered resolver outside its published owner scope can throw. The result is not a live player.</summary>
     public bool TryGetScopedSenderIdentity(out SLForge.SDK.Features.Players.PlayerIdentity identity)
     {
         identity = default;
@@ -69,9 +71,9 @@ public sealed class PluginCommandContext
     public PlayerIncarnationIdentity? IncarnationIdentity =>
         ConnectionId is null ? null : new(ConnectionId.Value, 0, 0, PlayerIncarnation);
 
-    /// <summary>Resolves the sending player, requiring owner-command context and a matching incarnation.
-    /// Returns false for non-player senders and when the player is gone or reused (out is default);
-    /// context and native errors throw.</summary>
+    /// <summary>Resolves a live sender using Named's gameplay API. Requires owner-command context
+    /// and a matching incarnation. Returns false for a non-player or stale sender; an unavailable
+    /// API or invalid context throws. For Greenfield, use <see cref="TryGetScopedSenderIdentity"/>.</summary>
     public bool TryGetPlayer(out Player player)
     {
         if (IncarnationIdentity is not { } identity)
@@ -82,7 +84,7 @@ public sealed class PluginCommandContext
         return identity.TryResolve(out player);
     }
 
-    /// <summary>Resolves the sending player; throws when the sender is not a player or no longer resolves.</summary>
+    /// <summary>Resolves a live sender with the Named gameplay API; throws if it cannot resolve.</summary>
     public Player GetPlayer() => TryGetPlayer(out var player) ? player
         : ConnectionId is null
             ? throw new InvalidOperationException("Command sender is not a player (console or query)")
@@ -112,11 +114,12 @@ public interface IPluginCommands
     IDisposable Register(string name, IEnumerable<string> aliases, Func<PluginCommandContext, string?> handler, string? permission = null);
 
     /// <summary>
-    /// Registers a command whose handler runs on the plugin's owner queue, where the
-    /// live Game API is available. Dispatch admits the work and returns "Queued."
-    /// without running the handler inline; a stopped generation or full queue returns
-    /// a failure reply and drops the invocation. The handler gets an immutable context
-    /// copy and resolves the sender through <see cref="PluginCommandContext.TryGetPlayer"/>.
+    /// Registers a command whose handler runs on the plugin's owner queue. Dispatch
+    /// returns "Queued." without running the handler inline; a stopped generation or full
+    /// queue rejects the invocation. The handler receives an immutable context copy.
+    /// A queued callback can only use the gameplay capabilities offered by its host:
+    /// <see cref="PluginCommandContext.TryGetPlayer"/> for Named's live sender, or
+    /// <see cref="PluginCommandContext.TryGetScopedSenderIdentity"/> for Greenfield's copied identity.
     /// Pass a built-in permission name, or explicitly pass null for public access.
     /// Prefer <see cref="AdminCommandExtensions.RegisterQueuedAdmin"/> or
     /// <see cref="AdminCommandExtensions.RegisterPublicQueued"/> to express this policy.

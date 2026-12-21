@@ -16,8 +16,11 @@ The public entry point is [`Plugin.OnEnabled` and `Plugin.Events`](../../SLForge
 
 The subscription belongs to this plugin generation. The example does **not** store or dispose its returned `IDisposable`: the host retires it at unload. Do not write `using var subscription = ...` inside `OnEnabled` for a generation-lifetime handler; that would unsubscribe when the method returned. Keep the token only when a feature must stop early.
 
-## Reload and cleanup
+## Generation lifetime and cleanup
 
-The host prepares the replacement before retiring the current generation. A fresh instance starts with `AimStarts == 0`. Events from the replacement do not continue incrementing the old instance. Failure during preparation keeps the current generation live; failure during activation can reactivate the previous **code**, not its old counters or other in-memory state.
+The reload behavior below applies to Named. Greenfield's operator interface
+currently exposes status and costs, not hot load/reload/unload commands.
+
+Named prepares the replacement before retiring the current generation. A fresh instance starts with `AimStarts == 0`. Events from the replacement do not continue incrementing the old instance. Failure during preparation keeps the current generation live; failure during activation can reactivate the previous **code**, not its old counters or other in-memory state.
 
 During normal retirement, pending owner work is stopped and `LifetimeToken` is cancelled before `OnDisabled`. The host clears generation-owned SDK registrations even if the hook throws. The example needs no hook. Override it to release **your** resources: file handles, subscriptions to third-party or static publishers, or anything else that can retain the old instance. Make that cleanup safe even if `OnEnabled` finished only partway. Cancel external work with `LifetimeToken`; cancellation is cooperative and does not kill a running thread. The loader requests unloading of the collectible context; that is not proof it has already been collected.

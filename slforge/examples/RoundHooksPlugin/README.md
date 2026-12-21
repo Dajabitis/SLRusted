@@ -32,8 +32,10 @@ event dispatch, or unload.
 
 ## Optional local runtime acceptance
 
-Only on an already approved, isolated SLForge test instance: stage the built
-`RoundHooksPlugin.dll` with that source `plugin.json` in a dedicated example
+Use an already approved, isolated **Named** instance. This example's queued
+broadcast uses the live player API; Greenfield's copied roster does not provide
+that capability. Stage the built `RoundHooksPlugin.dll` with the source
+`plugin.json` (`apiVersion: 2`) in a dedicated example
 directory. Use the host's matching SDK; do not copy the SDK DLL into the plugin
 directory. Load the directory with `slforge load <directory>`; the manifest ID
 is `example.roundhooks`.
