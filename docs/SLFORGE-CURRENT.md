@@ -1,6 +1,6 @@
 # SLForge current alpha contract
 
-Date: 2026-12-21. This is the current single-version SLForge C# SDK/Host contract after the
+Date: 2026-12-22. This is the current single-version SLForge C# SDK/Host contract after the
 breaking compatibility cleanup. It applies to **SDK assembly generation `2.0.0.0`** and
 **plugin manifest `apiVersion: 2`**.
 
@@ -8,6 +8,8 @@ Related documents:
 
 - [SLForge breaking cleanup](SLFORGE-BREAKING-CLEANUP.md) - removed mechanisms, before/after
   plugin code and intentionally preserved semantics.
+- [SDK v9 developer kit](SLFORGE-SDK-V9.md) - current source organization, inventory/role helpers,
+  scoped subscriptions and the integration candidate's supported capabilities.
 - [SLForge plugin quickstart](../slforge/README.md) - buildable examples and author-facing rules.
 - [SLForge long-form reference](SLFORGE.md) - historical and native ABI detail; sections written
   before 2026-12-21 still describe legacy virtual hooks, `PluginNotifications` and manifest
@@ -234,7 +236,8 @@ Legend: **Yes** = provided by that host today; **No** = not provided (throws/ref
 | Command sender live `Player` (`TryGetPlayer`, `GetPlayer`, `TryPostForSender`) | Yes | No; `PluginCommandContext.TryGetScopedSenderIdentity` returns a copied `PlayerIdentity` only inside the queued/dispatch owner scope |
 | Custom item/effect registration and behavior hooks (`OnUsed`, `OnApplied`, `OnTick`, `OnRemoved`) | Yes | No (Named-only native tables) |
 | Patches (`Patches.Damage`, `Patches.Medkit*`) | Yes | No (Named-only) |
-| Services/modules (`Context.Services`, `SLForgeModule`, `SlForgeNative`, negotiated services, `SceneObject`/scene wire) | Yes | No; `Context.Services` throws `NotSupportedException` ("Service publication is not available in a notification-only host.") |
+| CLR-only `Context.Services.Register<T>` / `Get<T>` | Yes | Scoped managed registry. Startup-only registration, declared dependent lookup, same CLR type identity, owner-thread access and generation cleanup. Declared shared-package contract admission remains unavailable. |
+| Native services, `ISlForgeAbiService`, `SlForgeNative`, negotiated services, `SceneObject`/scene wire | Yes | Unavailable without the corresponding native service transport and registration lifecycle. |
 | Operator console commands | `slforge list`, `info`, `status`, `costs`, `load`, `enable`, `disable`, `reload`, `unload`, `drain` | `slforge status`, `slforge costs` only; other subcommands report that the Greenfield backend exposes only status and costs |
 
 **Named-only mutating APIs are not yet Greenfield-provided.** Greenfield currently gives plugins
@@ -252,7 +255,7 @@ when an offered capability may run, not whether the capability exists.
 
 | Area | What Greenfield actually provides | Fixture for this boundary |
 |---|---|---|
-| Players and roles | Owner work can copy roster identity (`Handle`/`NetId`/`PlayerId`) or read effective view position when offered. Roster rows contain no health, current role or inventory. `Role.Read`/`TrySet`, live player lookup, health/damage/heal, movement, disarm and mute still use Named. Flagged `RoleChanged`/`PlayerDied` observe committed outcomes; `BeforeRoleChange` is not offered. Flagged `BeforeDamage` can veto or change only the staged damage proposal; it grants no live mutation access. | `scoped_game_reads_fixture::greenfield_scoped_game_reads_real_owner_work`, `Host.GameContracts --feature-read-prefixes`, `before_damage_optin::before_damage_optin_rejects_bad_managed_proposal_atomically` |
+| Players and roles | Owner work can copy roster identity (`Handle`/`NetId`/`PlayerId`) or read effective view position when offered. Roster rows contain no health, current role or inventory. `Role.Read`/`TrySet`, live player lookup, health/damage/heal, movement, disarm and mute still use Named. Flagged `RoleChanged`/`PlayerDied` observe committed outcomes. Flagged `BeforeRoleChange` and `BeforeDamage` can veto or change their staged proposals, without granting live mutation access. | `scoped_game_reads_fixture::greenfield_scoped_game_reads_real_owner_work`, `Host.GameContracts --feature-read-prefixes` and `--before-role-change-decision`, `before_damage_optin::before_damage_optin_rejects_bad_managed_proposal_atomically` |
 | Items | Owner work can copy world pickup snapshots via `CaptureMap()`, not read a live inventory or refresh/mutate a pickup. Inventory give/ammo/select/remove/drop/clear, firearm attachment writes, pickup spawn/destroy and custom item registration/state remain Named-only. Pickup/drop reports, and the flagged inventory/item-use/reload cohorts, are post-commit observations. | `map_reads_fixture::native_map_readers_use_real_greenfield_owner_scope`, `inventory_state_post_boot::installed_stock_inventory_state_post_cohort`, `item_lifecycle_post_boot::installed_stock_item_lifecycle_post_cohort` |
 | Commands | `SLFORGE_PRIVATE_GREENFIELD_COMMANDS=1` enables dispatch; permissions are evaluated by Rust and owner work is scoped to the live plugin generation. `TryGetScopedSenderIdentity` copies identity for the same player incarnation inside that scope. `TryGetPlayer`, `GetPlayer` and `TryPostForSender` require Named's live player API. | `command_queue_fixture::{installed_greenfield_queued_command_sender_and_retirement,installed_greenfield_commands_flag_off}` |
 
@@ -273,6 +276,7 @@ reference host all of these typed events are available without Greenfield flags.
 | `SLFORGE_PRIVATE_CONNECTION_STATE_POST` | `Events.ConnectionOpened` (#11), `Events.ConnectionClosed` (#12) |
 | `SLFORGE_PRIVATE_STOCK_EFFECT_STATE` | `Events.EffectStateChanged` (#9) |
 | `SLFORGE_PRIVATE_BEFORE_DAMAGE` | `Events.Player.Hurting` / `Events.BeforeDamage` (staged) |
+| `SLFORGE_PRIVATE_BEFORE_ROLE_CHANGE` | `Events.BeforeRoleChange` (staged) |
 | `SLFORGE_PRIVATE_CONNECTION_OPENING` | `Events.ConnectionOpening` (staged) |
 | `SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT` | `Events.BeforeCustomEffectApplied` (staged) |
 | `SLFORGE_PRIVATE_PLAYER_ARRIVAL` | `Events.PlayerAdded`, `Events.PlayerJoined` (identity payloads only; live player resolution still unprovided) |
@@ -288,18 +292,26 @@ reference host all of these typed events are available without Greenfield flags.
 | `SLFORGE_PRIVATE_INVENTORY_STATE_POST` | `Events.ItemSelected`, `ItemRemoved`, `AttachmentChanged` |
 | `SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST` | `Events.ItemUse.Started/Activated/Cancelled`, `Events.Reload.Started/Completed/Cancelled` |
 | `SLFORGE_PRIVATE_POCKET_POST` | `Events.PocketDimensionCaptured`, `PocketDimensionEscaped`, `PocketDimensionFailed` |
+| `SLFORGE_PRIVATE_FACILITY_PROPS_POST` | `Events.AdminToyInteracted`, `AudioLogPlaybackStarted` |
+| `SLFORGE_PRIVATE_SCP049_RESURRECTION_POST` | `Events.Scp049ResurrectionCompleted` |
+| `SLFORGE_PRIVATE_SCP914_ITEM_OUTCOME` | `Events.Scp914ItemOutcome` |
+| `SLFORGE_PRIVATE_VOICE_OBSERVATIONS` | `Events.VoiceChannelChanged`, `MuteFlagsChanged`, `VoiceStartedTransmitting` |
+| `SLFORGE_PRIVATE_FIREARM_FIRE_POST` | `Events.ShotFired`, `DryFired` |
+| `SLFORGE_PRIVATE_THROWN_GRENADE_POST` | `Events.ThrowableThrown`, `GrenadeExploded` |
+| `SLFORGE_PRIVATE_CASSIE_RADIO_POST` | `Events.CassieAnnouncementQueued`, `RadioToggled` |
+| `SLFORGE_PRIVATE_STOCK_ITEM_POST` | `Events.JailbirdAttacked`, `JailbirdExploded`, `MicroHidExploded`, `MicroHidWindDown` |
+| `SLFORGE_PRIVATE_LOCAL_OBSERVATIONS_POST` | `Events.LandlineUsed`, `SpectatingTargetChanged` |
+| `SLFORGE_PRIVATE_ROUND_OBSERVATIONS` | `Events.WaveSpawned`, `RoundRestartRequested`, `WaitingForPlayersEntered` |
+| `SLFORGE_PRIVATE_PLAYER_TRANSITIONS` | `Events.PlayerEscaped`, `PlayerTeleported` |
+| `SLFORGE_PRIVATE_SESSION_OBSERVATIONS` | `Events.AbilityUsed`, `TeslaShocked`, `DecontaminationPhaseChanged` |
+| `SLFORGE_PRIVATE_PLAYER_LEAVING` | `Events.PlayerLeaving` |
+| `SLFORGE_PRIVATE_CUSTOM_EFFECT_TICK` | `Events.CustomEffectTicked` |
 | `SLFORGE_PRIVATE_GREENFIELD_COMMANDS` | Command dispatch (`GetGameCommands`/`GameCommandDispatcher`); not an event cohort |
 
-Many SDK event kinds have no Greenfield wire callback at all and are delivered only by the Named
-reference host (for example `BeforeRoleChange`, `PlayerLeaving`, `WaveSpawned`, `AbilityUsed`,
-`TeslaShocked`, `DecontaminationPhaseChanged`, `PlayerEscaped`, `PlayerTeleported`,
-`AdminToyInteracted`, `LandlineUsed`, `ThrowableThrown`, `CassieAnnouncementQueued`,
-`SpectatingTargetChanged`, `RadioToggled`, `VoiceChannelChanged`, `MuteFlagsChanged`,
-`RoundRestartRequested`, `GrenadeExploded`, `JailbirdAttacked/Exploded`,
-`VoiceStartedTransmitting`, `DryFired`, `MicroHidExploded/WindDown`, `CustomEffectTicked`,
-`ShotFired`). Both hosts expose the same SDK subscription implementation, with no default
-throwing members on `IPluginEvents`. Registering a callback does not establish that the selected
-host offers or delivers that route. Use the host's route evidence to check delivery.
+The full-82 candidate includes source implementations for the listed routes. Both hosts expose
+the same SDK subscription implementation. Actual Greenfield delivery depends on paired host
+configuration, provider capability and event admission; a source route or subscription alone
+does not establish installed delivery. See [STATUS](../STATUS.md) for current evidence.
 
 ## 6. Verification evidence levels
 
