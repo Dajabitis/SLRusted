@@ -366,6 +366,12 @@ public sealed class GameNotifications
             static (plugin, player) => plugin.DispatchPlayerTyped(2, player),
             "player_joined", eager: false);
 
+    internal void PlayerLeaving(PlayerIdentityV1 value) =>
+        Deliver(value, static v => new PlayerEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation),
+            static plugin => plugin.HasPlayerSubscribers(3),
+            static (plugin, player) => plugin.DispatchPlayerTyped(3, player),
+            "player_leaving", eager: false);
+
     internal void RoundStarted(int playersSpawned) =>
         Deliver(playersSpawned, static s => new RoundStartedEvent(s),
             static plugin => plugin.HasRoundStartedSubscribers,

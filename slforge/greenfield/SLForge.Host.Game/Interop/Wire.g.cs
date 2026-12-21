@@ -612,6 +612,7 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, StockEffectStateV1*, byte*, int> EffectStateChanged;
     internal delegate* unmanaged[Cdecl]<nint, ConnectionStateV1*, int> ConnectionOpened;
     internal delegate* unmanaged[Cdecl]<nint, ConnectionStateV1*, int> ConnectionClosed;
+    internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> PlayerLeaving;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

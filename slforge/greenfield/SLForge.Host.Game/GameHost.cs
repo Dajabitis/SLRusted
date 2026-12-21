@@ -29,6 +29,7 @@ public sealed class GameHost
             Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_ROUND_COHORT") == "1";
         ArrivalEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_PLAYER_ARRIVAL") == "1";
         Scp914PostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_SCP914_POST") == "1";
+        PlayerLeavingEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_PLAYER_LEAVING") == "1";
         ConnectionStatePostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_CONNECTION_STATE_POST") == "1";
         StockEffectStateEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_STOCK_EFFECT_STATE") == "1";
         HandcuffPostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_HANDCUFF_POST") == "1";
@@ -79,6 +80,7 @@ public sealed class GameHost
     internal bool RoundCohortEnabled { get; }
     internal bool ArrivalEnabled { get; }
     internal bool Scp914PostEnabled { get; }
+    internal bool PlayerLeavingEnabled { get; }
     internal bool ConnectionStatePostEnabled { get; }
     internal bool StockEffectStateEnabled { get; }
     internal bool HandcuffPostEnabled { get; }

@@ -22,7 +22,6 @@ public sealed class PlayerLeavingWitness : IdlePlayerLeavingWitness
         Events.PlayerJoined(v => Mark("joined;" + Actor(v)));
         Events.PlayerLeaving(v => Mark("typed;" + Actor(v)));
     }
-    public override void OnPlayerLeaving(PlayerEvent value) => Mark("virtual;" + Actor(value));
     private static string Actor(PlayerEvent v) => FormattableString.Invariant(
         $"{v.ConnectionId};{v.NetId};{v.PlayerId};{v.PlayerIncarnation}");
 }

@@ -7,12 +7,13 @@ using SLForge.Host.Game;
 
 namespace SLForge.Greenfield.GameContracts;
 
-internal static unsafe class EmptyRosterContracts
+internal static unsafe partial class EmptyRosterContracts
 {
     internal static void Run(string scope)
     {
         VerifyLifecycleGates();
         VerifyArrivalRetiredOffer();
+        VerifyPlayerLeavingOffer();
         VerifyScp914RetiredOffer();
         VerifyItemLifecycleRetiredOffer();
         VerifyPocketRetiredOffer();

@@ -1,1 +1,1 @@
-{"id":"witness.local.player-leaving","apiVersion":1,"entryAssembly":"PlayerLeavingWitness.dll","entryType":"PlayerLeavingWitness"}
+{"id":"witness.local.player-leaving","apiVersion":2,"entryAssembly":"PlayerLeavingWitness.dll","entryType":"PlayerLeavingWitness"}
