@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 using SLForge.SDK.Features.Roles;
 
 namespace SLForge.Greenfield.Game;
