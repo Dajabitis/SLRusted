@@ -1,4 +1,4 @@
-//! Named-only donor for stock fictional decontamination clock phases. No damage targets.
+//! Paired installed witness for stock fictional decontamination clock phases. No damage targets.
 use super::*;
 use sl_config::slforge::ManagedBackend;
 use sl_game::decontamination::{COMPONENT, Status};
@@ -76,13 +76,14 @@ fn status(f: &mut Harness, desired: Status) {
 fn installed_named_decontamination_phase_is_controller_commit() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_DECON_NAMED_CASE").expect("explicit Named arm");
-    assert!(matches!(case.as_str(), "active" | "idle"));
+    let (backend, deliver) = super::session_observations_boot::case_backend(&case);
     let log = path("SLFORGE_DECON_NAMED_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let (mut f, _) = Harness::with_managed_backend(false, ManagedBackend::Named);
-    assert!(f.runtime.host.is_some() && f.runtime.greenfield.is_none());
+    let (mut f, _) = Harness::with_managed_backend(false, backend);
+    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
+    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
     let mut trace = DeconTrace { native: Default::default(), log,
-        expected: vec!["enable".into()], deliver: case == "active" };
+        expected: vec!["enable".into()], deliver };
     assert_trace(&trace.log, &trace.expected);
 
     let assets = sl_proto::Templates::load(&f.schema, &path("SLRUSTED_TEST_DATA").join("world/identities.json")).unwrap();

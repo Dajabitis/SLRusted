@@ -464,6 +464,9 @@
     "ItemUsePostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"]],
     "ReloadPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["i32","unloading"],["u32","reserved_tail"]],
     "PlayerIdentityV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"]],
+    "SessionAbilityUsedV1": [["PlayerIdentityV1","actor"],["i32","role"],["i32","ability_index"]],
+    "SessionTeslaShockedV1": [["PlayerIdentityV1","actor"],["u32","gate_net_id"],["u32","reserved"]],
+    "SessionDecontaminationPhaseV1": [["i32","phase_index"],["f32","elapsed"]],
     "ConnectionStateV1": [["i32","connection_id"],["u32","reserved"]],
     "StockEffectStateV1": [["PlayerIdentityV1","actor"],["i32","intensity"],["i32","enabled"],["i32","name_bytes"],["u32","reserved"]],
     "HandcuffedPostV1": [["PlayerIdentityV1","victim"],["PlayerIdentityV1","attacker"]],
@@ -772,9 +775,13 @@
     {"name":"EffectStateChanged","shape":"borrowed_utf8","payload":"StockEffectStateV1","required":false,"publishes_interest":false},
     {"name":"ConnectionOpened","payload":"ConnectionStateV1","required":false,"publishes_interest":false},
     {"name":"ConnectionClosed","payload":"ConnectionStateV1","required":false,"publishes_interest":false},
-    {"name":"PlayerLeaving","payload":"PlayerIdentityV1","required":false,"publishes_interest":false}
+    {"name":"PlayerLeaving","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"AbilityUsed","payload":"SessionAbilityUsedV1","required":false,"publishes_interest":false},
+    {"name":"TeslaShocked","payload":"SessionTeslaShockedV1","required":false,"publishes_interest":false},
+    {"name":"DecontaminationPhaseChanged","payload":"SessionDecontaminationPhaseV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "session_observations": ["AbilityUsed","TeslaShocked","DecontaminationPhaseChanged"],
     "player_leaving": ["PlayerLeaving"],
     "connection_state_post": ["ConnectionOpened","ConnectionClosed"],
     "stock_effect_state": ["EffectStateChanged"],
@@ -804,6 +811,7 @@
     ]
   },
   "event_offers": {
+    "SessionObservations": ["AbilityUsed","TeslaShocked","DecontaminationPhaseChanged"],
     "PlayerLeaving": ["PlayerLeaving"],
     "ConnectionStatePost": ["ConnectionOpened","ConnectionClosed"],
     "StockEffectState": ["EffectStateChanged"],

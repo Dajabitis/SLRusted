@@ -587,6 +587,40 @@ fn project_player_added(event: &sl_plugin_api::PlayerAdded) -> wire::PlayerIdent
     }
 }
 
+fn project_ability_used(event: &sl_plugin_api::AbilityUsed) -> wire::SessionAbilityUsedV1 {
+    wire::SessionAbilityUsedV1 {
+        actor: wire::PlayerIdentityV1 {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            reserved: 0,
+            incarnation: event.player_incarnation,
+        },
+        role: event.role,
+        ability_index: event.ability_index,
+    }
+}
+
+fn project_tesla_shocked(event: &sl_plugin_api::TeslaShocked) -> wire::SessionTeslaShockedV1 {
+    wire::SessionTeslaShockedV1 {
+        actor: wire::PlayerIdentityV1 {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            reserved: 0,
+            incarnation: event.player_incarnation,
+        },
+        gate_net_id: event.tesla_gate_net_id,
+        reserved: 0,
+    }
+}
+
+fn project_decontamination_phase_changed(
+    event: &sl_plugin_api::DecontaminationPhaseChanged,
+) -> wire::SessionDecontaminationPhaseV1 {
+    wire::SessionDecontaminationPhaseV1 { phase_index: event.phase_index, elapsed: event.elapsed }
+}
+
 fn project_player_leaving(event: &sl_plugin_api::PlayerLeaving) -> wire::PlayerIdentityV1 {
     wire::PlayerIdentityV1 {
         connection_id: event.connection_id,

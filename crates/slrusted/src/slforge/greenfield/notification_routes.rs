@@ -84,6 +84,12 @@ owner_notification_group! { subscribe_scp914_post;
     Scp914CycleCompleted, scp914_cycle_completed, publish_scp914_cycle_completed, project_scp914_cycle_completed;
 }
 
+owner_notification_group! { subscribe_session_observations;
+    AbilityUsed, ability_used, publish_ability_used, project_ability_used;
+    TeslaShocked, tesla_shocked, publish_tesla_shocked, project_tesla_shocked;
+    DecontaminationPhaseChanged, decontamination_phase_changed, publish_decontamination_phase_changed, project_decontamination_phase_changed;
+}
+
 owner_notification_group! { subscribe_stock_effect_state;
     EffectStateChanged, effect_state_changed, publish_effect_state_changed, project_effect_state_changed, borrowed_utf8;
 }

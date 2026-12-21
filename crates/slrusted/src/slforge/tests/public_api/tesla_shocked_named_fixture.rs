@@ -1,4 +1,4 @@
-//! Named-only donor for stock fictional Tesla windup facts, not damage or hit messages.
+//! Paired installed witness for stock fictional Tesla windup facts, not damage or hit messages.
 use super::*;
 use sl_config::slforge::ManagedBackend;
 
@@ -67,13 +67,14 @@ fn identity(f: &Harness, conn: ConnectionId) -> String {
 fn installed_named_tesla_is_windup_not_damage() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_TESLA_NAMED_CASE").expect("explicit Named arm");
-    assert!(matches!(case.as_str(), "active" | "idle"));
+    let (backend, deliver) = super::session_observations_boot::case_backend(&case);
     let log = path("SLFORGE_TESLA_NAMED_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let (mut f, _) = Harness::with_managed_backend(false, ManagedBackend::Named);
-    assert!(f.runtime.host.is_some() && f.runtime.greenfield.is_none());
+    let (mut f, _) = Harness::with_managed_backend(false, backend);
+    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
+    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
     let mut trace = TeslaTrace { native: Default::default(), log,
-        expected: vec!["enable".into()], deliver: case == "active" };
+        expected: vec!["enable".into()], deliver };
     assert_trace(&trace.log, &trace.expected);
     let primary = f.connect();
     f.connect_at(SECOND);

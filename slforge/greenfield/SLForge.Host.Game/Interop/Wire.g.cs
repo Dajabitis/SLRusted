@@ -497,6 +497,29 @@ internal struct Scp914KnobChanged
     [FieldOffset(28)] internal int Current;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct SessionAbilityUsedV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal int Role;
+    [FieldOffset(28)] internal int AbilityIndex;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 8)]
+internal struct SessionDecontaminationPhaseV1
+{
+    [FieldOffset(0)] internal int PhaseIndex;
+    [FieldOffset(4)] internal float Elapsed;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct SessionTeslaShockedV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal uint GateNetId;
+    [FieldOffset(28)] internal uint Reserved;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct StockEffectStateV1
 {
@@ -613,6 +636,9 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, ConnectionStateV1*, int> ConnectionOpened;
     internal delegate* unmanaged[Cdecl]<nint, ConnectionStateV1*, int> ConnectionClosed;
     internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> PlayerLeaving;
+    internal delegate* unmanaged[Cdecl]<nint, SessionAbilityUsedV1*, int> AbilityUsed;
+    internal delegate* unmanaged[Cdecl]<nint, SessionTeslaShockedV1*, int> TeslaShocked;
+    internal delegate* unmanaged[Cdecl]<nint, SessionDecontaminationPhaseV1*, int> DecontaminationPhaseChanged;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

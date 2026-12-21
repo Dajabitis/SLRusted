@@ -63,7 +63,19 @@ internal static unsafe class EventProvider
         ConnectionOpened = &GameIngress.ConnectionOpened,
         ConnectionClosed = &GameIngress.ConnectionClosed,
         PlayerLeaving = &GameIngress.PlayerLeaving,
+        AbilityUsed = &GameIngress.AbilityUsed,
+        TeslaShocked = &GameIngress.TeslaShocked,
+        DecontaminationPhaseChanged = &GameIngress.DecontaminationPhaseChanged,
     };
+
+    internal static nuint OfferSessionObservations(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 464) return 464;
+        events.AbilityUsed = null;
+        events.TeslaShocked = null;
+        events.DecontaminationPhaseChanged = null;
+        return 0;
+    }
 
     internal static nuint OfferPlayerLeaving(ref Events events, bool enabled, nuint capacity)
     {

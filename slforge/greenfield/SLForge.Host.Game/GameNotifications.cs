@@ -366,6 +366,26 @@ public sealed class GameNotifications
             static (plugin, player) => plugin.DispatchPlayerTyped(2, player),
             "player_joined", eager: false);
 
+    internal void AbilityUsed(SessionAbilityUsedV1 value) =>
+        Deliver(value, static v => new AbilityUsedEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId,
+                v.Actor.Incarnation, (RoleTypeId)v.Role, v.AbilityIndex),
+            static plugin => plugin.HasAbilityUsedSubscribers,
+            static (plugin, payload) => plugin.DispatchAbilityUsedTyped(payload),
+            "ability_used", eager: false);
+
+    internal void TeslaShocked(SessionTeslaShockedV1 value) =>
+        Deliver(value, static v => new TeslaShockedEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId,
+                v.Actor.Incarnation, v.GateNetId),
+            static plugin => plugin.HasTeslaShockedSubscribers,
+            static (plugin, payload) => plugin.DispatchTeslaShockedTyped(payload),
+            "tesla_shocked", eager: false);
+
+    internal void DecontaminationPhaseChanged(SessionDecontaminationPhaseV1 value) =>
+        Deliver(value, static v => new DecontaminationPhaseChangedEvent(v.PhaseIndex, v.Elapsed),
+            static plugin => plugin.HasDecontaminationPhaseChangedSubscribers,
+            static (plugin, payload) => plugin.DispatchDecontaminationPhaseChangedTyped(payload),
+            "decontamination_phase_changed", eager: false);
+
     internal void PlayerLeaving(PlayerIdentityV1 value) =>
         Deliver(value, static v => new PlayerEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation),
             static plugin => plugin.HasPlayerSubscribers(3),

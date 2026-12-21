@@ -1,4 +1,4 @@
-//! Named-only donor for #34. No Greenfield offer or gameplay changes.
+//! Paired installed witness for #34. No gameplay source changes.
 use super::*;
 
 const ABILITY_WITNESS: &str = "witness.local.ability-used";
@@ -54,12 +54,12 @@ impl AbilityTrace {
 fn installed_named_ability_is_inline_invocation() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_ABILITY_NAMED_CASE").expect("explicit Named arm");
-    assert!(matches!(case.as_str(), "active" | "idle"));
+    let (backend, deliver) = super::super::session_observations_boot::case_backend(&case);
     let log = path("SLFORGE_ABILITY_NAMED_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let mut f = PocketFixture::new(ManagedBackend::Named);
+    let mut f = PocketFixture::new(backend);
     let mut trace = AbilityTrace { native: Default::default(), log,
-        expected: vec!["enable".into()], deliver: case == "active" };
+        expected: vec!["enable".into()], deliver };
     assert_trace(&trace.log, &trace.expected);
     let rows = trace.native.clone();
     let watch = f.server.plugin_events().subscribe::<sl_plugin_api::AbilityUsed>(move |v| {
