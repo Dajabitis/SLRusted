@@ -1,7 +1,7 @@
 # Opt-in SLForge managed manifest tooling
 
 This is build/install tooling only. It does not change the managed manifest
-format (package API 1), the native ABI (22), plugin activation, or gameplay.
+format (package API 2), the native ABI (reference host 22), plugin activation, or gameplay.
 It does not load or execute the plugin assembly.
 
 ## Use from a C# plugin project
@@ -51,7 +51,7 @@ rather than inferred; plugin dependencies are IDs, not project references.
 Shared assembly entries are explicit local DLL names; do not list
 `SLForge.SDK.dll`. The real host still validates required installed dependencies,
 shared assembly identity/conflicts and runtime compatibility. The optional
-property name and the manifest's API 1 are unrelated to native table ABI 22.
+property name and the manifest's API 2 are unrelated to the Named reference host's table ABI 22.
 
 ## Existing manifests and repeat builds
 

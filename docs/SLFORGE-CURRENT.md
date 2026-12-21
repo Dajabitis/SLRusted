@@ -282,35 +282,35 @@ reference host (for example `BeforeRoleChange`, `PlayerLeaving`, `WaveSpawned`, 
 ## 6. Verification evidence levels
 
 This section separates evidence kinds rather than treating a compile as runtime proof. The
-statements below describe the cleaned candidate built from base `a99fccd8` (integration
-candidate at time of writing: `c61396b7`, docs commit is separate from any binary build SHA).
+production commit described here is `122b49ea37cee57908831a6cbc039c40c131d4b0` (tree
+`4f9e8c17d8e8a1790ef385aa5d06d41fb28b1f47`), which also addresses the two major findings from the
+independent review of the previous `191595f1` candidate.
 
 | Level | Scope | Status on the cleaned candidate |
 |---|---|---|
-| Source/static review | Typed-only contract implementation, host dispatch, manifest v2 checks, scorer/runner updates | Implemented and reviewed in source; no independent reviewer sign-off yet |
-| Managed compile (Windows x64, .NET SDK 8.0.419, offline/isolated artifacts) | SDK, InProcess, Host.Game, Host.GameContracts, SDK.Tests, loader/packages/Host.LoaderContracts, converted examples/witnesses/fixtures | **Passed** for the named projects (0 warnings/0 errors recorded for InProcess, Host.Game, Host.GameContracts, SDK.Tests, Loader/Packages/Host.LoaderContracts). Converted witness/fixture/example sources compile against SDK `2.0.0.0`; a few project-reference fixtures need generated assets and were not rebuilt. |
-| Managed runtime smoke (simulated ABI, no Cargo/game assets) | `SLForge.SDK.Tests` and selected `Host.GameContracts`/`Host.LoaderContracts` checks | **Passed**: SDK.Tests `1002 managed assertions` including `TypedOnlyEventContractTests`; Host.GameContracts default offers/ADS, `--healed-interest`, `--command-dispatch-core`, `--pickup-wire`, `--feature-read-prefixes`, `--scoped-native-list-copy`, `--scoped-native-read-semantics`, `--empty-roster <fresh>`; Host.LoaderContracts `14 PASS` checks. External-DLL suites (`--aim-counter-reload`, `--partial-enable-rollback`, `--mixed-packages`, `--production-startup`) run through the candidate runner and are not claimed here. |
-| Native Rust compile/tests | `cargo +1.99.1 test --locked --offline --no-run -p slrusted --bin slrusted --features greenfield-game-interop` (fresh target) | **Not passing / not verified** on the cleaned candidate as of 2026-12-21: the final Windows runner's Cargo build step failed with exit 101 (2 rustc errors in the `slrusted` test binary), so no installed arm executed. |
-| Installed Windows functional cohort | Named + Greenfield active/idle/flag-off and native-only-after-stop/retirement for #9 `EffectStateChanged`, #11/#12 `ConnectionOpened`/`ConnectionClosed`, plus regression subset (#51/#52 Handcuff, #1/#7 Outcome, #46/#47 Intercom, #75/#76 CustomEffect post; Round/Damage if time) | **Not executed** on the cleaned candidate (runner reported 0/12 arms and 0/1 managed boundary because the native build failed). Earlier `a99fccd8`-line witnesses still asserted typed+virtual traces and are not evidence for this contract. |
-| Linux build and functional cohort | Exact candidate ELF/libtest, same current-contract cohort, ordinary Greenfield/Named restart and exit 0 | **Not executed**; runner manifest/template prepared, no Linux run receipts for the cleaned candidate. |
-| Independent review and parity acceptance | Review of merged candidate before any PASS; Named functional/performance parity | **Pending**. Named has not been replaced or shown equivalent; do not describe the cleaned candidate as release-ready or parity-proven. |
+| Source/static review | Typed-only contract implementation, host dispatch, manifest v2 checks, scorer/runner updates | Independent review in `D:\SLRusted-DeepSeek-Coordination\review-final-1.md`: no blockers in production code; two majors (standalone manifest refusal diagnostic, stale typed+virtual ignored harness expectations) fixed in `122b49ea`. Pixel's independent acceptance remains pending. |
+| Managed compile (Windows x64, .NET SDK 8.0.419, offline/isolated artifacts) | SDK, InProcess, Host.Game, Host.GameContracts, SDK.Tests, Host.LoaderContracts, converted witnesses | **Passed** with 0 warnings/0 errors for InProcess, Host.Game, Host.GameContracts, Host.LoaderContracts, SDK.Tests and the installed witnesses. Converted example/fixture sources compile; project-reference fixtures needing generated assets were not rebuilt. |
+| Managed runtime smoke (simulated ABI, no Cargo/game assets) | `SLForge.SDK.Tests` and `Host.GameContracts`/`Host.LoaderContracts` checks | **Passed**: SDK.Tests `1002 managed assertions`; Host.GameContracts `--empty-roster` PASS; Host.LoaderContracts `15 PASS` including explicit `apiVersion: 1` refusal diagnostic. |
+| Native Rust compile/tests | `cargo +1.99.1 test --locked --offline --no-run -p slrusted --bin slrusted --features greenfield-game-interop` (fresh target) | **Passed** on Windows and Linux. Exact libtest/server hashes are recorded in the native build receipts under the evidence paths below. Full workspace test suite not run. |
+| Installed Windows functional cohort | Named + Greenfield active/idle/flag-off and native-only-after-stop/retirement for #9/#11/#12, plus typed-only regressions #51/#52 Handcuff and #1/#7 Outcome | **Passed** on `122b49ea`: `D:\SLRusted-DeepSeek-Evidence\win-final-05\summary.json` PASS (12/12 arms + 1/1 managed boundary, `input_rehash=true`); Handcuff 4/4 typed-only PASS (active: 14 native / 12 typed / 6+6 costs; idle/off: 0 typed, 0 costs); Outcome named/green PASS (`PLAYER_OUTCOME_POST_PASS case=... native=8`). |
+| Linux build and functional cohort | Exact candidate ELF/libtest, same 20 current-contract cases, ordinary Greenfield/Named restart and exit 0 | **Passed** on `122b49ea`: `D:\SLRusted-DeepSeek-Coordination\linux-runner\runs\candidate-122b49ea37ce\linux-paired-runs\summary.json` PASS 20/20; ordinary Greenfield and Named restart receipts PASS. |
+| Cutover/parity acceptance | Named functional/performance parity and default switch | **Pending**. Named remains the default host; no route was switched or removed; no full ADS/whole-server performance parity claim is made. |
 
 ## 7. Remaining roadmap
 
-1. Restore the native Rust build/tests on the cleaned candidate and run the Windows installed
-   cohort (Named/Greenfield active, idle, flag-off, native-only-after-stop/retirement, payload,
-   order and cost checks for #9/#11/#12 and the regression subset).
-2. Run the exact candidate on Linux (ELF/libtest, same cohort, ordinary Greenfield/Named restart
-   and clean exit 0) with the current-only runner.
-3. Obtain independent review of the merged candidate and record unresolved/untested items
-   explicitly before reporting PASS.
-4. Deferred next tranche (not part of this cleanup): simplify the Greenfield event wire table to
-   one current `Events` major by removing per-cohort offers and `SLFORGE_PRIVATE_*` flags; remove
-   old ABI-22 service helper code from the SDK/Named (Named stays reference); simplify the
+1. Broader regression on the typed-only contract: re-run the other previously verified routes
+   (#46/#47 Intercom, #75/#76 CustomEffect post, Round/BeforeDamage/Facility/Item lifecycle) on the
+   new contract; add equivalent Linux coverage.
+2. Deferred next tranche (not part of this cleanup): simplify the Greenfield event wire table to
+   one current `Events` major by removing per-cohort offers and the remaining `SLFORGE_PRIVATE_*`
+   rollout flags; remove default `NotSupportedException` members from `IPluginEvents`; remove old
+   ABI-22 service helper code from the SDK/Named (Named stays reference); simplify the
    loader/package sidecar layout; and, only if product need requires it, add Greenfield mutating
    capabilities by extending Services v1 append-only with paired Rust/Host wrappers and real
    fixtures.
-5. Keep historical docs/examples that still mention manifest `apiVersion: 1`, virtual hooks or
+3. Continue migration of the remaining 30/82 routes (including #4 `PlayerLeaving`, #77 demand-gated
+   tick, #6 `BeforeRoleChange`) and re-run ADS benchmarks on the new typed-only candidate.
+4. Keep historical docs/examples that still mention manifest `apiVersion: 1`, virtual hooks or
    `PluginNotifications` from being used as current acceptance gates; this document and
    [SLForge breaking cleanup](SLFORGE-BREAKING-CLEANUP.md) supersede them for the current alpha
    contract.
