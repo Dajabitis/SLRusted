@@ -39,12 +39,6 @@ public sealed class WarheadPostWitness : WarheadPostLifecycle
         Events.WarheadPanelUnlocked(v => Record("typed", v));
     }
 
-    public override void OnWarheadStarted(WarheadStartedEvent v) => Record("virtual", v);
-    public override void OnWarheadDetonated(WarheadDetonatedEvent v) => Record("virtual", v);
-    public override void OnWarheadCancelled(WarheadCancelledEvent v) => Record("virtual", v);
-    public override void OnWarheadLeverToggled(WarheadLeverToggledEvent v) => Record("virtual", v);
-    public override void OnWarheadPanelUnlocked(WarheadPanelUnlockedEvent v) => Record("virtual", v);
-
     private void Record(string stage, WarheadStartedEvent v) =>
         Append(FormattableString.Invariant($"{stage};32;{(v.Automatic ? 1 : 0)}"));
     private void Record(string stage, WarheadDetonatedEvent _) => Append($"{stage};33");

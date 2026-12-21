@@ -7,7 +7,7 @@ p.add_argument("--stdout", type=Path, required=True)
 p.add_argument("--witness", type=Path, required=True)
 p.add_argument("--exit", type=int, required=True)
 p.add_argument("--expected", choices=("active", "idle"), required=True)
-p.add_argument("--backend", choices=("named", "green", "off", "old-off", "old-requested"), default="named")
+p.add_argument("--backend", choices=("named", "green", "off"), default="named")
 p.add_argument("--stderr", type=Path)
 a = p.parse_args()
 active = a.expected == "active" and a.backend in {"named", "green"}
@@ -21,17 +21,7 @@ expected = [
     "reuse-open;open:41;0", f"reuse-close;close:41;{int(active)}",
     "pre-stop-open;open:46;0", "post-stop-close;close:46;0",
 ]
-trace = ["enable"] + (["typed:41", "virtual:41"] * 2 if active else []) + ["disable"]
-if a.backend == "old-requested":
-    raw = "\n".join(stdout) + ("\n" + a.stderr.read_text(encoding="utf-8") if a.stderr else "")
-    if (a.exit != 0 or "test result: ok. 1 passed;" not in raw
-            or raw.count("CONNECTION_CLOSED_OLD_REFUSED_AND_RETIRED") != 1
-            or "private Greenfield connection state post requested but its full event prefix is unsupported" not in raw
-            or any(line.startswith(prefix) for line in stdout)
-            or a.witness.read_text(encoding="utf-8").splitlines() != ["enable", "disable"]):
-        raise SystemExit("FAIL: old provider not precisely refused and retired")
-    print("PASS: old provider refused and retired")
-    raise SystemExit(0)
+trace = ["enable"] + (["typed:41"] * 2 if active else []) + ["disable"]
 
 marker = ("CONNECTION_CLOSED_NAMED_PASS" if a.backend == "named" else "CONNECTION_CLOSED_PASS")
 expected_marker = (f"{marker} case={a.expected}" if a.backend == "named"

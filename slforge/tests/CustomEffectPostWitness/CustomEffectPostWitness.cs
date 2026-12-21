@@ -37,8 +37,6 @@ public sealed class CustomEffectPostWitness : CustomEffectPostLifecycle
         Events.CustomEffectApplied(v => Record("typed", v));
         Events.CustomEffectRemoved(v => Record("typed", v));
     }
-    public override void OnCustomEffectApplied(CustomEffectAppliedEvent v) => Record("virtual", v);
-    public override void OnCustomEffectRemoved(CustomEffectRemovedEvent v) => Record("virtual", v);
     private void Record(string stage, CustomEffectAppliedEvent v) =>
         Append(FormattableString.Invariant($"{stage};75;{v.ConnectionId};{v.NetId};{v.PlayerId};{v.PlayerIncarnation};{v.TypeId};{v.InstanceGeneration};{v.Intensity};{v.DurationSeconds}"));
     private void Record(string stage, CustomEffectRemovedEvent v) =>

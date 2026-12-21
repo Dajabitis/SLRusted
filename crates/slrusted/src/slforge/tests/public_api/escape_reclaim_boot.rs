@@ -273,7 +273,7 @@ fn fields((drop, pickup): (ItemDropped, ItemPickedUp)) -> serde_json::Value {
 }
 
 #[test]
-#[ignore = "run verify_escape_reclaim_boot.py with both old witness entrypoints and pinned products"]
+#[ignore = "run verify_escape_reclaim_boot.py with both witness entrypoints and pinned products"]
 fn escape_reclaims_the_same_coin_after_drop_once_at_commit_and_after_stop() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_ESCAPE_CASE").expect("private EscapeReclaim case");

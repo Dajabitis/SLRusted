@@ -16,7 +16,6 @@ from boot_provenance import boot_environment, read_object, verify_file, verify_m
 
 FLAG = "SLFORGE_PRIVATE_INVENTORY_STATE_POST"
 PLUGIN = "witness.local.inventory-state-post"
-DISABLED = "private Greenfield inventory state post cohort requested but its full event prefix is unsupported"
 CASE = "slforge::tests::public_api::inventory_state_post_boot::installed_stock_inventory_state_post_cohort"
 FILES = ("schema/schema.json", "world/identities.json", "world/items.json", "world/mapgen.json", "world/roles.json")
 OPS = {"item_selected": 3, "item_removed": 1, "attachment_changed": 1}
@@ -50,10 +49,6 @@ def score(root, case):
             values = list(map(int, raw.split(";")))
             observed_phases[-1][1].append(values[0])
             native.append(raw)
-    if case == "old-requested":
-        need(text.count(DISABLED) == 1 and text.count("INVENTORY_STATE_OLD_REFUSED_AND_RETIRED") == 1
-             and not native and trace == ["enable", "disable"], "imprecise old refusal or leaked witness")
-        return {"old_refusal": True, "native": [], "costs": {}}
     need(observed_phases == PHASES and f"INVENTORY_STATE_INSTALLED case={case}" in text, "missing native chronology")
     costs = re.findall(r"^INVENTORY_STATE_COSTS (\{[^{}\r\n]*\})$", text, re.M)
     need(len(costs) == 1, "expected exactly one final cost receipt")
@@ -62,7 +57,7 @@ def score(root, case):
     need(actual_costs == (OPS if active else {}), f"wrong costs {actual_costs}")
     expected = ["enable"]
     if active:
-        expected += [f"{stage};{row}" for row in native[:-1] for stage in ("typed", "virtual")]
+        expected += [f"typed;{row}" for row in native[:-1]]
     need(trace == expected + ["disable"], "wrong callbacks, retirement, or zero-interest case")
     return {"native": native, "costs": actual_costs, "typed": len(native)-1 if active else 0}
 
@@ -96,21 +91,19 @@ def guarded_run(argv, root, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("test-bin", "nethost", "data", "named-host", "green-host", "old-host",
+    for key in ("test-bin", "nethost", "data", "named-host", "green-host",
                 "fixture", "manifest", "output"):
         parser.add_argument("--"+key, type=lambda s: Path(s).resolve(), required=True)
     args = parser.parse_args()
     m = read_object(args.manifest.read_bytes())
-    need(set(m) == {"version", "head", "old_head", "native", "managed", "data", "fixture"} and m["version"] == 1,
-         "wrong v1 custody manifest")
-    need(m["head"] != m["old_head"] and all(re.fullmatch(r"[a-f0-9]{40}", m[k]) for k in ("head", "old_head")),
-         "expected exact independent source commits")
+    need({"version", "head", "native", "managed", "data", "fixture"} <= set(m) and m["version"] == 1
+         and re.fullmatch(r"[a-f0-9]{40}", m["head"]), "wrong v1 custody manifest")
     checkout = Path(__file__).resolve().parents[3]
     commit = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], timeout=10).decode().strip()
     need(commit == m["head"], "scorer/worktree does not match exact new source")
-    need(set(m["native"]) == {"test_bin", "nethost"} and set(m["managed"]) == {"named", "green", "old"}
+    need(set(m["native"]) == {"test_bin", "nethost"} and {"named", "green"} <= set(m["managed"])
          and set(m["data"]) == set(FILES), "incomplete custody profile")
-    hosts = {"named":args.named_host, "green":args.green_host, "old":args.old_host}
+    hosts = {"named":args.named_host, "green":args.green_host}
     here = Path(__file__).resolve().parent
     need(args.fixture.name == "InventoryStateWitness.dll", "wrong witness DLL")
     need(not any(args.output.is_relative_to(p) for p in (args.data, checkout, *(h.parent for h in hosts.values()))),
@@ -134,8 +127,7 @@ def main():
     custody.write_bytes(args.manifest.read_bytes())
     result = {}
     for case, profile, opted in [("named","named",False), ("green","green",True),
-        ("green-idle","green",True), ("green-off","green",False), ("old-off","old",False),
-        ("old-requested","old",True)]:
+        ("green-idle","green",True), ("green-off","green",False)]:
         root = args.output / case
         root.mkdir()
         for folder in ("plugins", "configs", "data", "tmp"):
@@ -160,7 +152,7 @@ def main():
         need(exit_code == 0, f"{case}: inspect raw logs")
         result[case] = score(root, case)
     verify()
-    (args.output / "summary.json").write_text(json.dumps({"source":commit, "old_head":m["old_head"],
+    (args.output / "summary.json").write_text(json.dumps({"source":commit,
         "manifest_sha256":hashlib.sha256(custody.read_bytes()).hexdigest(), "input_rehash":True,
         "arms":result}, indent=2), encoding="utf-8")
 

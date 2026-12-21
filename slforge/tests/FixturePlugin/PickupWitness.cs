@@ -7,7 +7,6 @@ public abstract class PickupWitnessBase : Plugin
     private readonly Guid instance = Guid.NewGuid();
     private int ownerThread;
     private int typedCount;
-    private int virtualCount;
 
     public override void OnEnabled()
     {
@@ -17,13 +16,7 @@ public abstract class PickupWitnessBase : Plugin
     }
 
     public override void OnDisabled() =>
-        Emit("disable", FormattableString.Invariant($"{typedCount},{virtualCount}"));
-
-    public override void OnItemPickedUp(ItemPickedUpEvent value)
-    {
-        virtualCount++;
-        Observe("virtual", value);
-    }
+        Emit("disable", FormattableString.Invariant($"{typedCount}"));
 
     private void ObserveTyped(ItemPickedUpEvent value)
     {

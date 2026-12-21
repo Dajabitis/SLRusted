@@ -15,33 +15,13 @@ fn apply(f: &mut Harness, intensity: f32, duration: f32, heal: f32) -> Option<u6
 fn installed_before_custom_effect_applied_preserves_real_commit() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_BEFORE_CUSTOM_EFFECT_CASE").expect("arm");
-    assert!(matches!(case.as_str(), "named" | "green" | "green-item" | "idle" | "off" | "old-off" | "fault" | "old-requested"));
-    let request = matches!(case.as_str(), "green" | "green-item" | "idle" | "fault" | "old-requested");
+    assert!(matches!(case.as_str(), "named" | "green" | "green-item" | "idle" | "off" | "fault"));
+    let request = matches!(case.as_str(), "green" | "green-item" | "idle" | "fault");
     assert_eq!(std::env::var("SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT").ok().as_deref(), request.then_some("1"));
     assert_eq!(std::env::var("SLFORGE_PRIVATE_ITEM_USE_COMPLETED").ok().as_deref(), (case == "green-item").then_some("1"));
     let log = PathBuf::from(std::env::var_os("SLFORGE_BEFORE_CUSTOM_EFFECT_LOG").unwrap());
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let read = || std::fs::read_to_string(&log).unwrap();
-    if case == "old-requested" {
-        let root = PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").unwrap()).canonicalize().unwrap();
-        let scope = ManagedScope {
-            plugins: root.join("plugins"), dependencies: vec![], configs: root.join("configs"),
-            data: root.join("data"), embedded_root: None,
-        };
-        let settings = SlForgeSettings {
-            enabled: true, mode: Default::default(), plugins: scope.plugins.clone(),
-            managed_backend: ManagedBackend::Greenfield,
-            host: PathBuf::from(std::env::var_os("SLFORGE_GAMEPLAY_HOST").unwrap()).canonicalize().unwrap(),
-            nethost: PathBuf::from(std::env::var_os("SLFORGE_NETHOST").unwrap()).canonicalize().unwrap(),
-        };
-        let mut server = MirrorServer::new(Default::default());
-        assert!(Runtime::start(&settings, vec![scope], &mut server).is_none());
-        assert_eq!(read().lines().collect::<Vec<_>>(), ["enable", "disable"]);
-        assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
-        TOKENS.with(|tokens| assert!(tokens.borrow().is_empty()));
-        println!("BEFORE_CUSTOM_EFFECT_OLD_REFUSED_AND_RETIRED"); // Scorer checks exact diagnostic.
-        return;
-    }
     let backend = if case == "named" { ManagedBackend::Named } else { ManagedBackend::Greenfield };
     let delivered = matches!(case.as_str(), "named" | "green" | "green-item" | "fault");
     let (mut f, _) = Harness::with_managed_backend(false, backend);
@@ -114,9 +94,9 @@ fn installed_before_custom_effect_applied_preserves_real_commit() {
     let mut lines = vec!["enable".to_owned()];
     if delivered {
         lines.extend([format!("typed;{actor};{TYPE};2;False"), "TryGetPlayer:denied".to_owned(),
-            "GetPlayer:denied".to_owned(), "typed-throw".to_owned(), "virtual;20;False".to_owned(),
-            format!("typed;{actor};{TYPE};3;False"), "virtual;3;True".to_owned(), "virtual-throw".to_owned(),
-            format!("typed;{actor};{TYPE};4;True"), "virtual;4;True".to_owned()]);
+            "GetPlayer:denied".to_owned(), "typed-throw".to_owned(), "after;20;False".to_owned(),
+            format!("typed;{actor};{TYPE};3;False"), "after;3;True".to_owned(), "after-throw".to_owned(),
+            format!("typed;{actor};{TYPE};4;True"), "after;4;True".to_owned()]);
     }
     assert_eq!(read().lines().collect::<Vec<_>>(), lines.iter().map(String::as_str).collect::<Vec<_>>());
     f.tick(3.0);

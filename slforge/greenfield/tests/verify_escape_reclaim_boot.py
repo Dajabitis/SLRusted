@@ -12,7 +12,6 @@ from boot_provenance import boot_environment, read_object, verify_inputs
 CASE = ("slforge::tests::public_api::escape_reclaim_boot::"
         "escape_reclaims_the_same_coin_after_drop_once_at_commit_and_after_stop")
 PROBE = "FixturePlugin.dll"
-WITNESS_SHA = "cc3591a55da6d6ebb7008dfb4c2028ad4c2e49e54f0915c37e96632b0fd75d27"
 DATA_FILES = {"schema/schema.json", "world/identities.json", "world/mapgen.json",
               "world/roles.json", "world/items.json"}
 PACKAGES = {"drop": ("witness.drop", "DropWitness"), "pickup": ("witness.pickup", "PickupWitness")}
@@ -64,22 +63,22 @@ def run(args, image, arm, host, subscribed, pins, base_env):
         raise ValueError(f"{scope}: wrong commit phase markers")
     witnesses = list(ROW.finditer(output))
     if subscribed:
-        event_order = [(row[1].lower(), row[4]) for row in witnesses if row[4] in ("typed", "virtual")]
-        if event_order != [("drop", "typed"), ("drop", "virtual"), ("pickup", "typed"), ("pickup", "virtual")]:
+        event_order = [(row[1].lower(), row[4]) for row in witnesses if row[4] == "typed"]
+        if event_order != [("drop", "typed"), ("pickup", "typed")]:
             raise ValueError(f"{scope}: managed ordering/count differs")
         guids = set()
         for kind, (plugin_id, _) in PACKAGES.items():
             owned = [row for row in witnesses if row[1].lower() == kind]
-            if (len(owned) != 4 or len({row[2] for row in owned}) != 1
+            if (len(owned) != 3 or len({row[2] for row in owned}) != 1
                     or any(row[3] != plugin_id for row in owned)
-                    or [row[4] for row in owned] != ["enable", "typed", "virtual", "disable"]
-                    or owned[0][5] or owned[-1][5] != "1,1"):
+                    or [row[4] for row in owned] != ["enable", "typed", "disable"]
+                    or owned[0][5] or owned[-1][5] != "1"):
                 raise ValueError(f"{scope}: wrong {kind} witness lifecycle")
             guids.add(owned[0][2])
-            if not (owned[0].start() < phases[0].start() < owned[1].start() < owned[2].start()
-                    < phases[1].start() < owned[3].start()):
+            if not (owned[0].start() < phases[0].start() < owned[1].start()
+                    < phases[1].start() < owned[2].start()):
                 raise ValueError(f"{scope}: managed {kind} escaped commit tick")
-            if not all(exact_fields(row[5], kind, receipt["native_before_stop"]) for row in owned[1:3]):
+            if not exact_fields(owned[1][5], kind, receipt["native_before_stop"]):
                 raise ValueError(f"{scope}: managed {kind} payload differs from real native pair")
         if len(guids) != 2:
             raise ValueError(f"{scope}: expected two distinct witness instances")
@@ -95,6 +94,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("test-bin", "named-host", "green-host", "nethost", "data", "fixture", "output", "manifest"):
         parser.add_argument("--" + key, type=lambda s: Path(s).resolve(), required=True)
+    parser.add_argument("--fixture-sha256", required=True,
+                        help="hash of the FixturePlugin build staged for both subscribed arms")
     args = parser.parse_args()
     hosts = {"named": (args.named_host, "SLForge.InProcess.dll"),
              "green": (args.green_host, "SLForge.Host.Game.dll")}
@@ -102,8 +103,9 @@ def main():
            (args.data, args.fixture.parent, args.test_bin.parent, args.named_host.parent, args.green_host.parent)):
         raise ValueError("use a fresh output directory apart from pinned products and data")
     fixture = args.fixture.read_bytes()
-    if args.fixture.name != PROBE or hashlib.sha256(fixture).hexdigest() != WITNESS_SHA:
-        raise ValueError("use the single previously verified fixture DLL with both old witness entrypoints")
+    fixture_sha256 = hashlib.sha256(fixture).hexdigest()
+    if args.fixture.name != PROBE or fixture_sha256 != args.fixture_sha256.lower():
+        raise ValueError("the escape witnesses must use the one SHA-pinned FixturePlugin.dll")
     native = {"test_bin": args.test_bin, "nethost": args.nethost}
     raw = args.manifest.read_bytes()
     manifest = read_object(raw)
@@ -118,10 +120,10 @@ def main():
              for name, product, subscribed in (("named", "named", True), ("green", "green", True),
                                                ("green-empty", "green", False))]
     verify_inputs(manifest, native, hosts, args.data, DATA_FILES)
-    if hashlib.sha256(args.fixture.read_bytes()).hexdigest() != WITNESS_SHA:
+    if hashlib.sha256(args.fixture.read_bytes()).hexdigest() != fixture_sha256:
         raise ValueError("fixture changed during paired runs")
     result = {"test_bin_sha256": manifest["native"]["test_bin"], "nethost_sha256": manifest["native"]["nethost"],
-              "input_manifest_sha256": hashlib.sha256(raw).hexdigest(), "fixture_sha256": WITNESS_SHA,
+              "input_manifest_sha256": hashlib.sha256(raw).hexdigest(), "fixture_sha256": fixture_sha256,
               "data_sha256": manifest["data"], "cases": cases}
     (args.output / "summary.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps(result))

@@ -43,8 +43,6 @@ public sealed class ItemUseCompletedWitness : ItemCompletedLifecycle
         });
     }
 
-    public override void OnItemUseCompleted(ItemUseCompletedEvent v) => Append("virtual;" + Row(v));
-
     public override void OnDisabled()
     {
         // Read actual event objects again after all native buffer lifetimes ended.

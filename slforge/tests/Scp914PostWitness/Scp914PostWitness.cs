@@ -20,9 +20,6 @@ public sealed class Scp914PostWitness : Plugin
     }
 
     public override void OnDisabled() => Append("disable");
-    public override void OnScp914Activated(Scp914ActivatedEvent v) => Activated("virtual", v);
-    public override void OnScp914KnobChanged(Scp914KnobChangedEvent v) => Knob("virtual", v);
-    public override void OnScp914CycleCompleted(Scp914CycleCompletedEvent v) => Completed("virtual", v);
 
     private static string Actor(PlayerIncarnationIdentity? id) => id is { } v
         ? FormattableString.Invariant($"{v.ConnectionId};{v.NetId};{v.PlayerId};{v.Incarnation}")
@@ -41,7 +38,7 @@ public sealed class Scp914PostWitness : Plugin
     }
 }
 
-// A real active generation without either a typed subscription or a legacy override.
+// A real active generation without typed subscriptions.
 public sealed class Scp914PostIdleWitness : Plugin
 {
     private string? file;

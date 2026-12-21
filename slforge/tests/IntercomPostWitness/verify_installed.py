@@ -16,7 +16,6 @@ from boot_provenance import boot_environment, read_object, verify_file, verify_m
 
 FLAG = "SLFORGE_PRIVATE_INTERCOM_POST"
 PLUGIN = "witness.local.intercom-post"
-DISABLED = "private Greenfield intercom post cohort requested but its full event prefix is unsupported"
 CASE = "slforge::tests::public_api::intercom_post_boot::installed_stock_intercom_post_cohort"
 FILES = ("schema/schema.json", "world/identities.json", "world/items.json", "world/mapgen.json", "world/roles.json")
 OPS = {"intercom_usage_started": 1, "intercom_usage_ended": 1}
@@ -35,7 +34,6 @@ def need(value, message):
 
 def score(root, case):
     text = (root / "stdout.log").read_text(encoding="utf-8-sig")
-    stderr = (root / "stderr.log").read_text(encoding="utf-8-sig")
     trace = (root / "witness.log").read_text(encoding="utf-8-sig").splitlines()
     need("test result: ok. 1 passed;" in text, "missing exact test result")
     native = []
@@ -52,10 +50,6 @@ def score(root, case):
             values = list(map(int, raw.split(";")))
             observed_phases[-1][1].append(values[0])
             native.append(raw)
-    if case == "old-requested":
-        need((text + stderr).count(DISABLED) == 1 and text.count("INTERCOM_POST_OLD_REFUSED_AND_RETIRED") == 1
-             and not native and trace == ["enable", "disable"], "imprecise old refusal or leaked witness")
-        return {"old_refusal": True, "native": [], "costs": {}}
     need(observed_phases == PHASES and f"INTERCOM_POST_INSTALLED case={case}" in text, "missing native chronology")
     start, end, post_start, post_end = [tuple(map(int, row.split(";"))) for row in native]
     need(len(start) == 5 and start[0] == 46 and start[1] >= 0 and start[2] > 0 and start[4] > 0,
@@ -68,7 +62,7 @@ def score(root, case):
     need(actual_costs == (OPS if active else {}), f"wrong costs {actual_costs}")
     expected = ["enable"]
     if active:
-        expected += [f"{stage};{row}" for row in native[:2] for stage in ("typed", "virtual")]
+        expected += [f"typed;{row}" for row in native[:2]]
     need(trace == expected + ["disable"], "wrong callbacks, retirement, or zero-interest case")
     return {"native": native, "costs": actual_costs, "typed": 2 if active else 0}
 
@@ -103,23 +97,21 @@ def guarded_run(argv, root, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("test-bin", "nethost", "data", "named-host", "green-host", "old-host",
+    for key in ("test-bin", "nethost", "data", "named-host", "green-host",
                 "fixture", "manifest", "output"):
         parser.add_argument("--"+key, type=lambda s: Path(s).resolve(), required=True)
     args = parser.parse_args()
     m = read_object(args.manifest.read_bytes())
-    need(set(m) == {"version", "head", "old_head", "native", "managed", "data", "fixture"} and m["version"] == 1,
-         "wrong v1 custody manifest")
-    need(m["head"] != m["old_head"] and all(re.fullmatch(r"[a-f0-9]{40}", m[k]) for k in ("head", "old_head")),
-         "expected exact independent source commits")
+    need({"version", "head", "native", "managed", "data", "fixture"} <= set(m) and m["version"] == 1
+         and re.fullmatch(r"[a-f0-9]{40}", m["head"]), "wrong v1 custody manifest")
     checkout = Path(__file__).resolve().parents[3]
     commit = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], timeout=10).decode().strip()
     need(commit == m["head"], "scorer/worktree does not match exact new source")
     need(not subprocess.check_output(["git", "-C", str(checkout), "status", "--porcelain"], timeout=10).strip(),
          "scorer/worktree is dirty")
-    need(set(m["native"]) == {"test_bin", "nethost"} and set(m["managed"]) == {"named", "green", "old"}
+    need(set(m["native"]) == {"test_bin", "nethost"} and {"named", "green"} <= set(m["managed"])
          and set(m["data"]) == set(FILES), "incomplete custody profile")
-    hosts = {"named":args.named_host, "green":args.green_host, "old":args.old_host}
+    hosts = {"named":args.named_host, "green":args.green_host}
     here = Path(__file__).resolve().parent
     need(args.fixture.name == "IntercomPostWitness.dll", "wrong witness DLL")
     need(not any(args.output.is_relative_to(p) for p in (args.data, checkout, *(h.parent for h in hosts.values()))),
@@ -143,8 +135,7 @@ def main():
     custody.write_bytes(args.manifest.read_bytes())
     result = {}
     for case, profile, opted in [("named","named",False), ("green","green",True),
-        ("green-idle","green",True), ("green-off","green",False), ("old-off","old",False),
-        ("old-requested","old",True)]:
+        ("green-idle","green",True), ("green-off","green",False)]:
         root = args.output / case
         root.mkdir()
         for folder in ("plugins", "configs", "data", "tmp"):
@@ -169,7 +160,7 @@ def main():
         need(exit_code == 0, f"{case}: inspect raw logs")
         result[case] = score(root, case)
     verify()
-    (args.output / "summary.json").write_text(json.dumps({"source":commit, "old_head":m["old_head"],
+    (args.output / "summary.json").write_text(json.dumps({"source":commit,
         "manifest_sha256":hashlib.sha256(custody.read_bytes()).hexdigest(), "input_rehash":True,
         "arms":result}, indent=2), encoding="utf-8")
 

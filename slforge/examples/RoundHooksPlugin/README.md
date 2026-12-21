@@ -5,10 +5,10 @@ deaths observed since enable or the most recent round start. `rounddeaths`
 reports that counter without accessing live game state. The first count after a
 mid-round load is not the round's total.
 
-The typed `RoundStarted` subscription resets the counter; the legacy virtual
-runs afterwards and posts one owner-thread action for the welcome broadcast.
-That action resolves the **current** roster when it runs, without retaining a
-player handle or assuming it still has the event's recipients. Callbacks that
+The typed `RoundStarted` subscription resets the counter, logs the round start and
+posts one owner-thread action for the welcome broadcast. That action resolves the **current**
+roster when it runs, without retaining a player handle or assuming it still has the event's
+recipients. Callbacks that
 use only event data need no live player lookup. Never block waiting for the
 owner queue. A scheduled `RunEvery` callback runs on the owner thread; the wait
 does not. `OnDisabled` disposes all four registrations. On unload the host also
@@ -38,8 +38,8 @@ directory. Use the host's matching SDK; do not copy the SDK DLL into the plugin
 directory. Load the directory with `slforge load <directory>`; the manifest ID
 is `example.roundhooks`.
 
-1. At round start, expect one counter-reset log and one legacy virtual log, in
-   that order. A living player gets one broadcast in a later owner phase.
+1. At round start, expect one counter-reset log, then one broadcast in a later
+   owner phase for each living player.
 2. After one player death, `rounddeaths` reports 1. The next round resets it.
 3. `slforge reload example.roundhooks` should not double the callbacks. After
    `slforge unload example.roundhooks`, the command, logs and broadcasts from

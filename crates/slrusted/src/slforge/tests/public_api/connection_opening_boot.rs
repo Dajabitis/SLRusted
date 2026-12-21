@@ -11,11 +11,11 @@ fn installed_connection_opening_decides_before_registration() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_CONNECTION_OPENING_CASE").expect("arm");
     assert!(matches!(case.as_str(), "named" | "green" | "green-pocket" | "idle" | "fault" |
-        "off" | "old-off" | "old-requested"));
+        "off"));
     assert_eq!(std::env::var("SLFORGE_PRIVATE_POCKET_POST").ok().as_deref(),
         (case == "green-pocket").then_some("1"));
     assert_eq!(crate::slforge::greenfield::take_connection_opening_injections(), 0);
-    let requested = matches!(case.as_str(), "green" | "green-pocket" | "idle" | "fault" | "old-requested");
+    let requested = matches!(case.as_str(), "green" | "green-pocket" | "idle" | "fault");
     assert_eq!(std::env::var("SLFORGE_PRIVATE_CONNECTION_OPENING").ok().as_deref(), requested.then_some("1"));
     let root = PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").unwrap()).canonicalize().unwrap();
     let log = PathBuf::from(std::env::var_os("SLFORGE_CONNECTION_OPENING_LOG").unwrap());
@@ -33,14 +33,6 @@ fn installed_connection_opening_decides_before_registration() {
     };
     let mut server = MirrorServer::new(Default::default());
     let runtime = Runtime::start(&settings, vec![scope], &mut server);
-    if case == "old-requested" {
-        assert!(runtime.is_none());
-        assert_eq!(read().lines().collect::<Vec<_>>(), ["enable", "disable"]);
-        assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
-        TOKENS.with(|tokens| assert!(tokens.borrow().is_empty()));
-        println!("CONNECTION_OPENING_OLD_REFUSED_AND_RETIRED");
-        return; // Runner must independently match exact unsupported diagnostic.
-    }
     let mut runtime = runtime.expect("installed managed runtime");
     let offer = runtime.greenfield.as_ref().and_then(|owner| owner.connection_opening_test_offer());
     assert_eq!(offer, match case.as_str() {
@@ -107,10 +99,10 @@ fn installed_connection_opening_decides_before_registration() {
 
     let mut trace = vec!["enable".to_owned()];
     if managed_decides {
-        trace.extend(["typed:41:false", "virtual:41:false", "typed:42:false", "virtual:42:true",
-            "typed:42:false", "virtual:42:false"].map(str::to_owned));
-        if case == "fault" { trace.extend(["typed:43:false", "virtual:43:false"].map(str::to_owned)); }
-        trace.extend(["typed:44:true", "virtual:44:true"].map(str::to_owned));
+        trace.extend(["typed:41:false", "after:41:false", "typed:42:false", "after:42:true",
+            "typed:42:false", "after:42:false"].map(str::to_owned));
+        if case == "fault" { trace.extend(["typed:43:false", "after:43:false"].map(str::to_owned)); }
+        trace.extend(["typed:44:true", "after:44:true"].map(str::to_owned));
     }
     assert_eq!(read().lines().collect::<Vec<_>>(), trace.iter().map(String::as_str).collect::<Vec<_>>());
     runtime.shutdown_with_bus(server.plugin_events());

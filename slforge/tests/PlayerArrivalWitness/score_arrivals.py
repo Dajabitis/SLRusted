@@ -3,17 +3,16 @@ import argparse
 import re
 from pathlib import Path
 
-TAGS = re.compile(r"ARRIVAL:(enabled|disabled|(?:added|joined):(?:typed|virtual):-?\d+:\d+:-?\d+:\d+)(?![\w:])")
+TAGS = re.compile(r"ARRIVAL:(enabled|disabled|(?:added|joined):typed:-?\d+:\d+:-?\d+:\d+)(?![\w:])")
 NATIVE_JOIN = re.compile(r"\bplayer (-?\d+) joined on connection (-?\d+) \(net id (\d+)\)")
 NATIVE_DUPLICATE = re.compile(r"\bconnection (-?\d+) asked for a second player\b")
 COST = re.compile(r"SLForge cost ([^/\s]+)/(player_added|player_joined): "
                   r"calls=(\d+) total_ns=\d+ max_ns=\d+ rejected=(\d+) dropped=(\d+)")
 ANY_COST = re.compile(r"SLForge cost (?:[^/\s]+/[^:\s]+: calls=|attribution is empty or unavailable)")
 ARRIVAL_COST_LINE = re.compile(r"SLForge cost [^/\s]+/(?:player_added|player_joined):")
-OLD_REFUSAL = "private Greenfield player arrival requested but its full event prefix is unsupported"
 GREEN_READY = "SLForge: greenfield startup complete;"
 OWNER = "witness.local.player-arrival"
-ORDER = ["added:typed", "added:virtual", "joined:typed", "joined:virtual"]
+ORDER = ["added:typed", "joined:typed"]
 
 def need(ok, detail):
     if not ok:
@@ -34,16 +33,16 @@ def read(path):
                   (m.groups() for m in joins)]
 
 def active(rows, native_ids):
-    need(len(rows) == 10 and rows[0] == "enabled" and rows[-1] == "disabled",
+    need(len(rows) == 6 and rows[0] == "enabled" and rows[-1] == "disabled",
          "expected two complete real player arrivals between enable and disable")
     epochs = []
-    for start in (1, 5):
-        fields = [line.split(":") for line in rows[start:start+4]]
+    for start in (1, 3):
+        fields = [line.split(":") for line in rows[start:start+2]]
         need([":".join(row[:2]) for row in fields] == ORDER, "wrong or duplicate callback order")
         ids = [tuple(map(int, row[2:])) for row in fields]
         need(len(set(ids)) == 1, "identity changed between facts or callbacks")
         conn, net, player, epoch = ids[0]
-        need((conn, net, player) == native_ids[(start - 1) // 4], "managed/native identity mismatch")
+        need((conn, net, player) == native_ids[(start - 1) // 2], "managed/native identity mismatch")
         need(conn >= 0 and net > 0 and epoch > 0, "missing real player identity")
         epochs.append(epoch)
     need(epochs[0] != epochs[1], "reconnect reused a player incarnation")
@@ -60,27 +59,19 @@ def costs(text, delivered):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("named", "green", "off", "no_probe", "old_off", "old_request"):
+    for key in ("named", "green", "off", "no_probe"):
         parser.add_argument(key, type=Path)
     args = parser.parse_args()
     for path in (args.named, args.green):
         text, markers, native = read(path)
         active(markers, native)
         costs(text, delivered=True)
-    for path, enabled in ((args.off, True), (args.no_probe, False), (args.old_off, True)):
+    for path, enabled in ((args.off, True), (args.no_probe, False)):
         text, markers, _ = read(path)
-        need(GREEN_READY in text and OLD_REFUSAL not in text, f"{path}: Greenfield did not start")
+        need(GREEN_READY in text, f"{path}: Greenfield did not start")
         need(markers == (["enabled", "disabled"] if enabled else []), f"{path}: unexpected callback or roster")
         costs(text, delivered=False)
-    text, markers, _ = read(args.old_request)
-    need(text.count(OLD_REFUSAL) == 1 and GREEN_READY not in text,
-         "old producer did not produce the precise capability refusal")
-    # Refusal precedes a real client trajectory. Startup may construct and clean up
-    # a plugin, but no arrival callback or registered Greenfield route can run.
-    need(text.index(OLD_REFUSAL) < NATIVE_JOIN.search(text).start() and
-         markers in ([], ["enabled", "disabled"]) and not ARRIVAL_COST_LINE.search(text),
-         "old producer delivered, charged, or left the witness enabled")
-    print("PASS arrival callbacks, native negative, observed per-route costs, off/no-probe, and old producer")
+    print("PASS arrival callbacks, native negative, observed per-route costs, and off/no-probe")
 
 
 if __name__ == "__main__":

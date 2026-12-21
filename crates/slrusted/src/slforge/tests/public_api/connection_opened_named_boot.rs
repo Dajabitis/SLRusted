@@ -14,17 +14,14 @@ fn installed_connection_opened_named_control() {
     let read = || std::fs::read_to_string(&log).unwrap();
     let mut server = MirrorServer::new(Default::default());
     let (backend, runtime) = start_connection_state_control(&mut server, &log);
-    let Some(mut runtime) = runtime else {
-        println!("CONNECTION_OPENED_OLD_REFUSED_AND_RETIRED");
-        return;
-    };
+    let mut runtime = runtime.expect("installed runtime");
     let witness_idle = match std::env::var("SLFORGE_CONNECTION_OPENED_CASE").as_deref() {
         Ok("active") => false,
         Ok("idle") => true,
         _ => panic!("expected active or idle witness"),
     };
 
-    let idle = witness_idle || matches!(backend.as_str(), "off" | "old-off");
+    let idle = witness_idle || backend == "off";
 
     let rows = Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded = rows.clone();
@@ -39,7 +36,7 @@ fn installed_connection_opened_named_control() {
         let got = std::mem::take(&mut *rows.lock().unwrap());
         assert_eq!(got, native.into_iter().collect::<Vec<_>>(), "{phase}");
         let mut expected = vec!["enable"];
-        for _ in 0..delivered { expected.extend(["typed:41", "virtual:41"]); }
+        for _ in 0..delivered { expected.push("typed:41"); }
         if stopped { expected.push("disable"); }
         assert_eq!(read().lines().collect::<Vec<_>>(), expected, "{phase}");
         let costs: Vec<_> = runtime.take_cost_snapshot().into_iter()

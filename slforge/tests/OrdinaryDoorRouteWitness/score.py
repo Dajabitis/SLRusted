@@ -30,11 +30,10 @@ def score(report, bot_exit, bot_stderr, server_out):
     lines = re.sub(r"\x1b\[[0-9;]*m", "", server_out).splitlines()
     markers = [(i, line.removeprefix("DOOR_ROUTE_WITNESS ")) for i, line in enumerate(lines)
                if line.startswith("DOOR_ROUTE_WITNESS ")]
-    require(len(markers) == 4 and markers[0][1] == "enable" and markers[-1][1] == "disable",
-            "expected one enable, one typed/virtual pair, and one disable")
-    typed, virtual = (markers[i][1].split(";") for i in [1, 2])
-    require(len(typed) == 8 and typed[0] == "typed" and virtual == ["virtual", *typed[1:]],
-            "unexpected or conflicting typed/virtual record")
+    require(len(markers) == 3 and markers[0][1] == "enable" and markers[-1][1] == "disable",
+            "expected one enable, one typed record, and one disable")
+    typed = markers[1][1].split(";")
+    require(len(typed) == 8 and typed[0] == "typed", "unexpected typed record")
     door, panel, conn, net, ra_id, incarnation, opened = map(int, typed[1:])
     require((door, panel, net, ra_id, opened) == (target, collider, player_net, player_id, 1)
             and conn >= 0 and incarnation > 0, "client or managed payload mismatch")
@@ -43,11 +42,11 @@ def score(report, bot_exit, bot_stderr, server_out):
     require(len(ordinary) == 2, "expected two real ordinary command outcomes")
     require([(c, action) for _, c, action in ordinary] == [(conn, "Ignored"), (conn, f"Opened({target})")],
             "expected same player's distant no-op then exact successful door")
-    require(markers[0][0] < ordinary[0][0] < markers[1][0] < markers[2][0] <
-            ordinary[1][0] < markers[3][0], "callback did not run inline before the native success echo")
+    require(markers[0][0] < ordinary[0][0] < markers[1][0] <
+            ordinary[1][0] < markers[2][0], "callback did not run inline before the native success echo")
     return {"ok": True, "door": door, "collider": panel, "connection": conn,
             "actor_net_id": net, "actor_id": ra_id, "incarnation": incarnation,
-            "ordinary_outcomes": ["Ignored", "Opened"], "typed": 1, "virtual": 1,
+            "ordinary_outcomes": ["Ignored", "Opened"], "typed": 1,
             "phase": "before ordinary native command echo"}
 
 

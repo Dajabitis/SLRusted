@@ -6,11 +6,11 @@ use std::io::Write;
 
 pub(super) fn start_connection_state_control(
     server: &mut MirrorServer,
-    log: &Path,
+    _log: &Path,
 ) -> (String, Option<Runtime>) {
     let backend = std::env::var("SLFORGE_CONNECTION_STATE_BACKEND").unwrap_or_else(|_| "named".into());
-    let requested = matches!(backend.as_str(), "green" | "old-requested");
-    assert!(matches!(backend.as_str(), "named" | "green" | "off" | "old-off" | "old-requested"));
+    let requested = backend == "green";
+    assert!(matches!(backend.as_str(), "named" | "green" | "off"));
     assert_eq!(std::env::var("SLFORGE_PRIVATE_CONNECTION_STATE_POST").ok().as_deref(), requested.then_some("1"));
     let root = PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").unwrap()).canonicalize().unwrap();
     let scope = ManagedScope {
@@ -25,14 +25,7 @@ pub(super) fn start_connection_state_control(
         nethost: PathBuf::from(std::env::var_os("SLFORGE_NETHOST").unwrap()).canonicalize().unwrap(),
     };
     let runtime = Runtime::start(&settings, vec![scope], server);
-    if backend == "old-requested" {
-        assert!(runtime.is_none());
-        assert_eq!(std::fs::read_to_string(log).unwrap().lines().collect::<Vec<_>>(), ["enable", "disable"]);
-        assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
-        TOKENS.with(|tokens| assert!(tokens.borrow().is_empty()));
-    } else {
-        assert_eq!(runtime.as_ref().expect("installed runtime").host.is_some(), backend == "named");
-    }
+    assert_eq!(runtime.as_ref().expect("installed runtime").host.is_some(), backend == "named");
     (backend, runtime)
 }
 
@@ -45,17 +38,14 @@ fn installed_connection_closed_named_control() {
     let read = || std::fs::read_to_string(&log).unwrap();
     let mut server = MirrorServer::new(Default::default());
     let (backend, runtime) = start_connection_state_control(&mut server, &log);
-    let Some(mut runtime) = runtime else {
-        println!("CONNECTION_CLOSED_OLD_REFUSED_AND_RETIRED");
-        return;
-    };
+    let mut runtime = runtime.expect("installed runtime");
     let witness_idle = match std::env::var("SLFORGE_CONNECTION_CLOSED_CASE").as_deref() {
         Ok("active") => false,
         Ok("idle") => true,
         _ => panic!("expected active or idle witness"),
     };
 
-    let idle = witness_idle || matches!(backend.as_str(), "off" | "old-off");
+    let idle = witness_idle || backend == "off";
 
     let rows = Arc::new(std::sync::Mutex::new(Vec::new()));
     let bus = server.plugin_events();
@@ -70,7 +60,7 @@ fn installed_connection_closed_named_control() {
     let check = |runtime: &Runtime, phase: &str, native: &[(&str, i32)], delivered: usize, stopped: bool| {
         assert_eq!(std::mem::take(&mut *rows.lock().unwrap()).as_slice(), native, "{phase}");
         let mut expected = vec!["enable"];
-        for _ in 0..delivered { expected.extend(["typed:41", "virtual:41"]); }
+        for _ in 0..delivered { expected.push("typed:41"); }
         if stopped { expected.push("disable"); }
         assert_eq!(read().lines().collect::<Vec<_>>(), expected, "{phase}");
         let costs: Vec<_> = runtime.take_cost_snapshot().into_iter()

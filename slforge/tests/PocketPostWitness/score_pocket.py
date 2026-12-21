@@ -17,19 +17,11 @@ def main():
     parser.add_argument("--managed", type=Path, required=True)
     parser.add_argument("--costs", type=Path)
     parser.add_argument("--case", required=True,
-                        choices=("named", "green", "green-idle", "green-item", "green-off", "old-off", "old-requested"))
+                        choices=("named", "green", "green-idle", "green-item", "green-off"))
     args = parser.parse_args()
     native = args.native.read_text(encoding="utf-8")
     managed = args.managed.read_text(encoding="utf-8")
     require("test result: ok. 1 passed;" in native, "missing single-test success marker")
-    if args.case == "old-requested":
-        require("private Greenfield pocket post cohort requested but its full event prefix is unsupported"
-                in native + "\n" + args.stderr.read_text(encoding="utf-8"), "wrong startup refusal")
-        require("POCKET_POST_OLD_REFUSED_AND_RETIRED" in native, "missing retirement marker")
-        require(managed.splitlines() == ["enable", "disable"], "refused owner did not retire cleanly")
-        require("SCALAR_NATIVE " not in native, "unexpected native event in startup-only refusal")
-        print(json.dumps({"case": args.case, "refused": True, "game_callbacks": 0}))
-        return
     require(args.costs is not None, "missing exact cost report")
     require(f"POCKET_POST_INSTALLED case={args.case}" in native, "wrong installed case")
     require("POCKET_POST_STOP_NATIVE_ONLY route=43" in native, "missing post-stop native event")

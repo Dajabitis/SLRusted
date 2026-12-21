@@ -20,9 +20,6 @@ public sealed class RoundPostWitness : Plugin
     }
 
     public override void OnDisabled() => Append("disable");
-    public override void OnRoundStarted(RoundStartedEvent v) => Append($"virtual;29;{v.PlayersSpawned}");
-    public override void OnRoundEnded(RoundEndedEvent v) => Append($"virtual;30;{(int)v.Winner}");
-    public override void OnRoundRestarted(RoundRestartedEvent v) => Append("virtual;63;-");
 
     private void Append(string record)
     {

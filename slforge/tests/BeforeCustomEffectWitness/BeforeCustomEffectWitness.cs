@@ -41,17 +41,16 @@ public sealed class BeforeCustomEffectWitness : IdleBeforeCustomEffectWitness
             e.SetIntensity(31); e.Cancel();
             throw new InvalidOperationException("test typed rollback");
         });
-    }
-
-    public override void OnBeforeCustomEffectApplied(BeforeCustomEffectAppliedEvent e)
-    {
-        Mark(FormattableString.Invariant($"virtual;{e.Intensity};{e.IsCancelled}"));
-        if (e.Intensity == 20 && !e.IsCancelled) e.SetHealPerSecond(8);
-        if (e.Intensity == 3)
+        Events.BeforeCustomEffectApplied(e =>
         {
-            e.SetDurationSeconds(20);
-            Mark("virtual-throw");
-            throw new InvalidOperationException("test virtual rollback");
-        }
+            Mark(FormattableString.Invariant($"after;{e.Intensity};{e.IsCancelled}"));
+            if (e.Intensity == 20 && !e.IsCancelled) e.SetHealPerSecond(8);
+            if (e.Intensity == 3)
+            {
+                e.SetDurationSeconds(20);
+                Mark("after-throw");
+                throw new InvalidOperationException("test handler rollback");
+            }
+        });
     }
 }

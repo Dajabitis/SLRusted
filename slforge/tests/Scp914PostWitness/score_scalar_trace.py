@@ -50,9 +50,9 @@ def score(catalog, stdout, plugin, costs, delivery):
             native.append((route, raw))
     wanted = ["enable"]
     if delivery:
-        wanted.extend(f"{stage};{raw}" for _, raw in native for stage in ("typed", "virtual"))
+        wanted.extend(f"typed;{raw}" for _, raw in native)
     wanted.append("disable")
-    require(plugin.splitlines() == wanted, "managed lifecycle, typed/virtual ordering or payload mismatch")
+    require(plugin.splitlines() == wanted, "managed lifecycle, typed ordering or payload mismatch")
     expected_costs = collections.Counter(names[str(route)] for route, _ in native) if delivery else {}
     got = {}
     for row in costs:
@@ -63,8 +63,7 @@ def score(catalog, stdout, plugin, costs, delivery):
         got[operation] = row["calls"]
     require(dict(expected_costs) == got, "costs differ from one charge per native event")
     return {"phases": list(observed), "native": len(native),
-            "typed": len(native) if delivery else 0, "virtual": len(native) if delivery else 0,
-            "costs": got}
+            "typed": len(native) if delivery else 0, "costs": got}
 
 
 def main():
@@ -75,21 +74,11 @@ def main():
     parser.add_argument("--costs", type=Path)
     parser.add_argument("--stderr", type=Path)
     parser.add_argument("--case", required=True,
-                        choices=("named", "green", "green-arrival", "green-idle", "green-off", "old-off", "old-requested"))
+                        choices=("named", "green", "green-arrival", "green-idle", "green-off"))
     args = parser.parse_args()
     native = args.native.read_text(encoding="utf-8")
     managed = args.managed.read_text(encoding="utf-8")
     require("test result: ok. 1 passed;" in native, "missing single-test success marker")
-    if args.case == "old-requested":
-        require(args.stderr is not None, "preserve raw stderr on the refusal arm")
-        diagnostic = native + "\n" + args.stderr.read_text(encoding="utf-8")
-        require("private Greenfield SCP-914 post cohort requested but its full event prefix is unsupported"
-                in diagnostic, "wrong startup refusal")
-        require("SCP914_POST_OLD_REFUSED_AND_RETIRED" in native, "missing refusal retirement")
-        require(managed.splitlines() == ["enable", "disable"], "refused owner did not retire cleanly")
-        require("SCALAR_NATIVE " not in native, "unexpected native event in startup-only refusal")
-        print(json.dumps({"case": args.case, "refused": True, "game_callbacks": 0}))
-        return
     require(args.costs is not None, "missing exact cost report")
     require(f"SCP914_POST_INSTALLED case={args.case} native=5" in native, "wrong installed case")
     require("SCP914_POST_STOP_NATIVE_ONLY route=64" in native, "missing actual post-stop native event")

@@ -9,26 +9,6 @@ fn effect(f: &mut Harness, name:&str, intensity:u8, secs:f32) -> bool {
     f.session.plugin_set_effect(PLAYER,name,intensity,secs,&f.players,&mut f.world,&mut f.server,f.now)
 }
 
-fn refused(log: &Path) {
-    let root = PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").unwrap()).canonicalize().unwrap();
-    let scope = ManagedScope {
-        plugins: root.join("plugins"), dependencies: vec![], configs: root.join("configs"),
-        data: root.join("data"), embedded_root: None,
-    };
-    let settings = SlForgeSettings {
-        enabled: true, mode: Default::default(), plugins: scope.plugins.clone(),
-        managed_backend: ManagedBackend::Greenfield,
-        host: std::env::var_os("SLFORGE_GAMEPLAY_HOST").unwrap().into(),
-        nethost: std::env::var_os("SLFORGE_NETHOST").unwrap().into(),
-    };
-    let mut server = MirrorServer::new(Default::default());
-    assert!(Runtime::start(&settings, vec![scope], &mut server).is_none());
-    assert_eq!(std::fs::read_to_string(log).unwrap().lines().collect::<Vec<_>>(), ["enable", "disable"]);
-    assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
-    TOKENS.with(|tokens| assert!(tokens.borrow().is_empty()));
-    println!("STOCK_EFFECT_OLD_REFUSED_AND_RETIRED");
-}
-
 #[test]
 #[ignore = "requires exact managed products and pinned stock Session data; no sockets"]
 fn installed_stock_effect_changed_named_control() {
@@ -37,10 +17,9 @@ fn installed_stock_effect_changed_named_control() {
     assert!(p.is_absolute() && !p.exists() && p.parent().unwrap().is_dir());
     let read=||std::fs::read_to_string(&p).unwrap();
     let case = std::env::var("SLFORGE_STOCK_EFFECT_CASE").expect("explicit installed arm");
-    assert!(matches!(case.as_str(), "named" | "green" | "idle" | "off" | "old-off" | "old-requested"));
-    let requested = matches!(case.as_str(), "green" | "idle" | "old-requested");
+    assert!(matches!(case.as_str(), "named" | "green" | "idle" | "off"));
+    let requested = matches!(case.as_str(), "green" | "idle");
     assert_eq!(std::env::var("SLFORGE_PRIVATE_STOCK_EFFECT_STATE").ok().as_deref(), requested.then_some("1"));
-    if case == "old-requested" { return refused(&p); }
     let named = case == "named";
     let delivers = named || case == "green";
     let backend = if named { ManagedBackend::Named } else { ManagedBackend::Greenfield };
@@ -70,7 +49,7 @@ fn installed_stock_effect_changed_named_control() {
             assert_eq!(got,[row.clone()],"{phase}");
             println!("STOCK_EFFECT_NATIVE {phase};{row}");
             if live && delivers {
-                lines.extend(["typed","virtual"].map(|kind|format!("{kind};{row}")));
+                lines.push(format!("typed;{row}"));
                 calls+=1;
             }
         } else {

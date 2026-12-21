@@ -8,32 +8,12 @@ use sl_plugin_api::{PlayerDied, RoleChangeCompleted};
 fn installed_player_outcomes_keep_native_order() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_PLAYER_OUTCOME_CASE").expect("arm");
-    let requested = matches!(case.as_str(), "green" | "green-idle" | "old-requested");
+    let requested = matches!(case.as_str(), "green" | "green-idle");
     assert_eq!(std::env::var("SLFORGE_PRIVATE_PLAYER_OUTCOME_POST").ok().as_deref(), requested.then_some("1"));
     let log = PathBuf::from(std::env::var_os("SLFORGE_PLAYER_OUTCOME_LOG").unwrap());
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let read = || std::fs::read_to_string(&log).unwrap();
-    if case == "old-requested" {
-        let root = PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").unwrap()).canonicalize().unwrap();
-        let scope = ManagedScope {
-            plugins: root.join("plugins"), dependencies: vec![], configs: root.join("configs"),
-            data: root.join("data"), embedded_root: None,
-        };
-        let settings = SlForgeSettings {
-            enabled: true, mode: Default::default(), plugins: scope.plugins.clone(),
-            managed_backend: ManagedBackend::Greenfield,
-            host: PathBuf::from(std::env::var_os("SLFORGE_GAMEPLAY_HOST").unwrap()).canonicalize().unwrap(),
-            nethost: PathBuf::from(std::env::var_os("SLFORGE_NETHOST").unwrap()).canonicalize().unwrap(),
-        };
-        let mut server = MirrorServer::new(Default::default());
-        assert!(Runtime::start(&settings, vec![scope], &mut server).is_none());
-        assert_eq!(read().lines().collect::<Vec<_>>(), ["enable", "disable"]);
-        assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
-        TOKENS.with(|tokens| assert!(tokens.borrow().is_empty()));
-        println!("PLAYER_OUTCOME_OLD_REFUSED_AND_RETIRED");
-        return;
-    }
-    assert!(matches!(case.as_str(), "named" | "green" | "green-idle" | "green-off" | "old-off"));
+    assert!(matches!(case.as_str(), "named" | "green" | "green-idle" | "green-off"));
     let backend = if case == "named" { ManagedBackend::Named } else { ManagedBackend::Greenfield };
     let (mut f, _) = Harness::with_managed_backend(false, backend);
     f.connect();
@@ -69,7 +49,7 @@ fn installed_player_outcomes_keep_native_order() {
         attacker_conn, attacker_joined.net_id, attacker_joined.player_id, attacker_epoch, role::FACILITY_GUARD);
     assert_eq!(std::mem::take(&mut *trace.lock().unwrap()), [setup_row.clone()]);
     let mut setup_witness = vec!["enable".to_owned()];
-    if active { setup_witness.extend(["typed", "virtual"].map(|stage| format!("{stage};{setup_row}"))); }
+    if active { setup_witness.push(format!("typed;{setup_row}")); }
     assert_eq!(read().lines().collect::<Vec<_>>(), setup_witness.iter().map(String::as_str).collect::<Vec<_>>());
     let setup_costs = f.runtime.take_cost_snapshot();
     let setup_costs = setup_costs.iter().filter(|cost| matches!(cost.operation.as_str(), "role_changed" | "player_died")).collect::<Vec<_>>();
@@ -113,7 +93,7 @@ fn installed_player_outcomes_keep_native_order() {
     assert!(native.last().unwrap().starts_with(&format!("role;{handleless};0;0;")));
     let mut expected = setup_witness;
     if active {
-        for row in &native { expected.extend(["typed", "virtual"].map(|stage| format!("{stage};{row}"))); }
+        for row in &native { expected.push(format!("typed;{row}")); }
     }
     assert_eq!(read().lines().collect::<Vec<_>>(), expected.iter().map(String::as_str).collect::<Vec<_>>());
     let mut costs = f.runtime.take_cost_snapshot().into_iter()

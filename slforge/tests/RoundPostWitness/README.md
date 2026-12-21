@@ -19,7 +19,7 @@ with Central listing and refresh disabled. Run only after root slots the owner.
 This reuses the real stock protocol smoke sequence: two scenes, one surviving
 connection, fresh local identities, one true role-spawn and first finish winner,
 complete normal replacement and second-start proof. Active arms expect exactly
-typed then virtual for 29(1), 30(1), 63(no payload), 29(1). Off still validates
+one typed row each for 29(1), 30(1), 63(no payload), 29(1). Off still validates
 same protocol/control but has no managed event rows. The paired test does not
 prove request-only or failed-build silence or exact per-generation costs. The
 existing Session native pre-lobby order witness is separate; keep its selectors

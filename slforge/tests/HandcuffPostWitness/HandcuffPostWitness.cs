@@ -36,9 +36,6 @@ public sealed class HandcuffPostWitness : HandcuffPostLifecycle
         Events.PlayerHandcuffsRemoved(v => Record("typed", v));
     }
 
-    public override void OnPlayerHandcuffed(PlayerHandcuffedEvent v) => Record("virtual", v);
-    public override void OnPlayerHandcuffsRemoved(PlayerHandcuffsRemovedEvent v) => Record("virtual", v);
-
     private void Record(string stage, PlayerHandcuffedEvent v)
     {
         string victim = FormattableString.Invariant($"{stage};51;{v.ConnectionId};{v.NetId};{v.PlayerId};{v.PlayerIncarnation}");

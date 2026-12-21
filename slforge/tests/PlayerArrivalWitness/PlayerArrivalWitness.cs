@@ -12,8 +12,6 @@ public sealed class PlayerArrivalWitness : Plugin
         Events.PlayerJoined(value => Write("joined", "typed", value));
         Console.WriteLine("ARRIVAL:enabled");
     }
-    public override void OnPlayerAdded(PlayerEvent value) => Write("added", "virtual", value);
-    public override void OnPlayerJoined(PlayerEvent value) => Write("joined", "virtual", value);
     public override void OnDisabled() => Console.WriteLine("ARRIVAL:disabled");
     private void Write(string fact, string surface, PlayerEvent value)
     {
