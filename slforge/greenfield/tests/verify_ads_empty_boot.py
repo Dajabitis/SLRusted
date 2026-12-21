@@ -62,24 +62,20 @@ def run_case(args, image, name, host, entry, crossed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ["test-bin", "host", "short-host", "wide-host", "nethost", "data", "probe", "output"]:
+    for key in ["test-bin", "host", "nethost", "data", "probe", "output"]:
         parser.add_argument("--" + key, type=lambda s: Path(s).resolve(), required=True)
     args = parser.parse_args()
     image = args.probe.read_bytes()
     if args.probe.name != PROBE or hashlib.sha256(image).hexdigest() != PROBE_SHA:
         raise ValueError("Expected the pinned, unchanged shared ADS probe DLL")
-    for path in [args.test_bin, args.host, args.short_host, args.wide_host, args.nethost,
+    for path in [args.test_bin, args.host, args.nethost,
                  args.data / "schema" / "schema.json", args.data / "world" / "items.json"]:
         if not path.is_file():
             raise FileNotFoundError(path)
-    if len({hash_file(x) for x in [args.host, args.short_host, args.wide_host]}) != 3:
-        raise ValueError("Current and compatibility Host products must be distinct")
     args.output.mkdir()
     cases = [
         ("sealed-empty", args.host, None, 0),
         ("sealed-refused", args.host, "AdsIdleProbe", 0),
-        ("old-short-empty", args.short_host, None, 2),
-        ("old-wide-empty", args.wide_host, None, 2),
         ("live-idle", args.host, "AdsIdleProbe", 2),
         ("live-subscribed", args.host, "AdsTraceProbe", 2),
     ]

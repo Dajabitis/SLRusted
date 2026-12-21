@@ -37,10 +37,6 @@ public sealed class InventoryStateWitness : InventoryStateLifecycle
         Events.AttachmentChanged(v => Record("typed", v));
     }
 
-    public override void OnItemSelected(ItemSelectedEvent v) => Record("virtual", v);
-    public override void OnItemRemoved(ItemRemovedEvent v) => Record("virtual", v);
-    public override void OnAttachmentChanged(AttachmentChangedEvent v) => Record("virtual", v);
-
     private void Record(string stage, ItemSelectedEvent v) =>
         Append(FormattableString.Invariant($"{stage};15;{v.ConnectionId};{v.NetId};{v.PlayerId};{v.PlayerIncarnation};{v.Serial};{(int)v.ItemType};{v.PreviousSerial};{(int)v.PreviousType}"));
     private void Record(string stage, ItemRemovedEvent v) =>

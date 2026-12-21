@@ -19,26 +19,6 @@ fn assert_trace(log: &Path, rows: &[String]) {
     assert_eq!(log.lines().collect::<Vec<_>>(), rows.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
-fn refusal(log: &Path) {
-    let root = path("SLFORGE_PUBLIC_API_FIXTURE").canonicalize().unwrap();
-    let scope = ManagedScope {
-        plugins: root.join("plugins"), dependencies: vec![], configs: root.join("configs"),
-        data: root.join("data"), embedded_root: None,
-    };
-    let settings = SlForgeSettings {
-        enabled: true, managed_backend: ManagedBackend::Greenfield, mode: Default::default(),
-        host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
-        nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(), plugins: scope.plugins.clone(),
-    };
-    let mut server = MirrorServer::new(Default::default());
-    assert!(Runtime::start(&settings, vec![scope], &mut server).is_none());
-    // Host loaders activate before native GetGameEvents negotiation. Refusal must
-    // retire that generation and admit zero game callbacks, not promise no OnEnabled.
-    assert_trace(log, &["enable".into(), "disable".into()]);
-    // Score the specific startup error printed by Runtime, not this marker alone.
-    println!("SCP914_POST_OLD_REFUSED_AND_RETIRED");
-}
-
 struct Trace {
     native: NativeTrace,
     log: PathBuf,
@@ -61,7 +41,7 @@ impl Trace {
                     unknown => panic!("unexpected native route {unknown}"),
                 };
                 *expected_cost.entry(operation.to_string()).or_insert(0_u64) += 1;
-                self.expected_rows.extend(["typed", "virtual"].map(|stage| format!("{stage};{raw}")));
+                self.expected_rows.push(format!("typed;{raw}"));
             }
         }
         assert_trace(&self.log, &self.expected_rows);
@@ -127,18 +107,14 @@ fn installed_stock_scp914_post_cohort() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_SCP914_POST_CASE").expect("explicit test case");
     assert_eq!(std::env::var("SLFORGE_PRIVATE_SCP914_POST").ok().as_deref(),
-        matches!(case.as_str(), "green" | "green-arrival" | "green-idle" | "old-requested").then_some("1"));
+        matches!(case.as_str(), "green" | "green-arrival" | "green-idle").then_some("1"));
     assert_eq!(std::env::var("SLFORGE_PRIVATE_PLAYER_ARRIVAL").ok().as_deref(),
         (case == "green-arrival").then_some("1"));
     let log = path("SLFORGE_SCP914_POST_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    if case == "old-requested" {
-        refusal(&log);
-        return;
-    }
     let backend = match case.as_str() {
         "named" => ManagedBackend::Named,
-        "green" | "green-arrival" | "green-idle" | "green-off" | "old-off" => ManagedBackend::Greenfield,
+        "green" | "green-arrival" | "green-idle" | "green-off" => ManagedBackend::Greenfield,
         _ => panic!("unknown test mode: {case}"),
     };
     let costs_path = path("SLFORGE_SCP914_POST_COSTS");

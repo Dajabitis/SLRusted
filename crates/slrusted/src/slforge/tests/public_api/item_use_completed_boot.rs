@@ -17,23 +17,6 @@ fn check_log(path: &Path, rows: &[String]) {
     assert_eq!(log.lines().collect::<Vec<_>>(), rows.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
-fn refused(log: &Path) {
-    let p = path("SLFORGE_PUBLIC_API_FIXTURE").canonicalize().unwrap();
-    let scope = ManagedScope {
-        plugins: p.join("plugins"), dependencies: vec![], configs: p.join("configs"),
-        data: p.join("data"), embedded_root: None,
-    };
-    let settings = SlForgeSettings {
-        enabled: true, managed_backend: ManagedBackend::Greenfield, mode: Default::default(),
-        host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
-        nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(), plugins: scope.plugins.clone(),
-    };
-    let mut server = MirrorServer::new(Default::default());
-    assert!(Runtime::start(&settings, vec![scope], &mut server).is_none());
-    check_log(log, &["enable".into(), "disable".into()]);
-    println!("ITEM_COMPLETED_OLD_REFUSED_AND_RETIRED");
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Fact {
     Removed(u32),
@@ -73,13 +56,12 @@ fn installed_item_completion_preserves_owned_snapshots() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_ITEM_COMPLETED_CASE").expect("explicit case");
     assert_eq!(std::env::var(FLAG).ok().as_deref(),
-        matches!(case.as_str(), "green" | "green-idle" | "old-requested").then_some("1"));
+        matches!(case.as_str(), "green" | "green-idle").then_some("1"));
     let log = path("SLFORGE_ITEM_COMPLETED_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    if case == "old-requested" { refused(&log); return; }
     let backend = match case.as_str() {
         "named" => ManagedBackend::Named,
-        "green" | "green-off" | "green-idle" | "old-off" => ManagedBackend::Greenfield,
+        "green" | "green-off" | "green-idle" => ManagedBackend::Greenfield,
         _ => panic!("unexpected case: {case}"),
     };
     let delivers = matches!(case.as_str(), "named" | "green");
@@ -162,7 +144,7 @@ fn installed_item_completion_preserves_owned_snapshots() {
             [Fact::Removed(u32::from(serial)), Fact::Completed(exp.clone())], "{phase}: owner FIFO");
         let row = repr(&exp);
         if live && delivers {
-            managed.extend(["typed", "virtual"].map(|stage| format!("{stage};{row}")));
+            managed.push(format!("typed;{row}"));
             retained.push(row.clone());
             observed += 1;
         }

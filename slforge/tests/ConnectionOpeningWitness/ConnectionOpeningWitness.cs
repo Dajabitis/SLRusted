@@ -38,11 +38,11 @@ public sealed class ConnectionOpeningWitness : IdleConnectionOpeningWitness
         {
             if (e.ConnectionId == 42 && ++attempts == 1) e.Cancel();
         });
-    }
-    public override void OnConnectionOpening(ConnectionOpeningEvent e)
-    {
-        Mark(FormattableString.Invariant($"virtual:{e.ConnectionId}:{(e.IsCancelled ? "true" : "false")}"));
-        if (e.ConnectionId is 41 or 43) e.Cancel();
-        if (e.ConnectionId is 41 or 42) throw new InvalidOperationException("virtual veto rollback");
+        Events.ConnectionOpening(e =>
+        {
+            Mark(FormattableString.Invariant($"after:{e.ConnectionId}:{(e.IsCancelled ? "true" : "false")}"));
+            if (e.ConnectionId is 41 or 43) e.Cancel();
+            if (e.ConnectionId is 41 or 42) throw new InvalidOperationException("after veto rollback");
+        });
     }
 }

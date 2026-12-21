@@ -2,9 +2,9 @@
 
 Build exact Named, Game and this witness against the exact SDK with
 SLForgeSdkPath=<candidate SDK DLL>, in fresh external artifacts and offline.
-Old arms use the archived 03fd current Game closure. Stage the same witness DLL
-and selected plugin.json under plugins/witness.local.pocket-post in each fresh
-scope, alongside empty configs and data folders.
+Stage the same witness DLL and selected plugin.json under
+plugins/witness.local.pocket-post in each fresh scope, alongside empty configs
+and data folders.
 
 ```text
 cargo +1.99.1 test --locked --offline --no-run --message-format=json -p slrusted --bin slrusted --features greenfield-game-interop
@@ -25,13 +25,11 @@ Host.GameContracts --empty-roster <fresh absolute dir> for retired copies.
 
 |case|backend|Pocket flag|Item flag|expected|
 |---|---|---|---|---|
-|named|current Named|unset|unset|4 managed typed+4 legacy, 4 costs|
+|named|current Named|unset|unset|4 managed typed callbacks, 4 costs|
 |green|current Game|1|unset|same|
-|green-item|current Game|1|1|same, older capability also required at startup|
+|green-item|current Game|1|1|same, item lifecycle flag also required at startup|
 |green-idle|current Game|1|unset|active idle, no managed event rows or costs|
 |green-off|current Game|unset|unset|no managed event rows or costs|
-|old-off|pinned 03fd Game|unset|unset|no managed event rows or costs|
-|old-requested|pinned 03fd Game|1|unset|precise refusal and enable/disable, omit --costs|
 
 Flags: SLFORGE_PRIVATE_POCKET_POST and SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST; clear
 all others. Idle uses plugin-idle.json renamed to plugin.json in package staging.

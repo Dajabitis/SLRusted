@@ -22,13 +22,13 @@ fn canonical(event: FirearmAdsChanged) -> String {
 }
 
 #[test]
-#[ignore = "run verify_ads_empty_boot.py with the exact installed and compatibility Host products"]
+#[ignore = "run verify_ads_empty_boot.py with the exact installed Host product"]
 fn committed_ads_respects_only_a_proven_sealed_empty_roster() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_ADS_EMPTY_CASE").unwrap();
     let (forward, subscribed) = match case.as_str() {
         "sealed-empty" | "sealed-refused" => (false, false),
-        "old-short-empty" | "old-wide-empty" | "live-idle" => (true, false),
+        "live-idle" => (true, false),
         "live-subscribed" => (true, true),
         _ => panic!("unexpected case: {case}"),
     };

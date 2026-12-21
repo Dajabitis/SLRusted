@@ -62,10 +62,10 @@ def run(args, image, name, host, subscribed, host_sha256, environment):
             raise ValueError(f"{run_dir}: changed search transfer semantics in {phase}")
     rows = re.findall(r"SLFORGE_PICKUP_WITNESS:([0-9a-f]{32}):([^:\s]+):([^:\s]+):([^\r\n]*)", output)
     if subscribed:
-        if ([row[1:3] for row in rows] != [(PLUGIN_ID, stage) for stage in ("enable", "typed", "virtual", "disable")]
-                or len({row[0] for row in rows}) != 1 or rows[0][3] != "" or rows[3][3] != "1,1"):
+        if ([row[1:3] for row in rows] != [(PLUGIN_ID, stage) for stage in ("enable", "typed", "disable")]
+                or len({row[0] for row in rows}) != 1 or rows[0][3] != "" or rows[2][3] != "1"):
             raise ValueError(f"{run_dir}: missing, duplicate, reordered, or retired pickup callback")
-        for _, _, _, payload in rows[1:3]:
+        for _, _, _, payload in rows[1:2]:
             if decode_fields(payload) != receipt["native_before_stop"]:
                 raise ValueError(f"{run_dir}: managed pickup differs from independently checked native fields")
     elif rows or "ItemPickedUp native-only" not in output:

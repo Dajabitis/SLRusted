@@ -13,6 +13,7 @@ public sealed class DamageCostProbe : Plugin
     {
         if (Id.Length != 10 || Id[6] != '-' || !int.TryParse(Id.AsSpan(7), out int n)
             || n is not (0 or 1 or 10 or 100)) throw new InvalidOperationException(Id);
+        Events.PlayerAdded(ObservePlayer);
         Register(n, Id.StartsWith("facade", StringComparison.Ordinal));
     }
 
@@ -34,7 +35,7 @@ public sealed class DamageCostProbe : Plugin
 
     // Unrelated marker events bracket a separate, untimed block. Subtract
     // adjacent empty markers to exclude the marker's own managed allocations.
-    public override void OnPlayerAdded(PlayerEvent player)
+    private void ObservePlayer(PlayerEvent player)
     {
         var current = GC.GetAllocatedBytesForCurrentThread();
         var id = Environment.CurrentManagedThreadId;

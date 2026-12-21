@@ -36,9 +36,6 @@ public sealed class IntercomPostWitness : IntercomPostLifecycle
         Events.IntercomUsageEnded(v => Record("typed", v));
     }
 
-    public override void OnIntercomUsageStarted(IntercomUsageStartedEvent v) => Record("virtual", v);
-    public override void OnIntercomUsageEnded(IntercomUsageEndedEvent v) => Record("virtual", v);
-
     private void Record(string stage, IntercomUsageStartedEvent v) =>
         Append(FormattableString.Invariant($"{stage};46;{v.ConnectionId};{v.NetId};{v.PlayerId};{v.PlayerIncarnation}"));
     private void Record(string stage, IntercomUsageEndedEvent _) => Append($"{stage};47");

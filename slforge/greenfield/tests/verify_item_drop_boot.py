@@ -68,13 +68,13 @@ def run(args, image, name, host, subscribed, host_sha256, environment):
     if len(begins) != 1 or len(ends) != 1 or begins[0] >= ends[0]:
         raise ValueError(f"{run_dir}: missing or misordered first-owner-tick markers")
     if subscribed:
-        if ([row[1:3] for row in rows] != [(PLUGIN_ID, stage) for stage in ("enable", "typed", "virtual", "disable")]
-                or len({row[0] for row in rows}) != 1 or rows[0][3] != "" or rows[3][3] != "1,1"):
+        if ([row[1:3] for row in rows] != [(PLUGIN_ID, stage) for stage in ("enable", "typed", "disable")]
+                or len({row[0] for row in rows}) != 1 or rows[0][3] != "" or rows[2][3] != "1"):
             raise ValueError(f"{run_dir}: missing, duplicate, reordered, or retired drop callback")
-        enable, typed, virtual, disable = (match.start() for match in witness_matches)
-        if not (enable < begins[0] < typed < virtual < ends[0] < disable):
+        enable, typed, disable = (match.start() for match in witness_matches)
+        if not (enable < begins[0] < typed < ends[0] < disable):
             raise ValueError(f"{run_dir}: managed callbacks escaped the first owner tick")
-        for _, _, _, payload in rows[1:3]:
+        for _, _, _, payload in rows[1:2]:
             if decode_fields(payload) != receipt["native_before_stop"]:
                 raise ValueError(f"{run_dir}: managed drop differs from independently checked native fields")
     elif rows or "ItemDropped native-only" not in output:

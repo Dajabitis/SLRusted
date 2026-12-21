@@ -13,12 +13,11 @@ disable. A further completion after host stop is native-only.
 
 Build the witness against the exact SDK via SLForgeSdkPath and matching native
 test profile only in an assigned slot. Run verify_installed.py with --test-bin,
---nethost, --data, --named-host, --green-host, --old-host, --fixture, --manifest,
---output. Manifest v1 keys: version, head, old_head, native (test_bin/nethost),
-managed (named/green/old flat filename to SHA256 maps), data
-(schema/identities/items/mapgen/roles), and fixture digest. Keep a fresh output
-outside the checkout and all inputs. Six arms: Named, current Green opt-in,
-current Green idle, current Green off, pinned older Green off/requested.
+--nethost, --data, --named-host, --green-host, --fixture, --manifest, --output.
+Manifest v1 keys: version, head, native (test_bin/nethost), managed (named/green
+flat filename to SHA256 maps), data (schema/identities/items/mapgen/roles), and
+fixture digest. Keep a fresh output outside the checkout and all inputs. Four
+arms: Named, current Green opt-in, current Green idle, current Green off.
 
 Separately use Host.GameContracts --empty-roster with all other flags unset:
 295/296 offer, invalid UTF-8/length/generation and copied pointer retirement.

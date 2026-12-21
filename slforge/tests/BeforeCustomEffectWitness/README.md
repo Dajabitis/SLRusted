@@ -10,11 +10,8 @@ empty configs and data. For idle use plugin-idle.json as plugin.json.
 
 Clear all private flags. Named/off retain both flags off; green/fault/idle
 set SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT=1; green-item also sets
-SLFORGE_PRIVATE_ITEM_USE_COMPLETED=1. Use exact archived pre-304 Game for
-old-off and old-requested (set only custom effect flag for old-requested).
-Score old explicit diagnostic, not just a failed startup: expected negotiated
->=304 and non-null +296. Fault must produce exactly two invalid managed
-response diagnostics after legitimate managed vetoed replies.
+SLFORGE_PRIVATE_ITEM_USE_COMPLETED=1. Fault must produce exactly two invalid
+managed response diagnostics after legitimate managed vetoed replies.
 
 Native register/application is actual Session state; this is not approval for
 Greenfield public CustomEffects.Apply. It compares both existing SDK lookup

@@ -14,19 +14,17 @@ SLFORGE_PUBLIC_API_FIXTURE (fresh scope with plugins, configs and data),
 SLFORGE_GAMEPLAY_HOST, SLFORGE_NETHOST, SLFORGE_ITEM_LIFECYCLE_CASE and fresh
 SLFORGE_ITEM_LIFECYCLE_LOG / SLFORGE_ITEM_LIFECYCLE_COSTS. Stage witness and
 selected manifest as plugins/witness.local.item-lifecycle-post/plugin.json
-with ItemLifecycleWitness.dll. Current Named/Green use exact matching products;
-old arms use archived 4e Greenfield managed closure. Test-only inactive manifest
-plugin-idle.json must be renamed to plugin.json in the fresh idle scope.
+with ItemLifecycleWitness.dll. Current Named/Green use exact matching products.
+Test-only inactive manifest plugin-idle.json must be renamed to plugin.json in
+the fresh idle scope.
 
 |case|backend|item flag|SCP914 flag|expected|
 |---|---|---|---|---|
-|named|current Named|unset|unset|typed then virtual once/fact; one charge|
+|named|current Named|unset|unset|typed once/fact; one charge|
 |green|current Green|1|unset|same|
-|green-scp914|current Green|1|1|same, older offer also required; no SCP914 gameplay|
+|green-scp914|current Green|1|1|same, SCP914 flag also admitted at startup; no SCP914 gameplay|
 |green-idle|current Green, unrelated active generation|1|unset|no plugin event rows or charges|
 |green-off|current Green|unset|unset|no plugin event rows or charges|
-|old-off|pinned 4e Green|unset|unset|no plugin event rows or charges|
-|old-requested|pinned 4e Green|1|unset|exact refusal and retirement; omit --costs|
 
 Flags: SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST, SLFORGE_PRIVATE_SCP914_POST. Clear
 remaining private flags. Preserve raw exit/stdout/stderr, SDK/Host/native/witness

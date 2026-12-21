@@ -33,7 +33,7 @@ the same normal interaction. It requires a real closed-to-open SyncVar update.
   successful graceful stop before reporting PASS.
 - Run score.py --report REPORT_JSON --bot-exit BOT_EXIT --bot-stderr BOT_STDERR
   --server-stdout SERVER_LOG. It checks actor, exact door/panel, distant no-op, actual
-  opening, owner-thread typed before virtual exactly once, managed pair before the
+  opening, one owner-thread typed callback, managed callback before the
   ordinary native success echo and one enable/disable cycle. No stale or duplicate
   routes can pass the scorer. Raw evidence and all inputs must be retained/rehashable.
 

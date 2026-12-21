@@ -19,26 +19,25 @@ public sealed class BeforeDamageWitness : Plugin
             hit.IsAllowed = false;
             throw new InvalidOperationException("intentional typed rollback");
         });
-    }
-
-    public override void OnBeforeDamage(BeforeDamageEvent hit)
-    {
-        if (hit.Damage == 8 && hit.IsAllowed)
+        Events.Player.Hurting(hit =>
         {
-            Console.WriteLine("BEFORE_DAMAGE_VIRTUAL_AFTER_TYPED");
-            hit.Damage = 5;
-        }
-        else if (hit.Damage == 35 && !hit.IsAllowed)
-        {
-            hit.IsAllowed = true; // Must not clear the earlier native veto.
-            hit.Damage = 18.5;
-        }
-        else if (hit.Damage == 99 && !hit.IsAllowed)
-        {
-            Console.WriteLine("BEFORE_DAMAGE_VIRTUAL_THROW");
-            hit.Damage = 2;
-            throw new InvalidOperationException("intentional virtual rollback");
-        }
+            if (hit.Damage == 8 && hit.IsAllowed)
+            {
+                Console.WriteLine("BEFORE_DAMAGE_AFTER_TYPED");
+                hit.Damage = 5;
+            }
+            else if (hit.Damage == 35 && !hit.IsAllowed)
+            {
+                hit.IsAllowed = true; // Must not clear the earlier native veto.
+                hit.Damage = 18.5;
+            }
+            else if (hit.Damage == 99 && !hit.IsAllowed)
+            {
+                Console.WriteLine("BEFORE_DAMAGE_AFTER_THROW");
+                hit.Damage = 2;
+                throw new InvalidOperationException("intentional handler rollback");
+            }
+        });
     }
 }
 

@@ -22,23 +22,6 @@ fn check_log(path: &Path, rows: &[String]) {
     assert_eq!(log.lines().collect::<Vec<_>>(), rows.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
-fn refused(log: &Path) {
-    let p = path("SLFORGE_PUBLIC_API_FIXTURE").canonicalize().unwrap();
-    let scope = ManagedScope {
-        plugins: p.join("plugins"), dependencies: vec![], configs: p.join("configs"),
-        data: p.join("data"), embedded_root: None,
-    };
-    let settings = SlForgeSettings {
-        enabled: true, managed_backend: ManagedBackend::Greenfield, mode: Default::default(),
-        host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
-        nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(), plugins: scope.plugins.clone(),
-    };
-    let mut server = MirrorServer::new(Default::default());
-    assert!(Runtime::start(&settings, vec![scope], &mut server).is_none());
-    check_log(log, &["enable".into(), "disable".into()]);
-    println!("INVENTORY_STATE_OLD_REFUSED_AND_RETIRED");
-}
-
 struct Trace {
     native: Arc<Mutex<Vec<String>>>,
     rows: Vec<String>,
@@ -58,7 +41,7 @@ impl Trace {
                     "15" => OPS[0], "16" => OPS[1], "22" => OPS[2], n => panic!("unexpected route {n}"),
                 };
                 *wanted.entry(op.into()).or_default() += 1;
-                self.rows.extend(["typed", "virtual"].map(|stage| format!("{stage};{row}")));
+                self.rows.push(format!("typed;{row}"));
             }
         }
         check_log(&self.log, &self.rows);
@@ -129,13 +112,12 @@ fn installed_stock_inventory_state_post_cohort() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_INVENTORY_STATE_CASE").expect("explicit case");
     assert_eq!(std::env::var(FLAG).ok().as_deref(),
-        matches!(case.as_str(), "green" | "green-idle" | "old-requested").then_some("1"));
+        matches!(case.as_str(), "green" | "green-idle").then_some("1"));
     let log = path("SLFORGE_INVENTORY_STATE_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    if case == "old-requested" { refused(&log); return; }
     let backend = match case.as_str() {
         "named" => ManagedBackend::Named,
-        "green" | "green-off" | "green-idle" | "old-off" => ManagedBackend::Greenfield,
+        "green" | "green-off" | "green-idle" => ManagedBackend::Greenfield,
         _ => panic!("unexpected case: {case}"),
     };
     let data = path("SLRUSTED_TEST_DATA");

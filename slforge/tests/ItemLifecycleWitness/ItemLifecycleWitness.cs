@@ -32,20 +32,13 @@ public sealed class ItemLifecycleWitness : ItemLifecycleLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.ItemUseStarted(v => Record("typed", 17, v));
-        Events.ItemUseActivated(v => Record("typed", 18, v));
-        Events.ItemUseCancelled(v => Record("typed", 20, v));
-        Events.ReloadStarted(v => Record("typed", 23, v));
-        Events.ReloadCompleted(v => Record("typed", 24, v));
-        Events.ReloadCancelled(v => Record("typed", 25, v));
+        Events.ItemUse.Started(v => Record("typed", 17, v));
+        Events.ItemUse.Activated(v => Record("typed", 18, v));
+        Events.ItemUse.Cancelled(v => Record("typed", 20, v));
+        Events.Reload.Started(v => Record("typed", 23, v));
+        Events.Reload.Completed(v => Record("typed", 24, v));
+        Events.Reload.Cancelled(v => Record("typed", 25, v));
     }
-
-    public override void OnItemUseStarted(ItemUseStartedEvent v) => Record("virtual", 17, v);
-    public override void OnItemUseActivated(ItemUseActivatedEvent v) => Record("virtual", 18, v);
-    public override void OnItemUseCancelled(ItemUseCancelledEvent v) => Record("virtual", 20, v);
-    public override void OnReloadStarted(ReloadStartedEvent v) => Record("virtual", 23, v);
-    public override void OnReloadCompleted(ReloadCompletedEvent v) => Record("virtual", 24, v);
-    public override void OnReloadCancelled(ReloadCancelledEvent v) => Record("virtual", 25, v);
 
     private void Record(string stage, int route, ItemUseEvent v) =>
         Append(FormattableString.Invariant($"{stage};{route};{v.ConnectionId};{v.NetId};{v.PlayerId};{v.PlayerIncarnation};{v.Serial};{(int)v.ItemType}"));

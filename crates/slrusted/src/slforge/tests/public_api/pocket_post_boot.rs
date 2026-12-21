@@ -42,14 +42,6 @@ fn start_runtime(server: &mut MirrorServer, backend: ManagedBackend) -> Option<R
     Runtime::start(&settings, vec![scope], server)
 }
 
-fn refusal(log: &Path) {
-    let mut server = MirrorServer::new(Default::default());
-    assert!(start_runtime(&mut server, ManagedBackend::Greenfield).is_none());
-    // Existing provider enables its package before native ABI negotiation.
-    assert_trace(log, &["enable".into(), "disable".into()]);
-    println!("POCKET_POST_OLD_REFUSED_AND_RETIRED");
-}
-
 struct Trace {
     native: NativeTrace,
     log: PathBuf,
@@ -71,7 +63,7 @@ impl Trace {
                     unknown => panic!("unexpected native route {unknown}"),
                 };
                 *expected_cost.entry(operation.to_string()).or_insert(0_u64) += 1;
-                self.expected_rows.extend(["typed", "virtual"].map(|stage| format!("{stage};{raw}")));
+                self.expected_rows.push(format!("typed;{raw}"));
             }
         }
         assert_trace(&self.log, &self.expected_rows);
@@ -239,15 +231,14 @@ fn installed_stock_pocket_post_cohort() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_POCKET_CASE").expect("explicit test case");
     assert_eq!(std::env::var("SLFORGE_PRIVATE_POCKET_POST").ok().as_deref(),
-        matches!(case.as_str(), "green" | "green-item" | "green-idle" | "old-requested").then_some("1"));
+        matches!(case.as_str(), "green" | "green-item" | "green-idle").then_some("1"));
     assert_eq!(std::env::var("SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST").ok().as_deref(),
         (case == "green-item").then_some("1"));
     let log = path("SLFORGE_POCKET_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    if case == "old-requested" { refusal(&log); return; }
     let backend = match case.as_str() {
         "named" => ManagedBackend::Named,
-        "green" | "green-item" | "green-idle" | "green-off" | "old-off" => ManagedBackend::Greenfield,
+        "green" | "green-item" | "green-idle" | "green-off" => ManagedBackend::Greenfield,
         _ => panic!("unknown case: {case}"),
     };
     let costs_path = path("SLFORGE_POCKET_COSTS");

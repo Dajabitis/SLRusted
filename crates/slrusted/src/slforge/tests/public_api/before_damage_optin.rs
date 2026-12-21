@@ -10,26 +10,8 @@ use std::sync::Mutex;
 fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_BEFORE_DAMAGE_CASE").expect("private decision case");
-    if case == "reject-old-provider" {
-        assert_eq!(std::env::var("SLFORGE_PRIVATE_BEFORE_DAMAGE").as_deref(), Ok("1"));
-        let error = std::panic::catch_unwind(|| Harness::with_managed_backend(false, ManagedBackend::Greenfield))
-            .err().expect("explicit unsupported provider unexpectedly started");
-        let text = error.downcast_ref::<String>().map(String::as_str)
-            .or_else(|| error.downcast_ref::<&str>().copied()).unwrap_or_default();
-        assert_eq!(text, "managed runtime"); // The raw scorer verifies the precise refusal diagnostic.
-        assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
-        TOKENS.with(|tokens| assert!(tokens.borrow().is_empty()));
-        assert_eq!(take_before_damage_crossings(), (0, 0));
-        println!("SLFORGE_BEFORE_DAMAGE_UNSUPPORTED");
-        return;
-    }
     let (backend, has_policy, fault, offer) = match case.as_str() {
         "named" => (ManagedBackend::Named, true, false, None),
-        "green48-optin" => (ManagedBackend::Greenfield, true, false, Some((48, true, false))),
-        "green48-fault" => (ManagedBackend::Greenfield, true, true, Some((48, true, false))),
-        "green48-optout" => (ManagedBackend::Greenfield, false, false, Some((48, true, false))),
-        "green40-short" => (ManagedBackend::Greenfield, false, false, Some((40, false, false))),
-        "green56-reserved" => (ManagedBackend::Greenfield, false, false, Some((56, false, true))),
         "current56-reserved" => (ManagedBackend::Greenfield, false, false, Some((56, false, true))),
         "current96-reserved" => (ManagedBackend::Greenfield, false, false, Some((96, false, true))),
         "current120-reserved" => (ManagedBackend::Greenfield, false, false, Some((120, false, true))),

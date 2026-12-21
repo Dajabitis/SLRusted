@@ -35,9 +35,6 @@ public sealed class PocketPostWitness : PocketWitnessLifetime
         Events.PocketDimensionEscaped(v => Record("typed", 44, v.IncarnationIdentity));
         Events.PocketDimensionFailed(v => Record("typed", 45, v.IncarnationIdentity));
     }
-    public override void OnPocketDimensionCaptured(PocketDimensionCapturedEvent v) => Capture("virtual", v);
-    public override void OnPocketDimensionEscaped(PocketDimensionEscapedEvent v) => Record("virtual", 44, v.IncarnationIdentity);
-    public override void OnPocketDimensionFailed(PocketDimensionFailedEvent v) => Record("virtual", 45, v.IncarnationIdentity);
     private static string Actor(PlayerIncarnationIdentity? id) => id is { } v
         ? FormattableString.Invariant($"{v.ConnectionId};{v.NetId};{v.PlayerId};{v.Incarnation}")
         : "-1;0;0;0";

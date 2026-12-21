@@ -21,15 +21,11 @@ public sealed class OrdinaryDoorRouteWitness : Plugin
         Console.WriteLine("DOOR_ROUTE_WITNESS enable");
     }
 
-    public override void OnDoorInteracted(DoorInteractedEvent value) => Record("virtual", value);
     public override void OnDisabled()
     {
         Pair("disable");
         Console.WriteLine("DOOR_ROUTE_WITNESS disable");
     }
-
-    public override void OnElevatorUsed(ElevatorUsedEvent value) => Elevator("virtual", value);
-    public override void OnLockerToggled(LockerToggledEvent value) => Locker("virtual", value);
 
     private void Elevator(string stage, ElevatorUsedEvent v) => Pair(FormattableString.Invariant(
         $"{stage};27;{v.ElevatorNetId};{v.ColliderId};{v.ConnectionId};{v.NetId};{v.PlayerId};{v.PlayerIncarnation}"));

@@ -26,26 +26,13 @@ fn cost(f: &Harness, wants: Option<&str>) {
 fn installed_custom_effect_post_uses_committed_native_instances() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_CUSTOM_EFFECT_POST_CASE").expect("profile");
-    assert_eq!(std::env::var(FLAG).ok().as_deref(), matches!(case.as_str(),"green"|"green-idle"|"old-requested").then_some("1"));
+    assert_eq!(std::env::var(FLAG).ok().as_deref(), matches!(case.as_str(),"green"|"green-idle").then_some("1"));
     let log=path("SLFORGE_CUSTOM_EFFECT_POST_LOG");
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let read = || std::fs::read_to_string(&log).unwrap();
-    if case=="old-requested" {
-        let root=path("SLFORGE_PUBLIC_API_FIXTURE").canonicalize().unwrap();
-        let scope=ManagedScope { plugins:root.join("plugins"), dependencies:vec![], configs:root.join("configs"),
-            data:root.join("data"), embedded_root:None };
-        let settings=SlForgeSettings { enabled:true, managed_backend:ManagedBackend::Greenfield, mode:Default::default(),
-            host:path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(), nethost:path("SLFORGE_NETHOST").canonicalize().unwrap(),
-            plugins:scope.plugins.clone() };
-        let mut bus=MirrorServer::new(Default::default());
-        assert!(Runtime::start(&settings,vec![scope],&mut bus).is_none());
-        assert_eq!(read().lines().collect::<Vec<_>>(),["enable","disable"]);
-        println!("CUSTOM_EFFECT_POST_OLD_REFUSED_AND_RETIRED");
-        return;
-    }
     let backend=match case.as_str() {
         "named" => ManagedBackend::Named,
-        "green"|"green-idle"|"green-off"|"old-off" => ManagedBackend::Greenfield,
+        "green"|"green-idle"|"green-off" => ManagedBackend::Greenfield,
         x=>panic!("unexpected arm {x}"),
     };
     let active=matches!(case.as_str(),"named"|"green");
@@ -80,7 +67,7 @@ fn installed_custom_effect_post_uses_committed_native_instances() {
         if let Some((row,op))=expected {
             assert_eq!(got,[row.clone()]);
             if live && active {
-                managed.extend(["typed","virtual"].map(|s|format!("{s};{row}")));
+                managed.push(format!("typed;{row}"));
                 observed+=1;
             }
             cost(f, (live && active).then_some(op));
