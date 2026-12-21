@@ -428,6 +428,21 @@ public sealed class GameNotifications
             static (plugin, payload) => plugin.DispatchVoiceStartedTransmittingTyped(payload),
             "voice_started_transmitting", eager: false);
 
+    internal void ShotFired(ShotFiredPostV1 value) =>
+        Deliver(value, static v => new ShotFiredEvent(v.Actor.ConnectionId, v.Actor.NetId,
+                v.Actor.PlayerId, v.Actor.Incarnation, v.Serial, (ItemTypeId)v.ItemType,
+                (ItemTypeId)v.AmmoType, v.Bullets),
+            static plugin => plugin.HasShotFiredSubscribers,
+            static (plugin, payload) => plugin.DispatchShotFiredTyped(payload),
+            "shot_fired", eager: false);
+
+    internal void DryFired(DryFiredPostV1 value) =>
+        Deliver(value, static v => new DryFiredEvent(v.Actor.ConnectionId, v.Actor.NetId,
+                v.Actor.PlayerId, v.Actor.Incarnation, v.Serial, (ItemTypeId)v.ItemType),
+            static plugin => plugin.HasDryFiredSubscribers,
+            static (plugin, payload) => plugin.DispatchDryFiredTyped(payload),
+            "dry_fired", eager: false);
+
 
     internal void WaveSpawned(WaveSpawnedPostV1 value) =>
         Deliver(value, static v => new WaveSpawnedEvent((WaveKind)v.Wave, v.Spawned),

@@ -47,6 +47,7 @@ public static unsafe partial class GameIngress
             bound = Max(bound, EventProvider.OfferCustomEffectPost(ref advertised, owner.CustomEffectPostEnabled, capacity));
             bound = Max(bound, EventProvider.OfferPlayerOutcomePost(ref advertised, owner.PlayerOutcomePostEnabled, capacity));
             bound = Max(bound, EventProvider.OfferVoiceObservations(ref advertised, owner.VoiceObservationsEnabled, capacity));
+            bound = Max(bound, EventProvider.OfferFirearmFirePost(ref advertised, owner.FirearmFirePostEnabled, capacity));
             bound = Max(bound, EventProvider.OfferRoundObservations(ref advertised, owner.RoundObservationsEnabled, capacity));
             bound = Max(bound, EventProvider.OfferPlayerTransitions(ref advertised, owner.PlayerTransitionsEnabled, capacity));
             bound = Max(bound, EventProvider.OfferSessionObservations(ref advertised, owner.SessionObservationsEnabled, capacity));
