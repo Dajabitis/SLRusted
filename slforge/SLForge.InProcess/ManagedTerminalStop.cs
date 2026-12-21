@@ -19,9 +19,6 @@ internal static class ManagedTerminalStop
             try
             {
                 action();
-#if SLFORGE_TERMINAL_STOP_CONTRACT
-                HybridTerminalStopFixture.Record("ok", name);
-#endif
             }
             catch (Exception)
             {
@@ -29,9 +26,6 @@ internal static class ManagedTerminalStop
                 // the step without letting diagnostics block later resets.
                 try { Console.Error.WriteLine("SLForge terminal cleanup failed: " + name); }
                 catch (Exception) { }
-#if SLFORGE_TERMINAL_STOP_CONTRACT
-                HybridTerminalStopFixture.Record("failed", name);
-#endif
             }
         }
         return 0;
