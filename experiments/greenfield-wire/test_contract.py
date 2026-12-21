@@ -660,11 +660,11 @@ class ContractTest(unittest.TestCase):
         # Match the production gates structurally; these are not installed-host tests.
         root = Path(__file__).resolve().parents[2]
         host = root / "slforge/greenfield/SLForge.Host.Game"
-        advertisement = (host / "Startup/GetGameEvents.cs").read_text()
+        advertisement = (host / "Hosting/GetGameEvents.cs").read_text()
         self.assertIn("EventProvider.OfferArrival(ref advertised, "
                       "owner.IsRouteEnabled(GameRouteOptions.Arrival), capacity)", advertisement)
         self.assertIn("nuint bound = 56;", advertisement)
-        host_config = (host / "GameHost.cs").read_text()
+        host_config = (host / "Hosting/GameHost.cs").read_text()
         self.assertIn('ReadRoute("SLFORGE_PRIVATE_PLAYER_ARRIVAL", GameRouteOptions.Arrival)', host_config)
         self.assertIn("Routes = native is null ? GameRouteOptions.None : CaptureRoutes();", host_config)
         self.assertIn('Environment.GetEnvironmentVariable(variable) == "1" '
@@ -711,7 +711,7 @@ class ContractTest(unittest.TestCase):
         for filename in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
             self.assertEqual(rendered[filename], prior[filename])
         host = Path(__file__).resolve().parents[2] / "slforge/greenfield/SLForge.Host.Game"
-        advert = (host / "Startup/GetGameEvents.cs").read_text()
+        advert = (host / "Hosting/GetGameEvents.cs").read_text()
         self.assertIn("EventProvider.OfferScp914Post(ref advertised, "
                       "owner.IsRouteEnabled(GameRouteOptions.Scp914Post), capacity)", advert)
         for name in names:

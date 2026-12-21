@@ -14,8 +14,12 @@ public sealed class ManagedPackageBatch
     private sealed record Source(PluginDiscoveryPlan.Candidate Claim, Func<PluginImageSource> Open);
     private readonly List<Source> sources = [];
     private readonly List<Refusal> scanIssues = [];
+    private readonly HashSet<string>? refusedEmbeddedIds;
 
-    private ManagedPackageBatch() { }
+    private ManagedPackageBatch(bool retainRefusedEmbeddedIds = false)
+    {
+        if (retainRefusedEmbeddedIds) refusedEmbeddedIds = new(StringComparer.Ordinal);
+    }
 
     public static ManagedPackageBatch Capture(string scope, bool embeddedEnabled, Type pluginContract)
     {
@@ -31,11 +35,15 @@ public sealed class ManagedPackageBatch
     }
 
     /// <summary>Inventory all explicit global/port plugin directories together before resolving IDs or enabling plugins.</summary>
-    public static ManagedPackageBatch CaptureConfigured(ReadOnlyMemory<byte> utf8Scopes, Type pluginContract)
+    public static ManagedPackageBatch CaptureConfigured(ReadOnlyMemory<byte> utf8Scopes, Type pluginContract) =>
+        CaptureConfigured(utf8Scopes, pluginContract, retainRefusedEmbeddedIds: false);
+
+    private static ManagedPackageBatch CaptureConfigured(ReadOnlyMemory<byte> utf8Scopes, Type pluginContract,
+        bool retainRefusedEmbeddedIds)
     {
         ArgumentNullException.ThrowIfNull(pluginContract);
         IReadOnlyList<InstallationScope> scopes = InstallationScope.Read(utf8Scopes);
-        var batch = new ManagedPackageBatch();
+        var batch = new ManagedPackageBatch(retainRefusedEmbeddedIds);
         var contracts = EmbeddedAssemblyPlan.ReadTrustedContracts(pluginContract.Assembly);
         bool mixed = scopes.Any(scope => scope.EmbeddedRoot is not null);
         foreach (InstallationScope scope in scopes)
@@ -46,11 +54,89 @@ public sealed class ManagedPackageBatch
         return batch;
     }
 
+    // Prepare the same configured inventory before an installed host is reserved.
+    // Activation is one-shot and only the origin selector (not this batch) survives it.
+    internal static ConfiguredStartup CaptureConfiguredForReload(ReadOnlyMemory<byte> utf8Scopes, Type pluginContract) =>
+        ConfiguredStartup.Capture(utf8Scopes, pluginContract);
+
+    internal static (IReadOnlyList<Refusal> Refusals, Func<string, PluginImageSource> Recapture)
+        LoadConfiguredWithReload<T>(ReadOnlyMemory<byte> utf8Scopes, Type pluginContract, PluginManager<T> host) where T : class =>
+        CaptureConfiguredForReload(utf8Scopes, pluginContract).Activate(host);
+
+    internal sealed class ConfiguredStartup
+    {
+        private ManagedPackageBatch? captured;
+        private readonly ReadOnlyMemory<byte> scopes;
+        private readonly Type pluginContract;
+
+        private ConfiguredStartup(ManagedPackageBatch captured, ReadOnlyMemory<byte> scopes, Type pluginContract)
+        {
+            this.captured = captured;
+            this.scopes = scopes;
+            this.pluginContract = pluginContract;
+        }
+
+        internal static ConfiguredStartup Capture(ReadOnlyMemory<byte> utf8Scopes, Type pluginContract)
+        {
+            if (utf8Scopes.Length is 0 or > MaxScopeBytes)
+                throw new InvalidDataException("Missing or oversized scope inventory.");
+
+            byte[] scopes = utf8Scopes.ToArray();
+            return new(CaptureConfigured(scopes, pluginContract), scopes, pluginContract);
+        }
+
+        internal (IReadOnlyList<Refusal> Refusals, Func<string, PluginImageSource> Recapture)
+            Activate<T>(PluginManager<T> host) where T : class
+        {
+            var batch = Interlocked.Exchange(ref captured, null) ??
+                throw new InvalidOperationException("The startup package inventory was already used.");
+            var installed = new Dictionary<string, (string Origin, PluginDiscoveryPlan.Layout Layout)>(StringComparer.Ordinal);
+            var refusals = batch.LoadAvailable(host, installed);
+            return (refusals, BindRecapture(scopes, pluginContract, installed));
+        }
+    }
+
+    // Only the original bounded scope bytes, contract type and admitted origin names are kept.
+    private static Func<string, PluginImageSource> BindRecapture(ReadOnlyMemory<byte> scopes, Type pluginContract,
+        IReadOnlyDictionary<string, (string Origin, PluginDiscoveryPlan.Layout Layout)> installed) =>
+        id => RecaptureInstalled(scopes, pluginContract, installed, id);
+
+    private static PluginImageSource RecaptureInstalled(ReadOnlyMemory<byte> scopes, Type pluginContract,
+        IReadOnlyDictionary<string, (string Origin, PluginDiscoveryPlan.Layout Layout)> installed, string id)
+    {
+        if (!installed.TryGetValue(id, out var expected))
+            throw new InvalidOperationException($"Plugin '{id}' has no admitted package origin.");
+
+        var batch = CaptureConfigured(scopes, pluginContract, retainRefusedEmbeddedIds: true);
+        var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var matches = batch.sources.Where(source => StringComparer.Ordinal.Equals(source.Claim.Manifest.Id, id))
+            .Take(2).ToArray();
+        // A strictly parsed embedded ID can still represent another claimant, even if its layout was refused.
+        if (matches.Length > 1 || (matches.Length == 1 && batch.refusedEmbeddedIds?.Contains(id) == true))
+            throw new InvalidDataException($"Plugin ID '{id}' is ambiguous in the configured scopes.");
+        if (matches.Length == 0)
+        {
+            var refusal = batch.scanIssues.FirstOrDefault(issue => pathComparer.Equals(issue.Origin, expected.Origin));
+            throw new InvalidDataException(refusal is null
+                ? $"Plugin '{id}' has no readable claim at its approved package origin."
+                : $"Approved package origin for '{id}' was refused: {refusal.Reason}");
+        }
+
+        Source selected = matches[0];
+        if (selected.Claim.Format != expected.Layout || !pathComparer.Equals(selected.Claim.Origin, expected.Origin))
+            throw new InvalidDataException($"Plugin '{id}' was relocated or changed its package layout.");
+        return selected.Open();
+    }
+
     private void CaptureEmbedded(string root, IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts,
         Type pluginContract, InstallationScope? storage)
     {
         var snapshot = EmbeddedScopeSnapshot.Capture(root);
-        foreach (var refusal in snapshot.Rejected) scanIssues.Add(new(null, refusal.Path, refusal.Reason));
+        foreach (var refusal in snapshot.Rejected)
+        {
+            scanIssues.Add(new(null, refusal.Path, refusal.Reason));
+            if (refusal.ValidatedPluginId is { } id) refusedEmbeddedIds?.Add(id);
+        }
         foreach (var entry in snapshot.Plugins)
         {
             if (sources.Count >= PluginDiscoveryPlan.MaxCandidates) throw new InvalidDataException("Too many plugin claims.");
@@ -125,7 +211,11 @@ public sealed class ManagedPackageBatch
     }
 
     /// <summary>Admit unique dependency-ordered packages to the existing loader. A failed provider never makes its dependents eligible.</summary>
-    public IReadOnlyList<Refusal> LoadAvailable<T>(PluginManager<T> host) where T : class
+    public IReadOnlyList<Refusal> LoadAvailable<T>(PluginManager<T> host) where T : class =>
+        LoadAvailable(host, null);
+
+    private IReadOnlyList<Refusal> LoadAvailable<T>(PluginManager<T> host,
+        Dictionary<string, (string Origin, PluginDiscoveryPlan.Layout Layout)>? installed) where T : class
     {
         ArgumentNullException.ThrowIfNull(host);
         var initiallyActive = new HashSet<string>(StringComparer.Ordinal);
@@ -149,7 +239,10 @@ public sealed class ManagedPackageBatch
                 try { reason = e.Message; }
                 catch (Exception) { reason = "The plugin exception did not provide a readable message."; }
                 rejected.Add(new(claim.Manifest.Id, claim.Origin, reason));
+                continue;
             }
+
+            installed?.Add(claim.Manifest.Id, (claim.Origin, claim.Format));
         }
         return rejected.AsReadOnly();
     }

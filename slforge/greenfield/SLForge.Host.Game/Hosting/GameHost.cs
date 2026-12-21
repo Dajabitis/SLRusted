@@ -7,6 +7,7 @@ namespace SLForge.Host.Game;
 public sealed class GameHost
 {
     private readonly NativeGameServices? nativeServices;
+    private readonly ManagedServiceRegistry managedServices = new();
 
     public GameHost(Func<PluginGeneration, Type, IPluginSession<Plugin>> bind, Action<string, string, long> recordCost,
         Action<string, string, Exception> recordFailure)
@@ -68,7 +69,7 @@ public sealed class GameHost
         Environment.GetEnvironmentVariable(variable) == "1" ? route : GameRouteOptions.None;
 
     private IPluginSession<Plugin> BindNativeSession(PluginGeneration generation, Type type) =>
-        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest);
+        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, managedServices);
 
     /// <summary>Bind the trusted provider's immutable table and opaque game token on its owner thread.</summary>
     /// <remarks>Reads end at RevokeNativeReads. An event-interest publisher lives until its event owner retires. Only this call needs the table bytes.</remarks>

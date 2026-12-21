@@ -362,6 +362,19 @@ internal static unsafe partial class Program
         stagedPlugin.DispatchBeforeCustomEffectAppliedTyped(proposed);
         Check(proposed.DurationSeconds == 3 && proposed.Intensity == 1 && !proposed.IsCancelled,
             "custom effect throwing handler rolls back its changes and cancellation only");
+        foreach (ICancellableEvent decision in new ICancellableEvent[]
+        {
+            new BeforeDamageEvent(1, null, 10),
+            new BeforeRoleChangeEvent(0, NetId, PlayerId, 7, RoleTypeId.Spectator, RoleTypeId.Scientist, RoleSpawnFlags.None, "test"),
+            new ConnectionOpeningEvent(5),
+            new BeforeCustomEffectAppliedEvent(1, NetId, PlayerId, 7, "fx:regen", 1, 2, 4),
+        })
+        {
+            Check(decision.IsAllowed && !decision.IsCancelled, "common decision starts allowed");
+            decision.IsAllowed = false;
+            decision.IsAllowed = true;
+            Check(!decision.IsAllowed && decision.IsCancelled, "accepted common decision veto is sticky");
+        }
         Expect<ArgumentOutOfRangeException>(() => proposed.SetHealPerSecond(float.NaN));
         Expect<ArgumentOutOfRangeException>(() => proposed.SetDurationSeconds(0));
         stagedPlugin.ClearEventSubscriptions();
@@ -906,6 +919,8 @@ internal static unsafe partial class Program
         var old = player.ReadState();
         Check(old.Role.Type == RoleTypeId.Scp953 && old.Role.Team == TeamId.Scps && old.Role.IsAlive,
             "15.0 role and team");
+        Check(!old.Role.IsSpectator && Players.WhereRole(role => role.IsAlive && role.IsScp).Single() == player,
+            "role snapshot filter");
         Check(old.Health == health && old.MaxHealth == maxHealth && old.CurrentItemSerial == 17 && old.Incarnation == 7, "state fields");
         Check(player.Incarnation == 7 && player.TryReadIncarnation(out var incarnation) && incarnation == 7, "player incarnation");
         var roleEvent = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD, RoleTypeId.Scientist, RoleSpawnFlags.All, 7);
@@ -924,6 +939,9 @@ internal static unsafe partial class Program
             && attackerPlayer == player && diedEvent.TryGetAttacker(out var attackerAgain) && attackerAgain == player,
             "death event attacker identity resolves");
         Check(player.Inventory.TryGetItem(17, out var item) && item.Type == (ItemTypeId)6 && item.Serial == 17 && item.Owner == player, "serial lookup");
+        Check(player.TryReadLoadout(out var loadout) && loadout.Inventory.Count == 2 &&
+            loadout.CurrentItem is { Serial: 17 } && loadout.Inventory.TryGetByCategory(ItemCategory.Keycard, out var slot) &&
+            slot.Item == item && loadout.Inventory.CountOf(item.Type) == 1, "copied loadout and stock categories");
         Check(item.Exists && item.IsCurrent && item.ReadSnapshot().ItemTypeId == 6, "item facade reads");
         Check(player.Inventory.GetItem(18).Type == (ItemTypeId)7, "item by serial");
         Check(player.Inventory.Items[0] == item, "inventory items are item facades");

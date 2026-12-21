@@ -4,6 +4,10 @@ namespace SLForge.SDK.Features.Items;
 public readonly record struct FirearmSnapshot(ushort Serial, ItemTypeId Type, int MagazineAmmo,
     int ChamberedAmmo, bool IsCocked, bool IsBusy, bool IsEquipped, bool IsPersonal, uint AttachmentCode)
 {
+    /// <summary>Rounds in the weapon, excluding the player's reserve ammo.</summary>
+    public int LoadedRounds => checked(MagazineAmmo + ChamberedAmmo);
+    public bool IsEmpty => MagazineAmmo == 0 && ChamberedAmmo == 0;
+
     internal static FirearmSnapshot From(ushort serial, FirearmStateNative raw) => new(serial,
         (ItemTypeId)raw.ItemType, raw.Magazine, raw.Chambered, raw.Cocked != 0, raw.Busy != 0,
         raw.Equipped != 0, raw.Personal != 0, raw.AttachmentCode);
@@ -52,6 +56,7 @@ public readonly struct Firearm : IEquatable<Firearm>
     public bool Exists => TryRead(out _);
     public ItemTypeId Type => Read().Type;
     public int MagazineAmmo => Read().MagazineAmmo;
+    public int LoadedRounds => Read().LoadedRounds;
     public int ChamberedAmmo => Read().ChamberedAmmo;
     public bool IsCocked => Read().IsCocked;
     public bool IsBusy => Read().IsBusy;

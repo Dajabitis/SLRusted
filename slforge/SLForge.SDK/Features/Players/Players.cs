@@ -32,18 +32,27 @@ public static class Players
     /// <summary>All listed players whose current role type matches. Each match is a separate host read.</summary>
     public static IReadOnlyList<Player> Get(RoleTypeId role)
     {
-        var matches = new List<Player>();
-        foreach (var candidate in List)
-            if (candidate.Role.Type == role) matches.Add(candidate);
-        return matches.AsReadOnly();
+        return WhereRole(role, static (snapshot, requested) => snapshot.Type == requested);
     }
 
     /// <summary>All listed players whose current team matches. Each match is a separate host read.</summary>
     public static IReadOnlyList<Player> Get(TeamId team)
     {
+        return WhereRole(team, static (snapshot, requested) => snapshot.Team == requested);
+    }
+
+    /// <summary>Reads each role once and skips players who left after capturing the roster.</summary>
+    public static IReadOnlyList<Player> WhereRole(Func<RoleSnapshot, bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        return WhereRole(predicate, static (snapshot, test) => test(snapshot));
+    }
+
+    private static IReadOnlyList<Player> WhereRole<T>(T value, Func<RoleSnapshot, T, bool> predicate)
+    {
         var matches = new List<Player>();
         foreach (var candidate in List)
-            if (candidate.Role.Team == team) matches.Add(candidate);
+            if (candidate.Role.TryRead(out var role) && predicate(role, value)) matches.Add(candidate);
         return matches.AsReadOnly();
     }
 

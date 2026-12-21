@@ -87,7 +87,7 @@ public sealed record PlayerEvent(int ConnectionId, uint NetId, int PlayerId, ulo
 /// assignment path when handled — including round-start assignment. The
 /// death-to-Spectator transition never fires it.
 /// </summary>
-public sealed class BeforeRoleChangeEvent
+public sealed class BeforeRoleChangeEvent : ICancellableEvent
 {
     public int ConnectionId { get; }
     public uint NetId { get; }
@@ -101,6 +101,7 @@ public sealed class BeforeRoleChangeEvent
     public RoleSpawnFlags SpawnFlags { get; set; }
     public string ChangeReason { get; }
     public bool IsCancelled { get; private set; }
+    public bool IsAllowed { get => !IsCancelled; set { if (!value) Cancel(); } }
 
     internal BeforeRoleChangeEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         RoleTypeId previousRole, RoleTypeId newRole, RoleSpawnFlags spawnFlags, string changeReason,
@@ -289,7 +290,7 @@ public readonly record struct DamagePlayerSnapshot(int PlayerId, DamageRoleSnaps
 /// has its partial mutations (including <see cref="Cancel"/>) rolled back;
 /// <see cref="Cancel"/> is sticky across handlers and plugins.
 /// </summary>
-public sealed class BeforeDamageEvent
+public sealed class BeforeDamageEvent : ICancellableEvent
 {
     public const double MaxDamage = 1_000_000;
     /// <summary>Victim connection ID (not durable): prefer <see cref="VictimIdentity"/>.</summary>
@@ -690,7 +691,7 @@ public sealed class VoiceStartedTransmittingEvent
 /// When a handler leaves other values invalid, those values are restored;
 /// a valid Cancel from that handler remains sticky and commits.
 /// </summary>
-public sealed class BeforeCustomEffectAppliedEvent
+public sealed class BeforeCustomEffectAppliedEvent : ICancellableEvent
 {
     public const float MaxIntensity = 10000f;
     public const float MaxDurationSeconds = 3600f;
@@ -705,6 +706,7 @@ public sealed class BeforeCustomEffectAppliedEvent
     public float DurationSeconds { get; private set; }
     public float HealPerSecond { get; private set; }
     public bool IsCancelled { get; private set; }
+    public bool IsAllowed { get => !IsCancelled; set { if (!value) Cancel(); } }
 
     internal BeforeCustomEffectAppliedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         string typeId, float intensity, float durationSeconds, float healPerSecond, bool cancelled = false)

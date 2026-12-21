@@ -172,11 +172,21 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     public bool TryKill() => Stats.TryKill();
     public Inventory Inventory => new(this);
 
+    /// <summary>Reads state and inventory during this owner command; false for an unavailable or inconsistent player.</summary>
+    public bool TryReadLoadout([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out PlayerLoadout? loadout)
+    {
+        loadout = PlayerLoadout.Capture(this);
+        return loadout is not null;
+    }
+
     /// <summary>Shortcut for <c>Inventory.Items</c>.</summary>
     public IReadOnlyList<Item> Items => Inventory.Items;
 
     /// <summary>Shortcut for <c>Inventory.CurrentItem</c>; null when nothing is held.</summary>
     public Item? CurrentItem => Inventory.CurrentItem;
+
+    public bool TryGetCurrentFirearm(out Firearm firearm, out FirearmSnapshot state) =>
+        Inventory.TryGetCurrentFirearm(out firearm, out state);
 
     /// <summary>Shortcut for <c>Effects.TryEnable(effect)</c>.</summary>
     public bool TryEnableEffect(EffectType effect, float duration = 0) => Effects.TryEnable(effect, duration);

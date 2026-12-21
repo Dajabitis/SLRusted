@@ -7,7 +7,10 @@ internal sealed class EmbeddedScopeSnapshot
 {
     internal const int MaxPluginEntries = 128;
     internal const int MaxEntryBytes = 256 * 1024 * 1024;
-    internal sealed record Refusal(string Path, string Reason);
+    internal sealed record Refusal(string Path, string Reason)
+    {
+        internal string? ValidatedPluginId { get; init; }
+    }
 
     internal sealed class Entry
     {
@@ -62,6 +65,7 @@ internal sealed class EmbeddedScopeSnapshot
         int pluginBytes = MaxEntryBytes;
         foreach (var path in Scan(plugins, MaxPluginEntries))
         {
+            string? validatedPluginId = null;
             try
             {
                 var image = ReadStableLeaf(path, plugins, pluginBytes);
@@ -69,6 +73,7 @@ internal sealed class EmbeddedScopeSnapshot
                 var manifest = EmbeddedManifestReader.Read(pe, Path.GetFileName(path));
                 if (manifest is null)
                     continue; // absent: not a discoverable flat package.
+                validatedPluginId = manifest.Id;
                 if (manifest.SharedAssemblies is { Length: > 0 })
                     throw new InvalidDataException("A flat embedded plugin cannot declare shared assemblies.");
                 result.Add(new Entry(path, manifest, image));
@@ -77,7 +82,7 @@ internal sealed class EmbeddedScopeSnapshot
             catch (Exception error) when (error is InvalidDataException or IOException
                                           or UnauthorizedAccessException or ArgumentException)
             {
-                rejected.Add(new Refusal(path,error.Message));
+                rejected.Add(new Refusal(path,error.Message) { ValidatedPluginId = validatedPluginId });
             }
         }
         return new CaptureResult(result, dependencies, rejected);

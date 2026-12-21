@@ -30,10 +30,13 @@ internal static unsafe class PickupContracts
         const nint token = 611;
         ManagedEventOwner.Attach(token, host);
         TextWriter previous = Console.Out;
+        TextWriter previousError = Console.Error;
         using var output = new StringWriter();
+        using var diagnostics = new StringWriter();
         try
         {
             Console.SetOut(output);
+            Console.SetError(diagnostics);
             Load("z-last", typeof(InheritedPickupProbe));
             Load("h-hidden", typeof(HiddenPickupProbe));
             Load("a-fails", typeof(ThrowingPickupProbe));
@@ -52,7 +55,8 @@ internal static unsafe class PickupContracts
             x = payload; x.Reason = 10; Reject(x);
             x = payload; x.Cause = -1; Reject(x);
             x = payload; x.Cause = 5; Reject(x);
-            Require(output.ToString().Length == 0 && costs.Count == 0 && errors.Count == 0, "Invalid pickup entered a plugin.");
+            Require(output.ToString().Length == 0 && diagnostics.ToString().Length == 0 && costs.Count == 0 && errors.Count == 0,
+                "Invalid pickup entered a plugin.");
             Require(notify(token, &payload) == 0, "An accepted pickup must not require complete ADS identity.");
             string suffix = "0,0,-3,0,65535,25,61,1,3";
             string[] lines = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
@@ -60,13 +64,19 @@ internal static unsafe class PickupContracts
                 "z-last:key:" + suffix, "z-last:typed:" + suffix }),
                 "Pickup payload, priority order, unsubscribed owner or typed dispatch changed.");
             Require(costs.SequenceEqual(new[] { "a-fails:item_picked_up", "z-last:item_picked_up" }) &&
-                errors.SequenceEqual(new[] { "a-fails:item_picked_up:expected pickup failure" }), "Neighbor delivery or per-owner accounting changed.");
+                errors.Count == 0, "Neighbor delivery or per-owner accounting changed.");
+            string[] reports = diagnostics.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+                .Where(line => line.StartsWith("[SLForge:", StringComparison.Ordinal)).ToArray();
+            Require(reports.Length == 1 && reports[0].StartsWith(
+                "[SLForge:a-fails] ERROR: ItemPickedUp handler failed: System.InvalidOperationException: expected pickup failure",
+                StringComparison.Ordinal), "The typed subscriber failure was lost, duplicated, or attributed incorrectly.");
 
             void Reject(Pickup bad) => Require(notify(token, &bad) == 1, "Rejected pickup field was accepted.");
         }
         finally
         {
             Console.SetOut(previous);
+            Console.SetError(previousError);
             Require(ManagedEventOwner.Retire(token) == GameOwnerStatus.Ok, "Pickup owner did not retire.");
             for (int i = loaded.Count - 1; i >= 0; i--) host.Plugins.Unload(loaded[i]);
         }

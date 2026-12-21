@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.ExceptionServices;
 using SLForge.Host.Game;
+using SLForge.Host.Loader;
 
 namespace SLForge.Greenfield.Game;
 
@@ -21,6 +22,7 @@ internal sealed class ManagedEventOwner
     private readonly GameHost? installedHost;
     private readonly NativePluginCost? costs;
     private readonly GameRouteOptions routes;
+    private Func<string, PluginImageSource>? configuredPackageRecapture;
     private bool starting;
     private bool startedEmpty;
     private bool stopping;
@@ -130,6 +132,18 @@ internal sealed class ManagedEventOwner
         return GameOwnerStatus.Ok;
     }
 
+    internal static GameOwnerStatus EnterPluginLifecycle(nint token, out ManagedEventOwner? owner, out GameHost? host)
+    {
+        host = null;
+        GameOwnerStatus status = Lookup(token, out owner);
+        if (status != GameOwnerStatus.Ok) return status;
+        if (owner!.installedHost is not { } installed) return GameOwnerStatus.UnknownOwner;
+        if (owner.depth != 0 || !owner.ReadyForEvents) return GameOwnerStatus.BusyRetiring;
+        owner.depth = 1;
+        host = installed;
+        return GameOwnerStatus.Ok;
+    }
+
     internal bool TrySealEmptyRoster() =>
         startedEmpty && depth == 0 && installedHost is not null && ReadyForEvents && installedHost.Plugins.TrySealEmptyRoster();
 
@@ -140,7 +154,13 @@ internal sealed class ManagedEventOwner
         return costs.Bind(costToken, sink);
     }
 
-    internal int CompleteStart()
+    internal PluginImageSource RecaptureConfiguredPackage(string id)
+    {
+        if (configuredPackageRecapture is null) throw new InvalidOperationException("No configured package origin is available.");
+        return configuredPackageRecapture(id);
+    }
+
+    internal int CompleteStart(Func<string, PluginImageSource>? recaptureConfiguredPackage = null)
     {
         if (!starting || closing || installedHost is null) throw new InvalidOperationException("Host startup was interrupted.");
         if (installedHost.Plugins.HasPendingRetirements)
@@ -148,12 +168,14 @@ internal sealed class ManagedEventOwner
         using var active = installedHost.Plugins.EnterCallbacks();
         int count = active.Count;
         startedEmpty = count == 0;
+        configuredPackageRecapture = startedEmpty ? null : recaptureConfiguredPackage;
         starting = false;
         return count;
     }
 
     internal void AbortStart()
     {
+        configuredPackageRecapture = null;
         starting = false;
         closing = true;
     }
@@ -201,6 +223,7 @@ internal sealed class ManagedEventOwner
             owner.EventInterest?.Detach();
             host.RevokeNativeReads();
             owner.costs!.Revoke();
+            owner.configuredPackageRecapture = null;
             Remove(token);
             return GameOwnerStatus.Ok;
         }

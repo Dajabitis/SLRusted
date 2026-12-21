@@ -15,6 +15,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
     private readonly Type entryType;
     private readonly NativeGameServices? nativeServices;
     private readonly GameEventInterest? interest;
+    private readonly ManagedServiceRegistry.Scope services;
     private Plugin? plugin;
     private bool retirementStarted;
     private bool managedCleanupFinished;
@@ -23,27 +24,30 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
     private bool enteredEnable;
     private bool enabled;
 
-    private ManagedNotificationSession(PluginGeneration owner, Type entryType, NativeGameServices? nativeServices, GameEventInterest? interest)
+    private ManagedNotificationSession(PluginGeneration owner, Type entryType, NativeGameServices? nativeServices,
+        GameEventInterest? interest, ManagedServiceRegistry registry)
     {
         this.interest = interest;
         this.owner = owner;
         this.entryType = entryType;
         this.nativeServices = nativeServices;
+        services = registry.Bind(owner);
     }
 
     public bool IsRetired => managedCleanupFinished && !nativeResourcesUnconfirmed && (!interestNeedsRetry || interest!.IsSynchronized);
 
-    public static IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType) => Bind(generation, entryType, null, null);
+    public static IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType) =>
+        Bind(generation, entryType, null, null, new ManagedServiceRegistry());
 
     internal static unsafe IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType,
-        NativeGameServices? nativeServices, GameEventInterest? interest)
+        NativeGameServices? nativeServices, GameEventInterest? interest, ManagedServiceRegistry registry)
     {
         if (Volatile.Read(ref SlForgeGame.ApiReady) != 0 || SlForgeNative.Call != null || SlForgeNative.Drain != null)
             throw new InvalidOperationException("This session cannot own native game or service registrations.");
         if (!typeof(Plugin).IsAssignableFrom(entryType) || entryType.IsAbstract ||
             entryType.ContainsGenericParameters || entryType.GetConstructor(Type.EmptyTypes) is null)
             throw new InvalidDataException("A concrete SDK plugin with a public parameterless constructor is required.");
-        return new ManagedNotificationSession(generation, entryType, nativeServices, interest);
+        return new ManagedNotificationSession(generation, entryType, nativeServices, interest, registry);
     }
 
     public Plugin Enable()
@@ -60,10 +64,12 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
                 plugin.DataDirectory = storage.Data;
             }
             plugin.Attach(new ManagedContext(plugin, nativeServices?.ForGeneration(plugin.LifetimeToken) ?? default,
-                nativeServices?.ForGenerationReads(plugin.LifetimeToken, owner) ?? default));
+                nativeServices?.ForGenerationReads(plugin.LifetimeToken, owner) ?? default, services));
             interest?.BeginEnable(plugin);
             enteredEnable = true;
-            plugin.OnEnabled();
+            services.Registering = true;
+            try { plugin.OnEnabled(); }
+            finally { services.Registering = false; }
             interest?.FinishEnable(plugin);
             enabled = true;
             return plugin;
@@ -129,6 +135,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
 
     private void CleanOwnedResources()
     {
+        services.Retire();
         SlForgeNative.RemoveHandlersTagged(owner);
         // A sweep may remove tracking without proving a native unregister. Keep that refusal across retries.
         nativeResourcesUnconfirmed |= PluginObjectTracker.DestroyTagged(owner) != 0;
@@ -145,12 +152,12 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
         plugin = null;
     }
 
-    private sealed class ManagedContext(Plugin plugin, PlayerViews views, OwnerGameReads reads) : IModuleContext
+    private sealed class ManagedContext(Plugin plugin, PlayerViews views, OwnerGameReads reads, IServiceAccess services) : IModuleContext
     {
         public PlayerViews PlayerViews => views;
         public OwnerGameReads GameReads => reads;
         public IPluginEvents Events => plugin.Events;
         public IPluginCommands Commands => plugin.Commands;
-        public IServiceAccess Services => throw new NotSupportedException("Service publication is not available in a notification-only host.");
+        public IServiceAccess Services => services;
     }
 }

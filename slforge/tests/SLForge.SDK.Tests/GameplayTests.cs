@@ -126,6 +126,8 @@ internal static unsafe partial class Program
         Expect<ArgumentException>(() => p.Effects.TrySet("MovementBoost\0", 1));
         Expect<ArgumentOutOfRangeException>(() => p.Effects.TrySet("MovementBoost", 1, float.PositiveInfinity));
         Check(p.Inventory.TryGetFirearm(17, out var gun) && gun.MagazineAmmo == 14 && gun.ChamberedAmmo == 1 && gun.IsBusy && gun.Serial == 17 && gun.Owner == p, "firearm facade");
+        Check(gun.LoadedRounds == 15 && gun.Item.TryAsFirearm(out var sameGun, out var gunState) &&
+            sameGun == gun && gunState.LoadedRounds == 15 && !gunState.IsEmpty, "single firearm snapshot includes chamber rounds");
         Check(gun.Exists && gun.Read().AttachmentCode == 0, "firearm read");
         Check(!p.Inventory.TryGetFirearm(18, out var wrongGun) && wrongGun == default &&
             !new Item(p, 18).TryAsFirearm(out wrongGun) && wrongGun == default, "no fabricated firearm");

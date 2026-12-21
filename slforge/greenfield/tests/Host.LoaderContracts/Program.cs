@@ -26,6 +26,7 @@ internal static class Program
         if (args is ["--manifest-v1-refusal"]) { PackagesContracts.ApiVersionOneIsRefusedWithClearDiagnostic(); return; }
         if (args is ["--standalone-v2-layout"]) { PackagesContracts.StandaloneV2LayoutHasSeparateDiagnostic(); return; }
         if (args is ["--manifest-duplicate-fields"]) { PackagesContracts.SidecarManifestRejectsDuplicateFields(); return; }
+        if (args is ["--reload-provenance", ..]) { ReloadProvenanceContracts.Run(args.AsSpan(1)); return; }
         if (args.Length != 0) throw new ArgumentException("Unknown loader contract selector.");
         DependencyEdgesProtectProviders();
         DeclaredIdentityIsCheckedBeforeOpening();

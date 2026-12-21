@@ -5,6 +5,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Host.LoaderContracts" />
+    <InternalsVisibleTo Include="SLForge.Host.Game" />
     <ProjectReference Include="../SLForge.Host.Loader/SLForge.Host.Loader.csproj" />
     <Compile Include="../../ManifestFormat/BoundedManifestResource.cs" Link="Manifest/BoundedManifestResource.cs" />
     <Compile Include="../../SLForge.InProcess/PluginDiscoveryPlan.cs" Link="Manifest/PluginDiscoveryPlan.cs" />

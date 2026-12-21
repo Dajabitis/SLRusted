@@ -30,15 +30,15 @@ public static unsafe partial class GameIngress
         try
         {
             byte[] scopes = new ReadOnlySpan<byte>(scopesUtf8, (int)scopeBytes).ToArray();
-            ManagedPackageBatch batch = ManagedPackageBatch.CaptureConfigured(scopes, typeof(Plugin));
+            var batch = ManagedPackageBatch.CaptureConfiguredForReload(scopes, typeof(Plugin));
             var costs = new NativePluginCost();
             host = GameHost.WithNativeReads(gameToken, services, serviceBytes, costs.Record,
                 static (id, operation, error) => LogError($"plugin '{id}', {operation}", error));
             reservation = ManagedEventOwner.BeginStart(eventToken, host, costs);
-            var refused = batch.LoadAvailable(host.Plugins);
+            var (refused, recapture) = batch.Activate(host.Plugins);
             foreach (var item in refused)
                 Log($"refused '{item.Id ?? "<unknown>"}' in '{item.Origin}': {item.Reason}");
-            int activeCount = reservation.CompleteStart();
+            int activeCount = reservation.CompleteStart(recapture);
             Log($"started: {activeCount} active, {refused.Count} refused.", information: true);
             return (int)GameOwnerStatus.Ok;
         }

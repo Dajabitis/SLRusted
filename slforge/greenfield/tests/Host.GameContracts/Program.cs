@@ -75,6 +75,11 @@ internal static unsafe partial class Program
             CommandDispatchContracts.Run();
             return;
         }
+        if (args is ["--managed-services"])
+        {
+            ManagedServiceContracts.Run();
+            return;
+        }
         if (args is ["--before-role-change-decision"])
         {
             BeforeRoleChangeContracts.Run();

@@ -9,17 +9,19 @@ public sealed record PluginStorage(string Configuration, string Data);
 
 public sealed class PluginGeneration
 {
-    internal PluginGeneration(string id, long number, PluginStorage? storage)
+    internal PluginGeneration(string id, long number, PluginStorage? storage, ImmutableArray<string> requiredIds)
     {
         Id = id;
         Number = number;
         Storage = storage;
+        RequiredIds = requiredIds;
     }
 
     public PluginStorage? Storage { get; }
 
     public string Id { get; }
     public long Number { get; }
+    public ImmutableArray<string> RequiredIds { get; }
 }
 
 /// <summary>Bind without running user code. Enable may then create the plugin and fail partway through activation.</summary>
@@ -254,7 +256,7 @@ public sealed class PluginManager<T> where T : class
             if (!ReferenceEquals(AssemblyLoadContext.GetLoadContext(entryType.Assembly), context))
                 throw new InvalidOperationException("Entry type does not belong to the supplied load context.");
             return new QualifiedPackage(
-                new Generation(new PluginGeneration(id, checked(++nextGeneration), source.Storage), context, source), entryType);
+                new Generation(new PluginGeneration(id, checked(++nextGeneration), source.Storage, source.RequiredIds), context, source), entryType);
         }
         catch (Exception failure)
         {

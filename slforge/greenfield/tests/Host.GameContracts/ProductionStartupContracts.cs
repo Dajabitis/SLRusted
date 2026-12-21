@@ -72,6 +72,17 @@ internal static unsafe class ProductionStartupContracts
                     "Invalid cost binding, replacement or cross-host acceptance.");
                 Need(get(Token, &table, tableBytes) == 0 && table.FirearmAdsChanged != null,
                     "The production start did not expose its own event table.");
+                Need(ManagedEventOwner.EnterPluginLifecycle(Token + 1, out _, out _) == GameOwnerStatus.UnknownOwner,
+                    "Lifecycle admission accepted the wrong owner.");
+                Need(ManagedEventOwner.EnterPluginLifecycle(Token, out var lifecycleOwner, out _) == GameOwnerStatus.Ok,
+                    "Installed owner lifecycle admission did not identify the correct host.");
+                try
+                {
+                    Need(lifecycleOwner!.RecaptureConfiguredPackage(Aim).DeclaredId == Aim &&
+                        ManagedEventOwner.EnterPluginLifecycle(Token, out _, out _) == GameOwnerStatus.BusyRetiring,
+                        "Startup did not capture the admitted origin or lifecycle admission was reentrant.");
+                }
+                finally { lifecycleOwner!.Exit(); }
                 var row = new Ads { Connection=17, Net=22, Player=-3, Incarnation=4, Serial=3501, ItemType=25, Aimed=1 };
                 Need(table.FirearmAdsChanged(Token, &row) == 0, "Aim-on failed.");
                 row.Aimed=0; Need(table.FirearmAdsChanged(Token, &row) == 0, "Aim-off failed.");

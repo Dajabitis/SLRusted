@@ -12,11 +12,12 @@ public sealed record ConnectionEvent(int ConnectionId)
 /// <summary>
 /// A Mirror connection is about to be registered. <see cref="Cancel"/> rejects it.
 /// </summary>
-public sealed class ConnectionOpeningEvent
+public sealed class ConnectionOpeningEvent : ICancellableEvent
 {
     /// <summary>Proposed connection ID (non-negative).</summary>
     public int ConnectionId { get; }
     public bool IsCancelled { get; private set; }
+    public bool IsAllowed { get => !IsCancelled; set { if (!value) Cancel(); } }
 
     public ConnectionOpeningEvent(int connectionId, bool cancelled = false)
     {
