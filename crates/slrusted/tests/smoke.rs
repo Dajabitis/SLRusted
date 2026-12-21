@@ -315,7 +315,7 @@ fn voice_and_transmitter_position_are_relayed_over_udp() {
 
 #[test]
 fn client_reloads_the_facility_three_times_on_the_same_connection() {
-    exercise_round_reloads(None);
+    exercise_round_reloads(None, None);
 }
 
 #[test]
@@ -323,9 +323,14 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
 fn installed_round_post_events_keep_successful_rebuild_order() {
     let path = |key| std::path::PathBuf::from(std::env::var_os(key).expect(key));
     assert!(path("SLRUSTED_TEST_DATA").is_dir());
-    let case = std::env::var("SLFORGE_ROUND_POST_CASE").expect("named, green or green-off");
+    let case = std::env::var("SLFORGE_ROUND_POST_CASE").expect("named, green, green-off, named-request-auto or named-request-admin");
+    let request_automatic = match case.as_str() {
+        "named-request-auto" => Some(true),
+        "named-request-admin" => Some(false),
+        _ => None,
+    };
     let (backend, delivers) = match case.as_str() {
-        "named" => ("named", true),
+        "named" | "named-request-auto" | "named-request-admin" => ("named", true),
         "green" => ("greenfield", true),
         "green-off" => ("greenfield", false),
         _ => panic!("unknown round witness case"),
@@ -344,19 +349,32 @@ fn installed_round_post_events_keep_successful_rebuild_order() {
         "enabled = true\nmode = \"managed-only\"\nmanaged_backend = \"{backend}\"\nhost = {}\nnethost = {}\nplugins = {}\n",
         quoted("SLFORGE_ROUND_POST_HOST"), quoted("SLFORGE_NETHOST"), quoted("SLFORGE_ROUND_POST_PLUGINS"),
     );
-    exercise_round_reloads(Some((&config, &server_log)));
+    exercise_round_reloads(Some((&config, &server_log)), request_automatic);
     let rows = std::fs::read_to_string(&log).unwrap();
-    let expected = if delivers {
+    let expected = if let Some(automatic) = request_automatic {
+        let native = std::fs::read_to_string(&server_log).unwrap();
+        let costs: Vec<_> = native.lines().filter(|line|
+            line.contains("SLForge cost witness.local.round-post/round_restart_requested:")).collect();
+        assert_eq!(costs.len(), 1, "{native}");
+        assert!(costs[0].contains("calls=1 ") && costs[0].ends_with("rejected=0 dropped=0"), "{native}");
+        if automatic {
+            "enable\ntyped;29;1\ntyped;30;1\ntyped;62;1\ntyped;63;-\ndisable\n"
+        } else {
+            assert_eq!(native.lines().filter(|line| line.contains("Round restart forced.")).count(), 1,
+                "the real administrative command must execute once");
+            "enable\ntyped;62;0\ntyped;63;-\ndisable\n"
+        }
+    } else if delivers {
         "enable\ntyped;29;1\ntyped;30;1\ntyped;63;-\ntyped;29;1\ndisable\n"
     } else { "enable\ndisable\n" };
     assert_eq!(rows, expected, "exact managed order, payload and closed generation");
-    println!("ROUND_POST_RESULT case={case} scenes=2 committed_restarts=1 callback_rows={}", if delivers {4} else {0});
+    println!("ROUND_POST_RESULT case={case} scenes=2 committed_restarts=1 callback_rows={}", match request_automatic { Some(true) => 4, Some(false) => 2, None if delivers => 4, None => 0 });
 }
 
 #[path = "support/player_leaving_witness.rs"]
 mod player_leaving_witness;
 
-fn exercise_round_reloads(witness: Option<(&str, &Path)>) {
+fn exercise_round_reloads(witness: Option<(&str, &Path)>, request_automatic: Option<bool>) {
     use std::io::Write;
 
     use mirror_proto::function_hash;
@@ -369,6 +387,7 @@ fn exercise_round_reloads(witness: Option<(&str, &Path)>) {
         return;
     }
     let slots = if witness.is_some() { 2 } else { 4 };
+    let need_class_ds = match request_automatic { Some(true) => 1, Some(false) => 0, None => slots };
     let extra = witness.map_or("enabled = false\n", |(config, _)| config);
     let config = format!(
         "[gameplay]\nend_round_on_one_player = true\nauto_round_restart_time = 5\n[central_server]\nlisting = false\nrefresh_keys = false\n[metrics]\nenabled = false\n[slforge]\n{extra}",
@@ -395,7 +414,9 @@ fn exercise_round_reloads(witness: Option<(&str, &Path)>) {
         batch.take_batch().unwrap()
     };
 
-    while Instant::now() < deadline && (class_ds < slots || completed_scenes < slots) {
+    while Instant::now() < deadline
+        && (class_ds < need_class_ds || players.len() < slots || completed_scenes < slots)
+    {
         client.poll().unwrap();
         while let Some(event) = client.host.poll_event() {
             let data = match event {
@@ -438,7 +459,8 @@ fn exercise_round_reloads(witness: Option<(&str, &Path)>) {
                     seeds += 1;
                     assert_eq!(NetworkReader::new(payload).read_i32().unwrap(), 12345);
                 } else if id == restart_id {
-                    assert!(dimmed && !restart);
+                    assert_eq!(dimmed, request_automatic != Some(false));
+                    assert!(!restart);
                     assert_eq!(payload, [0]); // 15.0 RoundRestartType.RegularRestart, no extra data.
                     restart = true;
                 } else if id == role_sync {
@@ -477,9 +499,16 @@ fn exercise_round_reloads(witness: Option<(&str, &Path)>) {
                             assert!(spawn.net_id > *previous, "new scene gets fresh identities");
                         }
                         players.push(spawn.net_id);
-                        let stdin = server.0.stdin.as_mut().unwrap();
-                        writeln!(stdin, "forcestart").unwrap();
-                        stdin.flush().unwrap();
+                        let cmd = match (request_automatic, players.len()) {
+                            (Some(false), 1) => Some("roundrestart"),
+                            (Some(true), 1) | (None, _) => Some("forcestart"),
+                            _ => None,
+                        };
+                        if let Some(cmd) = cmd {
+                            let stdin = server.0.stdin.as_mut().unwrap();
+                            writeln!(stdin, "{cmd}").unwrap();
+                            stdin.flush().unwrap();
+                        }
                     }
                     Some(Message::Rpc(call))
                         if call.function_hash == function_hash(round_end::SHOW) =>
@@ -510,9 +539,34 @@ fn exercise_round_reloads(witness: Option<(&str, &Path)>) {
         client.flush().unwrap();
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!((scenes, seeds, players.len(), class_ds), (slots, slots, slots, slots));
+    assert_eq!((scenes, seeds, players.len(), class_ds), (slots, slots, slots, need_class_ds));
     assert_eq!(reloads, slots - 1);
     assert_eq!(completed_scenes, slots, "every scene needs its own completion");
+    if request_automatic.is_some() {
+        let managed_log = std::path::PathBuf::from(
+            std::env::var_os("SLFORGE_ROUND_POST_LOG").expect("managed log"),
+        );
+        let server_log = witness.expect("request witness").1;
+        let mut wait_for_row = |path: &Path, marker: &str| {
+            let until = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < until {
+                if std::fs::read_to_string(path)
+                    .is_ok_and(|text| text.lines().any(|line| line.contains(marker)))
+                {
+                    return;
+                }
+                client.poll().unwrap();
+                client.flush().unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("missing {marker} in {}", path.display());
+        };
+        wait_for_row(&managed_log, "typed;63;-");
+        let stdin = server.0.stdin.as_mut().unwrap();
+        writeln!(stdin, "slforge costs").unwrap();
+        stdin.flush().unwrap();
+        wait_for_row(server_log, "SLForge cost witness.local.round-post/round_restart_requested:");
+    }
     let stdin = server.0.stdin.as_mut().unwrap();
     writeln!(stdin, "quit").unwrap();
     stdin.flush().unwrap();

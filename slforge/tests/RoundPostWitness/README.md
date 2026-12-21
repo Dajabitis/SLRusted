@@ -24,3 +24,18 @@ same protocol/control but has no managed event rows. The paired test does not
 prove request-only or failed-build silence or exact per-generation costs. The
 existing Session native pre-lobby order witness is separate; keep its selectors
 and qualify installed failure separately. No forced callback/bus injection.
+
+## Named round restart request, #62
+
+Two separate local cases reuse the exact same loopback smoke selector above:
+`SLFORGE_ROUND_POST_CASE=named-request-auto` or `named-request-admin`. Copy
+`request-plugin.json` to `plugin.json` beside the pinned RoundPostWitness DLL
+in the empty test plugin root. Keep Greenfield flags off. Auto uses the actual
+one-player round end and restart timer; admin sends the actual local
+`roundrestart` operator command exactly once before a round begins. Both
+require two fully built scenes on one offline loopback connection with fresh
+local player NetIds, one request (automatic `1` or admin `0`), one subsequent
+`RoundRestarted`, the exact typed ordering, and one nonrejected/non-dropped
+request cost. Setup/offline control is the same as the standard round suite.
+These cases do not assert failed-build silence, Greenfield support, or original
+client verification.
