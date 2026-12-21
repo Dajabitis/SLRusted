@@ -63,9 +63,9 @@ internal static unsafe partial class EmptyRosterContracts
                 }), "Only subscribed fixture charged with exact route labels");
 
             host.Plugins.Reload("fixture-active", active);
-            Check(ReadFacilityPropWitness(host).Length == 0, "Reloaded subscriber must not inherit the previous trace");
+            Check(ReadFacilityPropWitness(host).Rows.Length == 0, "Reloaded subscriber must not inherit the previous trace");
             Check(Audio(uint.MaxValue) == NotificationStatus.Ok &&
-                ReadFacilityPropWitness(host).SequenceEqual(new[] { "audio;4294967295" }) &&
+                ReadFacilityPropWitness(host).Rows.SequenceEqual(new[] { "audio;4294967295" }) &&
                 costs.Count == 5 && costs[^1] == "fixture-active:audio_log_playback_started",
                 "New CLR plugin generation receives the new entity without replay or duplicate cost");
 
@@ -93,7 +93,10 @@ internal static unsafe partial class EmptyRosterContracts
     }
 }
 
-public sealed class FacilityPropCodecIdleProbe : Plugin { }
+public sealed class FacilityPropCodecIdleProbe : Plugin
+{
+    public override void OnEnabled() { }
+}
 
 public sealed class FacilityPropCodecProbe : Plugin
 {
