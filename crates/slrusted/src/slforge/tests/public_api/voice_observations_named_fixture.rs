@@ -76,7 +76,7 @@ fn proximity_frame(player_id: i32) -> Vec<u8> {
 
 fn mute_sync_bytes(f: &mut Harness) -> Vec<u8> {
     let mut flags = Vec::new();
-    f.server.broadcast(f.now, |_| vec![]);
+    f.server.flush(f.now);
     while let Some(packet) = f.server.poll_transmit() {
         if packet.conn != PLAYER {
             continue;
@@ -250,7 +250,7 @@ fn confirmed_local_relay(f: &mut Harness, listener: ConnectionId, speaker_id: i3
     let payload = proximity_frame(speaker_id);
     assert!(f.session.on_voice(PLAYER, &payload, &f.players, &mut f.server, f.now,
         |conn| conn == PLAYER || conn == listener));
-    f.server.broadcast(f.now, |_| vec![]);
+    f.server.flush(f.now);
     let mut heard = Vec::new();
     while let Some(packet) = f.server.poll_transmit() {
         if packet.conn != listener {
