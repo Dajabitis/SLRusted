@@ -44,7 +44,7 @@ try {
         $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE "plugins/$id"
         New-Item -ItemType Directory -Path $plugin | Out-Null
         Copy-Item -LiteralPath 'slforge/tests/PooledMarkerProbe/bin/Release/net8.0/PooledMarkerProbe.dll' -Destination $plugin
-        $manifest = @{id=$id; entryAssembly='PooledMarkerProbe.dll'; entryType=$entries[$id]; apiVersion=1} | ConvertTo-Json -Compress
+        $manifest = @{id=$id; entryAssembly='PooledMarkerProbe.dll'; entryType=$entries[$id]; apiVersion=2} | ConvertTo-Json -Compress
         [IO.File]::WriteAllText((Join-Path $plugin 'plugin.json'), $manifest)
     }
     Write-Output "Managed fixture: $env:SLFORGE_PUBLIC_API_FIXTURE"

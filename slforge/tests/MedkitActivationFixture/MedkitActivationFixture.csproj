@@ -11,6 +11,6 @@
     <MakeDir Directories="$(TargetDir)cases/%(MedkitCase.Identity)" />
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(TargetDir)cases/%(MedkitCase.Identity)" />
     <WriteLinesToFile File="$(TargetDir)cases/%(MedkitCase.Identity)/plugin.json" Overwrite="true"
-      Lines='{ "id":"%(MedkitCase.Identity)", "entryAssembly":"$(TargetFileName)", "entryType":"MedkitActivationFixture", "apiVersion":1 }' />
+      Lines='{ "id":"%(MedkitCase.Identity)", "entryAssembly":"$(TargetFileName)", "entryType":"MedkitActivationFixture", "apiVersion":2 }' />
   </Target>
 </Project>

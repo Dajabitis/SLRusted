@@ -67,7 +67,7 @@ try {
         $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE "plugins/$id"
         New-Item -ItemType Directory -Path $plugin | Out-Null
         Copy-Item -LiteralPath 'slforge/tests/FireLightProbe/bin/Release/net8.0/FireLightProbe.dll' -Destination $plugin
-        $manifest = @{id=$id; entryAssembly='FireLightProbe.dll'; entryType=$entries[$id]; apiVersion=1} | ConvertTo-Json -Compress
+        $manifest = @{id=$id; entryAssembly='FireLightProbe.dll'; entryType=$entries[$id]; apiVersion=2} | ConvertTo-Json -Compress
         $manifestName = if ($id -eq 'stationary-puddle-probe') { 'plugin.pending.json' } else { 'plugin.json' }
         [IO.File]::WriteAllText((Join-Path $plugin $manifestName), $manifest)
     }

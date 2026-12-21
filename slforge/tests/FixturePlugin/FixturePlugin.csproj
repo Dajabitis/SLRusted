@@ -1,7 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup>
   <ItemGroup><ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" /></ItemGroup>
-  <ItemGroup>
-    <Compile Include="../../compatibility/exiled-v1/*.cs" Link="Compatibility/ExiledV1/%(Filename)%(Extension)" />
-  </ItemGroup>
 </Project>

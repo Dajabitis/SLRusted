@@ -2,7 +2,7 @@
   "id": "example.owned-scene-prop",
   "entryAssembly": "OwnedScenePropPlugin.dll",
   "entryType": "SlForge.Examples.OwnedSceneProp.OwnedScenePropPlugin",
-  "apiVersion": 1,
+  "apiVersion": 2,
   "dependencies": [],
   "sharedAssemblies": []
 }

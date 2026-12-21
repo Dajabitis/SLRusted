@@ -36,7 +36,7 @@ def run(args, image, arm, host, subscribed, pins, base_env):
             package.mkdir()
             (package / PROBE).write_bytes(image)
             (package / "plugin.json").write_text(json.dumps({
-                "id": plugin_id, "apiVersion": 1, "entryAssembly": PROBE, "entryType": entry,
+                "id": plugin_id, "apiVersion": 2, "entryAssembly": PROBE, "entryType": entry,
             }), encoding="utf-8")
     env = dict(base_env, SLFORGE_PUBLIC_API_FIXTURE=str(scope), SLRUSTED_TEST_DATA=str(args.data),
                SLFORGE_NETHOST=str(args.nethost), SLFORGE_GAMEPLAY_HOST=str(host), SLFORGE_ESCAPE_CASE=arm)

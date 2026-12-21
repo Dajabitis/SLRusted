@@ -1,1 +1,1 @@
-{"id": "witness.local.intercom-post", "apiVersion": 1, "dependencies": [], "entryAssembly": "IntercomPostWitness.dll", "entryType": "IntercomPostIdleWitness"}
+{"id": "witness.local.intercom-post", "apiVersion": 2, "dependencies": [], "entryAssembly": "IntercomPostWitness.dll", "entryType": "IntercomPostIdleWitness"}

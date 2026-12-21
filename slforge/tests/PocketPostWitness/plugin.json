@@ -1,1 +1,1 @@
-{"id": "witness.local.pocket-post", "entryAssembly": "PocketPostWitness.dll", "entryType": "PocketPostWitness", "apiVersion": 1, "dependencies": []}
+{"id": "witness.local.pocket-post", "entryAssembly": "PocketPostWitness.dll", "entryType": "PocketPostWitness", "apiVersion": 2, "dependencies": []}

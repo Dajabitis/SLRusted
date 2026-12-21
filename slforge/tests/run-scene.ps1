@@ -77,7 +77,7 @@ try {
         $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE "plugins/$id"
         New-Item -ItemType Directory -Path $plugin | Out-Null
         Copy-Item -LiteralPath 'slforge/tests/SceneProbe/bin/Release/net8.0/SceneProbe.dll' -Destination $plugin
-        $manifest = @{id=$id; entryAssembly='SceneProbe.dll'; entryType=$entries[$id]; apiVersion=1} | ConvertTo-Json -Compress
+        $manifest = @{id=$id; entryAssembly='SceneProbe.dll'; entryType=$entries[$id]; apiVersion=2} | ConvertTo-Json -Compress
         $manifestName = if ($PlayerViewProbe) { 'plugin.pending.json' } else { 'plugin.json' }
         [IO.File]::WriteAllText((Join-Path $plugin $manifestName), $manifest)
     }

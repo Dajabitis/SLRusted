@@ -1,1 +1,1 @@
-{"id": "witness.local.stock-effect", "apiVersion": 1, "dependencies": [], "entryAssembly": "StockEffectWitness.dll", "entryType": "StockEffectWitness"}
+{"id": "witness.local.stock-effect", "apiVersion": 2, "dependencies": [], "entryAssembly": "StockEffectWitness.dll", "entryType": "StockEffectWitness"}

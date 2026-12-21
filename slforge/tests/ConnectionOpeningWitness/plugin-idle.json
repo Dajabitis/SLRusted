@@ -1,1 +1,1 @@
-{"id":"witness.local.connection-opening","apiVersion":1,"entryAssembly":"ConnectionOpeningWitness.dll","entryType":"IdleConnectionOpeningWitness"}
+{"id":"witness.local.connection-opening","apiVersion":2,"entryAssembly":"ConnectionOpeningWitness.dll","entryType":"IdleConnectionOpeningWitness"}

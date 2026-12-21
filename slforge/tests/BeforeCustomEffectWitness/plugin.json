@@ -1,1 +1,1 @@
-{"id":"witness.local.before-custom-effect","apiVersion":1,"entryAssembly":"BeforeCustomEffectWitness.dll","entryType":"BeforeCustomEffectWitness"}
+{"id":"witness.local.before-custom-effect","apiVersion":2,"entryAssembly":"BeforeCustomEffectWitness.dll","entryType":"BeforeCustomEffectWitness"}

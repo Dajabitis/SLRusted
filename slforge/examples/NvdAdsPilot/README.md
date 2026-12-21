@@ -14,7 +14,7 @@ visibility, damage or permissions.
 The sample uses one explicitly opted-in, held COM-18 serial as a local stand-in
 for the original item. It does not treat every COM-18 as an NVD. Build against
 the matching .NET 8 SLForge SDK/Host and native runtime with the optional
-`HostFirearmAdsChangedV1` export; ABI22 and manifest apiVersion 1 are unchanged.
+`HostFirearmAdsChangedV1` export; ABI22 and manifest apiVersion 2 is required.
 On an older pair, a loaded plugin must not be mistaken for supported ADS.
 The original source or assets are not needed to build or test this example.
 

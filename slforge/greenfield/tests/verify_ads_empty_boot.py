@@ -30,7 +30,7 @@ def run_case(args, image, name, host, entry, crossed):
         folder = run / "plugins" / SUBSCRIBER_ID
         folder.mkdir()
         (folder / PROBE).write_bytes(image)
-        manifest = {"id": SUBSCRIBER_ID, "apiVersion": 999 if refused else 1,
+        manifest = {"id": SUBSCRIBER_ID, "apiVersion": 999 if refused else 2,
                     "entryAssembly": PROBE, "entryType": entry}
         (folder / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
     env = dict(os.environ, SLFORGE_PUBLIC_API_FIXTURE=str(run), SLRUSTED_TEST_DATA=str(args.data),

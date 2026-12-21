@@ -2,7 +2,7 @@
   "id": "example.fire-light",
   "entryAssembly": "FireLightPlugin.dll",
   "entryType": "SlForge.Examples.FireLight.FireLightPlugin",
-  "apiVersion": 1,
+  "apiVersion": 2,
   "dependencies": [],
   "sharedAssemblies": []
 }

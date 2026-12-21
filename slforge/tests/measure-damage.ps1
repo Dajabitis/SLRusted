@@ -71,7 +71,7 @@ try {
             $dir=Join-Path $env:SLFORGE_DAMAGE_FIXTURES $id
             New-Item -ItemType Directory -Path $dir -Force|Out-Null
             Copy-Item 'slforge/tests/FixturePlugin/bin/Release/net8.0/FixturePlugin.dll' $dir
-            $json=@{id=$id;entryAssembly='FixturePlugin.dll';entryType='DamageCostProbe';apiVersion=1} | ConvertTo-Json -Compress
+            $json=@{id=$id;entryAssembly='FixturePlugin.dll';entryType='DamageCostProbe';apiVersion=2} | ConvertTo-Json -Compress
             [IO.File]::WriteAllText((Join-Path $dir 'plugin.json'), $json)
         }
     }

@@ -30,8 +30,8 @@ try {
         Copy-Item 'slforge/examples/Weather.Contracts/bin/Release/net8.0/Weather.Contracts.dll' $directory -Force
         Copy-Item $sdk $directory -Force
     }
-    [IO.File]::WriteAllText((Join-Path $provider 'plugin.json'), '{"id":"example.weather","entryAssembly":"Weather.Module.dll","entryType":"Weather.Module.WeatherModule","apiVersion":1,"sharedAssemblies":["Weather.Contracts.dll","SLForge.Counter.dll"]}')
-    [IO.File]::WriteAllText((Join-Path $consumer 'plugin.json'), '{"id":"example.consumer","entryAssembly":"UnifiedPlugin.dll","entryType":"UnifiedPlugin.ExamplePlugin","apiVersion":1,"dependencies":["example.weather"],"sharedAssemblies":["Weather.Contracts.dll","SLForge.Counter.dll"]}')
+    [IO.File]::WriteAllText((Join-Path $provider 'plugin.json'), '{"id":"example.weather","entryAssembly":"Weather.Module.dll","entryType":"Weather.Module.WeatherModule","apiVersion":2,"sharedAssemblies":["Weather.Contracts.dll","SLForge.Counter.dll"]}')
+    [IO.File]::WriteAllText((Join-Path $consumer 'plugin.json'), '{"id":"example.consumer","entryAssembly":"UnifiedPlugin.dll","entryType":"UnifiedPlugin.ExamplePlugin","apiVersion":2,"dependencies":["example.weather"],"sharedAssemblies":["Weather.Contracts.dll","SLForge.Counter.dll"]}')
     $env:SLFORGE_EXAMPLE_LOG = Join-Path $root 'target/slforge-unified/example.log'
     [IO.File]::WriteAllText($env:SLFORGE_EXAMPLE_LOG, '')
     $smokeArgs = @{ PluginHost = 'slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll'; Nethost = $Nethost; PluginDirectory = $plugins; RunSeconds = 12 }
