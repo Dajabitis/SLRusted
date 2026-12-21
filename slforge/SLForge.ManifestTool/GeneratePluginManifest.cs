@@ -7,7 +7,8 @@ namespace SLForge.ManifestTool;
 
 public sealed class GeneratePluginManifest : Microsoft.Build.Utilities.Task
 {
-    private const int ApiVersion = 1;
+    // Keep in sync with SLForge.InProcess.PackageManifest.CurrentApiVersion.
+    private const int ApiVersion = 2;
     private const int MaxManifestBytes = 1024 * 1024;
     private const string Generated = "generated";
     private const string ManualCopy = "manual-copy";
@@ -143,7 +144,7 @@ public sealed class GeneratePluginManifest : Microsoft.Build.Utilities.Task
             ?? throw new InvalidDataException("Empty plugin.json.");
         ValidateFields(manifest.Id, manifest.Dependencies ?? [], manifest.SharedAssemblies ?? []);
         if (manifest.ApiVersion != ApiVersion)
-            throw new InvalidDataException("plugin.json must have apiVersion 1.");
+            throw new InvalidDataException($"plugin.json must have apiVersion {ApiVersion}; recompile the plugin against the current SLForge SDK.");
         if (!IsDllName(manifest.EntryAssembly) ||
             !string.Equals(manifest.EntryAssembly, TargetFileName, StringComparison.Ordinal))
             throw new InvalidDataException($"plugin.json entryAssembly must equal the emitted TargetFileName '{TargetFileName}'.");

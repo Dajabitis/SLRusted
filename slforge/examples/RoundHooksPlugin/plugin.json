@@ -2,7 +2,7 @@
   "id": "example.roundhooks",
   "entryAssembly": "RoundHooksPlugin.dll",
   "entryType": "RoundHooksPlugin",
-  "apiVersion": 1,
+  "apiVersion": 2,
   "dependencies": [],
   "sharedAssemblies": []
 }

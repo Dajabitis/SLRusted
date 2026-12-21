@@ -2,7 +2,7 @@
   "id": "example.medkit-refill",
   "entryAssembly": "MedkitRefillPlugin.dll",
   "entryType": "SlForge.Examples.MedkitRefill.MedkitRefillPlugin",
-  "apiVersion": 1,
+  "apiVersion": 2,
   "dependencies": [],
   "sharedAssemblies": []
 }

@@ -102,8 +102,10 @@ public sealed class ManagedPackageBatch
             var claim = new PluginDiscoveryPlan.Candidate(directory, manifest, PluginDiscoveryPlan.Layout.LegacySidecarDirectory);
             try
             {
-                if (manifest.ApiVersion != 1 || !PackageManifest.IsDllName(manifest.EntryAssembly) || manifest.SharedAssemblies is { Length: > 0 })
-                    throw new InvalidDataException("This managed package has an unsupported entry, API version or shared assembly requirement.");
+                if (!PackageManifest.IsDllName(manifest.EntryAssembly) || manifest.SharedAssemblies is { Length: > 0 })
+                    throw new InvalidDataException("This managed package has an unsupported entry or shared assembly requirement.");
+                if (manifest.ApiVersion != PackageManifest.CurrentApiVersion)
+                    throw new InvalidDataException(PackageManifest.ApiVersionRefusal(manifest.ApiVersion));
                 var extra = Directory.EnumerateFileSystemEntries(directory).FirstOrDefault(path =>
                     !names.Equals(Path.GetFileName(path), LegacyPackages.ManifestLeaf) && !names.Equals(Path.GetFileName(path), manifest.EntryAssembly));
                 if (extra is not null) throw new InvalidDataException("Legacy package has additional files and needs its original provider.");

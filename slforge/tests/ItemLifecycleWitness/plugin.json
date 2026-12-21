@@ -1,1 +1,1 @@
-{"id": "witness.local.item-lifecycle-post", "entryAssembly": "ItemLifecycleWitness.dll", "entryType": "ItemLifecycleWitness", "apiVersion": 1, "dependencies": []}
+{"id": "witness.local.item-lifecycle-post", "entryAssembly": "ItemLifecycleWitness.dll", "entryType": "ItemLifecycleWitness", "apiVersion": 2, "dependencies": []}

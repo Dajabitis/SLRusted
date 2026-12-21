@@ -1,1 +1,1 @@
-{"id":"witness.local.scp914-post","entryAssembly":"Scp914PostWitness.dll","entryType":"Scp914PostIdleWitness","apiVersion":1,"dependencies":[]}
+{"id":"witness.local.scp914-post","entryAssembly":"Scp914PostWitness.dll","entryType":"Scp914PostIdleWitness","apiVersion": 2,"dependencies":[]}

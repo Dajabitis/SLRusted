@@ -2,7 +2,7 @@
   "id": "example.pooled-marker",
   "entryAssembly": "PooledMarkerPlugin.dll",
   "entryType": "SlForge.Examples.PooledMarker.PooledMarkerPlugin",
-  "apiVersion": 1,
+  "apiVersion": 2,
   "dependencies": [],
   "sharedAssemblies": []
 }

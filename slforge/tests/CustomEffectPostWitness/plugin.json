@@ -1,1 +1,1 @@
-{"id": "witness.local.custom-effect-post", "apiVersion": 1, "dependencies": [], "entryAssembly": "CustomEffectPostWitness.dll", "entryType": "CustomEffectPostWitness"}
+{"id": "witness.local.custom-effect-post", "apiVersion": 2, "dependencies": [], "entryAssembly": "CustomEffectPostWitness.dll", "entryType": "CustomEffectPostWitness"}

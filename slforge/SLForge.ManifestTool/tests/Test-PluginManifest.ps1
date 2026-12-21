@@ -121,7 +121,7 @@ try {
         $file = Manifest-Of $Dir
         $row = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
         if ($row.entryAssembly -cne $Assembly -or $row.entryType -cne $Type -or $row.id -cne $Id -or
-            $row.apiVersion -ne 1 -or $null -eq $row.dependencies -or $null -eq $row.sharedAssemblies -or
+            $row.apiVersion -ne 2 -or $null -eq $row.dependencies -or $null -eq $row.sharedAssemblies -or
             $row.dependencies.Count -ne $DepCount -or $row.sharedAssemblies.Count -ne $SharedCount -or
             -not (Test-Path -LiteralPath (Join-Path $Dir $row.entryAssembly) -PathType Leaf)) {
             throw "Unexpected manifest or missing DLL in $Dir."

@@ -20,9 +20,9 @@ public static class LegacyPackages
         string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         byte[] manifestBytes = ReadPinnedLeaf(root, ManifestLeaf, MaxManifestBytes, manifestSha256);
         Manifest manifest = Parse(manifestBytes);
-        if (manifest.ApiVersion != 1 || !PackageManifest.IsDllName(manifest.EntryAssembly) ||
+        if (manifest.ApiVersion != SLForge.InProcess.PackageManifest.CurrentApiVersion || !PackageManifest.IsDllName(manifest.EntryAssembly) ||
             manifest.Dependencies is { Length: > 0 } || manifest.SharedAssemblies is { Length: > 0 })
-            throw new InvalidDataException("Expected a standalone external manifest with one entry DLL.");
+            throw new InvalidDataException(PackageManifest.ApiVersionRefusal(manifest.ApiVersion));
 
         byte[] image = ReadPinnedLeaf(root, manifest.EntryAssembly, EmbeddedManifestReader.MaxImageBytes, entrySha256);
         return Bind(manifest, image, EmbeddedAssemblyPlan.ReadTrustedContracts(pluginContract.Assembly), pluginContract, EmbeddedManifestPolicy.Reject);

@@ -44,7 +44,7 @@ public abstract class EmbeddedManifestTask : Microsoft.Build.Utilities.Task
         var payload = JsonSerializer.SerializeToUtf8Bytes(new
         {
             id = PluginId, entryAssembly = TargetFileName, entryType = EntryType,
-            apiVersion = 1, dependencies, sharedAssemblies = Array.Empty<string>(),
+            apiVersion = 2, dependencies, sharedAssemblies = Array.Empty<string>(),
         });
         if (payload.Length > BoundedManifestResource.MaxManifestBytes)
             throw new InvalidDataException("Generated embedded manifest exceeds the resource limit.");
