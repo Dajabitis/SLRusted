@@ -14,7 +14,16 @@ internal static class Program
         if (args is ["--qualification-boundary"]) { ReloadSeparatesQualificationFromRetirement(); return; }
         if (args is ["--context-custody"]) { AContextCannotBeClaimedTwice(); return; }
         if (args is ["--retired-instance-lease"]) { PendingRetirementDropsOnlyThePublishedInstanceLease(); return; }
+        if (args is ["--context-custody-cross-manager"]) { LoaderHardeningContracts.ProcessWideContextCustody(); return; }
+        if (args is ["--invalid-context"]) { LoaderHardeningContracts.InvalidContextRejectedBeforeClaim(); return; }
+        if (args is ["--owner-thread"]) { LoaderHardeningContracts.OwnerThreadEnforcement(); return; }
+        if (args is ["--sealed-discovery"]) { LoaderHardeningContracts.SealedRosterRejectsDiscoveredBeforeOpen(); return; }
+        if (args is ["--reentrant-discovery"]) { LoaderHardeningContracts.ReentrantDiscoveryKeepsQualificationPrecedence(); return; }
+        if (args is ["--rollback-source-failure"]) { LoaderHardeningContracts.RollbackSourceFailureIsReported(); return; }
+        if (args is ["--acknowledged-retirement-fault"]) { LoaderHardeningContracts.PreviousRetirementFaultAfterAcknowledgementRestoresFreshGeneration(); return; }
+        if (args is ["--installation-scope"]) { PackagesContracts.InstallationScopeMissingFieldsAreRejected(); return; }
         if (args.Length != 0) throw new ArgumentException("Unknown loader contract selector.");
+        DependencyEdgesProtectProviders();
         DeclaredIdentityIsCheckedBeforeOpening();
         ResolutionFailureReleasesTheOpenedContext();
         UnconfirmedRetirementNeverEnablesTheReplacement();
@@ -24,6 +33,14 @@ internal static class Program
         AContextCannotBeClaimedTwice();
         CollectibleContextIsReleasedOnlyWithoutOutsideReferences();
         PendingRetirementDropsOnlyThePublishedInstanceLease();
+        LoaderHardeningContracts.ProcessWideContextCustody();
+        LoaderHardeningContracts.InvalidContextRejectedBeforeClaim();
+        LoaderHardeningContracts.OwnerThreadEnforcement();
+        LoaderHardeningContracts.SealedRosterRejectsDiscoveredBeforeOpen();
+        LoaderHardeningContracts.ReentrantDiscoveryKeepsQualificationPrecedence();
+        LoaderHardeningContracts.RollbackSourceFailureIsReported();
+        LoaderHardeningContracts.PreviousRetirementFaultAfterAcknowledgementRestoresFreshGeneration();
+        PackagesContracts.InstallationScopeMissingFieldsAreRejected();
     }
 
     private static void DependencyEdgesProtectProviders()
@@ -82,6 +99,7 @@ internal static class Program
         using (var view = loader.EnterCallbacks())
             Require(view.Count == 1 && view[0].Owner.Id == "neighbor", "Old edges or unrelated generations changed.");
         loader.Unload("neighbor");
+        Console.WriteLine("PASS: dependency edges protect providers across active, pending and reload transitions");
 
         static void Reject(Action action, string reason)
         {
@@ -537,28 +555,29 @@ internal static class Program
         return !context.IsAlive;
     }
 
-    private static AssemblyLoadContext NewContext(string name, Action unloading)
+    internal static AssemblyLoadContext NewContext(string name, Action unloading)
     {
         var context = new AssemblyLoadContext(name, isCollectible: true);
         context.Unloading += _ => unloading();
         return context;
     }
 
-    private static Type ResolveProbe(AssemblyLoadContext context) =>
+    internal static Type ResolveProbe(AssemblyLoadContext context) =>
         context.LoadFromAssemblyPath(typeof(Program).Assembly.Location).GetType(typeof(Program).FullName!, throwOnError: true)!;
 
-    private static void Require(bool condition, string message)
+    internal static void Require(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
     }
 
-    private sealed class ProbeSession : IPluginSession<object>
+    internal sealed class ProbeSession : IPluginSession<object>
     {
         internal int Enables { get; private set; }
         internal int Retires { get; private set; }
         private bool retired;
         internal Exception? RetirementProbeFailure { get; set; }
         internal Exception? RetirementFailure { get; set; }
+        internal bool AcknowledgeDuringRetire { get; set; }
         public bool IsRetired
         {
             get => RetirementProbeFailure is { } failure ? throw failure : retired;
@@ -568,6 +587,7 @@ internal static class Program
         public void Retire()
         {
             Retires++;
+            if (AcknowledgeDuringRetire) retired = true;
             if (RetirementFailure is { } failure) throw failure;
         }
     }

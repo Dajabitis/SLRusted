@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="SLForge.Host.Packages" />
+    <InternalsVisibleTo Include="Host.LoaderContracts" />
   </ItemGroup>
 </Project>

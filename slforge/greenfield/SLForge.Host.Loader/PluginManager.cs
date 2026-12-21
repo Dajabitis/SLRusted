@@ -44,11 +44,18 @@ public sealed record PluginImageSource(Func<AssemblyLoadContext> CreateContext, 
 
 public readonly record struct ActivePlugin<T>(PluginGeneration Owner, T Instance) where T : class;
 
+// Process-wide custody: every manager shares one weak-key claim table, including
+// managers closed over different plugin contracts or created after a host restart.
+internal static class PluginContextCustody
+{
+    internal static readonly object Gate = new();
+    internal static readonly object Claim = new();
+    internal static readonly ConditionalWeakTable<AssemblyLoadContext, object> Claimed = new();
+}
+
 public sealed class PluginManager<T> where T : class
 {
     private const string IdleOwnerRequired = "Lifecycle changes require the idle owner thread.";
-    private static readonly object ContextClaim = new();
-    private readonly ConditionalWeakTable<AssemblyLoadContext, object> claimedContexts = new();
     private readonly int ownerThread = Environment.CurrentManagedThreadId;
     private readonly SortedList<string, Generation> active = new(StringComparer.Ordinal);
     private readonly Dictionary<long, Generation> pending = new();
@@ -87,6 +94,8 @@ public sealed class PluginManager<T> where T : class
         using var transition = EnterCallbacks();
         // Preserve qualification before idle-owner refusal, without allowing lifecycle changes during Open.
         RequireLiveDependencies(id, dependencies, discovered: true);
+        // A sealed roster must refuse before opening, verifying or touching a package.
+        if (sealedEmpty) throw new InvalidOperationException("This empty plugin roster is sealed.");
         PluginImageSource source = open();
         if (wasBusy) throw new InvalidOperationException(IdleOwnerRequired);
         RequireLoadableId(id);
@@ -220,10 +229,17 @@ public sealed class PluginManager<T> where T : class
     private QualifiedPackage PrepareValidated(string id, PluginImageSource source)
     {
         AssemblyLoadContext context = source.CreateContext();
-        if (context is not { IsCollectible: true } || claimedContexts.TryGetValue(context, out _))
+        if (context is not { IsCollectible: true } ||
+            PluginContextCustody.Claimed.TryGetValue(context, out _))
             throw new InvalidOperationException("Package must return a fresh collectible load context.");
-        // The owner thread alone claims contexts. Weak keys keep released contexts collectible.
-        claimedContexts.Add(context, ContextClaim);
+        // Any owner thread may claim, but the shared table makes the claim process-wide.
+        // Weak keys keep released contexts collectible.
+        lock (PluginContextCustody.Gate)
+        {
+            if (PluginContextCustody.Claimed.TryGetValue(context, out _))
+                throw new InvalidOperationException("Package must return a fresh collectible load context.");
+            PluginContextCustody.Claimed.Add(context, PluginContextCustody.Claim);
+        }
         try
         {
             Type entryType = source.ResolveEntry(context);
