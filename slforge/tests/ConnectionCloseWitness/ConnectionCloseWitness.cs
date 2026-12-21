@@ -36,8 +36,6 @@ public sealed class ConnectionCloseWitness : ConnectionCloseLifecycle
         Events.ConnectionClosed(value => Record("typed", value));
     }
 
-    public override void OnConnectionClosed(ConnectionEvent value) => Record("virtual", value);
-
     private void Record(string kind, ConnectionEvent value) =>
         Append(FormattableString.Invariant($"{kind}:{value.ConnectionId}"));
 }

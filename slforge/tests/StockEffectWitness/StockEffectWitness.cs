@@ -42,7 +42,6 @@ public sealed class StockEffectWitness : StockEffectLifecycle
             Record("typed", v);
         });
     }
-    public override void OnEffectStateChanged(EffectStateChangedEvent v) => Record("virtual", v);
 
     public override void OnDisabled()
     {
