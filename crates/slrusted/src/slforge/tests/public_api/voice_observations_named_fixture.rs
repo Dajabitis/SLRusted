@@ -126,17 +126,17 @@ fn installed_voice_observes_accepted_bursts_and_mute_changes() {
 
     let native: Trace = Arc::default();
     let trace = native.clone();
-    let channel = f.server.plugin_events().subscribe(|v: &mut VoiceChannelChanged| {
+    let channel = f.server.plugin_events().subscribe(move |v: &mut VoiceChannelChanged| {
         trace.lock().unwrap().push(format!("60;{};{};{};{};{}",
             v.connection_id, v.net_id, v.player_id, v.player_incarnation, v.channel));
     }).unwrap();
     let trace = native.clone();
-    let muting = f.server.plugin_events().subscribe(|v: &mut MuteFlagsChanged| {
+    let muting = f.server.plugin_events().subscribe(move |v: &mut MuteFlagsChanged| {
         trace.lock().unwrap().push(format!("61;{};{};{};{};{}",
             v.connection_id, v.net_id, v.player_id, v.player_incarnation, v.flags));
     }).unwrap();
     let trace = native.clone();
-    let speaking = f.server.plugin_events().subscribe(|v: &mut VoiceStartedTransmitting| {
+    let speaking = f.server.plugin_events().subscribe(move |v: &mut VoiceStartedTransmitting| {
         trace.lock().unwrap().push(format!("70;{};{};{};{}",
             v.connection_id, v.net_id, v.player_id, v.player_incarnation));
     }).unwrap();
@@ -320,17 +320,17 @@ fn installed_voice_pending_rows_do_not_follow_reused_connection() {
 
     let native: Trace = Arc::default();
     let trace = native.clone();
-    let channel = f.server.plugin_events().subscribe(|v: &mut VoiceChannelChanged| {
+    let channel = f.server.plugin_events().subscribe(move |v: &mut VoiceChannelChanged| {
         trace.lock().unwrap().push(format!("60;{};{};{};{};{}",
             v.connection_id, v.net_id, v.player_id, v.player_incarnation, v.channel));
     }).unwrap();
     let trace = native.clone();
-    let muting = f.server.plugin_events().subscribe(|v: &mut MuteFlagsChanged| {
+    let muting = f.server.plugin_events().subscribe(move |v: &mut MuteFlagsChanged| {
         trace.lock().unwrap().push(format!("61;{};{};{};{};{}",
             v.connection_id, v.net_id, v.player_id, v.player_incarnation, v.flags));
     }).unwrap();
     let trace = native.clone();
-    let speaking = f.server.plugin_events().subscribe(|v: &mut VoiceStartedTransmitting| {
+    let speaking = f.server.plugin_events().subscribe(move |v: &mut VoiceStartedTransmitting| {
         trace.lock().unwrap().push(format!("70;{};{};{};{}",
             v.connection_id, v.net_id, v.player_id, v.player_incarnation));
     }).unwrap();
