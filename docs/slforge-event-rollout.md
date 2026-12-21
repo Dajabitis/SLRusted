@@ -11,11 +11,12 @@ See the [current route matrix](slforge-event-current.csv), independently audited
 at `fdcc8f7b` (tested production-equivalent source `d7546cf5`). It has 82
 public route identities, including 77 stable numeric IDs. Greenfield implements
 53, of which 17 have scoped runtime proof with the typed-only contract and 35
-have historical-only proof. Seven also have typed-only Linux evidence from
-`d7546cf5`. On `e7795e1b`, Windows passed 45 combined scenarios, including
-seven PlayerLeaving cases, plus four independently scored inventory-state
-rechecks (#15, #16, #22). Both ordinary Windows hosts also restarted and stopped.
-The Linux `e7795e1b` run is pending. ADS remains unaccepted. No route has switched
+have historical-only proof. On exact `e7795e1b`, fourteen have matching
+Windows and Linux route evidence (45 combined scenarios on each, including
+seven PlayerLeaving cases). Three further inventory-state routes (#15, #16,
+#22) have separate Windows runtime proof. On both operating systems Named and
+Greenfield also completed an ordinary round restart and clean shutdown. This
+does not qualify the original game client. ADS remains unaccepted. No route has switched
 by default or been removed from Named. The
 [pre-migration lookup](slforge-event-migration.csv) is a historical `f93adcc4`
 source map, not current evidence. Stable IDs are never reassigned.
