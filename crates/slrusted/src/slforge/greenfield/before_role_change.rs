@@ -85,19 +85,35 @@ mod tests {
     fn exact_cold_prefix_requires_full_offered_decision() {
         unsafe extern "C" fn decision(_: *mut c_void, _: *const PlayerIdentityV1, _: i32,
             _: *const u8, _: i32, _: *mut BeforeRoleChangeProposal) -> i32 { 0 }
-        let mut table = Events::default();
-        for bytes in [56, 576, 583] {
+        use super::super::prefix::{BindError, bind_events};
+        use super::super::wire::{ItemPickedUp, MAJOR};
+        unsafe extern "C" fn pickup(_: *mut c_void, _: *const ItemPickedUp) -> i32 { 0 }
+        let mut table = Events { major: MAJOR, item_picked_up: Some(pickup), ..Events::default() };
+        let bind = |value: &Events| {
+            // SAFETY: this is a full owned immutable allocation with trusted inert callbacks.
+            unsafe { bind_events(std::ptr::from_ref(value).cast::<c_void>(), core::mem::size_of::<Events>()) }
+        };
+        table.before_role_change = Some(decision);
+        for bytes in [56, 576] {
             table.bytes = bytes;
-            table.before_role_change = Some(decision);
-            assert!(!admit(false, &table).unwrap());
-            assert!(admit(true, &table).is_err());
+            let bound = bind(&table).unwrap();
+            assert_eq!(bound.bytes, bytes);
+            assert!(bound.before_role_change.is_none(), "prefix must not read its truncated tail");
+            assert!(!admit(false, &bound).unwrap());
+            assert!(admit(true, &bound).is_err());
         }
+        // Caller capacity 583 is legal on the managed offer, which reports 576.
+        // A provider claiming a 583-byte initialized header is a different invalid case.
+        table.bytes = 583;
+        assert!(matches!(bind(&table), Err(BindError::BadExtent)));
+
         table.bytes = 584;
         table.before_role_change = None;
-        assert!(admit(true, &table).is_err());
+        assert!(admit(true, &bind(&table).unwrap()).is_err());
         table.before_role_change = Some(decision);
-        assert!(admit(true, &table).unwrap());
-        assert!(!admit(false, &table).unwrap());
+        let full = bind(&table).unwrap();
+        assert!(admit(true, &full).unwrap());
+        assert!(!admit(false, &full).unwrap());
     }
 
     #[test]
