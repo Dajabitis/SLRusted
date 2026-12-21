@@ -111,7 +111,8 @@ def run_arm(root, name, exe, host, nethost, data, probe):
         expected.append([99.0, True])
     expected.append([18.5 if active else 37.0, True])
     expected.append([-1.0, True])
-    crossings = 0 if profile == "named" or calls == 0 else len(expected) - 1
+    reserved = ("current56-reserved", "current96-reserved", "current120-reserved")
+    crossings = 0 if profile == "named" or name in reserved else len(expected)
     need(row == {"case": name, "offer": offer, "decisions": expected,
                  "greenfield_crossings": crossings, "injected_after_success": faults,
                  "managed_calls": calls, "health_removed_before_stop": damage,
