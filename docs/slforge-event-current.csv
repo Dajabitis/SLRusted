@@ -2,7 +2,7 @@
 "event_kind:1","1","RoleChanged","player-outcome-opt-in","1","fresh-typed-only","d7546cf5072a7282c13d665771cb89fc990484e4","outcome","Actual role transitions; ordering against PlayerDied; Named and Greenfield active. Windows uses raw success logs, Linux guarded receipt; controls idle/off represented on Linux.","","","0","0"
 "event_kind:2","2","PlayerAdded","arrival-opt-in","1","historical-only","","","","03fd5e61ce9c3605659b278ec0b6dfed2dc1a680","4e522b27e4081bb6642ef970a1cbf1b0e51c4efb","0","0"
 "event_kind:3","3","PlayerJoined","arrival-opt-in","1","historical-only","","","","03fd5e61ce9c3605659b278ec0b6dfed2dc1a680","4e522b27e4081bb6642ef970a1cbf1b0e51c4efb","0","0"
-"event_kind:4","4","PlayerLeaving","","0","not-implemented","","","","","","0","0"
+"event_kind:4","4","PlayerLeaving","player-leaving-opt-in","1","fresh-typed-only","e7795e1bc4ee5b20a32aeca9bc3d61f22eb6b331","","Windows combined candidate: real pre-removal leaving on same-peer round replacement and ordinary disconnect; no bare-transport row; active two typed callbacks and exact costs, idle/off/old-off/old-requested.","","","0","0"
 "event_kind:5","5","BeforeDamage","damage-opt-in","1","historical-only","","","","03fd5e61ce9c3605659b278ec0b6dfed2dc1a680","03fd5e61ce9c3605659b278ec0b6dfed2dc1a680","0","0"
 "event_kind:6","6","BeforeRoleChange","","0","not-implemented","","","","","","0","0"
 "event_kind:7","7","PlayerDied","player-outcome-opt-in","1","fresh-typed-only","d7546cf5072a7282c13d665771cb89fc990484e4","outcome","Actual death with connected and absent attacker; ordering against role change. Windows raw success logs; Linux guarded receipt including idle/off.","","","0","0"
