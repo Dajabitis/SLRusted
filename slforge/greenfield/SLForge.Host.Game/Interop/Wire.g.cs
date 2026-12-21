@@ -379,6 +379,14 @@ internal struct PlayerDiedV1
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct PlayerEscapedPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal int Scenario;
+    [FieldOffset(28)] internal int NewRole;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
 internal struct PlayerHealed
 {
     [FieldOffset(0)] internal int ConnectionId;
@@ -397,6 +405,18 @@ internal struct PlayerIdentityV1
     [FieldOffset(8)] internal int PlayerId;
     [FieldOffset(12)] internal uint Reserved;
     [FieldOffset(16)] internal ulong Incarnation;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 48)]
+internal struct PlayerTeleportedPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal float FromX;
+    [FieldOffset(28)] internal float FromY;
+    [FieldOffset(32)] internal float FromZ;
+    [FieldOffset(36)] internal float ToX;
+    [FieldOffset(40)] internal float ToY;
+    [FieldOffset(44)] internal float ToZ;
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 48)]
@@ -639,6 +659,8 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, SessionAbilityUsedV1*, int> AbilityUsed;
     internal delegate* unmanaged[Cdecl]<nint, SessionTeslaShockedV1*, int> TeslaShocked;
     internal delegate* unmanaged[Cdecl]<nint, SessionDecontaminationPhaseV1*, int> DecontaminationPhaseChanged;
+    internal delegate* unmanaged[Cdecl]<nint, PlayerEscapedPostV1*, int> PlayerEscaped;
+    internal delegate* unmanaged[Cdecl]<nint, PlayerTeleportedPostV1*, int> PlayerTeleported;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

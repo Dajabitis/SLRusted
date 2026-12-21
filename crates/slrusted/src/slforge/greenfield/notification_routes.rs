@@ -66,6 +66,11 @@ owner_notification_group! { subscribe_player_outcome_post;
     PlayerDied, player_died, publish_player_died, project_player_died;
 }
 
+owner_notification_group! { subscribe_player_transitions;
+    PlayerEscaped, player_escaped, publish_player_escaped, project_player_escaped;
+    PlayerTeleported, player_teleported, publish_player_teleported, project_player_teleported;
+}
+
 owner_notification_group! { subscribe_pocket_post;
     PocketDimensionCaptured, pocket_dimension_captured, publish_pocket_dimension_captured, project_pocket_dimension_captured;
     PocketDimensionEscaped, pocket_dimension_escaped, publish_pocket_dimension_escaped, project_pocket_dimension_escaped;

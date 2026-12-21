@@ -366,6 +366,21 @@ public sealed class GameNotifications
             static (plugin, player) => plugin.DispatchPlayerTyped(2, player),
             "player_joined", eager: false);
 
+    internal void PlayerEscaped(PlayerEscapedPostV1 value) =>
+        Deliver(value, static v => new PlayerEscapedEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId,
+                v.Actor.Incarnation, (EscapeScenario)v.Scenario, (RoleTypeId)v.NewRole),
+            static plugin => plugin.HasPlayerEscapedSubscribers,
+            static (plugin, payload) => plugin.DispatchPlayerEscapedTyped(payload),
+            "player_escaped", eager: false);
+
+    internal void PlayerTeleported(PlayerTeleportedPostV1 value) =>
+        Deliver(value, static v => new PlayerTeleportedEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId,
+                v.Actor.Incarnation, new System.Numerics.Vector3(v.FromX, v.FromY, v.FromZ),
+                new System.Numerics.Vector3(v.ToX, v.ToY, v.ToZ)),
+            static plugin => plugin.HasPlayerTeleportedSubscribers,
+            static (plugin, payload) => plugin.DispatchPlayerTeleportedTyped(payload),
+            "player_teleported", eager: false);
+
     internal void AbilityUsed(SessionAbilityUsedV1 value) =>
         Deliver(value, static v => new AbilityUsedEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId,
                 v.Actor.Incarnation, (RoleTypeId)v.Role, v.AbilityIndex),

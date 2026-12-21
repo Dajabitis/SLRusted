@@ -587,6 +587,40 @@ fn project_player_added(event: &sl_plugin_api::PlayerAdded) -> wire::PlayerIdent
     }
 }
 
+fn project_player_escaped(event: &sl_plugin_api::PlayerEscaped) -> wire::PlayerEscapedPostV1 {
+    wire::PlayerEscapedPostV1 {
+        actor: wire::PlayerIdentityV1 {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            reserved: 0,
+            incarnation: event.player_incarnation,
+        },
+        scenario: event.scenario,
+        new_role: event.new_role,
+    }
+}
+
+fn project_player_teleported(event: &sl_plugin_api::PlayerTeleported) -> wire::PlayerTeleportedPostV1 {
+    let [from_x, from_y, from_z] = event.from;
+    let [to_x, to_y, to_z] = event.to;
+    wire::PlayerTeleportedPostV1 {
+        actor: wire::PlayerIdentityV1 {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            reserved: 0,
+            incarnation: event.player_incarnation,
+        },
+        from_x,
+        from_y,
+        from_z,
+        to_x,
+        to_y,
+        to_z,
+    }
+}
+
 fn project_ability_used(event: &sl_plugin_api::AbilityUsed) -> wire::SessionAbilityUsedV1 {
     wire::SessionAbilityUsedV1 {
         actor: wire::PlayerIdentityV1 {

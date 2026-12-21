@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440, "SessionObservations": 464})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440, "SessionObservations": 464, "PlayerTransitions": 480})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -131,10 +131,32 @@ class ContractTest(unittest.TestCase):
         self.assertIn(b"self.connection_opened.is_some()", generated["wire.rs"])
         self.assertIn(b"&& self.connection_closed.is_some()", generated["wire.rs"])
 
-    def test_session_observations_extends_440_as_one_complete_offer(self):
-        old = self.notification_prefix(54)
+    def test_player_transitions_extend_464_as_one_complete_offer(self):
+        old = self.notification_prefix(57)
         check_extension(old, self.spec)
         prior, new = outputs(old), outputs(self.spec)
+        self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
+            "wire.rs": "98f83b6f08c6af23857222ebf8f801fffe85269c1034470429d0b70e65cc6b77",
+            "Wire.cs": "251c3fa1e708c1c65bbe8608687227e8bcd01ece4a57d57dd474ac77c12e5e27",
+            "provider.rs": "0d152c8163d82131317e73442531851586785524eeba0f699b0d6d9ae0d18b5d",
+            "EventProvider.cs": "2881101d0d1d998c819d30b1ea2cf5852de0efca576fa1a114c8a77cc5d8a96d",
+            "notification_routes.rs": "9c5e4a8813879b31184d39ba56173292ed40d864f35965950eeb599c215010f4",
+            "command_wire.rs": "c8a3833dd2d6703f5564aa2a7e35418b9f3b55be001f39cb9620841bcb7c7d78",
+            "Commands.g.cs": "4093671bc7fe17c062bab00fb0cf6f97d3185d0d43651913aeb5133843e979e9",
+        })
+        records = self.spec["records"]
+        self.assertEqual(layout(records["PlayerEscapedPostV1"], records), ([0, 24, 28], 32, 8))
+        self.assertEqual(layout(records["PlayerTeleportedPostV1"], records), ([0, 24, 28, 32, 36, 40, 44], 48, 8))
+        self.assertIn(b"size_of::<Events>() == 480", new["wire.rs"])
+        for name, position in (("player_escaped", 464), ("player_teleported", 472)):
+            self.assertIn(f"offset_of!(Events, {name}) == {position}".encode(), new["wire.rs"])
+            self.assertIn(f"self.{name}.is_some()".encode(), new["wire.rs"])
+
+    def test_session_observations_extends_440_as_one_complete_offer(self):
+        old = self.notification_prefix(54)
+        current = self.notification_prefix(57)
+        check_extension(old, current)
+        prior, new = outputs(old), outputs(current)
         self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
             "wire.rs": "27515f22b93ec91c1fc20e875b3144170d7cab05d2fd4c9d689687e9b21fa694",
             "Wire.cs": "39a76606fa9ebcf2307f8918348be9ba48a8679328a8574596b0e7d495ab1e74",

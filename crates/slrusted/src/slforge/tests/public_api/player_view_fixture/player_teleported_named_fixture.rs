@@ -7,12 +7,12 @@ use std::sync::Mutex;
 fn installed_named_teleport_is_deferred_after_position_override() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_PLAYER_TELEPORTED_NAMED_CASE").unwrap();
-    assert!(matches!(case.as_str(), "active" | "idle"));
-    let active = case == "active";
+    let (backend, active) = super::super::player_transitions_boot::case_backend(&case);
     let log = PathBuf::from(std::env::var_os("SLFORGE_PLAYER_TELEPORTED_NAMED_LOG").unwrap());
-    assert!(!log.exists());
-    let (mut game, _) = Harness::with_managed_backend(false, ManagedBackend::Named);
-    assert!(game.runtime.host.is_some() && game.runtime.greenfield.is_none());
+    assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
+    let (mut game, _) = Harness::with_managed_backend(false, backend);
+    assert_eq!(game.runtime.host.is_some(), backend == ManagedBackend::Named);
+    assert_eq!(game.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&seen);
     let watch = game
