@@ -12,7 +12,7 @@ This directory is source, not a built distribution. The same file is linked by t
 
 ## Read the source
 
-The public entry point is [`Plugin.OnEnabled` and `Plugin.Events`](../../SLForge.SDK/Plugin/Plugin.cs). `Events.Subscribe` takes a [typed SDK notification](../../SLForge.SDK/Events/PluginNotifications.cs) and a normal C# method. The method receives a [copied gameplay payload](../../SLForge.SDK/Events/FirearmAdsChangedEvent.cs), not a mutable game object. Registering a handler does not itself call it. Higher priority runs first; ties keep registration order.
+The public entry point is [`Plugin.OnEnabled` and `Plugin.Events`](../../SLForge.SDK/Plugin/Plugin.cs). `Events.FirearmAdsChanged` registers a normal C# method as a typed subscription. The method receives a [copied gameplay payload](../../SLForge.SDK/Events/FirearmAdsChangedEvent.cs), not a mutable game object. Registering a handler does not itself call it. Higher priority runs first; ties keep registration order.
 
 The subscription belongs to this plugin generation. The example does **not** store or dispose its returned `IDisposable`: the host retires it at unload. Do not write `using var subscription = ...` inside `OnEnabled` for a generation-lifetime handler; that would unsubscribe when the method returned. Keep the token only when a feature must stop early. Use either a named subscription or its keyed equivalent for a particular handler, not both.
 

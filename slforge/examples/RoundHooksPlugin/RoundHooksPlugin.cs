@@ -10,10 +10,20 @@ public sealed class RoundHooksPlugin : Plugin
     public override void OnEnabled()
     {
         // Use the event data here. Defer live game API calls to the owner-command phase.
+        // The typed subscription resets the counter and posts one owner-thread action for the
+        // welcome broadcast after observing this round start.
         registrations.Add(Events.RoundStarted(e =>
         {
             deathsThisRound = 0;
             Log.Info($"round started, spawned={e.PlayersSpawned}; death counter reset");
+            // Queue once, never wait on the owner thread. Read the current roster inside
+            // the callback rather than capturing live Player objects during dispatch.
+            _ = TryPostToOwner(() =>
+            {
+                foreach (var player in Players.List)
+                    if (player.Role.IsAlive)
+                        player.SendBroadcast("Round started — good luck!");
+            });
         }));
 
         registrations.Add(Events.PlayerDied(_ =>
@@ -28,21 +38,6 @@ public sealed class RoundHooksPlugin : Plugin
         // The timer waits asynchronously; its callback runs on the owner thread.
         registrations.Add(RunEvery(TimeSpan.FromSeconds(60), () =>
             Log.Info($"deaths this round so far: {deathsThisRound}")));
-    }
-
-    public override void OnRoundStarted(RoundStartedEvent started)
-    {
-        // The legacy virtual runs after this plugin's typed handler.
-        Log.Info($"legacy virtual: round started, spawned={started.PlayersSpawned}");
-
-        // Queue once, never wait on the owner thread. Read the current roster inside
-        // the callback rather than capturing live Player objects during dispatch.
-        _ = TryPostToOwner(() =>
-        {
-            foreach (var player in Players.List)
-                if (player.Role.IsAlive)
-                    player.SendBroadcast("Round started — good luck!");
-        });
     }
 
     public override void OnDisabled()
