@@ -88,6 +88,58 @@ internal static class PackagesContracts
         }
     }
 
+    internal static void SidecarManifestRejectsDuplicateFields()
+    {
+        const string entry = "Ordinary.dll";
+        const string duplicateError = "Duplicate sidecar manifest field.";
+        const string manifestFields =
+            """{"iD":"ordinary.v2","APIVERSION":2,"EntryAssembly":"Ordinary.dll","ENTRyTYpe":"Ordinary" """;
+        string root = Directory.CreateTempSubdirectory("slforge-sidecar-fields-").FullName;
+        try
+        {
+            string plugins = Directory.CreateDirectory(Path.Combine(root, "plugins")).FullName;
+            string configs = Directory.CreateDirectory(Path.Combine(root, "configs")).FullName;
+            string data = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+            string package = Directory.CreateDirectory(Path.Combine(plugins, "ordinary")).FullName;
+            string manifestPath = Path.Combine(package, "plugin.json");
+            byte[] scopes = JsonSerializer.SerializeToUtf8Bytes(
+                new[] { new { plugins, configs, data, dependencies = Array.Empty<string>() } });
+            var host = new PluginManager<object>(static (_, _) => throw new InvalidOperationException("ambiguous package opened"));
+
+            foreach (string fieldName in new[] { "ENTRyTYpe", "entryType" })
+            {
+                byte[] malformed = Encoding.UTF8.GetBytes(manifestFields + $",\"{fieldName}\":\"Ordinary\"}}");
+                File.WriteAllBytes(manifestPath, malformed);
+                ExpectInvalidData(() => Capture(malformed), duplicateError);
+
+                var batch = ManagedPackageBatch.CaptureConfigured(scopes, typeof(PackagesContracts));
+                var refusal = batch.LoadAvailable(host).Single();
+                Require(refusal.Id is null && refusal.Origin == package && refusal.Reason == duplicateError,
+                    "Ambiguous sidecar was not refused at manifest discovery.");
+                using var active = host.EnterCallbacks();
+                Require(active.Count == 0, "Ambiguous sidecar changed the plugin roster.");
+            }
+
+            // Unique mixed-case fields still reach the entry pin check in a valid v2 sidecar.
+            byte[] entryBytes = [1, 2, 3];
+            Require(Digest(entryBytes) != MismatchedEntryHash, "Entry pin control requires different bytes.");
+            File.WriteAllBytes(Path.Combine(package, entry), entryBytes);
+            byte[] valid = Encoding.UTF8.GetBytes(manifestFields + "}");
+            File.WriteAllBytes(manifestPath, valid);
+            ExpectInvalidData(() => Capture(valid), $"Pinned bytes differ for '{entry}'.");
+            Console.WriteLine("PASS: known duplicate sidecar fields are refused before entry access; unique mixed-case v2 fields still parse");
+
+            void Capture(byte[] manifest) =>
+                LegacyPackages.CaptureStandalone(package, Digest(manifest), MismatchedEntryHash, typeof(PackagesContracts));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
     private static readonly string MismatchedEntryHash = new('0', 64);
 
     private static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));

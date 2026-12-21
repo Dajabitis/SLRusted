@@ -19,7 +19,25 @@ internal static class PackageManifest
         left.ApiVersion == right.ApiVersion && (left.Dependencies ?? []).SequenceEqual(right.Dependencies ?? [], StringComparer.Ordinal) &&
         (left.SharedAssemblies ?? []).SequenceEqual(right.SharedAssemblies ?? [], StringComparer.Ordinal);
 
-    internal static Manifest ParseLegacy(string json) => Validate(JsonSerializer.Deserialize<Manifest>(json, LegacyJson));
+    private static readonly HashSet<string> LegacyFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        nameof(Manifest.Id), nameof(Manifest.EntryAssembly), nameof(Manifest.EntryType),
+        nameof(Manifest.ApiVersion), nameof(Manifest.Dependencies), nameof(Manifest.SharedAssemblies)
+    };
+
+    internal static Manifest ParseLegacy(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        JsonElement root = document.RootElement;
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            var fields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (JsonProperty field in root.EnumerateObject())
+                if (LegacyFields.Contains(field.Name) && !fields.Add(field.Name))
+                    throw new InvalidDataException("Duplicate sidecar manifest field.");
+        }
+        return Validate(root.Deserialize<Manifest>(LegacyJson));
+    }
 
     internal static bool IsDllName(string file) =>
         file.IndexOfAny(['/', '\\', ':']) < 0 && file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);

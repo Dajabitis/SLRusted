@@ -25,6 +25,7 @@ internal static class Program
         if (args is ["--installation-scope"]) { PackagesContracts.InstallationScopeMissingFieldsAreRejected(); return; }
         if (args is ["--manifest-v1-refusal"]) { PackagesContracts.ApiVersionOneIsRefusedWithClearDiagnostic(); return; }
         if (args is ["--standalone-v2-layout"]) { PackagesContracts.StandaloneV2LayoutHasSeparateDiagnostic(); return; }
+        if (args is ["--manifest-duplicate-fields"]) { PackagesContracts.SidecarManifestRejectsDuplicateFields(); return; }
         if (args.Length != 0) throw new ArgumentException("Unknown loader contract selector.");
         DependencyEdgesProtectProviders();
         DeclaredIdentityIsCheckedBeforeOpening();
@@ -47,6 +48,7 @@ internal static class Program
         PackagesContracts.InstallationScopeMissingFieldsAreRejected();
         PackagesContracts.ApiVersionOneIsRefusedWithClearDiagnostic();
         PackagesContracts.StandaloneV2LayoutHasSeparateDiagnostic();
+        PackagesContracts.SidecarManifestRejectsDuplicateFields();
     }
 
     private static void DependencyEdgesProtectProviders()
