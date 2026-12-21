@@ -802,6 +802,32 @@ fn project_grenade_exploded(event: &sl_plugin_api::GrenadeExploded) -> Option<wi
     })
 }
 
+fn project_jailbird_attacked(event: &sl_plugin_api::JailbirdAttacked) -> Option<wire::JailbirdAttackedPostV1> {
+    let fact = super::item_post_payload::project_jailbird_attacked(event)?;
+    Some(wire::JailbirdAttackedPostV1 {
+        actor: fact.item.actor,
+        serial: u32::from(fact.item.serial),
+        charged: i32::from(fact.charged),
+        hit_player: i32::from(fact.hit_player),
+        damage: fact.damage,
+    })
+}
+
+fn project_jailbird_exploded(event: &sl_plugin_api::JailbirdExploded) -> Option<wire::JailbirdExplodedPostV1> {
+    let fact = super::item_post_payload::project_jailbird_exploded(event)?.0;
+    Some(wire::JailbirdExplodedPostV1 { actor: fact.actor, serial: u32::from(fact.serial), reserved_tail: 0 })
+}
+
+fn project_micro_hid_exploded(event: &sl_plugin_api::MicroHidExploded) -> Option<wire::MicroHidExplodedPostV1> {
+    let fact = super::item_post_payload::project_microhid_exploded(event)?.0;
+    Some(wire::MicroHidExplodedPostV1 { actor: fact.actor, serial: u32::from(fact.serial), reserved_tail: 0 })
+}
+
+fn project_micro_hid_wind_down(event: &sl_plugin_api::MicroHidWindDown) -> Option<wire::MicroHidWindDownPostV1> {
+    let fact = super::item_post_payload::project_microhid_wind_down(event)?;
+    Some(wire::MicroHidWindDownPostV1 { actor: fact.item.actor, serial: u32::from(fact.item.serial), readiness: fact.readiness })
+}
+
 fn project_wave_spawned(event: &sl_plugin_api::WaveSpawned) -> wire::WaveSpawnedPostV1 {
     wire::WaveSpawnedPostV1 { wave: event.wave, spawned: event.spawned }
 }
@@ -1193,6 +1219,48 @@ mod tests {
             exploded.position.map(f32::to_bits));
         exploded.position[2] = f32::INFINITY;
         assert!(project_grenade_exploded(&exploded).is_none());
+    }
+
+    #[test]
+    fn stock_item_post_requires_complete_616_and_all_four_slots() {
+        unsafe extern "C" fn required(_: *mut c_void, _: *const wire::ItemPickedUp) -> i32 { 0 }
+        unsafe extern "C" fn attack(_: *mut c_void, _: *const wire::JailbirdAttackedPostV1) -> i32 { 0 }
+        unsafe extern "C" fn bird(_: *mut c_void, _: *const wire::JailbirdExplodedPostV1) -> i32 { 0 }
+        unsafe extern "C" fn hid(_: *mut c_void, _: *const wire::MicroHidExplodedPostV1) -> i32 { 0 }
+        unsafe extern "C" fn wind(_: *mut c_void, _: *const wire::MicroHidWindDownPostV1) -> i32 { 0 }
+        let full = wire::Events {
+            bytes: 616,
+            major: wire::MAJOR,
+            item_picked_up: Some(required),
+            jailbird_attacked: Some(attack),
+            jailbird_exploded: Some(bird),
+            micro_hid_exploded: Some(hid),
+            micro_hid_wind_down: Some(wind),
+            ..Default::default()
+        };
+        assert!(full.has_stock_item_post_offer());
+        let bind = |bytes| {
+            let provider = wire::Events { bytes, ..full };
+            // The kept trailing pointers are deliberate: the cold binder must
+            // use only the provider's announced aligned length, not capacity.
+            unsafe { super::super::prefix::bind_events((&raw const provider).cast(),
+                core::mem::size_of::<wire::Events>()) }
+        };
+        for (extent, visible) in [(584, 0), (592, 1), (600, 2), (608, 3), (616, 4)] {
+            let bound = bind(extent).unwrap();
+            assert_eq!(bound.bytes, extent);
+            assert_eq!([bound.jailbird_attacked.is_some(), bound.jailbird_exploded.is_some(),
+                bound.micro_hid_exploded.is_some(), bound.micro_hid_wind_down.is_some()],
+                core::array::from_fn(|i| i < visible));
+            assert_eq!(bound.has_stock_item_post_offer(), visible == 4);
+        }
+        assert!(matches!(bind(615), Err(super::super::prefix::BindError::BadExtent)));
+        for incomplete in [wire::Events { jailbird_attacked: None, ..full },
+            wire::Events { jailbird_exploded: None, ..full },
+            wire::Events { micro_hid_exploded: None, ..full },
+            wire::Events { micro_hid_wind_down: None, ..full }] {
+            assert!(!incomplete.has_stock_item_post_offer());
+        }
     }
 
     #[test]

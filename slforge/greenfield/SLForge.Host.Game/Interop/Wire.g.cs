@@ -368,6 +368,24 @@ internal struct ItemUsePostV1
     [FieldOffset(28)] internal int ItemType;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct JailbirdAttackedPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal uint Serial;
+    [FieldOffset(28)] internal int Charged;
+    [FieldOffset(32)] internal int HitPlayer;
+    [FieldOffset(36)] internal float Damage;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct JailbirdExplodedPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal uint Serial;
+    [FieldOffset(28)] internal uint ReservedTail;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 32)]
 internal struct LandlineUsedPostV1
 {
@@ -387,6 +405,22 @@ internal struct LockerToggled
     [FieldOffset(28)] internal uint Chamber;
     [FieldOffset(32)] internal int ColliderId;
     [FieldOffset(36)] internal int Opened;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct MicroHidExplodedPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal uint Serial;
+    [FieldOffset(28)] internal uint ReservedTail;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct MicroHidWindDownPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal uint Serial;
+    [FieldOffset(28)] internal float Readiness;
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 32)]
@@ -781,6 +815,10 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, LandlineUsedPostV1*, int> LandlineUsed;
     internal delegate* unmanaged[Cdecl]<nint, SpectatingTargetChangedPostV1*, int> SpectatingTargetChanged;
     internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int, byte*, int, BeforeRoleChangeProposal*, int> BeforeRoleChange;
+    internal delegate* unmanaged[Cdecl]<nint, JailbirdAttackedPostV1*, int> JailbirdAttacked;
+    internal delegate* unmanaged[Cdecl]<nint, JailbirdExplodedPostV1*, int> JailbirdExploded;
+    internal delegate* unmanaged[Cdecl]<nint, MicroHidExplodedPostV1*, int> MicroHidExploded;
+    internal delegate* unmanaged[Cdecl]<nint, MicroHidWindDownPostV1*, int> MicroHidWindDown;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

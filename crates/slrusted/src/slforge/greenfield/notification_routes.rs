@@ -115,6 +115,13 @@ owner_notification_group! { subscribe_stock_effect_state;
     EffectStateChanged, effect_state_changed, publish_effect_state_changed, project_effect_state_changed, borrowed_utf8;
 }
 
+owner_notification_group! { subscribe_stock_item_post;
+    JailbirdAttacked, jailbird_attacked, publish_jailbird_attacked, project_jailbird_attacked, filtered_notification;
+    JailbirdExploded, jailbird_exploded, publish_jailbird_exploded, project_jailbird_exploded, filtered_notification;
+    MicroHidExploded, micro_hid_exploded, publish_micro_hid_exploded, project_micro_hid_exploded, filtered_notification;
+    MicroHidWindDown, micro_hid_wind_down, publish_micro_hid_wind_down, project_micro_hid_wind_down, filtered_notification;
+}
+
 owner_notification_group! { subscribe_thrown_grenade_post;
     ThrowableThrown, throwable_thrown, publish_throwable_thrown, project_throwable_thrown, filtered_notification;
     GrenadeExploded, grenade_exploded, publish_grenade_exploded, project_grenade_exploded, filtered_notification;

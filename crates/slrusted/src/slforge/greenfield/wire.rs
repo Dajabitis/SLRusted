@@ -666,6 +666,40 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct JailbirdAttackedPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) serial: u32,
+    pub(crate) charged: i32,
+    pub(crate) hit_player: i32,
+    pub(crate) damage: f32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<JailbirdAttackedPostV1>() == 40);
+    assert!(core::mem::align_of::<JailbirdAttackedPostV1>() == 8);
+    assert!(core::mem::offset_of!(JailbirdAttackedPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(JailbirdAttackedPostV1, serial) == 24);
+    assert!(core::mem::offset_of!(JailbirdAttackedPostV1, charged) == 28);
+    assert!(core::mem::offset_of!(JailbirdAttackedPostV1, hit_player) == 32);
+    assert!(core::mem::offset_of!(JailbirdAttackedPostV1, damage) == 36);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct JailbirdExplodedPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) serial: u32,
+    pub(crate) reserved_tail: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<JailbirdExplodedPostV1>() == 32);
+    assert!(core::mem::align_of::<JailbirdExplodedPostV1>() == 8);
+    assert!(core::mem::offset_of!(JailbirdExplodedPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(JailbirdExplodedPostV1, serial) == 24);
+    assert!(core::mem::offset_of!(JailbirdExplodedPostV1, reserved_tail) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct LandlineUsedPostV1 {
     pub(crate) actor: PlayerIdentityV1,
     pub(crate) phone_net_id: u32,
@@ -702,6 +736,36 @@ const _: () = {
     assert!(core::mem::offset_of!(LockerToggled, chamber) == 28);
     assert!(core::mem::offset_of!(LockerToggled, collider_id) == 32);
     assert!(core::mem::offset_of!(LockerToggled, opened) == 36);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct MicroHidExplodedPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) serial: u32,
+    pub(crate) reserved_tail: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<MicroHidExplodedPostV1>() == 32);
+    assert!(core::mem::align_of::<MicroHidExplodedPostV1>() == 8);
+    assert!(core::mem::offset_of!(MicroHidExplodedPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(MicroHidExplodedPostV1, serial) == 24);
+    assert!(core::mem::offset_of!(MicroHidExplodedPostV1, reserved_tail) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct MicroHidWindDownPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) serial: u32,
+    pub(crate) readiness: f32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<MicroHidWindDownPostV1>() == 32);
+    assert!(core::mem::align_of::<MicroHidWindDownPostV1>() == 8);
+    assert!(core::mem::offset_of!(MicroHidWindDownPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(MicroHidWindDownPostV1, serial) == 24);
+    assert!(core::mem::offset_of!(MicroHidWindDownPostV1, readiness) == 28);
 };
 
 #[repr(C)]
@@ -1370,9 +1434,13 @@ pub(crate) struct Events {
     pub(crate) landline_used: Option<unsafe extern "C" fn(*mut c_void, *const LandlineUsedPostV1) -> i32>,
     pub(crate) spectating_target_changed: Option<unsafe extern "C" fn(*mut c_void, *const SpectatingTargetChangedPostV1) -> i32>,
     pub(crate) before_role_change: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1, i32, *const u8, i32, *mut BeforeRoleChangeProposal) -> i32>,
+    pub(crate) jailbird_attacked: Option<unsafe extern "C" fn(*mut c_void, *const JailbirdAttackedPostV1) -> i32>,
+    pub(crate) jailbird_exploded: Option<unsafe extern "C" fn(*mut c_void, *const JailbirdExplodedPostV1) -> i32>,
+    pub(crate) micro_hid_exploded: Option<unsafe extern "C" fn(*mut c_void, *const MicroHidExplodedPostV1) -> i32>,
+    pub(crate) micro_hid_wind_down: Option<unsafe extern "C" fn(*mut c_void, *const MicroHidWindDownPostV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 584);
+    assert!(core::mem::size_of::<Events>() == 616);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1445,6 +1513,10 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, landline_used) == 560);
     assert!(core::mem::offset_of!(Events, spectating_target_changed) == 568);
     assert!(core::mem::offset_of!(Events, before_role_change) == 576);
+    assert!(core::mem::offset_of!(Events, jailbird_attacked) == 584);
+    assert!(core::mem::offset_of!(Events, jailbird_exploded) == 592);
+    assert!(core::mem::offset_of!(Events, micro_hid_exploded) == 600);
+    assert!(core::mem::offset_of!(Events, micro_hid_wind_down) == 608);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1482,6 +1554,13 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_stock_item_post_offer(&self) -> bool {
+        self.bytes >= 616
+            && self.jailbird_attacked.is_some()
+            && self.jailbird_exploded.is_some()
+            && self.micro_hid_exploded.is_some()
+            && self.micro_hid_wind_down.is_some()
+    }
     pub(crate) fn has_firearm_fire_post_offer(&self) -> bool {
         self.bytes >= 544
             && self.shot_fired.is_some()

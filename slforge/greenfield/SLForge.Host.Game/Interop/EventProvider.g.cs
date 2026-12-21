@@ -81,7 +81,21 @@ internal static unsafe class EventProvider
         LandlineUsed = &GameIngress.LandlineUsed,
         SpectatingTargetChanged = &GameIngress.SpectatingTargetChanged,
         BeforeRoleChange = null,
+        JailbirdAttacked = &GameIngress.JailbirdAttacked,
+        JailbirdExploded = &GameIngress.JailbirdExploded,
+        MicroHidExploded = &GameIngress.MicroHidExploded,
+        MicroHidWindDown = &GameIngress.MicroHidWindDown,
     };
+
+    internal static nuint OfferStockItemPost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 616) return 616;
+        events.JailbirdAttacked = null;
+        events.JailbirdExploded = null;
+        events.MicroHidExploded = null;
+        events.MicroHidWindDown = null;
+        return 0;
+    }
 
     internal static nuint OfferFirearmFirePost(ref Events events, bool enabled, nuint capacity)
     {

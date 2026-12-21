@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440, "SessionObservations": 464, "PlayerTransitions": 480, "RoundObservations": 504, "VoiceObservations": 528, "FirearmFirePost": 544, "ThrownGrenadePost": 560, "LocalObservationsPost": 576})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440, "SessionObservations": 464, "PlayerTransitions": 480, "RoundObservations": 504, "VoiceObservations": 528, "FirearmFirePost": 544, "ThrownGrenadePost": 560, "LocalObservationsPost": 576, "StockItemPost": 616})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -286,9 +286,10 @@ class ContractTest(unittest.TestCase):
 
     def test_before_role_change_appends_exact_slot_and_preserves_576(self):
         old = self.notification_prefix(71)
-        check_extension(old, self.spec)
-        prior, current = outputs(old), outputs(self.spec)
-        self.assertEqual(len(self.spec["notifications"]), 72)
+        role = self.notification_prefix(72)
+        check_extension(old, role)
+        prior, current = outputs(old), outputs(role)
+        self.assertEqual(len(role["notifications"]), 72)
         self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
             "wire.rs": "9289943e255c011c73edfbb42a436dacca6f538669295d9378e07d47e2aaa228",
             "Wire.cs": "b9016951f4e5451213adf4014c1ba2f31b5ce2fca6fea4a153502c08a4fb1057",
@@ -309,10 +310,50 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(prior[name], current[name], name)
         for key, value in (("required", True), ("proposal", "PlayerIdentityV1"),
                            ("shape", "staged_decision_u32_utf8"), ("publishes_interest", True)):
-            bad = copy.deepcopy(self.spec)
+            bad = copy.deepcopy(role)
             bad["notifications"][-1][key] = value
             with self.assertRaises(ValueError):
                 validate(bad)
+
+    def test_stock_item_post_appends_all_four_and_preserves_exact_584(self):
+        old = self.notification_prefix(72)
+        check_extension(old, self.spec)
+        prior, full = outputs(old), outputs(self.spec)
+        self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
+            "wire.rs": "83a78e281e0d6c5c2584e76d912f81a71faab834054a8156cc6478fece835004",
+            "Wire.cs": "537d575056bd99c352cc0df011356b86944cfdfa9a57dcc289b4fe483b96e3d7",
+            "provider.rs": "0d152c8163d82131317e73442531851586785524eeba0f699b0d6d9ae0d18b5d",
+            "EventProvider.cs": "80b8e1aa52b2779849a5b52c49e30c056b02194032b3654b7e8a99e21b1f475b",
+            "notification_routes.rs": "ad71c2ce5aaf6edab7e2c0c2349008a0adb5db47147506368cf3ca582e4a904d",
+            "command_wire.rs": "c8a3833dd2d6703f5564aa2a7e35418b9f3b55be001f39cb9620841bcb7c7d78",
+            "Commands.g.cs": "4093671bc7fe17c062bab00fb0cf6f97d3185d0d43651913aeb5133843e979e9",
+        })
+        records = self.spec["records"]
+        names = ["JailbirdAttacked", "JailbirdExploded", "MicroHidExploded", "MicroHidWindDown"]
+        methods = ["jailbird_attacked", "jailbird_exploded", "micro_hid_exploded", "micro_hid_wind_down"]
+        self.assertEqual(event_offers(self.spec)["StockItemPost"], (616, names))
+        self.assertEqual(len(self.spec["notifications"]), 76)
+        self.assertIn(b"size_of::<Events>() == 616", full["wire.rs"])
+        self.assertIn(b"if (enabled && capacity >= 616) return 616;", full["EventProvider.cs"])
+        for i, (name, method) in enumerate(zip(names, methods)):
+            offset = 584 + i * 8
+            payload = name + "PostV1"
+            self.assertEqual(layout(records[payload], records), ([0, 24, 28, 32, 36], 40, 8)
+                             if i == 0 else ([0, 24, 28], 32, 8))
+            self.assertIn(f"offset_of!(Events, {method}) == {offset}".encode(), full["wire.rs"])
+            self.assertIn(f"self.{method}.is_some()".encode(), full["wire.rs"])
+            self.assertIn(f"{payload}*, int> {name};".encode(), full["Wire.cs"])
+            self.assertIn(f"events.{name} = null;".encode(), full["EventProvider.cs"])
+            self.assertIn(f"project_{method}, filtered_notification;".encode(), full["notification_routes.rs"])
+            slot_enum = full["wire.rs"].split(b"enum EventSlot {", 1)[1].split(b"}", 1)[0]
+            self.assertNotIn(f"{name} =".encode(), slot_enum)
+        for name in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
+            self.assertEqual(prior[name], full[name], name)
+        for omitted in names:
+            bad = copy.deepcopy(self.spec)
+            bad["event_offers"]["StockItemPost"].remove(omitted)
+            with self.assertRaises(ValueError):
+                check_extension(self.spec, bad)
 
     def test_session_observations_extends_440_as_one_complete_offer(self):
         old = self.notification_prefix(54)
