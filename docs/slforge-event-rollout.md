@@ -10,8 +10,8 @@ The pinned Embedded candidate `17fb1ea4` and previous releases are not changed.
 See the [current route matrix](slforge-event-current.csv), independently audited
 at `fdcc8f7b` (tested production-equivalent source `d7546cf5`). It has 82
 public route identities, including 77 stable numeric IDs. Greenfield implements
-61: 32 have scoped typed-only runtime proof on both Windows and Linux, 28 have
-historical-only evidence, and one (ADS) has no accepted parity result. Twenty-one
+64: 35 have scoped typed-only runtime proof on both Windows and Linux, 28 have
+historical-only evidence, and one (ADS) has no accepted parity result. Eighteen
 remain unported; zero have switched by default or been removed from Named.
 Exact e7795e1b accounts for 24 of the paired routes, including BeforeDamage,
 the three independent inventory-state routes and six ItemLifecycle routes
@@ -23,6 +23,37 @@ libtest is exact `83f67d94`; Windows used equivalent production sources
 qualify the original game client. The
 [pre-migration lookup](slforge-event-migration.csv) is a historical `f93adcc4`
 source map, not current evidence. Stable IDs are never reassigned.
+
+### Voice observation evidence custody (IDs 60, 61, 70)
+
+Exact source `029a4a503b7d84de88c88b5d37cd17a2fd6c5f37`, tree
+`75df1e29a143818cfd7bf67fac91d9710cef8284`. Recorded on the composition
+`d4ce1ae88bbd8e7b85527a58d2bb240df1afd0e4`, whose non-doc tracked tree is
+identical to the tested source; preceding BeforeDamage and #63 evidence
+is unchanged.
+
+- Windows 9/9:
+  `D:/SLRusted-Coordination/Voice-Observations-528-Windows-Run-029a4a50-01/receipt.json`,
+  SHA-256 `79EE58CCB5B81B5558F7CD0D69405E85E028A1F8CE8FBB27FC70C360AADA3199`.
+- Linux 9/9 (case group `voice-528-runtime-01`):
+  `D:/SLRusted-Coordination/Voice-Observations-528-Linux-Plan-029a4a50/candidate-029a4a503b7d/runtime-528-01/summary.json`,
+  SHA-256 `820A11F93FDD9134AC6B204481BFAD9C0FF3B2406C573F9ECE5E61EE456B331A`.
+  The sibling runtime admission SHA-256 is
+  `31507BBDD1A1882551EB5661ED6CC00954DE214FEB35144BAFB4CA5AC5584818`
+  and the native build receipt SHA-256 is
+  `A7A54AB7FEBC54C9CB45F622437F64BB64D0FC741FF8AE0BC6B56E880B99EF1F`.
+
+The two independent local no-socket Rust/C# runs agree in native event order
+and typed witness output. Each Host's active arm had 11 native and 8 typed
+rows (IDs 60/61/70: 3/2/3 typed, with three native-only after retirement).
+Idle and Greenfield flag-off had 11 native, zero typed. Each stale-actor arm
+delivered only three replacement facts; old queued identities were silent.
+The old 504 offer explicitly refused the opt-in and acknowledged retirement.
+The separate managed pointer test checked the 504/527/528 boundary and
+retired callbacks. The three routes remain under the all-or-none private
+`SLFORGE_PRIVATE_VOICE_OBSERVATIONS` flag. No audible relay, original-client
+or authentication/stock-server conformance, throughput or latency, default
+switch, or Named retirement was established by these cases.
 
 ### BeforeDamage evidence custody (ID 5)
 
