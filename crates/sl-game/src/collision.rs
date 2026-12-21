@@ -70,7 +70,9 @@ fn panel_motion_for(panels: Option<&Vec<DoorPanelMotion>>, path: &str) -> (Vec<P
 }
 
 /// Both landmarks must have the exact unique authored identity on the solid
-/// layer. An uncertain anchor leaves the original body untouched.
+/// layer, and both must come from the same prefab root. The root's asset path changes with
+/// every game build, so it is compared between the landmarks, never against a fixed value.
+/// An uncertain anchor leaves the original body untouched.
 fn has_gate_b_landmarks(data: &ColliderFile, colliders: &[ColliderData]) -> bool {
     let Some(default_layer) = data.layers.iter().position(|layer| layer == "Default") else {
         return false;
@@ -82,16 +84,17 @@ fn has_gate_b_landmarks(data: &ColliderFile, colliders: &[ColliderData]) -> bool
             && usize::from(c.layer) == default_layer
             && !c.trigger
             && c.identity.as_deref() == Some(gate_b::PREFAB)
-            && c.identity_source.as_deref() == Some("resources.assets:77699"))
+            && c.identity_source.as_deref().is_some_and(|s| !s.is_empty()))
         .then_some(c)
     };
-    matches!(
-        get(gate_b::PLATFORM_COLLIDER).map(|c| &c.shape),
-        Some(ShapeData::Mesh { convex: true, .. })
-    ) && matches!(
-        get(gate_b::BRIDGE_COLLIDER).map(|c| &c.shape),
-        Some(ShapeData::Box { .. })
-    )
+    let (Some(platform), Some(bridge)) =
+        (get(gate_b::PLATFORM_COLLIDER), get(gate_b::BRIDGE_COLLIDER))
+    else {
+        return false;
+    };
+    platform.identity_source == bridge.identity_source
+        && matches!(platform.shape, ShapeData::Mesh { convex: true, .. })
+        && matches!(bridge.shape, ShapeData::Box { .. })
 }
 
 /// What the collision world holds besides the rooms and connectors.
