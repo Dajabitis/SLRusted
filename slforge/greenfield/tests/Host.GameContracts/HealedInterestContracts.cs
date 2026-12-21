@@ -58,7 +58,7 @@ internal static unsafe class HealedInterestContracts
 
             FailsToLoad(one, typeof(FailedHealedSubscription));
             Expect((First, 4), (First, 0));
-            FailsToLoad(one, typeof(UnadmittedHealedOverride));
+            FailsToLoad(one, typeof(FailedUnrelatedSubscription));
             Expect();
             Need(Deliver(Second) == 0 && Count(two) == 1, "Failed enable damaged neighbor or its generation.");
             rejectNext = First;
@@ -102,7 +102,7 @@ internal static unsafe class HealedInterestContracts
             "Retired owner still accepted work.");
         Expect();
         VerifyInstalledRetirement();
-        Console.WriteLine("PASS: optional Healed offer, typed/virtual subscribers, owner-thread poll, activation rollback, retained neighbor, acknowledged stop and stale retirement");
+        Console.WriteLine("PASS: optional Healed offer, typed subscribers, owner-thread poll, activation rollback, retained neighbor, acknowledged stop and stale retirement");
     }
 
     private static void VerifyInstalledRetirement()
@@ -234,14 +234,13 @@ public sealed class ToggleHealedProbe : Plugin
     }
 }
 
-public abstract class VirtualHealedProbe : Plugin
+public abstract class HealedProbe : Plugin
 {
     public int Count { get; private set; }
-    public override void OnEnabled() { }
-    public override void OnPlayerHealed(PlayerHealedEvent value) => Count++;
+    public override void OnEnabled() => Events.PlayerHealed(_ => Count++);
 }
 
-public sealed class InheritedHealedProbe : VirtualHealedProbe { }
+public sealed class InheritedHealedProbe : HealedProbe { }
 
 public sealed class FailedHealedSubscription : Plugin
 {
@@ -252,7 +251,7 @@ public sealed class FailedHealedSubscription : Plugin
     }
 }
 
-public sealed class UnadmittedHealedOverride : VirtualHealedProbe
+public sealed class FailedUnrelatedSubscription : Plugin
 {
     public override void OnEnabled()
     {

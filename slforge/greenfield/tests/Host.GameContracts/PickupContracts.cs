@@ -29,11 +29,13 @@ internal static unsafe class PickupContracts
         var loaded = new List<string>();
         const nint token = 611;
         ManagedEventOwner.Attach(token, host);
-        TextWriter previous = Console.Out;
+        TextWriter previousOut = Console.Out, previousError = Console.Error;
         using var output = new StringWriter();
+        using var diagnostics = new StringWriter();
         try
         {
             Console.SetOut(output);
+            Console.SetError(diagnostics);
             Load("z-last", typeof(InheritedPickupProbe));
             Load("h-hidden", typeof(HiddenPickupProbe));
             Load("a-fails", typeof(ThrowingPickupProbe));
@@ -56,17 +58,26 @@ internal static unsafe class PickupContracts
             Require(notify(token, &payload) == 0, "An accepted pickup must not require complete ADS identity.");
             string suffix = "0,0,-3,0,65535,25,61,1,3";
             string[] lines = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
-            Require(lines.SequenceEqual(new[] { "a-fails:key:" + suffix, "a-fails:typed:" + suffix, "a-fails:virtual:" + suffix,
-                "z-last:key:" + suffix, "z-last:typed:" + suffix, "z-last:virtual:" + suffix }),
-                "Pickup payload, keyed/named order, hidden slot or virtual dispatch changed.");
+            // Typed-only: one delivery per registered handler, per-plugin priority order,
+            // load-order owner traversal, and no hidden duck-typed callback for h-hidden.
+            Require(lines.SequenceEqual(new[] {
+                    "a-fails:high:" + suffix, "a-fails:ordinary:" + suffix,
+                    "z-last:high:" + suffix, "z-last:ordinary:" + suffix }),
+                "Pickup payload, typed priority order or per-owner delivery changed.");
             Require(costs.SequenceEqual(new[] { "a-fails:item_picked_up", "z-last:item_picked_up" }) &&
-                errors.SequenceEqual(new[] { "a-fails:item_picked_up:expected pickup failure" }), "Neighbor delivery or per-owner accounting changed.");
+                errors.Count == 0, "Neighbor delivery or per-owner accounting changed.");
+            Require(diagnostics.ToString().Contains("a-fails] ERROR: ItemPickedUp handler failed:", StringComparison.Ordinal) &&
+                diagnostics.ToString().Contains("expected pickup failure", StringComparison.Ordinal) &&
+                diagnostics.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+                    .Count(line => line.StartsWith("[SLForge:", StringComparison.Ordinal)) == 1,
+                "Throwing typed subscriber was not isolated and reported once.");
 
             void Reject(Pickup bad) => Require(notify(token, &bad) == 1, "Rejected pickup field was accepted.");
         }
         finally
         {
-            Console.SetOut(previous);
+            Console.SetOut(previousOut);
+            Console.SetError(previousError);
             Require(ManagedEventOwner.Retire(token) == GameOwnerStatus.Ok, "Pickup owner did not retire.");
             for (int i = loaded.Count - 1; i >= 0; i--) host.Plugins.Unload(loaded[i]);
         }
@@ -104,15 +115,19 @@ public abstract class PickupProbeBase : Plugin
     private object? enabledOwner;
     private int enabledThread;
 
+    protected virtual bool ThrowAfterHigh => false;
+
     public override void OnEnabled()
     {
         enabledOwner = ReadTag() ?? throw new InvalidOperationException("Missing activation owner.");
         enabledThread = Environment.CurrentManagedThreadId;
-        Events.ItemPickedUp(value => Trace("typed", value));
-        Events.Subscribe(PluginNotifications.ItemPickedUp, value => Trace("key", value), priority: 5);
+        Events.ItemPickedUp(value => Trace("ordinary", value));
+        Events.ItemPickedUp(value =>
+        {
+            Trace("high", value);
+            if (ThrowAfterHigh) throw new InvalidOperationException("expected pickup failure");
+        }, priority: 5);
     }
-
-    public override void OnItemPickedUp(ItemPickedUpEvent value) => Trace("virtual", value);
 
     private void Trace(string channel, ItemPickedUpEvent value)
     {
@@ -127,15 +142,11 @@ public sealed class InheritedPickupProbe : PickupProbeBase { }
 
 public sealed class ThrowingPickupProbe : PickupProbeBase
 {
-    public override void OnItemPickedUp(ItemPickedUpEvent value)
-    {
-        base.OnItemPickedUp(value);
-        throw new InvalidOperationException("expected pickup failure");
-    }
+    protected override bool ThrowAfterHigh => true;
 }
 
 public sealed class HiddenPickupProbe : Plugin
 {
     public override void OnEnabled() { }
-    public new void OnItemPickedUp(ItemPickedUpEvent value) => throw new InvalidOperationException("A hidden method is not a virtual override.");
+    public void OnItemPickedUp(ItemPickedUpEvent value) => throw new InvalidOperationException("A hidden method is not a typed subscription.");
 }

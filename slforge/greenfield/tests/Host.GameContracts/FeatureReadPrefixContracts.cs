@@ -12,10 +12,11 @@ internal static unsafe partial class Program
 {
     private static void VerifyFeatureReadPrefixes()
     {
-        Require(sizeof(Services) == 56 && sizeof(RosterRow) == 16 && sizeof(RoomRow) == 40
+        Require(sizeof(Services) == 64 && sizeof(RosterRow) == 16 && sizeof(RoomRow) == 40
             && sizeof(DoorRow) == 44 && sizeof(PickupRow) == 52, "scoped list table/record sizes");
         Require(Offset(nameof(Services.ListPlayerRoster)) == 24 && Offset(nameof(Services.ListRooms)) == 32
-            && Offset(nameof(Services.ListDoors)) == 40 && Offset(nameof(Services.ListPickups)) == 48,
+            && Offset(nameof(Services.ListDoors)) == 40 && Offset(nameof(Services.ListPickups)) == 48
+            && Offset(nameof(Services.ResolveCommandSender)) == 56,
             "scoped list prefix offsets");
 
         const nint token = 185;
