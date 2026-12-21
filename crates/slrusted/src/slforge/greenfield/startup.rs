@@ -142,6 +142,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let scp914_requested = std::env::var_os("SLFORGE_PRIVATE_SCP914_POST")
             .is_some_and(|value| value == "1");
+        let player_leaving_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_LEAVING")
+            .is_some_and(|value| value == "1");
         let connection_state_post_requested = std::env::var_os("SLFORGE_PRIVATE_CONNECTION_STATE_POST")
             .is_some_and(|value| value == "1");
         let stock_effect_state_requested = std::env::var_os("SLFORGE_PRIVATE_STOCK_EFFECT_STATE")
@@ -215,6 +217,9 @@ impl ManagedRuntime {
         }
         if pocket_requested && !events.has_pocket_post_offer() {
             return Err("private Greenfield pocket post cohort requested but its full event prefix is unsupported".into());
+        }
+        if player_leaving_requested && !events.has_player_leaving_offer() {
+            return Err("private Greenfield player leaving requested but its full event prefix is unsupported".into());
         }
         if connection_state_post_requested && !events.has_connection_state_post_offer() {
             return Err("private Greenfield connection state post requested but its full event prefix is unsupported".into());
@@ -350,6 +355,11 @@ impl ManagedRuntime {
         if scp914_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
             unsafe { events::subscribe_scp914_post(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if player_leaving_requested {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_player_leaving(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         if connection_state_post_requested {

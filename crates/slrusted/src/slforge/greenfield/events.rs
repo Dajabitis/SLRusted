@@ -587,6 +587,16 @@ fn project_player_added(event: &sl_plugin_api::PlayerAdded) -> wire::PlayerIdent
     }
 }
 
+fn project_player_leaving(event: &sl_plugin_api::PlayerLeaving) -> wire::PlayerIdentityV1 {
+    wire::PlayerIdentityV1 {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+    }
+}
+
 fn project_player_joined(event: &sl_plugin_api::PlayerJoined) -> wire::PlayerIdentityV1 {
     wire::PlayerIdentityV1 {
         connection_id: event.connection_id,

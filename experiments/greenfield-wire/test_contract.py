@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -122,7 +122,7 @@ class ContractTest(unittest.TestCase):
     def test_connection_state_post_is_a_complete_additive_offer_after_416(self):
         old = self.notification_prefix(51)
         check_extension(old, self.spec)
-        generated = outputs(self.spec)
+        generated = outputs(self.notification_prefix(53))
         self.assertIn(b"size_of::<Events>() == 416", outputs(old)["wire.rs"])
         self.assertIn(b"size_of::<Events>() == 432", generated["wire.rs"])
         self.assertIn(b"offset_of!(Events, connection_opened) == 416", generated["wire.rs"])
@@ -130,6 +130,31 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(layout(self.spec["records"]["ConnectionStateV1"]), ([0, 4], 8, 4))
         self.assertIn(b"self.connection_opened.is_some()", generated["wire.rs"])
         self.assertIn(b"&& self.connection_closed.is_some()", generated["wire.rs"])
+
+    def test_player_leaving_extends_432_with_existing_identity(self):
+        old = self.notification_prefix(53)
+        current = self.notification_prefix(54)
+        check_extension(old, current)
+        previous, new = outputs(old), outputs(current)
+        # Pins are generated from the pre-Leaving fdcc8f7 schema, not from this projection.
+        pinned = {
+            "wire.rs": "bcc8c22fe29e1858f56bdb4b758798fc75e8d599026d5e76c8863852bab8d617",
+            "Wire.cs": "70a057514392296ead6b2dcc46399378abd4e1956b1f6bf5a529ffff663f28f0",
+            "provider.rs": "0d152c8163d82131317e73442531851586785524eeba0f699b0d6d9ae0d18b5d",
+            "EventProvider.cs": "db425e10dbbc5bf4ff9ee2ea235d90ae23fd4b70aa1f7914232c317f660e5618",
+            "notification_routes.rs": "0928756fc121bba327e91ce0a593d15cdbd82ce9106d93cdf51279555adb01c5",
+            "command_wire.rs": "c8a3833dd2d6703f5564aa2a7e35418b9f3b55be001f39cb9620841bcb7c7d78",
+            "Commands.g.cs": "4093671bc7fe17c062bab00fb0cf6f97d3185d0d43651913aeb5133843e979e9",
+        }
+        self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in previous.items()}, pinned)
+        self.assertIn(b"size_of::<Events>() == 432", previous["wire.rs"])
+        self.assertIn(b"size_of::<Events>() == 440", new["wire.rs"])
+        self.assertIn(b"offset_of!(Events, player_leaving) == 432", new["wire.rs"])
+        self.assertEqual(layout(self.spec["records"]["PlayerIdentityV1"]), ([0, 4, 8, 12, 16], 24, 8))
+        self.assertIn(b"*const PlayerIdentityV1) -> i32", new["wire.rs"])
+        self.assertIn(b"if (enabled && capacity >= 440) return 440;", new["EventProvider.cs"])
+        self.assertIn(b"events.PlayerLeaving = null;", new["EventProvider.cs"])
+        self.assertNotIn(b"PlayerLeaving", previous["EventProvider.cs"])
 
     def test_stock_effect_state_preserves_408_and_has_a_signed_length(self):
         old = self.notification_prefix(50)

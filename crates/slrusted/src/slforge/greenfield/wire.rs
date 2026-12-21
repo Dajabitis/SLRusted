@@ -1068,9 +1068,10 @@ pub(crate) struct Events {
     pub(crate) effect_state_changed: Option<unsafe extern "C" fn(*mut c_void, *const StockEffectStateV1, *const u8) -> i32>,
     pub(crate) connection_opened: Option<unsafe extern "C" fn(*mut c_void, *const ConnectionStateV1) -> i32>,
     pub(crate) connection_closed: Option<unsafe extern "C" fn(*mut c_void, *const ConnectionStateV1) -> i32>,
+    pub(crate) player_leaving: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 432);
+    assert!(core::mem::size_of::<Events>() == 440);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1124,6 +1125,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, effect_state_changed) == 408);
     assert!(core::mem::offset_of!(Events, connection_opened) == 416);
     assert!(core::mem::offset_of!(Events, connection_closed) == 424);
+    assert!(core::mem::offset_of!(Events, player_leaving) == 432);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1161,6 +1163,10 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_player_leaving_offer(&self) -> bool {
+        self.bytes >= 440
+            && self.player_leaving.is_some()
+    }
     pub(crate) fn has_connection_state_post_offer(&self) -> bool {
         self.bytes >= 432
             && self.connection_opened.is_some()

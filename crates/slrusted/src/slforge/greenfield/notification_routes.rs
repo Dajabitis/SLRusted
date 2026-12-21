@@ -57,6 +57,10 @@ owner_notification_group! { subscribe_player_arrival;
     PlayerJoined, player_joined, publish_player_joined, project_player_joined;
 }
 
+owner_notification_group! { subscribe_player_leaving;
+    PlayerLeaving, player_leaving, publish_player_leaving, project_player_leaving;
+}
+
 owner_notification_group! { subscribe_player_outcome_post;
     RoleChangeCompleted, role_change_completed, publish_role_change_completed, project_role_change_completed, borrowed_utf8;
     PlayerDied, player_died, publish_player_died, project_player_died;

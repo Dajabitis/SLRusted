@@ -62,7 +62,15 @@ internal static unsafe class EventProvider
         EffectStateChanged = &GameIngress.EffectStateChanged,
         ConnectionOpened = &GameIngress.ConnectionOpened,
         ConnectionClosed = &GameIngress.ConnectionClosed,
+        PlayerLeaving = &GameIngress.PlayerLeaving,
     };
+
+    internal static nuint OfferPlayerLeaving(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 440) return 440;
+        events.PlayerLeaving = null;
+        return 0;
+    }
 
     internal static nuint OfferConnectionStatePost(ref Events events, bool enabled, nuint capacity)
     {

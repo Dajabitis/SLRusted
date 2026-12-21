@@ -353,6 +353,9 @@ fn installed_round_post_events_keep_successful_rebuild_order() {
     println!("ROUND_POST_RESULT case={case} scenes=2 committed_restarts=1 callback_rows={}", if delivers {4} else {0});
 }
 
+#[path = "support/player_leaving_witness.rs"]
+mod player_leaving_witness;
+
 fn exercise_round_reloads(witness: Option<(&str, &Path)>) {
     use std::io::Write;
 

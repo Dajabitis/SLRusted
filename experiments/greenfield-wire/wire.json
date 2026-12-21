@@ -771,9 +771,11 @@
     {"name":"PlayerHandcuffsRemoved","payload":"HandcuffsRemovedPostV1","required":false,"publishes_interest":false},
     {"name":"EffectStateChanged","shape":"borrowed_utf8","payload":"StockEffectStateV1","required":false,"publishes_interest":false},
     {"name":"ConnectionOpened","payload":"ConnectionStateV1","required":false,"publishes_interest":false},
-    {"name":"ConnectionClosed","payload":"ConnectionStateV1","required":false,"publishes_interest":false}
+    {"name":"ConnectionClosed","payload":"ConnectionStateV1","required":false,"publishes_interest":false},
+    {"name":"PlayerLeaving","payload":"PlayerIdentityV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "player_leaving": ["PlayerLeaving"],
     "connection_state_post": ["ConnectionOpened","ConnectionClosed"],
     "stock_effect_state": ["EffectStateChanged"],
     "handcuff_post": ["PlayerHandcuffed","PlayerHandcuffsRemoved"],
@@ -802,6 +804,7 @@
     ]
   },
   "event_offers": {
+    "PlayerLeaving": ["PlayerLeaving"],
     "ConnectionStatePost": ["ConnectionOpened","ConnectionClosed"],
     "StockEffectState": ["EffectStateChanged"],
     "HandcuffPost": ["PlayerHandcuffed","PlayerHandcuffsRemoved"],
