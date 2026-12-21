@@ -4,7 +4,7 @@ Run only under an assigned slot. Build slrusted test profile and matching Named/
 managed products offline from this exact private source. Build InventoryStateWitness
 against that exact SDK (pass SLForgeSdkPath), with no SDK inside the plugin package.
 Do not include Host.GameContracts runtime assets in the installed Game product's flat
-closure. 
+closure.
 The no-socket driver requires an independent version-1 JSON pin manifest:
 head exact full source ID; native test_bin/nethost digest; managed named/green
 maps of every flat file's lowercase SHA-256; data map for schema, identities,

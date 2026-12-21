@@ -86,7 +86,7 @@ try {
         Copy-Item -LiteralPath $probe -Destination $plugin
         $manifest = @{
             id = $id; entryAssembly = 'MedkitStartAdmissionFixture.dll';
-            entryType = 'MedkitStartAdmissionFixture'; apiVersion = 1
+            entryType = 'MedkitStartAdmissionFixture'; apiVersion = 2
         } | ConvertTo-Json -Compress
         [IO.File]::WriteAllText((Join-Path $plugin 'plugin.json'), $manifest, $encoding)
     }

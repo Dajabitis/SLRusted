@@ -1,1 +1,1 @@
-{"id":"witness.local.scoped-reads","apiVersion": 2,"entryAssembly":"ScopedReadWitness.dll","entryType":"ScopedReadWitness"}
+{"id":"witness.local.scoped-reads","apiVersion":2,"entryAssembly":"ScopedReadWitness.dll","entryType":"ScopedReadWitness"}

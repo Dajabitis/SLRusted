@@ -40,7 +40,7 @@ fixture directory is new. No Greenfield route, wire change or Native build.
   isolated IPv4 loopback UDP listener, offline, listing/key refresh and
   metrics off; document exact config, nethost/runtime and process identity.
   Use `plugin.json` in one global directory:
-  `{"id":"witness.local.map-owner","entryAssembly":"MapOwnerWitness.dll","entryType":"MapOwnerWitness","apiVersion":1}`.
+  `{"id":"witness.local.map-owner","entryAssembly":"MapOwnerWitness.dll","entryType":"MapOwnerWitness","apiVersion":2}`.
   One native process, one package, no player, no live server/client, no
   Central, no second host, no writes beyond private scratch.
 

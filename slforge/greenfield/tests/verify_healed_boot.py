@@ -23,7 +23,7 @@ def run_case(args, image, count, subscriptions):
         folder = run / "plugins" / plugin_id
         folder.mkdir()
         (folder / PROBE).write_bytes(image)
-        manifest = {"id": plugin_id, "apiVersion": 1, "entryAssembly": PROBE,
+        manifest = {"id": plugin_id, "apiVersion": 2, "entryAssembly": PROBE,
                     "entryType": "TraceProbe" if i < subscriptions else "IdleProbe"}
         (folder / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
     env = dict(os.environ, SLFORGE_PUBLIC_API_FIXTURE=str(run), SLRUSTED_TEST_DATA=str(args.data),

@@ -37,7 +37,7 @@ def run(args, image, name, host, subscribed, host_sha256, environment):
         package.mkdir()
         (package / PROBE).write_bytes(image)
         (package / "plugin.json").write_text(json.dumps({
-            "id": PLUGIN_ID, "apiVersion": 1, "entryAssembly": PROBE, "entryType": "PickupWitness",
+            "id": PLUGIN_ID, "apiVersion": 2, "entryAssembly": PROBE, "entryType": "PickupWitness",
         }), encoding="utf-8")
 
     env = dict(environment, SLFORGE_PUBLIC_API_FIXTURE=str(run_dir), SLRUSTED_TEST_DATA=str(args.data),
