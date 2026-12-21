@@ -5226,7 +5226,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             invalid_dir.join("plugin.json"),
-            r#"{"id":"a b","entryAssembly":"FixturePlugin.dll","entryType":"Fixture","apiVersion":1}"#,
+            r#"{"id":"a b","entryAssembly":"FixturePlugin.dll","entryType":"Fixture","apiVersion":2}"#,
         )
         .unwrap();
         assert!(host.command(1, invalid_dir.to_str().unwrap()).is_err());
@@ -5575,7 +5575,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             corrupt_dir.join("plugin.json"),
-            r#"{"id":"zz-corrupt","entryAssembly":"FixturePlugin.dll","entryType":"CorruptFixture","apiVersion":1}"#,
+            r#"{"id":"zz-corrupt","entryAssembly":"FixturePlugin.dll","entryType":"CorruptFixture","apiVersion":2}"#,
         )
         .unwrap();
         host.command(1, corrupt_dir.to_str().unwrap()).unwrap();
