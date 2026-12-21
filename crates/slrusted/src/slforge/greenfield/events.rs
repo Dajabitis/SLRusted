@@ -1340,6 +1340,40 @@ mod tests {
     }
 
     #[test]
+    fn scp_outcome_offers_allow_an_independent_640_hole_at_648() {
+        unsafe extern "C" fn required(_: *mut c_void, _: *const wire::ItemPickedUp) -> i32 { 0 }
+        unsafe extern "C" fn doctor(_: *mut c_void, _: *const wire::Scp049ResurrectionPostV1) -> i32 { 0 }
+        unsafe extern "C" fn outcome(_: *mut c_void, _: *const wire::Scp914ItemOutcomePostV1,
+            _: *const wire::Scp914ItemOutcomeRowV1) -> i32 { 0 }
+        let offered = wire::Events {
+            bytes: 648, major: wire::MAJOR, item_picked_up: Some(required),
+            scp049_resurrection_completed: Some(doctor), scp914_item_outcome: Some(outcome),
+            ..Default::default()
+        };
+        let bind = |bytes, doctor_present: bool| {
+            let provider = wire::Events { bytes,
+                scp049_resurrection_completed: doctor_present.then_some(doctor as unsafe extern "C"
+                    fn(*mut c_void, *const wire::Scp049ResurrectionPostV1) -> i32), ..offered };
+            // Both backing slots remain allocated at every extent; the binder must honor the header.
+            unsafe { super::super::prefix::bind_events((&raw const provider).cast(),
+                core::mem::size_of::<wire::Events>()) }
+        };
+        for (extent, gate, accepts_doctor, accepts_outcome) in [
+            (632, true, false, false), (640, true, true, false),
+            (648, true, true, true), (648, false, false, true),
+        ] {
+            let bound = bind(extent, gate).unwrap();
+            assert_eq!(bound.bytes, extent);
+            assert_eq!(bound.has_scp049_resurrection_post_offer(), accepts_doctor);
+            assert_eq!(bound.has_scp914_item_outcome_offer(), accepts_outcome);
+        }
+        let missing_outcome = wire::Events { scp914_item_outcome: None, ..offered };
+        assert!(!missing_outcome.has_scp914_item_outcome_offer());
+        assert!(missing_outcome.has_scp049_resurrection_post_offer());
+        assert!(matches!(bind(647, true), Err(super::super::prefix::BindError::BadExtent)));
+    }
+
+    #[test]
     fn stock_item_post_requires_complete_616_and_all_four_slots() {
         unsafe extern "C" fn required(_: *mut c_void, _: *const wire::ItemPickedUp) -> i32 { 0 }
         unsafe extern "C" fn attack(_: *mut c_void, _: *const wire::JailbirdAttackedPostV1) -> i32 { 0 }
