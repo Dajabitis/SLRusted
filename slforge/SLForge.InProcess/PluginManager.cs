@@ -563,6 +563,7 @@ sealed unsafe partial class PluginManager : IDisposable
         scopes.TryGetValue(Path.GetDirectoryName(directory)!,out var installation);
         var dependencyDirectories=installation?.Dependencies??[];
         var path=Path.Combine(shadow,manifest.EntryAssembly);
+        SidecarSdkReference.ValidateEntry(path);
         if (MixedDiscoveryEnabled)
         {
             using var image = File.OpenRead(path);
@@ -3097,7 +3098,13 @@ sealed class PluginLoadContext(string assembly, Dictionary<string, Assembly> sha
     readonly string directory = Path.GetDirectoryName(assembly)!;
     protected override Assembly? Load(AssemblyName name)
     {
-        if (name.Name == typeof(Plugin).Assembly.GetName().Name) return typeof(Plugin).Assembly;
+        if (SidecarSdkReference.IsSdk(name.Name))
+        {
+            // Assembly references carry a version. An unversioned request just names the loaded SDK.
+            if (name.Version is not null)
+                SidecarSdkReference.RequireCurrent(name);
+            return SidecarSdkReference.CurrentAssembly;
+        }
         if (name.Name is not null && shared.TryGetValue(name.Name, out var contract))
         {
             if (!StringComparer.OrdinalIgnoreCase.Equals(name.FullName, contract.GetName().FullName)) throw new FileLoadException("Shared contract identity mismatch");
