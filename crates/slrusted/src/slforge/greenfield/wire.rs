@@ -38,6 +38,25 @@ pub(crate) enum ReadStatus {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct AdminToyInteractedPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) toy_net_id: u32,
+    pub(crate) collider_id: i32,
+    pub(crate) permitted: i32,
+    pub(crate) destroyed: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<AdminToyInteractedPostV1>() == 40);
+    assert!(core::mem::align_of::<AdminToyInteractedPostV1>() == 8);
+    assert!(core::mem::offset_of!(AdminToyInteractedPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(AdminToyInteractedPostV1, toy_net_id) == 24);
+    assert!(core::mem::offset_of!(AdminToyInteractedPostV1, collider_id) == 28);
+    assert!(core::mem::offset_of!(AdminToyInteractedPostV1, permitted) == 32);
+    assert!(core::mem::offset_of!(AdminToyInteractedPostV1, destroyed) == 36);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct AttachmentChangedPostV1 {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -61,6 +80,17 @@ const _: () = {
     assert!(core::mem::offset_of!(AttachmentChangedPostV1, item_type) == 28);
     assert!(core::mem::offset_of!(AttachmentChangedPostV1, old_code) == 32);
     assert!(core::mem::offset_of!(AttachmentChangedPostV1, new_code) == 36);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct AudioLogPlaybackStartedPostV1 {
+    pub(crate) audio_log_net_id: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<AudioLogPlaybackStartedPostV1>() == 4);
+    assert!(core::mem::align_of::<AudioLogPlaybackStartedPostV1>() == 4);
+    assert!(core::mem::offset_of!(AudioLogPlaybackStartedPostV1, audio_log_net_id) == 0);
 };
 
 #[repr(C)]
@@ -1553,9 +1583,11 @@ pub(crate) struct Events {
     pub(crate) radio_toggled: Option<unsafe extern "C" fn(*mut c_void, *const RadioToggledPostV1) -> i32>,
     pub(crate) scp049_resurrection_completed: Option<unsafe extern "C" fn(*mut c_void, *const Scp049ResurrectionPostV1) -> i32>,
     pub(crate) scp914_item_outcome: Option<unsafe extern "C" fn(*mut c_void, *const Scp914ItemOutcomePostV1, *const Scp914ItemOutcomeRowV1) -> i32>,
+    pub(crate) admin_toy_interacted: Option<unsafe extern "C" fn(*mut c_void, *const AdminToyInteractedPostV1) -> i32>,
+    pub(crate) audio_log_playback_started: Option<unsafe extern "C" fn(*mut c_void, *const AudioLogPlaybackStartedPostV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 648);
+    assert!(core::mem::size_of::<Events>() == 664);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1636,6 +1668,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, radio_toggled) == 624);
     assert!(core::mem::offset_of!(Events, scp049_resurrection_completed) == 632);
     assert!(core::mem::offset_of!(Events, scp914_item_outcome) == 640);
+    assert!(core::mem::offset_of!(Events, admin_toy_interacted) == 648);
+    assert!(core::mem::offset_of!(Events, audio_log_playback_started) == 656);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1673,6 +1707,11 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_facility_props_post_offer(&self) -> bool {
+        self.bytes >= 664
+            && self.admin_toy_interacted.is_some()
+            && self.audio_log_playback_started.is_some()
+    }
     pub(crate) fn has_scp049_resurrection_post_offer(&self) -> bool {
         self.bytes >= 640
             && self.scp049_resurrection_completed.is_some()

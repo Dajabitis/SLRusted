@@ -66,6 +66,7 @@ public static unsafe partial class GameIngress
             bound = Max(bound, EventProvider.OfferCassieRadioPost(ref advertised, owner.CassieRadioPostEnabled, capacity));
             bound = Max(bound, EventProvider.OfferScp049ResurrectionPost(ref advertised, owner.Scp049ResurrectionPostEnabled, capacity));
             bound = Max(bound, EventProvider.OfferScp914ItemOutcome(ref advertised, owner.Scp914ItemOutcomeEnabled, capacity));
+            bound = Max(bound, EventProvider.OfferFacilityPropsPost(ref advertised, owner.FacilityPropsPostEnabled, capacity));
             int used = (int)(capacity < bound ? capacity : bound);
             used -= used % sizeof(nint);
             if (owner.BeforeDamageEnabled && used >= 56) advertised.BeforeDamage = &BeforeDamage;

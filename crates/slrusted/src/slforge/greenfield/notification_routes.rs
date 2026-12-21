@@ -20,6 +20,11 @@ owner_notification_group! { subscribe_facility_cohort;
     LockerToggled, locker_toggled, publish_locker_toggled, project_locker_toggled;
 }
 
+owner_notification_group! { subscribe_facility_props_post;
+    AdminToyInteracted, admin_toy_interacted, publish_admin_toy_interacted, project_admin_toy_interacted, filtered_notification;
+    AudioLogPlaybackStarted, audio_log_playback_started, publish_audio_log_playback_started, project_audio_log_playback_started, filtered_notification;
+}
+
 owner_notification_group! { subscribe_firearm_fire_post;
     ShotFired, shot_fired, publish_shot_fired, project_shot_fired;
     DryFired, dry_fired, publish_dry_fired, project_dry_fired;

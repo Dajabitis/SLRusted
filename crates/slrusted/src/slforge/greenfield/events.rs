@@ -802,6 +802,32 @@ fn project_grenade_exploded(event: &sl_plugin_api::GrenadeExploded) -> Option<wi
     })
 }
 
+fn project_admin_toy_interacted(
+    event: &sl_plugin_api::AdminToyInteracted,
+) -> Option<wire::AdminToyInteractedPostV1> {
+    let value = super::facility_prop_payload::project_admin_toy(event)?;
+    Some(wire::AdminToyInteractedPostV1 {
+        actor: wire::PlayerIdentityV1 {
+            connection_id: value.connection_id,
+            net_id: value.net_id,
+            player_id: value.player_id,
+            reserved: 0,
+            incarnation: value.incarnation,
+        },
+        toy_net_id: value.toy_net_id,
+        collider_id: value.collider_id,
+        permitted: i32::from(value.permitted),
+        destroyed: i32::from(value.destroyed),
+    })
+}
+
+fn project_audio_log_playback_started(
+    event: &sl_plugin_api::AudioLogPlaybackStarted,
+) -> Option<wire::AudioLogPlaybackStartedPostV1> {
+    let id = super::facility_prop_payload::project_audio_log(event)?;
+    Some(wire::AudioLogPlaybackStartedPostV1 { audio_log_net_id: id.get() })
+}
+
 fn project_scp049_resurrection_completed(
     event: &sl_plugin_api::Scp049ResurrectionCompleted,
 ) -> Option<wire::Scp049ResurrectionPostV1> {
@@ -1300,6 +1326,41 @@ mod tests {
             exploded.position.map(f32::to_bits));
         exploded.position[2] = f32::INFINITY;
         assert!(project_grenade_exploded(&exploded).is_none());
+    }
+
+    #[test]
+    fn facility_props_post_requires_aligned_complete_664_and_both_slots() {
+        use super::super::prefix::{BindError, bind_events};
+        unsafe extern "C" fn required(_: *mut c_void, _: *const wire::ItemPickedUp) -> i32 { 0 }
+        unsafe extern "C" fn toy(_: *mut c_void, _: *const wire::AdminToyInteractedPostV1) -> i32 { 0 }
+        unsafe extern "C" fn audio(_: *mut c_void, _: *const wire::AudioLogPlaybackStartedPostV1) -> i32 { 0 }
+        let mut offer = wire::Events {
+            bytes: 664,
+            major: wire::MAJOR,
+            item_picked_up: Some(required),
+            admin_toy_interacted: Some(toy),
+            audio_log_playback_started: Some(audio),
+            ..Default::default()
+        };
+        let bind = |row: &wire::Events| unsafe {
+            bind_events((row as *const wire::Events).cast(), core::mem::size_of::<wire::Events>())
+        };
+        for (extent, first, both) in [(648, false, false), (656, true, false), (664, true, true)] {
+            offer.bytes = extent;
+            let bound = bind(&offer).unwrap();
+            assert_eq!(bound.bytes, extent);
+            assert_eq!(bound.admin_toy_interacted.is_some(), first);
+            assert_eq!(bound.audio_log_playback_started.is_some(), both);
+            assert_eq!(bound.has_facility_props_post_offer(), both);
+        }
+        offer.bytes = 663;
+        assert!(matches!(bind(&offer), Err(BindError::BadExtent)));
+        offer.bytes = 664;
+        offer.admin_toy_interacted = None;
+        assert!(!bind(&offer).unwrap().has_facility_props_post_offer());
+        offer.admin_toy_interacted = Some(toy);
+        offer.audio_log_playback_started = None;
+        assert!(!bind(&offer).unwrap().has_facility_props_post_offer());
     }
 
     #[test]

@@ -55,6 +55,12 @@ mod spectating_named_fixture;
 mod greenfield_view_fixture;
 mod landline_named_fixture;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod facility_prop_installed_case;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod admin_toy_interacted_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod audio_log_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod cassie_radio_installed_case;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod cassie_queue_named_fixture;

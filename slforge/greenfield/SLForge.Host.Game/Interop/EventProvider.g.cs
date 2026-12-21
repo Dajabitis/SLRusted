@@ -89,7 +89,17 @@ internal static unsafe class EventProvider
         RadioToggled = &GameIngress.RadioToggled,
         Scp049ResurrectionCompleted = &GameIngress.Scp049ResurrectionCompleted,
         Scp914ItemOutcome = &GameIngress.Scp914ItemOutcome,
+        AdminToyInteracted = &GameIngress.AdminToyInteracted,
+        AudioLogPlaybackStarted = &GameIngress.AudioLogPlaybackStarted,
     };
+
+    internal static nuint OfferFacilityPropsPost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 664) return 664;
+        events.AdminToyInteracted = null;
+        events.AudioLogPlaybackStarted = null;
+        return 0;
+    }
 
     internal static nuint OfferScp049ResurrectionPost(ref Events events, bool enabled, nuint capacity)
     {

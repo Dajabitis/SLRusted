@@ -40,6 +40,16 @@ internal enum ReadStatus : int
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct AdminToyInteractedPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal uint ToyNetId;
+    [FieldOffset(28)] internal int ColliderId;
+    [FieldOffset(32)] internal int Permitted;
+    [FieldOffset(36)] internal int Destroyed;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct AttachmentChangedPostV1
 {
     [FieldOffset(0)] internal int ConnectionId;
@@ -51,6 +61,12 @@ internal struct AttachmentChangedPostV1
     [FieldOffset(28)] internal int ItemType;
     [FieldOffset(32)] internal uint OldCode;
     [FieldOffset(36)] internal uint NewCode;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 4)]
+internal struct AudioLogPlaybackStartedPostV1
+{
+    [FieldOffset(0)] internal uint AudioLogNetId;
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 64)]
@@ -881,6 +897,8 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, RadioToggledPostV1*, int> RadioToggled;
     internal delegate* unmanaged[Cdecl]<nint, Scp049ResurrectionPostV1*, int> Scp049ResurrectionCompleted;
     internal delegate* unmanaged[Cdecl]<nint, Scp914ItemOutcomePostV1*, Scp914ItemOutcomeRowV1*, int> Scp914ItemOutcome;
+    internal delegate* unmanaged[Cdecl]<nint, AdminToyInteractedPostV1*, int> AdminToyInteracted;
+    internal delegate* unmanaged[Cdecl]<nint, AudioLogPlaybackStartedPostV1*, int> AudioLogPlaybackStarted;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

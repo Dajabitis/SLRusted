@@ -474,6 +474,8 @@
     "LandlineUsedPostV1": [["PlayerIdentityV1","actor"],["u32","phone_net_id"],["i32","state"]],
     "SpectatingTargetChangedPostV1": [["PlayerIdentityV1","observer"],["u32","previous_target_net_id"],["u32","new_target_net_id"],["i32","new_target_connection_id"],["i32","new_target_player_id"],["u64","new_target_incarnation"],["i32","previous_target_connection_id"],["i32","previous_target_player_id"],["u64","previous_target_incarnation"]],
     "CassieAnnouncementQueuedPostV1": [["u32","content_bytes"],["i32","background"],["i32","subtitles_mode"],["f32","priority"]],
+    "AdminToyInteractedPostV1": [["PlayerIdentityV1","actor"],["u32","toy_net_id"],["i32","collider_id"],["i32","permitted"],["i32","destroyed"]],
+    "AudioLogPlaybackStartedPostV1": [["u32","audio_log_net_id"]],
     "Scp049ResurrectionPostV1": [["PlayerIdentityV1","doctor"],["PlayerIdentityV1","revived"]],
     "Scp914ItemOutcomePostV1": [["u64","scene"],["u32","count"],["u32","row_size"],["i32","source_item_type"],["u32","source_net_id"],["u16","source_serial"],["u8","source_kind"],["u8","source_was_held"],["u8","setting"],["u8","reserved0"],["u8","reserved1"],["u8","reserved2"]],
     "Scp914ItemOutcomeRowV1": [["u8","kind"],["u8","flags"],["u16","serial"],["i32","item_type"],["u32","net_id"],["f32","x"],["f32","y"],["f32","z"],["u16","rounds"],["u16","reserved"]],
@@ -824,9 +826,12 @@
     {"name":"CassieAnnouncementQueued","shape":"filtered_borrowed_utf8","payload":"CassieAnnouncementQueuedPostV1","required":false,"publishes_interest":false},
     {"name":"RadioToggled","shape":"filtered_notification","payload":"RadioToggledPostV1","required":false,"publishes_interest":false},
     {"name":"Scp049ResurrectionCompleted","shape":"filtered_notification","payload":"Scp049ResurrectionPostV1","required":false,"publishes_interest":false},
-    {"name":"Scp914ItemOutcome","shape":"filtered_borrowed_rows","payload":"Scp914ItemOutcomePostV1","row_payload":"Scp914ItemOutcomeRowV1","required":false,"publishes_interest":false}
+    {"name":"Scp914ItemOutcome","shape":"filtered_borrowed_rows","payload":"Scp914ItemOutcomePostV1","row_payload":"Scp914ItemOutcomeRowV1","required":false,"publishes_interest":false},
+    {"name":"AdminToyInteracted","shape":"filtered_notification","payload":"AdminToyInteractedPostV1","required":false,"publishes_interest":false},
+    {"name":"AudioLogPlaybackStarted","shape":"filtered_notification","payload":"AudioLogPlaybackStartedPostV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "facility_props_post": ["AdminToyInteracted","AudioLogPlaybackStarted"],
     "scp049_resurrection_post": ["Scp049ResurrectionCompleted"],
     "scp914_item_outcome": ["Scp914ItemOutcome"],
     "cassie_radio_post": ["CassieAnnouncementQueued","RadioToggled"],
@@ -867,6 +872,7 @@
     ]
   },
   "event_offers": {
+    "FacilityPropsPost": ["AdminToyInteracted","AudioLogPlaybackStarted"],
     "Scp049ResurrectionPost": ["Scp049ResurrectionCompleted"],
     "Scp914ItemOutcome": ["Scp914ItemOutcome"],
     "CassieRadioPost": ["CassieAnnouncementQueued","RadioToggled"],

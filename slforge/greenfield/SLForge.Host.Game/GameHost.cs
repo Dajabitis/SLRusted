@@ -30,6 +30,8 @@ public sealed class GameHost
         RoundCohortEnabled = native is not null &&
             Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_ROUND_COHORT") == "1";
         ArrivalEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_PLAYER_ARRIVAL") == "1";
+        FacilityPropsPostEnabled = native is not null &&
+            Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_FACILITY_PROPS_POST") == "1";
         Scp049ResurrectionPostEnabled = native is not null &&
             Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_SCP049_RESURRECTION_POST") == "1";
         Scp914ItemOutcomeEnabled = native is not null &&
@@ -99,6 +101,7 @@ public sealed class GameHost
     internal bool FacilityCohortEnabled { get; }
     internal bool RoundCohortEnabled { get; }
     internal bool ArrivalEnabled { get; }
+    internal bool FacilityPropsPostEnabled { get; }
     internal bool Scp049ResurrectionPostEnabled { get; }
     internal bool Scp914ItemOutcomeEnabled { get; }
     internal bool Scp914PostEnabled { get; }

@@ -140,6 +140,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let arrival_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_ARRIVAL")
             .is_some_and(|value| value == "1");
+        let facility_props_post_requested = std::env::var_os("SLFORGE_PRIVATE_FACILITY_PROPS_POST")
+            .is_some_and(|value| value == "1");
         let scp049_resurrection_post_requested = std::env::var_os("SLFORGE_PRIVATE_SCP049_RESURRECTION_POST")
             .is_some_and(|value| value == "1");
         let scp914_item_outcome_requested = std::env::var_os("SLFORGE_PRIVATE_SCP914_ITEM_OUTCOME")
@@ -296,6 +298,9 @@ impl ManagedRuntime {
         if item_lifecycle_requested && !events.has_item_lifecycle_post_offer() {
             return Err("private Greenfield item lifecycle post cohort requested but its full event prefix is unsupported".into());
         }
+        if facility_props_post_requested && !events.has_facility_props_post_offer() {
+            return Err("private Greenfield facility props post requested but its full 664-byte event prefix is unsupported".into());
+        }
         if scp049_resurrection_post_requested && !events.has_scp049_resurrection_post_offer() {
             return Err("private Greenfield SCP-049 resurrection requested but its full 640-byte event prefix is unsupported".into());
         }
@@ -408,6 +413,11 @@ impl ManagedRuntime {
         if arrival_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
             unsafe { events::subscribe_player_arrival(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if facility_props_post_requested {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_facility_props_post(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         if scp049_resurrection_post_requested {

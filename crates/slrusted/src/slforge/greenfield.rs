@@ -11,6 +11,7 @@ mod item_post_payload;
 mod scp049_resurrection_post_payload;
 mod scp914_item_outcome_payload;
 mod cassie_radio_payload;
+mod facility_prop_payload;
 mod before_damage_probe;
 mod before_custom_effect;
 mod before_role_change;

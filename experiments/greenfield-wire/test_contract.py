@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440, "SessionObservations": 464, "PlayerTransitions": 480, "RoundObservations": 504, "VoiceObservations": 528, "FirearmFirePost": 544, "ThrownGrenadePost": 560, "LocalObservationsPost": 576, "StockItemPost": 616, "CassieRadioPost": 632, "Scp049ResurrectionPost": 640, "Scp914ItemOutcome": 648})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440, "SessionObservations": 464, "PlayerTransitions": 480, "RoundObservations": 504, "VoiceObservations": 528, "FirearmFirePost": 544, "ThrownGrenadePost": 560, "LocalObservationsPost": 576, "StockItemPost": 616, "CassieRadioPost": 632, "Scp049ResurrectionPost": 640, "Scp914ItemOutcome": 648, "FacilityPropsPost": 664})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -403,9 +403,10 @@ class ContractTest(unittest.TestCase):
     def test_scp_outcomes_append_two_independent_offers_and_preserve_exact_632(self):
         old = self.notification_prefix(78)
         doctor_only = self.notification_prefix(79)
+        current = self.notification_prefix(80)
         check_extension(old, doctor_only)
-        check_extension(doctor_only, self.spec)
-        prior, middle, full = outputs(old), outputs(doctor_only), outputs(self.spec)
+        check_extension(doctor_only, current)
+        prior, middle, full = outputs(old), outputs(doctor_only), outputs(current)
         self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
             "wire.rs": "a946ea687e23e3078e228f48a7526227e31947acfdc9807597045d32cb6bb899",
             "Wire.cs": "66b01b61a1f26976be0c11c0af1cf5a6fa96cf4f0f4735268039d6b7c3b7274d",
@@ -415,7 +416,7 @@ class ContractTest(unittest.TestCase):
             "command_wire.rs": "c8a3833dd2d6703f5564aa2a7e35418b9f3b55be001f39cb9620841bcb7c7d78",
             "Commands.g.cs": "4093671bc7fe17c062bab00fb0cf6f97d3185d0d43651913aeb5133843e979e9",
         })
-        records = self.spec["records"]
+        records = current["records"]
         self.assertEqual(layout(records["Scp049ResurrectionPostV1"], records), ([0, 24], 48, 8))
         self.assertEqual(layout(records["Scp914ItemOutcomePostV1"], records),
                          ([0, 8, 12, 16, 20, 24, 26, 27, 28, 29, 30, 31], 32, 8))
@@ -424,8 +425,8 @@ class ContractTest(unittest.TestCase):
         self.assertNotIn("Scp914ItemOutcomeRowV1", doctor_only["records"])
         self.assertIn(b"size_of::<Events>() == 640", middle["wire.rs"])
         self.assertIn(b"size_of::<Events>() == 648", full["wire.rs"])
-        self.assertEqual(len(self.spec["notifications"]), 80)
-        offers = event_offers(self.spec)
+        self.assertEqual(len(current["notifications"]), 80)
+        offers = event_offers(current)
         self.assertEqual(offers["Scp049ResurrectionPost"], (640, ["Scp049ResurrectionCompleted"]))
         self.assertEqual(offers["Scp914ItemOutcome"], (648, ["Scp914ItemOutcome"]))
         self.assertIn(b"offset_of!(Events, scp049_resurrection_completed) == 632", full["wire.rs"])
@@ -444,10 +445,44 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(prior[name], full[name], name)
         for key, val in (("row_payload", "Scp914ItemOutcomePostV1"), ("row_payload", "NeverDefined"),
                          ("required", True), ("publishes_interest", True)):
-            bad = copy.deepcopy(self.spec)
+            bad = copy.deepcopy(current)
             bad["notifications"][-1][key] = val
             with self.assertRaises(ValueError):
                 validate(bad)
+
+    def test_facility_props_append_a_complete_pair_and_preserve_exact_648(self):
+        old = self.notification_prefix(80)
+        check_extension(old, self.spec)
+        prior, full = outputs(old), outputs(self.spec)
+        self.assertEqual(len(self.spec["notifications"]), 82)
+        self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
+            "wire.rs": "012e001b7cdc443c9711d3539362fe773df04836d1c3f37cc5ed5c9453f57e64",
+            "Wire.cs": "7c7d9f34ffadbde1d6bcf7a338cd0b2c23b2e4d486d719747a66432f8a313c7a",
+            "provider.rs": "0d152c8163d82131317e73442531851586785524eeba0f699b0d6d9ae0d18b5d",
+            "EventProvider.cs": "e932528f0911d3112c610871b617067c9a5b3633b578b621233e2452576c4456",
+            "notification_routes.rs": "c42e7eb9fcf99f550fde9fd4543229aa83de4448af3079d59f57705878983a40",
+            "command_wire.rs": "c8a3833dd2d6703f5564aa2a7e35418b9f3b55be001f39cb9620841bcb7c7d78",
+            "Commands.g.cs": "4093671bc7fe17c062bab00fb0cf6f97d3185d0d43651913aeb5133843e979e9",
+        })
+        records = self.spec["records"]
+        self.assertEqual(layout(records["AdminToyInteractedPostV1"], records), ([0, 24, 28, 32, 36], 40, 8))
+        self.assertEqual(layout(records["AudioLogPlaybackStartedPostV1"], records), ([0], 4, 4))
+        names = ["AdminToyInteracted", "AudioLogPlaybackStarted"]
+        self.assertEqual(event_offers(self.spec)["FacilityPropsPost"], (664, names))
+        self.assertIn(b"size_of::<Events>() == 664", full["wire.rs"])
+        self.assertIn(b"if (enabled && capacity >= 664) return 664;", full["EventProvider.cs"])
+        for name, slot, offset in zip(names, ["admin_toy_interacted", "audio_log_playback_started"], [648, 656]):
+            self.assertIn(f"offset_of!(Events, {slot}) == {offset}".encode(), full["wire.rs"])
+            self.assertIn(f"self.{slot}.is_some()".encode(), full["wire.rs"])
+            self.assertIn(f"project_{slot}, filtered_notification;".encode(), full["notification_routes.rs"])
+            self.assertIn(f"events.{name} = null;".encode(), full["EventProvider.cs"])
+            self.assertNotIn(f"{name} =".encode(), full["wire.rs"].split(b"enum EventSlot {", 1)[1].split(b"}", 1)[0])
+            bad = copy.deepcopy(self.spec)
+            bad["event_offers"]["FacilityPropsPost"].remove(name)
+            with self.assertRaises(ValueError):
+                check_extension(self.spec, bad)
+        for name in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
+            self.assertEqual(prior[name], full[name], name)
 
     def test_session_observations_extends_440_as_one_complete_offer(self):
         old = self.notification_prefix(54)
