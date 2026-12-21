@@ -1,4 +1,75 @@
 # SLRusted — актуальное состояние
+## SLForge SDK v10 · Greenfield cutover checkpoint
+
+Source checkpoint `c063a25add7a73a2658b28452aa7e6ba83fe42e1` on
+`integration/slforge-1.0-complete`, before removal of the old runtime. Greenfield
+is the sole target architecture. The frozen Rust Wire, FFI exports, specification,
+generator and managed generated tables are byte-identical to `4803b322`.
+
+- The SDK exposes typed subscriptions through eight domains. The flat API,
+  duplicate damage subscription and public item-use/reload wrappers were removed.
+  SDK consumers, host and route fixtures use the same scoped typed channels. The
+  per-route dispatch and interest forwarders on `Plugin` were removed. Priorities,
+  stable tie order, exception isolation and staged decisions remain in the common
+  channel implementation.
+- Event retirement now drains an in-flight handler even after it has disposed its
+  own token. Diagnostics raised during removal cannot bypass the drain. The
+  regression covers a self-disposing callback finishing on a different thread
+  while another thread clears the generation. The original `Thread.Yield` wait
+  remains after the lease-tracking fix.
+- Greenfield Packages consumes the neutral `PackageModel` sources. Ordinary
+  sidecars may share explicitly declared, bounded and pinned contract assemblies.
+  The contract accepts one exact CLR identity and byte image for the host component
+  lifetime. The shared-service fixture covers separate collectible plugin ALCs,
+  declared dependency order, retirement and refusal of changed bytes.
+- Managed Greenfield operator lifecycle now implements owner admission, same-origin
+  reload, unload and result classification. The native entry points are isolated
+  in the [unapplied operator diff](docs/proposals/greenfield-operator-lifecycle.patch),
+  which passes `git apply --check`.
+
+### Evidence on the source checkpoint
+
+| Check | Windows x64 | Linux x64 |
+| --- | --- | --- |
+| .NET SDK 8.0.419, Release net8.0 builds for Greenfield/SDK/Loader/Packages and sample plugins | Passed | Passed in Jammy WSL |
+| SDK managed assertions | 1018 passed | 1018 passed |
+| Loader default contracts | 18 groups passed | 18 groups passed |
+| Managed Greenfield selectors, including typed delivery, staged role decisions, owner lifecycle, startup, shared sidecar contracts and managed reload/unload | Passed | Passed |
+| Native `slforge::greenfield::` tests | 44 passed, 155 filtered | 44 passed, 155 filtered |
+| Installed Rust-to-CLR ADS fixture | 1 passed, 198 filtered | 1 passed, 198 filtered |
+
+The installed fixture uses the private PB1 dataset from the stock operator
+control and produces two attributed ADS callbacks, an acknowledged shutdown and
+one subsequent native-only edge. It does not exercise installed operator
+reload/unload or all 82 routes. The first Ubuntu installed run failed because
+ICU was absent. The passing run supplied ICU 70 from the existing Jammy runtime
+through the test process's library path. No new distro or system package was
+installed. Logs are under `D:/SLRusted-Coordination/SDK-v10-c063a25a-linux`,
+`SDK-v10-c063a25a-linux-native`, `SDK-v10-c063a25a-windows-native` and
+`SDK-v10-final-5356a7312aeb410cbee7b725b5a9bf51`.
+
+All 13 repository example projects compiled on Windows after generating the
+required Counter SDK for `Weather.Module` and `UnifiedPlugin`. The native
+integration of those two examples was not executed. The 52 Python source and
+generated-contract checks passed. The full strict release and performance
+matrices were not run.
+
+The [SDK v10 kit](docs/SLFORGE-SDK-V10.md) lives at
+`C:/Users/Finor/Downloads/SLForge-SDK-v10`. It ships the compiled SDK,
+Greenfield managed host, loader, packages, manifest tool and two example projects
+and binaries. Both examples rebuilt from the exported kit. The 15 binaries,
+targets and manifests are pinned in `version.json`. SDK DLL SHA-256
+`efdeac0716bacda597075ae31b9f8713d57ab66de001e207cbfda8e122a32288`.
+
+### Remaining cutover boundary
+
+Greenfield still needs the operator FFI connection, negotiated native services
+and live gameplay/resource capabilities before removing the old runtime. The
+[cutover document](docs/SLFORGE-GREENFIELD-CUTOVER.md) lists the minimum boundary
+changes, including generation-qualified v8 inventory operations. Inventory pre-
+actions would add routes beyond the agreed 82. The former runtime remains in the
+repository at this pre-removal checkpoint. It is absent from the SDK kit.
+
 ## SLForge 1.0 · SDK v9 and managed integration · 22 December 2026
 
 Source candidate `f397c3bdb6f037def20699525200143d927c5ba4` on

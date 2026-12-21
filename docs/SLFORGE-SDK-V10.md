@@ -64,7 +64,7 @@ public override void OnEnabled()
 
 The four installed synchronous decision types (`BeforeDamageEvent`, `BeforeRoleChangeEvent`, `ConnectionOpeningEvent`, `BeforeCustomEffectAppliedEvent`) implement `ICancellableEvent`. `Cancel()` or `IsAllowed = false` vetoes the proposed action. Once a handler commits a veto, later handlers cannot clear it. A throwing or invalid handler rolls back its own staged changes. Informational post-events remain immutable observations. Handlers run in priority order, with registration order resolving ties.
 
-Do not invoke live game calls inside staged decision callbacks. For an informational event that carries a complete player-incarnation identity, the sample `InventoryLoadoutPlugin` posts an owner command and re-resolves the identity there. Event subscriptions are bound to a plugin generation and are cleared on retirement. Keep the returned token to unsubscribe early. Link background or delayed work to `LifetimeToken` and use `OnDisabled` for cleanup; the token is already cancelled at that point.
+Do not invoke live game calls inside staged decision callbacks. The repository's `InventoryLoadoutPlugin` demonstrates deferred identity re-resolution with the old live-player capability. The Greenfield example `RoundHooksPlugin` uses scoped roster snapshots. Event subscriptions are bound to a plugin generation and are cleared on retirement. Keep the returned token to unsubscribe early. Link background or delayed work to `LifetimeToken` and use `OnDisabled` for cleanup; the token is already cancelled at that point.
 
 ## Host capabilities and remaining integration
 
