@@ -18,6 +18,7 @@ internal static unsafe class HealedInterestContracts
     private static readonly List<(nint Token, ulong Mask)> publications = new();
     private static readonly List<string> failures = new();
     private static nint rejectNext;
+    private static bool rejectPublications;
     private static int ownerThread;
 
     internal static void Run()
@@ -102,6 +103,7 @@ internal static unsafe class HealedInterestContracts
             "Retired owner still accepted work.");
         Expect();
         VerifyInstalledRetirement();
+        VerifyPreStopPublicationFailure();
         Console.WriteLine("PASS: optional Healed offer, typed subscribers, owner-thread poll, activation rollback, retained neighbor, acknowledged stop and stale retirement");
     }
 
@@ -132,6 +134,52 @@ internal static unsafe class HealedInterestContracts
             "The retired owner changed output or advertised an old Healed route.");
     }
 
+    private static void VerifyPreStopPublicationFailure()
+    {
+        GameHost host = Host(14);
+        ManagedEventOwner owner = ManagedEventOwner.BeginStart(First, host, new NativePluginCost());
+        Expect((First, 0));
+        host.Plugins.Load("subscriber", Program.CreateProbeSource(typeof(ToggleHealedProbe)));
+        host.Plugins.Load("independent", Program.CreateProbeSource(typeof(ToggleHealedProbe)));
+        owner.CompleteStart();
+
+        Plugin subscriber, independent;
+        using (var active = host.Plugins.EnterCallbacks())
+        {
+            independent = active[0].Instance;
+            subscriber = active[1].Instance;
+        }
+        var toggle = subscriber.GetType().GetMethod(nameof(ToggleHealedProbe.SetSubscribed))!
+            .CreateDelegate<Action<bool>>(subscriber);
+        // Off-thread change leaves the first shutdown publication dirty.
+        Task.Run(() => toggle(true)).GetAwaiter().GetResult();
+
+        delegate* unmanaged[Cdecl]<nint, int> stop = &GameIngress.StopGameHost;
+        rejectPublications = true;
+        try
+        {
+            Need(stop(First) == (int)GameOwnerStatus.InternalError, "Stop lost the publication failure.");
+            Need(CountActive(host) == 0 && host.Plugins.HasPendingRetirements,
+                "A failed pre-stop publication blocked plugin shutdown or released an unacknowledged generation.");
+            Need(Disabled(subscriber) == 1 && Disabled(independent) == 1, "Shutdown did not advance for both plugins.");
+            Need(Flush(First) == (int)GameOwnerStatus.BusyRetiring, "Normal polling reopened a closing host.");
+            Expect();
+        }
+        finally
+        {
+            rejectPublications = false;
+            Need(stop(First) == (int)GameOwnerStatus.Ok, "Stop did not recover after publication resumed.");
+        }
+
+        Expect((First, 0));
+        Need(!host.Plugins.HasPendingRetirements && Disabled(subscriber) == 1 && Disabled(independent) == 1,
+            "Recovering the host reran plugin shutdown or left a pending generation.");
+        Need(stop(First) == (int)GameOwnerStatus.UnknownOwner, "A fully retired host was still installed.");
+
+        static int Disabled(Plugin plugin) =>
+            (int)plugin.GetType().GetProperty(nameof(ToggleHealedProbe.DisableCount))!.GetValue(plugin)!;
+    }
+
     private static GameHost Host(nint readToken)
     {
         Services table = new() { Bytes = (uint)sizeof(Services), Major = Services.ContractMajor, SetEventInterestWord = &SetWord };
@@ -145,6 +193,7 @@ internal static unsafe class HealedInterestContracts
         if (Environment.CurrentManagedThreadId != ownerThread || token != First && token != Second)
             return (int)InterestStatus.UnknownOwner;
         if (index != 0 || bits is not (0 or 4)) return (int)InterestStatus.InvalidArgument;
+        if (rejectPublications) return (int)InterestStatus.InvalidArgument;
         if (token == rejectNext) { rejectNext = 0; return (int)InterestStatus.InvalidArgument; }
         publications.Add((token, bits));
         return (int)InterestStatus.Ok;
@@ -226,7 +275,9 @@ public sealed class ToggleHealedProbe : Plugin
 {
     private IDisposable? subscription;
     public int Count { get; private set; }
+    public int DisableCount { get; private set; }
     public override void OnEnabled() { }
+    public override void OnDisabled() => DisableCount++;
     public void SetSubscribed(bool value)
     {
         if (value) subscription ??= Events.PlayerHealed(_ => Count++);

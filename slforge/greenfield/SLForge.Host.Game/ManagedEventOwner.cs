@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using SLForge.Host.Game;
 
 namespace SLForge.Greenfield.Game;
@@ -193,8 +194,15 @@ internal sealed class ManagedEventOwner
             // Once closing, the normal poll cannot acknowledge a failed interest update.
             // Retry it here before releasing any generation still waiting for that acknowledgement.
             host.Commands.Close();
-            owner.EventInterest?.Flush();
-            host.Plugins.StopAll();
+            Exception? interestFailure = null;
+            try { owner.EventInterest?.Flush(); }
+            catch (Exception failure) { interestFailure = failure; }
+            try { host.Plugins.StopAll(); }
+            catch (Exception failure) when (interestFailure is not null)
+            {
+                throw new AggregateException("Event interest and plugin shutdown both failed.", interestFailure, failure);
+            }
+            if (interestFailure is not null) ExceptionDispatchInfo.Capture(interestFailure).Throw();
             owner.EventInterest?.Detach();
             host.RevokeNativeReads();
             owner.costs!.Revoke();

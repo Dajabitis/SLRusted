@@ -30,6 +30,9 @@ public interface IPluginSession<out T> where T : class
     /// <summary>Revoke ingress, drain callbacks, and release owned resources, including after a partial Enable.</summary>
     void Retire();
 
+    /// <summary>Retry unfinished cleanup without repeating plugin shutdown callbacks. Sessions that finish asynchronously may leave this empty.</summary>
+    void RetryRetirement() { }
+
     /// <summary>True only after retention and unregister obligations have been satisfied, even if shutdown code threw.</summary>
     bool IsRetired { get; }
 }
@@ -152,7 +155,12 @@ public sealed class PluginManager<T> where T : class
         {
             try
             {
-                if (item.Session.IsRetired) ReleaseContext(item);
+                if (!item.Session.IsRetired)
+                {
+                    item.Session.RetryRetirement();
+                    if (!item.Session.IsRetired) continue;
+                }
+                ReleaseContext(item);
             }
             catch (Exception error) { errors.Add(error); }
         }

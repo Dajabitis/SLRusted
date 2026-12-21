@@ -10,6 +10,7 @@ internal static class Program
     {
         if (args is ["--dependency-graph"]) { DependencyEdgesProtectProviders(); return; }
         if (args is ["--stop-acknowledgement-failure"]) { FailedAcknowledgementDoesNotBlockIndependentStops(); return; }
+        if (args is ["--retirement-cleanup-retry"]) { CleanupRetryKeepsDependenciesUntilAcknowledged(); return; }
         if (args is ["--retirement-faults"]) { RetirementAndProbeErrorsAreBothRetained(); return; }
         if (args is ["--qualification-boundary"]) { ReloadSeparatesQualificationFromRetirement(); return; }
         if (args is ["--context-custody"]) { AContextCannotBeClaimedTwice(); return; }
@@ -29,6 +30,7 @@ internal static class Program
         ResolutionFailureReleasesTheOpenedContext();
         UnconfirmedRetirementNeverEnablesTheReplacement();
         FailedAcknowledgementDoesNotBlockIndependentStops();
+        CleanupRetryKeepsDependenciesUntilAcknowledged();
         RetirementAndProbeErrorsAreBothRetained();
         ReloadSeparatesQualificationFromRetirement();
         AContextCannotBeClaimedTwice();
@@ -156,6 +158,62 @@ internal static class Program
         using (var view = loader.EnterCallbacks())
             Require(view.Count == 0, "Retry did not finish shutting down the roster.");
         Console.WriteLine("PASS: failed retirement acknowledgement is isolated; retry releases dependent before provider");
+    }
+
+    private static void CleanupRetryKeepsDependenciesUntilAcknowledged()
+    {
+        var consumer = new RetryingSession();
+        var provider = new ProbeSession { IsRetired = true };
+        var released = new List<string>();
+        var loader = new PluginManager<object>((owner, _) => owner.Id == "consumer" ? consumer : provider);
+        PluginImageSource Source(string id) =>
+            new(() => NewContext(id, () => released.Add(id)), ResolveProbe);
+        loader.Load("provider", Source("provider"));
+        loader.Load("consumer", Source("consumer") with { RequiredIds = ["provider"] });
+
+        try { loader.StopAll(); throw new InvalidDataException("Incomplete cleanup was accepted."); }
+        catch (AggregateException) { }
+        Require(consumer.Shutdowns == 1 && consumer.Retries == 0 && provider.Retires == 0 &&
+            released.Count == 0 && loader.HasPendingRetirements, "The first failed cleanup released a context or retried inline.");
+
+        try { loader.StopAll(); throw new InvalidDataException("Failed retry was accepted."); }
+        catch (AggregateException failure)
+        {
+            Require(failure.InnerExceptions.Any(error => error.Message == "cleanup still blocked"),
+                "Stop lost the cleanup failure.");
+        }
+        Require(consumer.Shutdowns == 1 && consumer.Retries == 1 && provider.Retires == 0 &&
+            released.Count == 0 && loader.HasPendingRetirements, "A stop retry repeated shutdown or released an unacknowledged context.");
+
+        consumer.AllowCleanup = true;
+        loader.StopAll();
+        Require(consumer.Shutdowns == 1 && consumer.Retries == 2 && provider.Retires == 1 &&
+            released.SequenceEqual(["consumer", "provider"]) && !loader.HasPendingRetirements,
+            "Acknowledged cleanup did not release the consumer before its provider.");
+        Console.WriteLine("PASS: one cleanup retry per stop; shutdown runs once and dependency release waits for acknowledgement");
+    }
+
+    private sealed class RetryingSession : IPluginSession<object>
+    {
+        public int Shutdowns { get; private set; }
+        public int Retries { get; private set; }
+        public bool AllowCleanup { get; set; }
+        public bool IsRetired { get; private set; }
+
+        public object Enable() => new();
+
+        public void Retire()
+        {
+            Shutdowns++;
+            throw new InvalidOperationException("initial cleanup blocked");
+        }
+
+        public void RetryRetirement()
+        {
+            Retries++;
+            if (!AllowCleanup) throw new InvalidOperationException("cleanup still blocked");
+            IsRetired = true;
+        }
     }
 
     private static void RetirementAndProbeErrorsAreBothRetained()

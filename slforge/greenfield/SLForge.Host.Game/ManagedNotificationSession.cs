@@ -16,7 +16,9 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
     private readonly NativeGameServices? nativeServices;
     private readonly GameEventInterest? interest;
     private Plugin? plugin;
-    private bool cleaned;
+    private bool retirementStarted;
+    private bool managedCleanupFinished;
+    private bool nativeResourcesUnconfirmed;
     private bool interestNeedsRetry;
     private bool enteredEnable;
     private bool enabled;
@@ -29,7 +31,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
         this.nativeServices = nativeServices;
     }
 
-    public bool IsRetired => cleaned && (!interestNeedsRetry || interest!.IsSynchronized);
+    public bool IsRetired => managedCleanupFinished && !nativeResourcesUnconfirmed && (!interestNeedsRetry || interest!.IsSynchronized);
 
     public static IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType) => Bind(generation, entryType, null, null);
 
@@ -71,7 +73,12 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
 
     public void Retire()
     {
-        if (cleaned) return;
+        if (retirementStarted)
+        {
+            RetryRetirement();
+            return;
+        }
+        retirementStarted = true;
         Exception? interestFailure = null;
         Exception? shutdownFailure = null;
         if (plugin is not null && interest is not null)
@@ -104,20 +111,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
 
         try
         {
-            SlForgeNative.RemoveHandlersTagged(owner);
-            int objects = PluginObjectTracker.DestroyTagged(owner);
-            int items = 0, effects = 0;
-            if (plugin is not null)
-            {
-                plugin.ClearEventSubscriptions();
-                plugin.ClearCommandRegistrations();
-                items = plugin.ClearCustomItemRegistrations();
-                effects = plugin.ClearCustomEffectRegistrations();
-            }
-            if (objects != 0 || items != 0 || effects != 0)
-                throw new InvalidOperationException("Native resources were found in a managed-only generation; retirement is not confirmed.");
-            plugin = null;
-            cleaned = true;
+            CleanOwnedResources();
         }
         catch (Exception cleanup) when (interestFailure is not null || shutdownFailure is not null)
         {
@@ -125,6 +119,30 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
         }
         if (interestFailure is not null && shutdownFailure is not null) throw new AggregateException(interestFailure, shutdownFailure);
         if ((interestFailure ?? shutdownFailure) is { } failureToReport) ExceptionDispatchInfo.Capture(failureToReport).Throw();
+    }
+
+    public void RetryRetirement()
+    {
+        // The owner retries publication separately. Never invoke plugin shutdown a second time.
+        if (retirementStarted && !managedCleanupFinished) CleanOwnedResources();
+    }
+
+    private void CleanOwnedResources()
+    {
+        SlForgeNative.RemoveHandlersTagged(owner);
+        // A sweep may remove tracking without proving a native unregister. Keep that refusal across retries.
+        nativeResourcesUnconfirmed |= PluginObjectTracker.DestroyTagged(owner) != 0;
+        if (plugin is not null)
+        {
+            plugin.ClearEventSubscriptions();
+            plugin.ClearCommandRegistrations();
+            nativeResourcesUnconfirmed |= plugin.ClearCustomItemRegistrations() != 0;
+            nativeResourcesUnconfirmed |= plugin.ClearCustomEffectRegistrations() != 0;
+        }
+        managedCleanupFinished = true;
+        if (nativeResourcesUnconfirmed)
+            throw new InvalidOperationException("Native resources were found in a managed-only generation; retirement is not confirmed.");
+        plugin = null;
     }
 
     private sealed class ManagedContext(Plugin plugin, PlayerViews views, OwnerGameReads reads) : IModuleContext
