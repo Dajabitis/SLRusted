@@ -128,7 +128,7 @@ internal static unsafe class ProductionStartupContracts
         string offPackage = Directory.CreateDirectory(Path.Combine(off.Plugins, reservedName)).FullName;
         MixedPackageContracts.WriteNew(Path.Combine(offPackage, "AimCounterPlugin.dll"), aim);
         MixedPackageContracts.WriteNew(Path.Combine(offPackage, "plugin.json"), JsonSerializer.SerializeToUtf8Bytes(
-            new { id = "off.reserved", apiVersion = 1, entryAssembly = "AimCounterPlugin.dll", entryType = "Example.AimCounterPlugin" }));
+            new { id = "off.reserved", apiVersion = 2, entryAssembly = "AimCounterPlugin.dll", entryType = "Example.AimCounterPlugin" }));
         byte[] offConfig = JsonSerializer.SerializeToUtf8Bytes(new object[]
         {
             new { plugins = off.Plugins, dependencies = new[] { off.Dependencies }, configs = off.Configs, data = off.Data }
@@ -155,7 +155,7 @@ internal static unsafe class ProductionStartupContracts
             string target=Directory.CreateDirectory(Path.Combine(plugins,folder)).FullName;
             MixedPackageContracts.WriteNew(Path.Combine(target,"FixturePlugin.dll"),witness);
             MixedPackageContracts.WriteNew(Path.Combine(target,"plugin.json"),JsonSerializer.SerializeToUtf8Bytes(
-                new {id,apiVersion=1,entryAssembly="FixturePlugin.dll",entryType="AdsOwnerWitness",dependencies}));
+                new {id,apiVersion=2,entryAssembly="FixturePlugin.dll",entryType="AdsOwnerWitness",dependencies}));
         }
     }
 

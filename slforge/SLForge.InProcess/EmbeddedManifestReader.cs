@@ -41,8 +41,6 @@ internal static class EmbeddedManifestReader
                 throw new InvalidDataException("Duplicate embedded manifest field.");
 
         var manifest = PackageManifest.Validate(document.RootElement.Deserialize<Manifest>(JsonOptions));
-        if (manifest.ApiVersion != 1)
-            throw new InvalidDataException("Unsupported embedded manifest API version.");
         if (!StringComparer.Ordinal.Equals(manifest.EntryAssembly, entryDllLeaf))
             throw new InvalidDataException("Embedded manifest must name its own entry DLL leaf.");
         return manifest;

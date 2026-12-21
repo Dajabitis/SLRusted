@@ -7,6 +7,11 @@ internal sealed record Manifest(string Id, string EntryAssembly, string EntryTyp
 
 internal static class PackageManifest
 {
+    internal const int CurrentApiVersion = 2;
+
+    internal static string ApiVersionRefusal(int version) =>
+        $"Unsupported plugin API version {version}; this Host requires API version {CurrentApiVersion}. Recompile the plugin against the current SLForge SDK.";
+
     private static readonly JsonSerializerOptions LegacyJson = new() { PropertyNameCaseInsensitive = true };
 
     internal static bool Matches(Manifest left, Manifest right) =>
@@ -45,6 +50,8 @@ internal static class PackageManifest
         if (shared.Any(f => f is null || !IsDllName(f)) ||
             shared.Distinct(StringComparer.OrdinalIgnoreCase).Count() != shared.Length)
             throw new InvalidDataException($"Invalid or duplicate sharedAssemblies in plugin {manifest.Id}");
+        if (manifest.ApiVersion != CurrentApiVersion)
+            throw new InvalidDataException(ApiVersionRefusal(manifest.ApiVersion));
         return manifest;
     }
 }

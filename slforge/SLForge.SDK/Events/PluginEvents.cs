@@ -3,14 +3,10 @@ namespace SLForge.SDK.Events;
 /// <summary>Typed event subscriptions owned by one plugin instance/generation.</summary>
 public interface IPluginEvents
 {
-    /// <summary>Observes an SDK notification. Higher priorities run first; dispose the token to unsubscribe.</summary>
-    IDisposable Subscribe<T>(PluginNotification<T> notification, Action<T> handler, int priority = 0) =>
-        throw new NotSupportedException("This event source does not support declared notifications.");
-
-    /// <summary>Observe a committed SCP-914 item conversion. Older hosts do not emit this optional event.</summary>
+    /// <summary>Observe a committed SCP-914 item conversion.</summary>
     IDisposable Scp914ItemOutcome(Action<Scp914ItemOutcomeEvent> handler, int priority = 0) =>
         throw new NotSupportedException("This event source does not support SCP-914 item outcomes.");
-    /// <summary>Observe a committed aim-state edge. Older hosts do not emit this optional event.</summary>
+    /// <summary>Observe a committed aim-state edge for the equipped firearm.</summary>
     IDisposable FirearmAdsChanged(Action<FirearmAdsChangedEvent> handler, int priority = 0) =>
         throw new NotSupportedException("This event source does not support firearm ADS outcomes.");
     /// <summary>Observe a committed SCP-049 conversion. This is informational only.</summary>
@@ -22,12 +18,11 @@ public interface IPluginEvents
     /// <summary>
     /// Subscribes to completed role assignments. Higher priority runs first; ties keep
     /// registration order. The returned token unsubscribes. All subscriptions die with
-    /// the plugin instance on unload/reload, and the legacy
-    /// <see cref="Plugin.OnRoleChanged"/> override runs after typed handlers of the same plugin.
+    /// the plugin instance on unload/reload.
     /// </summary>
     IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0);
 
-    /// <summary>Subscribes to players being added (before authentication). Same lifetime/priority rules as <see cref="RoleChanged"/>; typed handlers run before the legacy virtual.</summary>
+    /// <summary>Subscribes to players being added (before authentication). Same lifetime/priority rules as <see cref="RoleChanged"/>.</summary>
     IDisposable PlayerAdded(Action<PlayerEvent> handler, int priority = 0);
 
     /// <summary>Subscribes to players becoming ready (joined). Same rules as <see cref="PlayerAdded"/>.</summary>
@@ -37,9 +32,9 @@ public interface IPluginEvents
     IDisposable PlayerLeaving(Action<PlayerEvent> handler, int priority = 0);
 
     /// <summary>
-    /// Subscribes before damage commits, with the same staged mutation rules as the
-    /// legacy virtual: handlers of one plugin share one args instance in priority
-    /// order, then the virtual runs; invalid mutations discard only that plugin's step.
+    /// Subscribes before damage commits, with staged mutation rules: handlers of one
+    /// plugin share one args instance in priority order; invalid mutations discard
+    /// only that plugin's step.
     /// </summary>
     IDisposable BeforeDamage(Action<BeforeDamageEvent> handler, int priority = 0);
 
@@ -55,7 +50,7 @@ public interface IPluginEvents
     /// <summary>Subscribes when an effect intensity changes. Informational only.</summary>
     IDisposable EffectStateChanged(Action<EffectStateChangedEvent> handler, int priority = 0);
 
-    /// <summary>Subscribes before a connection is registered; staged cancel rules like <see cref="BeforeDamage"/>. Typed handlers run before the legacy virtual.</summary>
+    /// <summary>Subscribes before a connection is registered; staged cancel rules like <see cref="BeforeDamage"/>.</summary>
     IDisposable ConnectionOpening(Action<ConnectionOpeningEvent> handler, int priority = 0);
 
     /// <summary>Subscribes after a connection is registered. Informational only.</summary>
@@ -79,18 +74,6 @@ public interface IPluginEvents
     /// <summary>Typed item-use subscriptions owned by this plugin generation.</summary>
     ItemUseSubscriptions ItemUse => throw new NotSupportedException("This event source does not offer grouped item-use subscriptions.");
 
-    /// <inheritdoc cref="ItemUseSubscriptions.Started"/>
-    IDisposable ItemUseStarted(Action<ItemUseStartedEvent> handler, int priority = 0) => ItemUse.Started(handler, priority);
-
-    /// <inheritdoc cref="ItemUseSubscriptions.Activated"/>
-    IDisposable ItemUseActivated(Action<ItemUseActivatedEvent> handler, int priority = 0) => ItemUse.Activated(handler, priority);
-
-    /// <inheritdoc cref="ItemUseSubscriptions.Completed"/>
-    IDisposable ItemUseCompleted(Action<ItemUseCompletedEvent> handler, int priority = 0) => ItemUse.Completed(handler, priority);
-
-    /// <inheritdoc cref="ItemUseSubscriptions.Cancelled"/>
-    IDisposable ItemUseCancelled(Action<ItemUseCancelledEvent> handler, int priority = 0) => ItemUse.Cancelled(handler, priority);
-
     /// <summary>Subscribes after a firearm shot commits. Informational only.</summary>
     IDisposable ShotFired(Action<ShotFiredEvent> handler, int priority = 0);
 
@@ -99,15 +82,6 @@ public interface IPluginEvents
 
     /// <summary>Typed firearm reload/unload subscriptions owned by this plugin generation.</summary>
     ReloadSubscriptions Reload => throw new NotSupportedException("This event source does not offer grouped reload subscriptions.");
-
-    /// <inheritdoc cref="ReloadSubscriptions.Started"/>
-    IDisposable ReloadStarted(Action<ReloadStartedEvent> handler, int priority = 0) => Reload.Started(handler, priority);
-
-    /// <inheritdoc cref="ReloadSubscriptions.Completed"/>
-    IDisposable ReloadCompleted(Action<ReloadCompletedEvent> handler, int priority = 0) => Reload.Completed(handler, priority);
-
-    /// <inheritdoc cref="ReloadSubscriptions.Cancelled"/>
-    IDisposable ReloadCancelled(Action<ReloadCancelledEvent> handler, int priority = 0) => Reload.Cancelled(handler, priority);
 
     /// <summary>Subscribes after a door interaction toggles the door. Informational only.</summary>
     IDisposable DoorInteracted(Action<DoorInteractedEvent> handler, int priority = 0);
@@ -448,10 +422,7 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
 internal sealed class PluginEventSubscriptions : IPluginEvents
 {
     private readonly List<IGenerationEventChannel> ownedChannels = [];
-    private readonly IGenerationEventChannel?[] notificationChannels = new IGenerationEventChannel?[PluginNotifications.SealAndGetCount()];
-    private readonly object notificationGate = new();
     private readonly Action publishInterest;
-    private bool notificationsRetired;
 
     internal EventChannel<Scp914ItemOutcomeEvent> Scp914ItemOutcomeChannel { get; }
 
@@ -559,13 +530,13 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         damageHandlers = CreateChannel<BeforeDamageEvent>(publishInterest);
         roleChangeHandlers = CreateChannel<BeforeRoleChangeEvent>(publishInterest);
         PlayerDiedChannel = CreateChannel<PlayerDiedEvent>(publishInterest);
-        PlayerHealedChannel = CreateNotificationChannel(PluginNotifications.PlayerHealed);
+        PlayerHealedChannel = CreateChannel<PlayerHealedEvent>(publishInterest);
         EffectStateChangedChannel = CreateChannel<EffectStateChangedEvent>(publishInterest);
         connectionOpeningHandlers = CreateChannel<ConnectionOpeningEvent>();
-        ConnectionOpenedChannel = CreateNotificationChannel(PluginNotifications.ConnectionOpened);
-        ConnectionClosedChannel = CreateNotificationChannel(PluginNotifications.ConnectionClosed);
-        ItemPickedUpChannel = CreateNotificationChannel(PluginNotifications.ItemPickedUp);
-        ItemDroppedChannel = CreateNotificationChannel(PluginNotifications.ItemDropped);
+        ConnectionOpenedChannel = CreateChannel<ConnectionEvent>();
+        ConnectionClosedChannel = CreateChannel<ConnectionEvent>();
+        ItemPickedUpChannel = CreateChannel<ItemPickedUpEvent>(publishInterest);
+        ItemDroppedChannel = CreateChannel<ItemDroppedEvent>(publishInterest);
         ItemSelectedChannel = CreateChannel<ItemSelectedEvent>(publishInterest);
         ItemRemovedChannel = CreateChannel<ItemRemovedEvent>(publishInterest);
         ItemUse = new ItemUseSubscriptions(
@@ -573,7 +544,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
             CreateChannel<ItemUseActivatedEvent>(publishInterest),
             CreateChannel<ItemUseCompletedEvent>(publishInterest),
             CreateChannel<ItemUseCancelledEvent>(publishInterest));
-        ShotFiredChannel = CreateNotificationChannel(PluginNotifications.ShotFired);
+        ShotFiredChannel = CreateChannel<ShotFiredEvent>(publishInterest);
         AttachmentChangedChannel = CreateChannel<AttachmentChangedEvent>(publishInterest);
         Reload = new ReloadSubscriptions(
             CreateChannel<ReloadStartedEvent>(publishInterest),
@@ -634,7 +605,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         CustomEffectRemovedChannel = CreateChannel<CustomEffectRemovedEvent>(publishInterest);
         CustomEffectTickedChannel = CreateChannel<CustomEffectTickedEvent>(publishInterest);
         Scp914ItemOutcomeChannel = CreateChannel<Scp914ItemOutcomeEvent>();
-        FirearmAdsChangedChannel = CreateNotificationChannel(PluginNotifications.FirearmAdsChanged);
+        FirearmAdsChangedChannel = CreateChannel<FirearmAdsChangedEvent>();
         Scp049ResurrectionCompletedChannel = CreateChannel<Scp049ResurrectionCompletedEvent>();
     }
 
@@ -909,32 +880,6 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
                 && float.IsFinite(args.DurationSeconds) && args.DurationSeconds is > 0 and <= BeforeCustomEffectAppliedEvent.MaxDurationSeconds
                 && float.IsFinite(args.HealPerSecond) && args.HealPerSecond is >= 0 and <= BeforeCustomEffectAppliedEvent.MaxHealPerSecond);
 
-    public IDisposable Subscribe<T>(PluginNotification<T> notification, Action<T> handler, int priority = 0)
-    {
-        ArgumentNullException.ThrowIfNull(notification);
-        ArgumentNullException.ThrowIfNull(handler);
-
-        EventChannel<T> channel;
-        lock (notificationGate)
-        {
-            if (notificationsRetired)
-                throw new ObjectDisposedException(nameof(IPluginEvents), "Plugin generation has unloaded");
-            channel = FindNotificationChannel(notification) ?? CreateNotificationChannel(notification);
-        }
-
-        return channel.Subscribe(handler, priority);
-    }
-
-    internal EventChannel<T>? FindNotificationChannel<T>(PluginNotification<T> notification) =>
-        (EventChannel<T>?)Volatile.Read(ref notificationChannels[notification.Slot]);
-
-    private EventChannel<T> CreateNotificationChannel<T>(PluginNotification<T> notification)
-    {
-        var channel = CreateChannel<T>(notification.PublishesInterest ? publishInterest : null);
-        Volatile.Write(ref notificationChannels[notification.Slot], channel);
-        return channel;
-    }
-
     private EventChannel<T> CreateChannel<T>(Action? onChanged = null)
     {
         var channel = new EventChannel<T>(onChanged);
@@ -944,8 +889,6 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
 
     internal void Clear()
     {
-        lock (notificationGate) notificationsRetired = true;
-
         // Interest observers see each cleared snapshot before the next channel retires.
         foreach (var channel in ownedChannels)
             channel.Clear();
