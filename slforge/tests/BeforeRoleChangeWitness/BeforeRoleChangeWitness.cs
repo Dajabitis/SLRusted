@@ -5,14 +5,17 @@ using SLForge.SDK.Plugin;
 public class IdleBeforeRoleChangeWitness : Plugin
 {
     private string? file;
+    private string? identity;
     public override void OnEnabled()
     {
         file = Environment.GetEnvironmentVariable("SLFORGE_BEFORE_ROLE_CHANGE_LOG")
             ?? throw new InvalidOperationException("missing witness log");
-        Mark("enable");
+        var actualEntry = GetType();
+        identity = $"{actualEntry.FullName};{actualEntry.Assembly.ManifestModule.ModuleVersionId:D};{typeof(Plugin).Assembly.GetName().Version}";
+        Mark($"enable;{identity}");
     }
 
-    public override void OnDisabled() => Mark("disable");
+    public override void OnDisabled() => Mark($"disable;{identity}");
     protected void Mark(string row) => File.AppendAllText(file!, row + "\n");
 }
 
