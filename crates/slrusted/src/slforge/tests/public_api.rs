@@ -50,6 +50,7 @@ mod drop_boot;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod escape_reclaim_boot;
 mod player_view_fixture;
+mod spectating_named_fixture;
 #[cfg(feature = "greenfield-game-interop")]
 mod greenfield_view_fixture;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
