@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 using Scp914ActivatedInput = SLForge.Greenfield.Wire.Scp914Activated;
 using Scp914KnobChangedInput = SLForge.Greenfield.Wire.Scp914KnobChanged;
 using Scp914CycleCompletedInput = SLForge.Greenfield.Wire.Scp914CycleCompleted;
@@ -15,7 +16,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int Scp914Activated(nint context, Scp914ActivatedInput* input) =>
-        ScopedNotification(context, input, static owner => owner.Scp914PostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.Scp914Post, static (notifications, value) =>
         {
             if (value.Reserved != 0 ||
                 !ValidScp914Actor(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation, nullable: false) ||
@@ -26,7 +27,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int Scp914KnobChanged(nint context, Scp914KnobChangedInput* input) =>
-        ScopedNotification(context, input, static owner => owner.Scp914PostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.Scp914Post, static (notifications, value) =>
         {
             if (value.Reserved != 0 ||
                 !ValidScp914Actor(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation, nullable: false) ||
@@ -37,7 +38,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int Scp914CycleCompleted(nint context, Scp914CycleCompletedInput* input) =>
-        ScopedNotification(context, input, static owner => owner.Scp914PostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.Scp914Post, static (notifications, value) =>
         {
             if (value.Reserved != 0 ||
                 !ValidScp914Actor(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation, nullable: true) ||

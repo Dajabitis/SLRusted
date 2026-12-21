@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 
 namespace SLForge.Greenfield.Game;
 
@@ -19,7 +20,7 @@ public static unsafe partial class GameIngress
             CustomEffectProposal result;
             try
             {
-                if (!owner.BeforeCustomEffectEnabled) return (int)DecisionStatus.HostError;
+                if (!owner.IsRouteEnabled(GameRouteOptions.BeforeCustomEffect)) return (int)DecisionStatus.HostError;
                 PlayerIdentityV1 value = *actor;
                 CustomEffectProposal seed = *proposal;
                 if (value.ConnectionId < 0 || value.Incarnation == 0 || value.Reserved != 0 ||

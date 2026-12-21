@@ -16,7 +16,7 @@ public static unsafe partial class GameIngress
             if (!ManagedEventOwner.TryEnter(context, out var owner)) return (int)NotificationStatus.HostError;
             try
             {
-                if (!owner.CassieRadioPostEnabled) return (int)NotificationStatus.HostError;
+                if (!owner.IsRouteEnabled(GameRouteOptions.CassieRadioPost)) return (int)NotificationStatus.HostError;
                 var row = *input;
                 if (row.ContentBytes > CassieRadioPayloads.CassieMaxUtf8Bytes ||
                     (row.ContentBytes != 0 && content == null))
@@ -39,7 +39,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int RadioToggled(nint context, RadioToggledPostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.CassieRadioPostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.CassieRadioPost, static (notifications, value) =>
         {
             if (value.Actor.Reserved != 0 || value.ReservedTail != 0 ||
                 !CassieRadioPayloads.TryRadio(value.Actor.ConnectionId, value.Actor.NetId, value.Actor.PlayerId,

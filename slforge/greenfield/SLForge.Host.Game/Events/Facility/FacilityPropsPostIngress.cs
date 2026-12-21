@@ -9,12 +9,12 @@ public static unsafe partial class GameIngress
 {
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int AdminToyInteracted(nint context, AdminToyInteractedPostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.FacilityPropsPostEnabled,
+        ScopedNotification(context, input, GameRouteOptions.FacilityPropsPost,
             static (notifications, value) => FacilityPropRouteCodecs.AdminToy(notifications, value.Actor,
                 value.ToyNetId, value.ColliderId, value.Permitted, value.Destroyed));
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int AudioLogPlaybackStarted(nint context, AudioLogPlaybackStartedPostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.FacilityPropsPostEnabled,
+        ScopedNotification(context, input, GameRouteOptions.FacilityPropsPost,
             static (notifications, value) => FacilityPropRouteCodecs.AudioLog(notifications, value.AudioLogNetId));
 }

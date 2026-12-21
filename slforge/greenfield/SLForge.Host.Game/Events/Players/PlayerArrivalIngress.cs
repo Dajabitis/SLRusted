@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 using SLForge.SDK.Events;
 
 namespace SLForge.Greenfield.Game;
@@ -15,7 +16,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int PlayerAdded(nint context, PlayerIdentityV1* input) =>
-        ScopedNotification(context, input, static owner => owner.ArrivalEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.Arrival, static (notifications, value) =>
         {
             if (!ValidArrival(value)) return NotificationStatus.InvalidInput;
             notifications.PlayerAdded(Arrival(value));
@@ -24,7 +25,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int PlayerJoined(nint context, PlayerIdentityV1* input) =>
-        ScopedNotification(context, input, static owner => owner.ArrivalEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.Arrival, static (notifications, value) =>
         {
             if (!ValidArrival(value)) return NotificationStatus.InvalidInput;
             notifications.PlayerJoined(Arrival(value));

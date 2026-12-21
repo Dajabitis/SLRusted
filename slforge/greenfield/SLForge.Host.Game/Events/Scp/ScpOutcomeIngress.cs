@@ -9,7 +9,7 @@ public static unsafe partial class GameIngress
 {
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int Scp049ResurrectionCompleted(nint context, Scp049ResurrectionPostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.Scp049ResurrectionPostEnabled,
+        ScopedNotification(context, input, GameRouteOptions.Scp049ResurrectionPost,
             static (notifications, value) =>
             {
                 if (!Scp049ResurrectionPostPayload.TryDecode(value.Doctor, value.Revived, out var payload))
@@ -27,7 +27,7 @@ public static unsafe partial class GameIngress
             if (!ManagedEventOwner.TryEnter(context, out var owner)) return (int)NotificationStatus.HostError;
             try
             {
-                if (!owner.Scp914ItemOutcomeEnabled) return (int)NotificationStatus.HostError;
+                if (!owner.IsRouteEnabled(GameRouteOptions.Scp914ItemOutcome)) return (int)NotificationStatus.HostError;
                 var source = *input;
                 if (source.RowSize != sizeof(Scp914ItemOutcomeRowV1) || (source.Count == 0) != (rows == null))
                     return (int)NotificationStatus.InvalidInput;

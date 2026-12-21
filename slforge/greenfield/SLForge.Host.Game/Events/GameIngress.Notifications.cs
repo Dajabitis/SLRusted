@@ -5,7 +5,7 @@ namespace SLForge.Greenfield.Game;
 
 public static unsafe partial class GameIngress
 {
-    private static int ScopedNotification<T>(nint context, T* input, Predicate<ManagedEventOwner> enabled,
+    private static int ScopedNotification<T>(nint context, T* input, GameRouteOptions requiredRoute,
         Func<GameNotifications, T, NotificationStatus> publish) where T : unmanaged
     {
         if (input == null) return (int)NotificationStatus.InvalidInput;
@@ -14,7 +14,7 @@ public static unsafe partial class GameIngress
             if (!ManagedEventOwner.TryEnter(context, out var owner)) return (int)NotificationStatus.HostError;
             try
             {
-                if (!enabled(owner)) return (int)NotificationStatus.HostError;
+                if (!owner.IsRouteEnabled(requiredRoute)) return (int)NotificationStatus.HostError;
                 return (int)publish(owner.Notifications, *input);
             }
             finally { owner.Exit(); }
@@ -22,7 +22,7 @@ public static unsafe partial class GameIngress
         catch (Exception) { return (int)NotificationStatus.HostError; }
     }
 
-    private static int ScopedNotification(nint context, Predicate<ManagedEventOwner> enabled,
+    private static int ScopedNotification(nint context, GameRouteOptions requiredRoute,
         Action<GameNotifications> publish)
     {
         try
@@ -30,7 +30,7 @@ public static unsafe partial class GameIngress
             if (!ManagedEventOwner.TryEnter(context, out var owner)) return (int)NotificationStatus.HostError;
             try
             {
-                if (!enabled(owner)) return (int)NotificationStatus.HostError;
+                if (!owner.IsRouteEnabled(requiredRoute)) return (int)NotificationStatus.HostError;
                 publish(owner.Notifications);
                 return (int)NotificationStatus.Ok;
             }

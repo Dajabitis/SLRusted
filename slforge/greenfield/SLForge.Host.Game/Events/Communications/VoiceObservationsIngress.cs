@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 
 namespace SLForge.Greenfield.Game;
 
@@ -11,7 +12,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int VoiceChannelChanged(nint context, VoiceChannelChangedPostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.VoiceObservationsEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.VoiceObservations, static (notifications, value) =>
         {
             if (!ValidVoiceActor(value.Actor) || value.Channel is < 1 or > 10 || value.ReservedTail != 0)
                 return NotificationStatus.InvalidInput;
@@ -21,7 +22,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int MuteFlagsChanged(nint context, MuteFlagsChangedPostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.VoiceObservationsEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.VoiceObservations, static (notifications, value) =>
         {
             if (!ValidVoiceActor(value.Actor) || value.Flags is < 0 or > 15 || value.ReservedTail != 0)
                 return NotificationStatus.InvalidInput;
@@ -31,7 +32,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int VoiceStartedTransmitting(nint context, PlayerIdentityV1* input) =>
-        ScopedNotification(context, input, static owner => owner.VoiceObservationsEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.VoiceObservations, static (notifications, value) =>
         {
             if (!ValidVoiceActor(value)) return NotificationStatus.InvalidInput;
             notifications.VoiceStartedTransmitting(value);

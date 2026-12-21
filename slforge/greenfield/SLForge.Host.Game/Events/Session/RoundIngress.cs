@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 using SLForge.SDK.Events;
 using RoundStartedInput = SLForge.Greenfield.Wire.RoundStarted;
 using RoundEndedInput = SLForge.Greenfield.Wire.RoundEnded;
@@ -11,7 +12,7 @@ public static unsafe partial class GameIngress
 {
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int RoundStarted(nint context, RoundStartedInput* input) =>
-        ScopedNotification(context, input, static owner => owner.RoundCohortEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.RoundCohort, static (notifications, value) =>
         {
             if (value.PlayersSpawned < 0) return NotificationStatus.InvalidInput;
             notifications.RoundStarted(value.PlayersSpawned);
@@ -20,7 +21,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int RoundEnded(nint context, RoundEndedInput* input) =>
-        ScopedNotification(context, input, static owner => owner.RoundCohortEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.RoundCohort, static (notifications, value) =>
         {
             if (value.Winner is < 0 or > 4) return NotificationStatus.InvalidInput;
             notifications.RoundEnded((RoundWinner)value.Winner);
@@ -29,6 +30,6 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int RoundRestarted(nint context) =>
-        ScopedNotification(context, static owner => owner.RoundCohortEnabled,
+        ScopedNotification(context, GameRouteOptions.RoundCohort,
             static notifications => notifications.RoundRestarted());
 }

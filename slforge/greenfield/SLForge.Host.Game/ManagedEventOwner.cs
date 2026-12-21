@@ -38,45 +38,11 @@ internal sealed class ManagedEventOwner
 
     internal GameNotifications Notifications { get; }
     internal GameEventInterest? EventInterest { get; }
-    internal bool GeneratorCohortEnabled => IsRouteEnabled(GameRouteOptions.GeneratorCohort);
-    internal bool ConnectionOpeningEnabled => IsRouteEnabled(GameRouteOptions.ConnectionOpening);
-    internal bool BeforeCustomEffectEnabled => IsRouteEnabled(GameRouteOptions.BeforeCustomEffect);
-    internal bool BeforeDamageEnabled => IsRouteEnabled(GameRouteOptions.BeforeDamage);
-    internal bool BeforeRoleChangeEnabled => IsRouteEnabled(GameRouteOptions.BeforeRoleChange);
-    internal bool FacilityCohortEnabled => IsRouteEnabled(GameRouteOptions.FacilityCohort);
-    internal bool RoundCohortEnabled => IsRouteEnabled(GameRouteOptions.RoundCohort);
-    internal bool ArrivalEnabled => IsRouteEnabled(GameRouteOptions.Arrival);
-    internal bool FacilityPropsPostEnabled => IsRouteEnabled(GameRouteOptions.FacilityPropsPost);
-    internal bool Scp049ResurrectionPostEnabled => IsRouteEnabled(GameRouteOptions.Scp049ResurrectionPost);
-    internal bool Scp914ItemOutcomeEnabled => IsRouteEnabled(GameRouteOptions.Scp914ItemOutcome);
-    internal bool Scp914PostEnabled => IsRouteEnabled(GameRouteOptions.Scp914Post);
-    internal bool VoiceObservationsEnabled => IsRouteEnabled(GameRouteOptions.VoiceObservations);
-    internal bool FirearmFirePostEnabled => IsRouteEnabled(GameRouteOptions.FirearmFirePost);
-    internal bool ThrownGrenadePostEnabled => IsRouteEnabled(GameRouteOptions.ThrownGrenadePost);
-    internal bool CassieRadioPostEnabled => IsRouteEnabled(GameRouteOptions.CassieRadioPost);
-    internal bool StockItemPostEnabled => IsRouteEnabled(GameRouteOptions.StockItemPost);
-    internal bool LocalObservationsPostEnabled => IsRouteEnabled(GameRouteOptions.LocalObservationsPost);
-    internal bool RoundObservationsEnabled => IsRouteEnabled(GameRouteOptions.RoundObservations);
-    internal bool PlayerTransitionsEnabled => IsRouteEnabled(GameRouteOptions.PlayerTransitions);
-    internal bool SessionObservationsEnabled => IsRouteEnabled(GameRouteOptions.SessionObservations);
-    internal bool PlayerLeavingEnabled => IsRouteEnabled(GameRouteOptions.PlayerLeaving);
-    internal bool ConnectionStatePostEnabled => IsRouteEnabled(GameRouteOptions.ConnectionStatePost);
-    internal bool StockEffectStateEnabled => IsRouteEnabled(GameRouteOptions.StockEffectState);
-    internal bool HandcuffPostEnabled => IsRouteEnabled(GameRouteOptions.HandcuffPost);
-    internal bool IntercomPostEnabled => IsRouteEnabled(GameRouteOptions.IntercomPost);
-    internal bool WarheadPostEnabled => IsRouteEnabled(GameRouteOptions.WarheadPost);
-    internal bool PlayerOutcomePostEnabled => IsRouteEnabled(GameRouteOptions.PlayerOutcomePost);
-    internal bool CustomEffectTickEnabled => IsRouteEnabled(GameRouteOptions.CustomEffectTick);
-    internal bool CustomEffectPostEnabled => IsRouteEnabled(GameRouteOptions.CustomEffectPost);
-    internal bool ItemUseCompletedEnabled => IsRouteEnabled(GameRouteOptions.ItemUseCompleted);
-    internal bool InventoryStatePostEnabled => IsRouteEnabled(GameRouteOptions.InventoryStatePost);
-    internal bool ItemLifecyclePostEnabled => IsRouteEnabled(GameRouteOptions.ItemLifecyclePost);
-    internal bool PocketPostEnabled => IsRouteEnabled(GameRouteOptions.PocketPost);
     internal bool ReadyForEvents => costs is null || costs.IsBound;
     private int depth;
     private bool closing;
 
-    private bool IsRouteEnabled(GameRouteOptions route) => (routes & route) != GameRouteOptions.None;
+    internal bool IsRouteEnabled(GameRouteOptions route) => (routes & route) != GameRouteOptions.None;
 
     // Only the trusted native bootstrap issues IDs, from its never-reused process-wide issuer.
     // The integer is not a GCHandle. A managed lookup never interprets it as an address.
@@ -133,7 +99,7 @@ internal sealed class ManagedEventOwner
     internal static bool TryEnterBeforeRoleChange(nint token, [NotNullWhen(true)] out ManagedEventOwner? owner)
     {
         if (Lookup(token, out owner) != GameOwnerStatus.Ok || owner is null ||
-            !owner.ReadyForEvents || owner.depth != 0 || !owner.BeforeRoleChangeEnabled)
+            !owner.ReadyForEvents || owner.depth != 0 || !owner.IsRouteEnabled(GameRouteOptions.BeforeRoleChange))
             return false;
         owner.depth = 1;
         return true;

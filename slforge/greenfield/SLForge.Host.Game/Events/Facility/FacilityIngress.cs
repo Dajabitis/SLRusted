@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 using SLForge.SDK.Events;
 using DoorInteractedInput = SLForge.Greenfield.Wire.DoorInteracted;
 using ElevatorUsedInput = SLForge.Greenfield.Wire.ElevatorUsed;
@@ -12,7 +13,7 @@ public static unsafe partial class GameIngress
 {
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int DoorInteracted(nint context, DoorInteractedInput* input) =>
-        ScopedNotification(context, input, static owner => owner.FacilityCohortEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.FacilityCohort, static (notifications, value) =>
         {
             if (value.ConnectionId < 0 || value.Opened is < 0 or > 1) return NotificationStatus.InvalidInput;
             var actor = new PlayerIncarnationIdentity(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation);
@@ -22,7 +23,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int ElevatorUsed(nint context, ElevatorUsedInput* input) =>
-        ScopedNotification(context, input, static owner => owner.FacilityCohortEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.FacilityCohort, static (notifications, value) =>
         {
             if (value.ConnectionId < 0) return NotificationStatus.InvalidInput;
             var actor = new PlayerIncarnationIdentity(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation);
@@ -32,7 +33,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int LockerToggled(nint context, LockerToggledInput* input) =>
-        ScopedNotification(context, input, static owner => owner.FacilityCohortEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.FacilityCohort, static (notifications, value) =>
         {
             if (value.ConnectionId < 0 || value.Opened is < 0 or > 1) return NotificationStatus.InvalidInput;
             var actor = new PlayerIncarnationIdentity(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation);

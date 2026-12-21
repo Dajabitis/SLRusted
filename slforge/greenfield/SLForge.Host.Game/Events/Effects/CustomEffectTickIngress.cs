@@ -16,7 +16,7 @@ public static unsafe partial class GameIngress
             if (!ManagedEventOwner.TryEnter(token, out var owner)) return (int)NotificationStatus.HostError;
             try
             {
-                if (!owner.CustomEffectTickEnabled) return (int)NotificationStatus.HostError;
+                if (!owner.IsRouteEnabled(GameRouteOptions.CustomEffectTick)) return (int)NotificationStatus.HostError;
                 var row = *input;
                 if (!CustomEffectTickPayload.ValidHeader(in row))
                     return (int)NotificationStatus.InvalidInput;

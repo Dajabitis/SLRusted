@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 
 namespace SLForge.Greenfield.Game;
 
@@ -11,7 +12,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int AbilityUsed(nint context, SessionAbilityUsedV1* input) =>
-        ScopedNotification(context, input, static owner => owner.SessionObservationsEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.SessionObservations, static (notifications, value) =>
         {
             if (!ValidObservationIdentity(value.Actor) || value.Role is < -128 or > 127 || value.AbilityIndex < 0)
                 return NotificationStatus.InvalidInput;
@@ -21,7 +22,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int TeslaShocked(nint context, SessionTeslaShockedV1* input) =>
-        ScopedNotification(context, input, static owner => owner.SessionObservationsEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.SessionObservations, static (notifications, value) =>
         {
             if (!ValidObservationIdentity(value.Actor) || value.Reserved != 0) return NotificationStatus.InvalidInput;
             notifications.TeslaShocked(value);
@@ -30,7 +31,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int DecontaminationPhaseChanged(nint context, SessionDecontaminationPhaseV1* input) =>
-        ScopedNotification(context, input, static owner => owner.SessionObservationsEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.SessionObservations, static (notifications, value) =>
         {
             if (value.PhaseIndex < 0 || !float.IsFinite(value.Elapsed) || value.Elapsed < 0)
                 return NotificationStatus.InvalidInput;

@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 using SLForge.SDK.Events;
 using GeneratorStartedInput = SLForge.Greenfield.Wire.GeneratorStarted;
 using GeneratorEngagedInput = SLForge.Greenfield.Wire.GeneratorEngaged;
@@ -14,7 +15,7 @@ public static unsafe partial class GameIngress
 {
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int GeneratorStarted(nint context, GeneratorStartedInput* input) =>
-        ScopedNotification(context, input, static owner => owner.GeneratorCohortEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.GeneratorCohort, static (notifications, value) =>
         {
             if (!TryGeneratorActor(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation, out var player))
                 return NotificationStatus.InvalidInput;
@@ -24,7 +25,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int GeneratorEngaged(nint context, GeneratorEngagedInput* input) =>
-        ScopedNotification(context, input, static owner => owner.GeneratorCohortEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.GeneratorCohort, static (notifications, value) =>
         {
             PlayerIncarnationIdentity? player = null;
             if (value.ConnectionId != -1 || value.NetId != 0 || value.PlayerId != 0 || value.Incarnation != 0)
@@ -39,7 +40,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int GeneratorUnlocked(nint context, GeneratorUnlockedInput* input) =>
-        ScopedNotification(context, input, static owner => owner.GeneratorCohortEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.GeneratorCohort, static (notifications, value) =>
         {
             if (!TryGeneratorActor(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation, out var player))
                 return NotificationStatus.InvalidInput;
@@ -49,7 +50,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int GeneratorDoorToggled(nint context, GeneratorDoorToggledInput* input) =>
-        ScopedNotification(context, input, static owner => owner.GeneratorCohortEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.GeneratorCohort, static (notifications, value) =>
         {
             if (!TryGeneratorActor(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation, out var player))
                 return NotificationStatus.InvalidInput;
@@ -60,7 +61,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int GeneratorActivationStopped(nint context, GeneratorActivationStoppedInput* input) =>
-        ScopedNotification(context, input, static owner => owner.GeneratorCohortEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.GeneratorCohort, static (notifications, value) =>
         {
             if (!TryGeneratorActor(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation, out var player))
                 return NotificationStatus.InvalidInput;

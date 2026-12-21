@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 
 namespace SLForge.Greenfield.Game;
 
@@ -16,7 +17,7 @@ public static unsafe partial class GameIngress
             bool cancelled;
             try
             {
-                if (!owner.ConnectionOpeningEnabled) return (int)DecisionStatus.HostError;
+                if (!owner.IsRouteEnabled(GameRouteOptions.ConnectionOpening)) return (int)DecisionStatus.HostError;
                 int connection = input->ConnectionId;
                 int seed = proposal->Cancelled;
                 if (connection < 0 || seed is not (0 or 1)) return (int)DecisionStatus.InvalidInput;

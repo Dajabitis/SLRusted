@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 
 namespace SLForge.Greenfield.Game;
 
@@ -23,54 +24,54 @@ public static unsafe partial class GameIngress
             Events advertised = EventProvider.Create();
             nuint bound = 56;
             static nuint Max(nuint a, nuint b) => a > b ? a : b;
-            bound = Max(bound, EventProvider.OfferGenerator(ref advertised, owner.GeneratorCohortEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferFacility(ref advertised, owner.FacilityCohortEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferRound(ref advertised, owner.RoundCohortEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferArrival(ref advertised, owner.ArrivalEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferScp914Post(ref advertised, owner.Scp914PostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferItemLifecyclePost(ref advertised, owner.ItemLifecyclePostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferPocketPost(ref advertised, owner.PocketPostEnabled, capacity));
-            if (owner.ConnectionOpeningEnabled && capacity >= 264)
+            bound = Max(bound, EventProvider.OfferGenerator(ref advertised, owner.IsRouteEnabled(GameRouteOptions.GeneratorCohort), capacity));
+            bound = Max(bound, EventProvider.OfferFacility(ref advertised, owner.IsRouteEnabled(GameRouteOptions.FacilityCohort), capacity));
+            bound = Max(bound, EventProvider.OfferRound(ref advertised, owner.IsRouteEnabled(GameRouteOptions.RoundCohort), capacity));
+            bound = Max(bound, EventProvider.OfferArrival(ref advertised, owner.IsRouteEnabled(GameRouteOptions.Arrival), capacity));
+            bound = Max(bound, EventProvider.OfferScp914Post(ref advertised, owner.IsRouteEnabled(GameRouteOptions.Scp914Post), capacity));
+            bound = Max(bound, EventProvider.OfferItemLifecyclePost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.ItemLifecyclePost), capacity));
+            bound = Max(bound, EventProvider.OfferPocketPost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.PocketPost), capacity));
+            if (owner.IsRouteEnabled(GameRouteOptions.ConnectionOpening) && capacity >= 264)
             {
                 advertised.ConnectionOpening = &ConnectionOpening;
                 bound = Max(bound, 264);
             }
-            bound = Max(bound, EventProvider.OfferInventoryStatePost(ref advertised, owner.InventoryStatePostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferItemUseCompleted(ref advertised, owner.ItemUseCompletedEnabled, capacity));
-            if (owner.BeforeCustomEffectEnabled && capacity >= 304)
+            bound = Max(bound, EventProvider.OfferInventoryStatePost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.InventoryStatePost), capacity));
+            bound = Max(bound, EventProvider.OfferItemUseCompleted(ref advertised, owner.IsRouteEnabled(GameRouteOptions.ItemUseCompleted), capacity));
+            if (owner.IsRouteEnabled(GameRouteOptions.BeforeCustomEffect) && capacity >= 304)
             {
                 advertised.BeforeCustomEffectApplied = &BeforeCustomEffectApplied;
                 bound = Max(bound, 304);
             }
-            bound = Max(bound, EventProvider.OfferWarheadPost(ref advertised, owner.WarheadPostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferIntercomPost(ref advertised, owner.IntercomPostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferCustomEffectPost(ref advertised, owner.CustomEffectPostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferPlayerOutcomePost(ref advertised, owner.PlayerOutcomePostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferVoiceObservations(ref advertised, owner.VoiceObservationsEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferFirearmFirePost(ref advertised, owner.FirearmFirePostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferThrownGrenadePost(ref advertised, owner.ThrownGrenadePostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferLocalObservationsPost(ref advertised, owner.LocalObservationsPostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferRoundObservations(ref advertised, owner.RoundObservationsEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferPlayerTransitions(ref advertised, owner.PlayerTransitionsEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferSessionObservations(ref advertised, owner.SessionObservationsEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferPlayerLeaving(ref advertised, owner.PlayerLeavingEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferConnectionStatePost(ref advertised, owner.ConnectionStatePostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferStockEffectState(ref advertised, owner.StockEffectStateEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferHandcuffPost(ref advertised, owner.HandcuffPostEnabled, capacity));
-            if (owner.BeforeRoleChangeEnabled && capacity >= 584)
+            bound = Max(bound, EventProvider.OfferWarheadPost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.WarheadPost), capacity));
+            bound = Max(bound, EventProvider.OfferIntercomPost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.IntercomPost), capacity));
+            bound = Max(bound, EventProvider.OfferCustomEffectPost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.CustomEffectPost), capacity));
+            bound = Max(bound, EventProvider.OfferPlayerOutcomePost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.PlayerOutcomePost), capacity));
+            bound = Max(bound, EventProvider.OfferVoiceObservations(ref advertised, owner.IsRouteEnabled(GameRouteOptions.VoiceObservations), capacity));
+            bound = Max(bound, EventProvider.OfferFirearmFirePost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.FirearmFirePost), capacity));
+            bound = Max(bound, EventProvider.OfferThrownGrenadePost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.ThrownGrenadePost), capacity));
+            bound = Max(bound, EventProvider.OfferLocalObservationsPost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.LocalObservationsPost), capacity));
+            bound = Max(bound, EventProvider.OfferRoundObservations(ref advertised, owner.IsRouteEnabled(GameRouteOptions.RoundObservations), capacity));
+            bound = Max(bound, EventProvider.OfferPlayerTransitions(ref advertised, owner.IsRouteEnabled(GameRouteOptions.PlayerTransitions), capacity));
+            bound = Max(bound, EventProvider.OfferSessionObservations(ref advertised, owner.IsRouteEnabled(GameRouteOptions.SessionObservations), capacity));
+            bound = Max(bound, EventProvider.OfferPlayerLeaving(ref advertised, owner.IsRouteEnabled(GameRouteOptions.PlayerLeaving), capacity));
+            bound = Max(bound, EventProvider.OfferConnectionStatePost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.ConnectionStatePost), capacity));
+            bound = Max(bound, EventProvider.OfferStockEffectState(ref advertised, owner.IsRouteEnabled(GameRouteOptions.StockEffectState), capacity));
+            bound = Max(bound, EventProvider.OfferHandcuffPost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.HandcuffPost), capacity));
+            if (owner.IsRouteEnabled(GameRouteOptions.BeforeRoleChange) && capacity >= 584)
             {
                 advertised.BeforeRoleChange = &BeforeRoleChange;
                 bound = Max(bound, 584);
             }
-            bound = Max(bound, EventProvider.OfferStockItemPost(ref advertised, owner.StockItemPostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferCassieRadioPost(ref advertised, owner.CassieRadioPostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferScp049ResurrectionPost(ref advertised, owner.Scp049ResurrectionPostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferScp914ItemOutcome(ref advertised, owner.Scp914ItemOutcomeEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferFacilityPropsPost(ref advertised, owner.FacilityPropsPostEnabled, capacity));
-            bound = Max(bound, EventProvider.OfferCustomEffectTick(ref advertised, owner.CustomEffectTickEnabled, capacity));
+            bound = Max(bound, EventProvider.OfferStockItemPost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.StockItemPost), capacity));
+            bound = Max(bound, EventProvider.OfferCassieRadioPost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.CassieRadioPost), capacity));
+            bound = Max(bound, EventProvider.OfferScp049ResurrectionPost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.Scp049ResurrectionPost), capacity));
+            bound = Max(bound, EventProvider.OfferScp914ItemOutcome(ref advertised, owner.IsRouteEnabled(GameRouteOptions.Scp914ItemOutcome), capacity));
+            bound = Max(bound, EventProvider.OfferFacilityPropsPost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.FacilityPropsPost), capacity));
+            bound = Max(bound, EventProvider.OfferCustomEffectTick(ref advertised, owner.IsRouteEnabled(GameRouteOptions.CustomEffectTick), capacity));
             int used = (int)(capacity < bound ? capacity : bound);
             used -= used % sizeof(nint);
-            if (owner.BeforeDamageEnabled && used >= 56) advertised.BeforeDamage = &BeforeDamage;
+            if (owner.IsRouteEnabled(GameRouteOptions.BeforeDamage) && used >= 56) advertised.BeforeDamage = &BeforeDamage;
             if (owner.EventInterest is null) advertised.PlayerHealed = null;
             Events prefix = default;
             Buffer.MemoryCopy(&advertised, &prefix, (long)sizeof(Events), (long)used);

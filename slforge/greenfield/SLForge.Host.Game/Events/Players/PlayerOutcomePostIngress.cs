@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 using SLForge.SDK.Events;
 using SLForge.SDK.Features.Players;
 using SLForge.SDK.Features.Roles;
@@ -19,7 +20,7 @@ public static unsafe partial class GameIngress
             if (!ManagedEventOwner.TryEnter(context, out var owner)) return (int)NotificationStatus.HostError;
             try
             {
-                if (!owner.PlayerOutcomePostEnabled) return (int)NotificationStatus.HostError;
+                if (!owner.IsRouteEnabled(GameRouteOptions.PlayerOutcomePost)) return (int)NotificationStatus.HostError;
                 var row = *input;
                 if (row.Actor.ConnectionId < 0 || row.Actor.Reserved != 0 ||
                     row.PreviousRole is < -128 or > 127 || row.NewRole is < -128 or > 127 ||
@@ -41,7 +42,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int PlayerDied(nint context, PlayerDiedV1* input) =>
-        ScopedNotification(context, input, static owner => owner.PlayerOutcomePostEnabled, static (notifications, row) =>
+        ScopedNotification(context, input, GameRouteOptions.PlayerOutcomePost, static (notifications, row) =>
         {
             if (row.Victim.ConnectionId < 0 || row.Victim.Reserved != 0 || row.Attacker.Reserved != 0 ||
                 row.Reserved != 0 || row.HasAttacker is not (0 or 1) ||

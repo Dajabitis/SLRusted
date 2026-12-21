@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 
 namespace SLForge.Greenfield.Game;
 
@@ -18,7 +19,7 @@ public static unsafe partial class GameIngress
             (double Damage, bool Cancelled) result;
             try
             {
-                if (!owner.BeforeDamageEnabled) return (int)DecisionStatus.HostError;
+                if (!owner.IsRouteEnabled(GameRouteOptions.BeforeDamage)) return (int)DecisionStatus.HostError;
                 BeforeDamageInput value = *input;
                 BeforeDamageProposal seed = *proposal;
                 if (value.Victim < 0 || value.HasAttacker is not (0 or 1) ||

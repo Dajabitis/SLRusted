@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 
 namespace SLForge.Greenfield.Game;
 
@@ -15,7 +16,7 @@ public static unsafe partial class GameIngress
             if (!ManagedEventOwner.TryEnter(context, out var owner)) return (int)NotificationStatus.HostError;
             try
             {
-                if (!owner.StockEffectStateEnabled) return (int)NotificationStatus.HostError;
+                if (!owner.IsRouteEnabled(GameRouteOptions.StockEffectState)) return (int)NotificationStatus.HostError;
                 var row = *input;
                 if (row.Reserved != 0 || row.Actor.Reserved != 0 ||
                     row.Intensity is < 0 or > 255 || row.Enabled is < 0 or > 1 ||

@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 
 namespace SLForge.Greenfield.Game;
 
@@ -16,7 +17,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int PocketDimensionCaptured(nint context, PocketCapturePostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.PocketPostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.PocketPost, static (notifications, value) =>
         {
             if (!ValidPocketCapture(value)) return NotificationStatus.InvalidInput;
             notifications.PocketDimensionCaptured(value);
@@ -25,7 +26,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int PocketDimensionEscaped(nint context, PlayerIdentityV1* input) =>
-        ScopedNotification(context, input, static owner => owner.PocketPostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.PocketPost, static (notifications, value) =>
         {
             if (!ValidPocketVictim(value)) return NotificationStatus.InvalidInput;
             notifications.PocketDimensionEscaped(value);
@@ -34,7 +35,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int PocketDimensionFailed(nint context, PlayerIdentityV1* input) =>
-        ScopedNotification(context, input, static owner => owner.PocketPostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.PocketPost, static (notifications, value) =>
         {
             if (!ValidPocketVictim(value)) return NotificationStatus.InvalidInput;
             notifications.PocketDimensionFailed(value);

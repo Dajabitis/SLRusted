@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
 
 namespace SLForge.Greenfield.Game;
 
@@ -15,7 +16,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int ItemUseStarted(nint context, ItemUsePostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.ItemLifecyclePostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.ItemLifecyclePost, static (notifications, value) =>
         {
             if (!ValidItemLifecycle(value)) return NotificationStatus.InvalidInput;
             notifications.ItemUseStarted(value);
@@ -24,7 +25,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int ItemUseActivated(nint context, ItemUsePostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.ItemLifecyclePostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.ItemLifecyclePost, static (notifications, value) =>
         {
             if (!ValidItemLifecycle(value)) return NotificationStatus.InvalidInput;
             notifications.ItemUseActivated(value);
@@ -33,7 +34,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int ItemUseCancelled(nint context, ItemUsePostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.ItemLifecyclePostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.ItemLifecyclePost, static (notifications, value) =>
         {
             if (!ValidItemLifecycle(value)) return NotificationStatus.InvalidInput;
             notifications.ItemUseCancelled(value);
@@ -42,7 +43,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int ReloadStarted(nint context, ReloadPostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.ItemLifecyclePostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.ItemLifecyclePost, static (notifications, value) =>
         {
             if (!ValidItemLifecycle(value)) return NotificationStatus.InvalidInput;
             notifications.ReloadStarted(value);
@@ -51,7 +52,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int ReloadCompleted(nint context, ReloadPostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.ItemLifecyclePostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.ItemLifecyclePost, static (notifications, value) =>
         {
             if (!ValidItemLifecycle(value)) return NotificationStatus.InvalidInput;
             notifications.ReloadCompleted(value);
@@ -60,7 +61,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int ReloadCancelled(nint context, ReloadPostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.ItemLifecyclePostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.ItemLifecyclePost, static (notifications, value) =>
         {
             if (!ValidItemLifecycle(value)) return NotificationStatus.InvalidInput;
             notifications.ReloadCancelled(value);

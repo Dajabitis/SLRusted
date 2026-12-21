@@ -9,7 +9,7 @@ public static unsafe partial class GameIngress
 {
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int LandlineUsed(nint context, LandlineUsedPostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.LocalObservationsPostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.LocalObservationsPost, static (notifications, value) =>
         {
             if (!LocalObservationPayloads.TryLandline(value.Actor, value.PhoneNetId, value.State, out var payload))
                 return NotificationStatus.InvalidInput;
@@ -19,7 +19,7 @@ public static unsafe partial class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int SpectatingTargetChanged(nint context, SpectatingTargetChangedPostV1* input) =>
-        ScopedNotification(context, input, static owner => owner.LocalObservationsPostEnabled, static (notifications, value) =>
+        ScopedNotification(context, input, GameRouteOptions.LocalObservationsPost, static (notifications, value) =>
         {
             var previous = new LocalObservationPayloads.TargetFields(value.PreviousTargetNetId,
                 value.PreviousTargetConnectionId, value.PreviousTargetPlayerId, value.PreviousTargetIncarnation);
