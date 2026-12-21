@@ -1,5 +1,11 @@
 # Changelog
 
+## SLForge alpha current-contract cleanup · unpublished, 2026-12-21
+
+- Make the public C# event surface typed-only: subscribe through `Events.*`, including grouped `Events.ItemUse.*` / `Events.Reload.*`. Removed virtual `On<Event>` hooks, `Legacy*` delegates/properties, `Bind*Legacy`, `PluginNotifications`, generic `Events.Subscribe<T>` and flat `ItemUse*`/`Reload*` forwarders. Both hosts dispatch typed subscribers only; staged Before* rollback and sticky-cancel rules are preserved ([breaking cleanup](docs/SLFORGE-BREAKING-CLEANUP.md)).
+- Require plugin manifest `apiVersion: 2` and advance the SDK assembly generation to `2.0.0.0`. Host, Loader, Packages and ManifestTool refuse `apiVersion: 1` with a clear recompile diagnostic; rebuild SDK, host and plugins together. Named remains the functional/performance reference host with the same manifest version ([current contract](docs/SLFORGE-CURRENT.md)).
+- Remove `slforge/compatibility/**`, legacy notification/migration tests, old-ABI/Named-shim fixtures and old-provider/historical-prefix test arms; converted witnesses and examples use typed subscriptions and one typed trace row per fact. Greenfield events and commands stay cohort-flag gated, and Named-only mutating gameplay APIs are not yet Greenfield-provided. Managed compile/smoke passed; native Rust build, installed Windows/Linux functional cohorts and independent review remain pending.
+
 ## Custom World infrastructure · unpublished, 2026-12-14
 
 - Opt-in `generation = "disabled"`: sends the verified `SeedSynchronizer` generation-disabled seed (−1), builds no vanilla facility, and requires operator `custom-spawnpoints.json`. Vanilla mode unchanged.

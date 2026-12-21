@@ -1,5 +1,10 @@
 # SLForge public capabilities: first API gate
 
+> **Superseded (2026-12-21):** this migration map predates the typed-only cleanup and the
+> manifest `apiVersion: 2` contract. For the current contract see
+> [SLFORGE-CURRENT.md](SLFORGE-CURRENT.md) and
+> [SLFORGE-BREAKING-CLEANUP.md](SLFORGE-BREAKING-CLEANUP.md).
+
 Scope: `acc08413cff768385b987f96c43b4a89a75ab591` + SDK slice `5c1bf6ee3726c469ffce6fea7a7fcece28523cdb`. This is a migration map, not a binary-compatibility claim. No new ABI slots, event IDs, interest bits or binding files. Mandatory host ABI 22 (`fnv1a64:7e64d02e966f7de4`) is inherited, not freshly fingerprinted. No changes to the protocol, credentials, admin authorization or role enums.
 
 ### Rust owner-thread elevator example

@@ -4,24 +4,74 @@ Use C# for reloadable .NET 8 plugins or Rust for statically linked modules. Both
 operate on the same server state. Plugins run **inside the process**: install only
 trusted code. Load contexts, ownership checks and cleanup are not a sandbox.
 
+This is the **current alpha contract**: one current SDK (`SLForge.SDK` assembly
+`2.0.0.0`) and plugin manifest `apiVersion: 2`. Old SDK versions, precompiled
+plugins and `apiVersion: 1` manifests are refused with a recompile diagnostic, not
+adapted. See [SLForge current alpha contract](../docs/SLFORGE-CURRENT.md) for the
+full contract and capability matrix, and
+[SLForge breaking cleanup](../docs/SLFORGE-BREAKING-CLEANUP.md) for what was removed.
+SLForge is disabled by default; enabling the host or changing its settings requires
+a server restart.
+
 ## Start with a working C# project
 
-1. From the repository root, copy [HelloPlugin](examples/HelloPlugin) to a sibling
-   folder if you want to experiment. Keep its SDK project reference, target
-   `net8.0`, and keep the class name, assembly name and [manifest](examples/HelloPlugin/plugin.json)
-   in sync. Use a unique plugin `id`. Manifest `apiVersion` is **1**, not the host ABI.
-2. Build the unchanged example with
-   `dotnet build slforge/examples/HelloPlugin/HelloPlugin.csproj -c Release`.
+1. Start with [AimCounterPlugin](examples/AimCounterPlugin) - the minimal example
+   that works on the current Greenfield host with default event offers. It uses a
+   typed `Events.FirearmAdsChanged` subscription and no live gameplay API:
+
+   ```csharp
+   using SLForge.SDK.Events;
+   using SLForge.SDK.Plugin;
+
+   namespace Example;
+
+   public sealed class AimCounterPlugin : Plugin
+   {
+       public int AimStarts { get; private set; }
+
+       public override void OnEnabled()
+       {
+           Events.FirearmAdsChanged(CountAimStart);
+       }
+
+       private void CountAimStart(FirearmAdsChangedEvent change)
+       {
+           if (change.Aimed)
+           {
+               AimStarts++;
+           }
+       }
+   }
+   ```
+
+   Its project uses the ManifestTool embedded-manifest targets (`apiVersion: 2` is
+   embedded during build); see [its README](examples/AimCounterPlugin/README.md) for
+   the `SLForgeSdkAssembly` / `SLForgeInstalledTargets` build settings.
+2. For a sidecar `plugin.json` project, copy [HelloPlugin](examples/HelloPlugin) to a
+   sibling folder. Keep its SDK project reference, target `net8.0`, and keep the
+   class name, assembly name and [manifest](examples/HelloPlugin/plugin.json) in sync.
+   Use a unique plugin `id` and manifest `"apiVersion": 2` (`apiVersion` is the
+   managed contract version, not the native host ABI). Build the unchanged example
+   with `dotnet build slforge/examples/HelloPlugin/HelloPlugin.csproj -c Release`.
    Put `bin/Release/net8.0/HelloPlugin.dll` and the **source folder's** `plugin.json`
    directly in `<AppData>/SLForge/plugins/<port>/HelloPlugin/`. Use matching SDK,
-   host and server revisions. The [installation guide](../docs/SLFORGE.md#102-current-installation-exists)
-   covers `slforge.toml`, the .NET host and startup. SLForge is off by default.
-3. On an enabled local server use `slforge list`, then `slforge load HelloPlugin`
-   only if not already loaded. Inspect `slforge info example.hello`. Load takes a
-   **directory name**; `slforge reload example.hello` and `slforge unload example.hello`
-   take the **manifest ID**. Reload does not undo gameplay changes already made.
-   Unload while the server can still run owner work against its live session;
-   losing the host process is not a gameplay cleanup callback.
+   host and server revisions. The
+   [installation guide](../docs/SLFORGE.md#102-current-installation-exists) covers
+   `slforge.toml`, the .NET host and startup. Do not ship a private copy of
+   `SLForge.SDK.dll` with a plugin.
+3. Operator commands depend on the host backend:
+   - **Named reference host** (`SLForge.InProcess`): `slforge list`, then
+     `slforge load HelloPlugin` if not already loaded; inspect
+     `slforge info example.hello`. Load takes a **directory name**;
+     `slforge reload example.hello` and `slforge unload example.hello` take the
+     **manifest ID**.
+   - **Greenfield host** (`SLForge.Host.Game`): currently only `slforge status` and
+     `slforge costs` are exposed; other `slforge` subcommands report that the
+     backend only exposes status and costs.
+
+   Reload does not undo gameplay changes already made. Unload while the server can
+   still run owner work against its live session; losing the host process is not a
+   gameplay cleanup callback.
 
 [HelloPlugin.cs](examples/HelloPlugin/HelloPlugin.cs) derives from `Plugin<HelloConfig>`.
 The host loads `settings.json` before `OnPluginEnabled`. For this layout the file is
@@ -29,82 +79,51 @@ The host loads `settings.json` before `OnPluginEnabled`. For this layout the fil
 on first use. Edit `WelcomeText` or `GiveMedkitOnJoin` and reload. Invalid settings
 log an error and use defaults; `SaveConfig()` explicitly persists the current values.
 
-Use `SLForge.SDK.Plugin` for `Plugin<TConfig>` and admin permissions,
-`SLForge.SDK.Events` for event types, `SLForge.SDK.Features.Items` and
-`SLForge.SDK.Features.Effects` for content, `SLForge.SDK.Features.Players`
-for `Player`, and `SLForge.SDK.World` for `Map`, `Round` and `Server`.
-Inside `OnPluginEnabled`, subscribe on **this plugin's** `Events`. No global
-singleton, manual player-ID resolution or extra task is needed:
+HelloPlugin also shows the capability boundary: `Events.Player.Joined`,
+`Broadcast`, `IsAlive`, `Inventory.Add`, `Player.List`, `Role.Read`, `Heal` and
+`Commands.RegisterAdmin` are provided by the **Named reference host** today. The
+current Greenfield host does not yet resolve live players or provide mutating
+gameplay APIs (see the capability table below), so run that example on Named.
+
+## Typed-only event subscriptions
+
+Inside `OnEnabled` (or `OnPluginEnabled` for a configured plugin), subscribe on
+**this plugin's** `Events`. No global singleton, manual player-ID resolution or extra
+task is needed. Events are subscribed **only** through typed `Events.*` methods:
 
 ```csharp
-Events.Player.Joined(ev =>
-{
-    var player = ev.Player;
-    player.Broadcast(Config.WelcomeText, 5);
-    if (Config.GiveMedkitOnJoin && player.IsAlive)
-        player.Inventory.Add(ItemTypeId.Medkit);
-});
+Events.ItemPickedUp(item => Log.Debug($"Picked up item {item.Serial}."));
+Events.PlayerHealed(heal => Log.Debug($"Gained {heal.Amount} health."));
+
+Events.ItemUse.Started(use => Log.Debug($"Started using {use.ItemType}."));
+Events.ItemUse.Completed(use => Log.Debug($"Completed use of {use.ItemType}."));
+Events.Reload.Completed(reload => Log.Debug("Reload completed."));
 ```
 
-`Joined` runs at the next safe server opportunity **if the same player is still
-present**. This is not a guarantee of a playable role or a free inventory slot.
-The example sends the greeting first and skips the medkit in the lobby.
-An inventory rejection can still fail the grant. Unload removes subscriptions.
-Keep the returned `IDisposable` only if you need to unsubscribe earlier.
+- Direct typed methods exist for every supported event (`Events.RoleChanged`,
+  `Events.PlayerHealed`, `Events.EffectStateChanged`, `Events.ConnectionOpened`,
+  `Events.ConnectionClosed`, `Events.PlayerHandcuffed`, `Events.IntercomUsageStarted`,
+  `Events.CustomEffectApplied`, `Events.RoundStarted`, `Events.FirearmAdsChanged`, ...).
+- Item use is grouped under `Events.ItemUse.Started/Activated/Completed/Cancelled`;
+  reloads under `Events.Reload.Started/Completed/Cancelled`.
+- `Events.Player.Joined` delivers a live `Player` at the next safe server opportunity
+  **if the same player is still present**. It is not a guarantee of a playable role or
+  a free inventory slot. Unload removes subscriptions.
+- Higher priorities run first within one plugin; equal priorities keep registration
+  order. Keep the returned `IDisposable` only to remove that one registration early
+  from ordinary owner work, outside the event callback. Do not put a lifetime
+  subscription in a local `using` inside `OnEnabled`: that disposes it when the method
+  returns. The host clears subscriptions when it retires the plugin generation.
+- There are no `On<Event>` virtual hooks, `Legacy*` delegates, `PluginNotifications`
+  keys, generic `Events.Subscribe<T>` or flat `Events.ItemUseCompleted` /
+  `Events.ReloadCompleted` aliases anymore. Rebuild plugins that used them.
 
-## Choose a callback by what you need
+### Staged decision events
 
-| Need | Use | Contract |
-|---|---|---|
-| A live player or map | `Events.Player.Joined`, `OnServerReady`, `RunOnce` or `RunEvery` | Runs in scheduled owner work. `OnServerReady` queues initialization once; it is not a recurring round event. |
-| Observe a completed pickup or actual health gain | `Events.Subscribe` with `PluginNotifications.ItemPickedUp` or `PluginNotifications.PlayerHealed` | Read-only observation after the change. |
-| Change or cancel pending damage | `Events.Player.Hurting` | Synchronous. Read the captured player view, modify `ev.Damage` or set `ev.IsAllowed = false`. No nested gameplay calls. |
-| A reply to an admin | `Commands.RegisterAdmin` with an `AdminPermission` | Check arguments before queueing work. `TryPostToOwner` reports admission, **not** completion; do not claim delivery in the immediate reply. |
-| Keep an existing named integration | `Events.PlayerJoined`, `Events.BeforeDamage` or other named subscriptions | No migration is required. Do not subscribe to both forms for the same action. |
-
-Use `SLForge.SDK.Events` for the event keys. In `OnEnabled` (or
-`OnPluginEnabled` for a configured plugin), register one handler for each
-action:
-
-```csharp
-Events.Subscribe(PluginNotifications.ItemPickedUp,
-    item => Log.Debug($"Picked up item {item.Serial}."));
-Events.Subscribe(PluginNotifications.PlayerHealed,
-    heal => Log.Debug($"Gained {heal.Amount} health."));
-```
-
-A pickup is a completed transfer, not every inventory insertion. Admin grants
-and role loadouts are not pickups, and `PickupNetId` can be zero when the source
-pickup is unknown. A heal's `Amount` is the actual gain after clamping. The SDK
-key lets you subscribe; the selected server backend still has to emit the event.
-
-`Events.ItemPickedUp` and `Events.PlayerHealed` are equivalent named
-registrations on those same channels. Use them if your SDK lacks the key
-or the event provider supports only named registrations. A legacy
-`OnItemPickedUp`, `OnPlayerHealed` or
-`OnBeforeDamage` override runs after its plugin's typed handlers. Don't put
-the same behavior in both a subscription and an override, or register it
-under both names.
-
-Higher priorities run first within one plugin; equal priorities keep
-registration order. Keep the returned `IDisposable` to remove that one
-registration early from ordinary owner work, outside the event callback.
-Don't put a lifetime subscription in a local `using` inside `OnEnabled`:
-that disposes it when the method returns. The host clears subscriptions
-when it retires the plugin generation.
-
-Damage is a staged decision, not a notification. `Events.Player.Hurting`
-and `Events.BeforeDamage` both accept `Action<BeforeDamageEvent>` and the
-optional `priority`; they register on the same staged channel. There is no
-`PluginNotifications.BeforeDamage` key. Read the captured state and decide
-synchronously; don't keep the event args or call live gameplay APIs from
-this handler. `Cancel()` and `IsAllowed = false` veto the attempt. A throwing
-handler loses its own changes, not earlier accepted decisions. Once accepted,
-cancellation is sticky; setting `IsAllowed = true` can't undo it.
-
-The example halves ordinary damage while preserving zero and the host's
-instant-kill sentinel. God mode returns before the damage hook: a protected
-hit never reaches `Hurting`.
+Damage (and role-change, connection-opening and custom-effect application) are staged
+decisions, not notifications. `Events.Player.Hurting` and `Events.BeforeDamage` both
+accept `Action<BeforeDamageEvent>` and the optional `priority`; they register on the
+same staged channel.
 
 ```csharp
 Events.Player.Hurting(ev =>
@@ -113,55 +132,107 @@ Events.Player.Hurting(ev =>
 }, priority: 10);
 ```
 
-Use `Player.Get(int)` for a **player ID**, not a connection. With `Player.Get(text)`,
-a numeric player ID takes precedence over a unique exact nickname, then a
-unique prefix (case-insensitive). `Get` throws on failure. Prefer `Player.Find`
-(nullable) or `Player.TryGet` for user input. An empty query has no match.
-Read `Player.List` once per loop. Listings include the host and may include
-players who are not yet authenticated or ready, but omit dummies.
-Use `player.Role.Read()` to get several role fields in one host read.
-In live callbacks use
-`player.Heal(amount)` or `player.Damage(amount)` for gameplay, not
-`player.Health = value` (a direct stat assignment). `Damage` reports whether
-the target died, not whether the operation was accepted. `player.Teleport` takes
-a `System.Numerics.Vector3`.
+Read the captured state and decide synchronously; do not keep the event args or call
+live gameplay APIs from this handler. `Cancel()` and `IsAllowed = false` veto the
+attempt. A throwing handler - or one leaving invalid state - loses only its own
+changes, not earlier accepted decisions. Once accepted, cancellation is sticky;
+setting `IsAllowed = true` cannot undo it. The example halves ordinary damage while
+preserving zero and the host's instant-kill sentinel. God mode returns before the
+damage hook: a protected hit never reaches `Hurting`.
 
-For everyone on the server, call `Server.Broadcast("Round starts soon", 5)`
-or `Server.TryBroadcast` to handle rejection. `Server.Players` takes the same
-snapshot as `Player.List`. `Server.PlayerCount` asks the host for the count
-without building a list. A count is **not** the number of active players.
+## Choose a callback by what you need
 
-## Six examples, one set of rules
+| Need | Use | Contract |
+|---|---|---|
+| Observe ADS, pickups, drops or healing without live APIs | `Events.FirearmAdsChanged`, `Events.ItemPickedUp`, `Events.ItemDropped`, `Events.PlayerHealed` | Delivered by default on both Named and Greenfield. Read-only observation after the committed change. A pickup is a completed transfer, not every inventory insertion; a heal's `Amount` is the actual gain after clamping. |
+| Observe item use, reload, round, warhead, effect/connection state, handcuff, intercom or custom-effect post events | Typed `Events.*` / grouped `Events.ItemUse.*`, `Events.Reload.*` | Named reference host delivers its supported events; Greenfield offers these cohorts only when the matching `SLFORGE_PRIVATE_*` flag is enabled on both sides (see [capability matrix](../docs/SLFORGE-CURRENT.md#5-host-capability-matrix)). |
+| Read world state on current Greenfield | `Context.GameReads.ReadPlayerRoster()`, `Context.GameReads.CaptureMap()`, `Context.PlayerViews.TryGetEffectiveViewPosition(...)` | Owner work callbacks only (`OnServerReady`, `RunOnce`/`RunEvery`, `RunOnServerAsync`, `TryPostToOwner`); check `HasPlayerRoster` / `HasMap` first; reads during `OnEnabled` are rejected. Values are copied snapshots. |
+| A live player or map mutation | `Events.Player.Joined`, `Player.List`, `player.Broadcast`, `player.Inventory`, `Server.Broadcast`, `Map.*`, custom items/effects, patches | **Named reference host only today.** Greenfield does not yet provide live-player resolution or mutating gameplay APIs. |
+| Change or cancel pending damage | `Events.Player.Hurting` | Synchronous staged decision; Named always, Greenfield only with `SLFORGE_PRIVATE_BEFORE_DAMAGE=1`. |
+| A reply to an admin or player command | `Commands.RegisterAdmin` / queued registrations | Named; Greenfield only with `SLFORGE_PRIVATE_GREENFIELD_COMMANDS=1`. Check arguments before queueing work. `TryPostToOwner` reports admission, **not** completion. On Greenfield use `ctx.TryGetScopedSenderIdentity` for a copied sender identity; `TryGetPlayer`/`TryPostForSender` resolve a live player and are Named-only. |
 
-These are test plugins, **not** a production bundle. The
-[managed fixture](tests/run-public-api.ps1) gives each entry type its own
-manifest. Its short log files are test receipts, not an instruction to perform
-file I/O on the game thread.
+### Greenfield owner-scoped reads
+
+When the Greenfield host offers roster and map reads, use them from owner work:
+
+```csharp
+public override void OnEnabled()
+{
+    if (!Context.GameReads.HasPlayerRoster || !Context.GameReads.HasMap)
+        return; // This host/generation did not offer the reads.
+
+    TryPostToOwner(() =>
+    {
+        var roster = Context.GameReads.ReadPlayerRoster();
+        var map = Context.GameReads.CaptureMap();
+        Log.Info($"players={roster.Count} rooms={map.Rooms.Count} doors={map.Doors.Count}");
+    });
+}
+```
+
+Calling `ReadPlayerRoster()` or `CaptureMap()` directly during `OnEnabled` is rejected;
+the queued owner callback runs in the live read scope. Snapshot values (`Room`, `Door`,
+`Pickup` fields and `MapSnapshot` lookups) are readable, but their Named-style mutators
+are not available on Greenfield.
+
+### Named live API notes (reference host)
+
+On the Named reference host, typed handlers can observe live gameplay; for example
+`player.Role.Read()` returns several role fields in one host read, and
+`Player.Get(int)` takes a **player ID**, not a connection. With `Player.Get(text)`, a
+numeric player ID takes precedence over a unique exact nickname, then a unique prefix
+(case-insensitive). `Get` throws on failure; prefer `Player.Find` (nullable) or
+`Player.TryGet` for user input. An empty query has no match. Read `Player.List` once
+per loop; listings include the host and may include players who are not yet
+authenticated or ready, but omit dummies. `player.Heal(amount)` / `player.Damage(amount)`
+are gameplay operations, not direct `player.Health = value` assignment; `Damage`
+reports whether the target died. `Server.Broadcast("Round starts soon", 5)` or
+`Server.TryBroadcast` reaches everyone; `Server.Players` takes the same snapshot as
+`Player.List` and `Server.PlayerCount` is **not** the number of active players.
+Remember that these APIs are unavailable on the current Greenfield host.
+
+## Examples and test fixtures
+
+[AimCounterPlugin](examples/AimCounterPlugin) is the minimal typed-only example and
+the only checked-in example that works on default Greenfield offers.
+[HelloPlugin](examples/HelloPlugin) and
+[RoundHooksPlugin](examples/RoundHooksPlugin) are typed-only examples that exercise the
+Named reference host's live gameplay APIs (`Player.List`, broadcasts, role reads,
+inventory, commands). They compile against the current SDK, but the live calls
+require Named (and some event cohorts require matching Greenfield-style flags only
+where applicable); `RoundHooksPlugin` defers its live broadcast with `TryPostToOwner`.
+
+These test fixtures are **Named reference test plugins**, not a production bundle or a
+Greenfield bundle. The [managed fixture](tests/run-public-api.ps1) gives each entry
+type its own `apiVersion: 2` manifest. Its short log files are test receipts, not an
+instruction to perform file I/O on the game thread.
 
 | C# source | What to adapt |
 |---|---|
-| [WelcomePlugin](tests/FixturePlugin/WelcomePlugin.cs) | Register a named join handler, send a personal broadcast and add a medkit for a living player. |
+| [WelcomePlugin](tests/FixturePlugin/WelcomePlugin.cs) | Register a typed join subscription, send a personal broadcast and add a medkit for a living player. |
 | [DamageModifier](tests/FixturePlugin/DamageModifier.cs) | Read `ev.Player.Role.Type`; cancel the fixture value 99, halve ordinary damage for Scientists. |
 | [MedicalInjector](tests/FixturePlugin/MedicalInjector.cs) | Derive `CustomItem`, set `Id`, `Name` and a vanilla `Appearance`. Use `OnServerReady(() => CustomItems.Register<MedicalInjector>())`. Give `player.Inventory.Add<MedicalInjector>("dose:7")`. Read `ev.State` in `OnUsed`, not mutable fields shared by the definition. |
 | [Bleeding](tests/FixturePlugin/Bleeding.cs) | Derive `CustomEffect` with a stable `Id` and `TickInterval`. Register with `CustomEffects.Register<Bleeding>()` inside `OnServerReady`. `OnItemUsed<MedicalInjector>` calls `ev.Player.Effects.Apply<Bleeding>(duration: 1.25f, intensity: 2)` independently of the dose. The plugin decides what a tick does. |
 | [AdminCommands](tests/FixturePlugin/AdminCommands.cs) | Register `rp-notice` and alias `rp-msg` with `AdminPermission.Broadcasting`. Validate `command.Args` and queue only the live broadcast. |
 | [WorldInteraction](tests/FixturePlugin/WorldInteraction.cs) | Read `Map.Doors`, `Map.Rooms` and `Map.Pickups`. Resolve a door's optional assigned room, spawn a pickup and destroy only that pickup. These collections are snapshots. |
 
-For a custom item or effect give the class a public parameterless constructor
-and keep its ID stable and unique. A consumed item's state is captured before
-removal. Each effect application creates a separate stack with its own behavior
-object. Use `player.Effects.Has<Bleeding>()` to check for any, `Remove<Bleeding>()`
-to remove **all** matching stacks, or keep the returned instance to remove one.
-Use `TryGetPlayer` in `OnRemoved`; the player and live effect state may be gone.
-These callbacks run on a bounded queue. If the stack expires before its first
-delivery, no behavior starts. For a started stack, a final tick can coincide
-with expiry: use the captured `Intensity`, not live `State`. Manual removal
-or a role change invalidates pending ticks. No custom client ID or asset is
-created.
+For a custom item or effect give the class a public parameterless constructor and keep
+its ID stable and unique. A consumed item's state is captured before removal. Each
+effect application creates a separate stack with its own behavior object. Use
+`player.Effects.Has<Bleeding>()` to check for any, `Remove<Bleeding>()` to remove
+**all** matching stacks, or keep the returned instance to remove one. Use
+`TryGetPlayer` in `OnRemoved`; the player and live effect state may be gone. These
+callbacks run on a bounded queue. If the stack expires before its first delivery, no
+behavior starts. For a started stack, a final tick can coincide with expiry: use the
+captured `Intensity`, not live `State`. Manual removal or a role change invalidates
+pending ticks. No custom client ID or asset is created. Custom content and its hooks
+are currently Named-only.
 
-The standalone [Owned scene prop](examples/OwnedScenePropPlugin) sample places
-one noncolliding primitive on the owner thread and cleans it up on scene
-replacement or plugin reload.
+The standalone [Owned scene prop](examples/OwnedScenePropPlugin) sample places one
+noncolliding primitive on the owner thread and cleans it up on scene replacement or
+plugin reload; its `AdminToys` APIs are Named-only.
+[ScopedReadWitness](tests/ScopedReadWitness) is a typed-only Greenfield fixture for
+owner-scoped roster and map reads.
 
 ## Write the same behavior in Rust
 
@@ -189,24 +260,33 @@ impl Plugin for WelcomePlugin {
 }
 ```
 
-Rust is opt-in and statically linked, not a second DLL loader. The
+Rust is opt-in and statically linked, not a second DLL loader, and is independent of
+the managed `plugin.json` manifest version. The
 [host fixture](../crates/sl-game/tests/custom_items.rs) shows where to load
 plugins, drain pending callbacks at a safe owner boundary, and unload them
 while the session still exists. Do not copy this host plumbing into each plugin.
 Use `cx.on_hurting` for staged decisions and `cx.custom_item` / `cx.custom_effect`
 for registration against the same authoritative registries used by C#.
 
-## Background work and advanced access
+## Background work and owner-thread rules
 
-Keep the normal callback synchronous. For slow external computation, copy only
-the values you need, observe `LifetimeToken` and work off-thread. Await
-`RunOnServerAsync` **from the worker** to apply a result after checking that the
-target still exists. Do not retarget a replacement player by name or connection.
-After an incomplete `await` you are not back in an owner callback. Do not block
-the owner with `.Wait()` or `.Result`. The owner queue is bounded and unload
-cancels pending work; handle rejection and cancellation.
+Keep the normal callback synchronous and run on the owner thread. For slow external
+computation, copy only the values you need, observe `LifetimeToken` and work
+off-thread. Await `RunOnServerAsync` **from the worker** to apply a result after
+checking that the target still exists. Do not retarget a replacement player by name or
+connection. After an incomplete `await` you are not back in an owner callback. Do not
+block the owner with `.Wait()` or `.Result`. The owner queue is bounded (64 pending)
+and unload cancels pending work; handle rejection and cancellation.
 
-For immutable snapshots, services, scheduling, compatibility limits and
-measurements, use [the reference](../docs/SLFORGE.md). Native tables and raw
-handles are for the host, not ordinary plugins. [Validation status](../STATUS.md)
-separates SDK checks from server round trips and original-client QA.
+On retirement the host stops owner work and cancels `LifetimeToken` before
+`OnDisabled`, then clears generation-owned subscriptions, commands and content
+registrations even if `OnDisabled` throws. `OnDisabled` should release only
+plugin-owned external resources and be safe after a partial `OnEnabled`.
+
+For the full capability matrix, Greenfield event cohort flags, staged-event rules,
+and verification evidence levels, use the
+[current alpha contract](../docs/SLFORGE-CURRENT.md). For historical native ABI and
+modules detail, see [the long-form reference](../docs/SLFORGE.md). Native tables and
+raw handles are for the host, not ordinary plugins.
+[Validation status](../STATUS.md) separates SDK checks from server round trips and
+original-client QA.
