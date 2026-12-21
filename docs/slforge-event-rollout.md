@@ -2,15 +2,19 @@
 
 This plan describes work before the Greenfield backend can replace the default
 Named backend. It does not record a new functional run or timing result.
-The last verified experimental startup baseline is `f93adcc4`; the pinned
-Embedded candidate `17fb1ea4` and previous releases are not changed.
+The current candidate uses the [typed-only alpha contract](SLFORGE-CURRENT.md).
+The pinned Embedded candidate `17fb1ea4` and previous releases are not changed.
 
 ## Event matrix
 
-See [slforge-event-migration.csv](slforge-event-migration.csv): 82 public game
-events, 77 stable numeric IDs, 79 Named ABI entries (player/connection lifecycle
-multiplexes kinds). Each row includes the old route, installed or source-only
-new route, evidence and removal eligibility. Stable IDs are never reassigned.
+See the [current route matrix](slforge-event-current.csv), independently audited
+at `fdcc8f7b` (tested production-equivalent source `d7546cf5`). It has 82
+public route identities, including 77 stable numeric IDs. Greenfield implements
+52, of which 7 have scoped typed-only runtime proof on the current contract and
+44 have historical-only proof; ADS remains unaccepted. No route has switched
+by default or been removed from Named. The
+[pre-migration lookup](slforge-event-migration.csv) is a historical `f93adcc4`
+source map, not current evidence. Stable IDs are never reassigned.
 
 For a new event or a route status change, update its row in the same source
 commit. Keep the last actually executed result distinct from inspected source,
@@ -39,10 +43,10 @@ and native-only hooks separately; they are not extra public event IDs.
 1. Migrate one route at a time. An installed backend takes exclusive ownership
    of its managed event admission; a native subscriber is not a second managed
    owner. Do not retry a rejected Greenfield dispatch on Named.
-2. Keep the existing SDK subscription channel and legacy virtual dispatch order
-   where those are public contracts. An alias only selects that same channel.
-   Registration, including a failed start, and teardown must be checked before
-   any route is marked verified.
+2. Deliver a game event once through its typed subscription channel. Legacy
+   virtual hooks are not part of the current API. Require a clear, pre-activation
+   refusal of incompatible plugins. Check registration failures and teardown
+   before marking a route verified.
 3. For a read-only event compare committed source phase, payload, ordered
    handler invocations, per-plugin counts, failures/retirement and diagnostic
    attribution. For ref/veto/state events also check invalid output, exceptions,
@@ -58,7 +62,7 @@ and native-only hooks separately; they are not extra public event IDs.
    full implementation. Do not call parallel experimental and default support
    a finished replacement.
 
-## Comparative benchmark plan (not authorized to execute in this round)
+## Comparative benchmark plan
 
 - First prove the same real native stimulus on each arm. Match ordered plugin
   observations and committed state across the Named reference and exact
