@@ -1,17 +1,15 @@
 namespace SLForge.SDK.Events;
 
 /// <summary>Typed event subscriptions owned by one plugin instance/generation.</summary>
+/// <remarks>Registration does not guarantee delivery by every host configuration.</remarks>
 public interface IPluginEvents
 {
     /// <summary>Observe a committed SCP-914 item conversion.</summary>
-    IDisposable Scp914ItemOutcome(Action<Scp914ItemOutcomeEvent> handler, int priority = 0) =>
-        throw new NotSupportedException("This event source does not support SCP-914 item outcomes.");
+    IDisposable Scp914ItemOutcome(Action<Scp914ItemOutcomeEvent> handler, int priority = 0);
     /// <summary>Observe a committed aim-state edge for the equipped firearm.</summary>
-    IDisposable FirearmAdsChanged(Action<FirearmAdsChangedEvent> handler, int priority = 0) =>
-        throw new NotSupportedException("This event source does not support firearm ADS outcomes.");
+    IDisposable FirearmAdsChanged(Action<FirearmAdsChangedEvent> handler, int priority = 0);
     /// <summary>Observe a committed SCP-049 conversion. This is informational only.</summary>
-    IDisposable Scp049ResurrectionCompleted(Action<Scp049ResurrectionCompletedEvent> handler, int priority = 0) =>
-        throw new NotSupportedException("This event source does not support SCP-049 resurrection outcomes.");
+    IDisposable Scp049ResurrectionCompleted(Action<Scp049ResurrectionCompletedEvent> handler, int priority = 0);
     /// <summary>Scoped player lifecycle callbacks and synchronous staged decisions.</summary>
     PlayerSubscriptions Player { get; }
 
@@ -72,7 +70,7 @@ public interface IPluginEvents
     IDisposable ItemRemoved(Action<ItemRemovedEvent> handler, int priority = 0);
 
     /// <summary>Typed item-use subscriptions owned by this plugin generation.</summary>
-    ItemUseSubscriptions ItemUse => throw new NotSupportedException("This event source does not offer grouped item-use subscriptions.");
+    ItemUseSubscriptions ItemUse { get; }
 
     /// <summary>Subscribes after a firearm shot commits. Informational only.</summary>
     IDisposable ShotFired(Action<ShotFiredEvent> handler, int priority = 0);
@@ -81,7 +79,7 @@ public interface IPluginEvents
     IDisposable AttachmentChanged(Action<AttachmentChangedEvent> handler, int priority = 0);
 
     /// <summary>Typed firearm reload/unload subscriptions owned by this plugin generation.</summary>
-    ReloadSubscriptions Reload => throw new NotSupportedException("This event source does not offer grouped reload subscriptions.");
+    ReloadSubscriptions Reload { get; }
 
     /// <summary>Subscribes after a door interaction toggles the door. Informational only.</summary>
     IDisposable DoorInteracted(Action<DoorInteractedEvent> handler, int priority = 0);
@@ -95,8 +93,7 @@ public interface IPluginEvents
     /// <summary>Subscribes when a round starts (after assignment). Informational only.</summary>
     IDisposable RoundStarted(Action<RoundStartedEvent> handler, int priority = 0);
     /// <summary>Observes the first lobby entry for a committed live scene. No replay or cancellation.</summary>
-    IDisposable WaitingForPlayersEntered(Action<WaitingForPlayersEnteredEvent> handler, int priority = 0) =>
-        throw new NotSupportedException("This event provider does not support lobby-entry notifications");
+    IDisposable WaitingForPlayersEntered(Action<WaitingForPlayersEnteredEvent> handler, int priority = 0);
 
     /// <summary>Subscribes when a round finishes. Informational only.</summary>
     IDisposable RoundEnded(Action<RoundEndedEvent> handler, int priority = 0);
@@ -131,8 +128,7 @@ public interface IPluginEvents
     /// <summary>Subscribes to AdminToyInteracted events. Informational only.</summary>
     IDisposable AdminToyInteracted(Action<AdminToyInteractedEvent> handler, int priority = 0);
     /// <summary>Subscribes after a stock audio log begins a new playback. Does not report join replay.</summary>
-    IDisposable AudioLogPlaybackStarted(Action<AudioLogPlaybackStartedEvent> handler, int priority = 0) =>
-        throw new NotSupportedException("This event provider does not support audio log playback notifications");
+    IDisposable AudioLogPlaybackStarted(Action<AudioLogPlaybackStartedEvent> handler, int priority = 0);
 
     /// <summary>Subscribes to LandlineUsed events. Informational only.</summary>
     IDisposable LandlineUsed(Action<LandlineUsedEvent> handler, int priority = 0);

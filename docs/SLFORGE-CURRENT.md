@@ -41,9 +41,12 @@ gameplay API.
 
   ManifestTool reports the build-time equivalent:
   `plugin.json must have apiVersion 2; recompile the plugin against the current SLForge SDK.`
-- Existing precompiled DLLs and old manifests (`apiVersion: 1`) are rejected, not shimmed. Rebuild
-  the plugin against the current SDK, update its manifest to `apiVersion: 2`, and update the Host
-  and SDK together. Do not ship a private copy of `SLForge.SDK.dll` with a plugin.
+- Old compiled plugins are unsupported. Rebuild the entry and its managed dependencies against
+  the current SDK, use `apiVersion: 2`, and update the Host and SDK together. Do not ship a
+  private copy of `SLForge.SDK.dll` with a plugin. A matching Named sidecar manifest does not
+  validate SDK references throughout the transitive dependency graph: a private or shared
+  dependency built against an older SDK might still fail only when used. Greenfield's
+  package binder checks exact assembly identities for its admitted static dependency closure.
 - `apiVersion` is the managed contract version, not the native ABI: Named ABI 22 and the
   Greenfield wire-table major remain separate numbers.
 - `slforge/compatibility/**` and the legacy migration/notification test projects are removed.
@@ -277,8 +280,9 @@ reference host (for example `BeforeRoleChange`, `PlayerLeaving`, `WaveSpawned`, 
 `SpectatingTargetChanged`, `RadioToggled`, `VoiceChannelChanged`, `MuteFlagsChanged`,
 `RoundRestartRequested`, `GrenadeExploded`, `JailbirdAttacked/Exploded`,
 `VoiceStartedTransmitting`, `DryFired`, `MicroHidExploded/WindDown`, `CustomEffectTicked`,
-`ShotFired`). Some optional typed methods on `IPluginEvents` also keep default
-`NotSupportedException` implementations for event sources that do not offer them.
+`ShotFired`). Both hosts expose the same SDK subscription implementation, with no default
+throwing members on `IPluginEvents`. Registering a callback does not establish that the selected
+host offers or delivers that route. Use the host's route evidence to check delivery.
 
 ## 6. Verification evidence levels
 
@@ -306,9 +310,9 @@ final verified commit `d7546cf5072a7282c13d665771cb89fc990484e4` (tree
    new contract; add equivalent Linux coverage.
 2. Deferred next tranche (not part of this cleanup): simplify the Greenfield event wire table to
    one current `Events` major by removing per-cohort offers and the remaining `SLFORGE_PRIVATE_*`
-   rollout flags; remove default `NotSupportedException` members from `IPluginEvents`; remove old
-   ABI-22 service helper code from the SDK/Named (Named stays reference); simplify the
-   loader/package sidecar layout; and, only if product need requires it, add Greenfield mutating
+   rollout flags; remove old ABI-22 service helper code from the SDK/Named (Named stays
+   reference); simplify the loader/package sidecar layout; and, only if product need requires it,
+   add Greenfield mutating
    capabilities by extending Services v1 append-only with paired Rust/Host wrappers and real
    fixtures.
 3. Continue migration of the remaining 30/82 routes (including #4 `PlayerLeaving`, #77 demand-gated
