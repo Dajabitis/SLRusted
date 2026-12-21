@@ -1,0 +1,201 @@
+//! Installed SDK 2 baseline for ordinary voice-state observations; no sockets.
+use super::*;
+use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
+use sl_game::fpc::write_player_id;
+use sl_game::session::admin::{SYNC_MUTE_MESSAGE, mute_flag};
+use sl_game::voice::Channel;
+use sl_plugin_api::{MuteFlagsChanged, VoiceChannelChanged, VoiceStartedTransmitting};
+
+const WITNESS: &str = "witness.local.voice-observations";
+const OPERATIONS: [(&str, &str); 3] = [
+    ("60;", "voice_channel_changed"),
+    ("61;", "mute_flags_changed"),
+    ("70;", "voice_started_transmitting"),
+];
+
+type Trace = Arc<Mutex<Vec<String>>>;
+
+struct Evidence {
+    log: PathBuf,
+    native: Trace,
+    managed: Vec<String>,
+    subscribed: bool,
+}
+
+impl Evidence {
+    fn check_managed(&self) {
+        let text = std::fs::read_to_string(&self.log).expect("actual managed witness log");
+        assert_eq!(text, format!("{}\n", self.managed.join("\n")));
+    }
+
+    fn phase(&mut self, f: &mut Harness, name: &str, expected: &[String]) {
+        assert!(self.native.lock().unwrap().is_empty(), "native dispatch before drain: {name}");
+        self.check_managed();
+        f.session.drain_pending_events(&mut f.server, &f.players);
+        let native = std::mem::take(&mut *self.native.lock().unwrap());
+        assert_eq!(native.as_slice(), expected, "native rows at {name}");
+        println!("VOICE_OBSERVATIONS_PHASE {name}");
+        for row in &native {
+            println!("VOICE_OBSERVATIONS_NATIVE {row}");
+            if self.subscribed {
+                self.managed.push(format!("typed;{row}"));
+            }
+        }
+        self.check_managed();
+
+        let costs = f.runtime.take_cost_snapshot();
+        let mut actual = costs.iter().filter(|row| {
+            OPERATIONS.iter().any(|(_, operation)| row.operation.as_str() == *operation)
+        }).map(|row| {
+            assert_eq!(row.plugin_id, WITNESS);
+            assert_eq!((row.rejections, row.dropped_records), (0, 0));
+            (row.operation.as_str(), row.calls)
+        }).collect::<Vec<_>>();
+        let mut want = OPERATIONS.into_iter().filter_map(|(prefix, operation)| {
+            let count = expected.iter().filter(|s| s.starts_with(prefix)).count() as u64;
+            (self.subscribed && count != 0).then_some((operation, count))
+        }).collect::<Vec<_>>();
+        actual.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(actual, want, "per-route charges at {name}");
+    }
+}
+
+fn send_proximity(f: &mut Harness, payload: &[u8], verified: bool) {
+    assert!(f.session.on_voice(PLAYER, payload, &f.players, &mut f.server, f.now,
+        |conn| verified && conn == PLAYER), "stock voice frame was not decoded");
+}
+
+fn proximity_frame(player_id: i32) -> Vec<u8> {
+    let mut writer = NetworkWriter::new();
+    write_player_id(&mut writer, player_id);
+    writer.write_u8(Channel::Proximity as u8).write_u16(3).write_bytes(&[1, 2, 3]);
+    writer.as_bytes().to_vec()
+}
+
+fn mute_sync_bytes(f: &mut Harness) -> Vec<u8> {
+    let mut flags = Vec::new();
+    f.server.broadcast(f.now, |_| vec![]);
+    while let Some(packet) = f.server.poll_transmit() {
+        if packet.conn != PLAYER {
+            continue;
+        }
+        for message in unbatch(&packet.data).expect("stock Mirror frame").1 {
+            let (id, body) = unpack(message).expect("stock Mirror message");
+            if id == message_id(SYNC_MUTE_MESSAGE) {
+                assert_eq!(body.len(), 1);
+                flags.push(body[0]);
+            }
+        }
+    }
+    flags
+}
+
+#[test]
+#[ignore = "requires current Named Host, SDK 2 witness, local nethost and pinned PB1 assets"]
+fn installed_named_voice_observes_accepted_bursts_and_mute_changes() {
+    let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+    let data = PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").expect("pinned PB1 assets"));
+    assert!(data.is_absolute() && data.is_dir());
+    let log = PathBuf::from(std::env::var_os("SLFORGE_VOICE_OBSERVATIONS_LOG").expect("fresh witness log"));
+    assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
+    let case = std::env::var("SLFORGE_VOICE_OBSERVATIONS_CASE").expect("explicit Named case");
+    assert!(matches!(case.as_str(), "active" | "idle"));
+
+    let (mut f, _) = Harness::with_map();
+    assert!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()));
+    let joined = f.connect();
+    assert!(joined.net_id != 0 && joined.player_incarnation != 0);
+    f.session.set_role(PLAYER, role::CLASS_D, &f.players, &mut f.world, &mut f.server,
+        f.now, &mut rand::thread_rng());
+    assert_eq!(f.session.role(PLAYER).unwrap().role, role::CLASS_D);
+    let id = f.session.plugin_player_incarnation(PLAYER);
+    assert_ne!(id, 0);
+    let actor = format!("{PLAYER};{};{};{id}", joined.net_id, joined.player_id);
+    let payload = proximity_frame(joined.player_id);
+
+    let native: Trace = Arc::default();
+    let trace = native.clone();
+    let channel = f.server.plugin_events().subscribe(|v: &mut VoiceChannelChanged| {
+        trace.lock().unwrap().push(format!("60;{};{};{};{};{}",
+            v.connection_id, v.net_id, v.player_id, v.player_incarnation, v.channel));
+    }).unwrap();
+    let trace = native.clone();
+    let muting = f.server.plugin_events().subscribe(|v: &mut MuteFlagsChanged| {
+        trace.lock().unwrap().push(format!("61;{};{};{};{};{}",
+            v.connection_id, v.net_id, v.player_id, v.player_incarnation, v.flags));
+    }).unwrap();
+    let trace = native.clone();
+    let speaking = f.server.plugin_events().subscribe(|v: &mut VoiceStartedTransmitting| {
+        trace.lock().unwrap().push(format!("70;{};{};{};{}",
+            v.connection_id, v.net_id, v.player_id, v.player_incarnation));
+    }).unwrap();
+    let mut evidence = Evidence {
+        log, native, managed: vec!["enable".into()], subscribed: case == "active",
+    };
+    evidence.check_managed();
+    let started = [format!("60;{actor};{}", Channel::Proximity as i32), format!("70;{actor}")];
+    let regular = mute_flag::LOCAL_REGULAR;
+    let muted = [format!("61;{actor};{regular}")];
+    let unmuted = [format!("61;{actor};0")];
+
+    f.now += 1.0;
+    assert!(!f.server.is_ready(PLAYER));
+    send_proximity(&mut f, &payload, true);
+    evidence.phase(&mut f, "not-ready", &[]);
+    f.world.on_ready(&mut f.server, PLAYER, f.now);
+    assert!(f.server.is_ready(PLAYER));
+    assert!(!f.session.is_muted(PLAYER));
+    send_proximity(&mut f, &payload, false);
+    evidence.phase(&mut f, "fixture-verification-denied", &[]);
+
+    f.now += 0.02;
+    send_proximity(&mut f, &payload, true);
+    evidence.phase(&mut f, "initial-accepted", &started);
+    f.now += 0.02;
+    send_proximity(&mut f, &payload, true);
+    evidence.phase(&mut f, "same-burst-repeat", &[]);
+    f.now += 0.2;
+    send_proximity(&mut f, &payload, true);
+    evidence.phase(&mut f, "same-channel-after-silence", &started);
+
+    mute_sync_bytes(&mut f);
+    f.session.set_mute_flags(PLAYER, regular, &mut f.server, f.now);
+    assert!(f.session.is_muted(PLAYER));
+    assert_eq!(f.session.mute_flags(PLAYER), regular);
+    assert_eq!(mute_sync_bytes(&mut f), [regular]);
+    evidence.phase(&mut f, "regular-mute-committed", &muted);
+    f.session.set_mute_flags(PLAYER, regular | 0x80, &mut f.server, f.now);
+    assert_eq!(f.session.mute_flags(PLAYER), regular);
+    assert_eq!(mute_sync_bytes(&mut f), [regular]);
+    evidence.phase(&mut f, "same-normalized-mute", &[]);
+    f.now += 0.2;
+    send_proximity(&mut f, &payload, true);
+    evidence.phase(&mut f, "regular-muted-frame", &[]);
+
+    f.session.set_mute_flags(PLAYER, 0, &mut f.server, f.now);
+    assert!(!f.session.is_muted(PLAYER));
+    assert_eq!(f.session.mute_flags(PLAYER), 0);
+    assert_eq!(mute_sync_bytes(&mut f), [0]);
+    evidence.phase(&mut f, "regular-unmute-committed", &unmuted);
+    f.now += 0.2;
+    send_proximity(&mut f, &payload, true);
+    evidence.phase(&mut f, "accepted-after-unmute", &started);
+
+    f.runtime.shutdown_with_bus(f.server.plugin_events());
+    assert!(f.runtime.shutdown);
+    evidence.subscribed = false;
+    evidence.managed.push("disable".into());
+    evidence.check_managed();
+    f.now += 0.2;
+    send_proximity(&mut f, &payload, true);
+    evidence.phase(&mut f, "retired-native-burst", &started);
+    f.session.set_mute_flags(PLAYER, regular, &mut f.server, f.now);
+    assert_eq!(f.session.mute_flags(PLAYER), regular);
+    evidence.phase(&mut f, "retired-native-mute", &muted);
+
+    for key in [channel, muting, speaking] {
+        assert!(f.server.plugin_events().unsubscribe(key));
+    }
+    println!("VOICE_OBSERVATIONS_NAMED_PASS case={case} actor={actor}");
+}
