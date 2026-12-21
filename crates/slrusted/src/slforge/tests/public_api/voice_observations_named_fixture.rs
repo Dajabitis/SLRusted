@@ -243,3 +243,153 @@ fn old_voice_observations_offer_is_refused() {
     // Score the specific capability diagnostic and shutdown ACK as well.
     println!("VOICE_OBSERVATIONS_OLD_REFUSED_AND_RETIRED");
 }
+
+fn confirmed_local_relay(f: &mut Harness, listener: ConnectionId, speaker_id: i32) {
+    use sl_game::voice::{Frame, MESSAGE};
+
+    let payload = proximity_frame(speaker_id);
+    assert!(f.session.on_voice(PLAYER, &payload, &f.players, &mut f.server, f.now,
+        |conn| conn == PLAYER || conn == listener));
+    f.server.broadcast(f.now, |_| vec![]);
+    let mut heard = Vec::new();
+    while let Some(packet) = f.server.poll_transmit() {
+        if packet.conn != listener {
+            continue;
+        }
+        for message in unbatch(&packet.data).expect("stock Mirror frame").1 {
+            let Ok((id, body)) = unpack(message) else { continue };
+            if id == message_id(MESSAGE) {
+                let frame = Frame::read(body).expect("stock relayed voice frame");
+                heard.push((frame.speaker, frame.channel, frame.opus.to_vec()));
+            }
+        }
+    }
+    assert_eq!(heard, [(speaker_id, Some(Channel::Proximity), vec![1, 2, 3])],
+        "the valid local frame must be accepted and queued to the ready fixture listener before any event drain");
+}
+
+fn prepare_local_voice_role(f: &mut Harness, conn: ConnectionId, role_id: i8) {
+    f.session.set_role(conn, role_id, &f.players, &mut f.world, &mut f.server,
+        f.now, &mut rand::thread_rng());
+    f.world.on_ready(&mut f.server, conn, f.now);
+    assert!(f.server.is_ready(conn));
+    assert_eq!(f.session.role(conn).unwrap().role, role_id);
+}
+
+fn place_near_listener(f: &mut Harness, listener: ConnectionId) {
+    let point = f.session.role(listener).expect("registered listener").position;
+    if f.session.role(PLAYER).expect("registered speaker").position != point {
+        assert!(f.session.teleport(PLAYER, point, &mut f.server, f.now));
+    }
+    let speaker = f.session.role(PLAYER).unwrap().position;
+    assert!((0..3).all(|axis| (speaker[axis] - point[axis]).abs() < 1.0));
+}
+
+#[test]
+#[ignore = "requires current Named/Greenfield Host, SDK 2 voice witness and pinned local PB1"]
+fn installed_voice_pending_rows_do_not_follow_reused_connection() {
+    const LISTENER: ConnectionId = 2;
+
+    let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+    let data = PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").expect("pinned PB1 assets"));
+    assert!(data.is_absolute() && data.is_dir());
+    let log = PathBuf::from(std::env::var_os("SLFORGE_VOICE_OBSERVATIONS_LOG").expect("fresh witness log"));
+    assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
+    let case = std::env::var("SLFORGE_VOICE_OBSERVATIONS_CASE").expect("explicit active actor-reuse case");
+    let backend = match case.as_str() {
+        "active" => ManagedBackend::Named,
+        "green" => ManagedBackend::Greenfield,
+        _ => panic!("actor-reuse requires an active Named or Greenfield witness"),
+    };
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_VOICE_OBSERVATIONS").ok().as_deref(),
+        (backend == ManagedBackend::Greenfield).then_some("1"),
+    );
+    let (mut f, _) = Harness::with_managed_backend(false, backend);
+    assert_eq!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()), backend == ManagedBackend::Named);
+    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    let old = f.connect();
+    f.connect_at(LISTENER);
+    f.now += 1.0;
+    prepare_local_voice_role(&mut f, PLAYER, role::CLASS_D);
+    prepare_local_voice_role(&mut f, LISTENER, role::SCIENTIST);
+    place_near_listener(&mut f, LISTENER);
+    let old_incarnation = f.session.plugin_player_incarnation(PLAYER);
+    assert!(old.connection_id == PLAYER && old.net_id != 0 && old_incarnation != 0);
+    assert_eq!(f.session.mute_flags(PLAYER), 0);
+
+    let native: Trace = Arc::default();
+    let trace = native.clone();
+    let channel = f.server.plugin_events().subscribe(|v: &mut VoiceChannelChanged| {
+        trace.lock().unwrap().push(format!("60;{};{};{};{};{}",
+            v.connection_id, v.net_id, v.player_id, v.player_incarnation, v.channel));
+    }).unwrap();
+    let trace = native.clone();
+    let muting = f.server.plugin_events().subscribe(|v: &mut MuteFlagsChanged| {
+        trace.lock().unwrap().push(format!("61;{};{};{};{};{}",
+            v.connection_id, v.net_id, v.player_id, v.player_incarnation, v.flags));
+    }).unwrap();
+    let trace = native.clone();
+    let speaking = f.server.plugin_events().subscribe(|v: &mut VoiceStartedTransmitting| {
+        trace.lock().unwrap().push(format!("70;{};{};{};{}",
+            v.connection_id, v.net_id, v.player_id, v.player_incarnation));
+    }).unwrap();
+    let mut evidence = Evidence {
+        log, native, managed: vec!["enable".into()], subscribed: true,
+    };
+    evidence.check_managed();
+
+    // The local outgoing Mirror frame is an independent proof of admission.
+    // on_voice's boolean alone would also be true for a consumed, denied frame.
+    mute_sync_bytes(&mut f);
+    let accepted_old_at = f.now;
+    confirmed_local_relay(&mut f, LISTENER, old.player_id);
+    let regular = mute_flag::LOCAL_REGULAR;
+    f.session.set_mute_flags(PLAYER, regular, &mut f.server, f.now);
+    assert_eq!(f.session.mute_flags(PLAYER), regular);
+    assert_eq!(mute_sync_bytes(&mut f), [regular]);
+    assert!(evidence.native.lock().unwrap().is_empty(), "old voice facts were not pending");
+    evidence.check_managed();
+    println!("VOICE_OBSERVATIONS_OLD_ACCEPTED_AND_MUTED_PENDING conn={PLAYER} net={} incarnation={old_incarnation}", old.net_id);
+
+    // Normal subsystem disconnect order, deliberately without a helper tick.
+    f.session.on_disconnected(PLAYER, Some(old.net_id));
+    f.players.on_disconnected(&mut f.world, &mut f.server, PLAYER, f.now);
+    f.server.on_disconnected(PLAYER);
+    f.runtime.note_player_removed(PLAYER);
+    assert!(f.players.get(PLAYER).is_none());
+    assert!(!f.server.is_ready(PLAYER));
+
+    let replaced = f.connect();
+    prepare_local_voice_role(&mut f, PLAYER, role::CLASS_D);
+    place_near_listener(&mut f, LISTENER);
+    let new_incarnation = f.session.plugin_player_incarnation(PLAYER);
+    assert_eq!(replaced.connection_id, old.connection_id);
+    assert_ne!(replaced.net_id, old.net_id);
+    assert_ne!(new_incarnation, 0);
+    assert_ne!(new_incarnation, old_incarnation);
+    assert_eq!(f.session.mute_flags(PLAYER), 0, "old mute migrated to the replacement");
+    evidence.phase(&mut f, "old-facts-drained-after-reuse", &[]);
+
+    f.now += 0.02;
+    assert!(f.now - accepted_old_at < 0.1, "new onset must test old last-accepted cleanup");
+    confirmed_local_relay(&mut f, LISTENER, replaced.player_id);
+    f.session.set_mute_flags(PLAYER, regular, &mut f.server, f.now);
+    assert_eq!(f.session.mute_flags(PLAYER), regular);
+    assert_eq!(mute_sync_bytes(&mut f), [regular]);
+    let actor = format!("{PLAYER};{};{};{new_incarnation}", replaced.net_id, replaced.player_id);
+    evidence.phase(&mut f, "new-facts-after-reuse", &[
+        format!("60;{actor};{}", Channel::Proximity as i32),
+        format!("70;{actor}"),
+        format!("61;{actor};{regular}"),
+    ]);
+
+    f.runtime.shutdown_with_bus(f.server.plugin_events());
+    assert!(f.runtime.shutdown);
+    evidence.managed.push("disable".into());
+    evidence.check_managed();
+    for key in [channel, muting, speaking] {
+        assert!(f.server.plugin_events().unsubscribe(key));
+    }
+    println!("VOICE_OBSERVATIONS_REUSED_ACTOR_PASS case={case} old_net={} old_incarnation={old_incarnation} new={actor}", old.net_id);
+}
