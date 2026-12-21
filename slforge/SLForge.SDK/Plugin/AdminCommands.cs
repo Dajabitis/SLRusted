@@ -114,9 +114,9 @@ public static class AdminCommandExtensions
     /// <summary>
     /// Registers one permission-gated command and aliases for this plugin generation.
     /// The host checks the same permission on every command surface before dispatch.
-    /// The handler can inspect arguments and return a reply; queue live game work
-    /// with TryPostToOwner, or use <see cref="RegisterQueuedAdmin"/> to queue it for
-    /// you and report only that it was accepted.
+    /// The handler can inspect arguments and return a reply. Queue owner work for
+    /// capabilities the active host offers, or use <see cref="RegisterQueuedAdmin"/>
+    /// to queue it for you and report only that it was accepted.
     /// </summary>
     public static IDisposable RegisterAdmin(this IPluginCommands commands, string name,
         AdminPermission permission, Func<PluginCommandContext, string?> handler, params string[] aliases)
@@ -127,9 +127,10 @@ public static class AdminCommandExtensions
 
     /// <summary>
     /// Registers a permission-gated command whose handler runs in the plugin's
-    /// owner queue, where the live Game API is available. Dispatch only admits the
-    /// work and replies "Queued."; it does not run the handler inline. The handler
-    /// receives an immutable context and resolves the sender with TryGetPlayer.
+    /// owner queue. "Queued." acknowledges admission, not execution. A queued
+    /// handler can use only the capabilities the active host offers: Named's live
+    /// sender API or Greenfield's <see cref="PluginCommandContext.TryGetScopedSenderIdentity"/>
+    /// for a copied identity. The context is immutable to the plugin.
     /// </summary>
     public static IDisposable RegisterQueuedAdmin(this IPluginCommands commands, string name,
         AdminPermission permission, Action<PluginCommandContext> handler, params string[] aliases)

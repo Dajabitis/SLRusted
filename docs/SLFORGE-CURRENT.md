@@ -13,9 +13,10 @@ Related documents:
   before 2026-12-21 still describe legacy virtual hooks, `PluginNotifications` and manifest
   `apiVersion: 1`. Use this document first.
 
-Alpha policy: **one current SDK + one current Host contract**. Old SDK versions and precompiled
-plugins are not supported and are refused, not adapted. Named (`SLForge.InProcess`, ABI 22) stays
-operational only as the functional/performance reference until independent parity acceptance;
+Alpha policy: **one current SDK + one current Host contract**. Plugins and dependencies built
+against an older SDK are unsupported and must be rebuilt. See the admission rules below.
+Named (`SLForge.InProcess`, ABI 22) stays operational as the functional/performance reference
+until independent parity acceptance;
 Greenfield (`SLForge.Host.Game` + owner-scoped Services v1) is the current target host, but its
 event/command cohorts are still opt-in and it does not yet provide the Named host's mutating
 gameplay API.
