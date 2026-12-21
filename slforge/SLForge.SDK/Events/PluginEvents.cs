@@ -221,11 +221,11 @@ internal interface IGenerationEventChannel
 /// lease: dispatch increments the in-flight count before invoking and
 /// re-checks disposal, while Dispose/Clear marks the entry disposed and
 /// (from a thread that is not itself dispatching this channel) waits for
-/// in-flight invocations to finish. A handler therefore never *starts*
-/// after its token was disposed or its generation cleared, on any thread.
-/// Subscribing during dispatch is safe and takes effect from the next
-/// dispatch. Nested dispatch of the same channel on the same thread is
-/// rejected through the error callback instead of recursing.
+/// in-flight invocations to finish. A callback already holding a lease
+/// may finish during self-disposal; disposal prevents acquisition of new
+/// leases. Subscribing during dispatch takes effect on the next dispatch.
+/// A distinct channel may dispatch synchronously, but a channel already
+/// on this thread's dispatch stack is rejected through the error callback.
 /// </summary>
 internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEventChannel
 {
@@ -245,7 +245,40 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
     bool stopped;
 
     [ThreadStatic]
-    static int dispatchDepth;
+    static EventChannel<T>? outerDispatch;
+
+    // The usual single-channel path does not allocate. Additional storage
+    // is used only for actual nested channels with the same payload type.
+    [ThreadStatic]
+    static List<EventChannel<T>>? nestedDispatches;
+
+    bool IsDispatchingHere() =>
+        ReferenceEquals(outerDispatch, this) || nestedDispatches?.Contains(this) == true;
+
+    bool TryBeginDispatch()
+    {
+        if (outerDispatch is null)
+        {
+            outerDispatch = this;
+            return true;
+        }
+        if (IsDispatchingHere()) return false;
+        (nestedDispatches ??= []).Add(this);
+        return true;
+    }
+
+    void EndDispatch()
+    {
+        if (ReferenceEquals(outerDispatch, this))
+        {
+            outerDispatch = null;
+            return;
+        }
+
+        // LIFO scope: RemoveAt clears the reference retained by the list.
+        var nested = nestedDispatches!;
+        nested.RemoveAt(nested.Count - 1);
+    }
 
     public IDisposable Subscribe(Action<T> handler, int priority)
     {
@@ -308,12 +341,11 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
 
     internal void Dispatch<TErrorState>(T value, TErrorState errorState, Action<TErrorState, Exception> reportError)
     {
-        if (dispatchDepth != 0)
+        if (!TryBeginDispatch())
         {
             reportError(errorState, new InvalidOperationException("Nested dispatch of the same event is not allowed"));
             return;
         }
-        dispatchDepth++;
         try
         {
             foreach (var entry in snapshot)
@@ -324,7 +356,7 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
                 finally { Exit(entry); }
             }
         }
-        finally { dispatchDepth--; }
+        finally { EndDispatch(); }
     }
 
     /// <summary>
@@ -338,12 +370,11 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
         Action<T, TState> restore, Action<Exception> onError,
         Func<T, TState, bool>? validate = null)
     {
-        if (dispatchDepth != 0)
+        if (!TryBeginDispatch())
         {
             onError(new InvalidOperationException("Nested dispatch of the same event is not allowed"));
             return;
         }
-        dispatchDepth++;
         try
         {
             foreach (var entry in snapshot)
@@ -371,7 +402,7 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
                 finally { Exit(entry); }
             }
         }
-        finally { dispatchDepth--; }
+        finally { EndDispatch(); }
     }
 
     public void Clear()
@@ -391,7 +422,7 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
     private void FinishRemoval(ReadOnlySpan<Entry> removed, bool notify)
     {
         if (notify) onChanged?.Invoke();
-        if (dispatchDepth == 0)
+        if (!IsDispatchingHere())
             foreach (var entry in removed) WaitDrained(entry);
     }
 

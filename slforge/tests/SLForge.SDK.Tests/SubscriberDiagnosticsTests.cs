@@ -11,8 +11,12 @@ internal static unsafe partial class Program
         using var firstBad = first.Events.FirearmAdsChanged(static _ => throw new InvalidOperationException("first"), 10);
         using var firstGood = first.Events.FirearmAdsChanged(_ => delivered.Add("first"));
         using var secondBad = second.Events.FirearmAdsChanged(static _ => throw new InvalidOperationException("second"));
-        using var nested = first.Events.ConnectionOpened(value => first.DispatchConnectionClosedTyped(value));
-        using var closed = first.Events.ConnectionClosed(_ => delivered.Add("unexpected"));
+        using var nested = first.Events.ConnectionOpened(value =>
+        {
+            first.DispatchConnectionClosedTyped(value);
+            first.DispatchConnectionOpenedTyped(value);
+        });
+        using var closed = first.Events.ConnectionClosed(_ => delivered.Add("closed"));
         using var afterNested = first.Events.ConnectionOpened(_ => delivered.Add("after nested"), -1);
         using var capture = new StringWriter();
         var previousError = Console.Error;
@@ -29,15 +33,15 @@ internal static unsafe partial class Program
             Console.SetError(previousError);
         }
 
-        Check(delivered.SequenceEqual(new[] { "first", "after nested" }),
-            "throwing and nested callbacks neither stop later subscribers nor deliver a rejected payload");
+        Check(delivered.SequenceEqual(new[] { "first", "closed", "after nested" }),
+            "throwing or true recursive callbacks do not stop later subscribers; a distinct channel still delivers");
         var headers = capture.ToString().Split('\n').Select(line => line.TrimEnd('\r'))
             .Where(line => line.StartsWith("[SLForge:", StringComparison.Ordinal));
         Check(headers.SequenceEqual(new[]
         {
             "[SLForge:sdk-a] ERROR: FirearmAdsChanged handler failed: System.InvalidOperationException: first",
             "[SLForge:sdk-b] ERROR: FirearmAdsChanged handler failed: System.InvalidOperationException: second",
-            "[SLForge:sdk-renamed] ERROR: ConnectionClosed handler failed: System.InvalidOperationException: Nested dispatch of the same event is not allowed",
+            "[SLForge:sdk-renamed] ERROR: ConnectionOpened handler failed: System.InvalidOperationException: Nested dispatch of the same event is not allowed",
         }), "each failure has exactly one diagnostic with the current owner and the actual event");
 
         var observer = new CountingPlugin();
