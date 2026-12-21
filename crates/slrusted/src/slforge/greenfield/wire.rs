@@ -872,6 +872,19 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct RoundRestartRequestedPostV1 {
+    pub(crate) automatic: i32,
+    pub(crate) reserved: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<RoundRestartRequestedPostV1>() == 8);
+    assert!(core::mem::align_of::<RoundRestartRequestedPostV1>() == 4);
+    assert!(core::mem::offset_of!(RoundRestartRequestedPostV1, automatic) == 0);
+    assert!(core::mem::offset_of!(RoundRestartRequestedPostV1, reserved) == 4);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct RoundStarted {
     pub(crate) players_spawned: i32,
 }
@@ -1044,6 +1057,17 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct WaitingForPlayersEnteredV1 {
+    pub(crate) scene_id: u64,
+}
+const _: () = {
+    assert!(core::mem::size_of::<WaitingForPlayersEnteredV1>() == 8);
+    assert!(core::mem::align_of::<WaitingForPlayersEnteredV1>() == 8);
+    assert!(core::mem::offset_of!(WaitingForPlayersEnteredV1, scene_id) == 0);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct WarheadLeverPostV1 {
     pub(crate) actor: PlayerIdentityV1,
     pub(crate) panel: u32,
@@ -1081,6 +1105,19 @@ const _: () = {
     assert!(core::mem::offset_of!(WarheadUnlockPostV1, actor) == 0);
     assert!(core::mem::offset_of!(WarheadUnlockPostV1, panel) == 24);
     assert!(core::mem::offset_of!(WarheadUnlockPostV1, reserved_tail) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct WaveSpawnedPostV1 {
+    pub(crate) wave: i32,
+    pub(crate) spawned: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<WaveSpawnedPostV1>() == 8);
+    assert!(core::mem::align_of::<WaveSpawnedPostV1>() == 4);
+    assert!(core::mem::offset_of!(WaveSpawnedPostV1, wave) == 0);
+    assert!(core::mem::offset_of!(WaveSpawnedPostV1, spawned) == 4);
 };
 
 #[repr(u32)]
@@ -1155,9 +1192,12 @@ pub(crate) struct Events {
     pub(crate) decontamination_phase_changed: Option<unsafe extern "C" fn(*mut c_void, *const SessionDecontaminationPhaseV1) -> i32>,
     pub(crate) player_escaped: Option<unsafe extern "C" fn(*mut c_void, *const PlayerEscapedPostV1) -> i32>,
     pub(crate) player_teleported: Option<unsafe extern "C" fn(*mut c_void, *const PlayerTeleportedPostV1) -> i32>,
+    pub(crate) wave_spawned: Option<unsafe extern "C" fn(*mut c_void, *const WaveSpawnedPostV1) -> i32>,
+    pub(crate) round_restart_requested: Option<unsafe extern "C" fn(*mut c_void, *const RoundRestartRequestedPostV1) -> i32>,
+    pub(crate) waiting_for_players_entered: Option<unsafe extern "C" fn(*mut c_void, *const WaitingForPlayersEnteredV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 480);
+    assert!(core::mem::size_of::<Events>() == 504);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1217,6 +1257,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, decontamination_phase_changed) == 456);
     assert!(core::mem::offset_of!(Events, player_escaped) == 464);
     assert!(core::mem::offset_of!(Events, player_teleported) == 472);
+    assert!(core::mem::offset_of!(Events, wave_spawned) == 480);
+    assert!(core::mem::offset_of!(Events, round_restart_requested) == 488);
+    assert!(core::mem::offset_of!(Events, waiting_for_players_entered) == 496);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1254,6 +1297,12 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_round_observations_offer(&self) -> bool {
+        self.bytes >= 504
+            && self.wave_spawned.is_some()
+            && self.round_restart_requested.is_some()
+            && self.waiting_for_players_entered.is_some()
+    }
     pub(crate) fn has_player_transitions_offer(&self) -> bool {
         self.bytes >= 480
             && self.player_escaped.is_some()

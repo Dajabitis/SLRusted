@@ -408,6 +408,24 @@ public sealed class GameNotifications
             static (plugin, player) => plugin.DispatchPlayerTyped(3, player),
             "player_leaving", eager: false);
 
+    internal void WaveSpawned(WaveSpawnedPostV1 value) =>
+        Deliver(value, static v => new WaveSpawnedEvent((WaveKind)v.Wave, v.Spawned),
+            static plugin => plugin.HasWaveSpawnedSubscribers,
+            static (plugin, payload) => plugin.DispatchWaveSpawnedTyped(payload),
+            "wave_spawned", eager: false);
+
+    internal void RoundRestartRequested(RoundRestartRequestedPostV1 value) =>
+        Deliver(value, static v => new RoundRestartRequestedEvent(v.Automatic == 1),
+            static plugin => plugin.HasRoundRestartRequestedSubscribers,
+            static (plugin, payload) => plugin.DispatchRoundRestartRequestedTyped(payload),
+            "round_restart_requested", eager: false);
+
+    internal void WaitingForPlayersEntered(WaitingForPlayersEnteredV1 value) =>
+        Deliver(value, static v => new WaitingForPlayersEnteredEvent(v.SceneId),
+            static plugin => plugin.HasWaitingForPlayersEnteredSubscribers,
+            static (plugin, payload) => plugin.DispatchWaitingForPlayersEnteredTyped(payload),
+            "waiting_for_players_entered", eager: false);
+
     internal void RoundStarted(int playersSpawned) =>
         Deliver(playersSpawned, static s => new RoundStartedEvent(s),
             static plugin => plugin.HasRoundStartedSubscribers,

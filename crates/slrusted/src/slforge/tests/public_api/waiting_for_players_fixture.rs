@@ -176,7 +176,8 @@ fn waiting_for_players_entered_reaches_coreclr_once_and_retires() {
     println!("SLFORGE_WAITING_FOR_PLAYERS_CORECLR_RUST_LIFETIME_OK=1");
 }
 
-/// A stock-build Named witness, distinct from the lightweight lifecycle fixture.
+/// A paired stock-build witness, distinct from the lightweight Named lifecycle fixture.
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 #[test]
 #[ignore = "opt-in local CoreCLR/PB1 stock-collision fixture"]
 fn waiting_for_players_stock_named_synchronous_start_and_replacement() {
@@ -186,10 +187,18 @@ fn waiting_for_players_stock_named_synchronous_start_and_replacement() {
     const PLUGIN: &str = "stock-waiting-for-players-probe";
     const REPORT: &str = "stock-waiting-for-players-probe/sync.tsv";
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
-    let (mut f, _) = Harness::with_map();
-    assert!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()));
+    let case = std::env::var("SLFORGE_STOCK_LOBBY_CASE").expect("explicit paired case");
+    let (backend, delivers) = super::round_observations_boot::case_backend(&case);
+    use sl_config::slforge::ManagedBackend;
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_ROUND_COHORT").ok().as_deref(),
+        (backend == ManagedBackend::Greenfield).then_some("1"),
+    );
+    let (mut f, _) = Harness::with_managed_backend(false, backend);
+    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
+    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
     let report = f.root.join("data").join(REPORT);
-    assert!(!report.exists(), "use a fresh evidence directory");
+    assert_eq!(f.read(REPORT), "enable\n");
 
     let data = PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").expect("pinned PB1 assets"));
     let mut config = sl_config::Config::default();
@@ -210,11 +219,15 @@ fn waiting_for_players_stock_named_synchronous_start_and_replacement() {
         lobby.lock().unwrap().push(format!("lobby\t{}", event.scene_id));
     }).unwrap();
     let mut expected = Vec::<String>::new();
+    let mut managed = vec!["enable".to_owned()];
     let mut previous = None;
 
     for index in 0..3 {
         if index == 2 {
-            f.host("slforge unload stock-waiting-for-players-probe");
+            f.runtime.shutdown_with_bus(f.server.plugin_events());
+            assert!(f.runtime.shutdown);
+            managed.push("disable".into());
+            assert_eq!(f.read(REPORT), format!("{}\n", managed.join("\n")));
         }
         let managed_before = std::fs::read_to_string(&report).ok();
         // This is the stock scene-building entry point, not Harness::with_map's
@@ -287,17 +300,15 @@ fn waiting_for_players_stock_named_synchronous_start_and_replacement() {
         tick(&mut f);
         assert_eq!(&*native.lock().unwrap(), &expected);
         // No managed owner-post/drain runs before either equality assertion.
-        if index != 2 {
-            assert_eq!(f.read(REPORT), format!("{}\n", expected.join("\n")));
-        } else {
-            assert_eq!(std::fs::read_to_string(&report).ok(), managed_before);
-        }
+        if index == 1 { managed.push("restart".into()); }
+        if index != 2 && delivers { managed.push(format!("lobby\t{id}")); }
+        assert_eq!(f.read(REPORT), format!("{}\n", managed.join("\n")));
         let charges = f.runtime.take_cost_snapshot();
         let mut scoped = charges.iter().filter(|r| r.plugin_id == PLUGIN)
-            .map(|r| (r.operation.as_str(), r.calls, r.rejections)).collect::<Vec<_>>();
+            .map(|r| (r.operation.as_str(), r.calls, r.rejections, r.dropped_records)).collect::<Vec<_>>();
         let mut wanted = Vec::new();
-        if index == 1 { wanted.push(("round_restarted", 1, 0)); }
-        if index != 2 { wanted.push(("waiting_for_players_entered", 1, 0)); }
+        if index == 1 { wanted.push(("round_restarted", 1, 0, 0)); }
+        if index != 2 && delivers { wanted.push(("waiting_for_players_entered", 1, 0, 0)); }
         scoped.sort_unstable();
         assert_eq!(scoped, wanted);
 
@@ -313,5 +324,5 @@ fn waiting_for_players_stock_named_synchronous_start_and_replacement() {
     assert!(f.server.plugin_events().unsubscribe(entered));
     f.runtime.shutdown_with_bus(f.server.plugin_events());
     assert!(f.runtime.shutdown);
-    println!("SLFORGE_STOCK_LOBBY_NAMED_SYNCHRONOUS_OK=1");
+    println!("SLFORGE_STOCK_LOBBY_NAMED_SYNCHRONOUS_OK=1 case={case}");
 }

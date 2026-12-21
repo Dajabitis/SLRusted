@@ -83,6 +83,12 @@ owner_notification_group! { subscribe_round_cohort;
     RoundRestarted, round_restarted, publish_round_restarted;
 }
 
+owner_notification_group! { subscribe_round_observations;
+    WaveSpawned, wave_spawned, publish_wave_spawned, project_wave_spawned;
+    RoundRestartRequested, round_restart_requested, publish_round_restart_requested, project_round_restart_requested;
+    WaitingForPlayersEntered, waiting_for_players_entered, publish_waiting_for_players_entered, project_waiting_for_players_entered;
+}
+
 owner_notification_group! { subscribe_scp914_post;
     Scp914Activated, scp914_activated, publish_scp914_activated, project_scp914_activated;
     Scp914KnobChanged, scp914_knob_changed, publish_scp914_knob_changed, project_scp914_knob_changed;

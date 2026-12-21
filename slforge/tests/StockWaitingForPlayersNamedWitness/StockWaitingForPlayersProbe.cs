@@ -1,15 +1,21 @@
+using System;
+using System.IO;
 using SLForge.SDK.Plugin;
 
-public sealed class StockWaitingForPlayersProbe : Plugin
+public class StockWaitingForPlayersProbe : Plugin
 {
     public override void OnEnabled()
     {
         _ = Events.RoundRestarted(_ => Record("restart"));
-        _ = Events.WaitingForPlayersEntered(value =>
-            Record(FormattableString.Invariant($"lobby\t{value.SceneId}")));
+        if (ObserveLobby)
+            _ = Events.WaitingForPlayersEntered(value =>
+                Record(FormattableString.Invariant($"lobby\t{value.SceneId}")));
+        Record("enable");
     }
 
-    public override void OnDisabled() { }
+    protected virtual bool ObserveLobby => true;
+
+    public override void OnDisabled() => Record("disable");
 
     private void Record(string line)
     {
@@ -17,4 +23,9 @@ public sealed class StockWaitingForPlayersProbe : Plugin
         Directory.CreateDirectory(data);
         File.AppendAllText(Path.Combine(data, "sync.tsv"), line + "\n");
     }
+}
+
+public sealed class StockLobbyIdleProbe : StockWaitingForPlayersProbe
+{
+    protected override bool ObserveLobby => false;
 }

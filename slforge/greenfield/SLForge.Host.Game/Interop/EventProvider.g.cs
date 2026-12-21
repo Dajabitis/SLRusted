@@ -68,7 +68,19 @@ internal static unsafe class EventProvider
         DecontaminationPhaseChanged = &GameIngress.DecontaminationPhaseChanged,
         PlayerEscaped = &GameIngress.PlayerEscaped,
         PlayerTeleported = &GameIngress.PlayerTeleported,
+        WaveSpawned = &GameIngress.WaveSpawned,
+        RoundRestartRequested = &GameIngress.RoundRestartRequested,
+        WaitingForPlayersEntered = &GameIngress.WaitingForPlayersEntered,
     };
+
+    internal static nuint OfferRoundObservations(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 504) return 504;
+        events.WaveSpawned = null;
+        events.RoundRestartRequested = null;
+        events.WaitingForPlayersEntered = null;
+        return 0;
+    }
 
     internal static nuint OfferPlayerTransitions(ref Events events, bool enabled, nuint capacity)
     {

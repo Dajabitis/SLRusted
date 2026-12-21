@@ -675,6 +675,22 @@ fn project_player_joined(event: &sl_plugin_api::PlayerJoined) -> wire::PlayerIde
     }
 }
 
+fn project_wave_spawned(event: &sl_plugin_api::WaveSpawned) -> wire::WaveSpawnedPostV1 {
+    wire::WaveSpawnedPostV1 { wave: event.wave, spawned: event.spawned }
+}
+
+fn project_round_restart_requested(
+    event: &sl_plugin_api::RoundRestartRequested,
+) -> wire::RoundRestartRequestedPostV1 {
+    wire::RoundRestartRequestedPostV1 { automatic: i32::from(event.automatic), reserved: 0 }
+}
+
+fn project_waiting_for_players_entered(
+    event: &sl_plugin_api::WaitingForPlayersEntered,
+) -> wire::WaitingForPlayersEnteredV1 {
+    wire::WaitingForPlayersEnteredV1 { scene_id: event.scene_id }
+}
+
 fn project_round_started(event: &sl_plugin_api::RoundStarted) -> wire::RoundStarted {
     wire::RoundStarted { players_spawned: event.players_spawned }
 }
