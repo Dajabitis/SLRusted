@@ -66,6 +66,17 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} interest wiring assertions");
                 return 0;
             }
+            switch (System.Environment.GetEnvironmentVariable("SLFORGE_EVENT_CHANNEL_IDENTITY_ONLY"))
+            {
+                case "nesting":
+                    EventChannelIdentityNestingTest();
+                    Console.WriteLine($"PASS: {assertions} event channel nesting assertions");
+                    return 0;
+                case "drain":
+                    EventChannelIdentityDrainTest();
+                    Console.WriteLine($"PASS: {assertions} event channel drain assertions");
+                    return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_EVENT_CLEANUP_ONLY") == "1")
             {
                 EventChannelCleanupTests();

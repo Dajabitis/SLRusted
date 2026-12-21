@@ -13,9 +13,10 @@ Related documents:
   before 2026-12-21 still describe legacy virtual hooks, `PluginNotifications` and manifest
   `apiVersion: 1`. Use this document first.
 
-Alpha policy: **one current SDK + one current Host contract**. Old SDK versions and precompiled
-plugins are not supported and are refused, not adapted. Named (`SLForge.InProcess`, ABI 22) stays
-operational only as the functional/performance reference until independent parity acceptance;
+Alpha policy: **one current SDK + one current Host contract**. Plugins and dependencies built
+against an older SDK are unsupported and must be rebuilt. See the admission rules below.
+Named (`SLForge.InProcess`, ABI 22) stays operational as the functional/performance reference
+until independent parity acceptance;
 Greenfield (`SLForge.Host.Game` + owner-scoped Services v1) is the current target host, but its
 event/command cohorts are still opt-in and it does not yet provide the Named host's mutating
 gameplay API.
@@ -41,9 +42,12 @@ gameplay API.
 
   ManifestTool reports the build-time equivalent:
   `plugin.json must have apiVersion 2; recompile the plugin against the current SLForge SDK.`
-- Existing precompiled DLLs and old manifests (`apiVersion: 1`) are rejected, not shimmed. Rebuild
-  the plugin against the current SDK, update its manifest to `apiVersion: 2`, and update the Host
-  and SDK together. Do not ship a private copy of `SLForge.SDK.dll` with a plugin.
+- Old compiled plugins are unsupported. Rebuild the entry and its managed dependencies against
+  the current SDK, use `apiVersion: 2`, and update the Host and SDK together. Do not ship a
+  private copy of `SLForge.SDK.dll` with a plugin. A matching Named sidecar manifest does not
+  validate SDK references throughout the transitive dependency graph: a private or shared
+  dependency built against an older SDK might still fail only when used. Greenfield's
+  package binder checks exact assembly identities for its admitted static dependency closure.
 - `apiVersion` is the managed contract version, not the native ABI: Named ABI 22 and the
   Greenfield wire-table major remain separate numbers.
 - `slforge/compatibility/**` and the legacy migration/notification test projects are removed.
@@ -108,11 +112,12 @@ Removed from the SDK and both hosts:
   the event callback. Do not put a generation-lifetime subscription in a local `using` inside
   `OnEnabled`; it would unsubscribe when the method returns. The host clears all subscriptions
   when the plugin generation retires.
-- Subscription lists are copy-on-write. A handler never **starts** after its token was disposed
-  or the generation was cleared (in-flight lease). Subscribing during dispatch takes effect from
-  the next dispatch.
-- Nested dispatch of an event channel on the same thread is rejected and reported as an error
-  instead of recursing. A throwing handler is logged; other handlers still run.
+- Subscription lists are copy-on-write. Disposal or generation cleanup prevents new callback
+  leases. A callback that already holds a lease may finish during self-disposal. Subscribing
+  during dispatch takes effect on the next dispatch.
+- On the managed side, a distinct channel may dispatch synchronously. A channel already on the
+  same thread's dispatch stack is rejected and reported instead of recursing. This does not
+  grant native reentry. A throwing handler is logged; other handlers still run.
 - Each delivered fact invokes a typed subscription exactly once. Hosts dispatch typed subscribers
   only; Named and Greenfield no longer reflect over or invoke virtual overrides. No-subscriber
   fast paths consult only the typed `Has*Subscribers` flags. Per-owner cost/failure recording is
@@ -197,9 +202,9 @@ A sidecar manifest is a `plugin.json` placed next to the entry DLL:
   retarget a replacement player by name or connection.
 - Commands: registration, permission checks (`AdminPermission` or explicit public), built-in
   command precedence and first-loaded-plugin ownership apply before dispatch. An immediate
-  command handler has no live gameplay access; queue live work with a queued registration,
-  `RunOnServerAsync` or `TryPostToOwner`, and report admission rather than delivery. Unload
-  removes command registrations and drops pending work.
+  handler has no live gameplay access. Queue work with a queued registration, `RunOnServerAsync`
+  or `TryPostToOwner` for capabilities the host actually offers. Queue admission is not execution.
+  Unload removes registrations and drops pending work.
 - Retirement/unload: the host stops owner work and cancels `LifetimeToken` before `OnDisabled`.
   After `OnDisabled`, the host clears generation-owned event subscriptions, command registrations
   and custom-content registrations even if the hook throws. `OnDisabled` should release only
@@ -239,6 +244,21 @@ Host.Game wrappers and real fixtures; do not reintroduce `SlForgeGame` statics o
 hooks. No new subsystems (Network Prefabs, GameObject/Component/Transform, generic physics
 triggers) are part of this tranche.
 
+### Owner capabilities: players, roles, items and commands
+
+Greenfield's Services v1 table exposes snapshots, sender identity and event interest, not
+gameplay write calls. Rust remains the gameplay owner. The managed owner queue determines
+when an offered capability may run, not whether the capability exists.
+
+| Area | What Greenfield actually provides | Fixture for this boundary |
+|---|---|---|
+| Players and roles | Owner work can copy roster identity (`Handle`/`NetId`/`PlayerId`) or read effective view position when offered. Roster rows contain no health, current role or inventory. `Role.Read`/`TrySet`, live player lookup, health/damage/heal, movement, disarm and mute still use Named. Flagged `RoleChanged`/`PlayerDied` observe committed outcomes; `BeforeRoleChange` is not offered. Flagged `BeforeDamage` can veto or change only the staged damage proposal; it grants no live mutation access. | `scoped_game_reads_fixture::greenfield_scoped_game_reads_real_owner_work`, `Host.GameContracts --feature-read-prefixes`, `before_damage_optin::before_damage_optin_rejects_bad_managed_proposal_atomically` |
+| Items | Owner work can copy world pickup snapshots via `CaptureMap()`, not read a live inventory or refresh/mutate a pickup. Inventory give/ammo/select/remove/drop/clear, firearm attachment writes, pickup spawn/destroy and custom item registration/state remain Named-only. Pickup/drop reports, and the flagged inventory/item-use/reload cohorts, are post-commit observations. | `map_reads_fixture::native_map_readers_use_real_greenfield_owner_scope`, `inventory_state_post_boot::installed_stock_inventory_state_post_cohort`, `item_lifecycle_post_boot::installed_stock_item_lifecycle_post_cohort` |
+| Commands | `SLFORGE_PRIVATE_GREENFIELD_COMMANDS=1` enables dispatch; permissions are evaluated by Rust and owner work is scoped to the live plugin generation. `TryGetScopedSenderIdentity` copies identity for the same player incarnation inside that scope. `TryGetPlayer`, `GetPlayer` and `TryPostForSender` require Named's live player API. | `command_queue_fixture::{installed_greenfield_queued_command_sender_and_retirement,installed_greenfield_commands_flag_off}` |
+
+These fixtures check their own boundaries, not write parity or acceptance of every route on the
+current combined build.
+
 ### Greenfield event cohorts (opt-in flags)
 
 Greenfield event delivery is still controlled by `SLFORGE_PRIVATE_*` environment variables on
@@ -277,8 +297,9 @@ reference host (for example `BeforeRoleChange`, `PlayerLeaving`, `WaveSpawned`, 
 `SpectatingTargetChanged`, `RadioToggled`, `VoiceChannelChanged`, `MuteFlagsChanged`,
 `RoundRestartRequested`, `GrenadeExploded`, `JailbirdAttacked/Exploded`,
 `VoiceStartedTransmitting`, `DryFired`, `MicroHidExploded/WindDown`, `CustomEffectTicked`,
-`ShotFired`). Some optional typed methods on `IPluginEvents` also keep default
-`NotSupportedException` implementations for event sources that do not offer them.
+`ShotFired`). Both hosts expose the same SDK subscription implementation, with no default
+throwing members on `IPluginEvents`. Registering a callback does not establish that the selected
+host offers or delivers that route. Use the host's route evidence to check delivery.
 
 ## 6. Verification evidence levels
 
@@ -306,9 +327,9 @@ final verified commit `d7546cf5072a7282c13d665771cb89fc990484e4` (tree
    new contract; add equivalent Linux coverage.
 2. Deferred next tranche (not part of this cleanup): simplify the Greenfield event wire table to
    one current `Events` major by removing per-cohort offers and the remaining `SLFORGE_PRIVATE_*`
-   rollout flags; remove default `NotSupportedException` members from `IPluginEvents`; remove old
-   ABI-22 service helper code from the SDK/Named (Named stays reference); simplify the
-   loader/package sidecar layout; and, only if product need requires it, add Greenfield mutating
+   rollout flags; remove old ABI-22 service helper code from the SDK/Named (Named stays
+   reference); simplify the loader/package sidecar layout; and, only if product need requires it,
+   add Greenfield mutating
    capabilities by extending Services v1 append-only with paired Rust/Host wrappers and real
    fixtures.
 3. Continue migration of the remaining 30/82 routes (including #4 `PlayerLeaving`, #77 demand-gated

@@ -1,13 +1,13 @@
 # SLForge plugin quickstart
 
-Use C# for reloadable .NET 8 plugins or Rust for statically linked modules. Both
-operate on the same server state. Plugins run **inside the process**: install only
-trusted code. Load contexts, ownership checks and cleanup are not a sandbox.
+Use C# for .NET 8 plugins or Rust for statically linked modules. C# reload commands
+are currently available on the Named reference host. Plugins run **inside the process**:
+install only trusted code. Load contexts, ownership checks and cleanup are not a sandbox.
 
 This is the **current alpha contract**: one current SDK (`SLForge.SDK` assembly
-`2.0.0.0`) and plugin manifest `apiVersion: 2`. Old SDK versions, precompiled
-plugins and `apiVersion: 1` manifests are refused with a recompile diagnostic, not
-adapted. See [SLForge current alpha contract](../docs/SLFORGE-CURRENT.md) for the
+`2.0.0.0`) and plugin manifest `apiVersion: 2`. Recompile old plugins and their
+managed dependencies; an `apiVersion: 1` manifest is refused rather than adapted.
+See [SLForge current alpha contract](../docs/SLFORGE-CURRENT.md) for the
 full contract and capability matrix, and
 [SLForge breaking cleanup](../docs/SLFORGE-BREAKING-CLEANUP.md) for what was removed.
 SLForge is disabled by default; enabling the host or changing its settings requires
@@ -79,11 +79,10 @@ The host loads `settings.json` before `OnPluginEnabled`. For this layout the fil
 on first use. Edit `WelcomeText` or `GiveMedkitOnJoin` and reload. Invalid settings
 log an error and use defaults; `SaveConfig()` explicitly persists the current values.
 
-HelloPlugin also shows the capability boundary: `Events.Player.Joined`,
-`Broadcast`, `IsAlive`, `Inventory.Add`, `Player.List`, `Role.Read`, `Heal` and
-`Commands.RegisterAdmin` are provided by the **Named reference host** today. The
-current Greenfield host does not yet resolve live players or provide mutating
-gameplay APIs (see the capability table below), so run that example on Named.
+HelloPlugin uses Named's live `Events.Player.Joined`, `Broadcast`, `IsAlive`,
+`Inventory.Add`, `Player.List`, `Role.Read` and `Heal`; run the example on
+**Named**. Greenfield's opt-in command dispatch does not make those gameplay calls
+available.
 
 ## Typed-only event subscriptions
 
@@ -106,9 +105,10 @@ Events.Reload.Completed(reload => Log.Debug("Reload completed."));
   `Events.CustomEffectApplied`, `Events.RoundStarted`, `Events.FirearmAdsChanged`, ...).
 - Item use is grouped under `Events.ItemUse.Started/Activated/Completed/Cancelled`;
   reloads under `Events.Reload.Started/Completed/Cancelled`.
-- `Events.Player.Joined` delivers a live `Player` at the next safe server opportunity
-  **if the same player is still present**. It is not a guarantee of a playable role or
-  a free inventory slot. Unload removes subscriptions.
+- On **Named**, `Events.Player.Joined` can deliver a live `Player` at the next safe
+  owner phase if the same player is still present. It does not guarantee a playable
+  role or free inventory slot. On Greenfield, the optional `Events.PlayerJoined`
+  notification carries identity data, not a live `Player`. Unload removes subscriptions.
 - Higher priorities run first within one plugin; equal priorities keep registration
   order. Keep the returned `IDisposable` only to remove that one registration early
   from ordinary owner work, outside the event callback. Do not put a lifetime
@@ -158,22 +158,50 @@ When the Greenfield host offers roster and map reads, use them from owner work:
 ```csharp
 public override void OnEnabled()
 {
-    if (!Context.GameReads.HasPlayerRoster || !Context.GameReads.HasMap)
-        return; // This host/generation did not offer the reads.
+    var reads = Context.GameReads;
+    if (!reads.HasPlayerRoster || !reads.HasMap)
+        return; // Not offered, not an empty world.
 
-    TryPostToOwner(() =>
+    if (!TryPostToOwner(() =>
     {
-        var roster = Context.GameReads.ReadPlayerRoster();
-        var map = Context.GameReads.CaptureMap();
+        var roster = reads.ReadPlayerRoster();
+        var map = reads.CaptureMap();
         Log.Info($"players={roster.Count} rooms={map.Rooms.Count} doors={map.Doors.Count}");
-    });
+    }))
+        Log.Warn("Snapshot work was not queued.");
 }
 ```
 
-Calling `ReadPlayerRoster()` or `CaptureMap()` directly during `OnEnabled` is rejected;
-the queued owner callback runs in the live read scope. Snapshot values (`Room`, `Door`,
-`Pickup` fields and `MapSnapshot` lookups) are readable, but their Named-style mutators
-are not available on Greenfield.
+Direct reads in `OnEnabled` are rejected. If delivered, the callback runs in an
+admitted owner scope. Keep copied values, not assumptions that their entities are still live:
+`CaptureMap()` reads the facility lists consecutively, not as one atomic world state,
+and their Named-style mutators are unavailable on Greenfield.
+
+For a **player-issued** Greenfield command, register a queued handler in `OnEnabled`
+when the server enables `SLFORGE_PRIVATE_GREENFIELD_COMMANDS=1`:
+
+```csharp
+Commands.RegisterQueuedAdmin("checksender", AdminPermission.GameplayData, command =>
+{
+    if (!command.TryGetScopedSenderIdentity(out var sender))
+        return; // No player, no offered resolver, or that incarnation is gone.
+
+    Log.Info($"Current sender has handle {sender.Handle}.");
+});
+```
+
+The setting enables dispatch, not extra permissions. "Queued." acknowledges admission;
+it does not promise execution. A later owner callback checks the same incarnation,
+and generation retirement cancels pending work. Copied identity is not a live player:
+use these scoped reads rather than `GetPlayer()` or `TryPostForSender` on Greenfield.
+
+Existing verification: the [scoped read witness](tests/ScopedReadWitness/ScopedReadWitness.cs)
+and its [installed Rust case](../crates/slrusted/src/slforge/tests/public_api/scoped_game_reads_fixture.rs)
+check actual roster/map reads and activation-time refusal. The
+[command witness](tests/CommandPhaseWitness/CommandPhaseWitness.cs) and its
+[installed Greenfield cases](../crates/slrusted/src/slforge/tests/public_api/command_queue_fixture.rs)
+check permission, deferred execution, reconnect and retirement. These fixtures
+do not establish live mutation support.
 
 ### Named live API notes (reference host)
 

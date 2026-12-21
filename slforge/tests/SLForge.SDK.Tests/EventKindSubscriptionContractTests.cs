@@ -30,7 +30,14 @@ internal static unsafe partial class Program
             && missing.Length == 0,
             $"event kind registry complete and sequential; missing or changed subscriptions: {string.Join(", ", missing)}");
 
-        (string Name, Type Payload)[] optional =
+        var contract = typeof(IPluginEvents);
+        var implementation = typeof(PluginEventSubscriptions);
+        Check(contract.GetMethods().All(static method => method.IsAbstract),
+            "typed SDK subscriptions and group getters are declarations, not default fallbacks");
+        Check(implementation.GetInterfaceMap(contract).TargetMethods.All(method => method.DeclaringType == implementation),
+            "the SDK subscription provider implements the complete interface");
+
+        (string Name, Type Payload)[] unnumbered =
         [
             (nameof(IPluginEvents.Scp914ItemOutcome), typeof(Scp914ItemOutcomeEvent)),
             (nameof(IPluginEvents.FirearmAdsChanged), typeof(FirearmAdsChangedEvent)),
@@ -38,11 +45,11 @@ internal static unsafe partial class Program
             (nameof(IPluginEvents.WaitingForPlayersEntered), typeof(WaitingForPlayersEnteredEvent)),
             (nameof(IPluginEvents.AudioLogPlaybackStarted), typeof(AudioLogPlaybackStartedEvent)),
         ];
-        var changed = optional.Where(static entry => !HasSubscriptionSignature(typeof(IPluginEvents), entry.Name, entry.Payload))
+        var changed = unnumbered.Where(static entry => !HasSubscriptionSignature(typeof(IPluginEvents), entry.Name, entry.Payload))
             .Select(static entry => entry.Name).ToArray();
-        Check(changed.Length == 0, $"optional subscription signatures changed: {string.Join(", ", changed)}");
+        Check(changed.Length == 0, $"unnumbered subscription signatures changed: {string.Join(", ", changed)}");
 
-        Check(optional.All(static item => !Enum.TryParse<EventKind>(item.Name, out _)
+        Check(unnumbered.All(static item => !Enum.TryParse<EventKind>(item.Name, out _)
             && item.Payload.GetMethod("Cancel", Type.EmptyTypes) is null),
             "versioned notifications remain unnumbered and informational");
 
