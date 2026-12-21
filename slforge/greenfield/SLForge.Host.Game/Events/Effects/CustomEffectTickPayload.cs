@@ -1,4 +1,5 @@
 using System.Text;
+using SLForge.Greenfield.Game;
 using SLForge.Greenfield.Wire;
 using SLForge.SDK.Events;
 
@@ -9,7 +10,6 @@ internal readonly record struct CustomEffectTickPayload(PlayerIncarnationIdentit
     ulong InstanceGeneration, float Intensity, float Remaining, string TypeId)
 {
     internal const uint MaxTypeBytes = 128;
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     // Independent of live resolution: sparse identity must stay exactly as reported.
     // Header and byte extent are intentionally separate from UTF-8 materialization.
@@ -24,7 +24,7 @@ internal readonly record struct CustomEffectTickPayload(PlayerIncarnationIdentit
         payload = default;
         if (!ValidHeader(in row) || type.Length != (int)row.TypeBytes) return false;
         string owned;
-        try { owned = StrictUtf8.GetString(type); }
+        try { owned = WireText.StrictUtf8.GetString(type); }
         catch (DecoderFallbackException) { return false; }
         payload = new(new PlayerIncarnationIdentity(row.ConnectionId, row.NetId, row.PlayerId, row.Incarnation),
             row.InstanceGeneration, row.Intensity, row.Remaining, owned);
@@ -34,7 +34,7 @@ internal readonly record struct CustomEffectTickPayload(PlayerIncarnationIdentit
     // Strict validation without creating a string for an installed idle roster.
     internal static bool IsValidUtf8(ReadOnlySpan<byte> type)
     {
-        try { _ = StrictUtf8.GetCharCount(type); return true; }
+        try { _ = WireText.StrictUtf8.GetCharCount(type); return true; }
         catch (DecoderFallbackException) { return false; }
     }
 

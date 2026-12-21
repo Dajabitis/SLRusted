@@ -10,8 +10,6 @@ namespace SLForge.Greenfield.Game;
 
 public static unsafe partial class GameIngress
 {
-    private static readonly UTF8Encoding RoleReasonUtf8 = new(false, true);
-
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int RoleChangeCompleted(nint context, RoleChangedV1* input, byte* reason)
     {
@@ -29,7 +27,7 @@ public static unsafe partial class GameIngress
                     (row.ReasonBytes > 0 && reason == null))
                     return (int)NotificationStatus.InvalidInput;
                 string copied = row.ReasonBytes == 0 ? string.Empty
-                    : RoleReasonUtf8.GetString(new ReadOnlySpan<byte>(reason, row.ReasonBytes));
+                    : WireText.StrictUtf8.GetString(new ReadOnlySpan<byte>(reason, row.ReasonBytes));
                 owner.Notifications.RoleChanged(new RoleChangedEvent(row.Actor.ConnectionId, row.Actor.NetId,
                     row.Actor.PlayerId, (RoleTypeId)row.PreviousRole, (RoleTypeId)row.NewRole,
                     RoleSpawnFlagsWire.FromWireByte((byte)row.Flags), row.Actor.Incarnation, copied));

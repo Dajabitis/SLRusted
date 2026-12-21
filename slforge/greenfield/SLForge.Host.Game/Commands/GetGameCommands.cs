@@ -8,8 +8,6 @@ namespace SLForge.Greenfield.Game;
 
 public static unsafe partial class GameIngress
 {
-    private static readonly System.Text.UTF8Encoding CommandUtf8 = new(false, true);
-
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int GetGameCommands(nint token, void* output, nuint capacity)
     {
@@ -43,7 +41,7 @@ public static unsafe partial class GameIngress
         long ticket = 0;
         try
         {
-            var name = CommandUtf8.GetString(new ReadOnlySpan<byte>(request->Name, (int)request->NameBytes));
+            var name = WireText.StrictUtf8.GetString(new ReadOnlySpan<byte>(request->Name, (int)request->NameBytes));
             if (name.Length is 0 or > 64 || name.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)))
                 return (int)CommandStatus.Invalid;
             var args = CommandRequestCodec.DecodeArgs(new ReadOnlySpan<byte>(request->Argv, (int)request->ArgvBytes));
@@ -56,9 +54,9 @@ public static unsafe partial class GameIngress
             uint count = 0;
             if (required is not null)
             {
-                int bytes = CommandUtf8.GetByteCount(required);
+                int bytes = WireText.StrictUtf8.GetByteCount(required);
                 if (bytes is 0 or > 64) return (int)CommandStatus.Invalid;
-                count = (uint)CommandUtf8.GetBytes(required.AsSpan(), new Span<byte>(permission, 64));
+                count = (uint)WireText.StrictUtf8.GetBytes(required.AsSpan(), new Span<byte>(permission, 64));
             }
             *claim = new() { Ticket = (ulong)ticket, PermissionBytes = count, Policy = required is null ? 0u : 1u };
             ticket = 0;
@@ -86,9 +84,9 @@ public static unsafe partial class GameIngress
             if (result != CommandExecutionResult.Handled)
                 return (int)(result == CommandExecutionResult.Denied ? CommandStatus.Denied :
                     result == CommandExecutionResult.Closed ? CommandStatus.Unavailable : CommandStatus.Stale);
-            int size = CommandUtf8.GetByteCount(text ?? "");
+            int size = WireText.StrictUtf8.GetByteCount(text ?? "");
             if (size > 65_536) return (int)CommandStatus.ReplyTooLarge;
-            *written = (uint)CommandUtf8.GetBytes((text ?? "").AsSpan(), new Span<byte>(response, 65_536));
+            *written = (uint)WireText.StrictUtf8.GetBytes((text ?? "").AsSpan(), new Span<byte>(response, 65_536));
             return (int)CommandStatus.Ok;
         }
         catch (Exception) { return (int)CommandStatus.Internal; }

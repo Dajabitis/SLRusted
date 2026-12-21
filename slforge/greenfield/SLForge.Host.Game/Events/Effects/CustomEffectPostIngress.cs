@@ -7,8 +7,6 @@ namespace SLForge.Greenfield.Game;
 
 public static unsafe partial class GameIngress
 {
-    private static readonly UTF8Encoding CustomEffectPostUtf8 = new(false, true);
-
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int CustomEffectApplied(nint context, CustomEffectPostV1* input, byte* type) =>
         DecodeCustomEffectPost(context, input, type, false);
@@ -32,7 +30,7 @@ public static unsafe partial class GameIngress
                     !float.IsFinite(row.Remaining) || row.Remaining < 0 ||
                     (removed ? row.Cause is < 0 or > 5 || row.Intensity != 0 || row.Remaining != 0 : row.Cause != 0))
                     return (int)NotificationStatus.InvalidInput;
-                string owned = CustomEffectPostUtf8.GetString(new ReadOnlySpan<byte>(type, (int)row.TypeBytes));
+                string owned = WireText.StrictUtf8.GetString(new ReadOnlySpan<byte>(type, (int)row.TypeBytes));
                 if (removed) owner.Notifications.CustomEffectRemoved(row, owned);
                 else owner.Notifications.CustomEffectApplied(row, owned);
                 return (int)NotificationStatus.Ok;

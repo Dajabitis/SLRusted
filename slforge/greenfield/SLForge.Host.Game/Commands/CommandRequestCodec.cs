@@ -1,12 +1,9 @@
 using System.Buffers.Binary;
-using System.Text;
 
 namespace SLForge.Greenfield.Game;
 
 internal static class CommandRequestCodec
 {
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-
     internal static string[] DecodeArgs(ReadOnlySpan<byte> bytes)
     {
         if (bytes.Length > 65_536) throw new ArgumentOutOfRangeException(nameof(bytes));
@@ -19,7 +16,7 @@ internal static class CommandRequestCodec
             bytes = bytes[sizeof(uint)..];
             if (size > (uint)bytes.Length)
                 throw new ArgumentException("Truncated command argument.", nameof(bytes));
-            args.Add(StrictUtf8.GetString(bytes[..(int)size]));
+            args.Add(WireText.StrictUtf8.GetString(bytes[..(int)size]));
             bytes = bytes[(int)size..];
         }
         return args.ToArray();

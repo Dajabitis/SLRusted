@@ -7,8 +7,6 @@ namespace SLForge.Greenfield.Game;
 
 public static unsafe partial class GameIngress
 {
-    private static readonly UTF8Encoding CompletedUtf8 = new(false, true);
-
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int ItemUseCompleted(nint context, ItemUseCompletedV1* input, byte* type, byte* state)
     {
@@ -36,9 +34,9 @@ public static unsafe partial class GameIngress
                         return (int)NotificationStatus.InvalidInput;
                     // Trusted native readable spans exist only for this call. Materialize
                     // owned strings before delivery; an empty custom state is not null.
-                    string id = CompletedUtf8.GetString(new ReadOnlySpan<byte>(type, (int)row.TypeBytes));
+                    string id = WireText.StrictUtf8.GetString(new ReadOnlySpan<byte>(type, (int)row.TypeBytes));
                     string snapshot = row.StateBytes == 0 ? string.Empty
-                        : CompletedUtf8.GetString(new ReadOnlySpan<byte>(state, (int)row.StateBytes));
+                        : WireText.StrictUtf8.GetString(new ReadOnlySpan<byte>(state, (int)row.StateBytes));
                     owner.Notifications.ItemUseCompleted(row, id, snapshot);
                 }
                 return (int)NotificationStatus.Ok;

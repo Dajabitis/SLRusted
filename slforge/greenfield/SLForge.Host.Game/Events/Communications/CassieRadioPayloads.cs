@@ -1,4 +1,5 @@
 using System.Text;
+using SLForge.Greenfield.Game;
 using SLForge.SDK.Events;
 
 namespace SLForge.Host.Game;
@@ -7,7 +8,6 @@ namespace SLForge.Host.Game;
 internal static class CassieRadioPayloads
 {
     internal const int CassieMaxUtf8Bytes = 65_536;
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     internal readonly record struct Cassie(string Content, bool Background, CassieSubtitleMode Mode, float Priority)
     {
@@ -31,7 +31,7 @@ internal static class CassieRadioPayloads
         string decoded;
         try
         {
-            decoded = content.IsEmpty ? string.Empty : StrictUtf8.GetString(content);
+            decoded = content.IsEmpty ? string.Empty : WireText.StrictUtf8.GetString(content);
         }
         catch (DecoderFallbackException)
         {

@@ -9,7 +9,6 @@ namespace SLForge.Greenfield.Game;
 
 public static unsafe partial class GameIngress
 {
-    private static readonly UTF8Encoding StrictBeforeRoleChangeUtf8 = new(false, true);
     private const int MaxRoleChangeReasonBytes = 4096;
 
     // Actor and reason are immutable, non-overlapping synchronous borrows; only the
@@ -37,7 +36,7 @@ public static unsafe partial class GameIngress
                     seed.SpawnFlags > byte.MaxValue || seed.Cancelled is not (0 or 1))
                     return (int)DecisionStatus.InvalidInput;
                 string changeReason = reasonBytes == 0 ? string.Empty
-                    : StrictBeforeRoleChangeUtf8.GetString(new ReadOnlySpan<byte>(reason, reasonBytes));
+                    : WireText.StrictUtf8.GetString(new ReadOnlySpan<byte>(reason, reasonBytes));
                 var snapshot = new RoleChangeSnapshot(identity, (RoleTypeId)previousRole, changeReason);
                 result = owner.Notifications.DecideBeforeRoleChange(in snapshot, seed);
             }
