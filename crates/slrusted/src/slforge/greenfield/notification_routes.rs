@@ -105,6 +105,12 @@ owner_notification_group! { subscribe_stock_effect_state;
     EffectStateChanged, effect_state_changed, publish_effect_state_changed, project_effect_state_changed, borrowed_utf8;
 }
 
+owner_notification_group! { subscribe_voice_observations;
+    VoiceChannelChanged, voice_channel_changed, publish_voice_channel_changed, project_voice_channel_changed;
+    MuteFlagsChanged, mute_flags_changed, publish_mute_flags_changed, project_mute_flags_changed;
+    VoiceStartedTransmitting, voice_started_transmitting, publish_voice_started_transmitting, project_voice_started_transmitting;
+}
+
 owner_notification_group! { subscribe_warhead_post;
     WarheadStarted, warhead_started, publish_warhead_started, project_warhead_started;
     WarheadDetonated, warhead_detonated, publish_warhead_detonated;

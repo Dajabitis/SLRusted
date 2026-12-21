@@ -640,6 +640,21 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct MuteFlagsChangedPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) flags: i32,
+    pub(crate) reserved_tail: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<MuteFlagsChangedPostV1>() == 32);
+    assert!(core::mem::align_of::<MuteFlagsChangedPostV1>() == 8);
+    assert!(core::mem::offset_of!(MuteFlagsChangedPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(MuteFlagsChangedPostV1, flags) == 24);
+    assert!(core::mem::offset_of!(MuteFlagsChangedPostV1, reserved_tail) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct PickupRow {
     pub(crate) handle: EntityHandle,
     pub(crate) item_type: i32,
@@ -1057,6 +1072,21 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct VoiceChannelChangedPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) channel: i32,
+    pub(crate) reserved_tail: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<VoiceChannelChangedPostV1>() == 32);
+    assert!(core::mem::align_of::<VoiceChannelChangedPostV1>() == 8);
+    assert!(core::mem::offset_of!(VoiceChannelChangedPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(VoiceChannelChangedPostV1, channel) == 24);
+    assert!(core::mem::offset_of!(VoiceChannelChangedPostV1, reserved_tail) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct WaitingForPlayersEnteredV1 {
     pub(crate) scene_id: u64,
 }
@@ -1195,9 +1225,12 @@ pub(crate) struct Events {
     pub(crate) wave_spawned: Option<unsafe extern "C" fn(*mut c_void, *const WaveSpawnedPostV1) -> i32>,
     pub(crate) round_restart_requested: Option<unsafe extern "C" fn(*mut c_void, *const RoundRestartRequestedPostV1) -> i32>,
     pub(crate) waiting_for_players_entered: Option<unsafe extern "C" fn(*mut c_void, *const WaitingForPlayersEnteredV1) -> i32>,
+    pub(crate) voice_channel_changed: Option<unsafe extern "C" fn(*mut c_void, *const VoiceChannelChangedPostV1) -> i32>,
+    pub(crate) mute_flags_changed: Option<unsafe extern "C" fn(*mut c_void, *const MuteFlagsChangedPostV1) -> i32>,
+    pub(crate) voice_started_transmitting: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 504);
+    assert!(core::mem::size_of::<Events>() == 528);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1260,6 +1293,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, wave_spawned) == 480);
     assert!(core::mem::offset_of!(Events, round_restart_requested) == 488);
     assert!(core::mem::offset_of!(Events, waiting_for_players_entered) == 496);
+    assert!(core::mem::offset_of!(Events, voice_channel_changed) == 504);
+    assert!(core::mem::offset_of!(Events, mute_flags_changed) == 512);
+    assert!(core::mem::offset_of!(Events, voice_started_transmitting) == 520);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1297,6 +1333,12 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_voice_observations_offer(&self) -> bool {
+        self.bytes >= 528
+            && self.voice_channel_changed.is_some()
+            && self.mute_flags_changed.is_some()
+            && self.voice_started_transmitting.is_some()
+    }
     pub(crate) fn has_round_observations_offer(&self) -> bool {
         self.bytes >= 504
             && self.wave_spawned.is_some()

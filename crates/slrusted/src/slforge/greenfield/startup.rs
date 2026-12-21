@@ -142,6 +142,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let scp914_requested = std::env::var_os("SLFORGE_PRIVATE_SCP914_POST")
             .is_some_and(|value| value == "1");
+        let voice_observations_requested = std::env::var_os("SLFORGE_PRIVATE_VOICE_OBSERVATIONS")
+            .is_some_and(|value| value == "1");
         let round_observations_requested = std::env::var_os("SLFORGE_PRIVATE_ROUND_OBSERVATIONS")
             .is_some_and(|value| value == "1");
         let player_transitions_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_TRANSITIONS")
@@ -223,6 +225,9 @@ impl ManagedRuntime {
         }
         if pocket_requested && !events.has_pocket_post_offer() {
             return Err("private Greenfield pocket post cohort requested but its full event prefix is unsupported".into());
+        }
+        if voice_observations_requested && !events.has_voice_observations_offer() {
+            return Err("private Greenfield voice observations requested but its full event prefix is unsupported".into());
         }
         if round_observations_requested && !events.has_round_observations_offer() {
             return Err("private Greenfield round observations requested but its full event prefix is unsupported".into());
@@ -370,6 +375,11 @@ impl ManagedRuntime {
         if scp914_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
             unsafe { events::subscribe_scp914_post(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if voice_observations_requested {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_voice_observations(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         if round_observations_requested {

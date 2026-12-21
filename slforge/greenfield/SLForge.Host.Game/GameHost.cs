@@ -29,6 +29,7 @@ public sealed class GameHost
             Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_ROUND_COHORT") == "1";
         ArrivalEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_PLAYER_ARRIVAL") == "1";
         Scp914PostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_SCP914_POST") == "1";
+        VoiceObservationsEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_VOICE_OBSERVATIONS") == "1";
         RoundObservationsEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_ROUND_OBSERVATIONS") == "1";
         PlayerTransitionsEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_PLAYER_TRANSITIONS") == "1";
         SessionObservationsEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_SESSION_OBSERVATIONS") == "1";
@@ -83,6 +84,7 @@ public sealed class GameHost
     internal bool RoundCohortEnabled { get; }
     internal bool ArrivalEnabled { get; }
     internal bool Scp914PostEnabled { get; }
+    internal bool VoiceObservationsEnabled { get; }
     internal bool RoundObservationsEnabled { get; }
     internal bool PlayerTransitionsEnabled { get; }
     internal bool SessionObservationsEnabled { get; }

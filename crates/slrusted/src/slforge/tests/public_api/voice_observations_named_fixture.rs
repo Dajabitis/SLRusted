@@ -1,5 +1,6 @@
-//! Installed SDK 2 baseline for ordinary voice-state observations; no sockets.
+//! Paired installed SDK 2 witness for ordinary voice-state observations; no sockets.
 use super::*;
+use sl_config::slforge::ManagedBackend;
 use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
 use sl_game::fpc::write_player_id;
 use sl_game::session::admin::{SYNC_MUTE_MESSAGE, mute_flag};
@@ -92,18 +93,27 @@ fn mute_sync_bytes(f: &mut Harness) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "requires current Named Host, SDK 2 witness, local nethost and pinned PB1 assets"]
-fn installed_named_voice_observes_accepted_bursts_and_mute_changes() {
+#[ignore = "requires current Named/Greenfield Host, SDK 2 witness, local nethost and pinned PB1 assets"]
+fn installed_voice_observes_accepted_bursts_and_mute_changes() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let data = PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").expect("pinned PB1 assets"));
     assert!(data.is_absolute() && data.is_dir());
     let log = PathBuf::from(std::env::var_os("SLFORGE_VOICE_OBSERVATIONS_LOG").expect("fresh witness log"));
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
-    let case = std::env::var("SLFORGE_VOICE_OBSERVATIONS_CASE").expect("explicit Named case");
-    assert!(matches!(case.as_str(), "active" | "idle"));
+    let case = std::env::var("SLFORGE_VOICE_OBSERVATIONS_CASE").expect("explicit paired case");
+    let backend = match case.as_str() {
+        "active" | "idle" => ManagedBackend::Named,
+        "green" | "green-idle" | "green-off" => ManagedBackend::Greenfield,
+        _ => panic!("unknown voice-observations case"),
+    };
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_VOICE_OBSERVATIONS").ok().as_deref(),
+        matches!(case.as_str(), "green" | "green-idle").then_some("1"),
+    );
 
-    let (mut f, _) = Harness::with_map();
-    assert!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()));
+    let (mut f, _) = Harness::with_managed_backend(false, backend);
+    assert_eq!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()), backend == ManagedBackend::Named);
+    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
     let joined = f.connect();
     assert!(joined.net_id != 0 && joined.player_incarnation != 0);
     f.session.set_role(PLAYER, role::CLASS_D, &f.players, &mut f.world, &mut f.server,
@@ -131,7 +141,7 @@ fn installed_named_voice_observes_accepted_bursts_and_mute_changes() {
             v.connection_id, v.net_id, v.player_id, v.player_incarnation));
     }).unwrap();
     let mut evidence = Evidence {
-        log, native, managed: vec!["enable".into()], subscribed: case == "active",
+        log, native, managed: vec!["enable".into()], subscribed: matches!(case.as_str(), "active" | "green"),
     };
     evidence.check_managed();
     let started = [format!("60;{actor};{}", Channel::Proximity as i32), format!("70;{actor}")];
@@ -197,5 +207,39 @@ fn installed_named_voice_observes_accepted_bursts_and_mute_changes() {
     for key in [channel, muting, speaking] {
         assert!(f.server.plugin_events().unsubscribe(key));
     }
-    println!("VOICE_OBSERVATIONS_NAMED_PASS case={case} actor={actor}");
+    println!("VOICE_OBSERVATIONS_PASS case={case} actor={actor}");
+}
+
+#[test]
+#[ignore = "requires pinned pre-528 SDK 2 Host.Game and exact voice witness"]
+fn old_voice_observations_offer_is_refused() {
+    let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_VOICE_OBSERVATIONS").as_deref(),
+        Ok("1")
+    );
+    let path = |name| PathBuf::from(std::env::var_os(name).expect(name));
+    let log = path("SLFORGE_VOICE_OBSERVATIONS_LOG");
+    assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
+    let root = path("SLFORGE_PUBLIC_API_FIXTURE").canonicalize().unwrap();
+    let scope = ManagedScope {
+        plugins: root.join("plugins"),
+        dependencies: vec![],
+        configs: root.join("configs"),
+        data: root.join("data"),
+        embedded_root: None,
+    };
+    let settings = SlForgeSettings {
+        enabled: true,
+        mode: Default::default(),
+        plugins: scope.plugins.clone(),
+        managed_backend: ManagedBackend::Greenfield,
+        host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
+        nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(),
+    };
+    let mut server = MirrorServer::new(Default::default());
+    assert!(Runtime::start(&settings, vec![scope], &mut server).is_none());
+    assert_eq!(std::fs::read_to_string(log).unwrap(), "enable\ndisable\n");
+    // Score the specific capability diagnostic and shutdown ACK as well.
+    println!("VOICE_OBSERVATIONS_OLD_REFUSED_AND_RETIRED");
 }
