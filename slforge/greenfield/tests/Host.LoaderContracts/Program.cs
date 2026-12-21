@@ -22,6 +22,7 @@ internal static class Program
         if (args is ["--rollback-source-failure"]) { LoaderHardeningContracts.RollbackSourceFailureIsReported(); return; }
         if (args is ["--acknowledged-retirement-fault"]) { LoaderHardeningContracts.PreviousRetirementFaultAfterAcknowledgementRestoresFreshGeneration(); return; }
         if (args is ["--installation-scope"]) { PackagesContracts.InstallationScopeMissingFieldsAreRejected(); return; }
+        if (args is ["--manifest-v1-refusal"]) { PackagesContracts.ApiVersionOneIsRefusedWithClearDiagnostic(); return; }
         if (args.Length != 0) throw new ArgumentException("Unknown loader contract selector.");
         DependencyEdgesProtectProviders();
         DeclaredIdentityIsCheckedBeforeOpening();
@@ -41,6 +42,7 @@ internal static class Program
         LoaderHardeningContracts.RollbackSourceFailureIsReported();
         LoaderHardeningContracts.PreviousRetirementFaultAfterAcknowledgementRestoresFreshGeneration();
         PackagesContracts.InstallationScopeMissingFieldsAreRejected();
+        PackagesContracts.ApiVersionOneIsRefusedWithClearDiagnostic();
     }
 
     private static void DependencyEdgesProtectProviders()

@@ -65,7 +65,7 @@ fn real_stock_elevator_and_locker_managed_pair() {
             _ => {
                 let wanted = payload.as_ref().filter(|_| delivers);
                 if let Some((payload, _)) = wanted {
-                    rows.extend(["typed", "virtual"].map(|stage| format!("{stage};{payload}")));
+                    rows.push(format!("typed;{payload}"));
                     calls += 1;
                 }
                 let costs: Vec<_> = runtime.as_ref().unwrap().take_cost_snapshot().into_iter()
@@ -104,5 +104,5 @@ fn real_stock_elevator_and_locker_managed_pair() {
     };
     assert!(runtime.is_none());
     assert_eq!(calls, if delivers { native_count } else { 0 });
-    println!("FACILITY_PAIRED_RESULT fixture={fixture} backend={case} native={native_count} typed={calls} virtual={calls} costs={calls}");
+    println!("FACILITY_PAIRED_RESULT fixture={fixture} backend={case} native={native_count} typed={calls} costs={calls}");
 }

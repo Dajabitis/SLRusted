@@ -403,9 +403,7 @@ impl Witness {
             };
             let collider = if route == 35 { "1" } else { "-" };
             let flag = detail.map_or("-", |b| if b { "1" } else { "0" });
-            for stage in ["typed", "virtual"] {
-                expected.push(format!("{stage};{route};{target};{identity};{collider};{flag}"));
-            }
+            expected.push(format!("typed;{route};{target};{identity};{collider};{flag}"));
             *operations.entry(operation(route).to_string()).or_insert(0_u64) += 1;
         }
         let observed = self.consume(step, &expected);

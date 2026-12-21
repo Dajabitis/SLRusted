@@ -159,7 +159,7 @@ From the unified release directory, compare `.\slrusted.exe --version` with BUIL
 - schema.json — 07F8D82B084E9A84FAE4D08C60473715FF00B0FB885CEFA1880BA0B0BFF92EFF
 - world_manifest.json — 6CA78453DF91E62147B0FB00FC46B48B85CCBD48A1C90FDC7B57C67002B26F51
 
-Run `.\start-off.cmd` first. Finish both rounds and use `quit`. Repeat with `.\start-on.cmd` and verify that example.roundhooks loads. The typed and virtual log lines each appear once per round. During a separate disconnect check, have a living unprotected Class-D holding a medkit leave. Verify a single pickup from the observer client and collect it once. Record the build, mode, player IDs and both viewpoints.
+Run `.\start-off.cmd` first. Finish both rounds and use `quit`. Repeat with `.\start-on.cmd` and verify that example.roundhooks loads. The typed log line appears once per round. During a separate disconnect check, have a living unprotected Class-D holding a medkit leave. Verify a single pickup from the observer client and collect it once. Record the build, mode, player IDs and both viewpoints.
 
 Before joining, check the server console for schema `15.0.0`, `offline mode`, `map seed 424242` and `listening on UDP 127.0.0.1:7777 (20 slots, tickrate 120)`. On mismatch, stop with `quit` and record the discrepancy. Direct-connect locally to `127.0.0.1:7777`. Keep the same server process until both rounds finish.
 

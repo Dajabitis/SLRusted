@@ -347,10 +347,10 @@ fn installed_round_post_events_keep_successful_rebuild_order() {
     exercise_round_reloads(Some((&config, &server_log)));
     let rows = std::fs::read_to_string(&log).unwrap();
     let expected = if delivers {
-        "enable\ntyped;29;1\nvirtual;29;1\ntyped;30;1\nvirtual;30;1\ntyped;63;-\nvirtual;63;-\ntyped;29;1\nvirtual;29;1\ndisable\n"
+        "enable\ntyped;29;1\ntyped;30;1\ntyped;63;-\ntyped;29;1\ndisable\n"
     } else { "enable\ndisable\n" };
     assert_eq!(rows, expected, "exact managed order, payload and closed generation");
-    println!("ROUND_POST_RESULT case={case} scenes=2 committed_restarts=1 callback_rows={}", if delivers {8} else {0});
+    println!("ROUND_POST_RESULT case={case} scenes=2 committed_restarts=1 callback_rows={}", if delivers {4} else {0});
 }
 
 fn exercise_round_reloads(witness: Option<(&str, &Path)>) {

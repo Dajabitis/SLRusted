@@ -686,9 +686,9 @@ public sealed class VoiceStartedTransmittingEvent
 /// <summary>
 /// A custom effect application was proposed (before-only, cancellable).
 /// Intensity/duration/heal may be adjusted per handler (staged rules: a
-/// throwing handler's partial mutations, including Cancel, roll back;
-/// <see cref="Cancel"/> is sticky and commits even when other values from
-/// that handler are invalid).
+/// throwing handler's partial mutations, including Cancel, roll back.
+/// When a handler leaves other values invalid, those values are restored;
+/// a valid Cancel from that handler remains sticky and commits.
 /// </summary>
 public sealed class BeforeCustomEffectAppliedEvent
 {
