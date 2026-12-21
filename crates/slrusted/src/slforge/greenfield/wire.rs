@@ -1585,9 +1585,10 @@ pub(crate) struct Events {
     pub(crate) scp914_item_outcome: Option<unsafe extern "C" fn(*mut c_void, *const Scp914ItemOutcomePostV1, *const Scp914ItemOutcomeRowV1) -> i32>,
     pub(crate) admin_toy_interacted: Option<unsafe extern "C" fn(*mut c_void, *const AdminToyInteractedPostV1) -> i32>,
     pub(crate) audio_log_playback_started: Option<unsafe extern "C" fn(*mut c_void, *const AudioLogPlaybackStartedPostV1) -> i32>,
+    pub(crate) custom_effect_ticked: Option<unsafe extern "C" fn(*mut c_void, *const CustomEffectPostV1, *const u8) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 664);
+    assert!(core::mem::size_of::<Events>() == 672);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1670,6 +1671,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, scp914_item_outcome) == 640);
     assert!(core::mem::offset_of!(Events, admin_toy_interacted) == 648);
     assert!(core::mem::offset_of!(Events, audio_log_playback_started) == 656);
+    assert!(core::mem::offset_of!(Events, custom_effect_ticked) == 664);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1707,6 +1709,10 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_custom_effect_tick_offer(&self) -> bool {
+        self.bytes >= 672
+            && self.custom_effect_ticked.is_some()
+    }
     pub(crate) fn has_facility_props_post_offer(&self) -> bool {
         self.bytes >= 664
             && self.admin_toy_interacted.is_some()

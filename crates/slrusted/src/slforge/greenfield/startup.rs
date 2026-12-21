@@ -176,6 +176,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let item_use_completed_requested = std::env::var_os("SLFORGE_PRIVATE_ITEM_USE_COMPLETED")
             .is_some_and(|value| value == "1");
+        let custom_effect_tick_requested = std::env::var_os("SLFORGE_PRIVATE_CUSTOM_EFFECT_TICK")
+            .is_some_and(|value| value == "1");
         let custom_effect_post_requested = std::env::var_os("SLFORGE_PRIVATE_CUSTOM_EFFECT_POST")
             .is_some_and(|value| value == "1");
         let inventory_state_requested = std::env::var_os("SLFORGE_PRIVATE_INVENTORY_STATE_POST")
@@ -288,6 +290,9 @@ impl ManagedRuntime {
         }
         if player_outcome_requested && !events.has_player_outcome_post_offer() {
             return Err("private Greenfield player outcome post cohort requested but its full event prefix is unsupported".into());
+        }
+        if custom_effect_tick_requested && !events.has_custom_effect_tick_offer() {
+            return Err("private Greenfield custom effect tick requested but its full 672-byte event prefix is unsupported".into());
         }
         if custom_effect_post_requested && !events.has_custom_effect_post_offer() {
             return Err("private Greenfield custom effect post cohort requested but its full event prefix is unsupported".into());
@@ -513,6 +518,13 @@ impl ManagedRuntime {
         if item_use_completed_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
             unsafe { events::subscribe_item_use_completed(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if custom_effect_tick_requested && !self.sealed_empty_roster {
+            // SAFETY: verified complete table, exact owner and live route scope.
+            // Do not suppress a live owner based on an earlier cached zero:
+            // PlayerHealed can synchronously add or dispose #77 before dispatch.
+            unsafe { events::subscribe_custom_effect_tick(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         if custom_effect_post_requested {

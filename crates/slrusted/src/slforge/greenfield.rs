@@ -14,6 +14,7 @@ mod cassie_radio_payload;
 mod facility_prop_payload;
 mod before_damage_probe;
 mod before_custom_effect;
+mod custom_effect_tick_payload;
 mod before_role_change;
 #[cfg(test)]
 pub(super) use before_custom_effect::take_injected as take_before_custom_effect_injections;

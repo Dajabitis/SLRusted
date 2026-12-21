@@ -448,6 +448,25 @@ fn project_custom_effect_applied(event: &sl_plugin_api::CustomEffectApplied) -> 
     }, id.as_ptr())
 }
 
+fn project_custom_effect_ticked(
+    event: &sl_plugin_api::CustomEffectTicked,
+) -> Option<(wire::CustomEffectPostV1, &[u8])> {
+    let snap = super::custom_effect_tick_payload::project_custom_effect_ticked(event)?;
+    let bytes = snap.type_id.as_bytes();
+    Some((wire::CustomEffectPostV1 {
+        connection_id: snap.connection_id,
+        net_id: snap.net_id,
+        player_id: snap.player_id,
+        reserved: 0,
+        incarnation: snap.player_incarnation,
+        instance_generation: snap.instance_generation,
+        intensity: snap.intensity,
+        remaining: snap.remaining,
+        cause: 0,
+        type_bytes: u32::try_from(bytes.len()).ok()?,
+    }, bytes))
+}
+
 fn project_custom_effect_removed(event: &sl_plugin_api::CustomEffectRemoved) -> (wire::CustomEffectPostV1, *const u8) {
     let id = event.type_id.as_bytes();
     (wire::CustomEffectPostV1 {

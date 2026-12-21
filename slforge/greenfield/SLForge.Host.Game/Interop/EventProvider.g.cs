@@ -91,7 +91,15 @@ internal static unsafe class EventProvider
         Scp914ItemOutcome = &GameIngress.Scp914ItemOutcome,
         AdminToyInteracted = &GameIngress.AdminToyInteracted,
         AudioLogPlaybackStarted = &GameIngress.AudioLogPlaybackStarted,
+        CustomEffectTicked = &GameIngress.CustomEffectTicked,
     };
+
+    internal static nuint OfferCustomEffectTick(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 672) return 672;
+        events.CustomEffectTicked = null;
+        return 0;
+    }
 
     internal static nuint OfferFacilityPropsPost(ref Events events, bool enabled, nuint capacity)
     {

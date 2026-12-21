@@ -56,6 +56,8 @@ public sealed class GameHost
         HandcuffPostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_HANDCUFF_POST") == "1";
         IntercomPostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_INTERCOM_POST") == "1";
         WarheadPostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_WARHEAD_POST") == "1";
+        CustomEffectTickEnabled = native is not null &&
+            Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_CUSTOM_EFFECT_TICK") == "1";
         CustomEffectPostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_CUSTOM_EFFECT_POST") == "1";
         ItemUseCompletedEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_ITEM_USE_COMPLETED") == "1";
         InventoryStatePostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_INVENTORY_STATE_POST") == "1";
@@ -121,6 +123,7 @@ public sealed class GameHost
     internal bool IntercomPostEnabled { get; }
     internal bool WarheadPostEnabled { get; }
     internal bool PlayerOutcomePostEnabled { get; }
+    internal bool CustomEffectTickEnabled { get; }
     internal bool CustomEffectPostEnabled { get; }
     internal bool ItemUseCompletedEnabled { get; }
     internal bool InventoryStatePostEnabled { get; }

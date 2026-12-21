@@ -14,6 +14,10 @@ owner_notification_group! { subscribe_custom_effect_post;
     CustomEffectRemoved, custom_effect_removed, publish_custom_effect_removed, project_custom_effect_removed, borrowed_utf8;
 }
 
+owner_notification_group! { subscribe_custom_effect_tick;
+    CustomEffectTicked, custom_effect_ticked, publish_custom_effect_ticked, project_custom_effect_ticked, filtered_borrowed_utf8;
+}
+
 owner_notification_group! { subscribe_facility_cohort;
     DoorInteracted, door_interacted, publish_door_interacted, project_door_interacted;
     ElevatorUsed, elevator_used, publish_elevator_used, project_elevator_used;

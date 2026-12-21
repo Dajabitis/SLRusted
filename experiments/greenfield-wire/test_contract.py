@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440, "SessionObservations": 464, "PlayerTransitions": 480, "RoundObservations": 504, "VoiceObservations": 528, "FirearmFirePost": 544, "ThrownGrenadePost": 560, "LocalObservationsPost": 576, "StockItemPost": 616, "CassieRadioPost": 632, "Scp049ResurrectionPost": 640, "Scp914ItemOutcome": 648, "FacilityPropsPost": 664})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440, "SessionObservations": 464, "PlayerTransitions": 480, "RoundObservations": 504, "VoiceObservations": 528, "FirearmFirePost": 544, "ThrownGrenadePost": 560, "LocalObservationsPost": 576, "StockItemPost": 616, "CassieRadioPost": 632, "Scp049ResurrectionPost": 640, "Scp914ItemOutcome": 648, "FacilityPropsPost": 664, "CustomEffectTick": 672})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -452,9 +452,10 @@ class ContractTest(unittest.TestCase):
 
     def test_facility_props_append_a_complete_pair_and_preserve_exact_648(self):
         old = self.notification_prefix(80)
-        check_extension(old, self.spec)
-        prior, full = outputs(old), outputs(self.spec)
-        self.assertEqual(len(self.spec["notifications"]), 82)
+        current = self.notification_prefix(82)
+        check_extension(old, current)
+        prior, full = outputs(old), outputs(current)
+        self.assertEqual(len(current["notifications"]), 82)
         self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
             "wire.rs": "012e001b7cdc443c9711d3539362fe773df04836d1c3f37cc5ed5c9453f57e64",
             "Wire.cs": "7c7d9f34ffadbde1d6bcf7a338cd0b2c23b2e4d486d719747a66432f8a313c7a",
@@ -464,11 +465,11 @@ class ContractTest(unittest.TestCase):
             "command_wire.rs": "c8a3833dd2d6703f5564aa2a7e35418b9f3b55be001f39cb9620841bcb7c7d78",
             "Commands.g.cs": "4093671bc7fe17c062bab00fb0cf6f97d3185d0d43651913aeb5133843e979e9",
         })
-        records = self.spec["records"]
+        records = current["records"]
         self.assertEqual(layout(records["AdminToyInteractedPostV1"], records), ([0, 24, 28, 32, 36], 40, 8))
         self.assertEqual(layout(records["AudioLogPlaybackStartedPostV1"], records), ([0], 4, 4))
         names = ["AdminToyInteracted", "AudioLogPlaybackStarted"]
-        self.assertEqual(event_offers(self.spec)["FacilityPropsPost"], (664, names))
+        self.assertEqual(event_offers(current)["FacilityPropsPost"], (664, names))
         self.assertIn(b"size_of::<Events>() == 664", full["wire.rs"])
         self.assertIn(b"if (enabled && capacity >= 664) return 664;", full["EventProvider.cs"])
         for name, slot, offset in zip(names, ["admin_toy_interacted", "audio_log_playback_started"], [648, 656]):
@@ -477,12 +478,49 @@ class ContractTest(unittest.TestCase):
             self.assertIn(f"project_{slot}, filtered_notification;".encode(), full["notification_routes.rs"])
             self.assertIn(f"events.{name} = null;".encode(), full["EventProvider.cs"])
             self.assertNotIn(f"{name} =".encode(), full["wire.rs"].split(b"enum EventSlot {", 1)[1].split(b"}", 1)[0])
-            bad = copy.deepcopy(self.spec)
+            bad = copy.deepcopy(current)
             bad["event_offers"]["FacilityPropsPost"].remove(name)
             with self.assertRaises(ValueError):
-                check_extension(self.spec, bad)
+                check_extension(current, bad)
         for name in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
             self.assertEqual(prior[name], full[name], name)
+
+    def test_custom_effect_tick_appends_one_borrowed_slot_and_keeps_exact_664(self):
+        old = self.notification_prefix(82)
+        check_extension(old, self.spec)
+        prior, full = outputs(old), outputs(self.spec)
+        self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
+            "wire.rs": "f801e64ceebad7928d626c55827694c54ca39a881ecfc70e9faa5501c45f79ce",
+            "Wire.cs": "dbc6abc8d02c71120a22be4eb5a5238e6a0794c71e46d531aff0c15cfdbba261",
+            "provider.rs": "0d152c8163d82131317e73442531851586785524eeba0f699b0d6d9ae0d18b5d",
+            "EventProvider.cs": "bb58bea1354ce8f4b0aa206e1acaa22b467e4c6305e72c79877a2f8e5643a296",
+            "notification_routes.rs": "25f3d8f60892a96d4e12d9eb510b549e3b98b265870cee5c734e69f98d3db0aa",
+            "command_wire.rs": "c8a3833dd2d6703f5564aa2a7e35418b9f3b55be001f39cb9620841bcb7c7d78",
+            "Commands.g.cs": "4093671bc7fe17c062bab00fb0cf6f97d3185d0d43651913aeb5133843e979e9",
+        })
+        records = self.spec["records"]
+        self.assertEqual(records, old["records"])  # Reuse the already published metadata layout.
+        self.assertEqual(layout(records["CustomEffectPostV1"], records),
+                         ([0, 4, 8, 12, 16, 24, 32, 36, 40, 44], 48, 8))
+        self.assertEqual(event_offers(self.spec)["CustomEffectTick"], (672, ["CustomEffectTicked"]))
+        self.assertEqual(len(self.spec["notifications"]), 83)
+        self.assertIn(b"size_of::<Events>() == 672", full["wire.rs"])
+        self.assertIn(b"offset_of!(Events, custom_effect_ticked) == 664", full["wire.rs"])
+        self.assertIn(b"*const CustomEffectPostV1, *const u8) -> i32>,", full["wire.rs"])
+        self.assertIn(b"CustomEffectPostV1*, byte*, int> CustomEffectTicked;", full["Wire.cs"])
+        self.assertIn(b"project_custom_effect_ticked, filtered_borrowed_utf8;", full["notification_routes.rs"])
+        offer = full["EventProvider.cs"].split(b"nuint OfferCustomEffectTick(", 1)[1].split(b"}", 1)[0]
+        self.assertIn(b"if (enabled && capacity >= 672) return 672;", offer)
+        self.assertEqual([line.strip() for line in offer.splitlines() if b" = null;" in line],
+                         [b"events.CustomEffectTicked = null;"])
+        self.assertNotIn(b"CustomEffectTicked =", full["wire.rs"].split(b"enum EventSlot {", 1)[1].split(b"}", 1)[0])
+        for name in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
+            self.assertEqual(prior[name], full[name], name)
+        for key in ("required", "publishes_interest"):
+            bad = copy.deepcopy(self.spec)
+            bad["notifications"][-1][key] = True
+            with self.assertRaises(ValueError):
+                validate(bad)
 
     def test_session_observations_extends_440_as_one_complete_offer(self):
         old = self.notification_prefix(54)

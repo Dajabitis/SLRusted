@@ -899,6 +899,7 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, Scp914ItemOutcomePostV1*, Scp914ItemOutcomeRowV1*, int> Scp914ItemOutcome;
     internal delegate* unmanaged[Cdecl]<nint, AdminToyInteractedPostV1*, int> AdminToyInteracted;
     internal delegate* unmanaged[Cdecl]<nint, AudioLogPlaybackStartedPostV1*, int> AudioLogPlaybackStarted;
+    internal delegate* unmanaged[Cdecl]<nint, CustomEffectPostV1*, byte*, int> CustomEffectTicked;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

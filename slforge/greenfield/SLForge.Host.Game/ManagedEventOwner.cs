@@ -64,6 +64,7 @@ internal sealed class ManagedEventOwner
     internal bool IntercomPostEnabled => installedHost?.IntercomPostEnabled == true;
     internal bool WarheadPostEnabled => installedHost?.WarheadPostEnabled == true;
     internal bool PlayerOutcomePostEnabled => installedHost?.PlayerOutcomePostEnabled == true;
+    internal bool CustomEffectTickEnabled => installedHost?.CustomEffectTickEnabled == true;
     internal bool CustomEffectPostEnabled => installedHost?.CustomEffectPostEnabled == true;
     internal bool ItemUseCompletedEnabled => installedHost?.ItemUseCompletedEnabled == true;
     internal bool InventoryStatePostEnabled => installedHost?.InventoryStatePostEnabled == true;
