@@ -15,6 +15,11 @@ owner_notification_group! { subscribe_facility_cohort;
     LockerToggled, locker_toggled, publish_locker_toggled, project_locker_toggled;
 }
 
+owner_notification_group! { subscribe_firearm_fire_post;
+    ShotFired, shot_fired, publish_shot_fired, project_shot_fired;
+    DryFired, dry_fired, publish_dry_fired, project_dry_fired;
+}
+
 owner_notification_group! { subscribe_generator_cohort;
     GeneratorStarted, generator_started, publish_generator_started, project_generator_started;
     GeneratorEngaged, generator_engaged, publish_generator_engaged, project_generator_engaged;

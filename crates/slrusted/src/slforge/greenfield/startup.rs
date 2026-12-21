@@ -144,6 +144,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let voice_observations_requested = std::env::var_os("SLFORGE_PRIVATE_VOICE_OBSERVATIONS")
             .is_some_and(|value| value == "1");
+        let firearm_fire_requested = std::env::var_os("SLFORGE_PRIVATE_FIREARM_FIRE_POST")
+            .is_some_and(|value| value == "1");
         let round_observations_requested = std::env::var_os("SLFORGE_PRIVATE_ROUND_OBSERVATIONS")
             .is_some_and(|value| value == "1");
         let player_transitions_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_TRANSITIONS")
@@ -228,6 +230,9 @@ impl ManagedRuntime {
         }
         if voice_observations_requested && !events.has_voice_observations_offer() {
             return Err("private Greenfield voice observations requested but its full event prefix is unsupported".into());
+        }
+        if firearm_fire_requested && !events.has_firearm_fire_post_offer() {
+            return Err("private Greenfield firearm fire post requested but its full event prefix is unsupported".into());
         }
         if round_observations_requested && !events.has_round_observations_offer() {
             return Err("private Greenfield round observations requested but its full event prefix is unsupported".into());
@@ -380,6 +385,11 @@ impl ManagedRuntime {
         if voice_observations_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
             unsafe { events::subscribe_voice_observations(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if firearm_fire_requested {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_firearm_fire_post(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         if round_observations_requested {

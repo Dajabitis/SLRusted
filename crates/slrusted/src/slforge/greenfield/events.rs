@@ -699,6 +699,49 @@ fn project_voice_started_transmitting(event: &sl_plugin_api::VoiceStartedTransmi
     voice_actor(event.connection_id, event.net_id, event.player_id, event.player_incarnation)
 }
 
+fn firearm_actor(
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+) -> wire::PlayerIdentityV1 {
+    wire::PlayerIdentityV1 {
+        connection_id,
+        net_id,
+        player_id,
+        reserved: 0,
+        incarnation,
+    }
+}
+
+fn project_shot_fired(event: &sl_plugin_api::ShotFired) -> wire::ShotFiredPostV1 {
+    wire::ShotFiredPostV1 {
+        actor: firearm_actor(
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+        ),
+        serial: event.serial,
+        item_type: event.item_type,
+        ammo_type: event.ammo_type,
+        bullets: event.bullets,
+    }
+}
+
+fn project_dry_fired(event: &sl_plugin_api::DryFired) -> wire::DryFiredPostV1 {
+    wire::DryFiredPostV1 {
+        actor: firearm_actor(
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+        ),
+        serial: event.serial,
+        item_type: event.item_type,
+        reserved_tail: 0,
+    }
+}
 
 fn project_wave_spawned(event: &sl_plugin_api::WaveSpawned) -> wire::WaveSpawnedPostV1 {
     wire::WaveSpawnedPostV1 { wave: event.wave, spawned: event.spawned }
@@ -949,5 +992,105 @@ mod tests {
         assert_eq!(payload(&event).unwrap().aimed, 0);
         event.player_incarnation = 0;
         assert!(payload(&event).is_none());
+    }
+
+    #[test]
+    fn firearm_fire_projections_preserve_identity_and_native_fields() {
+        let shot = sl_plugin_api::ShotFired {
+            connection_id: 3,
+            net_id: 29,
+            player_id: -7,
+            player_incarnation: 11,
+            serial: 65535,
+            item_type: 23,
+            ammo_type: 29,
+            bullets: 1,
+        };
+        let value = project_shot_fired(&shot);
+        assert_eq!(
+            (
+                value.actor.connection_id,
+                value.actor.net_id,
+                value.actor.player_id,
+                value.actor.reserved,
+                value.actor.incarnation,
+            ),
+            (3, 29, -7, 0, 11)
+        );
+        assert_eq!(
+            (
+                value.serial,
+                value.item_type,
+                value.ammo_type,
+                value.bullets
+            ),
+            (65535, 23, 29, 1)
+        );
+        let dry = sl_plugin_api::DryFired {
+            connection_id: 3,
+            net_id: 29,
+            player_id: -7,
+            player_incarnation: 11,
+            serial: 65535,
+            item_type: 23,
+        };
+        let value = project_dry_fired(&dry);
+        assert_eq!(
+            (
+                value.actor.connection_id,
+                value.actor.net_id,
+                value.actor.player_id,
+                value.actor.reserved,
+                value.actor.incarnation,
+            ),
+            (3, 29, -7, 0, 11)
+        );
+        assert_eq!(
+            (value.serial, value.item_type, value.reserved_tail),
+            (65535, 23, 0)
+        );
+    }
+
+    #[test]
+    fn firearm_fire_offer_requires_full_prefix_and_both_slots() {
+        unsafe extern "C" fn shot(_: *mut c_void, _: *const wire::ShotFiredPostV1) -> i32 {
+            0
+        }
+        unsafe extern "C" fn dry(_: *mut c_void, _: *const wire::DryFiredPostV1) -> i32 {
+            0
+        }
+        let full = wire::Events {
+            bytes: 544,
+            shot_fired: Some(shot),
+            dry_fired: Some(dry),
+            ..Default::default()
+        };
+        assert!(full.has_firearm_fire_post_offer());
+        let short = wire::Events {
+            bytes: 528,
+            shot_fired: Some(shot),
+            dry_fired: Some(dry),
+            ..Default::default()
+        };
+        assert!(!short.has_firearm_fire_post_offer());
+        let partial = wire::Events {
+            bytes: 543,
+            shot_fired: Some(shot),
+            dry_fired: Some(dry),
+            ..Default::default()
+        };
+        assert!(!partial.has_firearm_fire_post_offer());
+        let no_dry = wire::Events {
+            bytes: 544,
+            shot_fired: Some(shot),
+            ..Default::default()
+        };
+        assert!(!no_dry.has_firearm_fire_post_offer());
+        let no_shot = wire::Events {
+            bytes: 544,
+            dry_fired: Some(dry),
+            ..Default::default()
+        };
+        assert!(!no_shot.has_firearm_fire_post_offer());
     }
 }

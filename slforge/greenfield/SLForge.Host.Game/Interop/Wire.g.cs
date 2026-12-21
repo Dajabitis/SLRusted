@@ -156,6 +156,15 @@ internal struct DoorRow
     [FieldOffset(32)] internal Vec3f Position;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct DryFiredPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal uint Serial;
+    [FieldOffset(28)] internal int ItemType;
+    [FieldOffset(32)] internal uint ReservedTail;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 32)]
 internal struct ElevatorUsed
 {
@@ -556,6 +565,16 @@ internal struct SessionTeslaShockedV1
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct ShotFiredPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal uint Serial;
+    [FieldOffset(28)] internal int ItemType;
+    [FieldOffset(32)] internal int AmmoType;
+    [FieldOffset(36)] internal int Bullets;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct StockEffectStateV1
 {
     [FieldOffset(0)] internal PlayerIdentityV1 Actor;
@@ -703,6 +722,8 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, VoiceChannelChangedPostV1*, int> VoiceChannelChanged;
     internal delegate* unmanaged[Cdecl]<nint, MuteFlagsChangedPostV1*, int> MuteFlagsChanged;
     internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> VoiceStartedTransmitting;
+    internal delegate* unmanaged[Cdecl]<nint, ShotFiredPostV1*, int> ShotFired;
+    internal delegate* unmanaged[Cdecl]<nint, DryFiredPostV1*, int> DryFired;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

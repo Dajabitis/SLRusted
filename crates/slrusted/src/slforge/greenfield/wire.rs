@@ -261,6 +261,23 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct DryFiredPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) serial: u32,
+    pub(crate) item_type: i32,
+    pub(crate) reserved_tail: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<DryFiredPostV1>() == 40);
+    assert!(core::mem::align_of::<DryFiredPostV1>() == 8);
+    assert!(core::mem::offset_of!(DryFiredPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(DryFiredPostV1, serial) == 24);
+    assert!(core::mem::offset_of!(DryFiredPostV1, item_type) == 28);
+    assert!(core::mem::offset_of!(DryFiredPostV1, reserved_tail) == 32);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct ElevatorUsed {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -1021,6 +1038,25 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct ShotFiredPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) serial: u32,
+    pub(crate) item_type: i32,
+    pub(crate) ammo_type: i32,
+    pub(crate) bullets: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ShotFiredPostV1>() == 40);
+    assert!(core::mem::align_of::<ShotFiredPostV1>() == 8);
+    assert!(core::mem::offset_of!(ShotFiredPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(ShotFiredPostV1, serial) == 24);
+    assert!(core::mem::offset_of!(ShotFiredPostV1, item_type) == 28);
+    assert!(core::mem::offset_of!(ShotFiredPostV1, ammo_type) == 32);
+    assert!(core::mem::offset_of!(ShotFiredPostV1, bullets) == 36);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct StockEffectStateV1 {
     pub(crate) actor: PlayerIdentityV1,
     pub(crate) intensity: i32,
@@ -1228,9 +1264,11 @@ pub(crate) struct Events {
     pub(crate) voice_channel_changed: Option<unsafe extern "C" fn(*mut c_void, *const VoiceChannelChangedPostV1) -> i32>,
     pub(crate) mute_flags_changed: Option<unsafe extern "C" fn(*mut c_void, *const MuteFlagsChangedPostV1) -> i32>,
     pub(crate) voice_started_transmitting: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) shot_fired: Option<unsafe extern "C" fn(*mut c_void, *const ShotFiredPostV1) -> i32>,
+    pub(crate) dry_fired: Option<unsafe extern "C" fn(*mut c_void, *const DryFiredPostV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 528);
+    assert!(core::mem::size_of::<Events>() == 544);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1296,6 +1334,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, voice_channel_changed) == 504);
     assert!(core::mem::offset_of!(Events, mute_flags_changed) == 512);
     assert!(core::mem::offset_of!(Events, voice_started_transmitting) == 520);
+    assert!(core::mem::offset_of!(Events, shot_fired) == 528);
+    assert!(core::mem::offset_of!(Events, dry_fired) == 536);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1333,6 +1373,11 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_firearm_fire_post_offer(&self) -> bool {
+        self.bytes >= 544
+            && self.shot_fired.is_some()
+            && self.dry_fired.is_some()
+    }
     pub(crate) fn has_voice_observations_offer(&self) -> bool {
         self.bytes >= 528
             && self.voice_channel_changed.is_some()
