@@ -485,6 +485,9 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     assert!(f.session.teleport(PLAYER, [0.0, 1.0, 0.0], &mut f.server, f.now));
 
     // A voluntary drop is ignored while the equipped throwable is locked.
+    let serial = give(&mut f, item::GRENADE_HE);
+    assert!(throw(&mut f, serial, 0), "prime the newly equipped HE");
+    step(&mut f, 3.0);
     let dropped = drop_request(serial);
     assert!(f.session.on_drop(
         PLAYER,
@@ -501,6 +504,7 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     );
     step(&mut f, 0.0);
     assert!(tr.take().is_empty(), "voluntary drop emits no throwable callback");
+    tr.expect(&mut f, "actor-primed-voluntary-drop-rejected", &[]);
 
     // Forced disarm releases the primed projectile without replacing its actor.
     assert!(f.session.admin_disarm(
@@ -531,6 +535,11 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     assert!(rows[0].starts_with(&prefix), "{rows:?}");
     check_position_bits(&rows[0], &prefix);
     tr.expect(&mut f, "actor-primed-drop-explode", &rows);
+    f.session.admin_release(PLAYER, &f.players, &mut f.server, f.now);
+    assert!(!f.session.is_disarmed(PLAYER));
+    step(&mut f, 0.0);
+    assert!(tr.take().is_empty(), "releasing handcuffs emits neither tested event");
+    tr.expect(&mut f, "actor-primed-disarm-cleanup", &[]);
 
     // 5. Stale queued #49 is dropped on disconnect before drain. This proves
     // disconnect-before-drain removal only; it does not claim current-occupant
