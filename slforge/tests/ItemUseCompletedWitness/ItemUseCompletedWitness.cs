@@ -36,7 +36,7 @@ public sealed class ItemUseCompletedWitness : ItemCompletedLifecycle
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.ItemUseCompleted(v =>
+        Events.ItemUse.Completed(v =>
         {
             snapshots.Add(v);
             Append("typed;" + Row(v));
