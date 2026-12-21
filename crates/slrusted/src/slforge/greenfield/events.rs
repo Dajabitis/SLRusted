@@ -1277,7 +1277,19 @@ mod tests {
             ..Default::default()
         };
         assert!(offer.has_local_observations_post_offer());
-        for (extent, landline_visible) in [(560, false), (568, true), (575, true)] {
+        // This is the provider's declared byte extent, not the caller's capacity.
+        // bind_events rejects a partial pointer slot even in a full backing allocation.
+        offer.bytes = 575;
+        assert!(matches!(
+            unsafe {
+                super::super::prefix::bind_events(
+                    (&raw const offer).cast(),
+                    core::mem::size_of::<wire::Events>(),
+                )
+            },
+            Err(super::super::prefix::BindError::BadExtent)
+        ));
+        for (extent, landline_visible) in [(560, false), (568, true)] {
             offer.bytes = extent;
             // Deliberately keep both pointers in the backing buffer. The binder may
             // copy complete slots, but startup must refuse an incomplete cohort.
