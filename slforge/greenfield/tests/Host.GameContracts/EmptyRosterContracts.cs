@@ -25,6 +25,7 @@ internal static unsafe partial class EmptyRosterContracts
         VerifyLocalObservationsPostOffer();
         VerifyStockItemPostOffer();
         VerifyCassieRadioPostOffer();
+        VerifyScpOutcomeOffers();
         VerifyScp914RetiredOffer();
         VerifyItemLifecycleRetiredOffer();
         VerifyPocketRetiredOffer();
