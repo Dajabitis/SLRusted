@@ -349,3 +349,6 @@ fn installed_stock_pocket_post_cohort() {
     write!(file, "{}", serde_json::json!(rows)).unwrap();
     println!("POCKET_POST_INSTALLED case={case}");
 }
+
+#[path = "ability_used_named_fixture.rs"]
+mod ability_used_named_fixture;

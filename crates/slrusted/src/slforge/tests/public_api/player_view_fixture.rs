@@ -185,3 +185,6 @@ pub(super) fn exercise_preselected_view(
     read(f, "retained", VIEWER, None);
     read(f, "current", VIEWER, Some(FRESH));
 }
+
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod player_teleported_named_fixture;
