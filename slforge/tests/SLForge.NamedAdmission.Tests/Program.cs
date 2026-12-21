@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using SLForge.InProcess;
@@ -6,8 +7,14 @@ namespace SLForge.NamedAdmission.Tests;
 
 internal static unsafe class Program
 {
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args is ["--cost-duration"])
+        {
+            VerifyCostDurations();
+            return;
+        }
+
         string work = Path.Combine(AppContext.BaseDirectory, $"named-admission-{Guid.NewGuid():N}");
         string marker = Path.Combine(work, "lifecycle.txt");
         string? previous = Environment.GetEnvironmentVariable(AdmissionProbe.MarkerVariable);
@@ -106,6 +113,35 @@ internal static unsafe class Program
         File.WriteAllText(Path.Combine(directory, "plugin.json"),
             JsonSerializer.Serialize(new { ID = id, EntryAssembly = entryAssembly, EntryType = entryType, ApiVERSION = apiVersion }));
         return directory;
+    }
+
+    private static void VerifyCostDurations()
+    {
+        // Supply fixed clock samples without sleeping or making the Host's clock part of its public API.
+        Type manager = typeof(EntryPoint).Assembly.GetType("SLForge.InProcess.PluginManager", throwOnError: true)!;
+        var convert = manager.GetMethod("ElapsedNanoseconds", BindingFlags.Static | BindingFlags.NonPublic)!
+            .CreateDelegate<Func<long, long, ulong>>();
+        (long Ticks, long Frequency, ulong Expected)[] cases =
+        [
+            (-1, 1_000_000_000, 0), (0, 1_000_000_000, 0),
+            (1, 3, 333_333_333), (2, 3, 666_666_666), (3, 3, 1_000_000_000),
+            (125, 10_000_000, 12_500),
+            (9_223_372_036, 1_000_000_000, 9_223_372_036UL),
+            (9_223_372_037, 1_000_000_000, 9_223_372_037UL),
+            (10_000_000_000, 1_000_000_000, 10_000_000_000UL),
+            (9_223_372_037, 10_000_000, 922_337_203_700UL),
+            (long.MaxValue, 1_000_000_000, (ulong)long.MaxValue),
+            (long.MaxValue, 500_000_000, ulong.MaxValue - 1),
+            (long.MaxValue, 499_999_999, ulong.MaxValue),
+            (long.MaxValue, 1, ulong.MaxValue),
+            (long.MaxValue, long.MaxValue, 1_000_000_000)
+        ];
+        foreach (var (ticks, frequency, expected) in cases)
+        {
+            ulong actual = convert(ticks, frequency);
+            Check(actual == expected, $"Cost clock: {ticks} ticks at {frequency} Hz: {actual} ns instead of {expected} ns.");
+        }
+        Console.WriteLine($"PASS: {cases.Length} Named cost-duration conversions");
     }
 
     private static void Check(bool condition, string message)

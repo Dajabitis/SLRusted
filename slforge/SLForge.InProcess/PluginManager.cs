@@ -388,6 +388,9 @@ sealed unsafe partial class PluginManager : IDisposable
     static byte[] Utf8Cached(string value) =>
         MeasureBytes.GetOrAdd(value, static v => System.Text.Encoding.UTF8.GetBytes(v));
 
+    private static ulong ElapsedNanoseconds(long elapsedTicks, long frequency) =>
+        elapsedTicks <= 0 ? 0 : (ulong)((elapsedTicks * 1_000_000_000L) / frequency);
+
     void Measure(string id, string operation, long started)
     {
         var sink = costSink;
@@ -395,7 +398,7 @@ sealed unsafe partial class PluginManager : IDisposable
         try
         {
             long elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - started;
-            ulong nanos = elapsed <= 0 ? 0 : (ulong)((elapsed * 1_000_000_000L) / System.Diagnostics.Stopwatch.Frequency);
+            ulong nanos = ElapsedNanoseconds(elapsed, System.Diagnostics.Stopwatch.Frequency);
             var pluginBytes = Utf8Cached(id);
             var operationBytes = Utf8Cached(operation);
             fixed (byte* plugin = pluginBytes, name = operationBytes)
