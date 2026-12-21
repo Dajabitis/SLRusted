@@ -215,14 +215,16 @@ internal static unsafe class ProductionStartupContracts
         }
 
         string[] refusals = errors.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        const string expectedContractMismatch =
+            "Demanded: SLFORGE.SDK, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null. " +
+            "Found: SLFORGE.SDK, Version=2.0.0.0, Culture=neutral, PublicKeyToken=null.";
         Need(stopStatus == 0 && File.ReadAllLines(witnessLog).SequenceEqual(["enable", "disable"]) &&
             !File.Exists(legacyLog) && output.ToString().Contains("started: 1 active, 2 refused.", StringComparison.Ordinal),
             "Wrong Greenfield active roster or SDK2 lifecycle.");
         Need(refusals.Length == 2 && refusals.Any(line => line.Contains(
                 $"refused '<unknown>' in '{duplicate}': Duplicate sidecar manifest field.", StringComparison.Ordinal)) &&
             refusals.Any(line => line.Contains($"refused 'old-sdk' in '{incompatible}': Trusted contract mismatch.", StringComparison.Ordinal) &&
-                line.Contains("Demanded: SLForge.SDK, Version=1.0.0.0", StringComparison.Ordinal) &&
-                line.Contains("Found: SLForge.SDK, Version=2.0.0.0", StringComparison.Ordinal)),
+                line.EndsWith(expectedContractMismatch, StringComparison.Ordinal)),
             "Sidecar ambiguity or the SDK assembly contract was not refused at the expected boundary.");
         Console.WriteLine("PASS: Greenfield refused duplicate sidecar fields and the old SDK reference; mixed-case SDK2 witness activated and stopped.");
 
