@@ -10,10 +10,10 @@ The pinned Embedded candidate `17fb1ea4` and previous releases are not changed.
 See the [current route matrix](slforge-event-current.csv), independently audited
 at `fdcc8f7b` (tested production-equivalent source `d7546cf5`). It has 82
 public route identities, including 77 stable numeric IDs. Greenfield implements
-61: 28 have scoped typed-only runtime proof on both Windows and Linux, three
-more have a current Windows-only result, 29 have historical-only evidence, and
-one (ADS) has no accepted parity result. Twenty-one remain unported; zero have
-switched by default or been removed from Named. Exact e7795e1b accounts for 23 of the paired routes, including
+61: 31 have scoped typed-only runtime proof on both Windows and Linux, 29 have
+historical-only evidence, and one (ADS) has no accepted parity result. Twenty-one
+remain unported; zero have switched by default or been removed from Named.
+Exact e7795e1b accounts for 23 of the paired routes, including
 the three independent inventory-state routes and six ItemLifecycle routes
 (SCP-914 flag co-admission only). Its Named and Greenfield hosts both restarted
 and terminated cleanly on each operating system. Five more routes (#34, #37,
@@ -24,18 +24,29 @@ qualify the original game client. The
 [pre-migration lookup](slforge-event-migration.csv) is a historical `f93adcc4`
 source map, not current evidence. Stable IDs are never reassigned.
 
-### Round observations 504: exact Windows, Linux pending
+### Round observations 504: exact Windows and Linux
 
 Windows f9e06e2c raw cohort summary SHA-256
 3FCCECED40C49EF2DACED44C0FA8A4B0E6ADE42C56E0C856BC440F7615ABB0D2:
 19/19, comprising 17 gameplay cases (including seven local offline loopback
 cases), one explicit refusal by the checked e32 provider, and one managed
 boundary. Native is exact f9e06e2c; the exact matched managed product is 787fae26.
-Their source difference is only the Rust Lobby test assertion. This verifies
-#31 WaveSpawned, #62 RoundRestartRequested and the existing, unnumbered
-WaitingForPlayersEntered optional Lobby route on Windows only. It does not
-reverify earlier paired routes at this source. #63 RoundRestarted remains its
-separate existing route; a supportive ordering observation is not a new
+Their source difference is only the Rust Lobby test assertion.
+
+Linux f9e06e2c combined raw cohort summary SHA-256
+3CF6B11D9AA1323C0F27FE4DFB131658040290E3C5EED647AD8378772F62AB8E:
+19/19, comprising 17 gameplay cases (including seven isolated local offline
+loopbacks), one explicit refusal by the checked pre-504 SDK2 provider, and
+one managed boundary. Eight completed guard shards link the exact f9e native
+and unchanged 787fae26 managed product. The frozen original Linux first
+shard, run-id11, stopped on the host clock guard (clock moved back 2.058 s);
+it contributes no passes to the combined receipt. The entire affected shard
+was replayed successfully as run-id19.
+
+Both OS runs verify #31 WaveSpawned, #62 RoundRestartRequested and the
+existing, unnumbered WaitingForPlayersEntered optional Lobby route. They do
+not reverify earlier paired routes at this source. #63 RoundRestarted remains
+its separate existing route; a supportive ordering observation is not a new
 matrix admission for #63.
 
 The immutable earlier 787fae26 Windows wrapper summary remains FAIL, SHA-256
@@ -43,8 +54,8 @@ The immutable earlier 787fae26 Windows wrapper summary remains FAIL, SHA-256
 Its five red Lobby scopes saw a real replacement #63 before the new Lobby
 preconditions were met, not an early new Lobby callback. f9e06e2c distinguishes
 these edges and the repaired receipts retain strict absence of new-scene Lobby
-before both prerequisites. No original-client, Linux 504, cutover or retirement
-claim is made here.
+before both prerequisites. No original-client, standalone ordinary-server
+lifecycle, cutover or retirement claim is made for this 504 campaign.
 
 ### ItemLifecycle evidence custody
 
