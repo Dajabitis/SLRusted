@@ -1309,22 +1309,28 @@ mod tests {
             grenade_exploded: Some(exploded),
             ..Default::default()
         };
-        assert!(offered.has_thrown_grenade_post_offer());
+        let bind = |row: &wire::Events| unsafe {
+            super::super::prefix::bind_events(
+                core::ptr::from_ref(row).cast(),
+                core::mem::size_of::<wire::Events>(),
+            )
+        };
+        assert!(bind(&offered).unwrap().has_thrown_grenade_post_offer());
         for (bytes, throw_visible) in [(544, false), (552, true)] {
             offered.bytes = bytes;
             // Deliberately leave both pointer slots non-null in the backing
             // allocation. The binder must trust only the declared prefix.
-            let bound = unsafe {
-                super::super::prefix::bind_events((&raw const offered).cast(),
-                    core::mem::size_of::<wire::Events>())
-            }.unwrap();
+            let bound = bind(&offered).unwrap();
             assert_eq!(bound.bytes, bytes);
             assert_eq!(bound.throwable_thrown.is_some(), throw_visible);
             assert!(bound.grenade_exploded.is_none());
             assert!(!bound.has_thrown_grenade_post_offer());
         }
         offered.bytes = 559;
-        assert!(!offered.has_thrown_grenade_post_offer());
+        assert!(matches!(
+            bind(&offered),
+            Err(super::super::prefix::BindError::BadExtent)
+        ));
         offered.bytes = 560;
         offered.grenade_exploded = None;
         assert!(!offered.has_thrown_grenade_post_offer());
