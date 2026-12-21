@@ -47,6 +47,7 @@ internal static unsafe partial class EmptyRosterContracts
         VerifyStockEffectStateOffer();
         VerifyItemCompletedOffer();
         VerifyCustomEffectPostOffer();
+        VerifyCustomEffectTickOffer();
         VerifyBeforeCustomEffectOffer();
         VerifyRefusedPackages(scope);
         Console.WriteLine("PASS: confirmed empty installed owner only; late load refused, mutable/active owners still dispatch, refused inventory preserved");
