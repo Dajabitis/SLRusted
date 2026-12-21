@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440, "SessionObservations": 464, "PlayerTransitions": 480, "RoundObservations": 504, "VoiceObservations": 528, "FirearmFirePost": 544, "ThrownGrenadePost": 560, "LocalObservationsPost": 576, "StockItemPost": 616})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440, "SessionObservations": 464, "PlayerTransitions": 480, "RoundObservations": 504, "VoiceObservations": 528, "FirearmFirePost": 544, "ThrownGrenadePost": 560, "LocalObservationsPost": 576, "StockItemPost": 616, "CassieRadioPost": 632})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -317,8 +317,9 @@ class ContractTest(unittest.TestCase):
 
     def test_stock_item_post_appends_all_four_and_preserves_exact_584(self):
         old = self.notification_prefix(72)
-        check_extension(old, self.spec)
-        prior, full = outputs(old), outputs(self.spec)
+        current = self.notification_prefix(76)
+        check_extension(old, current)
+        prior, full = outputs(old), outputs(current)
         self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
             "wire.rs": "83a78e281e0d6c5c2584e76d912f81a71faab834054a8156cc6478fece835004",
             "Wire.cs": "537d575056bd99c352cc0df011356b86944cfdfa9a57dcc289b4fe483b96e3d7",
@@ -328,11 +329,11 @@ class ContractTest(unittest.TestCase):
             "command_wire.rs": "c8a3833dd2d6703f5564aa2a7e35418b9f3b55be001f39cb9620841bcb7c7d78",
             "Commands.g.cs": "4093671bc7fe17c062bab00fb0cf6f97d3185d0d43651913aeb5133843e979e9",
         })
-        records = self.spec["records"]
+        records = current["records"]
         names = ["JailbirdAttacked", "JailbirdExploded", "MicroHidExploded", "MicroHidWindDown"]
         methods = ["jailbird_attacked", "jailbird_exploded", "micro_hid_exploded", "micro_hid_wind_down"]
-        self.assertEqual(event_offers(self.spec)["StockItemPost"], (616, names))
-        self.assertEqual(len(self.spec["notifications"]), 76)
+        self.assertEqual(event_offers(current)["StockItemPost"], (616, names))
+        self.assertEqual(len(current["notifications"]), 76)
         self.assertIn(b"size_of::<Events>() == 616", full["wire.rs"])
         self.assertIn(b"if (enabled && capacity >= 616) return 616;", full["EventProvider.cs"])
         for i, (name, method) in enumerate(zip(names, methods)):
@@ -350,10 +351,53 @@ class ContractTest(unittest.TestCase):
         for name in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
             self.assertEqual(prior[name], full[name], name)
         for omitted in names:
-            bad = copy.deepcopy(self.spec)
+            bad = copy.deepcopy(current)
             bad["event_offers"]["StockItemPost"].remove(omitted)
             with self.assertRaises(ValueError):
+                check_extension(current, bad)
+
+    def test_cassie_radio_appends_both_slots_and_preserves_exact_616(self):
+        old = self.notification_prefix(76)
+        check_extension(old, self.spec)
+        prior, full = outputs(old), outputs(self.spec)
+        self.assertEqual(len(self.spec["notifications"]), 78)
+        self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
+            "wire.rs": "0a6f9e63009bb6dc7a16e5873f3cf74aab7073943f0777a53cba8dfdde593b73",
+            "Wire.cs": "1426c7518cdabab2b51ec2b481bd325a1a05edb8178e15832323e02a1e56ed50",
+            "provider.rs": "0d152c8163d82131317e73442531851586785524eeba0f699b0d6d9ae0d18b5d",
+            "EventProvider.cs": "f17c3fbb06c60d25531109407158828ccd5611f5d6c62e7b59db317b2c249cb9",
+            "notification_routes.rs": "0c75620a1e70b2dc30ea218ca87e59cd42fffe6225d135e0952a277a05e1dd06",
+            "command_wire.rs": "c8a3833dd2d6703f5564aa2a7e35418b9f3b55be001f39cb9620841bcb7c7d78",
+            "Commands.g.cs": "4093671bc7fe17c062bab00fb0cf6f97d3185d0d43651913aeb5133843e979e9",
+        })
+        records = self.spec["records"]
+        self.assertEqual(layout(records["CassieAnnouncementQueuedPostV1"], records), ([0, 4, 8, 12], 16, 4))
+        self.assertEqual(layout(records["RadioToggledPostV1"], records), ([0, 24, 26, 27, 28], 32, 8))
+        names = ["CassieAnnouncementQueued", "RadioToggled"]
+        self.assertEqual(event_offers(self.spec)["CassieRadioPost"], (632, names))
+        self.assertIn(b"size_of::<Events>() == 632", full["wire.rs"])
+        self.assertIn(b"if (enabled && capacity >= 632) return 632;", full["EventProvider.cs"])
+        self.assertIn(b"*const CassieAnnouncementQueuedPostV1, *const u8) -> i32", full["wire.rs"])
+        self.assertIn(b"CassieAnnouncementQueuedPostV1*, byte*, int> CassieAnnouncementQueued", full["Wire.cs"])
+        self.assertIn(b"project_cassie_announcement_queued, filtered_borrowed_utf8;", full["notification_routes.rs"])
+        self.assertIn(b"project_radio_toggled, filtered_notification;", full["notification_routes.rs"])
+        for name, method, offset in zip(names, ["cassie_announcement_queued", "radio_toggled"], [616, 624]):
+            self.assertIn(f"offset_of!(Events, {method}) == {offset}".encode(), full["wire.rs"])
+            self.assertIn(f"self.{method}.is_some()".encode(), full["wire.rs"])
+            self.assertIn(f"events.{name} = null;".encode(), full["EventProvider.cs"])
+            slot_enum = full["wire.rs"].split(b"enum EventSlot {", 1)[1].split(b"}", 1)[0]
+            self.assertNotIn(f"{name} =".encode(), slot_enum)
+            bad = copy.deepcopy(self.spec)
+            bad["event_offers"]["CassieRadioPost"].remove(name)
+            with self.assertRaises(ValueError):
                 check_extension(self.spec, bad)
+        for key in ("required", "publishes_interest"):
+            bad = copy.deepcopy(self.spec)
+            bad["notifications"][-2][key] = True
+            with self.assertRaises(ValueError):
+                validate(bad)
+        for name in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
+            self.assertEqual(prior[name], full[name], name)
 
     def test_session_observations_extends_440_as_one_complete_offer(self):
         old = self.notification_prefix(54)

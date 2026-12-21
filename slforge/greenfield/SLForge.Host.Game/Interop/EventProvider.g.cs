@@ -85,7 +85,17 @@ internal static unsafe class EventProvider
         JailbirdExploded = &GameIngress.JailbirdExploded,
         MicroHidExploded = &GameIngress.MicroHidExploded,
         MicroHidWindDown = &GameIngress.MicroHidWindDown,
+        CassieAnnouncementQueued = &GameIngress.CassieAnnouncementQueued,
+        RadioToggled = &GameIngress.RadioToggled,
     };
+
+    internal static nuint OfferCassieRadioPost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 632) return 632;
+        events.CassieAnnouncementQueued = null;
+        events.RadioToggled = null;
+        return 0;
+    }
 
     internal static nuint OfferStockItemPost(ref Events events, bool enabled, nuint capacity)
     {

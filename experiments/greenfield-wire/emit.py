@@ -116,7 +116,7 @@ def validate(spec):
                 require("DecisionStatus" in statuses, "staged decision needs DecisionStatus")
                 require(row.get("required") is False, "staged decision must be optional")
                 require(row.get("input") != row.get("proposal"), "staged decision needs distinct input and proposal")
-            elif group == "notifications" and row.get("shape") in {"borrowed_utf8", "borrowed_utf8_pair"}:
+            elif group == "notifications" and row.get("shape") in {"borrowed_utf8", "borrowed_utf8_pair", "filtered_borrowed_utf8"}:
                 parameters, keys = ("payload",), {"shape", "payload", "publishes_interest"}
                 require(row.get("required") is False and row.get("publishes_interest") is False,
                         "borrowed notification must be optional and non-publishing")
@@ -205,7 +205,7 @@ def owner_groups(spec):
 
 def render_owner_routes(groups, notifications):
     projections = {row["name"]: row["shape"] for row in notifications
-                   if row.get("shape") in {"borrowed_utf8", "borrowed_utf8_pair", "filtered_notification"}}
+                   if row.get("shape") in {"borrowed_utf8", "borrowed_utf8_pair", "filtered_borrowed_utf8", "filtered_notification"}}
     owner_only = {row["name"] for row in notifications if row.get("shape") == "owner_notification"}
     lines = ["// Derived from wire.json; projection and admission remain hand-written."]
     for name, members in sorted(groups.items()):
@@ -415,7 +415,7 @@ def render_tables(spec):
                 elif row["shape"] == "staged_decision_i32_utf8":
                     ra = f'*const {row["input"]}, i32, *const u8, i32, *mut {row["proposal"]}'
                     ca = f'{row["input"]}*, int, byte*, int, {row["proposal"]}*'
-            elif row.get("shape") == "borrowed_utf8":
+            elif row.get("shape") in {"borrowed_utf8", "filtered_borrowed_utf8"}:
                 ra = f'*const {row["payload"]}, *const u8'
                 ca = f'{row["payload"]}*, byte*'
             elif row.get("shape") == "borrowed_utf8_pair":

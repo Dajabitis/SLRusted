@@ -1,4 +1,9 @@
 // Derived from wire.json; projection and admission remain hand-written.
+owner_notification_group! { subscribe_cassie_radio_post;
+    CassieAnnouncementQueued, cassie_announcement_queued, publish_cassie_announcement_queued, project_cassie_announcement_queued, filtered_borrowed_utf8;
+    RadioToggled, radio_toggled, publish_radio_toggled, project_radio_toggled, filtered_notification;
+}
+
 owner_notification_group! { subscribe_connection_state_post;
     ConnectionOpened, connection_opened, publish_connection_opened, project_connection_opened;
     ConnectionClosed, connection_closed, publish_connection_closed, project_connection_closed;

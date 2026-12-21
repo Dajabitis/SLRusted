@@ -87,6 +87,15 @@ internal struct BeforeRoleChangeProposal
     [FieldOffset(8)] internal int Cancelled;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 16)]
+internal struct CassieAnnouncementQueuedPostV1
+{
+    [FieldOffset(0)] internal uint ContentBytes;
+    [FieldOffset(4)] internal int Background;
+    [FieldOffset(8)] internal int SubtitlesMode;
+    [FieldOffset(12)] internal float Priority;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 24)]
 internal struct CommandSenderRow
 {
@@ -503,6 +512,16 @@ internal struct PocketCapturePostV1
     [FieldOffset(24)] internal PlayerIdentityV1 Attacker;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct RadioToggledPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal ushort Serial;
+    [FieldOffset(26)] internal byte Enabled;
+    [FieldOffset(27)] internal byte Range;
+    [FieldOffset(28)] internal uint ReservedTail;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct ReloadPostV1
 {
@@ -819,6 +838,8 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, JailbirdExplodedPostV1*, int> JailbirdExploded;
     internal delegate* unmanaged[Cdecl]<nint, MicroHidExplodedPostV1*, int> MicroHidExploded;
     internal delegate* unmanaged[Cdecl]<nint, MicroHidWindDownPostV1*, int> MicroHidWindDown;
+    internal delegate* unmanaged[Cdecl]<nint, CassieAnnouncementQueuedPostV1*, byte*, int> CassieAnnouncementQueued;
+    internal delegate* unmanaged[Cdecl]<nint, RadioToggledPostV1*, int> RadioToggled;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

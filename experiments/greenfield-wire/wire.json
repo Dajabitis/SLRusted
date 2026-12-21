@@ -473,6 +473,8 @@
     "GrenadeExplodedPostV1": [["PlayerIdentityV1","attacker"],["f32","position_x"],["f32","position_y"],["f32","position_z"],["u32","reserved_tail"]],
     "LandlineUsedPostV1": [["PlayerIdentityV1","actor"],["u32","phone_net_id"],["i32","state"]],
     "SpectatingTargetChangedPostV1": [["PlayerIdentityV1","observer"],["u32","previous_target_net_id"],["u32","new_target_net_id"],["i32","new_target_connection_id"],["i32","new_target_player_id"],["u64","new_target_incarnation"],["i32","previous_target_connection_id"],["i32","previous_target_player_id"],["u64","previous_target_incarnation"]],
+    "CassieAnnouncementQueuedPostV1": [["u32","content_bytes"],["i32","background"],["i32","subtitles_mode"],["f32","priority"]],
+    "RadioToggledPostV1": [["PlayerIdentityV1","actor"],["u16","serial"],["u8","enabled"],["u8","range"],["u32","reserved_tail"]],
     "JailbirdAttackedPostV1": [["PlayerIdentityV1","actor"],["u32","serial"],["i32","charged"],["i32","hit_player"],["f32","damage"]],
     "JailbirdExplodedPostV1": [["PlayerIdentityV1","actor"],["u32","serial"],["u32","reserved_tail"]],
     "MicroHidExplodedPostV1": [["PlayerIdentityV1","actor"],["u32","serial"],["u32","reserved_tail"]],
@@ -815,9 +817,12 @@
     {"name":"JailbirdAttacked","shape":"filtered_notification","payload":"JailbirdAttackedPostV1","required":false,"publishes_interest":false},
     {"name":"JailbirdExploded","shape":"filtered_notification","payload":"JailbirdExplodedPostV1","required":false,"publishes_interest":false},
     {"name":"MicroHidExploded","shape":"filtered_notification","payload":"MicroHidExplodedPostV1","required":false,"publishes_interest":false},
-    {"name":"MicroHidWindDown","shape":"filtered_notification","payload":"MicroHidWindDownPostV1","required":false,"publishes_interest":false}
+    {"name":"MicroHidWindDown","shape":"filtered_notification","payload":"MicroHidWindDownPostV1","required":false,"publishes_interest":false},
+    {"name":"CassieAnnouncementQueued","shape":"filtered_borrowed_utf8","payload":"CassieAnnouncementQueuedPostV1","required":false,"publishes_interest":false},
+    {"name":"RadioToggled","shape":"filtered_notification","payload":"RadioToggledPostV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "cassie_radio_post": ["CassieAnnouncementQueued","RadioToggled"],
     "stock_item_post": ["JailbirdAttacked","JailbirdExploded","MicroHidExploded","MicroHidWindDown"],
     "firearm_fire_post": ["ShotFired","DryFired"],
     "thrown_grenade_post": ["ThrowableThrown","GrenadeExploded"],
@@ -855,6 +860,7 @@
     ]
   },
   "event_offers": {
+    "CassieRadioPost": ["CassieAnnouncementQueued","RadioToggled"],
     "StockItemPost": ["JailbirdAttacked","JailbirdExploded","MicroHidExploded","MicroHidWindDown"],
     "FirearmFirePost": ["ShotFired","DryFired"],
     "ThrownGrenadePost": ["ThrowableThrown","GrenadeExploded"],
