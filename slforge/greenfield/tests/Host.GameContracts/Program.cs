@@ -45,6 +45,11 @@ internal static unsafe partial class Program
             EmptyRosterContracts.Run(scope);
             return;
         }
+        if (args is ["--utf8-ingress-status"])
+        {
+            EmptyRosterContracts.RunUtf8IngressStatus();
+            return;
+        }
         if (args is ["--feature-read-prefixes"])
         {
             VerifyFeatureReadPrefixes();

@@ -53,6 +53,20 @@ internal static unsafe partial class EmptyRosterContracts
         Console.WriteLine("PASS: confirmed empty installed owner only; late load refused, mutable/active owners still dispatch, refused inventory preserved");
     }
 
+    internal static void RunUtf8IngressStatus()
+    {
+        Events layout = default;
+        Check(sizeof(Events) == 672 && sizeof(Services) == 64 && sizeof(Commands) == 24,
+            "Unexpected wire table sizes");
+        Check(sizeof(ItemUseCompletedV1) == 56 && sizeof(StockEffectStateV1) == 40 &&
+            (byte*)&layout.ItemUseCompleted - (byte*)&layout == 288 &&
+            (byte*)&layout.EffectStateChanged - (byte*)&layout == 408,
+            "UTF-8 notification layout or slot offset changed");
+        VerifyStockEffectStateOffer();
+        VerifyItemCompletedOffer();
+        Console.WriteLine("PASS: strict UTF-8 notification statuses, owner admission and wire layout");
+    }
+
     private static void VerifyLifecycleGates()
     {
         const nint token = 8611;
@@ -410,6 +424,13 @@ internal static unsafe partial class EmptyRosterContracts
             byte validUtf8 = (byte)'A';
             Check(call(token, &row, &validUtf8) == (int)NotificationStatus.Ok,
                 "Active owner refused a valid UTF-8 stock effect callback");
+            Check(ManagedEventOwner.TryEnter(token, out var outer), "Could not hold the current owner");
+            try
+            {
+                Check(call(token, &row, &validUtf8) == (int)NotificationStatus.Ok,
+                    "Same-owner notification was refused during a held admission");
+            }
+            finally { outer!.Exit(); }
             Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
                 ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
                 "Stock effect owner did not retire");
@@ -738,6 +759,32 @@ internal static unsafe partial class EmptyRosterContracts
             row.StateBytes = 16385;
             Check(offer.ItemUseCompleted(token, &row, bigType, bigState) == invalid,
                 "Oversized state was accepted");
+            int foreignStatus = -1;
+            var foreignThread = new Thread(() =>
+            {
+                var otherRow = new ItemUseCompletedV1
+                {
+                    ConnectionId = 1, Serial = 1, InstanceGeneration = 1, TypeGeneration = 2, TypeBytes = 1,
+                };
+                byte otherBad = 0xff;
+                delegate* unmanaged[Cdecl]<nint, ItemUseCompletedV1*, byte*, byte*, int> invoke =
+                    &GameIngress.ItemUseCompleted;
+                foreignStatus = invoke(token, &otherRow, &otherBad, null);
+            }) { IsBackground = true };
+            foreignThread.Start();
+            Check(foreignThread.Join(TimeSpan.FromSeconds(5)) &&
+                foreignStatus == (int)NotificationStatus.HostError,
+                "Foreign owner must be refused before malformed completion UTF-8 is decoded");
+
+            byte* validType = stackalloc byte[2] { 0xc3, 0xa9 };
+            byte validState = (byte)'A';
+            row.TypeBytes = 2;
+            row.StateBytes = 1;
+            Check(offer.ItemUseCompleted(token, &row, validType, &validState) == (int)NotificationStatus.Ok,
+                "Valid custom completion was refused after malformed input");
+            row.StateBytes = 0;
+            Check(offer.ItemUseCompleted(token, &row, validType, null) == (int)NotificationStatus.Ok,
+                "Custom completion with empty state was refused");
             Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
                 ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
                 "Completion scope did not retire");
