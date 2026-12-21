@@ -13,7 +13,7 @@ static unsafe class Program
         var file = Path.GetFileName(assembly);
         File.Copy(assembly, Path.Combine(plugin.FullName, file));
         File.WriteAllText(Path.Combine(plugin.FullName, "plugin.json"),
-            $"{{\"id\":\"abi-error-contract\",\"entryAssembly\":\"{file}\",\"entryType\":\"ContractProbePlugin\",\"apiVersion\":1}}");
+            $"{{\"id\":\"abi-error-contract\",\"entryAssembly\":\"{file}\",\"entryType\":\"ContractProbePlugin\",\"apiVersion\":2}}");
 
         delegate* unmanaged[Cdecl]<int> start = &EntryPoint.StartHost;
         delegate* unmanaged[Cdecl]<int> stop = &EntryPoint.StopHost;

@@ -73,7 +73,7 @@ static unsafe class Program
         var wrapperPath = typeof(StrictMethods).Assembly.Location;
         File.Copy(wrapperPath, Path.Combine(directory, Path.GetFileName(wrapperPath)));
         File.WriteAllText(Path.Combine(directory, "plugin.json"),
-            "{\"id\":\"negotiation\",\"entryAssembly\":\"" + Path.GetFileName(pluginPath) + "\",\"entryType\":\"LifecycleProbe\",\"apiVersion\":1}");
+            "{\"id\":\"negotiation\",\"entryAssembly\":\"" + Path.GetFileName(pluginPath) + "\",\"entryType\":\"LifecycleProbe\",\"apiVersion\":2}");
         var load = Encoding.UTF8.GetBytes(directory);
         var unload = Encoding.UTF8.GetBytes("negotiation");
         Assert(start() == 0, "could not start isolated PluginManager fixture");
