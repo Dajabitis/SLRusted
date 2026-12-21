@@ -23,6 +23,7 @@ internal static unsafe partial class EmptyRosterContracts
         VerifyThrownGrenadePostOffer();
         VerifyLocalObservationPayloads();
         VerifyLocalObservationsPostOffer();
+        VerifyCassieRadioPostOffer();
         VerifyScp914RetiredOffer();
         VerifyItemLifecycleRetiredOffer();
         VerifyPocketRetiredOffer();

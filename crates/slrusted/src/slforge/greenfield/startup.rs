@@ -182,6 +182,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let custom_effect_requested = std::env::var_os("SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT")
             .is_some_and(|value| value == "1");
+        let cassie_radio_post_requested = std::env::var_os("SLFORGE_PRIVATE_CASSIE_RADIO_POST")
+            .is_some_and(|value| value == "1");
         let stock_item_post_requested = std::env::var_os("SLFORGE_PRIVATE_STOCK_ITEM_POST")
             .is_some_and(|value| value == "1");
         let role_change_requested = std::env::var_os("SLFORGE_PRIVATE_BEFORE_ROLE_CHANGE")
@@ -302,6 +304,9 @@ impl ManagedRuntime {
         let custom_effect_admitted = super::before_custom_effect::admit(custom_effect_requested, &events)?;
         let opening_admitted = super::connection_opening::admit(opening_requested, &events)?;
         let role_change_admitted = super::before_role_change::admit(role_change_requested, &events)?;
+        if cassie_radio_post_requested && !events.has_cassie_radio_post_offer() {
+            return Err("private Greenfield CASSIE/radio post requested but its full 632-byte event prefix is unsupported".into());
+        }
         if stock_item_post_requested && !events.has_stock_item_post_offer() {
             return Err("private Greenfield stock item post requested but its full 616-byte event prefix is unsupported".into());
         }
@@ -418,6 +423,11 @@ impl ManagedRuntime {
         if local_observations_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
             unsafe { events::subscribe_local_observations_post(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if cassie_radio_post_requested {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_cassie_radio_post(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         if stock_item_post_requested {

@@ -130,6 +130,23 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct CassieAnnouncementQueuedPostV1 {
+    pub(crate) content_bytes: u32,
+    pub(crate) background: i32,
+    pub(crate) subtitles_mode: i32,
+    pub(crate) priority: f32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<CassieAnnouncementQueuedPostV1>() == 16);
+    assert!(core::mem::align_of::<CassieAnnouncementQueuedPostV1>() == 4);
+    assert!(core::mem::offset_of!(CassieAnnouncementQueuedPostV1, content_bytes) == 0);
+    assert!(core::mem::offset_of!(CassieAnnouncementQueuedPostV1, background) == 4);
+    assert!(core::mem::offset_of!(CassieAnnouncementQueuedPostV1, subtitles_mode) == 8);
+    assert!(core::mem::offset_of!(CassieAnnouncementQueuedPostV1, priority) == 12);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct CommandSenderRow {
     pub(crate) handle: EntityHandle,
     pub(crate) net_id: u32,
@@ -922,6 +939,25 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct RadioToggledPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) serial: u16,
+    pub(crate) enabled: u8,
+    pub(crate) range: u8,
+    pub(crate) reserved_tail: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<RadioToggledPostV1>() == 32);
+    assert!(core::mem::align_of::<RadioToggledPostV1>() == 8);
+    assert!(core::mem::offset_of!(RadioToggledPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(RadioToggledPostV1, serial) == 24);
+    assert!(core::mem::offset_of!(RadioToggledPostV1, enabled) == 26);
+    assert!(core::mem::offset_of!(RadioToggledPostV1, range) == 27);
+    assert!(core::mem::offset_of!(RadioToggledPostV1, reserved_tail) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct ReloadPostV1 {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -1438,9 +1474,11 @@ pub(crate) struct Events {
     pub(crate) jailbird_exploded: Option<unsafe extern "C" fn(*mut c_void, *const JailbirdExplodedPostV1) -> i32>,
     pub(crate) micro_hid_exploded: Option<unsafe extern "C" fn(*mut c_void, *const MicroHidExplodedPostV1) -> i32>,
     pub(crate) micro_hid_wind_down: Option<unsafe extern "C" fn(*mut c_void, *const MicroHidWindDownPostV1) -> i32>,
+    pub(crate) cassie_announcement_queued: Option<unsafe extern "C" fn(*mut c_void, *const CassieAnnouncementQueuedPostV1, *const u8) -> i32>,
+    pub(crate) radio_toggled: Option<unsafe extern "C" fn(*mut c_void, *const RadioToggledPostV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 616);
+    assert!(core::mem::size_of::<Events>() == 632);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1517,6 +1555,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, jailbird_exploded) == 592);
     assert!(core::mem::offset_of!(Events, micro_hid_exploded) == 600);
     assert!(core::mem::offset_of!(Events, micro_hid_wind_down) == 608);
+    assert!(core::mem::offset_of!(Events, cassie_announcement_queued) == 616);
+    assert!(core::mem::offset_of!(Events, radio_toggled) == 624);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1554,6 +1594,11 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_cassie_radio_post_offer(&self) -> bool {
+        self.bytes >= 632
+            && self.cassie_announcement_queued.is_some()
+            && self.radio_toggled.is_some()
+    }
     pub(crate) fn has_stock_item_post_offer(&self) -> bool {
         self.bytes >= 616
             && self.jailbird_attacked.is_some()

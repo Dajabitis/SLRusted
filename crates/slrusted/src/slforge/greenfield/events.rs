@@ -802,6 +802,36 @@ fn project_grenade_exploded(event: &sl_plugin_api::GrenadeExploded) -> Option<wi
     })
 }
 
+fn project_cassie_announcement_queued(
+    event: &sl_plugin_api::CassieAnnouncementQueued,
+) -> Option<(wire::CassieAnnouncementQueuedPostV1, &[u8])> {
+    let fact = super::cassie_radio_payload::project_cassie(event)?;
+    let bytes = fact.content.as_bytes();
+    Some((wire::CassieAnnouncementQueuedPostV1 {
+        content_bytes: u32::try_from(bytes.len()).ok()?,
+        background: i32::from(fact.background),
+        subtitles_mode: fact.subtitles_mode.as_i32(),
+        priority: fact.priority,
+    }, bytes))
+}
+
+fn project_radio_toggled(event: &sl_plugin_api::RadioToggled) -> Option<wire::RadioToggledPostV1> {
+    let fact = super::cassie_radio_payload::project_radio(event)?;
+    Some(wire::RadioToggledPostV1 {
+        actor: wire::PlayerIdentityV1 {
+            connection_id: fact.connection_id,
+            net_id: fact.net_id,
+            player_id: fact.player_id,
+            reserved: 0,
+            incarnation: fact.incarnation,
+        },
+        serial: fact.serial,
+        enabled: u8::from(fact.enabled),
+        range: fact.range,
+        reserved_tail: 0,
+    })
+}
+
 fn project_jailbird_attacked(event: &sl_plugin_api::JailbirdAttacked) -> Option<wire::JailbirdAttackedPostV1> {
     let fact = super::item_post_payload::project_jailbird_attacked(event)?;
     Some(wire::JailbirdAttackedPostV1 {
@@ -857,6 +887,13 @@ macro_rules! owner_notification_body {
         let (value, bytes) = $project($event);
         // SAFETY: the live owner and the borrowed event/stack row cover this synchronous call.
         let status = $callbacks.with_call(|| unsafe { $notify($context, &value, bytes) })?;
+        if status == wire::NotificationStatus::Ok as i32 { Ok(()) }
+        else { Err(format!("managed {} failed: {status}", stringify!($slot))) }
+    }};
+    ($callbacks:ident, $notify:ident, $context:ident, $event:ident, $slot:ident, $project:ident, filtered_borrowed_utf8) => {{
+        let Some((value, bytes)) = $project($event) else { return Ok(()) };
+        // SAFETY: the live owner covers this synchronous borrow of the validated row and byte slice.
+        let status = $callbacks.with_call(|| unsafe { $notify($context, &value, bytes.as_ptr()) })?;
         if status == wire::NotificationStatus::Ok as i32 { Ok(()) }
         else { Err(format!("managed {} failed: {status}", stringify!($slot))) }
     }};
@@ -1219,6 +1256,43 @@ mod tests {
             exploded.position.map(f32::to_bits));
         exploded.position[2] = f32::INFINITY;
         assert!(project_grenade_exploded(&exploded).is_none());
+    }
+
+    #[test]
+    fn cassie_radio_requires_aligned_complete_632_and_both_slots() {
+        use super::super::prefix::{BindError, bind_events};
+        unsafe extern "C" fn required(_: *mut c_void, _: *const wire::ItemPickedUp) -> i32 { 0 }
+        unsafe extern "C" fn cassie(
+            _: *mut c_void, _: *const wire::CassieAnnouncementQueuedPostV1, _: *const u8,
+        ) -> i32 { 0 }
+        unsafe extern "C" fn radio(_: *mut c_void, _: *const wire::RadioToggledPostV1) -> i32 { 0 }
+        let mut offer = wire::Events {
+            bytes: 632,
+            major: wire::MAJOR,
+            item_picked_up: Some(required),
+            cassie_announcement_queued: Some(cassie),
+            radio_toggled: Some(radio),
+            ..Default::default()
+        };
+        let bind = |row: &wire::Events| unsafe {
+            bind_events((row as *const wire::Events).cast(), core::mem::size_of::<wire::Events>())
+        };
+        for (extent, first, both) in [(616, false, false), (624, true, false), (632, true, true)] {
+            offer.bytes = extent;
+            let bound = bind(&offer).unwrap();
+            assert_eq!(bound.bytes, extent);
+            assert_eq!(bound.cassie_announcement_queued.is_some(), first);
+            assert_eq!(bound.radio_toggled.is_some(), both);
+            assert_eq!(bound.has_cassie_radio_post_offer(), both);
+        }
+        offer.bytes = 631;
+        assert!(matches!(bind(&offer), Err(BindError::BadExtent)));
+        offer.bytes = 632;
+        offer.cassie_announcement_queued = None;
+        assert!(!bind(&offer).unwrap().has_cassie_radio_post_offer());
+        offer.cassie_announcement_queued = Some(cassie);
+        offer.radio_toggled = None;
+        assert!(!bind(&offer).unwrap().has_cassie_radio_post_offer());
     }
 
     #[test]
