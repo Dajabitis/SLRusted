@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Fixtures/**/*.cs" />
+    <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" />
+    <ProjectReference Include="../../SLForge.InProcess/SLForge.InProcess.csproj" />
+    <ProjectReference Include="Fixtures/LegacyPlugin/LegacyAdmissionProbe.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+  </ItemGroup>
+  <Target Name="StageLegacyAdmissionProbe" AfterTargets="Build">
+    <MSBuild Projects="Fixtures/LegacyPlugin/LegacyAdmissionProbe.csproj" Targets="GetTargetPath"
+             Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework)">
+      <Output TaskParameter="TargetOutputs" ItemName="_LegacyAdmissionImage" />
+    </MSBuild>
+    <Copy SourceFiles="@(_LegacyAdmissionImage)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
