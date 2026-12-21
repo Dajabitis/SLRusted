@@ -1,4 +1,29 @@
 # SLRusted — актуальное состояние
+## SLForge 1.0 · integration checkpoint · 22 December 2026
+
+The isolated branch `integration/slforge-1.0-complete` at
+`D:/SLRusted-1.0-SLForge-Integration` retains the full-82 source at
+`9ec8233a05702b31c5bb3352ac3ad406776438d5` and its Host.Game refactor
+`137b1cd007e997cb7a44b8968262daf933fd617d`. It also integrates the separate
+Named duration regression and overflow fix (`13d35703`, `fd0fe2d7`).
+
+Managed compilation on Windows x64, .NET 8 target: the Greenfield
+`Host.GameContracts` project and SDK/Loader/Packages/Game dependencies built
+in Release with zero warnings and errors on `137b1cd0`. The NamedAdmission
+project and SDK/InProcess dependencies built with zero warnings and errors
+on `fd0fe2d7`; `--cost-duration` passed all 15 vectors. Native builds,
+full Windows/Linux acceptance, benchmark and original-client QA remain open.
+The current candidate is a source integration checkpoint, not a release.
+
+The freeze is preserved: Wire and Wire.g.cs are unchanged from `9ec8233a`;
+Named remains the normal host. The separately retained lifecycle branch
+`4f5968aa13f245cd387e1fb2164788c0c3ba5098` changes the native and managed FFI
+surface and both Wire files to connect per-plugin operator reload/unload.
+The existing Greenfield managed Loader lifecycle alone does not provide this
+installed operator path. Shared-contract and service-provider parity also
+remain open. See the external coordination report
+`D:/SLRusted-Coordination/Sem-SDK2-Cutover-Freeze-Dec22.md` for scoped historical
+evidence. BatchA is deferred to comprehensive acceptance.
 
 ## Alpha 5 PB1 · Gate B native trace preparation · 17 December 2026
 
