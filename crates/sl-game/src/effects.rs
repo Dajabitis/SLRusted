@@ -1431,6 +1431,7 @@ impl Effects {
         // later drain cannot attribute them to a reused connection ID.
         self.pending_changes.retain(|&(owner, _, _)| owner != conn);
         self.marshmallow_holsters.retain(|&owner| owner != conn);
+        self.exhausted_clamps.retain(|&owner| owner != conn);
         self.expires.retain(|&(owner, _), _| owner != conn);
         self.durations.retain(|&(owner, _), _| owner != conn);
         self.intensities.retain(|&(owner, _), _| owner != conn);
@@ -2173,6 +2174,18 @@ mod tests {
         assert!(!restored.sprinting_disabled);
         assert!((effects.jump_multiplier(1, 0.1) - 1.2).abs() < 1e-6);
     }
+
+    #[test]
+    fn disconnect_discards_pending_stamina_clamps_for_only_that_connection() {
+        let mut effects = Effects::default();
+        effects.exhausted_clamps.extend([1, 2, 1, 3]);
+
+        effects.forget(1);
+
+        assert_eq!(effects.take_exhausted_clamps(), vec![2, 3]);
+        assert!(effects.take_exhausted_clamps().is_empty());
+    }
+
     #[test]
     fn exhausted_queues_a_stamina_clamp_once_per_enable() {
         let Some((players, mut world, _)) = player_harness() else {
