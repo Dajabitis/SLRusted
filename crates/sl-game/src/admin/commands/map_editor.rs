@@ -45,6 +45,13 @@ fn subcommands() -> Registry {
             "Map",
             "Map...",
         ]),
+        CommandDef::new(
+            "objimport",
+            "Turns an .obj mesh from the Schematics folder into a schematic of triangles.",
+            import_mesh,
+        )
+        .aliases(&["obj"])
+        .usage(&["File", "Scale/solid/noflip/overwrite (Optional)"]),
         CommandDef::new("diff", "Shows what saving would change.", diff).usage(&["Map (Optional)"]),
         CommandDef::new("toolgun", "Gives or takes the Tool Gun.", tool_gun).aliases(&["tg"]),
         CommandDef::new("select", "Selects the object you are looking at.", select)
@@ -158,6 +165,10 @@ fn merge(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         }
         _ => Err("Usage: mp merge <output map> <map> <map> ...".to_owned()),
     }))
+}
+
+fn import_mesh(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    outcome(allowed(sender, ctx).and_then(|()| ctx.session.map_editor().import_mesh(args)))
 }
 
 fn diff(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {

@@ -13,6 +13,7 @@ use sl_physics::data::{ColliderFile, WorldBuilder};
 use sl_physics::{Filter, Layers, PhysicsWorld};
 
 struct Fixture {
+    schema: Arc<sl_proto::Schema>,
     toys: AdminToys,
     world: World,
     server: MirrorServer,
@@ -44,7 +45,7 @@ fn fixture() -> Option<Fixture> {
         colliders.prefabs.contains_key("toy:CapybaraToy"),
         "regenerate colliders.json (toy colliders)"
     );
-    let mut toys = AdminToys::with_schema(schema);
+    let mut toys = AdminToys::with_schema(schema.clone());
     toys.set_camera_map_count(Some(0));
     toys.load(&templates);
     toys.set_colliders(Some(colliders.clone()));
@@ -63,6 +64,7 @@ fn fixture() -> Option<Fixture> {
     server.on_connected(1, 0.0);
     world.add_player(&mut server, 1, NetObject::new(0, 1, vec![]), 0.0);
     Some(Fixture {
+        schema,
         toys,
         world,
         server,
@@ -247,16 +249,34 @@ fn primitive_shape_scale_and_pose_follow_the_sync_vars() {
     let hit = f.hit(toy).expect("the sphere blocks");
     assert!((hit.distance - 3.0).abs() < 0.05, "sphere r=2: {hit:?}");
     // Every primitive type gets a body from the extracted meshes.
-    for name in f.colliders.primitive_meshes.keys() {
-        let index = ["Sphere", "Capsule", "Cylinder", "Cube", "Plane", "Quad"]
-            .iter()
-            .position(|n| n == name)
-            .unwrap() as i32;
+    let schema = f.schema.clone();
+    let types = schema.enum_values("PrimitiveToyType");
+    assert_eq!(types.len(), 11);
+    for (index, name) in types {
+        let index = index as i32;
+        assert!(
+            f.colliders.primitive_meshes.contains_key(name),
+            "regenerate colliders.json (primitive_meshes: {name})"
+        );
         assert!(
             f.toys
                 .set_primitive_type(toy, index, &mut f.world, Some(&mut f.physics)),
             "{name}"
         );
+        // The toy is at (0, 2, 0), scaled by 4: inside or on the surface of every shape. The
+        // right-angled triangles reach from the pivot to -x and -y.
+        let point = if name.starts_with("Triangle90") {
+            [-1.0, -1.0, 0.0]
+        } else {
+            [0.0, 2.0, 0.0]
+        };
+        let near = f
+            .physics
+            .overlap_sphere(point, 0.3, Filter::solid(u32::MAX));
+        let reached = near.iter().any(|o| o.owner == toy);
+        // The hollow meshes are only touched on their surface.
+        let on_surface = matches!(name, "Plane" | "Quad" | "Cube") || name.starts_with("Triangle");
+        assert!(reached || !on_surface, "{name}: {near:?}");
     }
     // Destroy removes the body.
     f.toys.destroy_with_physics(

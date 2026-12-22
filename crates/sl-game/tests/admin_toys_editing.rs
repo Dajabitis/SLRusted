@@ -221,7 +221,7 @@ fn primitive_type_color_and_flags_update() {
     let bytes = f.var(toy, ToyKind::PrimitiveObject, "PrimitiveType");
     let mut r = NetworkReader::new(&bytes);
     assert_eq!(r.read_i32().unwrap(), 2);
-    assert!(!f.toys.set_primitive_type(toy, 6, &mut f.world, None));
+    assert!(!f.toys.set_primitive_type(toy, 11, &mut f.world, None));
     assert!(!f.toys.set_primitive_type(toy, -1, &mut f.world, None));
     assert!(
         f.toys

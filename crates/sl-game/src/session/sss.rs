@@ -794,7 +794,7 @@ impl Session {
     fn sss_primitive_settings(&self) -> Vec<Setting> {
         let types: Vec<String> = self
             .schema
-            .enum_values("PrimitiveType")
+            .enum_values("PrimitiveToyType")
             .iter()
             .map(|(_, n)| (*n).to_owned())
             .collect();
@@ -1684,7 +1684,7 @@ impl Session {
                 self.set_admin_toy_primitive_flags(net_id, flags, world);
                 let name = self
                     .schema
-                    .enum_name("PrimitiveType", primitive_type as i64)
+                    .enum_name("PrimitiveToyType", primitive_type as i64)
                     .unwrap_or("?")
                     .to_owned();
                 let hint = format!(

@@ -112,7 +112,7 @@ pub struct ColliderFile {
     /// `WallableSmallNodeRoomConnector` raycast origins per connector prefab (local space).
     #[serde(default)]
     pub connector_walls: HashMap<String, ConnectorWallData>,
-    /// Unity's built-in primitive meshes by `PrimitiveType` name, as indices into `meshes`
+    /// The `PrimitiveToyMeshPair` meshes by `PrimitiveToyType` name, as indices into `meshes`
     /// (`PrimitiveObjectToy.SetPrimitive` assigns them at runtime).
     #[serde(default)]
     pub primitive_meshes: HashMap<String, usize>,

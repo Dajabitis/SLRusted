@@ -548,6 +548,7 @@ def extract_colliders(ex, schema: dict) -> dict:
         if key not in prefabs:
             prefabs[key] = collector.prefab(go)
     primitive_meshes = _builtin_primitive_meshes(ex, collector)
+    primitive_meshes.update(_authored_primitive_meshes(ex, collector, schema, primitive_meshes))
     return {
         "layers": layers,
         "collision_matrix": matrix,
@@ -561,6 +562,37 @@ def extract_colliders(ex, schema: dict) -> dict:
         "failures": collector.failures,
         "empty_meshes": collector.empty_meshes,
     }
+
+
+def _authored_primitive_meshes(ex, collector, schema: dict, known: dict) -> dict:
+    """15.0's own primitives (the cone and triangles): the `PrimitiveToyMeshPair` assets that
+    `PrimitiveObjectToy.SetPrimitive` looks up, by `PrimitiveToyType` name."""
+    script_name = "AdminToys.PrimitiveToyMeshPair"
+    names = {
+        value["value"]: value["name"]
+        for enum in schema["enums"] if enum["name"] == "AdminToys.PrimitiveToyType"
+        for value in enum["values"]
+    }
+    out = {}
+    for _, obj, script in ex.monobehaviours(ex.load("resources.assets"), {script_name}):
+        tree = ex.typetree(obj, script)
+        name = names.get(tree["Type"]) if tree else None
+        if name is None:
+            collector.failures += 1
+            continue
+        if name in known:
+            continue
+        try:
+            h = MeshHandler(ex.pptr(obj, tree["Mesh"]).deref().read())
+            h.process()
+            vertices = [c for v in h.m_Vertices for c in v[:3]]
+            indices = [i for group in h.get_triangles() for tri in group for i in tri]
+        except Exception:  # noqa: BLE001 - unreadable meshes are reported, not fatal
+            collector.failures += 1
+            continue
+        collector.meshes.append({"vertices": _b64("f", vertices), "indices": _b64("I", indices)})
+        out[name] = len(collector.meshes) - 1
+    return out
 
 
 def _builtin_primitive_meshes(ex, collector) -> dict:

@@ -1,5 +1,10 @@
 # Changelog
 
+## Triangles and model import · unpublished, 2026-12-22
+
+- 15.0's `Cone`, `Triangle`, `TriangleSolid`, `Triangle90` and `Triangle90Solid` primitives work in schematics, maps, `spawntoy` and the primitive spawner settings, with collision from the game's meshes. Requires extracting `colliders.json` again.
+- `mp objimport` turns a Wavefront `.obj` mesh into a schematic of triangles.
+
 ## Map editor: Tool Gun, HUD and editing · unpublished, 2026-12-22
 
 - `mp toolgun` gives ProjectMER's Tool Gun with its HUD, schematic list and key binds. New commands: `select`, `position`, `rotation`, `scale`, `modify`, `undo`, `redo`, `copy`, `paste`, `snap`, `align`, `indicators`, `diff`, `merge`.

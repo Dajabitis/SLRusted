@@ -43,12 +43,27 @@ Requires `FacilityManagement`.
 | `mp indicators` | Shows or hides lights, spawnpoints and other invisible objects |
 | `mp diff [map]` | What a save would change |
 | `mp merge <output> <map> <map>...` | Merges map files |
+| `mp objimport <file> [scale] [solid] [noflip] [overwrite]` | Turns an `.obj` mesh into a schematic of triangles |
 | `mp delete [id]` | Deletes the object you look at, or by ID |
 | `mp save <map>` | Merges created objects into a map file and reloads it |
 
 Objects: `Primitive`, `Light`, `ItemSpawnpoint`, `PlayerSpawnpoint`, `Capybara`, `Text`,
 `ShootingTarget`, `Teleport`, `Interactable`, `Waypoint`. An object is aimed at by its collider or
 its indicator; new objects always have one.
+
+A primitive's `primitive_type` is one of `Sphere`, `Capsule`, `Cylinder`, `Cube`, `Plane`, `Quad`,
+`Cone`, `Triangle`, `TriangleSolid`, `Triangle90` and `Triangle90Solid` (all of 15.0's). The flat
+triangles are seen from one side; the solid ones are closed. `Triangle90` hangs down and to the left
+of its pivot. Collision of the cone and triangles needs a `colliders.json` extracted with the
+current `tools/asset-extract`.
+
+## Importing models
+
+Export a mesh from Blender as Wavefront `.obj` (Y up), put the `.obj` and its `.mtl` in the
+`Schematics` folder and run `mp objimport <file>`. It writes a schematic with the file's name (`-`
+becomes `_`), coloured by the materials' diffuse colour; textures are not used. Each triangle of the
+mesh takes up to two primitives, and 20,000 is the limit. ProjectMER's `tricalib` and `triinfo` are
+not needed: the triangles' layout is known.
 
 ## Tool Gun
 

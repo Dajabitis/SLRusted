@@ -14,6 +14,7 @@ mod library;
 mod live;
 mod map;
 mod math;
+mod obj;
 mod placed;
 mod schematic;
 mod tool_gun;
@@ -496,7 +497,56 @@ impl MapEditor {
         Ok(data)
     }
 
-    /// `mp merge`.
+    /// `mp objimport`: a mesh file as a schematic of triangles.
+    pub fn import_mesh(&mut self, args: &[&str]) -> Result<String, String> {
+        const USAGE: &str = "Usage: mp objimport <file> [scale] [solid] [noflip] [overwrite]\n\
+            file: a .obj in the Schematics folder\n\
+            scale: multiplies the size (default 1)\n\
+            solid: uses 5 cm thick triangles\n\
+            noflip: does not mirror the model\n\
+            overwrite: replaces the schematic with this name";
+        let mut options = obj::Options {
+            scale: 1.0,
+            flip: true,
+            solid: false,
+        };
+        let mut overwrite = false;
+        // File names may contain spaces, so the options are read from the end.
+        let mut file = args;
+        while let [rest @ .., last] = file {
+            if rest.is_empty() {
+                break;
+            }
+            match last.to_ascii_lowercase().as_str() {
+                "solid" => options.solid = true,
+                "noflip" => options.flip = false,
+                "overwrite" => overwrite = true,
+                text => match text.replace(',', ".").parse::<f64>() {
+                    Ok(scale) if (0.0001..=10_000.0).contains(&scale) => options.scale = scale,
+                    Ok(_) => return Err(format!("\"{last}\" isn't a valid scale.")),
+                    Err(_) => break,
+                },
+            }
+            file = rest;
+        }
+        if file.is_empty() {
+            return Err(USAGE.to_owned());
+        }
+        let (name, imported) = self
+            .library
+            .import_mesh(&file.join(" "), options, overwrite)?;
+        let skipped = match imported.skipped {
+            0 => String::new(),
+            count => format!(" ({count} too thin, left out)"),
+        };
+        Ok(format!(
+            "Created schematic {name}: {} triangles -> {} primitives{skipped}. \
+             Spawn it with: mp create {name}",
+            imported.triangles, imported.primitives
+        ))
+    }
+
+    /// `mp merge`: several map files in one.
     pub fn merge(&mut self, output: &str, inputs: &[&str]) -> Result<String, String> {
         checked(output)?;
         if output.eq_ignore_ascii_case(UNTITLED) {

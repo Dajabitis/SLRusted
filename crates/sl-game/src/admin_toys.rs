@@ -2793,8 +2793,20 @@ fn parse_bool(text: &str) -> Option<bool> {
     }
 }
 
-/// `PrimitiveType` of Unity.
-const PRIMITIVE_TYPES: [&str; 6] = ["Sphere", "Capsule", "Cylinder", "Cube", "Plane", "Quad"];
+/// `PrimitiveToyType`.
+const PRIMITIVE_TYPES: [&str; 11] = [
+    "Sphere",
+    "Capsule",
+    "Cylinder",
+    "Cube",
+    "Plane",
+    "Quad",
+    "Cone",
+    "Triangle",
+    "TriangleSolid",
+    "Triangle90",
+    "Triangle90Solid",
+];
 /// `InvisibleInteractableToy.ColliderShape`.
 const COLLIDER_SHAPES: [&str; 3] = ["Box", "Sphere", "Capsule"];
 /// `PrimitiveFlags`, with their values.

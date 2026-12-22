@@ -13,6 +13,8 @@
 5. Settings → Server-specific → ProjectMER: pick a schematic, bind undo, grab and quick edit, use them.
 6. `mp create Teleport` twice, link them with `mp modify targets add <id>`, walk in. A
    `PlayerSpawnpoint` with a role spawns that role there, facing its arrow.
+7. `mp objimport <model>`, then `mp create` it: the faces look outward and close without gaps, colours
+   match the materials, and it is solid. Repeat with `solid`.
 
 ## Alpha 5 PB1 · follow-up to 604e4f70 (17 December 2026)
 

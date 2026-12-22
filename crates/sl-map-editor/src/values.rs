@@ -9,6 +9,11 @@ pub const PRIMITIVE_TYPES: &[(&str, i32)] = &[
     ("Cube", 3),
     ("Plane", 4),
     ("Quad", 5),
+    ("Cone", 6),
+    ("Triangle", 7),
+    ("TriangleSolid", 8),
+    ("Triangle90", 9),
+    ("Triangle90Solid", 10),
 ];
 pub const COLLIDER_SHAPES: &[(&str, i32)] = &[("Box", 0), ("Sphere", 1), ("Capsule", 2)];
 pub const LIGHT_SHADOWS: &[(&str, i32)] = &[("None", 0), ("Hard", 1), ("Soft", 2)];
@@ -178,5 +183,6 @@ mod tests {
         assert_eq!(primitive_flags("2"), Some(2));
         assert_eq!(primitive_flags("9"), None);
         assert_eq!(enum_value("quad", PRIMITIVE_TYPES), Some(5));
+        assert_eq!(enum_value("Triangle90", PRIMITIVE_TYPES), Some(9));
     }
 }
