@@ -23,6 +23,7 @@ VERSION_PIN = "455cd12d4d53b10cf619a8ec1b5c3de724248ebfcc2a2658cce619ca4adea340"
 QUALIFIED_METADATA_SHA256 = frozenset({
     "e49ba988ffaa392d473b5e7b02056edc9c1f5f8a632867b84ce1dd3fe461f580",  # original nine enums
     "2f3b0cfd1db8c1d371ec5edf4dec6d497d74bf34c9f984d96999b1198a863ecb",  # plus CandyKindID
+    "466b070b9f08e75a7ac6f9e49df857b09a6151ffd70fb1c141814f15a74d6e23",  # plus ItemFlags and PrimitiveType
 })
 VERSION = "15.0.0-public-beta-2-78f82a89"
 BUILD = 27538155
