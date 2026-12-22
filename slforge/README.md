@@ -137,7 +137,7 @@ damage hook: a protected hit never reaches `Hurting`.
 | Need | Use | Contract |
 |---|---|---|
 | Observe ADS, pickups, drops or healing without live APIs | `Events.Firearm.FirearmAdsChanged`, `Events.Inventory.ItemPickedUp`, `Events.Inventory.ItemDropped`, `Events.Player.Healed` | Greenfield notifications after the committed change. A pickup is a completed transfer, not every inventory insertion; a heal's `Amount` is the actual gain after clamping. |
-| Observe item use, reload, round or effect state | Typed `Events.*` / grouped `Events.Inventory.ItemUse*`, `Events.Firearm.Reload*` | See the [current capability matrix](../docs/SLFORGE-CURRENT.md#5-host-capability-matrix). |
+| Observe item use, reload, round or effect state | Typed `Events.*` / grouped `Events.Inventory.ItemUse*`, `Events.Firearm.Reload*` | See the [current capability matrix](../docs/SLFORGE-CURRENT.md#5-host-capabilities). |
 | Read world state | `Context.GameReads.ReadPlayerRoster()`, `Context.GameReads.CaptureMap()` | Owner work callbacks only; check offered capabilities first. Values are copied snapshots. |
 | Live gameplay operations | `Player.List`, `player.Inventory`, `Map.*` | Use within the supported owner scope. See the [SDK v10 guide](../docs/SLFORGE-SDK-V10.md). |
 | Change or cancel pending damage | `Events.Player.Hurting` | Synchronous staged decision. |
