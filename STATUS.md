@@ -204,8 +204,11 @@ or unported, none hidden:
   fails identically on `ff4702a6` without data, so it predates this change.
 - SCP-953 grapple physics: `grapple_rig.py` cannot read this build (the simulator lost
   `RootRigidbody` and the rig fields); the terminal physics stays disabled.
-- Reported with the original client, not reproduced server-side: Class-D cell doors invisible
-  while the doorway still blocks. All 14 cell doors are spawned with animated panels.
+- Class-D cell doors, elevator doors and glass invisible on the client (fixed): the server sent the
+  world pose of nested room objects; 15.0 sends the local pose (see CHANGELOG). Verified against
+  a spawn dump of the original dedicated server on seed 4242 (458 nested objects identical in
+  position, rotation and scale; 16 airlock door states differ, which the original randomises).
+  Not yet confirmed in the original client.
 
 ## Central Server auth against the installed 15.0 build · 22 December 2026
 

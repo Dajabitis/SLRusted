@@ -82,18 +82,13 @@ pub fn map_objects(facility: &Facility, templates: &Templates) -> (Vec<MapObject
             };
             let mut object = instantiate(template);
             object.asset_id = identity.asset_id;
-            // StaticBaker moved extracted objects (doors, lockers...) to a root container
-            // keeping their world pose; the others keep their place under their parent.
-            if identity.extracted {
-                object.position = identity.position;
-                object.rotation = identity.rotation;
-                // Reparented to a scale-1 root, the spawn localScale is the accumulated (lossy)
-                // scale, not the object's own prefab scale (`NetworkServer.SendSpawnMessage`).
-                object.scale = identity.scale;
-            } else {
-                object.position = template.local_position;
-                object.rotation = template.local_rotation;
-            }
+            // The spawn message carries the object's pose under its parent in the room prefab.
+            // 14.2.9's `StaticBaker` moved doors, lockers and other `IBlockStaticBatching`
+            // objects to a scale-1 root and the message carried their world pose. In 15.0
+            // `StaticBaker.OnGenerationStage` no longer calls `ExtractType`, so nothing is
+            // reparented and every nested identity keeps its own local pose and scale.
+            object.position = template.local_position;
+            object.rotation = template.local_rotation;
             objects.push(MapObject {
                 object,
                 world_position: identity.position,

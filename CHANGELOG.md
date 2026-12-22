@@ -2,6 +2,7 @@
 
 ## Graceful shutdown · unpublished, 2026-12-22
 
+- Nested room objects (Class-D cell doors, elevator doors, breakable glass and every other room identity) now spawn with their local pose and scale under their room, like the original 15.0 server. 15.0's `StaticBaker` no longer reparents them, so the world pose sent before placed them outside the room (invisible on the client while the server still blocked the doorway). Checked against a spawn dump of the original dedicated server (seed 4242): position, rotation and scale of all 458 nested objects match.
 - `quit`, SIGINT/SIGTERM and `StopNextRound` now send every client a transport Disconnect after the `RoundRestart` message, like `LiteNetLib4MirrorTransport.ServerStop` (`LiteNetManager.Stop(sendDisconnectMessages: true)`). Clients no longer see their ping climb and time out when the server stops. Covered by a unit test of `MirrorServer::disconnect_all`; original-client confirmation is pending.
 - Gate B landmark check no longer compares a fixed `resources.assets:NNNN` prefab path (it changes with every game build); platform and bridge must share one prefab root. The startup log now names the Unity version the world data was extracted from.
 

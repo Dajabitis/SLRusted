@@ -693,10 +693,12 @@ fn scp914_interaction_colliders_survive_the_door_animation_merge() {
     );
 }
 
-/// Extracted breakable windows spawn with their accumulated (lossy) scale, not their own
-/// prefab scale, and their collider group exists in the merged collision world.
+/// Breakable windows spawn with their own prefab scale (15.0 no longer reparents them under a
+/// scale-1 root, so the 14.2.9 accumulated "lossy" scale is gone), and their collider group
+/// exists in the merged collision world. `LCZ_372`'s pane is checked against the scale the
+/// original 15.0 server sent for it (a local reference dump, seed 4242).
 #[test]
-fn breakable_windows_keep_their_lossy_scale_and_colliders() {
+fn breakable_windows_spawn_with_their_own_scale_and_keep_colliders() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let paths = [
         root.join("schema/schema.json"),
@@ -714,17 +716,12 @@ fn breakable_windows_keep_their_lossy_scale_and_colliders() {
     let facility = MapGenerator::new(&mapgen).unwrap().generate(12345);
     let (objects, _) = map_objects(&facility, &templates);
     let data = ColliderFile::load(&paths[3]).unwrap();
-    // Verified lossy scales from the oracle (docs/map-geometry-findings.md): the glass panes
-    // whose own prefab scale differs from the accumulated one. 15.0 renamed the panes
-    // (B272sa (2)/VTGLASS -> LCZ Breakable Glass); the scales are unchanged.
-    let cases: &[(&str, &str, [f32; 3])] = &[
-        ("LCZ_372", "LCZ Breakable Glass", [2.1314, 2.0732, 0.1764]),
-        ("LCZ_330", "LCZ Breakable Glass", [3.299, 2.3049, 0.0448]),
-        (
-            "LCZ_Plants",
-            "LCZ Breakable Glass",
-            [4.8461, 4.7775, 0.0773],
-        ),
+    // Panes whose own prefab scale differs from the accumulated one. `want` is the scale the
+    // original 15.0 server sends, when a reference dump is available.
+    let cases: &[(&str, &str, Option<[f32; 3]>)] = &[
+        ("LCZ_372", "LCZ Breakable Glass", Some([2.93, 2.85, 0.2425])),
+        ("LCZ_330", "LCZ Breakable Glass", None),
+        ("LCZ_Plants", "LCZ Breakable Glass", None),
     ];
     let mut checked = 0;
     for &(prefab, object, want) in cases {
@@ -734,6 +731,7 @@ fn breakable_windows_keep_their_lossy_scale_and_colliders() {
         else {
             continue; // the room did not spawn on this seed
         };
+        let want = want.unwrap_or(o.template.local_scale);
         for k in 0..3 {
             assert!(
                 (o.object.scale[k] - want[k]).abs() < 2e-3,
@@ -754,7 +752,7 @@ fn breakable_windows_keep_their_lossy_scale_and_colliders() {
         checked += 1;
     }
     assert!(checked > 0, "none of the verified glass rooms spawned");
-    eprintln!("{checked} breakable windows keep their lossy scale and colliders");
+    eprintln!("{checked} breakable windows keep their own scale and colliders");
 }
 
 /// The normal map has no seasonal clutter colliders, and the ProBuilder wall colliders are
