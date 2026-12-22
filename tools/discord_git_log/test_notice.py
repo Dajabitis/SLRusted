@@ -35,18 +35,19 @@ def inputs(mode="push"):
     return env, event
 
 
-def history_mock(mode):
+def history_mock(mode, branch="main"):
     current = {"repository": {"id": REPO_ID}, "workflow_id": 1234, "path": notice.WORKFLOW,
-               "head_branch": "main", "head_sha": HEAD, "run_attempt": 1, "actor": {"id": OWNER_ID},
+               "head_branch": branch, "head_sha": HEAD, "run_attempt": 1, "actor": {"id": OWNER_ID},
                "id": int(RUN_ID), "event": mode,
-               "display_title": "main-push" if mode == "push" else notice.TEST_KEY}
+               "display_title": "branch-push" if mode == "push" else notice.TEST_KEY}
     rows = [current]
     if mode == "workflow_dispatch":
-        rows += [{**current, "id": 1001, "display_title": "live-test", "conclusion": "failure"}]
+        rows += [{**current, "id": 1001, "display_title": "live-test", "conclusion": "failure"},
+                 {**current, "id": 1002, "display_title": "live-test-v10", "conclusion": "failure"}]
     def get(env, key):
         if key == "runs/" + RUN_ID:
             return current
-        if key == "workflows/1234/runs?event=push&branch=main&per_page=100&head_sha=" + HEAD:
+        if key == "workflows/1234/runs?event=push&branch=" + notice.urllib.parse.quote_plus(branch) + "&per_page=100&head_sha=" + HEAD:
             return {"total_count": len(rows), "workflow_runs": rows}
         if key == "workflows/1234/runs?event=workflow_dispatch&branch=main&per_page=100&page=1":
             return {"total_count": len(rows), "workflow_runs": rows}
@@ -131,6 +132,63 @@ class NoticeTests(unittest.TestCase):
             env, event = inputs(); event.update(changes)
             self.assertIsNone(notice.push_request(env, event, TODAY))
 
+    def test_safe_nonmain_branch_and_exact_branch_history(self):
+        env, event = inputs()
+        branch = "feature/physics-fix"
+        env["GITHUB_REF"] = event["ref"] = "refs/heads/" + branch
+        request = notice.push_request(env, event, TODAY)
+        self.assertEqual(request["payload"]["embeds"][0]["fields"][0]["value"], branch)
+        get, rows, current = history_mock("push", branch)
+        current["path"] = notice.WORKFLOW + "@" + branch
+        self.assertTrue(notice.history_admits(env, event, request, get))
+        current["head_branch"] = "main"
+        self.assertFalse(notice.history_admits(env, event, request, get))
+        for ref in ("refs/tags/v1", "refs/heads/private-data", "refs/heads/user@example",
+                    "refs/heads/feature/../secret", "refs/heads/feature/abc123def",
+                    "refs/heads/private-user", "refs/heads/feature/https://example.invalid",
+                    "refs/heads/feature/" + "x"*32, "refs/heads/feature/x\n"):
+            env, event = inputs()
+            env["GITHUB_REF"] = event["ref"] = ref
+            self.assertIsNone(notice.push_request(env, event, TODAY))
+
+    def test_new_branch_creation_requires_explicit_complete_count(self):
+        env, event = inputs()
+        env["GITHUB_REF"] = event["ref"] = "refs/heads/feature/new"
+        event["created"] = True
+        event["before"] = "0"*40
+        self.assertIsNotNone(notice.push_request(env, event, TODAY))
+        del event["size"]
+        self.assertIsNone(notice.push_request(env, event, TODAY))
+        event["size"] = 1
+        self.assertIsNone(notice.push_request(env, event, TODAY))
+        event["size"] = 2
+        event["forced"] = True
+        self.assertIsNone(notice.push_request(env, event, TODAY))
+
+    def test_new_branch_creation_rejects_empty_truncated_and_malformed(self):
+        for changes in ({"commits": [], "size": 0}, {"size": True}, {"size": 2048},
+                        {"created": "true"}, {"after": "0"*40}, {"deleted": True}):
+            env, event = inputs()
+            env["GITHUB_REF"] = event["ref"] = "refs/heads/feature/new"
+            event.update(created=True, before="0"*40)
+            event.update(changes)
+            self.assertIsNone(notice.push_request(env, event, TODAY))
+
+    def test_branch_history_refuses_wrong_path_or_same_head_other_branch(self):
+        env, event = inputs()
+        branch = "release/1.0"
+        env["GITHUB_REF"] = event["ref"] = "refs/heads/" + branch
+        request = notice.push_request(env, event, TODAY)
+        self.assertIsNotNone(request)
+        get, rows, current = history_mock("push", branch)
+        current["path"] = notice.WORKFLOW + "@" + branch
+        self.assertTrue(notice.history_admits(env, event, request, get))
+        current["path"] = notice.WORKFLOW + "@main"
+        self.assertFalse(notice.history_admits(env, event, request, get))
+        current["path"] = notice.WORKFLOW + "@" + branch
+        rows[0] = {**current, "head_branch": "another"}
+        self.assertFalse(notice.history_admits(env, event, request, get))
+
     def test_fixed_manual_owner_only_and_exact_style(self):
         env, event = inputs("workflow_dispatch")
         request = notice.manual_request(env, event, TODAY)
@@ -150,69 +208,8 @@ class NoticeTests(unittest.TestCase):
         event["inputs"]["message"] = "unapproved"
         self.assertIsNone(notice.manual_request(env, event, TODAY))
 
-    def test_destination_diagnostic_admission_and_get_only(self):
-        env, event = inputs("workflow_dispatch")
-        env.update(DISCORD_GIT_LOG_TEST_ENABLED="false", DISCORD_GIT_LOG_DIAGNOSTIC_ENABLED="true")
-        event["inputs"] = {"mode": "diagnostic"}
-        self.assertTrue(notice.diagnostic_admitted(env, event))
-        for key, value in (("GITHUB_ACTOR_ID", "999"), ("DISCORD_GIT_LOG_ENABLED", "true"),
-                           ("DISCORD_GIT_LOG_TEST_ENABLED", "true"), ("DISCORD_GIT_LOG_DIAGNOSTIC_ENABLED", ""),
-                           ("GITHUB_RUN_ATTEMPT", "2")):
-            invalid = dict(env, **{key: value})
-            self.assertFalse(notice.diagnostic_admitted(invalid, event))
-        target = {"id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID, "guild_id": "1584946664811008014",
-                  "name": "SLRusted GitHub", "token": "fake-secret-response"}
-        get = Mock(return_value=(200, target))
-        report = notice.destination_diagnostic(FAKE_WEBHOOK, WEBHOOK_ID, get)
-        self.assertTrue(report["get_attempted"])
-        self.assertTrue(report["response_name_matches"])
-        self.assertTrue(report["response_channel_matches"])
-        self.assertTrue(report["response_id_matches"])
-        self.assertTrue(report["response_guild_matches"])
-        self.assertEqual(report["verified_webhook_id"], WEBHOOK_ID)
-        self.assertEqual(report["http_status_class"], "2xx")
-        get.assert_called_once_with(FAKE_WEBHOOK)
-        self.assertNotIn("fake-secret-response", json.dumps(report))
-        self.assertNotIn(FAKE_WEBHOOK, json.dumps(report))
 
-    def test_destination_diagnostic_refuses_other_origin_or_noncanonical_shape(self):
-        for url in ("", FAKE_WEBHOOK.replace("discord.com", "discordapp.com"),
-                    FAKE_WEBHOOK.replace("discord.com", "other.invalid"),
-                    FAKE_WEBHOOK + "?thread_id=1",
-                    FAKE_WEBHOOK + "#", FAKE_WEBHOOK + "\n"):
-            get = Mock()
-            report = notice.destination_diagnostic(url, WEBHOOK_ID, get)
-            self.assertFalse(report["get_attempted"])
-            get.assert_not_called()
-        report = notice.destination_diagnostic(FAKE_WEBHOOK.replace("discord.com", "discordapp.com"), WEBHOOK_ID)
-        self.assertTrue(report["hostname_legacy_discordapp_com"])
-        self.assertFalse(report["hostname_discord_com"])
-        report = notice.destination_diagnostic(FAKE_WEBHOOK, WEBHOOK_ID, Mock(return_value=(401, None)))
-        self.assertEqual(report["http_status_class"], "4xx")
-        self.assertFalse(report["response_object"])
-        report = notice.destination_diagnostic(FAKE_WEBHOOK, WEBHOOK_ID, Mock(return_value=(200, {"name":"wrong"})))
-        self.assertTrue(report["response_object"])
-        self.assertFalse(report["response_name_matches"])
-        self.assertFalse(report["response_channel_matches"])
-        self.assertFalse(report["response_id_matches"])
 
-    def test_destination_diagnostic_stale_expected_id_and_exact_target_binding(self):
-        target = {"id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID,
-                  "guild_id": "1584946664811008014", "name": "SLRusted GitHub"}
-        get = Mock(return_value=(200, target))
-        report = notice.destination_diagnostic(FAKE_WEBHOOK, MESSAGE_ID, get)
-        self.assertFalse(report["path_id_matches"])
-        self.assertTrue(report["get_attempted"])
-        self.assertEqual(report["verified_webhook_id"], WEBHOOK_ID)
-        get.assert_called_once_with(FAKE_WEBHOOK)
-        for key in ("id", "channel_id", "guild_id", "name"):
-            report = notice.destination_diagnostic(FAKE_WEBHOOK, MESSAGE_ID,
-                       Mock(return_value=(200, {**target, key: "wrong"})))
-            self.assertNotIn("verified_webhook_id", report)
-            self.assertNotIn(WEBHOOK_ID, json.dumps(report))
-        report = notice.destination_diagnostic(FAKE_WEBHOOK, MESSAGE_ID, Mock(return_value=(404, None)))
-        self.assertNotIn("verified_webhook_id", report)
-        self.assertEqual(report["http_status_class"], "4xx")
 
     def test_unique_push_history_and_prior_attempt(self):
         env, event = inputs(); request = self.approved()
@@ -245,11 +242,11 @@ class NoticeTests(unittest.TestCase):
 
     def test_preflight_webhook_target_mismatch_denied(self):
         request = self.approved()
-        target = {"id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID, "name": "SLRusted GitHub"}
+        target = {"id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID, "guild_id": "1584946664811008014", "name": "SLRusted GitHub"}
         get = Mock(return_value=target)
         self.assertTrue(notice.target_matches(request, FAKE_WEBHOOK, get))
         get.assert_called_once_with(FAKE_WEBHOOK)
-        for key, value in (("id", MESSAGE_ID), ("channel_id", MESSAGE_ID), ("name", "other")):
+        for key, value in (("id", MESSAGE_ID), ("channel_id", MESSAGE_ID), ("guild_id", MESSAGE_ID), ("name", "other")):
             self.assertFalse(notice.target_matches(request, FAKE_WEBHOOK, Mock(return_value={**target, key:value})))
         self.assertFalse(notice.target_matches(request, FAKE_WEBHOOK, Mock(side_effect=OSError())))
 

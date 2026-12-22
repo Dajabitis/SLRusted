@@ -49,7 +49,7 @@ LONG_TOKEN = re.compile(r"[A-Za-z0-9_+-]{20,}")
 MAX_DESCRIPTION = 3500
 MAX_SUBJECT = 180
 MAX_MESSAGE = 16384
-TEST_KEY = "live-test-v10"
+TEST_KEY = "live-test-v13"
 
 
 def _risky(text):
@@ -104,36 +104,58 @@ def _style(env):
             _style_text(env.get("DISCORD_GIT_LOG_FOOTER", ""), FOOTER))
 
 
-def _payload(description, count, date, style):
+def _payload(description, count, date, style, branch="main"):
     title, color, footer = style
     return {"allowed_mentions": {"parse": []},
             "embeds": [{"title": title, "description": description, "color": color,
-                        "fields": [{"name": "Branch", "value": "main", "inline": True},
+                        "fields": [{"name": "Branch", "value": branch, "inline": True},
                                    {"name": "Commits", "value": str(count), "inline": True},
                                    {"name": "Date (UTC)", "value": date.isoformat(), "inline": True}],
                         "footer": {"text": footer}}]}
 
 
-def _main_context(env, event, mode):
+def _context(env, event, mode):
     repo = event["repository"]
-    return (env.get("GITHUB_EVENT_NAME") == mode and env.get("GITHUB_REF") == "refs/heads/main"
+    return (env.get("GITHUB_EVENT_NAME") == mode
             and env.get("GITHUB_RUN_ATTEMPT") == "1" and _number(env.get("GITHUB_RUN_ID"))
             and _number(env.get("GITHUB_ACTOR_ID")) and SHA.fullmatch(env.get("GITHUB_SHA", ""))
             and repo["private"] is True and repo["default_branch"] == "main")
 
 
+def _main_context(env, event, mode):
+    return env.get("GITHUB_REF") == "refs/heads/main" and _context(env, event, mode)
+
+
+def _branch(env, event):
+    ref = env.get("GITHUB_REF", "")
+    if ref != event.get("ref") or not ref.startswith("refs/heads/"):
+        return None
+    branch = ref.removeprefix("refs/heads/")
+    if not 1 <= len(branch) <= 80:
+        return None
+    parts = branch.split("/")
+    if not 1 <= len(parts) <= 4 or any(
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}", part)
+            or ".." in part or part.endswith(".") or _risky(part) for part in parts):
+        return None
+    return branch
+
+
 def _push_commits(env, event):
-    if not _main_context(env, event, "push") or event["ref"] != "refs/heads/main":
+    if not _context(env, event, "push") or _branch(env, event) is None:
         return None
     before, head = event["before"], event["after"]
     if (head != env["GITHUB_SHA"] or not SHA.fullmatch(before) or not SHA.fullmatch(head)
-            or before == head or "0" * 40 in (before, head)
-            or any(event.get(k) is not False for k in ("created", "deleted", "forced"))):
+            or before == head or head == "0" * 40
+            or event.get("deleted") is not False or event.get("forced") is not False
+            or type(event.get("created")) is not bool
+            or event["created"] != (before == "0" * 40)):
         return None
     commits = event["commits"]
     if not isinstance(commits, list) or not 1 <= len(commits) < 2048:
         return None
-    if "size" in event and (type(event["size"]) is not int or event["size"] != len(commits)):
+    if (event["created"] and "size" not in event) or (
+            "size" in event and (type(event["size"]) is not int or event["size"] != len(commits))):
         return None
     if (not all(isinstance(row, dict) and isinstance(row.get("id"), str)
                 and isinstance(row.get("message"), str) for row in commits)
@@ -161,7 +183,10 @@ def push_request(env, event, today):
         if not commits:
             return None
         style = _style(env)
+        branch = _branch(env, event)
         private = _private_terms(event, env, commits)
+        if branch is None or any(value in branch.casefold() for value in private):
+            return None
         # Style is owner-configured, but still must not accidentally expose a
         # known private identity. The explicitly approved public brand is allowed.
         if any(value in text.casefold() for value in private for text in (style[0], style[2])):
@@ -176,8 +201,8 @@ def push_request(env, event, today):
         if omitted:
             subjects.append(f"{omitted} commit subject(s) omitted by privacy or length checks.")
         description = "\n".join(subjects)
-        return {"mode": "push", "webhook_id": webhook_id, "channel_id": CHANNEL_ID,
-                "payload": _payload(description, len(commits), today, style)}
+        return {"mode": "push", "branch": branch, "webhook_id": webhook_id, "channel_id": CHANNEL_ID,
+                "payload": _payload(description, len(commits), today, style, branch)}
     except (AttributeError, KeyError, TypeError, ValueError):
         return None
 
@@ -224,23 +249,27 @@ def history_admits(env, event, request, get=github_get):
     """Fail closed if same-head push or distinct test key already has another run."""
     try:
         mode = request["mode"]
+        branch = request["branch"] if mode == "push" else "main"
+        if mode == "push" and _branch(env, event) != branch:
+            return False
         current = get(env, "runs/" + env["GITHUB_RUN_ID"])
         repo_id = event["repository"]["id"]
         workflow_id = current["workflow_id"]
         def common(run):
             return (run["repository"]["id"] == repo_id and run["workflow_id"] == workflow_id
-                    and run["path"] in (WORKFLOW, WORKFLOW + "@main")
-                    and run["head_branch"] == "main" and run["event"] == mode
+                    and run["path"] in (WORKFLOW, WORKFLOW + "@" + branch)
+                    and run["head_branch"] == branch and run["event"] == mode
                     and type(run["id"]) is int and type(run["run_attempt"]) is int)
         if (mode not in ("push", "workflow_dispatch") or type(workflow_id) is not int
                 or not common(current) or str(current["id"]) != env["GITHUB_RUN_ID"]
                 or current["head_sha"] != env["GITHUB_SHA"] or current["run_attempt"] != 1
                 or str(current["actor"]["id"]) != env["GITHUB_ACTOR_ID"]):
             return False
-        key = "main-push" if mode == "push" else TEST_KEY
+        key = "branch-push" if mode == "push" else TEST_KEY
         if current["display_title"] != key:
             return False
-        query = f"workflows/{workflow_id}/runs?event={mode}&branch=main&per_page=100"
+        query = f"workflows/{workflow_id}/runs?" + urllib.parse.urlencode(
+            {"event": mode, "branch": branch, "per_page": 100})
         if mode == "push":
             # A matching prior run of any conclusion, even a failed attempt,
             # consumes this head. No need to read more pages if there is another.
@@ -311,88 +340,9 @@ def target_matches(request, secret, get=_get_webhook):
         target = get(url.removesuffix("?wait=true"))
         return (isinstance(target, dict) and target.get("id") == request["webhook_id"]
                 and target.get("channel_id") == request["channel_id"]
+                and target.get("guild_id") == "1584946664811008014"
                 and target.get("name") == "SLRusted GitHub")
     except Exception:
-        return False
-
-
-def _diagnostic_get(url):
-    """GET-only private observation, never return or print an error body."""
-    try:
-        req = urllib.request.Request(url, method="GET", headers={"User-Agent": "SLRusted-GitLog/1"})
-        with urllib.request.build_opener(NoRedirect()).open(req, timeout=10) as response:
-            data = response.read(MAX_REPLY + 1)
-            if response.status != 200 or len(data) > MAX_REPLY:
-                return response.status, None
-            try:
-                return response.status, _parse(data.decode("utf-8"))
-            except (ValueError, UnicodeError):
-                return response.status, None
-    except urllib.error.HTTPError as error:
-        status = error.code
-        error.close()
-        return status, None
-    except (OSError, ValueError):
-        return None, None
-
-
-def destination_diagnostic(secret, expected_id, get=_diagnostic_get):
-    """Read-only metadata check; disclose ID only for the exact authorized guild/channel/name."""
-    report = {"secret_present": isinstance(secret, str) and bool(secret),
-              "https": False, "hostname_discord_com": False, "hostname_legacy_discordapp_com": False,
-              "authority_exact_discord_com": False, "canonical_path": False, "expected_id_valid": False,
-              "path_id_matches": False, "no_query": False, "no_fragment": False,
-              "no_whitespace": False, "get_attempted": False, "http_status_class": "unavailable",
-              "response_object": False, "response_id_matches": False,
-              "response_channel_matches": False, "response_guild_matches": False, "response_name_matches": False}
-    try:
-        report["expected_id_valid"] = isinstance(expected_id, str) and bool(SNOWFLAKE.fullmatch(expected_id))
-        if not report["secret_present"]:
-            return report
-        u = urllib.parse.urlsplit(secret)
-        report.update(https=u.scheme == "https",
-                      hostname_discord_com=u.hostname == "discord.com",
-                      hostname_legacy_discordapp_com=u.hostname == "discordapp.com",
-                      authority_exact_discord_com=u.netloc == "discord.com",
-                      no_query="?" not in secret and not u.query,
-                      no_fragment="#" not in secret and not u.fragment,
-                      no_whitespace=not any(ch.isspace() or ord(ch) < 33 for ch in secret))
-        match = WEBHOOK.fullmatch(u.path)
-        report["canonical_path"] = match is not None
-        report["path_id_matches"] = bool(match and report["expected_id_valid"] and match.group(1) == expected_id)
-        # Read-only verification of the canonical existing secret, not the stale configured ID.
-        # No legacy-domain GET, redirect, alternate target or fallback.
-        path_id = match.group(1) if match else ""
-        url = _webhook_url(secret, path_id)
-        if not url or not report["no_query"] or not report["no_fragment"] or not report["no_whitespace"]:
-            return report
-        report["get_attempted"] = True
-        status, target = get(url.removesuffix("?wait=true"))
-        if type(status) is int and 100 <= status <= 599:
-            report["http_status_class"] = str(status // 100) + "xx"
-        if status == 200 and isinstance(target, dict):
-            report.update(response_object=True, response_id_matches=target.get("id") == path_id,
-                          response_channel_matches=target.get("channel_id") == CHANNEL_ID,
-                          response_guild_matches=target.get("guild_id") == "1584946664811008014",
-                          response_name_matches=target.get("name") == "SLRusted GitHub")
-            if all(report[key] for key in ("response_id_matches", "response_channel_matches",
-                                           "response_guild_matches", "response_name_matches")):
-                report["verified_webhook_id"] = path_id
-    except Exception:
-        pass
-    return report
-
-
-def diagnostic_admitted(env, event):
-    try:
-        owner = event["repository"]["owner"]
-        return (_main_context(env, event, "workflow_dispatch") and owner.get("type") == "User"
-                and str(owner["id"]) == env.get("GITHUB_ACTOR_ID")
-                and event["inputs"] == {"mode": "diagnostic"}
-                and env.get("DISCORD_GIT_LOG_DIAGNOSTIC_ENABLED") == "true"
-                and env.get("DISCORD_GIT_LOG_ENABLED", "").casefold() != "true"
-                and env.get("DISCORD_GIT_LOG_TEST_ENABLED", "").casefold() != "true")
-    except (AttributeError, KeyError, TypeError, ValueError):
         return False
 
 
@@ -483,7 +433,7 @@ def synthetic():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("push-notice", "manual-test", "dry-run", "destination-diagnostic"))
+    parser.add_argument("mode", choices=("push-notice", "manual-test", "dry-run"))
     args = parser.parse_args()
     if args.mode == "dry-run":
         print(json.dumps(synthetic(), ensure_ascii=True))
@@ -491,14 +441,6 @@ def main():
     try:
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
             event = _parse(file.read())
-        if args.mode == "destination-diagnostic":
-            if not diagnostic_admitted(os.environ, event):
-                print("Destination diagnostic not admitted.")
-                return 1
-            report = destination_diagnostic(os.environ.get("DISCORD_GIT_LOG_WEBHOOK", ""),
-                                            os.environ.get("DISCORD_GIT_LOG_WEBHOOK_ID", ""))
-            print(json.dumps(report, sort_keys=True))
-            return 0
         today = dt.datetime.now(dt.timezone.utc).date()
         request = (push_request(os.environ, event, today) if args.mode == "push-notice"
                    else manual_request(os.environ, event, today))
