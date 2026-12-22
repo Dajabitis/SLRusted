@@ -4,6 +4,9 @@ Date: 2026-12-22. This is the current single-version SLForge C# SDK/Host contrac
 breaking compatibility cleanup. It applies to **SDK assembly generation `2.0.0.0`** and
 **plugin manifest `apiVersion: 2`**.
 
+The [Greenfield cutover record](SLFORGE-GREENFIELD-CUTOVER.md) supersedes this snapshot's
+host selection, native capabilities and acceptance status.
+
 Related documents:
 
 - [SLForge breaking cleanup](SLFORGE-BREAKING-CLEANUP.md) - removed mechanisms, before/after
