@@ -390,18 +390,21 @@ def write_server_roles(ex, out_dir: Path, prefab_files: list[str]) -> None:
 
 
 def main() -> int:
-    if len(sys.argv) == 6 and sys.argv[3] == "local-identities":
+    if len(sys.argv) == 7 and sys.argv[3] == "local-identities":
         import hashlib
         from identities import extract_local_gameplay
 
         data_dir, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
-        map_path, collider_path = map(Path, sys.argv[4:])
+        map_path, collider_path, elevator_path = map(Path, sys.argv[4:])
         if out_dir.exists():
             raise ValueError("local-identities needs a fresh private output directory")
         map_bytes, collider_bytes = map_path.read_bytes(), collider_path.read_bytes()
-        result = extract_local_gameplay(Extractor(data_dir), json.loads(map_bytes), json.loads(collider_bytes))
+        elevator_bytes = elevator_path.read_bytes()
+        result = extract_local_gameplay(Extractor(data_dir), json.loads(map_bytes),
+                                        json.loads(collider_bytes), json.loads(elevator_bytes))
         result["input_sha256"] = {"mapgen": hashlib.sha256(map_bytes).hexdigest(),
-                                  "colliders": hashlib.sha256(collider_bytes).hexdigest()}
+                                  "colliders": hashlib.sha256(collider_bytes).hexdigest(),
+                                  "elevators": hashlib.sha256(elevator_bytes).hexdigest()}
         out_dir.mkdir(parents=True)
         (out_dir / "local_gameplay_identities.json").write_text(
             json.dumps(result, indent=1, allow_nan=False) + "\n", encoding="utf-8")

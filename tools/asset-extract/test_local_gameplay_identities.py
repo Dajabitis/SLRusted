@@ -6,11 +6,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from identities import LOCAL_LIGHT, SCRIPT_IDENTITY, extract_local_gameplay
+from identities import (LOCAL_LIGHT, SCRIPT_IDENTITY, LOCAL_CHECKPOINT, LOCAL_DRIVER_PREFIX,
+                        LOCAL_ELEVATORS, _local_door_motion, _local_composite_gaps, extract_local_gameplay)
 
 
 def component(script, tree=None):
-    return SimpleNamespace(type=SimpleNamespace(name="MonoBehaviour"), script=script, tree=tree)
+    return SimpleNamespace(type=SimpleNamespace(name="MonoBehaviour"), script=script, tree=tree,
+                           assets_file=SimpleNamespace(name="fixture.assets"), path_id=100)
 
 
 def room_row(path_id, label):
@@ -53,7 +55,7 @@ class LocalProjectionTests(unittest.TestCase):
 
     def project(self):
         with patch("identities._path_from_root", side_effect=lambda go: ("Room", f"Room/{go.m_Name}")):
-            return extract_local_gameplay(self.ex, self.mapgen, self.colliders)
+            return extract_local_gameplay(self.ex, self.mapgen, self.colliders, {"custom": []})
 
     def test_selected_only_and_exact_owner(self):
         result = self.project()
@@ -62,7 +64,8 @@ class LocalProjectionTests(unittest.TestCase):
         self.assertEqual(result["coverage"]["selected"], 1)
         self.assertEqual(result["coverage"]["excluded"], 1)
         self.assertEqual(result["nested"][0]["components"],
-                         [{"script": LOCAL_LIGHT, "settings": {"<PreventBlackouts>k__BackingField": True}}])
+                         [{"script": LOCAL_LIGHT, "component_source": "fixture.assets:100",
+                           "settings": {"<PreventBlackouts>k__BackingField": True}}])
         self.assertEqual(self.reads, [LOCAL_LIGHT, SCRIPT_IDENTITY])
         self.assertEqual(self.project(), result)
 
@@ -91,6 +94,64 @@ class LocalProjectionTests(unittest.TestCase):
         self.light.tree = {"<PreventBlackouts>k__BackingField": 2}
         with self.assertRaisesRegex(ValueError, "invalid room light flag"):
             self.project()
+
+
+class LocalDriverTests(unittest.TestCase):
+    def setUp(self):
+        self.driver = component(LOCAL_DRIVER_PREFIX + "DelegatedDoorDriver")
+        self.ex = SimpleNamespace(pptr=lambda reader, ref: SimpleNamespace(deref=lambda: self.driver),
+                                  script_name=lambda reader: reader.script,
+                                  game_object=lambda reader: SimpleNamespace(m_Name="Child"))
+        self.tree = {"_mainDriver": {"m_PathID": 1}, "_group": 19}
+        self.script = sorted(LOCAL_ELEVATORS)[0]
+
+    def test_delegated_requires_actual_chamber_without_animator_default(self):
+        settings, gaps = _local_door_motion(self.ex, None, self.script, None, self.tree, {})
+        self.assertEqual(gaps, ["elevator_chamber"])
+        self.assertNotIn("animation", settings)
+        settings, gaps = _local_door_motion(self.ex, None, self.script, None, self.tree,
+                                             {19: {"asset_id": 1, "door_panels": [{"path": "door", "delta": [1, 0, 0]}]}})
+        self.assertEqual(gaps, [])
+        self.assertEqual(settings["chamber_motion"], "door_panels")
+        self.assertNotIn("animation", settings)
+        settings, gaps = _local_door_motion(self.ex, None, self.script, None, self.tree,
+                                             {19: {"asset_id": 1, "door_panels": [],
+                                                   "gate_b_animation": {"states": [1], "transforms": [1]}}})
+        self.assertEqual(gaps, [])
+        self.assertEqual(settings["chamber_motion"], "gate_b_animation")
+        _, gaps = _local_door_motion(self.ex, None, self.script, None, self.tree,
+                                     {19: {"asset_id": 1, "door_panels": []}})
+        self.assertEqual(gaps, ["elevator_chamber_motion"])
+
+    def test_roller_and_unknown_remain_gaps(self):
+        self.driver.script = LOCAL_DRIVER_PREFIX + "RollerDoorDriver"
+        settings, gaps = _local_door_motion(self.ex, None, self.script, None, self.tree, {})
+        self.assertEqual(settings["animation_source"], "roller")
+        self.assertEqual(gaps, ["roller_motion_solver"])
+        self.driver.script = "Unknown"
+        self.assertEqual(_local_door_motion(self.ex, None, self.script, None, self.tree, {}),
+                         ({}, ["animation_driver"]))
+
+    def test_composite_requires_actual_subdoor_component_join(self):
+        tree = {"<SubDoors>k__BackingField": [{"m_PathID": 1}],
+                "<SequenceCtrl>k__BackingField": {"<OpenLoopTime>k__BackingField": 1,
+                                                   "<WarningTime>k__BackingField": 2}}
+        with patch("identities._path_from_root", return_value=("Room", "Room/Child")):
+            settings, gaps = _local_door_motion(self.ex, None, LOCAL_CHECKPOINT,
+                                                SimpleNamespace(m_Component=[]), tree, {})
+        self.assertEqual(gaps, [])
+        parent = {"room_key": "owner", "path": "Room/Parent", "source_key": "fixture:1",
+                  "components": [{"script": LOCAL_CHECKPOINT, "component_source": "fixture:2",
+                                  "settings": settings}]}
+        child = {"room_key": "owner", "path": "Room/Child", "source_key": "fixture:3",
+                 "components": [{"component_source": "fixture.assets:100", "settings": {"animation": {"clip": 1}}}]}
+        self.assertEqual(_local_composite_gaps([parent, child]), [])
+        child["room_key"] = "different"
+        self.assertEqual(_local_composite_gaps([parent, child])[0]["field"], "composite_subdoor_animation")
+        tree["<SubDoors>k__BackingField"] = []
+        self.assertEqual(_local_door_motion(self.ex, None, LOCAL_CHECKPOINT,
+                                            SimpleNamespace(m_Component=[]), tree, {})[1],
+                         ["composite_subdoors_or_sequence"])
 
 
 if __name__ == "__main__":

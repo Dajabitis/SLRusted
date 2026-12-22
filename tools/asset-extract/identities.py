@@ -656,8 +656,84 @@ LOCAL_GAMEPLAY = LOCAL_DOORS | {
 }
 
 
-def _local_settings(ex, reader, script, go):
-    from door_anim import blast_door_animation, door_animation
+LOCAL_DRIVER_PREFIX = "Interactables.Interobjects.DoorUtils."
+LOCAL_CHECKPOINT = "Interactables.Interobjects.CheckpointDoor"
+
+
+def _local_component_source(reader):
+    return f"{reader.assets_file.name}:{reader.path_id}"
+
+
+def _local_door_motion(ex, reader, script, go, tree, chambers):
+    from door_anim import door_animation
+    from integrity_report import finite_vector
+    import math
+
+    driver_ref = tree.get("_mainDriver") or {}
+    animator_ref = tree.get("MainAnimator") or {}
+    if script == LOCAL_CHECKPOINT:
+        if (driver_ref.get("m_PathID") or animator_ref.get("m_PathID")
+                or any(c.component.deref().type.name == "Animator" for c in go.m_Component)):
+            return {}, ["composite_driver"]
+        children = tree.get("<SubDoors>k__BackingField")
+        sequence = tree.get("<SequenceCtrl>k__BackingField")
+        if not children or not isinstance(sequence, dict):
+            return {}, ["composite_subdoors_or_sequence"]
+        timings = ("<OpenLoopTime>k__BackingField", "<WarningTime>k__BackingField")
+        if any(type(sequence.get(name)) not in (int, float)
+               or not math.isfinite(sequence[name]) or sequence[name] < 0 for name in timings):
+            return {}, ["composite_sequence_timing"]
+        subdoors = []
+        for ref in children:
+            if not isinstance(ref, dict) or not ref.get("m_PathID"):
+                return {}, ["composite_subdoor_ref"]
+            child = ex.pptr(reader, ref).deref()
+            child_go = ex.game_object(child)
+            if child_go is None:
+                return {}, ["composite_subdoor_object"]
+            subdoors.append({"component_source": _local_component_source(child),
+                             "path": _path_from_root(child_go)[1]})
+        return {"animation_source": "composite", "subdoors": subdoors,
+                "open_loop_time": sequence[timings[0]], "warning_time": sequence[timings[1]]}, []
+
+    if driver_ref.get("m_PathID"):
+        driver = ex.pptr(reader, driver_ref).deref()
+        driver_script = ex.script_name(driver)
+        source = _local_component_source(driver)
+        if driver_script == LOCAL_DRIVER_PREFIX + "DelegatedDoorDriver" and script in LOCAL_ELEVATORS:
+            if animator_ref.get("m_PathID"):
+                return {}, ["delegated_animator_conflict"]
+            group = tree.get("_group")
+            chamber = chambers.get(group) if type(group) is int else None
+            if chamber is None:
+                return {"animation_source": "delegated_elevator", "driver_source": source}, ["elevator_chamber"]
+            gate = chamber.get("gate_b_animation")
+            mode = "gate_b_animation" if gate else "door_panels"
+            panels = chamber.get("door_panels")
+            valid_motion = (isinstance(gate, dict) and bool(gate.get("states")) and bool(gate.get("transforms"))
+                            if gate else isinstance(panels, list) and bool(panels)
+                            and all(isinstance(panel.get("path"), str) and panel["path"]
+                                    and finite_vector(panel.get("delta"), 3) for panel in panels))
+            asset_id = chamber.get("asset_id")
+            if not valid_motion or type(asset_id) is not int or asset_id <= 0:
+                return {"animation_source": "delegated_elevator", "driver_source": source}, ["elevator_chamber_motion"]
+            return {"animation_source": "delegated_elevator", "driver_source": source,
+                    "chamber_asset_id": chamber["asset_id"], "chamber_motion": mode}, []
+        if driver_script == LOCAL_DRIVER_PREFIX + "RollerDoorDriver":
+            return {"animation_source": "roller", "driver_source": source}, ["roller_motion_solver"]
+        if driver_script != LOCAL_DRIVER_PREFIX + "AnimatorDoorDriver":
+            return {}, ["animation_driver"]
+    elif not animator_ref.get("m_PathID"):
+        return {}, ["animation_driver"]
+    animation = door_animation(ex, reader, tree, go)
+    if animation is None:
+        return {}, ["animation"]
+    return {"animation_source": "animator", "animation": animation}, []
+
+
+def _local_settings(ex, reader, script, go, chambers):
+    from door_anim import blast_door_animation
+    from integrity_report import finite_vector
 
     tree = ex.typetree(reader, script)
     if tree is None:
@@ -672,12 +748,18 @@ def _local_settings(ex, reader, script, go):
             settings[name] = value
 
     if script in LOCAL_DOORS:
-        store("animation", door_animation(ex, reader, tree, go))
+        motion, gaps = _local_door_motion(ex, reader, script, go, tree, chambers)
+        settings.update(motion)
+        missing.extend(gaps)
         if script in LOCAL_ELEVATORS:
             for name in ("_group", "_targetPosition", "_topPosition", "_bottomPosition"):
                 value = tree.get(name)
-                if value is not None and name != "_group":
-                    value = [value[axis] for axis in "xyz"]
+                if name == "_group":
+                    value = value if type(value) is int else None
+                else:
+                    value = [value.get(axis) for axis in "xyz"] if isinstance(value, dict) else None
+                    if not finite_vector(value, 3):
+                        value = None
                 store(name, value)
     elif script == "BlastDoor":
         store("animation", blast_door_animation(ex, reader, go, go))
@@ -717,10 +799,40 @@ def _local_sources(mapgen):
     return sources
 
 
-def extract_local_gameplay(ex, mapgen, colliders):
+def _local_composite_gaps(nested):
+    known = {}
+    for row in nested:
+        for component in row["components"]:
+            key = (row["room_key"], row["path"], component["component_source"])
+            if key in known:
+                raise ValueError(f"duplicate local component source: {key}")
+            known[key] = component["settings"]
+    gaps = []
+    for row in nested:
+        for component in row["components"]:
+            settings = component["settings"]
+            if settings.get("animation_source") != "composite":
+                continue
+            seen = set()
+            for child in settings["subdoors"]:
+                key = (row["room_key"], child["path"], child["component_source"])
+                if key in seen or not known.get(key, {}).get("animation"):
+                    gaps.append({"source_key": row["source_key"], "script": component["script"],
+                                 "field": "composite_subdoor_animation", "subdoor": child})
+                seen.add(key)
+    return gaps
+
+
+def extract_local_gameplay(ex, mapgen, colliders, elevators):
     """Project known room-local objects only; never produce a runtime template bundle."""
     from integrity_report import audit
     sources = _local_sources(mapgen)
+    chambers = {}
+    for row in elevators["custom"]:
+        group = row["group"]
+        if type(group) is not int or group in chambers:
+            raise ValueError(f"invalid or duplicate local elevator group: {group}")
+        chambers[group] = row["chamber"]
     files = sorted({source.rsplit(":", 1)[0] for source in sources})
     env = ex.load(*files)
     asset_files = {}
@@ -751,8 +863,9 @@ def extract_local_gameplay(ex, mapgen, colliders):
             script = ex.script_name(candidate)
             if script not in LOCAL_GAMEPLAY:
                 continue
-            settings, missing = _local_settings(ex, candidate, script, go)
-            components.append({"script": script, "settings": settings})
+            settings, missing = _local_settings(ex, candidate, script, go, chambers)
+            components.append({"script": script, "component_source": _local_component_source(candidate),
+                               "settings": settings})
             field_gaps.extend({"source_key": source, "script": script, "field": name} for name in missing)
         if not components:
             excluded.append({"source_key": source, "room_key": room_key, "path": entry["path"]})
@@ -769,6 +882,7 @@ def extract_local_gameplay(ex, mapgen, colliders):
 
     if not selected:
         raise ValueError("no selected ordinary local objects")
+    field_gaps.extend(_local_composite_gaps(nested))
     room_projection = {"rooms": {
         key: {**room, "identities": [row for row in room["identities"] if row["source_key"] in selected]}
         for key, room in mapgen["rooms"].items()
