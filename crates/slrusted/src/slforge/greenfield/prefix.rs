@@ -27,7 +27,7 @@ pub(crate) unsafe fn bind_events(
     // SAFETY: two available u32 header fields; no alignment assumption about the input buffer.
     let bytes = unsafe { header.read_unaligned() } as usize;
     let major = unsafe { header.add(1).read_unaligned() };
-    if bytes < 8 || bytes > extent || bytes % 8 != 0 {
+    if bytes < 8 || bytes > extent || !bytes.is_multiple_of(8) {
         return Err(BindError::BadExtent);
     }
     if major != MAJOR {

@@ -94,7 +94,7 @@ pub(super) unsafe extern "C" fn set_event_interest_word(
         return InterestStatus::InvalidArgument as i32;
     }
     // A publisher may run during a retry. Only a successful owner poll clears a pending fault.
-    let _ = word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+    let _ = word.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
         Some((old & POLL_FAILED) | mask)
     });
     InterestStatus::Ok as i32

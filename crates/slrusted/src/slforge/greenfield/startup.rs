@@ -1092,9 +1092,12 @@ impl ManagedRuntime {
     }
 
     fn active_owner_work(&self) -> Option<&OwnerWorkControl> {
-        (self.state == ManagedState::Started && self.bound.is_some() && !self.sealed_empty_roster)
-            .then(|| self.owner_work.as_ref())
-            .flatten()
+        if self.state == ManagedState::Started && self.bound.is_some() && !self.sealed_empty_roster
+        {
+            self.owner_work.as_ref()
+        } else {
+            None
+        }
     }
 
     pub(in crate::slforge) fn has_pending_work(&self) -> bool {
@@ -1493,5 +1496,6 @@ mod generator_cohort_tests {
         table.generator_activation_stopped = None;
         assert!(!table.has_generator_offer());
         table.generator_activation_stopped = Some(unused);
+        assert!(table.has_generator_offer());
     }
 }
