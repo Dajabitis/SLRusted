@@ -157,8 +157,10 @@ internal static unsafe partial class Program
         Check(Warhead.TryStart() && Warhead.TryCancel() && Warhead.TryForceTime(5f) && Warhead.TrySetLocked(true) && Warhead.TrySetEnabled(false), "warhead operations delegate");
         Expect<ArgumentOutOfRangeException>(() => Warhead.TryForceTime(float.NaN));
         Check(Elevator.TrySend(ElevatorGroup.LczA01, 1) && lastElevatorGroup == 2 && lastElevatorLevel == 1, "elevator send arguments");
+        Check(Elevator.TrySend(ElevatorGroup.Scp953, 1) && lastElevatorGroup == 19 && lastElevatorLevel == 1, "PB2 SCP-953 elevator send arguments");
         Expect<ArgumentOutOfRangeException>(() => Elevator.TrySend((ElevatorGroup)99, 0));
         Check(Elevator.TrySetDynamicLock(ElevatorGroup.GateA01, true) && lastElevatorLock == 1, "elevator lock arguments");
+        Check(Elevator.TrySetDynamicLock(ElevatorGroup.Scp953, true) && lastElevatorLockGroup == 19 && lastElevatorLock == 1, "PB2 SCP-953 elevator lock arguments");
         Check(Cassie.TryEnqueue("HELLO") && lastCassieText == "HELLO" && Cassie.TryGetPendingCount(out var cassiePending) && cassiePending == 1 && Cassie.TryClear() && Cassie.TryGetPendingCount(out var cassieCleared) && cassieCleared == 0, "cassie queue round trip");
         Expect<ArgumentOutOfRangeException>(() => Cassie.TryEnqueue("X", true, true, float.NaN));
         Expect<ArgumentException>(() => Cassie.TryEnqueue("   "));
@@ -345,7 +347,7 @@ internal static unsafe partial class Program
     static int GToys(IntPtr c, ToyStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new ToyStateNative { Handle = new(100, 10), ScaleX = 2 } }, o, cap, n); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GWarhead(IntPtr c, WarheadStateNative* o) { int s = Status(); if (s == 0) *o = new() { Enabled = 1, Locked = 1 }; return s; }
-    static int lastElevatorGroup, lastElevatorLock;
+    static int lastElevatorGroup, lastElevatorLockGroup, lastElevatorLock;
     static uint lastElevatorLevel, lastAdminFlag, lastDropSerial;
     static int lastAdminOn, lastIntercomState, cassieCount;
     static string? lastCassieText;
@@ -360,7 +362,16 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GElevatorSend(IntPtr c, int group, uint level) { int s = Status(); if (s == 0) { lastElevatorGroup = group; lastElevatorLevel = level; } return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GElevatorLock(IntPtr c, int group, int locked) { int s = Status(); if (s == 0) lastElevatorLock = locked; return s; }
+    static int GElevatorLock(IntPtr c, int group, int locked)
+    {
+        int status = Status();
+        if (status == 0)
+        {
+            lastElevatorLockGroup = group;
+            lastElevatorLock = locked;
+        }
+        return status;
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GCassieEnqueue(IntPtr c, byte* p, int len, int bg, int mode, float pr) { int s = Status(); if (s == 0) { lastCassieText = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); cassieCount++; } return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

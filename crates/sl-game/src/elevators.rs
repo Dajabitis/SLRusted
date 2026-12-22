@@ -63,8 +63,9 @@ pub mod group {
     pub const SZ_MINIWAVE_SPAWN_03: i32 = 16;
     pub const SZ_MINIWAVE_SPAWN_04: i32 = 17;
     pub const SZ_MINIWAVE_SPAWN_05: i32 = 18;
-    pub const ALL: [i32; 19] = [
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+    pub const SCP_953: i32 = 19;
+    pub const ALL: [i32; 20] = [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
     ];
 }
 
@@ -76,7 +77,7 @@ pub fn group_name(group: i32) -> String {
 }
 
 /// `ElevatorGroup` names (`EnumUtils<ElevatorGroup>.Values`), by value.
-pub const GROUP_NAMES: [&str; 19] = [
+pub const GROUP_NAMES: [&str; 20] = [
     "GateA01",
     "GateB",
     "LczA01",
@@ -96,6 +97,7 @@ pub const GROUP_NAMES: [&str; 19] = [
     "SzMiniwaveSpawn03",
     "SzMiniwaveSpawn04",
     "SzMiniwaveSpawn05",
+    "Scp953",
 ];
 
 /// `ElevatorCommand.TryParseGroup`: a number that is a defined group, or a group name
@@ -233,7 +235,20 @@ impl ElevatorData {
 
 #[cfg(test)]
 mod data_tests {
-    use super::ElevatorData;
+    use super::{ElevatorData, group, group_name, parse_group};
+
+    #[test]
+    fn pb2_scp953_group_is_appended_without_renumbering() {
+        assert_eq!(
+            group::ALL,
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        );
+        assert_eq!(group_name(group::SCP_953), "Scp953");
+        assert_eq!(parse_group("scp953"), Some(group::SCP_953));
+        assert_eq!(parse_group("19"), Some(group::SCP_953));
+        assert_eq!(parse_group("20"), None);
+        assert_eq!(crate::slforge_sdk::ElevatorGroup::Scp953 as i32, 19);
+    }
 
     #[test]
     fn outdated_elevator_data_reports_regeneration() {

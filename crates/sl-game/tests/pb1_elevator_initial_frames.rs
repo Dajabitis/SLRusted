@@ -53,7 +53,11 @@ fn pb1_initial_elevator_frames_cover_every_registered_group() {
     elevators.update(&mut world, &mut doors, &mut Waypoints::default(), 0.0);
     let mut matrix = Vec::new();
     let prefabs = elevators.chamber_prefabs();
-    for g in group::ALL {
+    assert!(
+        !elevators.has_chamber(group::SCP_953),
+        "PB1 data must not include the PB2 chamber"
+    );
+    for g in 0..=group::SZ_MINIWAVE_SPAWN_05 {
         let name = group_name(g);
         let floors = elevators.group_doors(g);
         let id = elevators
