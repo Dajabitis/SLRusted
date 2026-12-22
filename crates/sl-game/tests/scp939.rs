@@ -1532,6 +1532,7 @@ fn damaged_effect_is_absent_on_a_shield_only_hit() {
         40.0,
         sl_game::damage::scp939_damage::CLAW,
         sl_game::waypoints::RelativePosition::NONE,
+        0.0,
     );
     f.session.deal_damage(
         1,

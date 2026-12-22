@@ -208,12 +208,12 @@ pub enum Kind {
     Scp049 { attack_type: u8 },
     /// `Scp096DamageHandler` with its `AttackType` (the ragdoll velocity is set by the attack).
     Scp096 { attack_type: u8 },
-    /// `Scp939DamageHandler` with its `Scp939DamageType` and, for `LungeSecondary`, the hit
-    /// position the ragdoll velocity is measured from (`_hitPos`, a `RelativePosition` on the
-    /// wire).
+    /// SCP-939 death animation data: a world-yaw code for the direct lunge or a
+    /// relative hit position for a secondary lunge.
     Scp939 {
         damage_type: u8,
         hit_position: RelativePosition,
+        rotation_code: u8,
     },
     /// `Scp953DamageHandler` with its `Scp953DamageType` and, for `Pounce`, the hit
     /// position (`_hitPos`, a `RelativePosition` on the wire).
@@ -434,20 +434,22 @@ impl DamageHandler {
         }
     }
 
-    /// `new Scp939DamageHandler(role, damage, type)`. The hit position is only carried by
-    /// `LungeSecondary` (`_hitPos = new RelativePosition(scp939.FpcModule.Position)`).
     pub fn scp939(
         attacker: Attacker,
         damage: f32,
         damage_type: u8,
         hit_position: RelativePosition,
+        world_yaw: f32,
     ) -> Self {
+        // PB2 quantizes the current horizontal angle before the ragdoll is created.
+        let rotation_code = (255.0 * (world_yaw.rem_euclid(360.0) / 360.0)) as u8;
         Self {
             attacker: Some(attacker),
             damage,
             kind: Kind::Scp939 {
                 damage_type,
                 hit_position,
+                rotation_code,
             },
         }
     }
@@ -650,8 +652,8 @@ impl DamageHandler {
     }
 
     /// `Scp939DamageHandler.ProcessRagdoll`: LungeSecondary throws the ragdoll away from the hit
-    /// position (y 3.5, normalized to 5.5). LungeTarget uses the lunge death animation (not
-    /// ported); the claw keeps the base velocity.
+    /// position (y 3.5, normalized to 5.5). Direct lunge animation is per-rigid-body
+    /// on the client; it is not represented by a single starting velocity.
     pub fn scp939_velocity(
         &self,
         ragdoll_position: [f32; 3],
@@ -660,6 +662,7 @@ impl DamageHandler {
         let Kind::Scp939 {
             damage_type,
             hit_position,
+            ..
         } = self.kind
         else {
             return None;
@@ -835,15 +838,18 @@ impl DamageHandler {
                     hit_position.write(w);
                 }
             }
-            // Scp939DamageHandler.WriteAdditionalData: the damage type, and the hit position
-            // (a RelativePosition) for LungeSecondary.
             Kind::Scp939 {
                 damage_type,
                 hit_position,
+                rotation_code,
             } => {
                 w.write_u8(*damage_type);
-                if *damage_type == scp939_damage::LUNGE_SECONDARY {
-                    hit_position.write(w);
+                match *damage_type {
+                    scp939_damage::LUNGE_TARGET => {
+                        w.write_u8(*rotation_code);
+                    }
+                    scp939_damage::LUNGE_SECONDARY => hit_position.write(w),
+                    _ => {}
                 }
             }
             Kind::MicroHid {
@@ -2179,6 +2185,7 @@ mod tests {
                 z: -128,
                 out_of_range: false,
             },
+            90.0,
         );
         let mut w = NetworkWriter::new();
         handler.write_handler(&mut w, [0.0; 3]);
@@ -2203,8 +2210,37 @@ mod tests {
             0,
             "no unread bytes: the ragdoll reader stays aligned"
         );
-        // The claw and the lunge target carry no hit position.
-        for damage_type in [scp939_damage::CLAW, scp939_damage::LUNGE_TARGET] {
+        // The claw carries no extra animation data.
+        let damage_type = scp939_damage::CLAW;
+        let handler = DamageHandler::scp939(
+            Attacker {
+                net_id: 9,
+                player_id: 2,
+                nickname: "dog".into(),
+                role: role::SCP_939,
+                unit_name_id: 0,
+            },
+            40.0,
+            damage_type,
+            RelativePosition::NONE,
+            90.0,
+        );
+        let mut w = NetworkWriter::new();
+        handler.write_handler(&mut w, [0.0; 3]);
+        assert_eq!(w.as_bytes(), &[13, 0, 0, 0, 0, 0, 0, 2, damage_type]);
+    }
+
+    #[test]
+    fn scp939_pb2_direct_lunge_preserves_world_yaw_animation_data() {
+        for (yaw, expected) in [
+            (0.0, 0),
+            (90.0, 63),
+            (180.0, 127),
+            (270.0, 191),
+            (360.0, 0),
+            (-90.0, 191),
+            (450.0, 63),
+        ] {
             let handler = DamageHandler::scp939(
                 Attacker {
                     net_id: 9,
@@ -2214,12 +2250,21 @@ mod tests {
                     unit_name_id: 0,
                 },
                 40.0,
-                damage_type,
+                scp939_damage::LUNGE_TARGET,
                 RelativePosition::NONE,
+                yaw,
             );
             let mut w = NetworkWriter::new();
             handler.write_handler(&mut w, [0.0; 3]);
-            assert_eq!(w.as_bytes(), &[13, 0, 0, 0, 0, 0, 0, 2, damage_type]);
+            let mut reader = mirror_proto::NetworkReader::new(w.as_bytes());
+            assert_eq!(reader.read_u8().unwrap(), SCP939_DAMAGE_HANDLER);
+            for _ in 0..3 {
+                reader.read_i16().unwrap();
+            }
+            assert_eq!(crate::fpc::read_player_id(&mut reader).unwrap(), 2);
+            assert_eq!(reader.read_u8().unwrap(), scp939_damage::LUNGE_TARGET);
+            assert_eq!(reader.read_u8().unwrap(), expected);
+            assert_eq!(reader.remaining(), 0);
         }
     }
 
@@ -2237,6 +2282,7 @@ mod tests {
             30.0,
             scp939_damage::LUNGE_SECONDARY,
             waypoints.relative([10.0, 0.0, 0.0]),
+            0.0,
         );
         // The ragdoll at (10, 0, 5): away from the hit on +z, y forced to 3.5, length 5.5.
         let v = handler
