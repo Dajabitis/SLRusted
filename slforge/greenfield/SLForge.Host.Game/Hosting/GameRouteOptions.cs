@@ -39,4 +39,5 @@ internal enum GameRouteOptions : ulong
     ConnectionOpening = 1UL << 31,
     BeforeCustomEffect = 1UL << 32,
     PlayerOutcomePost = 1UL << 33,
+    All = (1UL << 34) - 1,
 }

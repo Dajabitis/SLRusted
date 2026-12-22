@@ -15,9 +15,8 @@ fn published<R>(f: &mut Harness, call: impl FnOnce() -> R) -> R {
             f.now,
         )
         .unwrap();
-    // SAFETY: the owner holds the actual world/session for this private, no-socket game frame.
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        host.with_event_callback(call).unwrap()
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host.owner_callbacks().with_call(call).unwrap()
     }));
     owned.borrow_mut().clear().unwrap();
     match result {

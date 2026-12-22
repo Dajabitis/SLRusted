@@ -1,5 +1,5 @@
 //! Optional leaf contract. Not part of the ABI22/WorldApiV1 manifest.
-use super::Handle;
+use crate::game::Handle;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

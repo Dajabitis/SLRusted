@@ -3,7 +3,8 @@ use super::{events, prefix, provider, wire};
 use core::ffi::c_void;
 use netcorehost::pdcstr;
 use sl_plugin_api::{EventBus, PlayerHealed};
-use slforge_inprocess::production::{Host, OwnerCallbacks};
+use slforge_inprocess::production::Host;
+use slforge_host::callbacks::OwnerCallbacks;
 use std::cell::RefCell;
 use std::fmt::Write;
 use std::mem::size_of;
@@ -99,7 +100,7 @@ pub(in crate::slforge) fn run(host: &Arc<Host>, game: *mut ()) {
     assert!(matches!((plugins, subscriptions), (0, 0) | (1, 0) | (1, 1) | (5, 5)));
     let (mut event, expected) = script(plugins, subscriptions);
     // SAFETY: this test is admitted only by a profile pinning the actual managed component and all inputs.
-    let loader = unsafe { slforge_inprocess::load_trusted_component(&nethost, &assembly, &config) }.unwrap();
+    let loader = unsafe { slforge_host::hostfxr::load_trusted_component(&nethost, &assembly, &config) }.unwrap();
     let name = pdcstr!("SLForge.Greenfield.GameContracts.HealedCohortProbe, Host.GameContracts");
     let attach = loader.get_function_with_unmanaged_callers_only::<Attach>(name, pdcstr!("Attach")).unwrap();
     let get = loader.get_function_with_unmanaged_callers_only::<Get>(name, pdcstr!("GetEvents")).unwrap();

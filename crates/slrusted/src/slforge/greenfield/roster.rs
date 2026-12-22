@@ -5,7 +5,7 @@ use super::super::{collect_player_roster, copy_player_buffer, with_player_api};
 pub(in crate::slforge) use super::wire::{EntityHandle as TestHandle, ReadStatus as TestStatus};
 use super::wire::{EntityHandle, RosterRow};
 use core::ffi::c_void;
-use slforge_inprocess::production::PLAYER_API_MAX_ENTRIES;
+use slforge_host::game::PLAYER_API_MAX_ENTRIES;
 
 /// Use the actual, non-reused native game token under an admitted owner-command
 /// read, not the managed event token. No pointer to game state is returned.

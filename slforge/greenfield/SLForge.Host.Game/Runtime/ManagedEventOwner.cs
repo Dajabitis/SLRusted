@@ -42,11 +42,14 @@ internal sealed class ManagedEventOwner
     internal GameNotifications Notifications { get; }
     internal GameEventInterest? EventInterest { get; }
     internal ManagedServiceRegistry? ManagedServices => installedHost?.ManagedServices;
+    internal GamePolicyRegistry? Policies => installedHost?.Policies;
     internal bool ReadyForEvents => costs is null || costs.IsBound;
     private int depth;
     private bool closing;
 
     internal bool IsRouteEnabled(GameRouteOptions route) => (routes & route) != GameRouteOptions.None;
+
+    internal void RecordPolicyCost(string id, string operation, long started) => costs?.Record(id, operation, started);
 
     // Only the trusted native bootstrap issues IDs, from its never-reused process-wide issuer.
     // The integer is not a GCHandle. A managed lookup never interprets it as an address.

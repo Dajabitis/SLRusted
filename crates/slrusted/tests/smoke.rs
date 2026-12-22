@@ -323,35 +323,19 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
 fn installed_round_post_events_keep_successful_rebuild_order() {
     let path = |key| std::path::PathBuf::from(std::env::var_os(key).expect(key));
     assert!(path("SLRUSTED_TEST_DATA").is_dir());
-    let case = std::env::var("SLFORGE_ROUND_POST_CASE").expect("explicit paired round witness case");
+    let case = std::env::var("SLFORGE_ROUND_POST_CASE").expect("explicit Greenfield round witness case");
     let request_automatic = match case.as_str() {
-        "named-request-auto" | "green-request-auto" => Some(true),
-        "named-request-admin" | "green-request-admin" | "green-request-idle" |
-        "green-request-off" | "named-request-idle" => Some(false),
-        _ => None,
+        "green-request-auto" => Some(true),
+        "green-request-admin" | "green-request-idle" => Some(false),
+        "green" | "green-restart-active" | "green-restart-idle" => None,
+        _ => panic!("unknown round witness case"),
     };
     let round_restart_subscribed = match case.as_str() {
         "green-restart-active" => Some(true),
         "green-restart-idle" => Some(false),
         _ => None,
     };
-    let (backend, delivers) = match case.as_str() {
-        "named" | "named-request-auto" | "named-request-admin" | "named-request-idle" => ("named", true),
-        "green" | "green-request-auto" | "green-request-admin" | "green-request-idle" |
-        "green-request-off" | "green-restart-active" | "green-restart-idle" => ("greenfield", true),
-        "green-off" => ("greenfield", false),
-        _ => panic!("unknown round witness case"),
-    };
-    assert_eq!(
-        std::env::var("SLFORGE_PRIVATE_ROUND_COHORT").ok().as_deref(),
-        (backend == "greenfield" && delivers).then_some("1"),
-    );
-    let request_delivers = matches!(case.as_str(),
-        "named-request-auto" | "named-request-admin" | "green-request-auto" | "green-request-admin");
-    assert_eq!(
-        std::env::var("SLFORGE_PRIVATE_ROUND_OBSERVATIONS").ok().as_deref(),
-        matches!(case.as_str(), "green-request-auto" | "green-request-admin" | "green-request-idle").then_some("1"),
-    );
+    let request_delivers = matches!(case.as_str(), "green-request-auto" | "green-request-admin");
     let log = path("SLFORGE_ROUND_POST_LOG");
     let server_log = path("SLFORGE_ROUND_POST_SERVER_LOG");
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
@@ -359,7 +343,7 @@ fn installed_round_post_events_keep_successful_rebuild_order() {
     // JSON quoting is valid for our absolute UTF-8 TOML basic strings.
     let quoted = |key| serde_json::to_string(path(key).canonicalize().unwrap().to_str().unwrap()).unwrap();
     let config = format!(
-        "enabled = true\nmode = \"managed-only\"\nmanaged_backend = \"{backend}\"\nhost = {}\nnethost = {}\nplugins = {}\n",
+        "enabled = true\nmode = \"managed-only\"\nhost = {}\nnethost = {}\nplugins = {}\n",
         quoted("SLFORGE_ROUND_POST_HOST"), quoted("SLFORGE_NETHOST"), quoted("SLFORGE_ROUND_POST_PLUGINS"),
     );
     exercise_round_reloads(
@@ -387,9 +371,9 @@ fn installed_round_post_events_keep_successful_rebuild_order() {
         }
     } else if round_restart_subscribed == Some(false) {
         "enable\ntyped;29;1\ntyped;30;1\ntyped;29;1\ndisable\n"
-    } else if delivers {
+    } else {
         "enable\ntyped;29;1\ntyped;30;1\ntyped;63;-\ntyped;29;1\ndisable\n"
-    } else { "enable\ndisable\n" };
+    };
     assert_eq!(rows, expected, "exact managed order, payload and closed generation");
     if let Some(subscribed) = round_restart_subscribed {
         let native = std::fs::read_to_string(&server_log).unwrap();
@@ -403,8 +387,7 @@ fn installed_round_post_events_keep_successful_rebuild_order() {
         Some(true) => 4,
         Some(false) => 1 + usize::from(request_delivers),
         None if round_restart_subscribed == Some(false) => 3,
-        None if delivers => 4,
-        None => 0,
+        None => 4,
     };
     println!("ROUND_POST_RESULT case={case} scenes=2 committed_restarts=1 callback_rows={callback_rows}");
 }

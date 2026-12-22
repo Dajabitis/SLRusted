@@ -1,7 +1,7 @@
 //! Tests the native producer and existing Greenfield owner-command scope, not a Services binding.
 use super::*;
 use crate::slforge::gameplay::map_reads::{doors, pickups, rooms};
-use slforge_inprocess::production::{DoorStateV1, PickupStateV1, RoomStateV1};
+use slforge_host::game::{DoorStateV1, PickupStateV1, RoomStateV1};
 
 type CopyRows<T> = unsafe extern "C" fn(*mut (), *mut T, i32, *mut i32) -> i32;
 

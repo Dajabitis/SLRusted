@@ -3,7 +3,7 @@ use core::ffi::c_void;
 use sl_plugin_api::{EventBus, FirearmAdsChanged, ItemDropped, ItemPickedUp, PlayerHealed, SubscriptionId};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use slforge_inprocess::production::OwnerCallbacks;
+use slforge_host::callbacks::OwnerCallbacks;
 
 #[cfg(test)]
 thread_local! {
@@ -1130,7 +1130,7 @@ mod tests {
 
     #[test]
     fn pickup_subscription_delivers_once_and_leaves_native_observers_active_after_retirement() {
-        use slforge_inprocess::production::OwnedCallbacks;
+        use slforge_host::callbacks::OwnedCallbacks;
         use std::cell::Cell;
         use std::sync::atomic::AtomicUsize;
 

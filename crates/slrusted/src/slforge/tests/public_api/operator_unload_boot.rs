@@ -110,6 +110,12 @@ fn installed_greenfield_local_reload_preserves_scope_and_replaces_the_generation
 #[test]
 #[ignore = "requires installed Greenfield, CapabilityRetirementWitness and PB1 fixtures"]
 fn installed_greenfield_services_and_pickup_retire_with_generation() {
+    use sl_plugin_api::{
+        damage_patch::DamageArguments,
+        medkit_activation::{MedkitActivation, MedkitDecision},
+        medkit_start_admission::{MedkitStartAdmission, MedkitStartDecision},
+    };
+
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let trace = round_witness_trace("CapabilityRetirementWitness");
     let (mut game, original) = Harness::with_managed_backend(false, ManagedBackend::Greenfield);
@@ -117,6 +123,18 @@ fn installed_greenfield_services_and_pickup_retire_with_generation() {
     assert_eq!(read_trace(), "enable\nnative-service;0\n");
     let mut previous = None;
     for generation in 0..2 {
+        let bus = game.server.plugin_events();
+        let damage = bus.active_damage_patches().expect("damage policy registered");
+        assert_eq!(damage.evaluate(DamageArguments { amount: 10.0, multiplier: 1.0 }), 20.0);
+        let medkit = bus.active_medkit_policy().expect("medkit activation policy registered");
+        assert_eq!(medkit.evaluate(MedkitActivation {
+            connection_id: PLAYER, player_incarnation: 1, serial: 1,
+            vanilla_instant_heal: 50.0, vanilla_cleanses: true,
+        }), MedkitDecision::SuppressVanillaPayload);
+        let gate = bus.active_medkit_start_policy().expect("medkit start policy registered");
+        assert_eq!(gate.evaluate(MedkitStartAdmission {
+            connection_id: PLAYER, player_incarnation: 1, serial: 1, bleeding_intensity: 3,
+        }), MedkitStartDecision::DenyStart);
         game.runtime.drain_owner_work_in_command_phase(
             &mut game.session, &mut game.world, &mut game.doors, &mut game.server, &game.players, game.now,
         );
@@ -139,5 +157,11 @@ fn installed_greenfield_services_and_pickup_retire_with_generation() {
         assert!(game.world.get(original).is_some());
         previous = Some(pickup);
     }
-    assert_eq!(read_trace().lines().filter(|line| *line == "disable").count(), 2);
+    let result = read_trace();
+    let shutdowns: Vec<_> = result.lines().filter(|line| ["scene-destroyed", "disable"].contains(line)).collect();
+    assert_eq!(shutdowns, ["scene-destroyed", "disable", "scene-destroyed", "disable"]);
+    let bus = game.server.plugin_events();
+    assert!(bus.active_damage_patches().is_none());
+    assert!(bus.active_medkit_policy().is_none());
+    assert!(bus.active_medkit_start_policy().is_none());
 }

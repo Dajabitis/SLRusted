@@ -666,11 +666,11 @@ class ContractTest(unittest.TestCase):
         self.assertIn("nuint bound = 56;", advertisement)
         host_config = (host / "Hosting/GameHost.cs").read_text()
         self.assertIn('ReadRoute("SLFORGE_PRIVATE_PLAYER_ARRIVAL", GameRouteOptions.Arrival)', host_config)
-        self.assertIn("Routes = native is null ? GameRouteOptions.None : CaptureRoutes();", host_config)
+        self.assertIn("Routes = native is null ? GameRouteOptions.None : fullRoutes ? GameRouteOptions.All : CaptureRoutes();", host_config)
         self.assertIn('Environment.GetEnvironmentVariable(variable) == "1" '
                       '? route : GameRouteOptions.None;', host_config)
         startup = (root / "crates/slrusted/src/slforge/greenfield/startup.rs").read_text()
-        self.assertIn('let arrival_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_ARRIVAL")', startup)
+        self.assertIn('let arrival_requested = route_enabled("SLFORGE_PRIVATE_PLAYER_ARRIVAL")', startup)
         self.assertIn("if arrival_requested && !events.has_arrival_offer()", startup)
 
 

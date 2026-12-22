@@ -2,7 +2,7 @@
 use super::wire::{BeforeDamageInput, BeforeDamageProposal, DecisionStatus, Events};
 use core::ffi::c_void;
 use sl_plugin_api::{BeforeDamage, Cancellable, EventBus, MAX_PLUGIN_DAMAGE, SubscriptionId};
-use slforge_inprocess::production::OwnerCallbacks;
+use slforge_host::callbacks::OwnerCallbacks;
 use std::sync::{Arc, Weak};
 
 #[cfg(test)]

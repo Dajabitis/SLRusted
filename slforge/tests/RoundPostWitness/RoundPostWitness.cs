@@ -5,6 +5,8 @@ using System.Numerics;
 using SLForge.SDK.Events;
 using SLForge.SDK.Features.Items;
 using SLForge.SDK.Plugin;
+using Component = SLForge.SDK.World.Component;
+using SceneObject = SLForge.SDK.World.SceneObject;
 
 public class RoundPostWitness : Plugin
 {
@@ -58,6 +60,17 @@ public sealed class CapabilityRetirementWitness : RoundPostWitness
         byte[] counter = SlForgeNative.Invoke("slforge.example.counter", 1, "get", []);
         Append($"native-service;{BinaryPrimitives.ReadInt64LittleEndian(counter)}");
         Context.Services.Register(new WitnessService());
+        Patches.Damage.Replace("witness.local.damage", args => args.Amount * 2);
+        Patches.Medkit.OnActivation(_ => MedkitDecision.SuppressVanillaPayload);
+        Patches.Medkit.OnStartAdmission(_ =>
+        {
+            try { SlForgeNative.Invoke("slforge.example.counter", 1, "get", []); }
+            catch (ServiceCallException error) when (error.Code == "native_error")
+            {
+                return MedkitStartDecision.DenyStart;
+            }
+            throw new InvalidOperationException("The Medkit start policy could call native services.");
+        });
         OnServerReady(ExerciseCapabilities);
     }
 
@@ -71,9 +84,19 @@ public sealed class CapabilityRetirementWitness : RoundPostWitness
         {
             Append("managed-service");
         }
+        SceneObject scene = SceneObject.Create("capability-witness");
+        if (scene.Name != "capability-witness")
+            throw new InvalidOperationException("The negotiated scene did not preserve the object.");
+        scene.AddComponent<SceneWitness>().Destroyed = () => Append("scene-destroyed");
         Pickup pickup = Pickups.Spawn(ItemTypeId.Medkit, Vector3.Zero, Quaternion.Identity);
         if (!pickup.Exists) throw new InvalidOperationException("The spawned pickup is not live.");
         Append($"pickup;{pickup.NetId}");
+    }
+
+    public sealed class SceneWitness : Component
+    {
+        internal Action? Destroyed { get; set; }
+        protected override void OnDestroy() => Destroyed?.Invoke();
     }
 
     private sealed class WitnessService : ISlForgeAbiService

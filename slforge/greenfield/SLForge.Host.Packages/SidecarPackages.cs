@@ -9,6 +9,7 @@ public static class SidecarPackages
 {
     internal const string ManifestLeaf = "plugin.json";
     private const int MaxManifestBytes = 64 * 1024;
+    private const int MaxPackageLeaves = 3 * EmbeddedDependencyCatalog.MaxDependencies + 4;
 
     internal enum EmbeddedManifestPolicy { Reject, RequireAgreement, Ignore }
 
@@ -33,7 +34,7 @@ public static class SidecarPackages
     internal static byte[] ReadManifest(string directory) =>
         EmbeddedScopeSnapshot.ReadStableLeaf(Path.Combine(directory, ManifestLeaf), directory, MaxManifestBytes);
 
-    // Keep the readable ID claim with the batch, but own both sides of legacy pin verification here.
+    // Keep only the pins until this package is selected for activation.
     internal static Func<PluginImageSource> Pin(string directory, Manifest manifest, byte[] manifestBytes,
         IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts, Type pluginContract, EmbeddedManifestPolicy policy,
         IReadOnlyList<string>? dependencyRoots = null)
@@ -43,12 +44,50 @@ public static class SidecarPackages
         string entryHash = Digest(EmbeddedScopeSnapshot.ReadStableLeaf(
             Path.Combine(directory, entryLeaf), directory, EmbeddedManifestReader.MaxImageBytes));
         var shared = SharedContracts.Capture(directory, dependencyRoots ?? [], manifest.SharedAssemblies ?? []);
+        var privatePins = CapturePrivatePins(directory, manifest);
         return () =>
         {
             ReadPinnedLeaf(directory, ManifestLeaf, MaxManifestBytes, manifestHash);
             byte[] image = ReadPinnedLeaf(directory, entryLeaf, EmbeddedManifestReader.MaxImageBytes, entryHash);
-            return Bind(manifest, image, SharedContracts.Bind(pluginContract.Assembly, contracts, shared), pluginContract, policy);
+            var dependencies = new EmbeddedDependencyCatalog();
+            foreach (var (leaf, digest) in privatePins)
+                dependencies.AddSnapshot(leaf, ReadPinnedLeaf(directory, leaf, EmbeddedManifestReader.MaxImageBytes, digest));
+            return Bind(manifest, image, SharedContracts.Bind(pluginContract.Assembly, contracts, shared),
+                pluginContract, policy, dependencies);
         };
+    }
+
+    private static List<(string Leaf, string Digest)> CapturePrivatePins(string directory, Manifest manifest)
+    {
+        var names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var files = Directory.EnumerateFileSystemEntries(directory).Select(Path.GetFileName)
+            .OfType<string>().Take(MaxPackageLeaves + 1).Order(StringComparer.Ordinal).ToArray();
+        if (files.Length > MaxPackageLeaves) throw new InvalidDataException("Too many sidecar package files.");
+        var assemblies = files.Where(PackageManifest.IsDllName).ToHashSet(names);
+        var ignored = new HashSet<string>(names) { ManifestLeaf };
+        foreach (string assembly in assemblies)
+        {
+            string stem = Path.GetFileNameWithoutExtension(assembly);
+            ignored.Add(stem + ".pdb");
+            ignored.Add(stem + ".deps.json");
+        }
+        var pins = new List<(string Leaf, string Digest)>();
+        int remaining = EmbeddedDependencyCatalog.MaxCombinedSnapshotBytes;
+        foreach (string leaf in files)
+        {
+            if (ignored.Contains(leaf) || names.Equals(leaf, manifest.EntryAssembly) ||
+                (manifest.SharedAssemblies ?? []).Contains(leaf, names))
+                continue;
+            if (!assemblies.Contains(leaf))
+                throw new InvalidDataException($"Unsupported sidecar package entry '{leaf}'.");
+            if (pins.Count >= EmbeddedDependencyCatalog.MaxDependencies || remaining <= 0)
+                throw new InvalidDataException("Sidecar private dependency snapshot exceeds its budget.");
+            byte[] image = EmbeddedScopeSnapshot.ReadStableLeaf(Path.Combine(directory, leaf), directory,
+                Math.Min(remaining, EmbeddedManifestReader.MaxImageBytes));
+            remaining -= image.Length;
+            pins.Add((leaf, Digest(image)));
+        }
+        return pins;
     }
 
     internal static Manifest Parse(byte[] bytes)
@@ -59,17 +98,17 @@ public static class SidecarPackages
     }
 
     private static PluginImageSource Bind(Manifest manifest, byte[] image, IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts,
-        Type pluginContract, EmbeddedManifestPolicy policy)
+        Type pluginContract, EmbeddedManifestPolicy policy, EmbeddedDependencyCatalog? dependencies = null)
     {
         using var view = new MemoryStream(image, writable: false);
         if (policy != EmbeddedManifestPolicy.Ignore)
         {
             var embedded = EmbeddedManifestReader.Read(view, manifest.EntryAssembly);
             if (embedded is not null && (policy == EmbeddedManifestPolicy.Reject || !PackageManifest.Matches(manifest, embedded)))
-                throw new InvalidDataException("Unexpected or conflicting embedded manifest in a legacy package.");
+                throw new InvalidDataException("Unexpected or conflicting embedded manifest in a sidecar package.");
             view.Position = 0;
         }
-        var plan = EmbeddedAssemblyPlan.Create(view, new EmbeddedDependencyCatalog(), contracts);
+        var plan = EmbeddedAssemblyPlan.Create(view, dependencies ?? new EmbeddedDependencyCatalog(), contracts);
         return PinnedPluginImage.Bind(plan, manifest, pluginContract);
     }
 

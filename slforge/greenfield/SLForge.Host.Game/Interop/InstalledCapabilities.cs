@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using SLForge.Host.Game;
 using SLForge.SDK.Native;
 using SLForge.SDK.Plugin;
 
@@ -18,6 +19,7 @@ internal sealed unsafe class InstalledCapabilities
         public nint Call;
         public nint Drain;
         public nint Negotiated;
+        public nint RegisterPolicy;
         public GameApiNative Game;
         public PlayerApiNative Player;
         public GameplayApiNative Gameplay;
@@ -26,19 +28,20 @@ internal sealed unsafe class InstalledCapabilities
         public PrivatePointLightApiNative PointLight;
     }
 
-    private InstalledCapabilities() { }
+    internal GamePolicyRegistry Policies { get; }
+    private InstalledCapabilities(GamePolicyRegistry policies) => Policies = policies;
 
     internal static InstalledCapabilities Bind(nint gameToken, void* address, nuint bytes)
     {
         if (address == null || bytes != (nuint)sizeof(Table))
             throw new InvalidDataException("Invalid Greenfield capability extent.");
         var table = *(Table*)address;
-        if (table.Bytes != bytes || table.Version != 1 || table.Game.Ctx != gameToken ||
+        if (table.Bytes != bytes || table.Version != 2 || table.Game.Ctx != gameToken ||
             table.ServiceToken == 0 || table.ServiceToken == gameToken ||
-            table.Call == 0 || table.Drain == 0 || table.Negotiated == 0)
+            table.Call == 0 || table.Drain == 0 || table.Negotiated == 0 || table.RegisterPolicy == 0)
             throw new InvalidDataException("Invalid Greenfield capability owner or version.");
 
-        var lease = new InstalledCapabilities();
+        var lease = new InstalledCapabilities(new GamePolicyRegistry(table.ServiceToken, table.RegisterPolicy));
         if (Interlocked.CompareExchange(ref current, lease, null) is not null)
             throw new InvalidOperationException("Greenfield live capabilities already have an installed owner.");
         try

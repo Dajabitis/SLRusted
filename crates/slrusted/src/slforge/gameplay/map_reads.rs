@@ -2,7 +2,7 @@
 //! The existing owner permit is mandatory; these functions do not publish a capability.
 use super::{copy_player_buffer, object_handle, with_player_api};
 use sl_game::session::Session;
-use slforge_inprocess::production::{
+use slforge_host::game::{
     DoorStateV1, PLAYER_API_MAX_ENTRIES, PickupStateV1, RoomStateV1,
 };
 

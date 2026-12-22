@@ -1,5 +1,5 @@
 //! Optional single-read leaf. Not part of the ABI22/PlayerApiV1/WorldApiV1 tables.
-use super::Handle;
+use crate::game::Handle;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

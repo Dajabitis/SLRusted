@@ -54,20 +54,12 @@ fn installed_player_leaving_orders_disconnect_and_round_replacement() {
     assert!(
         data.join("schema/schema.json").is_file() && data.join("world/identities.json").is_file()
     );
-    let case = std::env::var("SLFORGE_PLAYER_LEAVING_CASE").expect("explicit paired case");
-    let (backend, delivers, joined_route, leaving_flag, arrival_flag) = match case.as_str() {
-        "named" => ("named", true, true, false, false),
-        "green" => ("greenfield", true, true, true, true),
-        "green-leaving-only" => ("greenfield", true, false, true, false),
-        "green-idle" => ("greenfield", false, false, true, false),
-        "green-off" | "old-off" => ("greenfield", false, true, false, true),
-        "old-requested" => ("greenfield", false, false, true, false),
+    let case = std::env::var("SLFORGE_PLAYER_LEAVING_CASE").expect("explicit Greenfield case");
+    let (delivers, joined_route) = match case.as_str() {
+        "green" => (true, true),
+        "green-idle" => (false, true),
         _ => panic!("unknown case"),
     };
-    let flag = |name| std::env::var_os(name).is_some_and(|value| value == "1");
-    assert_eq!(flag("SLFORGE_PRIVATE_PLAYER_LEAVING"), leaving_flag);
-    assert_eq!(flag("SLFORGE_PRIVATE_PLAYER_ARRIVAL"), arrival_flag);
-    let refused = case == "old-requested";
     let managed = path("SLFORGE_PLAYER_LEAVING_LOG");
     let native = path("SLFORGE_PLAYER_LEAVING_SERVER_LOG");
     for log in [&managed, &native] {
@@ -77,40 +69,15 @@ fn installed_player_leaving_orders_disconnect_and_round_replacement() {
     let quoted =
         |key| serde_json::to_string(path(key).canonicalize().unwrap().to_str().unwrap()).unwrap();
     let config = format!(
-        "[gameplay]\nend_round_on_one_player = false\n[central_server]\nlisting = false\nrefresh_keys = false\n[metrics]\nenabled = false\n[slforge]\nenabled = true\nmode = \"managed-only\"\nmanaged_backend = \"{backend}\"\nhost = {}\nnethost = {}\nplugins = {}\n",
+        "[gameplay]\nend_round_on_one_player = false\n[central_server]\nlisting = false\nrefresh_keys = false\n[metrics]\nenabled = false\n[slforge]\nenabled = true\nmode = \"managed-only\"\nhost = {}\nnethost = {}\nplugins = {}\n",
         quoted("SLFORGE_PLAYER_LEAVING_HOST"),
         quoted("SLFORGE_NETHOST"),
         quoted("SLFORGE_PLAYER_LEAVING_PLUGINS"),
     );
     let (mut server, mut client, peer, _) = connect_logging(&data, &config, Some(&native));
     let first = wait_for_local_player(&mut client, peer);
-    if refused {
-        // This is a ready local game with the exact startup refusal and owner retirement,
-        // not an arbitrary DLL/CLR/bootstrap failure.
-        wait_record(
-            &native,
-            |s| {
-                s.contains(
-            "SLForge disabled: private Greenfield player leaving requested but its full event prefix is unsupported"
-        ) && s.contains("SLForge: greenfield shutdown acknowledged")
-            },
-            &mut client,
-        );
-        assert_eq!(text(&managed), "enable\ndisable\n");
-    } else {
-        wait_record(
-            &managed,
-            |s| s.lines().next() == Some("enable"),
-            &mut client,
-        );
-        if backend == "greenfield" {
-            wait_record(
-                &native,
-                |s| s.contains("SLForge: greenfield startup complete"),
-                &mut client,
-            );
-        }
-    }
+    wait_record(&managed, |s| s.lines().next() == Some("enable"), &mut client);
+    wait_record(&native, |s| s.contains("managed routes: 82 registered"), &mut client);
     let addr = client.host.peer_addr(peer).expect("same loopback server");
 
     // A genuine independent peer never transmits Ready/AddPlayer.
@@ -168,10 +135,8 @@ fn installed_player_leaving_orders_disconnect_and_round_replacement() {
     client.host.disconnect(peer, &[]);
     client.flush().unwrap();
     wait_record(&native, |s| disconnect_count(s) >= 2, &mut client);
-    if !refused {
-        input(&mut server, "slforge costs");
-        wait_record(&native, |s| s.contains("SLForge cost "), &mut client);
-    }
+    input(&mut server, "slforge costs");
+    wait_record(&native, |s| s.contains("SLForge cost "), &mut client);
     input(&mut server, "quit");
     assert!(server.0.wait().unwrap().success());
 

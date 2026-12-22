@@ -12,7 +12,7 @@ const TEMPLATE: &[u8] = b"# Optional in-process SLForge runtime. Restart after c
     # Relative paths in this file are relative to the SLForge directory.\n\
     # enabled = false\n\
     # mode = \"hybrid\" # core-only, rust-only, managed-only, hybrid; enabled=false overrides all\n\
-    # host = \"runtime/SLForge.InProcess.dll\"\n\
+    # host = \"runtime/SLForge.Host.Game.dll\"\n\
     # nethost = \"runtime/nethost.dll\" # use runtime/libnethost.so on Linux\n\
     # plugins = \"plugins/experimental\" # replaces the global and port roots\n\
     # embedded_root = \"D:/private/SLForgeEmbedded\" # separate opt-in managed scope\n";
@@ -29,11 +29,11 @@ pub enum Mode {
     Hybrid,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ManagedBackend {
-    #[default]
     Named,
+    #[default]
     Greenfield,
 }
 
@@ -42,7 +42,6 @@ pub enum ManagedBackend {
 struct AppSettings {
     enabled: Option<bool>,
     mode: Option<Mode>,
-    managed_backend: Option<ManagedBackend>,
     host: Option<PathBuf>,
     nethost: Option<PathBuf>,
     plugins: Option<PathBuf>,
@@ -181,11 +180,6 @@ impl Installation {
         {
             settings.mode = mode;
         }
-        if !legacy_keys.contains("slforge.managed_backend")
-            && let Some(backend) = app.managed_backend
-        {
-            settings.managed_backend = backend;
-        }
         if !legacy_keys.contains("slforge.host")
             && let Some(host) = app.host
         {
@@ -313,13 +307,14 @@ mod tests {
     }
 
     #[test]
-    fn greenfield_is_an_explicit_backend_not_a_fallback_or_enable_switch() {
+    fn greenfield_is_the_only_configurable_managed_host() {
         let config = |s: &str| crate::Config::parse(s, "managed-backend");
-        assert_eq!(config("[slforge]\nenabled=true").unwrap().slforge.managed_backend, ManagedBackend::Named);
-        let explicit = config("[slforge]\nmanaged_backend='greenfield'").unwrap().slforge;
-        assert_eq!(explicit.managed_backend, ManagedBackend::Greenfield);
-        assert!(!explicit.enabled);
-        assert!(config("[slforge]\nmanaged_backend='unknown'").is_err());
+        let configured = config("[slforge]\nenabled=true").unwrap().slforge;
+        assert_eq!(configured.host.file_name().unwrap(), "SLForge.Host.Game.dll");
+        assert!(!SlForgeSettings::default().enabled);
+        for removed in ["named", "greenfield"] {
+            assert!(config(&format!("[slforge]\nmanaged_backend='{removed}'")).is_err());
+        }
     }
 
     #[test]

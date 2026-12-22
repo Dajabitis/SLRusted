@@ -2,7 +2,7 @@
 use super::wire::{BeforeRoleChangeProposal, DecisionStatus, Events, PlayerIdentityV1};
 use core::ffi::c_void;
 use sl_plugin_api::{BeforeRoleChange, Cancellable, EventBus, SubscriptionId};
-use slforge_inprocess::production::OwnerCallbacks;
+use slforge_host::callbacks::OwnerCallbacks;
 use std::sync::{Arc, Weak};
 
 pub(super) fn admit(requested: bool, table: &Events) -> Result<bool, String> {

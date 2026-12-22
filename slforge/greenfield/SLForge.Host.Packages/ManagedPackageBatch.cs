@@ -157,7 +157,6 @@ public sealed class ManagedPackageBatch
             return;
         }
         EmbeddedScopeSnapshot.CheckDirectory(packages);
-        var names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var directories = Directory.EnumerateDirectories(packages).Take(PluginDiscoveryPlan.MaxCandidates + 1)
             .Order(StringComparer.Ordinal).ToArray();
         if (directories.Length > PluginDiscoveryPlan.MaxCandidates)
@@ -192,10 +191,6 @@ public sealed class ManagedPackageBatch
                     throw new InvalidDataException("This managed package has an unsupported entry assembly requirement.");
                 if (manifest.ApiVersion != PackageManifest.CurrentApiVersion)
                     throw new InvalidDataException(PackageManifest.ApiVersionRefusal(manifest.ApiVersion));
-                var extra = Directory.EnumerateFileSystemEntries(directory).FirstOrDefault(path =>
-                    !names.Equals(Path.GetFileName(path), SidecarPackages.ManifestLeaf) && !names.Equals(Path.GetFileName(path), manifest.EntryAssembly) &&
-                    !(manifest.SharedAssemblies ?? []).Contains(Path.GetFileName(path), names));
-                if (extra is not null) throw new InvalidDataException("Legacy package has additional files and needs its original provider.");
                 var policy = embeddedEnabled ? SidecarPackages.EmbeddedManifestPolicy.RequireAgreement : SidecarPackages.EmbeddedManifestPolicy.Ignore;
                 var openPinnedPackage = SidecarPackages.Pin(directory, manifest, manifestBytes, contracts, pluginContract, policy,
                     storage?.Dependencies);

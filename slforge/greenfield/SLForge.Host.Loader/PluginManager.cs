@@ -126,6 +126,17 @@ public sealed class PluginManager<T> where T : class
         Retire(previous);
     }
 
+    /// <summary>Retry the resource obligations of an already unpublished plugin.</summary>
+    public bool RetryPluginRetirement(string id)
+    {
+        using var transition = EnterLifecycle();
+        Generation? item = pending.Values.SingleOrDefault(item => StringComparer.Ordinal.Equals(item.Owner.Id, id));
+        if (item is null) return false;
+        if (!TryCompleteRetirement(item))
+            throw new InvalidOperationException($"Generation {item.Owner.Number} was not released.");
+        return true;
+    }
+
     public void Reload(string id, PluginImageSource replacementSource)
     {
         using var transition = EnterLifecycle();
@@ -155,15 +166,7 @@ public sealed class PluginManager<T> where T : class
         var errors = new List<Exception>();
         foreach (Generation item in pending.Values.OrderByDescending(item => item.Owner.Number).ToArray())
         {
-            try
-            {
-                if (!item.Session.IsRetired)
-                {
-                    item.Session.RetryRetirement();
-                    if (!item.Session.IsRetired) continue;
-                }
-                ReleaseContext(item);
-            }
+            try { TryCompleteRetirement(item); }
             catch (Exception error) { errors.Add(error); }
         }
         foreach (Generation item in active.Values.OrderByDescending(item => item.Owner.Number).ToArray())
@@ -317,6 +320,17 @@ public sealed class PluginManager<T> where T : class
     {
         prepared.Context.Unload();
         pending.Remove(prepared.Owner.Number);
+    }
+
+    private bool TryCompleteRetirement(Generation item)
+    {
+        if (!item.Session.IsRetired)
+        {
+            item.Session.RetryRetirement();
+            if (!item.Session.IsRetired) return false;
+        }
+        ReleaseContext(item);
+        return true;
     }
 
     private static Exception DiscardUnboundAfterFailure(AssemblyLoadContext context, Exception failure)

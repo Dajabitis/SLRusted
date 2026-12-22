@@ -61,6 +61,37 @@ internal static unsafe class SharedContractTests
             var conflicts = ManagedPackageBatch.CaptureConfigured(scopes, typeof(Plugin)).LoadAvailable(host.Plugins);
             if (!conflicts.Any(refusal => refusal.Id == "provider" && refusal.Reason.Contains("Conflicting shared contract")))
                 throw new InvalidOperationException("Changed shared contract bytes were admitted.");
+
+            string privateRoot = Directory.CreateDirectory(Path.Combine(root, "PrivatePlugins")).FullName;
+            string package = Directory.CreateDirectory(Path.Combine(privateRoot, "provider")).FullName;
+            string entry = Path.GetFileName(fixture);
+            File.Copy(fixture, Path.Combine(package, entry));
+            File.Copy(contract, Path.Combine(package, leaf));
+            File.WriteAllText(Path.Combine(package, Path.GetFileNameWithoutExtension(entry) + ".deps.json"), "{}");
+            File.WriteAllBytes(Path.Combine(package, "plugin.json"), JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                id = "private-provider", apiVersion = 2, entryAssembly = entry, entryType = "SharedContractFixture.Provider"
+            }));
+            var privateScopes = JsonSerializer.SerializeToUtf8Bytes(new[]
+            {
+                new { plugins = privateRoot, dependencies = Array.Empty<string>(), configs, data }
+            });
+            var privatePackage = ManagedPackageBatch.CaptureConfigured(privateScopes, typeof(Plugin));
+            var privateRefusals = privatePackage.LoadAvailable(host.Plugins);
+            if (privateRefusals.Count != 0) throw new InvalidOperationException(string.Join("\n", privateRefusals));
+            using (var active = host.Plugins.EnterCallbacks())
+            {
+                var provider = active[0].Instance;
+                var local = provider.GetType().GetInterfaces().Single(type => type.Name == "IWeatherService");
+                if (System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(local.Assembly)?.IsCollectible != true)
+                    throw new InvalidOperationException("A private contract was loaded into the process-lifetime context.");
+            }
+            host.Plugins.Unload("private-provider");
+            var pinned = ManagedPackageBatch.CaptureConfigured(privateScopes, typeof(Plugin));
+            using (var changed = new FileStream(Path.Combine(package, leaf), FileMode.Append)) changed.WriteByte(0);
+            var drift = pinned.LoadAvailable(host.Plugins);
+            if (!drift.Any(refusal => refusal.Id == "private-provider" && refusal.Reason.Contains("Pinned bytes differ")))
+                throw new InvalidOperationException("A changed private dependency entered the pinned package.");
         }
         finally
         {
@@ -68,7 +99,7 @@ internal static unsafe class SharedContractTests
             if (ManagedEventOwner.StopHost(token) != GameOwnerStatus.Ok)
                 throw new InvalidOperationException("Managed lifecycle owner did not retire.");
         }
-        Console.WriteLine("PASS: shared sidecar identity, managed reload/unload, dependencies and immutable contracts");
+        Console.WriteLine("PASS: shared and private sidecar closure, managed reload/unload and immutable contracts");
 
         void Stage(string id, string type, string[] required)
         {

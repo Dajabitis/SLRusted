@@ -2,7 +2,6 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::thread::ThreadId;
 
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
@@ -30,12 +29,8 @@ mod damage_patch;
 mod firearm_ads_event;
 mod medkit_activation;
 mod medkit_start_admission;
-mod player_view;
-mod private_point_light;
 mod scp049_event;
 mod scp914_event;
-pub use player_view::{PlayerViewApiV1, PlayerViewPositionV1};
-pub use private_point_light::{PointLightHandleV1, PointLightStateV1, PrivatePointLightApiV1};
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
 use crate::{MANAGED_ABI_VERSION, Version, managed_loader};
@@ -476,7 +471,7 @@ type SetGameApiFn = unsafe extern "C" fn(u32, u32, *const GameApi) -> i32;
 type ManagedSetGameApi = unsafe extern "system" fn(u32, u32, *const GameApi) -> i32;
 
 /// Opaque token plus a native function pointer; managed code never receives a Rust data pointer.
-pub type CostSinkFn = unsafe extern "C" fn(usize, *const u8, i32, *const u8, i32, u64);
+pub use slforge_host::cost::CostSinkFn;
 type SetCostSink = unsafe extern "C" fn(usize, CostSinkFn) -> i32;
 type ManagedSetCostSink = unsafe extern "system" fn(usize, CostSinkFn) -> i32;
 
@@ -604,116 +599,8 @@ extern "C" fn no_cost_sink(
 ) {
 }
 
-pub type ServiceCallFn = unsafe extern "C" fn(
-    *mut (),
-    u64,
-    *const u8,
-    i32,
-    u32,
-    *const u8,
-    i32,
-    *const u8,
-    i32,
-    *mut u8,
-    i32,
-    *mut i32,
-) -> i32;
-
-pub type ServiceDrainFn = unsafe extern "C" fn(*mut (), u64, *mut u8, i32, *mut i32) -> i32;
-
-#[repr(C)]
-pub struct ManagedServiceCallArgs {
-    pub service_ptr: *const u8,
-    pub service_len: i32,
-    pub version: u32,
-    pub method_ptr: *const u8,
-    pub method_len: i32,
-    pub args_ptr: *const u8,
-    pub args_len: i32,
-    pub out_ptr: *mut u8,
-    pub out_len: i32,
-    pub out_written: *mut i32,
-}
-
+pub use slforge_host::game::*;
 type ManagedManagedServiceCall = unsafe extern "system" fn(*mut ManagedServiceCallArgs) -> i32;
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Handle {
-    pub id: u32,
-    pub generation: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PlayerInfo {
-    pub connection_id: i32,
-    pub net_id: u32,
-    pub player_id: i32,
-    pub exists: i32,
-}
-
-pub type GamePlayerInfoFn = unsafe extern "C" fn(*mut (), Handle, *mut PlayerInfo) -> i32;
-pub type GamePlayerHealthFn = unsafe extern "C" fn(*mut (), Handle, *mut f32) -> i32;
-pub type GamePlayerSetHealthFn = unsafe extern "C" fn(*mut (), Handle, f32) -> i32;
-pub type GameObjectExistsFn = unsafe extern "C" fn(*mut (), Handle, *mut i32) -> i32;
-pub type GamePlayerHandleFn = unsafe extern "C" fn(*mut (), i32, *mut Handle) -> i32;
-pub type GameObjectHandleFn = unsafe extern "C" fn(*mut (), u32, *mut Handle) -> i32;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GameApi {
-    pub ctx: *mut (),
-    pub player_info: GamePlayerInfoFn,
-    pub player_get_health: GamePlayerHealthFn,
-    pub player_set_health: GamePlayerSetHealthFn,
-    pub object_exists: GameObjectExistsFn,
-    pub player_handle: GamePlayerHandleFn,
-    pub object_handle: GameObjectHandleFn,
-}
-
-// The base table has no append-only tail. Pin its slots independently of size.
-const _: () = {
-    assert!(std::mem::offset_of!(GameApi, ctx) == 0);
-    assert!(std::mem::offset_of!(GameApi, player_info) == std::mem::size_of::<usize>());
-    assert!(std::mem::offset_of!(GameApi, player_get_health) == 2 * std::mem::size_of::<usize>());
-    assert!(std::mem::offset_of!(GameApi, player_set_health) == 3 * std::mem::size_of::<usize>());
-    assert!(std::mem::offset_of!(GameApi, object_exists) == 4 * std::mem::size_of::<usize>());
-    assert!(std::mem::offset_of!(GameApi, player_handle) == 5 * std::mem::size_of::<usize>());
-    assert!(std::mem::offset_of!(GameApi, object_handle) == 6 * std::mem::size_of::<usize>());
-};
-
-/// Additive player API, independently versioned from the base managed ABI (2).
-pub const PLAYER_API_VERSION: u32 = 1;
-pub const PLAYER_API_MAX_ENTRIES: i32 = 4096;
-pub const PLAYER_API_MAX_TEXT: i32 = 16384;
-
-macro_rules! game_records {
-    ($($name:ident { $(pub $field:ident: $ty:ty,)* })*) => {
-        $(
-            #[repr(C)]
-            #[derive(Clone, Copy, Debug, Default)]
-            pub struct $name { $(pub $field: $ty,)* }
-        )*
-    };
-}
-
-include!("abi_records.rs");
-
-/// Buffer calls: null output + capacity 0 queries required count; status 4 means
-/// insufficient capacity (no partial copy); status 0 writes the actual count.
-/// The base GameApi context token is passed to every function.
-macro_rules! game_tables {
-    ($($name:ident { $(pub $field:ident: $ty:ty,)* })*) => {
-        $(
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct $name { $(pub $field: $ty,)* }
-        )*
-    };
-}
-
-include!("abi_tables.rs");
 
 // Use the compiled table declarations, even if a stale generated file was shipped.
 // Compare whole slot signatures in order, never just table sizes or a global hash.
@@ -749,7 +636,7 @@ fn accepts_sdk_contract(sdk: &str) -> bool {
             true
         }};
     }
-    include!("abi_tables.rs")
+    include!("../../slforge-host/src/abi_tables.rs")
 }
 
 type SetPlayerApiFn = unsafe extern "C" fn(u32, u32, *const PlayerApiV1) -> i32;
@@ -786,107 +673,7 @@ type SetNegotiatedServicesFn = unsafe extern "C" fn(u32, usize, *const (), *mut 
 type PendingWorkFn = unsafe extern "C" fn() -> i32;
 type ManagedPendingWork = unsafe extern "system" fn() -> i32;
 
-const MAX_CALL_DEPTH: u8 = 8;
-
-/// Decrements the managed-callback depth even when managed code throws or Rust returns early.
-struct CallbackGuard<'a>(&'a std::sync::atomic::AtomicU8);
-impl Drop for CallbackGuard<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Release);
-    }
-}
-
-/// Owner-thread admission is independent of the managed entry points a runtime selects.
-pub struct OwnerCallbacks {
-    owner: ThreadId,
-    active: AtomicBool,
-    depth: std::sync::atomic::AtomicU8,
-    // Damage and Medkit policy callbacks may not access live game state.
-    in_damage_patch: AtomicBool,
-}
-
-impl OwnerCallbacks {
-    fn on_current_thread() -> Self {
-        Self {
-            owner: std::thread::current().id(),
-            active: AtomicBool::new(true),
-            depth: std::sync::atomic::AtomicU8::new(0),
-            in_damage_patch: AtomicBool::new(false),
-        }
-    }
-
-    pub fn check(&self) -> Result<(), String> {
-        if !self.active.load(Ordering::Acquire) {
-            return Err("managed host stopped".into());
-        }
-        if self.owner != std::thread::current().id() {
-            return Err("managed host called from the wrong thread".into());
-        }
-        Ok(())
-    }
-
-    pub fn ensure_idle(&self) -> Result<(), String> {
-        if self.owner != std::thread::current().id() {
-            return Err("managed host called from the wrong thread".into());
-        }
-        if self.depth.load(Ordering::Acquire) != 0 {
-            return Err("managed shutdown called during a callback".into());
-        }
-        Ok(())
-    }
-
-    fn enter(&self) -> Result<CallbackGuard<'_>, String> {
-        self.check()?;
-        self.depth
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |depth| {
-                (depth < MAX_CALL_DEPTH).then_some(depth + 1)
-            })
-            .map_err(|_| "SLForge nested callback limit exceeded".to_string())?;
-        Ok(CallbackGuard(&self.depth))
-    }
-
-    pub fn game_state_allowed(&self) -> bool {
-        self.owner == std::thread::current().id()
-            && self.active.load(Ordering::Acquire)
-            && !self.in_damage_patch.load(Ordering::Acquire)
-            && self.depth.load(Ordering::Acquire) == 1
-    }
-
-    #[cfg(feature = "greenfield-game-interop")]
-    pub fn with_call<T>(&self, call: impl FnOnce() -> T) -> Result<T, String> {
-        let _guard = self.enter()?;
-        Ok(call())
-    }
-
-}
-
-/// Only the creator may retire this admission. A borrowed view from a named Host cannot
-/// deactivate it and skip its real managed Stop. The owner itself never leaves its thread.
-#[cfg(feature = "greenfield-game-interop")]
-pub struct OwnedCallbacks {
-    callbacks: Arc<OwnerCallbacks>,
-    thread: std::marker::PhantomData<std::rc::Rc<()>>,
-}
-
-#[cfg(feature = "greenfield-game-interop")]
-impl OwnedCallbacks {
-    pub fn on_current_thread() -> Self {
-        Self {
-            callbacks: Arc::new(OwnerCallbacks::on_current_thread()),
-            thread: std::marker::PhantomData,
-        }
-    }
-
-    pub fn view(&self) -> &Arc<OwnerCallbacks> {
-        &self.callbacks
-    }
-
-    pub fn retire_if_idle(&self) -> Result<(), String> {
-        self.callbacks.ensure_idle()?;
-        self.callbacks.active.store(false, Ordering::Release);
-        Ok(())
-    }
-}
+pub use slforge_host::callbacks::{CallbackGuard, OwnedCallbacks, OwnerCallbacks};
 
 #[cfg(all(test, feature = "greenfield-game-interop"))]
 #[test]

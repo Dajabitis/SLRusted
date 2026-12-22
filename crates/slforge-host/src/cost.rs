@@ -402,3 +402,5 @@ mod tests {
         );
     }
 }
+
+pub type CostSinkFn = unsafe extern "C" fn(usize, *const u8, i32, *const u8, i32, u64);

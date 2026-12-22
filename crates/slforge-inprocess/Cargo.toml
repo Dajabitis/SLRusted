@@ -10,5 +10,5 @@ greenfield-game-interop = []
 
 [dependencies]
 netcorehost = { version = "0.22", default-features = false, features = ["net8_0"] }
-libloading = "0.8"
+slforge-host = { path = "../slforge-host" }
 sl-plugin-api = { path = "../sl-plugin-api" }

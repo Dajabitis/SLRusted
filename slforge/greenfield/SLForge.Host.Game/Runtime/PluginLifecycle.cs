@@ -40,7 +40,12 @@ internal static class PluginLifecycle
             try
             {
                 long? previous = FindGeneration(host!, id);
-                if (previous is null) return PluginLifecycleResult.NotActive;
+                if (previous is null)
+                {
+                    if (!host!.Plugins.RetryPluginRetirement(id)) return PluginLifecycleResult.NotActive;
+                    if (reload) host.Plugins.Load(id, owner!.RecaptureConfiguredPackage(id));
+                    return PluginLifecycleResult.Ok;
+                }
                 if (!reload)
                 {
                     host!.Plugins.Unload(id);

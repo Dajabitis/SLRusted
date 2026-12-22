@@ -1,17 +1,27 @@
 use super::super::{
-    GameApi, ServiceCallFn, ServiceDrainFn, gameplay, negotiated_service, object_exists,
-    object_handle, player_api_v1, player_get_health, player_handle, player_info, player_set_health,
-    player_view_api, private_point_light_api, service_call, service_drain, world_api,
+    GameApi, gameplay, negotiated_service, object_exists, object_handle, player_api_v1,
+    player_get_health, player_handle, player_info, player_set_health, player_view_api,
+    private_point_light_api, service_call, service_drain, world_api,
 };
-use slforge_inprocess::production::{
-    GameplayApiV1, PlayerApiV1, PlayerViewApiV1, PrivatePointLightApiV1, WorldApiV1,
+use slforge_host::game::{
+    GameplayApiV1, PlayerApiV1, PlayerViewApiV1, PrivatePointLightApiV1, ServiceCallFn,
+    ServiceDrainFn, WorldApiV1,
 };
 
 type NegotiatedCall = unsafe extern "C" fn(
-    *mut (), u32, u64, u64, u64, *const u8, i32, *mut u8, i32, *mut i32,
+    *mut (),
+    u32,
+    u64,
+    u64,
+    u64,
+    *const u8,
+    i32,
+    *mut u8,
+    i32,
+    *mut i32,
 ) -> i32;
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[repr(C)]
 pub(super) struct Capabilities {
@@ -21,6 +31,7 @@ pub(super) struct Capabilities {
     call: ServiceCallFn,
     drain: ServiceDrainFn,
     negotiated: NegotiatedCall,
+    register_policy: super::policies::Register,
     game: GameApi,
     player: PlayerApiV1,
     gameplay: GameplayApiV1,
@@ -38,6 +49,7 @@ impl Capabilities {
             call: service_call,
             drain: service_drain,
             negotiated: negotiated_service,
+            register_policy: super::policies::register,
             game: GameApi {
                 ctx: game,
                 player_info,

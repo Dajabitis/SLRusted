@@ -16,11 +16,11 @@ public sealed class GameHost
     }
 
     private GameHost(Func<PluginGeneration, Type, IPluginSession<Plugin>>? bind, NativeGameServices? native,
-        Action<string, string, long> recordCost, Action<string, string, Exception> recordFailure)
+        Action<string, string, long> recordCost, Action<string, string, Exception> recordFailure, bool fullRoutes = false)
     {
         nativeServices = native;
         // Capture configuration before plugin construction and keep it for this owner only.
-        Routes = native is null ? GameRouteOptions.None : CaptureRoutes();
+        Routes = native is null ? GameRouteOptions.None : fullRoutes ? GameRouteOptions.All : CaptureRoutes();
         Plugins = new PluginManager<Plugin>(bind ?? BindNativeSession);
         if (native?.HasEventInterestPublisher == true)
             EventInterest = new GameEventInterest(Plugins, native, recordFailure);
@@ -69,15 +69,19 @@ public sealed class GameHost
         Environment.GetEnvironmentVariable(variable) == "1" ? route : GameRouteOptions.None;
 
     private IPluginSession<Plugin> BindNativeSession(PluginGeneration generation, Type type) =>
-        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, managedServices);
+        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, managedServices, Policies);
 
     /// <summary>Bind the trusted provider's immutable table and opaque game token on its owner thread.</summary>
     /// <remarks>Reads end at RevokeNativeReads. An event-interest publisher lives until its event owner retires. Only this call needs the table bytes.</remarks>
     public static unsafe GameHost WithNativeReads(nint gameToken, void* table, nuint availableBytes,
-        Action<string, string, long> recordCost, Action<string, string, Exception> recordFailure)
+        Action<string, string, long> recordCost, Action<string, string, Exception> recordFailure) =>
+        WithNativeReads(gameToken, table, availableBytes, recordCost, recordFailure, fullRoutes: false);
+
+    internal static unsafe GameHost WithNativeReads(nint gameToken, void* table, nuint availableBytes,
+        Action<string, string, long> recordCost, Action<string, string, Exception> recordFailure, bool fullRoutes)
     {
         var native = new NativeGameServices(gameToken, table, availableBytes);
-        return new GameHost(null, native, recordCost, recordFailure);
+        return new GameHost(null, native, recordCost, recordFailure, fullRoutes);
     }
 
     /// <summary>Stop plugin reads before the native owner releases its services. Notifications remain separate.</summary>
@@ -90,4 +94,5 @@ public sealed class GameHost
     internal OwnerWorkPump OwnerWork { get; }
     internal GameCommandDispatcher Commands { get; }
     internal ManagedServiceRegistry ManagedServices => managedServices;
+    internal GamePolicyRegistry? Policies { get; set; }
 }

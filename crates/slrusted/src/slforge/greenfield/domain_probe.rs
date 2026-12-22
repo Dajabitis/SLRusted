@@ -37,7 +37,7 @@ impl Pair {
         assert_ne!(owner, game.addr() as isize);
         // SAFETY: the outer profile pins this test component and its trusted providers.
         let loader =
-            unsafe { slforge_inprocess::load_trusted_component(nethost, assembly, config) }
+            unsafe { slforge_host::hostfxr::load_trusted_component(nethost, assembly, config) }
                 .unwrap();
         let name = pdcstr!("SLForge.Greenfield.GameContracts.NativePairProbe, Host.GameContracts");
         let attach = loader

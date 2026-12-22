@@ -16,6 +16,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
     private readonly NativeGameServices? nativeServices;
     private readonly GameEventInterest? interest;
     private readonly ManagedServiceRegistry.Scope services;
+    private readonly GamePolicyRegistry? policies;
     private Plugin? plugin;
     private bool retirementStarted;
     private bool managedCleanupFinished;
@@ -26,13 +27,14 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
     private bool enabled;
 
     private ManagedNotificationSession(PluginGeneration owner, Type entryType, NativeGameServices? nativeServices,
-        GameEventInterest? interest, ManagedServiceRegistry registry)
+        GameEventInterest? interest, ManagedServiceRegistry registry, GamePolicyRegistry? policies)
     {
         this.interest = interest;
         this.owner = owner;
         this.entryType = entryType;
         this.nativeServices = nativeServices;
         services = registry.Bind(owner);
+        this.policies = policies;
     }
 
     public bool IsRetired => managedCleanupFinished && (!interestNeedsRetry || interest!.IsSynchronized);
@@ -41,12 +43,13 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
         Bind(generation, entryType, null, null, new ManagedServiceRegistry());
 
     internal static IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType,
-        NativeGameServices? nativeServices, GameEventInterest? interest, ManagedServiceRegistry registry)
+        NativeGameServices? nativeServices, GameEventInterest? interest, ManagedServiceRegistry registry,
+        GamePolicyRegistry? policies = null)
     {
         if (!typeof(Plugin).IsAssignableFrom(entryType) || entryType.IsAbstract ||
             entryType.ContainsGenericParameters || entryType.GetConstructor(Type.EmptyTypes) is null)
             throw new InvalidDataException("A concrete SDK plugin with a public parameterless constructor is required.");
-        return new ManagedNotificationSession(generation, entryType, nativeServices, interest, registry);
+        return new ManagedNotificationSession(generation, entryType, nativeServices, interest, registry, policies);
     }
 
     public Plugin Enable()
@@ -70,9 +73,14 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
             interest?.BeginEnable(plugin);
             enteredEnable = true;
             services.Registering = true;
-            try { plugin.OnEnabled(); }
+            try
+            {
+                if (policies is null) plugin.OnEnabled();
+                else policies.Enable(owner, plugin);
+            }
             finally { services.Registering = false; }
             interest?.FinishEnable(plugin);
+            policies?.SetActive(owner, true);
             services.Active = true;
             enabled = true;
             return plugin;
@@ -89,6 +97,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
         }
         retirementStarted = true;
         services.Retire();
+        policies?.SetActive(owner, false);
         Exception? interestFailure = null;
         Exception? shutdownFailure = null;
         if (plugin is not null && interest is not null)
@@ -104,6 +113,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
         try
         {
             SlForgeNative.SubscriptionTag = owner;
+            SceneObject.Retire(owner);
             if (plugin is not null)
             {
                 plugin.OwnerWork.Stop();
@@ -143,7 +153,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
         try
         {
             SlForgeNative.SubscriptionTag = owner;
-            SceneObject.Retire(owner);
+            policies?.Retire(owner);
             NegotiatedService.RetireScope(owner);
             SlForgeNative.RemoveHandlersTagged(owner);
             if (plugin is not null)

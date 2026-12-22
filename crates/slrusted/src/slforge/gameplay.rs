@@ -3,7 +3,7 @@
 use super::{GameApiContext, copy_player_buffer, resolve_player_v1, with_player_api};
 use sl_game::respawn::Wave;
 use sl_net::server::RELIABLE;
-use slforge_inprocess::production::{
+use slforge_host::game::{
     CenterOfMassV1, CombatStatsV1, FirearmStateV1, GameplayApiV1, Handle,
     HitboxStateV1, PLAYER_API_MAX_ENTRIES, PlayerHitV1, RaycastHitV1, RoomStateV1,
     RoundStateV1, ToyStateV1, WarheadStateV1, WaveStateV1,
@@ -1849,7 +1849,7 @@ pub(super) fn table() -> GameplayApiV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use slforge_inprocess::production::{DoorStateV1, PickupStateV1};
+    use slforge_host::game::{DoorStateV1, PickupStateV1};
 
     #[test]
     fn gameplay_layouts_and_null_context() {

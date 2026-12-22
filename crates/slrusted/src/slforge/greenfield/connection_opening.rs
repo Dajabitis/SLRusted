@@ -2,7 +2,7 @@
 use super::wire::{ConnectionOpeningInput, ConnectionOpeningProposal, DecisionStatus, Events};
 use core::ffi::c_void;
 use sl_plugin_api::{Cancellable, ConnectionOpening, EventBus, SubscriptionId};
-use slforge_inprocess::production::OwnerCallbacks;
+use slforge_host::callbacks::OwnerCallbacks;
 use std::sync::{Arc, Weak};
 
 #[cfg(test)]

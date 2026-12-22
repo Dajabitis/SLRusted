@@ -4,7 +4,7 @@ use sl_plugin_api::{
     EventBus, PluginCommandAttempt, StickyCommandClaim, StickyCommandError, StickyCommandOffer,
     SubscriptionId,
 };
-use slforge_inprocess::production::OwnerCallbacks;
+use slforge_host::callbacks::OwnerCallbacks;
 use std::num::NonZeroU64;
 use std::sync::{Arc, Weak};
 
@@ -64,7 +64,7 @@ pub(super) fn subscribe_command_endpoint<T: ManagedCommandEndpoint>(
 mod tests {
     use super::*;
     use sl_plugin_api::PluginCommandQuery;
-    use slforge_inprocess::production::OwnedCallbacks;
+    use slforge_host::callbacks::OwnedCallbacks;
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -287,7 +287,7 @@ impl ManagedCommandEndpoint for WireCommandEndpoint {
 /// Private owned snapshot; not a wire declaration and not a public Player facade.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CommandSenderSnapshot {
-    pub(super) handle: slforge_inprocess::production::Handle,
+    pub(super) handle: slforge_host::game::Handle,
     pub(super) net_id: u32,
     pub(super) player_id: i32,
     pub(super) incarnation: u64,
@@ -323,7 +323,7 @@ pub(super) fn with_command_sender(
         let Some(generation) = api.handles.player(id, net_id) else {
             return 2;
         };
-        let handle = slforge_inprocess::production::Handle { id, generation };
+        let handle = slforge_host::game::Handle { id, generation };
         if super::super::resolve_player_v1(api, handle) != Some(connection) {
             return 2;
         }

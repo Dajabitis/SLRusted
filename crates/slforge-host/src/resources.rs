@@ -12,7 +12,7 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::thread::ThreadId;
 
-use crate::production::Handle;
+use crate::game::Handle;
 
 /// Authoritative resources that a plugin may declare. This is not a new state copy: it is the
 /// set of Rust-owned resources that the integrator must gate at the corresponding call sites.

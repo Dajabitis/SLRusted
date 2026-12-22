@@ -16,6 +16,7 @@ public static unsafe partial class GameIngress
         public nuint ScopeBytes;
         public void* Capabilities;
         public nuint CapabilityBytes;
+        public ulong FullRoutes;
     }
 
     /// <summary>Start a distinct managed host from the native installation's bounded UTF-8 scope inventory.</summary>
@@ -31,7 +32,7 @@ public static unsafe partial class GameIngress
             inputAddress == null || inputBytes != (nuint)sizeof(StartupInputs))
             return (int)GameOwnerStatus.InvalidOutput;
         var inputs = *(StartupInputs*)inputAddress;
-        if (inputs.Scopes == null || inputs.ScopeBytes is 0 or > ManagedPackageBatch.MaxScopeBytes)
+        if (inputs.Scopes == null || inputs.ScopeBytes is 0 or > ManagedPackageBatch.MaxScopeBytes || inputs.FullRoutes > 1)
             return (int)GameOwnerStatus.InvalidOutput;
         // A replay of Start must never clean up the already-live owner with that token.
         if (ManagedEventOwner.Lookup(eventToken, out _) != GameOwnerStatus.UnknownOwner)
@@ -46,9 +47,13 @@ public static unsafe partial class GameIngress
             var batch = ManagedPackageBatch.CaptureConfiguredForReload(scopes, typeof(Plugin));
             var costs = new NativePluginCost();
             host = GameHost.WithNativeReads(gameToken, services, serviceBytes, costs.Record,
-                static (id, operation, error) => LogError($"plugin '{id}', {operation}", error));
+                static (id, operation, error) => LogError($"plugin '{id}', {operation}", error),
+                inputs.FullRoutes == 1);
             if (inputs.Capabilities != null || inputs.CapabilityBytes != 0)
+            {
                 lease = InstalledCapabilities.Bind(gameToken, inputs.Capabilities, inputs.CapabilityBytes);
+                host.Policies = lease.Policies;
+            }
             reservation = ManagedEventOwner.BeginStart(eventToken, host, costs, lease);
             var (refused, recapture) = batch.Activate(host.Plugins);
             foreach (var item in refused)

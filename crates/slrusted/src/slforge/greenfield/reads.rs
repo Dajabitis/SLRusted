@@ -2,7 +2,7 @@ use super::super::{resolve_player_v1, with_player_api};
 pub(super) use super::roster::list_players as list_player_roster;
 use super::wire::{EntityHandle, ReadStatus, Vec3f};
 use core::ffi::c_void;
-use slforge_inprocess::production::Handle;
+use slforge_host::game::Handle;
 
 pub(super) unsafe extern "C" fn try_get_effective_view_position(
     context: *mut c_void,

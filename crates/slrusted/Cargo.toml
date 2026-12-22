@@ -32,15 +32,15 @@ sl-world = { path = "../sl-world" }
 sl-metrics = { path = "../sl-metrics" }
 sl-plugin-api = { path = "../sl-plugin-api" }
 sl-telemetry = { path = "../sl-telemetry" }
-slforge-inprocess = { path = "../slforge-inprocess" }
+slforge-host = { path = "../slforge-host" }
 slforge-modules = { path = "../slforge-modules" }
 
 [target.'cfg(unix)'.dependencies]
 signal-hook = "0.3"
 
 [features]
-default = []
-greenfield-game-interop = ["dep:netcorehost", "slforge-inprocess/greenfield-game-interop"]
+default = ["greenfield-game-interop"]
+greenfield-game-interop = ["dep:netcorehost"]
 # Opt-in while owner assistance and cost-based admission await isolated acceptance.
 round4-runtime-experiment = []
 round4-pool-experiment = ["sl-worker-pool/round4-runtime-experiment"]
@@ -60,3 +60,6 @@ profiling = [
     "sl-plugin-api/profiling",
 ]
 network-thread-experiment = ["sl-net/network-thread-experiment"]
+
+[dev-dependencies]
+slforge-inprocess = { path = "../slforge-inprocess" }

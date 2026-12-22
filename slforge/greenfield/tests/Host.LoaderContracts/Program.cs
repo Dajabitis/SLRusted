@@ -191,6 +191,9 @@ internal static class Program
             released.Count == 0 && loader.HasPendingRetirements, "A stop retry repeated shutdown or released an unacknowledged context.");
 
         consumer.AllowCleanup = true;
+        Require(loader.RetryPluginRetirement("consumer"), "The operator could not finish pending cleanup.");
+        Require(!loader.RetryPluginRetirement("consumer") && provider.Retires == 0,
+            "The operator retried an already released generation or retired its provider.");
         loader.StopAll();
         Require(consumer.Shutdowns == 1 && consumer.Retries == 2 && provider.Retires == 1 &&
             released.SequenceEqual(["consumer", "provider"]) && !loader.HasPendingRetirements,

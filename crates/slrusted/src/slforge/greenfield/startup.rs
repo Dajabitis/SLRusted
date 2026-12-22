@@ -4,8 +4,9 @@ use core::ffi::c_void;
 use netcorehost::{hostfxr::{AssemblyDelegateLoader, GetManagedFunctionError, ManagedFunction}, pdcstr};
 use sl_config::slforge::ManagedScope;
 use sl_plugin_api::{EventBus, SubscriptionId};
-use slforge_inprocess::cost::{self, CostRegistry, CostSnapshot};
-use slforge_inprocess::production::{CostSinkFn, ManagedServiceCallArgs, OwnedCallbacks, OwnerCallbacks};
+use slforge_host::cost::{self, CostRegistry, CostSnapshot};
+use slforge_host::callbacks::{OwnedCallbacks, OwnerCallbacks};
+use slforge_host::{cost::CostSinkFn, game::ManagedServiceCallArgs};
 use std::mem::size_of;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -26,6 +27,7 @@ struct StartupInputs {
     scope_bytes: usize,
     capabilities: *const Capabilities,
     capability_bytes: usize,
+    full_routes: u64,
 }
 
 // Matches PluginLifecycleResult in the managed lifecycle ingress.
@@ -110,7 +112,7 @@ impl ManagedRuntime {
         }
         // SAFETY: this is the explicitly configured trusted assembly. No named backend is consulted.
         let loader = unsafe {
-            slforge_inprocess::load_trusted_component(nethost, assembly, &config)
+            slforge_host::hostfxr::load_trusted_component(nethost, assembly, &config)
         }?;
         let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
         let start = loader.get_function_with_unmanaged_callers_only::<Start>(name, pdcstr!("StartGameHostV2"))
@@ -162,9 +164,13 @@ impl ManagedRuntime {
 
     pub(in crate::slforge) fn service_endpoint(&self) -> ManagedServiceEndpoint {
         ManagedServiceEndpoint {
-            token: self.events.token().addr() as isize,
+            token: self.event_owner_id(),
             call: *self.call_service,
         }
+    }
+
+    pub(in crate::slforge) fn event_owner_id(&self) -> isize {
+        self.events.token().addr() as isize
     }
 
     pub(in crate::slforge) fn start(
@@ -186,73 +192,44 @@ impl ManagedRuntime {
             }
             scope.embedded_root = scope.embedded_root.as_deref().map(absolute_scope).transpose()?;
         }
-        let generator_requested = std::env::var_os("SLFORGE_PRIVATE_GENERATOR_COHORT")
-            .is_some_and(|value| value == "1");
-        let facility_requested = std::env::var_os("SLFORGE_PRIVATE_FACILITY_COHORT")
-            .is_some_and(|value| value == "1");
-        let damage_requested = std::env::var_os("SLFORGE_PRIVATE_BEFORE_DAMAGE").is_some_and(|value| value == "1");
-        let round_requested = std::env::var_os("SLFORGE_PRIVATE_ROUND_COHORT")
-            .is_some_and(|value| value == "1");
-        let arrival_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_ARRIVAL")
-            .is_some_and(|value| value == "1");
-        let facility_props_post_requested = std::env::var_os("SLFORGE_PRIVATE_FACILITY_PROPS_POST")
-            .is_some_and(|value| value == "1");
-        let scp049_resurrection_post_requested = std::env::var_os("SLFORGE_PRIVATE_SCP049_RESURRECTION_POST")
-            .is_some_and(|value| value == "1");
-        let scp914_item_outcome_requested = std::env::var_os("SLFORGE_PRIVATE_SCP914_ITEM_OUTCOME")
-            .is_some_and(|value| value == "1");
-        let scp914_requested = std::env::var_os("SLFORGE_PRIVATE_SCP914_POST")
-            .is_some_and(|value| value == "1");
-        let voice_observations_requested = std::env::var_os("SLFORGE_PRIVATE_VOICE_OBSERVATIONS")
-            .is_some_and(|value| value == "1");
-        let firearm_fire_requested = std::env::var_os("SLFORGE_PRIVATE_FIREARM_FIRE_POST")
-            .is_some_and(|value| value == "1");
-        let thrown_grenade_requested = std::env::var_os("SLFORGE_PRIVATE_THROWN_GRENADE_POST")
-            .is_some_and(|value| value == "1");
-        let local_observations_requested = std::env::var_os("SLFORGE_PRIVATE_LOCAL_OBSERVATIONS_POST")
-            .is_some_and(|value| value == "1");
-        let round_observations_requested = std::env::var_os("SLFORGE_PRIVATE_ROUND_OBSERVATIONS")
-            .is_some_and(|value| value == "1");
-        let player_transitions_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_TRANSITIONS")
-            .is_some_and(|value| value == "1");
-        let session_observations_requested = std::env::var_os("SLFORGE_PRIVATE_SESSION_OBSERVATIONS")
-            .is_some_and(|value| value == "1");
-        let player_leaving_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_LEAVING")
-            .is_some_and(|value| value == "1");
-        let connection_state_post_requested = std::env::var_os("SLFORGE_PRIVATE_CONNECTION_STATE_POST")
-            .is_some_and(|value| value == "1");
-        let stock_effect_state_requested = std::env::var_os("SLFORGE_PRIVATE_STOCK_EFFECT_STATE")
-            .is_some_and(|value| value == "1");
-        let handcuff_post_requested = std::env::var_os("SLFORGE_PRIVATE_HANDCUFF_POST")
-            .is_some_and(|value| value == "1");
-        let intercom_post_requested = std::env::var_os("SLFORGE_PRIVATE_INTERCOM_POST")
-            .is_some_and(|value| value == "1");
-        let warhead_post_requested = std::env::var_os("SLFORGE_PRIVATE_WARHEAD_POST")
-            .is_some_and(|value| value == "1");
-        let item_use_completed_requested = std::env::var_os("SLFORGE_PRIVATE_ITEM_USE_COMPLETED")
-            .is_some_and(|value| value == "1");
-        let custom_effect_tick_requested = std::env::var_os("SLFORGE_PRIVATE_CUSTOM_EFFECT_TICK")
-            .is_some_and(|value| value == "1");
-        let custom_effect_post_requested = std::env::var_os("SLFORGE_PRIVATE_CUSTOM_EFFECT_POST")
-            .is_some_and(|value| value == "1");
-        let inventory_state_requested = std::env::var_os("SLFORGE_PRIVATE_INVENTORY_STATE_POST")
-            .is_some_and(|value| value == "1");
-        let item_lifecycle_requested = std::env::var_os("SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST")
-            .is_some_and(|value| value == "1");
-        let pocket_requested = std::env::var_os("SLFORGE_PRIVATE_POCKET_POST")
-            .is_some_and(|value| value == "1");
-        let opening_requested = std::env::var_os("SLFORGE_PRIVATE_CONNECTION_OPENING")
-            .is_some_and(|value| value == "1");
-        let custom_effect_requested = std::env::var_os("SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT")
-            .is_some_and(|value| value == "1");
-        let cassie_radio_post_requested = std::env::var_os("SLFORGE_PRIVATE_CASSIE_RADIO_POST")
-            .is_some_and(|value| value == "1");
-        let stock_item_post_requested = std::env::var_os("SLFORGE_PRIVATE_STOCK_ITEM_POST")
-            .is_some_and(|value| value == "1");
-        let role_change_requested = std::env::var_os("SLFORGE_PRIVATE_BEFORE_ROLE_CHANGE")
-            .is_some_and(|value| value == "1");
-        let player_outcome_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_OUTCOME_POST")
-            .is_some_and(|value| value == "1");
+        // Fixture processes can exercise individual absent and partial offers.
+        let full_routes = !cfg!(test)
+            || std::env::var_os("SLFORGE_TEST_FULL_GREENFIELD").is_some_and(|value| value == "1");
+        let route_enabled = |flag| full_routes || std::env::var_os(flag).is_some_and(|value| value == "1");
+        let generator_requested = route_enabled("SLFORGE_PRIVATE_GENERATOR_COHORT");
+        let facility_requested = route_enabled("SLFORGE_PRIVATE_FACILITY_COHORT");
+        let damage_requested = route_enabled("SLFORGE_PRIVATE_BEFORE_DAMAGE");
+        let round_requested = route_enabled("SLFORGE_PRIVATE_ROUND_COHORT");
+        let arrival_requested = route_enabled("SLFORGE_PRIVATE_PLAYER_ARRIVAL");
+        let facility_props_post_requested = route_enabled("SLFORGE_PRIVATE_FACILITY_PROPS_POST");
+        let scp049_resurrection_post_requested = route_enabled("SLFORGE_PRIVATE_SCP049_RESURRECTION_POST");
+        let scp914_item_outcome_requested = route_enabled("SLFORGE_PRIVATE_SCP914_ITEM_OUTCOME");
+        let scp914_requested = route_enabled("SLFORGE_PRIVATE_SCP914_POST");
+        let voice_observations_requested = route_enabled("SLFORGE_PRIVATE_VOICE_OBSERVATIONS");
+        let firearm_fire_requested = route_enabled("SLFORGE_PRIVATE_FIREARM_FIRE_POST");
+        let thrown_grenade_requested = route_enabled("SLFORGE_PRIVATE_THROWN_GRENADE_POST");
+        let local_observations_requested = route_enabled("SLFORGE_PRIVATE_LOCAL_OBSERVATIONS_POST");
+        let round_observations_requested = route_enabled("SLFORGE_PRIVATE_ROUND_OBSERVATIONS");
+        let player_transitions_requested = route_enabled("SLFORGE_PRIVATE_PLAYER_TRANSITIONS");
+        let session_observations_requested = route_enabled("SLFORGE_PRIVATE_SESSION_OBSERVATIONS");
+        let player_leaving_requested = route_enabled("SLFORGE_PRIVATE_PLAYER_LEAVING");
+        let connection_state_post_requested = route_enabled("SLFORGE_PRIVATE_CONNECTION_STATE_POST");
+        let stock_effect_state_requested = route_enabled("SLFORGE_PRIVATE_STOCK_EFFECT_STATE");
+        let handcuff_post_requested = route_enabled("SLFORGE_PRIVATE_HANDCUFF_POST");
+        let intercom_post_requested = route_enabled("SLFORGE_PRIVATE_INTERCOM_POST");
+        let warhead_post_requested = route_enabled("SLFORGE_PRIVATE_WARHEAD_POST");
+        let item_use_completed_requested = route_enabled("SLFORGE_PRIVATE_ITEM_USE_COMPLETED");
+        let custom_effect_tick_requested = route_enabled("SLFORGE_PRIVATE_CUSTOM_EFFECT_TICK");
+        let custom_effect_post_requested = route_enabled("SLFORGE_PRIVATE_CUSTOM_EFFECT_POST");
+        let inventory_state_requested = route_enabled("SLFORGE_PRIVATE_INVENTORY_STATE_POST");
+        let item_lifecycle_requested = route_enabled("SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST");
+        let pocket_requested = route_enabled("SLFORGE_PRIVATE_POCKET_POST");
+        let opening_requested = route_enabled("SLFORGE_PRIVATE_CONNECTION_OPENING");
+        let custom_effect_requested = route_enabled("SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT");
+        let cassie_radio_post_requested = route_enabled("SLFORGE_PRIVATE_CASSIE_RADIO_POST");
+        let stock_item_post_requested = route_enabled("SLFORGE_PRIVATE_STOCK_ITEM_POST");
+        let role_change_requested = route_enabled("SLFORGE_PRIVATE_BEFORE_ROLE_CHANGE");
+        let player_outcome_requested = route_enabled("SLFORGE_PRIVATE_PLAYER_OUTCOME_POST");
         let inventory = serde_json::to_vec(&scopes).map_err(|error| error.to_string())?;
         if inventory.len() > 64 * 1024 {
             return Err("managed scope inventory exceeds 64 KiB".into());
@@ -265,6 +242,7 @@ impl ManagedRuntime {
             scope_bytes: inventory.len(),
             capabilities: &capabilities,
             capability_bytes: size_of::<Capabilities>(),
+            full_routes: u64::from(full_routes),
         };
         // SAFETY: the managed entry copies the bounded tables/scopes; opaque IDs are never dereferenced.
         let status = unsafe { (self.start)(id, game.addr() as isize, (&raw const services).cast(),
@@ -401,7 +379,7 @@ impl ManagedRuntime {
         let lifetime = Arc::new(());
         let scope = Arc::downgrade(&lifetime);
         self.lifetime = Some(lifetime);
-        if std::env::var("SLFORGE_PRIVATE_GREENFIELD_COMMANDS").as_deref() == Ok("1") {
+        if route_enabled("SLFORGE_PRIVATE_GREENFIELD_COMMANDS") {
             type GetCommands = unsafe extern "system" fn(isize, *mut c_void, usize) -> i32;
             let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
             let get = self.loader.get_function_with_unmanaged_callers_only::<GetCommands>(
@@ -638,6 +616,12 @@ impl ManagedRuntime {
             }?;
             self.routes.push(route);
         }
+        if full_routes && !self.sealed_empty_roster {
+            let count = self.routes.len() - usize::from(self.command_endpoint.is_some());
+            if count != 82 {
+                return Err(format!("expected 82 Greenfield event routes, registered {count}"));
+            }
+        }
         self.bound = Some(events);
         Ok(())
     }
@@ -665,17 +649,12 @@ impl ManagedRuntime {
         self.bound.as_ref().map(|table| (table.bytes, table.before_role_change.is_some()))
     }
 
-    pub(in crate::slforge) fn routes_label(&self) -> &'static str {
-        let drop_advertised = self.bound.as_ref().is_some_and(|table| table.item_dropped.is_some());
-        match (self.sealed_empty_roster, self.flush_interest.is_some(), drop_advertised) {
-            (false, true, true) => "ADS, ItemPickedUp, ItemDropped and PlayerHealed",
-            (false, false, true) => "ADS, ItemPickedUp and ItemDropped",
-            (false, true, false) => "ADS, ItemPickedUp and PlayerHealed",
-            (false, false, false) => "ADS and ItemPickedUp",
-            (true, true, true) => "PlayerHealed (ADS native-only: sealed empty roster; ItemPickedUp native-only; ItemDropped native-only)",
-            (true, false, true) => "none (ADS native-only: sealed empty roster; ItemPickedUp native-only; ItemDropped native-only)",
-            (true, true, false) => "PlayerHealed (ADS native-only: sealed empty roster; ItemPickedUp native-only)",
-            (true, false, false) => "none (ADS native-only: sealed empty roster; ItemPickedUp native-only)",
+    pub(in crate::slforge) fn routes_label(&self) -> String {
+        let count = self.routes.len() - usize::from(self.command_endpoint.is_some());
+        if self.sealed_empty_roster {
+            format!("{count} registered, empty roster sealed")
+        } else {
+            format!("{count} registered")
         }
     }
 
@@ -760,6 +739,7 @@ impl ManagedRuntime {
             self.routes.clear();
         }
         self.bound = None;
+        self.command_endpoint = None;
     }
 
     pub(in crate::slforge) fn stop(&mut self, bus: Option<&mut EventBus>) -> Result<bool, String> {
