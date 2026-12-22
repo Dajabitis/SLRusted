@@ -20,7 +20,10 @@ POLICY = 3
 STAGE_TIMEOUT_SECONDS = 180
 INVENTORY_PIN = "806784f116f23433e70e079418ac9c6216af2b4dbf5f7b1cf153b91d052ebd2e"
 VERSION_PIN = "455cd12d4d53b10cf619a8ec1b5c3de724248ebfcc2a2658cce619ca4adea340"
-METADATA_PIN = "e49ba988ffaa392d473b5e7b02056edc9c1f5f8a632867b84ce1dd3fe461f580"
+QUALIFIED_METADATA_SHA256 = frozenset({
+    "e49ba988ffaa392d473b5e7b02056edc9c1f5f8a632867b84ce1dd3fe461f580",  # original nine enums
+    "2f3b0cfd1db8c1d371ec5edf4dec6d497d74bf34c9f984d96999b1198a863ecb",  # plus CandyKindID
+})
 VERSION = "15.0.0-public-beta-2-78f82a89"
 BUILD = 27538155
 GIB = 1024 ** 3
@@ -147,7 +150,8 @@ def verify_reference(root: Path) -> dict:
 def verify_metadata(path: Path) -> str:
     path = full_path(path)
     plain(path)
-    if digest(path) != METADATA_PIN:
+    actual = digest(path)
+    if actual not in QUALIFIED_METADATA_SHA256:
         raise ValueError("ordinary metadata prerequisite not qualified")
     value = read_json(path)
     if (value.get("game_version"), value.get("steam_build_id"), value.get("complete_runtime"),
@@ -157,7 +161,7 @@ def verify_metadata(path: Path) -> str:
     roles = [enum for enum in value["enums"] if enum["name"] == "PlayerRoles.RoleTypeId"]
     if len(roles) != 1 or len(roles[0]["values"]) != 33:
         raise ValueError("ordinary role enum unavailable")
-    return METADATA_PIN
+    return actual
 
 
 def tool_pins() -> dict:

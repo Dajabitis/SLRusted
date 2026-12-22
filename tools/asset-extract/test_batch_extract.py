@@ -9,7 +9,7 @@ import subprocess
 
 from batch_extract import (
     POLICY, Stage, compare_records, key_for, open_cache, output_hashes, read_json, validate, write_receipt,
-    digest, run_stage,
+    digest, run_stage, verify_metadata, VERSION, BUILD, INVENTORY_PIN,
 )
 
 
@@ -17,6 +17,23 @@ class BatchTests(unittest.TestCase):
     def setUp(self):
         self.stage = Stage("example", "records.json", "rows", 2, ("name",), ("value",))
         self.rows = {"rows": [{"name": "a", "value": 1}, {"name": "b", "value": 2}]}
+
+    def test_roles_metadata_uses_exact_qualified_input_digest(self):
+        value = {"game_version": VERSION, "steam_build_id": BUILD, "complete_runtime": False,
+                 "source_inventory_sha256": INVENTORY_PIN.upper(), "unavailable": [],
+                 "enums": [{"name": "PlayerRoles.RoleTypeId", "values": list(range(33))}]}
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "ordinary-gameplay-metadata.json"
+            first = json.dumps(value)
+            second = first + "\n"
+            pins = {hashlib.sha256(text.encode()).hexdigest() for text in (first, second)}
+            with patch("batch_extract.QUALIFIED_METADATA_SHA256", pins):
+                for text in (first, second):
+                    path.write_bytes(text.encode())
+                    self.assertEqual(verify_metadata(path), digest(path))
+                path.write_bytes((second + "\n").encode())
+                with self.assertRaisesRegex(ValueError, "not qualified"):
+                    verify_metadata(path)
 
     def test_key_order_and_dependency_changes(self):
         first = {"source": {"a": "x", "b": "y"}, "scope": "one"}
