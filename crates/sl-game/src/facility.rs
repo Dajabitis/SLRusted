@@ -307,35 +307,45 @@ impl FacilityObjects {
         self.flicker_lights(schema, world, &ids, seconds)
     }
 
-    /// `RoomLightController.ServerFlickerLights` for every light of `room`, with the duration
-    /// picked from each controller's current `LightsEnabled` (`Scp2176Projectile.ServerShatter`).
+    /// PB2 gameplay flicker skips protected controllers. A missing disabled duration leaves
+    /// existing dark controllers untouched; direct room lighting operations are separate.
     pub fn flicker_room_lights(
         &mut self,
         schema: &Schema,
         world: &mut World,
         room: usize,
         enabled_seconds: f32,
-        disabled_seconds: f32,
+        disabled_seconds: Option<f32>,
     ) -> usize {
-        if !enabled_seconds.is_finite() || !disabled_seconds.is_finite() {
+        if !enabled_seconds.is_finite() || disabled_seconds.is_some_and(|s| !s.is_finite()) {
             return 0;
         }
         let ids: Vec<u32> = self
             .objects
             .iter()
             .filter(|(_, o)| {
-                o.room == Some(room) && o.template.behaviour_index("RoomLightController").is_some()
+                o.room == Some(room)
+                    && o.template
+                        .behaviour_index("RoomLightController")
+                        .is_some_and(|index| {
+                            o.template.behaviours[index]
+                                .settings
+                                .get("<PreventBlackouts>k__BackingField")
+                                .is_none_or(|value| value.as_bool() == Some(false))
+                        })
             })
             .map(|(&id, _)| id)
             .collect();
         let mut count = 0;
         for id in ids {
             let seconds = if self.lights_enabled(world, id) {
-                enabled_seconds
+                Some(enabled_seconds)
             } else {
                 disabled_seconds
             };
-            count += self.flicker_lights(schema, world, &[id], seconds);
+            if let Some(seconds) = seconds {
+                count += self.flicker_lights(schema, world, &[id], seconds);
+            }
         }
         count
     }

@@ -442,7 +442,7 @@ impl Session {
                 world,
                 room,
                 microhid::EXPLOSION_BLACKOUT,
-                microhid::EXPLOSION_BLACKOUT,
+                None,
             );
         }
         // The owner takes 125 disintegrating damage.

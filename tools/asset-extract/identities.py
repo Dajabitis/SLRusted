@@ -154,6 +154,13 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                     "Christmas.Scp2536.Scp2536Controller": ("_minDistanceSqr", "_maxDistanceSqr"),
                 }.get(script, ())
                 entry["settings"] = {key: _jsonable(tree[key]) for key in keys if key in tree}
+                if script == "RoomLightController":
+                    key = "<PreventBlackouts>k__BackingField"
+                    if key in tree:
+                        value = tree[key]
+                        if type(value) not in (bool, int) or value not in (0, 1):
+                            raise ValueError(f"Invalid RoomLightController {key}: {value!r}")
+                        entry["settings"][key] = bool(value)
                 if script == ALARM_SYNC and path == root_go.m_Name:
                     entry["settings"].update(_alarm_trigger_settings(ex, go))
                 if script == "AmbientSoundPlayer":

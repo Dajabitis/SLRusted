@@ -109,11 +109,11 @@ fn scp2176_shatter_flicker_restores_already_disabled_lights_after_disable_time()
     // The shatter's per-room flicker calls: 13 s is the extracted
     // `LockdownDuration`, 0.1 s the native disabled-branch disable time.
     assert_eq!(
-        objects.flicker_room_lights(&schema, &mut world, 0, 13.0, 0.1),
+        objects.flicker_room_lights(&schema, &mut world, 0, 13.0, Some(0.1)),
         1
     );
     assert_eq!(
-        objects.flicker_room_lights(&schema, &mut world, 1, 13.0, 0.1),
+        objects.flicker_room_lights(&schema, &mut world, 1, 13.0, Some(0.1)),
         1
     );
 
@@ -130,6 +130,116 @@ fn scp2176_shatter_flicker_restores_already_disabled_lights_after_disable_time()
 
     objects.update(&schema, &mut world, 13.0);
     assert!(enabled(&world, ids[1], &template));
+}
+
+fn synthetic_light(protected: Option<bool>) -> ObjectTemplate {
+    let settings = protected
+        .map(|value| [("<PreventBlackouts>k__BackingField".into(), json!(value))].into())
+        .unwrap_or_default();
+    ObjectTemplate {
+        scene_id: 0,
+        asset_id: 1,
+        server_only: false,
+        object: "RoomLights".into(),
+        local_scale: [1.0; 3],
+        local_position: [0.0; 3],
+        local_rotation: [0.0, 0.0, 0.0, 1.0],
+        net_id_waypoint: false,
+        colliders: Vec::new(),
+        behaviours: vec![sl_proto::templates::BehaviourTemplate {
+            script: "RoomLightController".into(),
+            path: "RoomLights".into(),
+            enabled: true,
+            state: ComponentState::new(SyncVars::new(vec![1], vec![vec![1]]), 0),
+            custom_serialize: None,
+            unset: Vec::new(),
+            sync_vars: vec![("LightsEnabled".into(), "System.Boolean".into())],
+            effects: Vec::new(),
+            settings,
+            door: None,
+            blast: None,
+            elevator: None,
+            airlock: None,
+            decontamination: Vec::new(),
+        }],
+    }
+}
+
+#[test]
+fn pb2_gameplay_flicker_preserves_protected_lights_and_disabled_timer() {
+    let schema = serde_json::from_value::<Schema>(json!({
+        "messages": [], "behaviours": [], "generated_writers": {},
+        "writers": {"System.Boolean": "Mirror.NetworkWriterExtensions::WriteBool"}
+    }))
+    .unwrap();
+    let normal = synthetic_light(Some(false));
+    let protected = synthetic_light(Some(true));
+    let legacy = synthetic_light(None);
+    let mut world = World::new();
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut objects = FacilityObjects::default();
+    let mut ids = Vec::new();
+    for (room, template) in [
+        (0, &normal),
+        (0, &protected),
+        (0, &legacy),
+        (1, &normal),
+        (1, &protected),
+    ] {
+        let id = world.spawn(&mut server, objects::instantiate(template), None, 0.0);
+        objects.add(
+            id,
+            template,
+            [0.0; 3],
+            [0.0, 0.0, 0.0, 1.0],
+            Some(room),
+            &schema,
+            &mut world,
+        );
+        ids.push(id);
+    }
+    let [ordinary, protected, legacy, dark, protected_dark] = ids[..] else {
+        panic!("expected five lights");
+    };
+    // SCP-2176 affects normal and legacy controllers but not protected ones.
+    assert_eq!(
+        objects.flicker_room_lights(&schema, &mut world, 0, 13.0, Some(0.1)),
+        2
+    );
+    assert!(!objects.lights_enabled(&world, ordinary));
+    assert!(objects.lights_enabled(&world, protected));
+    assert!(!objects.lights_enabled(&world, legacy));
+    objects.update(&schema, &mut world, 13.0);
+    assert!(objects.lights_enabled(&world, ordinary));
+    assert!(objects.lights_enabled(&world, legacy));
+
+    // Direct room control can affect even protected lights, as in the stock API.
+    assert_eq!(objects.blackout(&schema, &mut world, Some(1), 5.0), 2);
+    // MicroHID skips already disabled controllers and leaves their timers intact.
+    assert_eq!(
+        objects.flicker_room_lights(&schema, &mut world, 1, 1.0, None),
+        0
+    );
+    assert_eq!(
+        objects.flicker_room_lights(&schema, &mut world, 0, 1.0, None),
+        2
+    );
+    assert!(objects.lights_enabled(&world, protected));
+    objects.update(&schema, &mut world, 1.1);
+    assert!(objects.lights_enabled(&world, ordinary));
+    assert!(!objects.lights_enabled(&world, dark));
+    assert!(!objects.lights_enabled(&world, protected_dark));
+
+    // SCP-2176 still shortens the normal disabled timer; the protected one remains dark.
+    assert_eq!(
+        objects.flicker_room_lights(&schema, &mut world, 1, 12.0, Some(0.1)),
+        1
+    );
+    objects.update(&schema, &mut world, 0.11);
+    assert!(objects.lights_enabled(&world, dark));
+    assert!(!objects.lights_enabled(&world, protected_dark));
+    assert_eq!(objects.blackout(&schema, &mut world, Some(1), 0.0), 2);
+    assert!(objects.lights_enabled(&world, protected_dark));
 }
 
 #[test]
