@@ -211,6 +211,44 @@ class NoticeTests(unittest.TestCase):
 
 
 
+    def test_existing_message_diagnostic_exact_shape_and_no_data_leak(self):
+        target = {"id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID,
+                  "guild_id": "1584946664811008014", "name": "SLRusted GitHub"}
+        actual = {"id": notice.DIAGNOSTIC_MESSAGE_ID, "channel_id": notice.CHANNEL_ID,
+                  "webhook_id": WEBHOOK_ID, "content": "", "mentions": [], "mention_roles": [],
+                  "mention_everyone": False, "embeds": [{**notice.synthetic()["embeds"][0], "type": "rich"}]}
+        get = Mock(side_effect=[target, actual])
+        report = notice.message_diagnostic(FAKE_WEBHOOK, WEBHOOK_ID, get)
+        self.assertTrue(report["confirmed_by_current_guard"])
+        self.assertTrue(report["id_exact"] and report["mentions_empty"])
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_args_list[1].args[0], FAKE_WEBHOOK + "/messages/" + notice.DIAGNOSTIC_MESSAGE_ID)
+        for hidden in (FAKE_WEBHOOK, WEBHOOK_ID, notice.DIAGNOSTIC_MESSAGE_ID, notice.TITLE):
+            self.assertNotIn(hidden, json.dumps(report))
+        actual["embeds"][0]["untrusted-name-value"] = "untrusted-string"
+        actual["embeds"][0]["url"] = "https://example.invalid"
+        actual["embeds"][0]["fields"][0]["name"] = "wrong"
+        report = notice.message_diagnostic(FAKE_WEBHOOK, WEBHOOK_ID, Mock(side_effect=[target, actual]))
+        self.assertFalse(report["confirmed_by_current_guard"])
+        self.assertFalse(report["fields"][0]["name_exact"])
+        self.assertEqual(report["embed_extra_shape"]["known_extra_names"], ["type", "url"])
+        self.assertEqual(report["embed_extra_shape"]["unknown_extra_count"], 1)
+        for hidden in ("untrusted-name-value", "untrusted-string", "https://example.invalid", "wrong"):
+            self.assertNotIn(hidden, json.dumps(report))
+
+    def test_message_diagnostic_target_denial_and_owner_gate(self):
+        get = Mock(return_value={"id": WEBHOOK_ID, "channel_id": "wrong"})
+        report = notice.message_diagnostic(FAKE_WEBHOOK, WEBHOOK_ID, get)
+        self.assertFalse(report["message_get_attempted"])
+        get.assert_called_once()
+        env, event = inputs("workflow_dispatch")
+        env.update(DISCORD_GIT_LOG_DIAGNOSTIC_ENABLED="true", DISCORD_GIT_LOG_TEST_ENABLED="false")
+        event["inputs"] = {"mode": "message-diagnostic"}
+        self.assertTrue(notice.message_diagnostic_admitted(env, event))
+        for key, value in (("GITHUB_ACTOR_ID", "999"), ("DISCORD_GIT_LOG_ENABLED", "true"),
+                           ("DISCORD_GIT_LOG_TEST_ENABLED", "true"), ("GITHUB_RUN_ATTEMPT", "2")):
+            self.assertFalse(notice.message_diagnostic_admitted(dict(env, **{key: value}), event))
+
     def test_unique_push_history_and_prior_attempt(self):
         env, event = inputs(); request = self.approved()
         get, rows, current = history_mock("push")
