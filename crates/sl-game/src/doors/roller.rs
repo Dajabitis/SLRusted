@@ -1939,4 +1939,295 @@ mod tests {
         }
         assert_eq!((checked, rotation_controls), (3, 2));
     }
+
+    #[test]
+    #[ignore = "requires pinned PB2 frozen roller fixtures and Unity run02"]
+    fn pb2_roller_frozen_rest_overlap_numeric_witness() {
+        use crate::motor::{Capsule, sweep};
+        use sl_physics::Filter;
+        use sl_physics::data::{ColliderFile, ShapeData, WorldBuilder, box_transform};
+
+        let read = |key, digest| {
+            let path = std::env::var_os(key).expect("explicit private PB2 fixture required");
+            let bytes = std::fs::read(path).expect("PB2 fixture");
+            assert_eq!(format!("{:x}", Sha256::digest(&bytes)), digest);
+            bytes
+        };
+        let authored: Artifact = serde_json::from_slice(&read(
+            "SLRUSTED_PB2_ROLLER_FIXTURE",
+            "aca61e66049250770e9f3ac3aaa5541978ea3d2d94446dd0ff77d7bd0f85396d",
+        ))
+        .unwrap();
+        let colliders: ColliderFile = serde_json::from_slice(&read(
+            "SLRUSTED_PB2_COLLIDERS_FIXTURE",
+            "eec0c81657dafe40b1b9aad9f2ca93badf0f2894a26bb1190f6c62d13862ab8a",
+        ))
+        .unwrap();
+        let auxiliary: serde_json::Value = serde_json::from_slice(&read(
+            "SLRUSTED_PB2_ROLLER_AUX_FIXTURE",
+            "20514862c44a8d75636149af78bf7bf077fa4a2067481f3d39198ab9034b8628",
+        ))
+        .unwrap();
+        assert_eq!(auxiliary["rows"].as_array().unwrap().len(), 14);
+        let roles: Vec<serde_json::Value> = serde_json::from_slice(&read(
+            "SLRUSTED_PB2_ROLES_FIXTURE",
+            "99c56d6cecf7a888056937663ba627be7a42fbdc40ef0fb7159166ff64ffeb3c",
+        ))
+        .unwrap();
+        let raw = read(
+            "SLRUSTED_PB2_ROLLER_CCT_MEASUREMENT",
+            "830597fe6ab227acf3ee732b73f2a3e06348a60d0960ad44ccee5f8a5780b402",
+        );
+        let records: Vec<serde_json::Value> = std::str::from_utf8(&raw)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(records.len(), 849);
+        assert!(
+            records
+                .iter()
+                .all(|r| r["finite"] == true && r["version"] == "6000.4.11f1")
+        );
+        let m = &roles.iter().find(|r| r["object"] == "ClassDRole").unwrap()["movement"];
+        let f = |k: &str| m[k].as_f64().unwrap() as f32;
+        let capsule = Capsule {
+            radius: f("radius"),
+            height: f("height"),
+            step_offset: f("step_offset"),
+            skin_width: f("skin_width"),
+        };
+        let slope = f("slope_limit");
+        assert_eq!(
+            (
+                capsule.radius,
+                capsule.height,
+                capsule.step_offset,
+                capsule.skin_width,
+                slope
+            ),
+            (0.36, 1.8, 0.22, 0.06, 45.0)
+        );
+        assert_eq!(m["controller_center"], serde_json::json!([0.0, 0.0, 0.0]));
+        let walkable = slope.to_radians().cos();
+        const EPS: f32 = 2e-4;
+        let near = |a: Vec3, b: Vec3| length(sub(a, b)) < EPS;
+        let room = "room:sharedassets2.assets:391249";
+        let room_colliders = &colliders.prefabs[room];
+        assert_eq!(room_colliders.len(), 3506);
+        let mut checked = 0;
+        let mut differing = 0;
+        for row in &authored.rows {
+            let (id, first, uniform) = match row.source_key.as_str() {
+                "sharedassets2.assets:391583" => ("391583", 3241, true),
+                "sharedassets2.assets:396696" => ("396696", 3248, true),
+                "sharedassets2.assets:420988" => ("420988", 3255, true),
+                "sharedassets2.assets:402302" => ("402302", 391, false),
+                "sharedassets2.assets:405657" => ("405657", 828, false),
+                "sharedassets2.assets:408435" => ("408435", 835, false),
+                "sharedassets2.assets:418584" => ("418584", 821, false),
+                _ => panic!("unexpected PB2 row"),
+            };
+            assert_eq!(row.segments.iter().all(Transform::uniform_chain), uniform);
+            let record = |kind: &str, phase: &str| {
+                let matches: Vec<_> = records
+                    .iter()
+                    .filter(|r| r["row"] == id && r["kind"] == kind && r["phase"] == phase)
+                    .collect();
+                assert_eq!(matches.len(), 1);
+                matches[0]["values"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().parse::<f32>().unwrap())
+                    .collect::<Vec<_>>()
+            };
+            let owns = |c: &sl_physics::data::ColliderData| {
+                c.identity_source.as_deref() == Some(row.source_key.as_str())
+                    && c.identity.as_deref() == Some(row.identity_path.as_str())
+            };
+            let owner: Vec<_> = room_colliders
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| owns(c))
+                .collect();
+            assert_eq!(
+                owner.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+                (first..first + 7).collect::<Vec<_>>()
+            );
+            let mut builder = WorldBuilder::new(&colliders);
+            assert!(
+                builder
+                    .add_prefab_with_panels_filtered(
+                        room,
+                        [0.0; 3],
+                        [0.0, 0.0, 0.0, 1.0],
+                        1,
+                        |_| 1,
+                        |_| (vec![], [0.0; 3]),
+                        owns
+                    )
+                    .unwrap()
+            );
+            let world = builder.build();
+            assert_eq!(world.instances().len(), 7);
+            assert!(world.dynamics().is_none());
+            let solid = Filter::solid(world.layers().mask(&["Door"]));
+            let (.., first_box) = owner[0];
+            let ShapeData::Box { center, size } = &first_box.shape else {
+                panic!("expected box")
+            };
+            let rest = box_transform(&Affine::from_rows(&first_box.matrix), *center, *size);
+            let center = rest.point([0.0; 3]);
+            let axis = rest.vector([1.0, 0.0, 0.0]);
+            let n = unit([axis[0], 0.0, axis[2]]).unwrap();
+            let approach = record("approach", "closed");
+            let v3 = |a: &[f32]| [a[0], a[1], a[2]];
+            assert!(near(center, v3(&approach[0..3])) && near(n, v3(&approach[3..6])));
+            let from = v3(&approach[6..9]);
+            let to = v3(&approach[9..12]);
+            let overlap = v3(&approach[12..15]);
+            assert!(
+                near(from, sub(center, scale(n, 1.2)))
+                    && near(to, add(center, scale(n, 1.2)))
+                    && near(overlap, add(center, scale(n, 0.1)))
+            );
+            assert_eq!(record("endpoint_precondition", "closed"), [0.0, 0.0]);
+            assert_eq!(record("overlap_precondition", "closed"), [2.0]);
+            let half = (capsule.height / 2.0 - capsule.radius).max(0.0);
+            let low = capsule.step_offset.min(2.0 * half);
+            let origins = |p: Vec3| [[p[0], p[1] - half + low, p[2]], [p[0], p[1] + half, p[2]]];
+            let thick = capsule.radius + capsule.skin_width;
+            for p in [from, to] {
+                assert!(
+                    origins(p)
+                        .iter()
+                        .all(|&o| !world.check_sphere(o, thick, solid))
+                );
+            }
+            // Directional clearance from the two actual local sweep spheres, not a contact manifold.
+            let clearance = |o: Vec3, radius: f32| {
+                assert!(
+                    world.check_sphere(o, radius, solid),
+                    "{id} both local sphere samples must overlap at radius={radius} origin={o:?}"
+                );
+                let normal = world
+                    .sphere_overlap_normal_matching(o, radius, solid, |normal| {
+                        normal[1] < walkable && dot(n, normal) > 0.9999
+                    })
+                    .expect("overlap must have outward direction along approach");
+                assert!(near(normal, n));
+                let (mut lo, mut hi) = (0.0, 1.0);
+                assert!(!world.check_sphere(add(o, scale(n, hi)), radius, solid));
+                for _ in 0..22 {
+                    let mid = (lo + hi) * 0.5;
+                    if world.check_sphere(add(o, scale(n, mid)), radius, solid) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                assert!(lo < hi && hi - lo < EPS);
+                assert!(world.check_sphere(add(o, scale(n, lo)), radius, solid));
+                assert!(!world.check_sphere(add(o, scale(n, hi)), radius, solid));
+                eprintln!(
+                    "PB2 witness {id} origin={o:?} normal={normal:?} radius={radius} bracket=({lo},{hi})"
+                );
+                hi
+            };
+            let centerline = origins(overlap);
+            let depths = centerline.map(|o| clearance(o, capsule.radius));
+            let skin_clearances = centerline.map(|o| clearance(o, thick));
+            let expected_depths = match id {
+                "391583" | "396696" => [0.318662115, 0.312026950],
+                "420988" => [0.318662456, 0.312027325],
+                "402302" => [0.303879894, 0.298916728],
+                "405657" => [0.303196353, 0.298310626],
+                "408435" => [0.303195814, 0.298309985],
+                "418584" => [0.303196103, 0.298310378],
+                _ => unreachable!(),
+            };
+            // Independently calculated frozen-box plane distances for lower and upper samples.
+            for i in 0..2 {
+                assert!(
+                    (depths[i] - expected_depths[i]).abs() < EPS,
+                    "{id} sample {i} depth {}",
+                    depths[i]
+                );
+                assert!(
+                    (skin_clearances[i] - expected_depths[i] - capsule.skin_width).abs() < EPS,
+                    "{id} sample {i} inflated clearance {}",
+                    skin_clearances[i]
+                );
+            }
+            let depth = depths[0].max(depths[1]);
+            let skin_clearance = skin_clearances[0].max(skin_clearances[1]);
+            let move_local = |p, t| {
+                sweep(p, t, &capsule, capsule.step_offset, slope, |o, dir, max| {
+                    if let Some(normal) =
+                        world.sphere_overlap_normal_matching(o, capsule.radius, solid, |normal| {
+                            normal[1] < walkable && dot(dir, normal) < -1e-6
+                        })
+                    {
+                        return Some((0.0, normal));
+                    }
+                    world
+                        .sphere_cast_with_normal(o, capsule.radius, dir, max, solid, |normal| {
+                            normal[1] < walkable
+                        })
+                        .map(|h| (h.distance, h.normal))
+                })
+            };
+            let cct = |phase: &str, p: Vec3, t: Vec3, flags: f32| {
+                let values = record("controller_move", phase);
+                assert_eq!(values.len(), 14);
+                assert!(
+                    near(p, v3(&values[..3]))
+                        && near(p, v3(&values[3..6]))
+                        && near(t, v3(&values[6..9]))
+                );
+                assert_eq!(values[12], flags);
+                assert_eq!(values[13], 0.0); // Callback identity/point/normal remains HOLD.
+                v3(&values[9..12])
+            };
+            let unity_closed = cct("closed/traverse", from, to, 1.0);
+            let unity_into = cct("closed/inward", overlap, center, 3.0);
+            let unity_retreat = cct("closed/retreat", overlap, to, 2.0);
+            assert!(near(unity_closed, cct("reset/traverse", from, to, 1.0)));
+            assert!(near(unity_into, cct("reset/inward", overlap, center, 3.0)));
+            assert!(near(unity_retreat, cct("reset/retreat", overlap, to, 2.0)));
+            let correction = dot(sub(unity_into, overlap), n);
+            assert!(near(unity_into, add(overlap, scale(n, correction))));
+            assert!(near(unity_retreat, add(to, scale(n, correction))));
+            let closed = move_local(from, to);
+            let into = move_local(overlap, center);
+            let retreat = move_local(overlap, to);
+            eprintln!(
+                "PB2 frozen {id} uniform={uniform} depth={depth} skin_clearance={skin_clearance} Unity_correction={correction} Rust_closed={closed:?} Unity_closed={unity_closed:?} Rust_into={into:?} Unity_into={unity_into:?} Rust_retreat={retreat:?} Unity_retreat={unity_retreat:?}"
+            );
+            assert!(near(closed, unity_closed), "{id} closed sweep differential");
+            assert!(
+                (depth + capsule.skin_width - correction).abs() < EPS,
+                "{id} directional depth plus skin"
+            );
+            assert!(
+                (skin_clearance - correction).abs() < EPS,
+                "{id} inflated sphere clearance"
+            );
+            // Characterization of current local controller, not Unity overlap-correction acceptance.
+            assert!(
+                near(into, overlap) && near(retreat, to),
+                "{id} existing local sweep policy changed"
+            );
+            assert!(
+                length(sub(into, unity_into)) > EPS && length(sub(retreat, unity_retreat)) > EPS
+            );
+            differing += 2;
+            checked += 1;
+            eprintln!(
+                "PB2 frozen {id} overlap-correction parity HOLD (inward and retreat); callbacks HOLD"
+            );
+        }
+        assert_eq!((checked, differing), (7, 14));
+    }
 }
