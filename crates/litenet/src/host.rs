@@ -3171,21 +3171,48 @@ mod owner_ordered_front_tests {
         assert!(ingress.publish_owner_frontier(key));
         let (successor, _layout, successor_guard) = ingress.take_ready().unwrap().into_parts();
         assert_eq!(successor.as_slice(), b"successor");
-        assert_eq!(
-            host.stage_owner_ordered_head(key, 4, Box::from(&b"after"[..]), &mut ingress),
-            OrderedHeadResult::Deferred(Box::from(&b"after"[..]))
-        );
-        drop(successor);
-        drop(successor_guard);
+        // The successor still owns the delivery front, not the ordinary budget.
+        // A contiguous body may be funded now, but cannot overtake the held head.
         assert_eq!(
             host.stage_owner_ordered_head(key, 4, Box::from(&b"after"[..]), &mut ingress),
             OrderedHeadResult::Accepted
         );
-        let (after, _layout, after_guard) = ingress.take_ready().unwrap().into_parts();
+        assert_eq!(ingress.ordinary_occupancy(), (5, 1));
+        assert_eq!(
+            host.stage_owner_ordered_head(key, 4, Box::from(&b"after"[..]), &mut ingress),
+            OrderedHeadResult::Duplicate
+        );
+        assert_eq!(ingress.ordinary_occupancy(), (5, 1));
+        assert!(!ingress.publish_owner_frontier(key));
+        assert!(ingress.take_ready().is_none());
+        assert_eq!(
+            host.stage_owner_ordered_head(key, 5, Box::from(&b"later"[..]), &mut ingress),
+            OrderedHeadResult::Deferred(Box::from(&b"later"[..]))
+        );
+        drop(successor);
+        drop(successor_guard);
+        assert!(ingress.publish_owner_frontier(key));
+        let (after, layout, after_guard) = ingress.take_ready().unwrap().into_parts();
+        assert_eq!(layout, crate::OwnerBatchLayout::Plain);
         assert_eq!(after.as_slice(), b"after");
+        assert_eq!(ingress.ordinary_occupancy(), (5, 1));
         drop(after);
         drop(after_guard);
+        assert_eq!(ingress.ordinary_occupancy(), (0, 0));
         assert!(!ingress.publish_owner_frontier(key));
+        assert!(ingress.take_ready().is_none());
+        assert_eq!(
+            host.stage_owner_ordered_head(key, 5, Box::from(&b"later"[..]), &mut ingress),
+            OrderedHeadResult::Accepted
+        );
+        let (later, layout, later_guard) = ingress.take_ready().unwrap().into_parts();
+        assert_eq!(layout, crate::OwnerBatchLayout::Plain);
+        assert_eq!(later.as_slice(), b"later");
+        drop(later);
+        drop(later_guard);
+        assert_eq!(ingress.ordinary_occupancy(), (0, 0));
+        assert!(!ingress.publish_owner_frontier(key));
+        assert!(ingress.take_ready().is_none());
         println!("OWNER_HELD_FRAGMENT_FRONTIER_VERIFIED");
     }
 
