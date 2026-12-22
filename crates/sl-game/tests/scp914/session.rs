@@ -213,7 +213,9 @@ impl Fixture {
             config.door_close_time,
             config.item_upgrade_time,
             config.door_open_time,
-            config.total_sequence_time,
+            // The controller ends the cycle at `RemainingCooldown < 0`, so stopping exactly at
+            // the sequence length leaves it at 0.0 for some float roundings.
+            config.total_sequence_time + 0.2,
         ] {
             self.session.update_scp914(
                 &self.players,

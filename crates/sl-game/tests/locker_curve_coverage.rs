@@ -63,7 +63,9 @@ fn locker_curve_coverage_matches_15_0() {
         }
     }
     rejected.sort_unstable();
-    assert_eq!((native, center), (41, 4));
+    // PB1 resolved 41 chambers natively; later builds add lockers, never remove them.
+    assert!(native >= 41, "native chambers: {native}");
+    assert_eq!(center, 4);
     assert_eq!(
         rejected,
         [

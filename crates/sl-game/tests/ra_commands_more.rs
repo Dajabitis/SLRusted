@@ -4224,26 +4224,40 @@ fn pb1_ridlist_uses_room_enum_names_for_the_live_roster() {
     let mut f = fixture().expect("required PB1 diagnostic fixtures");
     assert_eq!(f.console("ridlist"), vec!["There are no rooms!".to_owned()]);
     let facility = sl_mapgen::Facility {
-        rooms: [44, 35, 0, 42, 44, 47, 77]
-            .into_iter()
-            .enumerate()
-            .map(|(index, name)| sl_mapgen::SpawnedRoom {
-                room: format!("fixture_{index}"),
-                prefab: format!("fixture_{index}"),
-                name,
-                shape: 0,
-                zone: 0,
-                position: [index as f32 * 15.0, 0.0, 0.0],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                world_bounds: None,
-                cullable: false,
-                not_aligned_with_grid: false,
-                additional_preculling_points: Vec::new(),
-                duplicate_id: 0,
-                coords: None,
-                identities: Vec::new(),
-            })
-            .collect(),
+        rooms: [
+            "LczGreenhouse2",
+            "SzExterior",
+            "Unnamed",
+            "LczCheckpointC",
+            "LczGreenhouse2",
+            "SzCassie",
+        ]
+        .into_iter()
+        .map(|name| {
+            f.schema
+                .enum_value("MapGeneration.RoomName", name)
+                .and_then(|value| i32::try_from(value).ok())
+                .unwrap_or_else(|| panic!("RoomName.{name}"))
+        })
+        .chain([77])
+        .enumerate()
+        .map(|(index, name)| sl_mapgen::SpawnedRoom {
+            room: format!("fixture_{index}"),
+            prefab: format!("fixture_{index}"),
+            name,
+            shape: 0,
+            zone: 0,
+            position: [index as f32 * 15.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            world_bounds: None,
+            cullable: false,
+            not_aligned_with_grid: false,
+            additional_preculling_points: Vec::new(),
+            duplicate_id: 0,
+            coords: None,
+            identities: Vec::new(),
+        })
+        .collect(),
         ..Default::default()
     };
     f.session.set_rooms(sl_game::zones::Rooms::new(&facility));
@@ -4257,12 +4271,15 @@ fn pb1_roomtp_aliases_reach_the_generated_nested_gate_b_with_the_same_permission
     let mut f = fixture().expect("required PB1 command fixtures");
     let mapgen = MapGenData::load(scp_fixtures::root().join("world/mapgen.json")).unwrap();
     let facility = MapGenerator::new(&mapgen).unwrap().generate(424242);
-    assert_eq!(
-        f.schema.enum_value("MapGeneration.RoomName", "SzGateB"),
-        Some(46)
-    );
+    // The numeric value moves between builds (15.0 inserted SzGateA before it), so it is read
+    // from the schema.
+    let gate_b_name = f
+        .schema
+        .enum_value("MapGeneration.RoomName", "SzGateB")
+        .and_then(|value| i32::try_from(value).ok())
+        .expect("RoomName.SzGateB");
     let ids = facility.room_identifiers(&mapgen);
-    let mut matching = ids.iter().filter(|room| room.name == 46);
+    let mut matching = ids.iter().filter(|room| room.name == gate_b_name);
     let gate_b = matching.next().expect("one PB1 SzGateB identifier");
     assert!(gate_b.nested);
     assert!(matching.next().is_none());
@@ -4280,7 +4297,7 @@ fn pb1_roomtp_aliases_reach_the_generated_nested_gate_b_with_the_same_permission
         sl_game::zones::Rooms::new(&facility).with_nested_room_tp_anchors(&facility, &mapgen),
     );
     assert_eq!(f.session.room_count(), facility.rooms.len());
-    assert!(f.session.rooms_named(46).is_empty()); // no fabricated physical index
+    assert!(f.session.rooms_named(gate_b_name).is_empty()); // no fabricated physical index
     assert!(f.handlers.game_console.get("roomtp").is_none());
     assert!(f.handlers.client.get("roomtp").is_none());
 
@@ -4296,7 +4313,7 @@ fn pb1_roomtp_aliases_reach_the_generated_nested_gate_b_with_the_same_permission
     for (index, (command, destination)) in [
         ("roomtp SzGateB", gate_destination),
         ("rtp sZgAtEb", gate_destination),
-        ("ridtp 46", gate_destination),
+        (&*format!("ridtp {gate_b_name}"), gate_destination),
         ("roomtp SzExterior", exterior_destination),
         ("ridtp Outside", exterior_destination),
     ]

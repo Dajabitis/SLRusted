@@ -435,8 +435,9 @@ def main() -> int:
     facility_level = f"level{scenes.index(FACILITY_SCENE)}"
     if sys.argv[3:] == ["seasonal"]:
         seasonal = extract_seasonal(ex, facility_level, identity_files)
-        (out_dir / "world").mkdir(parents=True, exist_ok=True)
-        (out_dir / "world" / "seasonal.json").write_text(json.dumps(seasonal, indent=1), encoding="utf-8")
+        # Like every other target: straight into the output directory (data/world), where the
+        # server reads world/seasonal.json.
+        (out_dir / "seasonal.json").write_text(json.dumps(seasonal, indent=1), encoding="utf-8")
         print(f"seasonal.json      {len(seasonal['spawnables'])} spawnables, "
               f"{sum(len(v) for v in seasonal['spawnpoints'].values())} spawnpoints "
               f"in {len(seasonal['spawnpoints'])} rooms")

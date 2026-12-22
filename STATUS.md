@@ -1,5 +1,31 @@
 # SLRusted — актуальное состояние
 
+## Data from the 20 December 2026 Public Beta build (Unity 6000.4.11f1) · 22 December 2026
+
+The PB1 depot manifests (14 and 12 December) can no longer be downloaded from Steam, so the
+code was adapted to the installed 20 December build instead. A local run with `slrusted.toml`
+loopback/offline starts, builds the collision world and accepts a client. Not original-client
+accepted.
+
+Fixed: Gate B landmark check no longer compares a fixed prefab path; `extract.py seasonal` now
+writes `data/world/seasonal.json` (it wrote `data/world/world/seasonal.json`, which the server
+never read); tests that pinned PB1 counts (lockers, pit killers) are lower bounds, and the
+RoomName tests read enum values from the schema (15.0 inserted `SzGateA` before `SzGateB`).
+Players now get a transport Disconnect when the server stops.
+
+Workspace run on this data before the fixes: 2624 passed, 24 failed, 56 ignored. Still failing
+or unported, none hidden:
+- `shotgun_shell_reload_is_staged_and_cancellable`: after a cancelled reload the server drops
+  the shells already loaded. Needs the 15.0 reload animator events compared.
+- `door_panels_register_once_and_never_duplicate_as_static`: an HCZ BulkDoor leaf is grouped
+  under two doors.
+- `owner_held_frontier_known_successor_reuses_lease_after_fragment_at_full_budget` (litenet):
+  fails identically on `ff4702a6` without data, so it predates this change.
+- SCP-953 grapple physics: `grapple_rig.py` cannot read this build (the simulator lost
+  `RootRigidbody` and the rig fields); the terminal physics stays disabled.
+- Reported with the original client, not reproduced server-side: Class-D cell doors invisible
+  while the doorway still blocks. All 14 cell doors are spawned with animated panels.
+
 ## Alpha 5 PB1 · Gate B native trace preparation · 17 December 2026
 
 Source `c11d9e63f8af5ed798ea8c72b175f7f2a34af92c` adds body-local affine
