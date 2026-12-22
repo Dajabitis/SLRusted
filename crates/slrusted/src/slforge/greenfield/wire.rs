@@ -6,6 +6,10 @@ pub(crate) const MAJOR: u32 = 1;
 pub(crate) const SEALED_EMPTY_ROSTER_PROOF: i32 = 0x53454D50;
 
 #[repr(i32)]
+#[allow(
+    dead_code,
+    reason = "Shared managed/native ABI values; not all are constructed in Rust"
+)]
 pub(crate) enum DecisionStatus {
     Ok = 0,
     InvalidInput = 1,
@@ -20,6 +24,10 @@ pub(crate) enum InterestStatus {
 }
 
 #[repr(i32)]
+#[allow(
+    dead_code,
+    reason = "Shared managed/native ABI values; not all are constructed in Rust"
+)]
 pub(crate) enum NotificationStatus {
     Ok = 0,
     InvalidInput = 1,
@@ -27,6 +35,10 @@ pub(crate) enum NotificationStatus {
 }
 
 #[repr(i32)]
+#[allow(
+    dead_code,
+    reason = "Shared managed/native ABI values; not all are constructed in Rust"
+)]
 pub(crate) enum ReadStatus {
     Ok = 0,
     ContextRejected = 1,
@@ -1495,6 +1507,10 @@ const _: () = {
 };
 
 #[repr(u32)]
+#[allow(
+    dead_code,
+    reason = "Shared managed/native ABI values; not all are constructed in Rust"
+)]
 pub(crate) enum EventSlot {
     ItemPickedUp = 0,
     FirearmAdsChanged = 1,
@@ -1815,12 +1831,6 @@ const _: () = {
     assert!(core::mem::offset_of!(Services, list_pickups) == 48);
     assert!(core::mem::offset_of!(Services, resolve_command_sender) == 56);
 };
-impl Services {
-    pub(crate) fn has_required(&self) -> bool {
-        true
-    }
-}
-
 impl Events {
     pub(crate) fn has_custom_effect_tick_offer(&self) -> bool {
         self.bytes >= 672 && self.custom_effect_ticked.is_some()

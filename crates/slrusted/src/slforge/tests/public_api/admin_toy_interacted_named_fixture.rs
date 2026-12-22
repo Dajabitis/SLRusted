@@ -199,7 +199,6 @@ fn installed_admin_toy_interaction_is_committed() {
         ASSEMBLY,
         ACTIVE,
         "AdminToyInteractedIdleProbe",
-        None,
     );
     let path = |name| PathBuf::from(std::env::var_os(name).expect(name));
     let log = path(LOG);

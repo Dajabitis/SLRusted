@@ -101,9 +101,7 @@ fn installed_connection_closed_named_control() {
             "{phase}"
         );
         let mut expected = vec!["enable"];
-        for _ in 0..delivered {
-            expected.push("typed:41");
-        }
+        expected.extend(std::iter::repeat_n("typed:41", delivered));
         if stopped {
             expected.push("disable");
         }
