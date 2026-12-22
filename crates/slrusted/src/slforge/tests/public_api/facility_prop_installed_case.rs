@@ -17,7 +17,7 @@ impl FacilityPropCase {
         assembly: &str,
         active: &str,
         idle: &str,
-        disposed: Option<&str>,
+        _disposed: Option<&str>,
     ) -> Self {
         let name = std::env::var(selector).expect("explicit fresh installed case");
         let (deliver, entry, gate, retire_before_stimulus) = match name.as_str() {

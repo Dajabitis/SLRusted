@@ -471,7 +471,7 @@ fn begin_cycle(f: &mut Harness, station: &StockStation, to_intake: bool) {
     advance(f, station.config.item_upgrade_time - 0.05);
 }
 
-fn reach_commit(f: &mut Harness, station: &StockStation) {
+fn reach_commit(f: &mut Harness, _station: &StockStation) {
     advance(f, 0.10); // item_upgrade_time - 0.05 -> item_upgrade_time + 0.05
 }
 

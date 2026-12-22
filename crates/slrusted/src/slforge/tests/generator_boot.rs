@@ -250,8 +250,8 @@ fn committed_generator_group_routes_once_in_owner_order() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_GENERATOR_CASE").expect("private generator case");
     let delivers = match case.as_str() {
-        "green" => (true),
-        "green-off" => (false),
+        "green" => true,
+        "green-off" => false,
         _ => panic!("unknown generator case: {case}"),
     };
     assert_eq!(

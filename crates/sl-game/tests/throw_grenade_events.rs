@@ -129,7 +129,7 @@ impl Fixture {
         let templates =
             sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
         let facility =
-            MapGenerator::new(&MapGenData::load(&root.join("world/mapgen.json")).unwrap())
+            MapGenerator::new(&MapGenData::load(root.join("world/mapgen.json")).unwrap())
                 .unwrap()
                 .generate(12345);
         let roles: Vec<HumanRoleData> =

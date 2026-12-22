@@ -141,7 +141,7 @@ fn installed_custom_effect_post_uses_committed_native_instances() {
     let mut check = |f: &Harness, phase: &str, expected: Option<(String, &str)>, live: bool| {
         let got = std::mem::take(&mut *trace.lock().unwrap());
         if let Some((row, op)) = expected {
-            assert_eq!(got, [row.clone()]);
+            assert_eq!(got, std::slice::from_ref(&row));
             if live && active {
                 managed.push(format!("typed;{row}"));
                 observed += 1;

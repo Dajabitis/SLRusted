@@ -368,7 +368,7 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     require_witness_entry(&path("SLFORGE_PUBLIC_API_FIXTURE"), entry);
 
     let (mut f, _) = Harness::with_map_options(false);
-    assert_eq!(f.runtime.greenfield.is_some(), true,);
+    assert!(f.runtime.greenfield.is_some());
     let mut tr = Trace {
         native: Arc::new(Mutex::new(Vec::new())),
         rows: vec!["enable".into()],

@@ -434,9 +434,9 @@ fn installed_stock_pocket_post_cohort() {
         ($event:ident, $id:literal, $($field:ident),*) => {{
             let rows = trace.native.clone();
             f.server.plugin_events().subscribe::<sl_plugin_api::$event>(move |row| {
-                let mut value = format!("{};{};{};{};{}", $id, row.connection_id, row.net_id,
+                let value = format!("{};{};{};{};{}", $id, row.connection_id, row.net_id,
                     row.player_id, row.player_incarnation);
-                $(value.push_str(&format!(";{}", row.$field));)*
+                $(let value = { let mut value = value; value.push_str(&format!(";{}", row.$field)); value };)*
                 rows.lock().unwrap().push(value);
             }).unwrap()
         }};

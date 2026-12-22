@@ -87,7 +87,7 @@ fn installed_stock_effect_changed_named_control() {
                 player.player_id,
                 u8::from(intensity > 0)
             );
-            assert_eq!(got, [row.clone()], "{phase}");
+            assert_eq!(got, std::slice::from_ref(&row), "{phase}");
             println!("STOCK_EFFECT_NATIVE {phase};{row}");
             if live && delivers {
                 lines.push(format!("typed;{row}"));

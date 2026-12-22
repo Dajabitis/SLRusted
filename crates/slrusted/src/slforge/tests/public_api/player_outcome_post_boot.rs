@@ -108,7 +108,7 @@ fn installed_player_outcomes_keep_native_order() {
     );
     assert_eq!(
         std::mem::take(&mut *trace.lock().unwrap()),
-        [setup_row.clone()]
+        std::slice::from_ref(&setup_row)
     );
     let mut setup_witness = vec!["enable".to_owned()];
     if active {

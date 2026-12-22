@@ -13,8 +13,8 @@ fn real_stock_elevator_and_locker_managed_pair() {
     let fixture = std::env::var("SLFORGE_FACILITY_FIXTURE").expect("elevator or locker");
     let case = std::env::var("SLFORGE_FACILITY_CASE").expect("named, green or green-off");
     let delivers = match case.as_str() {
-        "green" => (true),
-        "green-off" => (false),
+        "green" => true,
+        "green-off" => false,
         _ => panic!("unexpected case: {case}"),
     };
     assert_eq!(

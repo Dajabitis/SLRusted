@@ -49,9 +49,7 @@ fn installed_connection_opened_named_control() {
         let got = std::mem::take(&mut *rows.lock().unwrap());
         assert_eq!(got, native.into_iter().collect::<Vec<_>>(), "{phase}");
         let mut expected = vec!["enable"];
-        for _ in 0..delivered {
-            expected.push("typed:41");
-        }
+        expected.extend(std::iter::repeat_n("typed:41", delivered));
         if stopped {
             expected.push("disable");
         }
