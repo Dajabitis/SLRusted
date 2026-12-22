@@ -831,7 +831,15 @@ LOCAL_SUPPLEMENT = {
 }
 
 
-def local_supplement_cohort(previous, expected_digest):
+LOCAL_NEXT_SUPPLEMENT = {
+    "tesla": ("^Tesla Gate Rework$", "TeslaGate"),
+    "scp914": ("^SCP-914 Controller$", "Scp914.Scp914Controller"),
+    "scp330": ("^SCP-330$", "Interactables.Interobjects.Scp330Interobject"),
+}
+LOCAL_ALL_SUPPLEMENT = {**LOCAL_SUPPLEMENT, **LOCAL_NEXT_SUPPLEMENT}
+
+
+def local_supplement_cohort(previous, expected_digest, accepted=None):
     import hashlib
     import re
     coverage = previous["coverage"]
@@ -841,13 +849,35 @@ def local_supplement_cohort(previous, expected_digest):
         raise ValueError("invalid prior local projection coverage")
     selected = []
     seen = set()
+    covered = set()
+    categories = LOCAL_SUPPLEMENT
+    if accepted is not None:
+        categories = LOCAL_NEXT_SUPPLEMENT
+        accepted_coverage = accepted["coverage"]
+        if (accepted.get("complete_runtime") is not False
+                or accepted_coverage["room_identity_sources"] != coverage["room_identity_sources"]
+                or accepted_coverage["selected"] != len(accepted["nested"])
+                or accepted_coverage["eligible"] != accepted_coverage["selected"]
+                or accepted_coverage["excluded"] or accepted["excluded"]
+                or accepted["missing_fields"] or accepted["typetree_failures"]):
+            raise ValueError("invalid accepted supplement coverage")
+        prior_rows = {row["source_key"]: row for row in excluded}
+        for row in accepted["nested"]:
+            source = row["source_key"]
+            prior = prior_rows.get(source)
+            if (source in covered or prior is None
+                    or any(prior[key] != row[key] for key in ("room_key", "path"))):
+                raise ValueError(f"accepted supplement source/owner mismatch: {source}")
+            covered.add(source)
     for row in excluded:
         source = row["source_key"]
         if source in seen:
             raise ValueError(f"duplicate prior excluded source: {source}")
         seen.add(source)
+        if source in covered:
+            continue
         name = row["path"].rsplit("/", 1)[-1]
-        for category, (pattern, _) in LOCAL_SUPPLEMENT.items():
+        for category, (pattern, _) in categories.items():
             if re.search(pattern, name, re.IGNORECASE):
                 selected.append({"category": category, "source_key": source,
                                  "room_key": row["room_key"], "path": row["path"]})
@@ -866,6 +896,9 @@ def _local_supplement_settings(ex, reader, script, go):
     from facility import relative_transform
     from integrity_report import finite_vector
 
+    if script == LOCAL_NEXT_SUPPLEMENT["scp330"][1]:
+        # Bowl geometry comes from the already pinned exact collider source join.
+        return {}, []
     tree = ex.typetree(reader, script)
     if tree is None:
         return {}, ["typetree"]
@@ -933,6 +966,57 @@ def _local_supplement_settings(ex, reader, script, go):
     elif script == LOCAL_SUPPLEMENT["audio_log"][1]:
         number("_clipSkipSeconds", "_clipSkipSeconds")
         number("_audioDuration", "_audioDuration")
+    elif script in {LOCAL_NEXT_SUPPLEMENT["tesla"][1], LOCAL_NEXT_SUPPLEMENT["scp914"][1]}:
+        is_tesla = script == LOCAL_NEXT_SUPPLEMENT["tesla"][1]
+        numbers = (("sizeOfTrigger", "distanceToIdle", "windupTime", "cooldownTime", "InactiveTime")
+                   if is_tesla else ("KnobChangeCooldown", "TotalSequenceTime", "DoorCloseTime",
+                                     "ItemUpgradeTime", "DoorOpenTime"))
+        for name in numbers:
+            number(name, name)
+        name = "sizeOfKiller" if is_tesla else "ChamberSize"
+        value = tree.get(name)
+        vector = [value.get(axis) for axis in "xyz"] if isinstance(value, dict) else None
+        if not finite_vector(vector, 3) or any(v < 0 for v in vector):
+            missing.append(name)
+        else:
+            settings[name] = vector
+        if not is_tesla:
+            room_root = _path_from_root(go)[0]
+            for name in ("IntakeChamber", "OutputChamber"):
+                ref = tree.get(f"<{name}>k__BackingField")
+                if not isinstance(ref, dict) or not ref.get("m_PathID"):
+                    missing.append(name)
+                    continue
+                target = ex.pptr(reader, ref).deref()
+                if target.type.name not in ("Transform", "RectTransform"):
+                    missing.append(name)
+                    continue
+                target_go = target.read().m_GameObject.read()
+                root, path = _path_from_root(target_go)
+                pose = relative_transform(ex, reader, ref, go)
+                if (root != room_root or pose is None or not finite_vector(pose.get("local_position"), 3)
+                        or not finite_vector(pose.get("local_rotation"), 4)):
+                    missing.append(name)
+                else:
+                    settings[name] = {"transform_source": _local_component_source(target), "path": path, **pose}
+            doors = tree.get("Doors")
+            if not isinstance(doors, list) or not doors:
+                missing.append("Doors")
+            else:
+                refs = []
+                for ref in doors:
+                    if not isinstance(ref, dict) or not ref.get("m_PathID"):
+                        missing.append("Doors.ref")
+                        continue
+                    target = ex.pptr(reader, ref).deref()
+                    target_go = (ex.game_object(target) if target.type.name == "MonoBehaviour"
+                                 and ex.script_name(target) in LOCAL_DOORS else None)
+                    if target_go is None or _path_from_root(target_go)[0] != room_root:
+                        missing.append("Doors.owner")
+                        continue
+                    refs.append({"component_source": _local_component_source(target),
+                                 "path": _path_from_root(target_go)[1]})
+                settings["Doors"] = refs
     return settings, missing
 
 
@@ -946,7 +1030,7 @@ def extract_local_gameplay(ex, mapgen, colliders, elevators, supplement=None):
         if len(cohort) != len(supplement):
             raise ValueError("duplicate supplement source")
         for source, row in cohort.items():
-            if source not in sources or row["category"] not in LOCAL_SUPPLEMENT:
+            if source not in sources or row["category"] not in LOCAL_ALL_SUPPLEMENT:
                 raise ValueError(f"unknown supplement source: {source}")
             room_key, _, entry = sources[source]
             if room_key != row["room_key"] or entry["path"] != row["path"]:
@@ -981,7 +1065,7 @@ def extract_local_gameplay(ex, mapgen, colliders, elevators, supplement=None):
         if go is None or _path_from_root(go) != (root, entry["path"]) or go.m_Name != entry["object"]:
             raise ValueError(f"room-local owner/path mismatch: {source}")
         components = []
-        expected_script = None if cohort is None else LOCAL_SUPPLEMENT[cohort[source]["category"]][1]
+        expected_script = None if cohort is None else LOCAL_ALL_SUPPLEMENT[cohort[source]["category"]][1]
         for comp in go.m_Component:
             candidate = comp.component.deref()
             if candidate.type.name != "MonoBehaviour":
@@ -1019,6 +1103,19 @@ def extract_local_gameplay(ex, mapgen, colliders, elevators, supplement=None):
     if not selected and cohort is None:
         raise ValueError("no selected ordinary local objects")
     field_gaps.extend(_local_composite_gaps(nested))
+    for row in nested:
+        for component in row["components"]:
+            if component["script"] != LOCAL_NEXT_SUPPLEMENT["scp330"][1]:
+                continue
+            bowl = []
+            for index, shape in enumerate(colliders["prefabs"][f"room:{row['room_key']}"]):
+                if shape.get("identity_source") == row["source_key"] and shape.get("identity") == row["path"]:
+                    bowl.append({"collider_index": index, "path": shape["path"], "shape": shape["shape"]})
+            if bowl:
+                component["settings"]["bowl_colliders"] = bowl
+            else:
+                field_gaps.append({"source_key": row["source_key"], "script": component["script"],
+                                   "field": "bowl_colliders"})
     room_projection = {"rooms": {
         key: {**room, "identities": [row for row in room["identities"] if row["source_key"] in selected]}
         for key, room in mapgen["rooms"].items()

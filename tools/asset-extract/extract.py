@@ -2,7 +2,7 @@
 
 Reads the asset files of the user's own SCP:SL dedicated server installation and writes what the
 Rust server needs to know about the world into data/world/. Nothing extracted here may be
-committed or redistributed (see PLAN.md §2).
+committed or redistributed (see PLAN.md В§2).
 
 Current scope (prototype):
   * build scenes;
@@ -392,7 +392,8 @@ def write_server_roles(ex, out_dir: Path, prefab_files: list[str]) -> None:
 def main() -> int:
     local_full = len(sys.argv) == 7 and sys.argv[3] == "local-identities"
     local_supplement = len(sys.argv) == 9 and sys.argv[3] == "local-identities-supplement"
-    if local_full or local_supplement:
+    local_next = len(sys.argv) == 10 and sys.argv[3] == "local-identities-supplement-next"
+    if local_full or local_supplement or local_next:
         import hashlib
         from identities import extract_local_gameplay, local_supplement_cohort
 
@@ -402,24 +403,49 @@ def main() -> int:
             raise ValueError("local-identities needs a fresh private output directory")
         map_bytes, collider_bytes = map_path.read_bytes(), collider_path.read_bytes()
         elevator_bytes = elevator_path.read_bytes()
-        prior_bytes = Path(sys.argv[7]).read_bytes() if local_supplement else None
-        cohort = local_supplement_cohort(json.loads(prior_bytes), sys.argv[8]) if local_supplement else None
+        prior_bytes = Path(sys.argv[7]).read_bytes() if local_supplement or local_next else None
+        accepted_bytes = Path(sys.argv[9]).read_bytes() if local_next else None
+        accepted = json.loads(accepted_bytes) if local_next else None
+        if local_next and accepted["input_sha256"]["prior_projection"] != hashlib.sha256(prior_bytes).hexdigest():
+            raise ValueError("accepted supplement prior projection mismatch")
+        cohort = (local_supplement_cohort(json.loads(prior_bytes), sys.argv[8], accepted)
+                  if prior_bytes is not None else None)
         result = extract_local_gameplay(Extractor(data_dir), json.loads(map_bytes),
                                         json.loads(collider_bytes), json.loads(elevator_bytes), cohort)
         result["input_sha256"] = {"mapgen": hashlib.sha256(map_bytes).hexdigest(),
                                   "colliders": hashlib.sha256(collider_bytes).hexdigest(),
                                   "elevators": hashlib.sha256(elevator_bytes).hexdigest()}
-        if local_supplement:
+        if local_supplement or local_next:
             result["input_sha256"]["prior_projection"] = hashlib.sha256(prior_bytes).hexdigest()
             result["cohort_sha256"] = sys.argv[8].lower()
+        if local_next:
+            result["input_sha256"]["accepted_supplement"] = hashlib.sha256(accepted_bytes).hexdigest()
+            result["category_cohort_sha256"] = {
+                category: hashlib.sha256(json.dumps([row for row in cohort if row["category"] == category],
+                                                    sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+                                         .encode("utf-8")).hexdigest()
+                for category in sorted({row["category"] for row in cohort})
+            }
+            known = {(row["room_key"], row["path"], component["component_source"])
+                     for row in json.loads(prior_bytes)["nested"] + accepted["nested"]
+                     for component in row["components"]}
+            for row in result["nested"]:
+                for component in row["components"]:
+                    if component["script"] != "Scp914.Scp914Controller":
+                        continue
+                    for door in component["settings"].get("Doors", []):
+                        if (row["room_key"], door["path"], door["component_source"]) not in known:
+                            result["missing_fields"].append({"source_key": row["source_key"],
+                                "script": component["script"], "field": "Doors.prior_owner_join", "door": door})
         out_dir.mkdir(parents=True)
-        name = "local_gameplay_supplement.json" if local_supplement else "local_gameplay_identities.json"
+        name = ("local_gameplay_supplement_next.json" if local_next else
+                "local_gameplay_supplement.json" if local_supplement else "local_gameplay_identities.json")
         (out_dir / name).write_text(
             json.dumps(result, indent=1, allow_nan=False) + "\n", encoding="utf-8")
         print(result["coverage"])
         print(f"missing fields: {len(result['missing_fields'])}, typetree failures: {result['typetree_failures']}")
         return 1 if (result["missing_fields"] or result["typetree_failures"]
-                     or (local_supplement and result["excluded"])) else 0
+                     or ((local_supplement or local_next) and result["excluded"])) else 0
     targets = ([], ["identities"], ["colliders"], ["chopper"], ["items"], ["server_roles"], ["roles"], ["seasonal"], ["cassie"], ["lockers"], ["disguises"])
     if len(sys.argv) not in (3, 4) or sys.argv[3:] not in targets:
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)

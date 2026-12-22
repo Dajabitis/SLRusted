@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from identities import (LOCAL_LIGHT, SCRIPT_IDENTITY, LOCAL_CHECKPOINT, LOCAL_DRIVER_PREFIX,
-                        LOCAL_ELEVATORS, LOCAL_SUPPLEMENT, _local_door_motion, _local_composite_gaps,
+                        LOCAL_ELEVATORS, LOCAL_SUPPLEMENT, LOCAL_NEXT_SUPPLEMENT, _local_door_motion, _local_composite_gaps,
                         _local_supplement_settings, local_supplement_cohort, extract_local_gameplay)
 
 
@@ -112,6 +112,21 @@ class LocalProjectionTests(unittest.TestCase):
             extract_local_gameplay(self.ex, self.mapgen, self.colliders, {"custom": []}, cohort)
 
 
+    def test_bowl_uses_only_exact_existing_collider_source_not_script_tree(self):
+        self.other.script = LOCAL_NEXT_SUPPLEMENT["scp330"][1]
+        self.colliders["prefabs"]["room:roomfixture"].append(
+            {"path": "Room/Other/bowl", "identity": "Room/Other",
+             "identity_source": "sharedassets2.assets:2", "shape": "box",
+             "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]})
+        cohort = [{"category": "scp330", "source_key": "sharedassets2.assets:2",
+                   "room_key": "roomfixture", "path": "Room/Other"}]
+        with patch("identities._path_from_root", side_effect=lambda go: ("Room", f"Room/{go.m_Name}")):
+            result = extract_local_gameplay(self.ex, self.mapgen, self.colliders, {"custom": []}, cohort)
+        self.assertEqual(self.reads, [SCRIPT_IDENTITY])
+        self.assertEqual(result["nested"][0]["components"][0]["settings"]["bowl_colliders"],
+                         [{"collider_index": 1, "path": "Room/Other/bowl", "shape": "box"}])
+
+
 class LocalSupplementTests(unittest.TestCase):
     def test_exact_cohort_pin_and_duplicate_rejection(self):
         import hashlib
@@ -129,6 +144,38 @@ class LocalSupplementTests(unittest.TestCase):
         previous["coverage"].update(excluded=2, room_identity_sources=2)
         with self.assertRaisesRegex(ValueError, "duplicate prior excluded source"):
             local_supplement_cohort(previous, digest)
+
+    def test_next_cohort_subtracts_only_exact_accepted_owner(self):
+        import hashlib
+        import json
+        old = {"room_key": "room", "source_key": "fixture:1", "path": "Room/Audio Log"}
+        new = {"room_key": "room", "source_key": "fixture:2", "path": "Room/Tesla Gate Rework"}
+        previous = {"complete_runtime": False, "coverage": {"selected": 0, "excluded": 2,
+                    "room_identity_sources": 2}, "excluded": [old, new]}
+        accepted = {"complete_runtime": False, "coverage": {"selected": 1, "excluded": 0,
+                    "eligible": 1, "room_identity_sources": 2}, "excluded": [],
+                    "missing_fields": [], "typetree_failures": {}, "nested": [old]}
+        expected = [{**new, "category": "tesla"}]
+        digest = hashlib.sha256(json.dumps(expected, sort_keys=True, separators=(",", ":"),
+                                           ensure_ascii=True).encode()).hexdigest()
+        self.assertEqual(local_supplement_cohort(previous, digest, accepted), expected)
+        accepted["nested"] = [{**old, "room_key": "wrong"}]
+        with self.assertRaisesRegex(ValueError, "accepted supplement source/owner mismatch"):
+            local_supplement_cohort(previous, digest, accepted)
+
+    def test_tesla_only_authored_local_dimensions_and_timing(self):
+        from types import SimpleNamespace
+        script = LOCAL_NEXT_SUPPLEMENT["tesla"][1]
+        tree = {"sizeOfTrigger": 2, "distanceToIdle": 3, "windupTime": 1,
+                "cooldownTime": 2, "InactiveTime": 4, "sizeOfKiller": {"x": 1, "y": 2, "z": 3},
+                "unrelated": "not exported"}
+        ex = SimpleNamespace(typetree=lambda *_: tree)
+        settings, gaps = _local_supplement_settings(ex, None, script, None)
+        self.assertEqual(gaps, [])
+        self.assertEqual(settings["sizeOfKiller"], [1, 2, 3])
+        self.assertNotIn("unrelated", settings)
+        tree["sizeOfKiller"] = {"x": 1, "y": 2}
+        self.assertEqual(_local_supplement_settings(ex, None, script, None)[1], ["sizeOfKiller"])
 
     def test_only_reviewed_glass_fields_and_missing_values(self):
         glass = LOCAL_SUPPLEMENT["breakable_glass"][1]
