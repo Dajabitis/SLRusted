@@ -15,6 +15,10 @@ use sl_proto::{ObjectTemplate, Schema};
 
 use crate::geometry::Vec3;
 
+// The roller evaluator is not yet connected to live collision ownership.
+#[cfg(test)]
+mod roller;
+
 /// `BasicDoor._consideredOpenThreshold` (serialized default).
 const CONSIDERED_OPEN: f32 = 0.7;
 /// `BasicDoor._anticheatPassableThreshold` (serialized default).
