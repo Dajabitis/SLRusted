@@ -1,4 +1,5 @@
 """Synthetic orchestration checks; no Unity assets or extractor subprocesses."""
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -40,7 +41,7 @@ class BatchTests(unittest.TestCase):
 
     def test_cache_integrity_and_partial_rejection(self):
         with tempfile.TemporaryDirectory() as temporary:
-            inputs = {"stage": "example", "output": self.stage.output, "approved_output_sha256": None}
+            inputs = {"stage": "example", "output": self.stage.output, "approved_output_sha256": None, "qualification": "raw-v1"}
             directory = Path(temporary) / key_for(inputs)
             directory.mkdir()
             output = directory / "output"
@@ -49,7 +50,8 @@ class BatchTests(unittest.TestCase):
             for name in ("stdout.log", "stderr.log"):
                 (directory / name).write_bytes(b"")
             receipt = {"stage": "example", "policy": POLICY, "status": "complete_scoped", "exit_code": 0,
-                       "inputs": inputs, "key": key_for(inputs), "outputs": output_hashes(output, self.stage),
+                       "inputs": inputs, "key": key_for(inputs), "outputs": output_hashes(output, self.stage)[0],
+                       "qualified_outputs": output_hashes(output, self.stage)[1],
                        "logs": {name: digest(directory / name) for name in ("stdout.log", "stderr.log")}}
             write_receipt(directory / "receipt.json", receipt)
             self.assertEqual(open_cache(directory, self.stage)[1], self.rows)
@@ -78,6 +80,50 @@ class BatchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 output_hashes(output, stage)
 
+    def test_locker_format_only_qualification_and_cache_pins(self):
+        value = {"prefabs": [{"object": "Rack", "chambers": []}], "conflicts": []}
+        approved = (json.dumps(value, indent=2) + "\n").replace("\n", "\r\n").encode()
+        pin = hashlib.sha256(approved).hexdigest()
+        stage = Stage("lockers", "locker_anim.json", "prefabs", 1, ("object",), ("chambers",), pin)
+        inputs = {"stage": stage.mode, "output": stage.output, "approved_output_sha256": pin,
+                  "qualification": "locker-json-indent2-crlf-v1"}
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / key_for(inputs)
+            directory.mkdir()
+            root = directory / "output"
+            root.mkdir()
+            path = root / stage.output
+            raw_bytes = json.dumps(value, indent=1).encode()
+            path.write_bytes(raw_bytes)
+            raw, qualified, serialized = output_hashes(root, stage)
+            self.assertEqual(serialized, approved)
+            self.assertEqual(qualified[stage.output], pin)
+            self.assertNotEqual(raw[stage.output], pin)
+            self.assertEqual(path.read_bytes(), raw_bytes)
+            admitted = directory / "qualified" / stage.output
+            admitted.parent.mkdir()
+            admitted.write_bytes(serialized)
+            for name in ("stdout.log", "stderr.log"):
+                (directory / name).write_bytes(b"")
+            receipt = {"stage": stage.mode, "policy": POLICY, "status": "complete_scoped", "exit_code": 0,
+                       "inputs": inputs, "key": key_for(inputs), "outputs": raw, "qualified_outputs": qualified,
+                       "logs": {name: digest(directory / name) for name in ("stdout.log", "stderr.log")}}
+            write_receipt(directory / "receipt.json", receipt)
+            self.assertEqual(open_cache(directory, stage)[1], value)
+            admitted.write_bytes(approved + b" ")
+            with self.assertRaises(ValueError):
+                open_cache(directory, stage)
+            admitted.write_bytes(approved)
+            path.write_bytes(raw_bytes + b" ")
+            with self.assertRaises(ValueError):
+                open_cache(directory, stage)
+            path.write_text('{"prefabs":[{"object":"Rack","chambers":[{}]}],"conflicts":[]}')
+            with self.assertRaises(ValueError):
+                output_hashes(root, stage)
+            path.write_text('{"prefabs":[{"object":"Rack","object":"Rack","chambers":[]}],"conflicts":[]}')
+            with self.assertRaises(ValueError):
+                output_hashes(root, stage)
+
     def test_launch_failure_and_timeout_receipts(self):
         with tempfile.TemporaryDirectory() as temporary:
             cache = Path(temporary)
@@ -86,7 +132,7 @@ class BatchTests(unittest.TestCase):
             for error in (OSError("could not launch"), subprocess.TimeoutExpired("synthetic", 180)):
                 with patch("batch_extract.resource_check"), patch("batch_extract.subprocess.run", side_effect=error):
                     inputs = {"stage": self.stage.mode, "output": self.stage.output,
-                              "approved_output_sha256": None}
+                              "approved_output_sha256": None, "qualification": "raw-v1"}
                     result = run_stage(self.stage, inputs, cache, None, cache, invocation, 1)
                 self.assertEqual(result["status"], "failed")
                 receipt = read_json(Path(result["path"]) / "receipt.json")

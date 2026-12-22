@@ -13,7 +13,10 @@ python tools/asset-extract/batch_extract.py run --reference D:\SCP-References\15
 
 Other registered modes are `chopper`, `cassie`, `disguises`, and `seasonal`. They preserve their
 existing scoped formats and are validated against reviewed PB2 record counts, keys and exact prior
-approved output SHA-256. A changed output remains unqualified even if its process exits zero and
+approved output SHA-256. For lockers only, strict JSON parsing and the historical verifier's
+indent=2/CRLF/trailing-newline serialization produce a separate qualified file. Raw extractor bytes
+are retained untouched and both hashes are checked on reuse. A changed qualified output remains
+unqualified even if its process exits zero and
 its top-level shape looks complete; legitimate changes require a new independent output approval.
 Roles require the exact verified ordinary metadata report. It is not a full schema; a private copy
 of extractor source prevents fallback to another checkout's data. Geometry/colliders and the

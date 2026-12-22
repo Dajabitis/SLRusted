@@ -16,7 +16,7 @@ import sys
 import tempfile
 from collections import defaultdict
 
-POLICY = 2
+POLICY = 3
 STAGE_TIMEOUT_SECONDS = 180
 INVENTORY_PIN = "806784f116f23433e70e079418ac9c6216af2b4dbf5f7b1cf153b91d052ebd2e"
 VERSION_PIN = "455cd12d4d53b10cf619a8ec1b5c3de724248ebfcc2a2658cce619ca4adea340"
@@ -253,16 +253,27 @@ def validate(stage: Stage, value) -> None:
         raise ValueError("incomplete seasonal room data")
 
 
-def output_hashes(root: Path, stage: Stage) -> dict[str, str]:
+def qualification(stage: Stage) -> str:
+    return "locker-json-indent2-crlf-v1" if stage.mode == "lockers" else "raw-v1"
+
+
+def output_hashes(root: Path, stage: Stage) -> tuple[dict[str, str], dict[str, str], bytes | None]:
     files = file_tree(root)
     if set(files) != {stage.output}:
         raise ValueError("unexpected or missing stage output")
     value = read_json(files[stage.output])
     validate(stage, value)
-    actual = digest(files[stage.output])
+    raw = digest(files[stage.output])
+    qualified = None
+    if stage.mode == "lockers":
+        # The approved standalone locker verifier used indent=2 plus a trailing CRLF.
+        # Preserve the extractor's raw bytes and reproduce only that exact serialization.
+        qualified = (json.dumps(value, indent=2, ensure_ascii=True, allow_nan=False) + "\n").replace(
+            "\n", "\r\n").encode("utf-8")
+    actual = raw if qualified is None else hashlib.sha256(qualified).hexdigest()
     if stage.approved_sha256 is not None and actual != stage.approved_sha256:
         raise ValueError(f"{stage.mode} output differs from approved PB2 bytes; independent review required")
-    return {stage.output: actual}
+    return {stage.output: raw}, {stage.output: actual}, qualified
 
 
 def open_cache(directory: Path, stage: Stage, expected_key: str | None = None) -> tuple[dict, object]:
@@ -274,22 +285,27 @@ def open_cache(directory: Path, stage: Stage, expected_key: str | None = None) -
     ):
         raise ValueError("cache entry not complete for this scope")
     inputs = receipt["inputs"]
-    if (inputs.get("stage"), inputs.get("output"), inputs.get("approved_output_sha256")) != (
-        stage.mode, stage.output, stage.approved_sha256
-    ):
+    if (inputs.get("stage"), inputs.get("output"), inputs.get("approved_output_sha256"),
+        inputs.get("qualification")) != (stage.mode, stage.output, stage.approved_sha256, qualification(stage)):
         raise ValueError("cache stage policy mismatch")
     if (receipt["key"] != key_for(inputs) or directory.name != receipt["key"]
             or expected_key is not None and receipt["key"] != expected_key):
         raise ValueError("cache provenance mismatch")
-    if receipt["outputs"] != output_hashes(directory / "output", stage):
-        raise ValueError("cache output hash mismatch")
+    raw, approved, serialized = output_hashes(directory / "output", stage)
+    if receipt["outputs"] != raw or receipt["qualified_outputs"] != approved:
+        raise ValueError("cache raw or qualified output hash mismatch")
+    expected = {"receipt.json", "stdout.log", "stderr.log", "output/" + stage.output}
+    if serialized is not None:
+        admitted = directory / "qualified" / stage.output
+        plain(admitted)
+        if admitted.read_bytes() != serialized or digest(admitted) != approved[stage.output]:
+            raise ValueError("cache qualified serialization mismatch")
+        expected.add("qualified/" + stage.output)
     for name in ("stdout.log", "stderr.log"):
         plain(directory / name)
         if receipt["logs"][name] != digest(directory / name):
             raise ValueError("cache log hash mismatch")
-    if set(file_tree(directory)) != {
-        "receipt.json", "stdout.log", "stderr.log", "output/" + stage.output
-    }:
+    if set(file_tree(directory)) != expected:
         raise ValueError("unexpected cache member")
     return receipt, read_json(directory / "output" / stage.output)
 
@@ -352,7 +368,14 @@ def run_stage(stage: Stage, inputs: dict, reference: Path, metadata_path: Path |
             raise ValueError(launch_error)
         if exit_code != 0:
             raise ValueError(f"extractor exited {exit_code}")
-        receipt["outputs"] = output_hashes(output, stage)
+        raw, approved, serialized = output_hashes(output, stage)
+        receipt["outputs"] = raw
+        receipt["qualified_outputs"] = approved
+        if serialized is not None:
+            admitted = attempt / "qualified" / stage.output
+            admitted.parent.mkdir(parents=True)
+            with admitted.open("xb") as stream:
+                stream.write(serialized)
         if (stage.mode == "roles" and verify_metadata(metadata_path) != inputs["ordinary_metadata_sha256"]):
             raise ValueError("metadata prerequisite changed")
     except (OSError, ValueError, KeyError, TypeError) as error:
@@ -378,7 +401,7 @@ def finish_candidate(candidate: dict, verified: bool) -> dict:
 
 def stage_inputs(common: dict, stage: Stage, metadata_pin: str | None) -> dict:
     return {**common, "stage": stage.mode, "output": stage.output,
-            "approved_output_sha256": stage.approved_sha256,
+            "approved_output_sha256": stage.approved_sha256, "qualification": qualification(stage),
             "ordinary_metadata_sha256": metadata_pin if stage.mode == "roles" else None}
 
 
