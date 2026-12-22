@@ -283,7 +283,14 @@ impl Ctx<'_> {
         override_display: &str,
     ) {
         match sender {
-            Sender::Console => self.log(text),
+            Sender::Console => self.log_color(
+                text,
+                if success {
+                    LogColor::Green
+                } else {
+                    LogColor::Red
+                },
+            ),
             Sender::Player(conn) => {
                 let response =
                     text::serialize_response(text, success, log_to_console, override_display);

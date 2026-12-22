@@ -42,8 +42,11 @@ impl Logger {
     fn new(tcp: Option<TcpConsoleSender>, print_control_messages: bool) -> Self {
         let echo = tcp.is_none();
         let stdout = io::stdout();
-        // Old Windows consoles show escape codes literally, so colours are opt-in there.
-        let ansi = echo && stdout.is_terminal() && !cfg!(windows);
+        // Old Windows consoles show escape codes literally; Windows Terminal does not.
+        // https://no-color.org: any non-empty value turns colours off.
+        let supported = !cfg!(windows) || std::env::var_os("WT_SESSION").is_some();
+        let unwanted = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+        let ansi = echo && stdout.is_terminal() && supported && !unwanted;
         Self {
             inner: Arc::new(LoggerInner {
                 tcp,
@@ -136,12 +139,12 @@ impl Logger {
 
     fn write_stdout(&self, text: &str, color: ConsoleColor) {
         let line = timestamped_line(&chrono::Local::now().fixed_offset(), text);
-        let mut out = io::stdout().lock();
-        let _ = if self.inner.ansi.load(Ordering::Relaxed) {
-            writeln!(out, "\x1b[{}m{line}\x1b[0m", color.ansi_code())
+        let line = if self.inner.ansi.load(Ordering::Relaxed) {
+            colored_line(&line, color)
         } else {
-            writeln!(out, "{line}")
+            line
         };
+        let _ = writeln!(io::stdout().lock(), "{line}");
     }
 }
 
@@ -150,9 +153,27 @@ impl Logger {
 /// itself adds no timestamp; LocalAdmin does, so stdout looks like LocalAdmin's output.
 pub fn timestamped_line(now: &chrono::DateTime<chrono::FixedOffset>, text: &str) -> String {
     let stamp = format!("[{}]", now.format("%Y-%m-%d %H:%M:%S%.3f %:z"));
-    let text = text.trim().trim_matches(['\n', '\r']);
+    // Nicknames and other client text end up here: an escape sequence in one could otherwise
+    // recolour, retitle or clear the operator's terminal.
+    let text: String = text
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
     let indent = format!("\n{}", " ".repeat(stamp.chars().count() + 1));
     format!("{stamp} {}", text.replace('\n', &indent))
+}
+
+/// A [`timestamped_line`] with a dimmed timestamp and coloured text.
+fn colored_line(line: &str, color: ConsoleColor) -> String {
+    let (stamp, text) = line
+        .find("] ")
+        .map_or(("", line), |end| line.split_at(end + 2));
+    format!(
+        "\x1b[{}m{stamp}\x1b[{}m{text}\x1b[0m",
+        ConsoleColor::DarkGray.ansi_code(),
+        color.ansi_code()
+    )
 }
 
 const STDIN_QUEUE_CAPACITY: usize = 64;
@@ -375,6 +396,22 @@ mod tests {
             timestamped_line(&now, "a\nb"),
             format!("[2026-11-14 09:05:07.042 +03:00] a\n{pad}b")
         );
+    }
+
+    #[test]
+    fn colored_lines_dim_the_timestamp() {
+        assert_eq!(
+            colored_line("[12:00] a [b] c", ConsoleColor::Red),
+            "\x1b[90m[12:00] \x1b[91ma [b] c\x1b[0m"
+        );
+    }
+
+    #[test]
+    fn client_text_cannot_send_terminal_escapes() {
+        let now = chrono::DateTime::UNIX_EPOCH.fixed_offset();
+        let line = timestamped_line(&now, "name \x1b]0;title\x07\x1b[2J\u{9b}31m\r end");
+        assert!(!line.chars().any(char::is_control), "{line:?}");
+        assert!(line.ends_with("name ]0;title[2J31m end"));
     }
 
     #[test]

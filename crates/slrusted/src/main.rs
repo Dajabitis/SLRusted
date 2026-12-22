@@ -58,6 +58,7 @@ use sl_physics::dynamics::PhysicsExecutor;
 use sl_proto::{Schema, Templates};
 
 mod central_listing;
+mod log_style;
 mod monitor_telemetry;
 mod slforge;
 mod tick_runtime;
@@ -1335,6 +1336,11 @@ fn log(text: impl AsRef<str>) {
 
 fn log_color(text: impl AsRef<str>, color: ConsoleColor) {
     monitor_telemetry::note_log(text.as_ref());
+    // Gray is `AddLog`'s "no particular colour".
+    let color = match color {
+        ConsoleColor::Gray => log_style::default_color(text.as_ref()),
+        color => color,
+    };
     match LOGGER.get() {
         Some(logger) => logger.log(text.as_ref(), color),
         None => println!("{}", text.as_ref()),

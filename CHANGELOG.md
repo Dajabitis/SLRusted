@@ -1,5 +1,10 @@
 # Changelog
 
+## Console colours · unpublished, 2026-12-22
+
+- Console lines are coloured by meaning with the game's `ConsoleColor`s: green when ready or a player joins, red for errors, yellow for warnings, dark cyan for shutdown and restarts, cyan for connections and the Central Server, dark gray for details. Remote Admin replies on the console are green or red by result. LocalAdmin receives the same colours; timestamps are dimmed on a terminal. Colours are off when stdout is not a terminal or `NO_COLOR` is set.
+- Control characters in logged text (such as nicknames) no longer reach the terminal.
+
 ## Built-in map editor · unpublished, 2026-12-22
 
 - Port of ProjectMER as a server feature: `mp list/load/unload/create/delete/save`, its schematic and map files, and round actions in `ProjectMER/config.yml`. Primitives, lights, texts, interactables, waypoints, capybaras, shooting targets, item spawnpoints and schematics are supported; see [Map editor](docs/MAP-EDITOR.md) for what is not.
