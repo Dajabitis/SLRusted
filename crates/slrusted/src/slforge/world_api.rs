@@ -63,7 +63,10 @@ unsafe extern "C" fn attachments(
             return 2;
         };
         let session = &mut *api.session;
-        if !session.inventories().is_some_and(|inv| inv.carries_generation(conn, serial, generation)) {
+        if !session
+            .inventories()
+            .is_some_and(|inv| inv.carries_generation(conn, serial, generation))
+        {
             return 2;
         }
         let Some(actual) = session.plugin_set_attachments(conn, serial, code) else {

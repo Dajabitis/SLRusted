@@ -1,8 +1,6 @@
 //! Unbound, read-only roster projection for the private Greenfield candidate.
 //! This module does not publish a Services slot or activate a managed facade.
 use super::super::{collect_player_roster, copy_player_buffer, with_player_api};
-#[cfg(test)]
-pub(in crate::slforge) use super::wire::{EntityHandle as TestHandle, ReadStatus as TestStatus};
 use super::wire::{EntityHandle, RosterRow};
 use core::ffi::c_void;
 use slforge_host::game::PLAYER_API_MAX_ENTRIES;

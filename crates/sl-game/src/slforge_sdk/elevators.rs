@@ -27,6 +27,7 @@ pub enum ElevatorGroup {
     SzMiniwaveSpawn03 = group::SZ_MINIWAVE_SPAWN_03,
     SzMiniwaveSpawn04 = group::SZ_MINIWAVE_SPAWN_04,
     SzMiniwaveSpawn05 = group::SZ_MINIWAVE_SPAWN_05,
+    Scp953 = group::SCP_953,
 }
 
 impl Game<'_> {
@@ -267,6 +268,10 @@ mod tests {
                 game.send_elevator(ElevatorGroup::GateB, 0),
                 Err(Error::Unavailable)
             );
+            assert_eq!(
+                game.send_elevator(ElevatorGroup::Scp953, 0),
+                Err(Error::Unavailable)
+            );
             assert_eq!(game.send_elevator(target, 2), Err(Error::Invalid));
             assert_eq!(
                 game.session.elevators().destination(group::GATE_A01),
@@ -330,6 +335,10 @@ mod tests {
             let mut game = game.with_doors(&mut doors);
             assert_eq!(
                 game.set_elevator_dynamic_lock(ElevatorGroup::GateB, true),
+                Err(Error::Unavailable)
+            );
+            assert_eq!(
+                game.set_elevator_dynamic_lock(ElevatorGroup::Scp953, true),
                 Err(Error::Unavailable)
             );
         }

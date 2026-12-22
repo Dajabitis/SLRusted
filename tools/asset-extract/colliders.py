@@ -21,7 +21,6 @@ Only colliders that are enabled and active in the hierarchy are kept.
 from __future__ import annotations
 
 import base64
-import json
 import struct
 
 import UnityPy
@@ -36,18 +35,12 @@ SCRIPT_CLUTTER_SPAWNER = "ClutterSpawner"
 SCRIPT_CLUTTER = "Clutter"
 
 
-def _holiday_values(ex) -> set:
-    """Non-None `MapGeneration.Holidays.HolidayType` values, from the schema."""
-    # data_dir is <install>/SCPSL_Data; the extracted schema lives in <repo>/data/schema.
-    schema_path = ex.data_dir.parent.parent / "data" / "schema" / "schema.json"
-    try:
-        schema = json.loads(schema_path.read_text(encoding="utf-8"))
-        for enum in schema.get("enums", []):
-            if enum["name"] == "MapGeneration.Holidays.HolidayType":
-                return {v["value"] for v in enum["values"] if v["name"] != "None"}
-    except Exception:  # noqa: BLE001 - fall back to the shipped 14.2.9 values
-        pass
-    return {1, 2, 3}
+def _holiday_values(schema: dict) -> set:
+    """Read non-None holidays from the same schema selected by the exporter."""
+    for enum in schema["enums"]:
+        if enum["name"] == "MapGeneration.Holidays.HolidayType":
+            return {v["value"] for v in enum["values"] if v["name"] != "None"}
+    raise ValueError("Missing MapGeneration.Holidays.HolidayType in extraction schema")
 
 
 def _go_key(go) -> tuple:
@@ -507,11 +500,11 @@ def wallable_connector_panels(ex, root_go):
     return None
 
 
-def extract_colliders(ex) -> dict:
+def extract_colliders(ex, schema: dict) -> dict:
     """Run after extract_mapgen and extract_elevators, which record the prefab roots."""
     layers, matrix, gravity, fixed_step, contact_settings = _physics_settings(ex)
     collector = _Collector(ex)
-    holiday_values = _holiday_values(ex)
+    holiday_values = _holiday_values(schema)
     prefabs: dict[str, list[dict]] = {}
     connector_walls: dict[str, dict] = {}
     for key, go in ex.room_game_objects.items():

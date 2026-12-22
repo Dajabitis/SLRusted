@@ -229,8 +229,21 @@ impl Session {
             .active(c, Effect::Rappelling, self.simulation_now)
     }
 
-    pub(super) fn ntf_waiting(&self) -> Option<Vec3> {
-        self.deployment.as_ref().map(|d| d.rig.waiting)
+    pub(super) fn ntf_ropes_deployed(&self, now: f64) -> bool {
+        self.deployment
+            .as_ref()
+            .is_some_and(|d| d.rig.motion.rope_deployed(now))
+    }
+
+    pub(super) fn ntf_spawnpoint(&self, now: f64, rng: &mut impl Rng) -> Option<(Vec3, bool)> {
+        let d = self.deployment.as_ref()?;
+        let deployed = d.rig.motion.rope_deployed(now);
+        let point = if deployed {
+            d.rig.waiting
+        } else {
+            d.rig.points[rng.gen_range(0..d.rig.points.len())]
+        };
+        Some((point, deployed))
     }
 
     pub(super) fn enqueue_ntf(

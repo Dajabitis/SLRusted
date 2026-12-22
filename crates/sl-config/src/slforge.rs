@@ -87,20 +87,30 @@ fn contains_path(parent: &Path, child: &Path) -> bool {
     }
 }
 
-fn validate_embedded_root(path: PathBuf, app_root: &Path, scopes: &[ManagedScope]) -> Result<PathBuf, String> {
+fn validate_embedded_root(
+    path: PathBuf,
+    app_root: &Path,
+    scopes: &[ManagedScope],
+) -> Result<PathBuf, String> {
     use std::path::Component;
     if !path.is_absolute()
         || path.parent().is_none()
-        || path.components().any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+        || path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
     {
-        return Err("embedded_root must be an explicit absolute, non-root path without traversal".into());
+        return Err(
+            "embedded_root must be an explicit absolute, non-root path without traversal".into(),
+        );
     }
     #[cfg(windows)]
     if !matches!(
         path.components().next(),
         Some(Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_))
     ) {
-        return Err("embedded_root must use explicit local-drive syntax, not UNC/device syntax".into());
+        return Err(
+            "embedded_root must use explicit local-drive syntax, not UNC/device syntax".into(),
+        );
     }
     for ancestor in path.ancestors() {
         let meta = fs::symlink_metadata(ancestor)
@@ -119,9 +129,13 @@ fn validate_embedded_root(path: PathBuf, app_root: &Path, scopes: &[ManagedScope
     let canonical = path.canonicalize().map_err(|error| error.to_string())?;
     let modules = app_root.join("modules");
     let existing = std::iter::once(modules.as_path()).chain(scopes.iter().flat_map(|scope| {
-        [scope.plugins.as_path(), scope.configs.as_path(), scope.data.as_path()]
-            .into_iter()
-            .chain(scope.dependencies.iter().map(PathBuf::as_path))
+        [
+            scope.plugins.as_path(),
+            scope.configs.as_path(),
+            scope.data.as_path(),
+        ]
+        .into_iter()
+        .chain(scope.dependencies.iter().map(PathBuf::as_path))
     }));
     for other in existing {
         let absolute = std::path::absolute(other).map_err(|error| error.to_string())?;
@@ -213,7 +227,10 @@ impl Installation {
             match validate_embedded_root(path, &root, &scopes) {
                 Ok(path) => {
                     // Exactly one managed host scope owns this flat catalog.
-                    scopes.last_mut().expect("installation has a scope").embedded_root = Some(path);
+                    scopes
+                        .last_mut()
+                        .expect("installation has a scope")
+                        .embedded_root = Some(path);
                 }
                 Err(error) => embedded_root_refusal = Some(error),
             }
@@ -270,11 +287,18 @@ mod tests {
         assert_eq!(on.scopes[1].embedded_root.as_ref(), Some(&experimental));
 
         let legacy_only = Installation::prepare(
-            &app, 7777, &legacy, &HashSet::from(["slforge.plugins".into()]),
-        ).unwrap();
+            &app,
+            7777,
+            &legacy,
+            &HashSet::from(["slforge.plugins".into()]),
+        )
+        .unwrap();
         assert_eq!(legacy_only.scopes.len(), 1);
         assert_eq!(legacy_only.scopes[0].plugins, legacy.plugins);
-        assert_eq!(legacy_only.scopes[0].embedded_root.as_ref(), Some(&experimental));
+        assert_eq!(
+            legacy_only.scopes[0].embedded_root.as_ref(),
+            Some(&experimental)
+        );
 
         for profile in [
             "enabled=false\nembedded_root='relative123'",
@@ -293,7 +317,12 @@ mod tests {
             let rejected = make();
             assert!(rejected.settings.enabled);
             assert!(rejected.embedded_root_refusal.is_some());
-            assert!(rejected.scopes.iter().all(|scope| scope.embedded_root.is_none()));
+            assert!(
+                rejected
+                    .scopes
+                    .iter()
+                    .all(|scope| scope.embedded_root.is_none())
+            );
         }
         fs::remove_dir_all(scratch).unwrap();
     }
@@ -302,7 +331,10 @@ mod tests {
     fn greenfield_is_the_only_configurable_managed_host() {
         let config = |s: &str| crate::Config::parse(s, "managed-backend");
         let configured = config("[slforge]\nenabled=true").unwrap().slforge;
-        assert_eq!(configured.host.file_name().unwrap(), "SLForge.Host.Game.dll");
+        assert_eq!(
+            configured.host.file_name().unwrap(),
+            "SLForge.Host.Game.dll"
+        );
         assert!(!SlForgeSettings::default().enabled);
         for removed in ["named", "greenfield"] {
             assert!(config(&format!("[slforge]\nmanaged_backend='{removed}'")).is_err());

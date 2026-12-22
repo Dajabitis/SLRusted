@@ -395,8 +395,14 @@ impl Session {
 
     #[allow(clippy::too_many_arguments)]
     pub fn plugin_set_reserve_ammo(
-        &mut self, conn: ConnectionId, item: i32, amount: u16,
-        players: &Players, world: &World, server: &mut MirrorServer, now: f64,
+        &mut self,
+        conn: ConnectionId,
+        item: i32,
+        amount: u16,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
     ) -> bool {
         if !self.role(conn).is_some_and(|role| role.is_alive()) {
             return false;

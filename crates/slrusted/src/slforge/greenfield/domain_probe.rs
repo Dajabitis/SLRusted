@@ -102,11 +102,14 @@ impl Pair {
         // SAFETY: this test owns the managed instance and expires the route before retiring it.
         unsafe {
             super::startup::subscribe_ads(
-                bus, callbacks, self.events.as_ref().expect("admitted event owner"),
+                bus,
+                callbacks,
+                self.events.as_ref().expect("admitted event owner"),
                 std::ptr::without_provenance_mut(self.owner as usize),
                 Arc::downgrade(self.lifetime.as_ref().expect("live event owner")),
             )
-        }.expect("native ADS registration")
+        }
+        .expect("native ADS registration")
     }
 
     pub(in crate::slforge) fn read_position(
@@ -155,7 +158,7 @@ impl Drop for Pair {
     fn drop(&mut self) {
         if self.active {
             self.lifetime = None;
-        drop(self.events.take());
+            drop(self.events.take());
             // The test already failed; permit best-effort cleanup without suppressing its original panic.
             unsafe {
                 (self.retire)(self.owner);

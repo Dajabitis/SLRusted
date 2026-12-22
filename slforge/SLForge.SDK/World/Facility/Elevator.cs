@@ -22,6 +22,7 @@ public enum ElevatorGroup
     SzMiniwaveSpawn03 = 16,
     SzMiniwaveSpawn04 = 17,
     SzMiniwaveSpawn05 = 18,
+    Scp953 = 19,
 }
 
 /// <summary>Administrative elevator operations.</summary>

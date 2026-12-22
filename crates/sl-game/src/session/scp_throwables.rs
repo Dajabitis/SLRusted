@@ -325,7 +325,7 @@ impl Session {
                 world,
                 room,
                 duration - 1.0,
-                LOCKDOWN_DISABLE_TIME,
+                Some(LOCKDOWN_DISABLE_TIME),
             );
             self.overload_tesla_2176(gate, duration, world, server, now);
         } else {
@@ -334,7 +334,7 @@ impl Session {
                 world,
                 room,
                 duration,
-                LOCKDOWN_DISABLE_TIME,
+                Some(LOCKDOWN_DISABLE_TIME),
             );
         }
         self.pending_door_ops.push(DoorOp::LockdownRoom2176 {

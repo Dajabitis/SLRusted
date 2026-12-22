@@ -12,9 +12,13 @@ use sl_config::{SlForgeSettings, slforge::ManagedScope};
 use sl_game::doors::Doors;
 use sl_game::players::Players;
 
-#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
-mod greenfield;
 mod gameplay;
+#[cfg(all(
+    feature = "greenfield-game-interop",
+    target_arch = "x86_64",
+    target_endian = "little"
+))]
+mod greenfield;
 mod native;
 mod player_view_api;
 mod private_point_light_api;
@@ -184,7 +188,11 @@ fn enter_native_call(kind: NativeCallKind) -> Option<NativeCallGuard> {
 enum TokenKind {
     Service,
     Game,
-    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    #[cfg(all(
+        feature = "greenfield-game-interop",
+        target_arch = "x86_64",
+        target_endian = "little"
+    ))]
     EventInterest,
 }
 
@@ -192,7 +200,11 @@ enum TokenKind {
 enum TokenContext {
     Service(Rc<RefCell<ServiceContext>>),
     Game(Rc<RefCell<GameApiContext>>),
-    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    #[cfg(all(
+        feature = "greenfield-game-interop",
+        target_arch = "x86_64",
+        target_endian = "little"
+    ))]
     EventInterest(std::sync::Weak<std::sync::atomic::AtomicU64>),
 }
 
@@ -201,7 +213,11 @@ impl TokenContext {
         match self {
             Self::Service(_) => TokenKind::Service,
             Self::Game(_) => TokenKind::Game,
-            #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+            #[cfg(all(
+                feature = "greenfield-game-interop",
+                target_arch = "x86_64",
+                target_endian = "little"
+            ))]
             Self::EventInterest(_) => TokenKind::EventInterest,
         }
     }
@@ -234,7 +250,10 @@ fn issue_token(context: TokenContext) -> Result<*mut (), String> {
             return Err("SLForge token table exhausted".into());
         }
         let token = fresh_context_token()?;
-        tokens.push(TokenRecord { id: token.addr(), context });
+        tokens.push(TokenRecord {
+            id: token.addr(),
+            context,
+        });
         Ok(token)
     })
 }
@@ -257,7 +276,11 @@ fn resolve_token(token: *mut (), kind: TokenKind) -> Option<TokenContext> {
 fn invalidate_tokens() {
     TOKENS.with(|tokens| {
         let mut tokens = tokens.borrow_mut();
-        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
         for record in tokens.iter() {
             if let TokenContext::EventInterest(word) = &record.context {
                 greenfield::interest::forget_publication(word);
@@ -890,7 +913,9 @@ unsafe extern "C" fn player_inventory_v1(
             return 2;
         };
         let session = &*api.session;
-        let mut entries: Vec<_> = session.inventories().into_iter()
+        let mut entries: Vec<_> = session
+            .inventories()
+            .into_iter()
             .flat_map(|inv| inv.carried_items(conn))
             .map(|(serial, item_type, generation)| InventoryEntryV1 {
                 serial: u32::from(serial),
@@ -914,7 +939,9 @@ unsafe extern "C" fn player_ammo_v1(
         let Some(conn) = resolve_player_v1(api, handle) else {
             return 2;
         };
-        let mut entries: Vec<_> = (&*api.session).inventories().into_iter()
+        let mut entries: Vec<_> = (&*api.session)
+            .inventories()
+            .into_iter()
             .flat_map(|inv| inv.carried_ammo(conn))
             .map(|&(item_type, amount)| AmmoEntryV1 {
                 item_type,
@@ -965,24 +992,54 @@ unsafe extern "C" fn player_teleport_v1(
     })
 }
 
-unsafe extern "C" fn player_set_reserve_ammo(ctx: *mut (), handle: Handle, item_type: i32, amount: u32) -> i32 {
+unsafe extern "C" fn player_set_reserve_ammo(
+    ctx: *mut (),
+    handle: Handle,
+    item_type: i32,
+    amount: u32,
+) -> i32 {
     with_player_api(ctx, true, |api| unsafe {
-        let Ok(amount) = u16::try_from(amount) else { return 3; };
-        let Some(conn) = resolve_player_v1(api, handle) else { return 2; };
+        let Ok(amount) = u16::try_from(amount) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
         if (&mut *api.session).plugin_set_reserve_ammo(
-            conn, item_type, amount, &*api.players, &*api.world, &mut *api.server, api.now,
-        ) { 0 } else { 2 }
+            conn,
+            item_type,
+            amount,
+            &*api.players,
+            &*api.world,
+            &mut *api.server,
+            api.now,
+        ) {
+            0
+        } else {
+            2
+        }
     })
 }
 
 unsafe extern "C" fn player_set_magazine(
-    ctx: *mut (), handle: Handle, serial: u32, generation: u64, rounds: i32,
+    ctx: *mut (),
+    handle: Handle,
+    serial: u32,
+    generation: u64,
+    rounds: i32,
 ) -> i32 {
     with_player_api(ctx, true, |api| unsafe {
-        let Ok(serial) = u16::try_from(serial) else { return 3; };
-        let Some(conn) = resolve_player_v1(api, handle) else { return 2; };
+        let Ok(serial) = u16::try_from(serial) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
         let session = &mut *api.session;
-        if session.inventories_mut().is_some_and(|inv| inv.set_carried_magazine(conn, serial, generation, rounds)) {
+        if session
+            .inventories_mut()
+            .is_some_and(|inv| inv.set_carried_magazine(conn, serial, generation, rounds))
+        {
             0
         } else {
             2
@@ -1008,12 +1065,20 @@ fn player_api_v1() -> PlayerApiV1 {
 struct ServiceContext {
     app: GameApp,
     negotiated: NegotiatedServices,
-    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    #[cfg(all(
+        feature = "greenfield-game-interop",
+        target_arch = "x86_64",
+        target_endian = "little"
+    ))]
     greenfield: Option<(
         Arc<slforge_host::callbacks::OwnerCallbacks>,
         greenfield::startup::ManagedServiceEndpoint,
     )>,
-    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    #[cfg(all(
+        feature = "greenfield-game-interop",
+        target_arch = "x86_64",
+        target_endian = "little"
+    ))]
     policies: Option<greenfield::policies::PolicyBridge>,
     /// One response awaiting retry; a new operation cannot displace it.
     pending: Option<(u64, Vec<u8>, i32, Vec<u8>)>,
@@ -1026,7 +1091,11 @@ struct ServiceContext {
 
 impl ServiceContext {
     fn allows_dispatch(&self) -> bool {
-        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
         if let Some((owner, _)) = &self.greenfield {
             return owner.check().is_ok() && greenfield::policies::services_allowed();
         }
@@ -1034,9 +1103,15 @@ impl ServiceContext {
     }
 
     unsafe fn call_managed(&self, args: &mut ManagedServiceCallArgs) -> i32 {
-        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
         if let Some((owner, endpoint)) = &self.greenfield {
-            return owner.with_call(|| unsafe { endpoint.call(args) }).unwrap_or(2);
+            return owner
+                .with_call(|| unsafe { endpoint.call(args) })
+                .unwrap_or(2);
         }
         let _ = args;
         2
@@ -1468,7 +1543,11 @@ unsafe fn drain_service_events(
 }
 
 pub struct Runtime {
-    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    #[cfg(all(
+        feature = "greenfield-game-interop",
+        target_arch = "x86_64",
+        target_endian = "little"
+    ))]
     greenfield: Option<greenfield::startup::ManagedRuntime>,
     linked: Option<native::Linked>,
     service_ctx: Option<Rc<RefCell<ServiceContext>>>,
@@ -1513,7 +1592,11 @@ impl Runtime {
         }));
         // Release the claim only when managed shutdown is confirmed.
         let mut runtime = Self {
-            #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+            #[cfg(all(
+                feature = "greenfield-game-interop",
+                target_arch = "x86_64",
+                target_endian = "little"
+            ))]
             greenfield: None,
             service_ctx: Some(Rc::clone(&service_ctx)),
             game_api: None,
@@ -1552,10 +1635,20 @@ impl Runtime {
         server: &mut MirrorServer,
         service_ctx: Rc<RefCell<ServiceContext>>,
     ) -> Result<(), String> {
-        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
         {
-            let nethost = settings.nethost.canonicalize().map_err(|error| format!("nethost: {error}"))?;
-            let assembly = settings.host.canonicalize().map_err(|error| format!("managed assembly: {error}"))?;
+            let nethost = settings
+                .nethost
+                .canonicalize()
+                .map_err(|error| format!("nethost: {error}"))?;
+            let assembly = settings
+                .host
+                .canonicalize()
+                .map_err(|error| format!("managed assembly: {error}"))?;
             let owner = greenfield::startup::ManagedRuntime::bind(&nethost, &assembly)?;
             let api = Rc::new(RefCell::new(GameApiContext::new(owner.callback_view())));
             let game = issue_token(TokenContext::Game(Rc::clone(&api)))?;
@@ -1564,17 +1657,26 @@ impl Runtime {
                 let mut services = service_ctx.borrow_mut();
                 let endpoint = owner.service_endpoint();
                 services.policies = Some(greenfield::policies::PolicyBridge::new(
-                    owner.event_owner_id(), owner.callback_view(), server.plugin_events(),
+                    owner.event_owner_id(),
+                    owner.callback_view(),
+                    server.plugin_events(),
                 ));
                 services.greenfield = Some((owner.callback_view(), endpoint));
             }
             self.game_api = Some(api);
             let live = self.greenfield.insert(owner);
             live.start(game, service, scopes, server.plugin_events())?;
-            crate::log(format!("SLForge: greenfield startup complete; managed routes: {}", live.routes_label()));
+            crate::log(format!(
+                "SLForge: greenfield startup complete; managed routes: {}",
+                live.routes_label()
+            ));
             Ok(())
         }
-        #[cfg(not(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little")))]
+        #[cfg(not(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        )))]
         {
             let _ = (settings, scopes, server, service_ctx);
             Err("this build has no Greenfield managed host".into())
@@ -1595,7 +1697,11 @@ impl Runtime {
         players: &Players,
         now: f64,
     ) {
-        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
         if let Some(owner) = self.greenfield.as_mut() {
             if let Err(error) = owner.callback_view().ensure_idle() {
                 crate::log(format!("SLForge Greenfield shutdown incomplete: {error}"));
@@ -1603,7 +1709,13 @@ impl Runtime {
             }
             owner.close_event_admission(Some(server.plugin_events()));
             let result = Self::with_published_command_api(
-                self.game_api.as_ref(), session, world, doors, server, players, now,
+                self.game_api.as_ref(),
+                session,
+                world,
+                doors,
+                server,
+                players,
+                now,
                 |published| {
                     if !published {
                         return Err("scoped game state was not published".into());
@@ -1622,7 +1734,11 @@ impl Runtime {
                 }
             }
         }
-        #[cfg(not(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little")))]
+        #[cfg(not(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        )))]
         let _ = (session, world, doors, players, now);
         self.shutdown_with_bus(server.plugin_events());
     }
@@ -1642,11 +1758,17 @@ impl Runtime {
         {
             let _ = game_api.clear();
         }
-        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
         if let Some(owner) = self.greenfield.as_mut() {
             match owner.stop(bus.as_deref_mut()) {
                 Ok(true) => crate::log("SLForge: greenfield shutdown acknowledged"),
-                Ok(false) => crate::log("SLForge: greenfield startup did not leave a managed owner"),
+                Ok(false) => {
+                    crate::log("SLForge: greenfield startup did not leave a managed owner")
+                }
                 Err(error) => {
                     crate::log(format!("SLForge greenfield shutdown incomplete: {error}"));
                     return;
@@ -1670,14 +1792,22 @@ impl Runtime {
 
     /// Drain per-plugin call costs for the adaptive scheduler. No game state is exposed here.
     pub fn take_cost_snapshot(&self) -> Vec<slforge_host::cost::CostSnapshot> {
-        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
         if let Some(owner) = &self.greenfield {
             return owner.take_costs();
         }
         Vec::new()
     }
 
-    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    #[cfg(all(
+        feature = "greenfield-game-interop",
+        target_arch = "x86_64",
+        target_endian = "little"
+    ))]
     pub(crate) fn flush_event_interest(&mut self) {
         if let Some(owner) = &mut self.greenfield {
             owner.flush_event_interest();
@@ -1685,7 +1815,11 @@ impl Runtime {
     }
 
     pub fn has_pending_work(&self) -> bool {
-        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
         if let Some(owner) = &self.greenfield {
             return owner.has_pending_work();
         }
@@ -1703,17 +1837,30 @@ impl Runtime {
         players: &Players,
         now: f64,
     ) {
-        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
         if let Some(owner) = &self.greenfield {
             Self::with_published_command_api(
-                self.game_api.as_ref(), session, world, doors, server, players, now, |published| {
+                self.game_api.as_ref(),
+                session,
+                world,
+                doors,
+                server,
+                players,
+                now,
+                |published| {
                     if !published {
                         static DEFERRED_DRAINS: std::sync::atomic::AtomicU64 =
                             std::sync::atomic::AtomicU64::new(0);
                         let deferred =
                             DEFERRED_DRAINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if deferred.is_multiple_of(1200) {
-                            crate::log("SLForge: Greenfield owner queue deferred; game state not published");
+                            crate::log(
+                                "SLForge: Greenfield owner queue deferred; game state not published",
+                            );
                         }
                         return;
                     }
@@ -1759,19 +1906,29 @@ impl Runtime {
             return true;
         }
         let subcommand = words.next().map(str::to_ascii_lowercase);
-        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
         if let Some(owner) = &self.greenfield {
             match (subcommand.as_deref(), words.next(), words.next()) {
-                (Some("status"), None, None) => crate::log(format!("SLForge: greenfield managed routes: {}", owner.routes_label())),
+                (Some("status"), None, None) => crate::log(format!(
+                    "SLForge: greenfield managed routes: {}",
+                    owner.routes_label()
+                )),
                 (Some("costs"), None, None) => self.report_costs(),
                 (Some("list"), None, None) => report_plugin_roster(owner.plugin_roster(None)),
-                (Some("info"), Some(id), None) => report_plugin_roster(module_id(id).and_then(|id| owner.plugin_roster(Some(id)))),
-                _ => crate::log("Usage: slforge status | list | info <id> | costs | drain | load <package> | reload <id> | unload <id>"),
+                (Some("info"), Some(id), None) => {
+                    report_plugin_roster(module_id(id).and_then(|id| owner.plugin_roster(Some(id))))
+                }
+                _ => crate::log(
+                    "Usage: slforge status | list | info <id> | costs | drain | load <package> | reload <id> | unload <id>",
+                ),
             }
             return true;
         }
-        if let (Some(linked), Some(ctx)) = (&self.linked, &self.service_ctx)
-        {
+        if let (Some(linked), Some(ctx)) = (&self.linked, &self.service_ctx) {
             match (subcommand.as_deref(), words.next()) {
                 (Some("list" | "status"), None) => match ctx.try_borrow_mut() {
                     Ok(mut services) => match linked.report(&mut services.app) {
@@ -1838,62 +1995,83 @@ impl Runtime {
         players: &Players,
         now: f64,
     ) -> bool {
-        Self::with_published_command_api(self.game_api.as_ref(), session, world, doors, server, players, now, |published| {
-            #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
-            if let Some(owner) = &self.greenfield
-                && let Some(request) = greenfield_local_change(command)
-            {
-                let result = request.and_then(|(op, id)| {
-                    if !published {
-                        return Err(format!("{} refused: scoped game state was not published", op.verb()));
+        Self::with_published_command_api(
+            self.game_api.as_ref(),
+            session,
+            world,
+            doors,
+            server,
+            players,
+            now,
+            |published| {
+                #[cfg(all(
+                    feature = "greenfield-game-interop",
+                    target_arch = "x86_64",
+                    target_endian = "little"
+                ))]
+                if let Some(owner) = &self.greenfield
+                    && let Some(request) = greenfield_local_change(command)
+                {
+                    let result = request.and_then(|(op, id)| {
+                        if !published {
+                            return Err(format!(
+                                "{} refused: scoped game state was not published",
+                                op.verb()
+                            ));
+                        }
+                        owner.change_local_plugin(op, id)?;
+                        let action = match op {
+                            LocalPluginChange::Load => "loaded",
+                            LocalPluginChange::Unload => "retired",
+                            LocalPluginChange::Reload => "reloaded",
+                        };
+                        crate::log(format!("SLForge: Greenfield plugin '{id}' {action}"));
+                        Ok(())
+                    });
+                    if let Err(error) = result {
+                        crate::log(format!("SLForge: {error}"));
                     }
-                    owner.change_local_plugin(op, id)?;
-                    let action = match op {
-                        LocalPluginChange::Load => "loaded",
-                        LocalPluginChange::Unload => "retired",
-                        LocalPluginChange::Reload => "reloaded",
-                    };
-                    crate::log(format!("SLForge: Greenfield plugin '{id}' {action}"));
-                    Ok(())
-                });
-                if let Err(error) = result {
-                    crate::log(format!("SLForge: {error}"));
+                    // This flag means consumed by the trusted local console, not success.
+                    return true;
                 }
-                // This flag means consumed by the trusted local console, not success.
-                return true;
-            }
-            let is_drain = {
-                let mut parts = command.split_whitespace();
-                parts
-                    .next()
-                    .is_some_and(|f| f.eq_ignore_ascii_case("slforge"))
-                    && parts
+                let is_drain = {
+                    let mut parts = command.split_whitespace();
+                    parts
                         .next()
-                        .is_some_and(|s| s.eq_ignore_ascii_case("drain"))
-                    && parts.next().is_none()
-            };
-            #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
-            if is_drain && let Some(owner) = &self.greenfield {
-                if !published {
-                    crate::log("SLForge: drain deferred without scoped game state");
-                } else if let Err(error) = owner.drain_owner_work() {
-                    crate::log(format!("SLForge: {error}"));
+                        .is_some_and(|f| f.eq_ignore_ascii_case("slforge"))
+                        && parts
+                            .next()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("drain"))
+                        && parts.next().is_none()
+                };
+                #[cfg(all(
+                    feature = "greenfield-game-interop",
+                    target_arch = "x86_64",
+                    target_endian = "little"
+                ))]
+                if is_drain && let Some(owner) = &self.greenfield {
+                    if !published {
+                        crate::log("SLForge: drain deferred without scoped game state");
+                    } else if let Err(error) = owner.drain_owner_work() {
+                        crate::log(format!("SLForge: {error}"));
+                    }
+                    return true;
                 }
-                return true;
-            }
-            if !published && is_drain {
-                // Preserve the console and Named drain: callbacks that need game
-                // state fail per-call when publication is unavailable.
-                static DRAIN_SKIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                let skipped = DRAIN_SKIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if skipped.is_multiple_of(1200) {
-                    crate::log(
-                        "SLForge drain running without published game state (publication failed or borrowed)",
-                    );
+                if !published && is_drain {
+                    // Preserve the console and Named drain: callbacks that need game
+                    // state fail per-call when publication is unavailable.
+                    static DRAIN_SKIPS: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    let skipped = DRAIN_SKIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if skipped.is_multiple_of(1200) {
+                        crate::log(
+                            "SLForge drain running without published game state (publication failed or borrowed)",
+                        );
+                    }
                 }
-            }
-            self.command(command)
-        })
+                self.command(command)
+            },
+        )
     }
     pub fn note_player_added(&mut self, conn: i32) {
         if let Some(api) = self.game_api.as_ref() {
@@ -1921,11 +2099,17 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         self.shutdown();
         if !self.shutdown {
-            #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+            #[cfg(all(
+                feature = "greenfield-game-interop",
+                target_arch = "x86_64",
+                target_endian = "little"
+            ))]
             if let Some(pending) = self.greenfield.take() {
                 // A failed terminal Drop cannot retry. Keep this single claimant and its native
                 // callbacks alive until process exit instead of guessing that managed code stopped.
-                crate::log("SLForge: greenfield shutdown unconfirmed; no further runtime may start in this process");
+                crate::log(
+                    "SLForge: greenfield shutdown unconfirmed; no further runtime may start in this process",
+                );
                 std::mem::forget(pending);
                 self.retire_linked(None);
                 return;
@@ -1944,21 +2128,43 @@ impl Drop for Runtime {
 }
 
 // Deliberately separate from Runtime::command and the registered plugin command provider.
-#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+#[cfg(all(
+    feature = "greenfield-game-interop",
+    target_arch = "x86_64",
+    target_endian = "little"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LocalPluginChange { Load, Unload, Reload }
+enum LocalPluginChange {
+    Load,
+    Unload,
+    Reload,
+}
 
-#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+#[cfg(all(
+    feature = "greenfield-game-interop",
+    target_arch = "x86_64",
+    target_endian = "little"
+))]
 impl LocalPluginChange {
     fn verb(self) -> &'static str {
-        match self { Self::Load => "load", Self::Unload => "unload", Self::Reload => "reload" }
+        match self {
+            Self::Load => "load",
+            Self::Unload => "unload",
+            Self::Reload => "reload",
+        }
     }
 }
 
-#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+#[cfg(all(
+    feature = "greenfield-game-interop",
+    target_arch = "x86_64",
+    target_endian = "little"
+))]
 fn greenfield_local_change(command: &str) -> Option<Result<(LocalPluginChange, &str), String>> {
     let mut parts = command.split_whitespace();
-    if !parts.next()?.eq_ignore_ascii_case("slforge") { return None; }
+    if !parts.next()?.eq_ignore_ascii_case("slforge") {
+        return None;
+    }
     let verb = parts.next()?;
     let op = if verb.eq_ignore_ascii_case("load") {
         LocalPluginChange::Load
@@ -1966,17 +2172,25 @@ fn greenfield_local_change(command: &str) -> Option<Result<(LocalPluginChange, &
         LocalPluginChange::Unload
     } else if verb.eq_ignore_ascii_case("reload") {
         LocalPluginChange::Reload
-    } else { return None; };
+    } else {
+        return None;
+    };
     Some(match (parts.next(), parts.next()) {
         (Some(id), None) => module_id(id).map(|id| (op, id)),
         _ => Err(format!("usage: slforge {} <id>", op.verb())),
     })
 }
 
-#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+#[cfg(all(
+    feature = "greenfield-game-interop",
+    target_arch = "x86_64",
+    target_endian = "little"
+))]
 fn report_plugin_roster(result: Result<String, String>) {
     match result {
-        Ok(roster) => roster.lines().for_each(|line| crate::log(format!("SLForge: {line}"))),
+        Ok(roster) => roster
+            .lines()
+            .for_each(|line| crate::log(format!("SLForge: {line}"))),
         Err(error) => crate::log(format!("SLForge: {error}")),
     }
 }
@@ -1990,18 +2204,42 @@ fn module_id(id: &str) -> Result<&str, String> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
-    mod generator_boot;
-    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    #[cfg(all(
+        feature = "greenfield-game-interop",
+        target_arch = "x86_64",
+        target_endian = "little"
+    ))]
     mod facility_paired;
-    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
-    mod glow_palette;
-    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
-    mod greenfield_operator_unload;
-    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    #[cfg(all(
+        feature = "greenfield-game-interop",
+        target_arch = "x86_64",
+        target_endian = "little"
+    ))]
     mod gameplay;
+    #[cfg(all(
+        feature = "greenfield-game-interop",
+        target_arch = "x86_64",
+        target_endian = "little"
+    ))]
+    mod generator_boot;
+    #[cfg(all(
+        feature = "greenfield-game-interop",
+        target_arch = "x86_64",
+        target_endian = "little"
+    ))]
+    mod glow_palette;
+    #[cfg(all(
+        feature = "greenfield-game-interop",
+        target_arch = "x86_64",
+        target_endian = "little"
+    ))]
+    mod greenfield_operator_unload;
     mod native_runtime;
-    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    #[cfg(all(
+        feature = "greenfield-game-interop",
+        target_arch = "x86_64",
+        target_endian = "little"
+    ))]
     mod public_api;
     use super::*;
     use slforge_host::resources::ResourceSet;
@@ -2136,7 +2374,11 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    #[cfg(all(
+        feature = "greenfield-game-interop",
+        target_arch = "x86_64",
+        target_endian = "little"
+    ))]
     fn runtime_can_restart_repeatedly_without_retaining_hosts_or_tokens() {
         let _test_guard = TEST_RUNTIME_LOCK.lock().unwrap();
         let (Some(assembly), Some(nethost)) = (
@@ -2151,7 +2393,8 @@ mod tests {
             eprintln!("skipped: configure the managed fixture");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("slforge-greenfield-empty-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("slforge-greenfield-empty-{}", std::process::id()));
         let scope = || ManagedScope {
             plugins: dir.join("plugins"),
             configs: dir.join("configs"),
@@ -2188,7 +2431,12 @@ mod tests {
             );
             let weak = Arc::downgrade(&runtime.greenfield.as_ref().unwrap().callback_view());
             let token = TOKENS.with(|entries| {
-                entries.borrow().iter().find(|entry| entry.context.kind() == TokenKind::Service).unwrap().id
+                entries
+                    .borrow()
+                    .iter()
+                    .find(|entry| entry.context.kind() == TokenKind::Service)
+                    .unwrap()
+                    .id
             });
             runtime.shutdown();
             runtime.shutdown();
@@ -2208,8 +2456,8 @@ mod tests {
             mode: sl_config::slforge::Mode::ManagedOnly,
             ..settings
         };
-        let mut runtime =
-            Runtime::start(&managed_only, vec![scope()], &mut server).expect("managed-only startup");
+        let mut runtime = Runtime::start(&managed_only, vec![scope()], &mut server)
+            .expect("managed-only startup");
         assert!(runtime.greenfield.is_some());
         assert!(runtime.linked.is_none());
         assert!(

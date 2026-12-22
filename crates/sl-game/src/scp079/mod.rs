@@ -609,7 +609,7 @@ pub enum Action {
     /// `TeslaGate.RpcInstantBurst` through the gate state machine.
     TeslaBurst,
     /// `RoomLightController.ServerFlickerLights` of the camera's room controller.
-    BlackoutRoom { seconds: f32 },
+    BlackoutRoom { controller: u32, seconds: f32 },
     /// Every controller of a zone.
     BlackoutZone { zone: i32, seconds: f32 },
     /// `Scp079RewardManager.MarkRoom(s)`.
@@ -1640,6 +1640,7 @@ impl Scp079 {
             .insert(id, now + f64::from(p.blackout_cooldown));
         vec![
             Action::BlackoutRoom {
+                controller: id,
                 seconds: p.blackout_duration,
             },
             self.blackout_room_rpc(p, Some(id), now),
@@ -2250,6 +2251,35 @@ mod tests {
             scanner_baseline_radius: 10.0,
             scanner_additive_radius: 40.0,
         }
+    }
+
+    #[test]
+    fn pb2_room_blackout_refuses_unavailable_or_dark_controller_without_new_cost() {
+        let p = params();
+        let mut s = Scp079::spawn(&p, 1);
+        s.tier = 2;
+        s.set_aux(&p, s.max_aux(&p));
+        let aux = s.aux();
+        for controller in [None, Some((12, false))] {
+            let actions = s.cmd_blackout_room(&p, controller, zone::LIGHT_CONTAINMENT, 1.0);
+            assert!(
+                !actions
+                    .iter()
+                    .any(|a| matches!(a, Action::BlackoutRoom { .. }))
+            );
+            assert_eq!(s.aux(), aux);
+            assert!(s.blackout_cooldowns.is_empty());
+        }
+        let actions = s.cmd_blackout_room(&p, Some((12, true)), zone::LIGHT_CONTAINMENT, 1.0);
+        assert!(
+            matches!(actions.first(), Some(Action::BlackoutRoom { controller: 12, seconds })
+            if *seconds == p.blackout_duration)
+        );
+        assert_eq!(s.aux(), aux - p.blackout_cost as f32);
+        assert_eq!(
+            s.blackout_cooldowns,
+            HashMap::from([(12, 1.0 + f64::from(p.blackout_cooldown))])
+        );
     }
 
     #[test]

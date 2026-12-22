@@ -99,6 +99,7 @@ pub struct Template {
     break_single_destroy: f32,
     break_rapid_destroy: f32,
     reload_finish: f32,
+    battery_drop: Option<(f32, u8, bool)>,
     audio: Option<AudioTemplate>,
     single_audio: FiringModeAudio,
     rapid_audio: FiringModeAudio,
@@ -208,6 +209,19 @@ impl Template {
         } else {
             (FiringModeAudio::default(), FiringModeAudio::default())
         };
+        let reload_finish = event_time("FinishReloading", "reload")?;
+        let battery_drop = (|| {
+            let time = event_time("ServerDropBatteryConditionally", "reload")?;
+            if !time.is_finite() || !reload_finish.is_finite() || time < 0.0 || time > reload_finish
+            {
+                return None;
+            }
+            let index = raw.subcomponent_index(".ClutterDroppingModule")?;
+            let requires_empty =
+                raw.subcomponents[index].fields["server_magazine_drop"]["requires_empty"]
+                    .as_bool()?;
+            Some((time, u8::try_from(index).ok()?, requires_empty))
+        })();
         Some(Self {
             action: action as u8,
             reloader: action as u8,
@@ -233,7 +247,8 @@ impl Template {
             shoot_rapid_end: event_time("EndShootingAnimation", "shoot_rapid")?,
             break_single_destroy: event_time("ServerDestroyItem", "break_single")?,
             break_rapid_destroy: event_time("ServerDestroyItem", "break_rapid")?,
-            reload_finish: event_time("FinishReloading", "reload")?,
+            reload_finish,
+            battery_drop,
             audio,
             single_audio,
             rapid_audio,
@@ -289,6 +304,7 @@ pub struct State {
     /// `ReloadRequiredSerials` membership.
     reload_required: bool,
     reload_elapsed: f32,
+    battery_dropped: bool,
     /// `_shotTickets`: creation times of shots the animation owed.
     tickets: VecDeque<f64>,
     /// `_receivedShots`: client discharge confirmations.
@@ -729,19 +745,32 @@ impl State {
                 self.firing_elapsed = 0.0;
             }
         } else if self.reload_required {
-            // The reload clip runs automatically; `FinishReloading` clears the flag.
-            self.reload_elapsed += dt;
-            if self.reload_elapsed >= tmpl.reload_finish {
-                self.reload_required = false;
-                self.reload_elapsed = 0.0;
-                out.push(Effect::ReloadPhase {
-                    phase: 1,
-                    unloading: false,
-                });
-                out.push(tmpl.require_reload_rpc(false));
-            }
+            self.advance_reload(tmpl, dt, out);
         }
         self.update_shot_requests(tmpl, table, serial, item_type, code, ctx, now, out);
+    }
+
+    fn advance_reload(&mut self, tmpl: &Template, dt: f32, out: &mut Vec<Effect>) {
+        self.reload_elapsed += dt;
+        if let Some((at, sync_id, requires_empty)) = tmpl.battery_drop
+            && !self.battery_dropped
+            && self.reload_elapsed >= at
+        {
+            self.battery_dropped = true;
+            if !requires_empty || self.magazine_ammo() == 0 {
+                out.push(Effect::DropMagazineClutter { sync_id });
+            }
+        }
+        if self.reload_elapsed >= tmpl.reload_finish {
+            self.reload_required = false;
+            self.reload_elapsed = 0.0;
+            self.battery_dropped = false;
+            out.push(Effect::ReloadPhase {
+                phase: 1,
+                unloading: false,
+            });
+            out.push(tmpl.require_reload_rpc(false));
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -779,7 +808,123 @@ impl State {
         }
         self.reload_required = false;
         self.reload_elapsed = 0.0;
+        self.battery_dropped = false;
         out.push(tmpl.magazine_sync(serial, self.magazine));
         out.push(tmpl.require_reload_rpc(false));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pb2_disruptor_battery_drop_once_per_reload() {
+        let at = 95.0 / 60.0;
+        let tmpl = Template {
+            reload_finish: 325.0 / 60.0,
+            battery_drop: Some((at, 3, false)),
+            ..Default::default()
+        };
+        let mut state = State {
+            magazine: 5,
+            reload_required: true,
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        let drops = |effects: &[Effect]| {
+            effects
+                .iter()
+                .filter(|e| matches!(e, Effect::DropMagazineClutter { sync_id: 3 }))
+                .count()
+        };
+        state.advance_reload(&tmpl, 0.5, &mut out);
+        assert_eq!(drops(&out), 0);
+        state.advance_reload(&tmpl, at - 0.5, &mut out);
+        assert_eq!(drops(&out), 1);
+        state.on_holstered(&tmpl, 1, &mut out);
+        state.on_equipped(&tmpl, &AttachmentTable::default(), 1, 0, 0, 2.0, &mut out);
+        state.advance_reload(&tmpl, 0.5, &mut out);
+        assert_eq!(drops(&out), 1);
+        state.advance_reload(&tmpl, tmpl.reload_finish, &mut out);
+        assert!(!state.reload_required);
+        assert!(!state.battery_dropped);
+        assert_eq!(drops(&out), 1);
+        assert_eq!(state.magazine, 5);
+        assert!(!out.iter().any(|e| matches!(e, Effect::AmmoChanged)));
+
+        out.clear();
+        state.reload_required = true;
+        state.advance_reload(&tmpl, tmpl.reload_finish, &mut out);
+        assert!(matches!(
+            out.first(),
+            Some(Effect::DropMagazineClutter { sync_id: 3 })
+        ));
+        assert!(matches!(
+            out.get(1),
+            Some(Effect::ReloadPhase { phase: 1, .. })
+        ));
+        assert_eq!(drops(&out), 1);
+        assert!(!state.reload_required);
+        assert_eq!(state.magazine, 5);
+        assert!(!out.iter().any(|e| matches!(e, Effect::AmmoChanged)));
+    }
+
+    #[test]
+    fn pb2_disruptor_battery_drop_respects_policy() {
+        for (battery_drop, magazine, expected) in [
+            (None, 5, false),
+            (Some((1.0, 3, true)), 5, false),
+            (Some((1.0, 3, true)), 1, true),
+        ] {
+            let tmpl = Template {
+                reload_finish: 5.0,
+                battery_drop,
+                ..Default::default()
+            };
+            let mut state = State {
+                magazine,
+                reload_required: true,
+                ..Default::default()
+            };
+            let mut out = Vec::new();
+            state.advance_reload(&tmpl, 1.0, &mut out);
+            assert_eq!(
+                out.iter()
+                    .any(|e| matches!(e, Effect::DropMagazineClutter { sync_id: 3 })),
+                expected
+            );
+            assert_eq!(state.battery_dropped, battery_drop.is_some());
+            assert_eq!(state.magazine, magazine);
+            assert!(!out.iter().any(|e| matches!(e, Effect::AmmoChanged)));
+            out.clear();
+            // A suppressed callback must not become eligible later in the same reload.
+            state.magazine = 1;
+            state.advance_reload(&tmpl, 0.5, &mut out);
+            assert!(out.is_empty());
+            state.on_scp914_recharge(&tmpl, &AttachmentTable::default(), 1, 0, &mut out);
+            assert!(!state.reload_required);
+            assert!(!state.battery_dropped);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires explicit authentic PB2 items fixture"]
+    fn pb2_disruptor_authored_battery_drop_metadata() {
+        use super::super::types::RawItems;
+        let root = std::path::PathBuf::from(
+            std::env::var_os("SLRUSTED_TEST_DATA").expect("explicit PB2 data root required"),
+        );
+        let bytes = std::fs::read(root.join("world/items.json")).expect("PB2 items.json");
+        let items: RawItems = serde_json::from_slice(&bytes).unwrap();
+        let item = items
+            .items
+            .iter()
+            .find(|item| item.item_type == 47)
+            .unwrap();
+        let tmpl =
+            Template::parse(item.item_type, item.firearm.as_ref().unwrap(), &item.fields).unwrap();
+        assert_eq!(tmpl.battery_drop, Some((95.0 / 60.0, 3, false)));
+        assert_eq!(tmpl.reload_finish, 325.0 / 60.0);
     }
 }

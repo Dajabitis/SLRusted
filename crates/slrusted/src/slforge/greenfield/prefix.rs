@@ -16,7 +16,10 @@ pub(crate) enum BindError {
 /// `address` must point to a trusted immutable allocation of at least `extent` bytes.
 /// Every non-null slot must have the declared signature. Keep the provider and its
 /// instance context alive until event admission closes and in-flight callbacks drain.
-pub(crate) unsafe fn bind_events(address: *const c_void, extent: usize) -> Result<Events, BindError> {
+pub(crate) unsafe fn bind_events(
+    address: *const c_void,
+    extent: usize,
+) -> Result<Events, BindError> {
     if address.is_null() || extent < 8 {
         return Err(BindError::BadExtent);
     }
@@ -24,7 +27,7 @@ pub(crate) unsafe fn bind_events(address: *const c_void, extent: usize) -> Resul
     // SAFETY: two available u32 header fields; no alignment assumption about the input buffer.
     let bytes = unsafe { header.read_unaligned() } as usize;
     let major = unsafe { header.add(1).read_unaligned() };
-    if bytes < 8 || bytes > extent || bytes % 8 != 0 {
+    if bytes < 8 || bytes > extent || !bytes.is_multiple_of(8) {
         return Err(BindError::BadExtent);
     }
     if major != MAJOR {

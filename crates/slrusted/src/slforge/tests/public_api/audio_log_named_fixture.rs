@@ -1,7 +1,7 @@
 //! AudioLog playback witness over the real stock producer on both hosts and the SDK2 typed event.
 //! No production source changes; no sockets and no event injection.
-use super::*;
 use super::facility_prop_installed_case::{self, FacilityPropCase};
+use super::*;
 use sl_game::geometry::{add, rotate};
 use sl_game::objects::instantiate;
 use sl_plugin_api::AudioLogPlaybackStarted;
@@ -47,21 +47,21 @@ fn stock_log(f: &Harness) -> StockLog {
     let component = template
         .behaviours
         .iter()
-        .position(|b| {
-            b.script == AUDIO_LOG_SCRIPT && b.enabled && b.path == template.object
-        })
+        .position(|b| b.script == AUDIO_LOG_SCRIPT && b.enabled && b.path == template.object)
         .expect("stock enabled AudioLog behaviour on the root object");
     let behaviour = &template.behaviours[component];
     let skip = behaviour
         .settings
         .get("_clipSkipSeconds")
         .and_then(|v| v.as_f64())
-        .expect("PB1 AudioLog _clipSkipSeconds; regenerate identities with clip timing") as f32;
+        .expect("PB1 AudioLog _clipSkipSeconds; regenerate identities with clip timing")
+        as f32;
     let audio_duration = behaviour
         .settings
         .get("_audioDuration")
         .and_then(|v| v.as_f64())
-        .expect("PB1 AudioLog _audioDuration; regenerate identities with clip timing") as f32;
+        .expect("PB1 AudioLog _audioDuration; regenerate identities with clip timing")
+        as f32;
     let duration = audio_duration - skip;
     assert!(skip.is_finite() && skip >= 0.0);
     assert!(duration.is_finite() && duration > 0.0);
@@ -115,7 +115,10 @@ fn register_log(f: &mut Harness, stock: &StockLog, now: f64) -> u32 {
         "stock timing/collider must register"
     );
     let actual = f.world.get(id).expect("spawned AudioLog");
-    assert_eq!((actual.position, actual.rotation), (stock.position, stock.rotation));
+    assert_eq!(
+        (actual.position, actual.rotation),
+        (stock.position, stock.rotation)
+    );
     id
 }
 
@@ -212,7 +215,6 @@ fn drain_logs(
 }
 
 struct Trace {
-
     active: bool,
     native_count: usize,
     log: PathBuf,
@@ -223,16 +225,13 @@ struct Trace {
 
 impl Trace {
     fn new(case: &FacilityPropCase) -> Self {
-        let log = PathBuf::from(
-            std::env::var_os(LOG).expect("absolute witness log"),
-        );
+        let log = PathBuf::from(std::env::var_os(LOG).expect("absolute witness log"));
         assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
         let mut expected = vec!["enable".to_owned()];
         if case.name == "off" {
             expected.push("disposed".to_owned());
         }
         Self {
-
             active: case.deliver,
             native_count: 0,
             log,
@@ -302,8 +301,7 @@ impl Trace {
 #[ignore = "requires pinned PB1 AudioLog data and exact SDK2 witness"]
 fn installed_audio_log_playback_delivers_only_new_stock_playbacks() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
-    let case = FacilityPropCase::read(CASE, WITNESS, ASSEMBLY, ACTIVE,
-        "AudioLogNamedIdleWitness", Some("AudioLogNamedOffWitness"));
+    let case = FacilityPropCase::read(CASE, WITNESS, ASSEMBLY, ACTIVE, "AudioLogNamedIdleWitness");
     let mut trace = Trace::new(&case);
     let (mut f, _) = Harness::with_map_options(false);
     assert!(f.runtime.greenfield.is_some());
@@ -315,7 +313,10 @@ fn installed_audio_log_playback_delivers_only_new_stock_playbacks() {
         .server
         .plugin_events()
         .subscribe::<AudioLogPlaybackStarted>(move |value| {
-            native.lock().unwrap().push(value.audio_log_net_id.to_string());
+            native
+                .lock()
+                .unwrap()
+                .push(value.audio_log_net_id.to_string());
         })
         .unwrap();
 
@@ -424,7 +425,6 @@ fn installed_audio_log_playback_delivers_only_new_stock_playbacks() {
     trace.stage(&mut f, &[], "owner-update-not-duplicate", true);
 
     let (final_id, final_play_at) = {
-
         // Partial in-process World rebuild on the SAME Session (NOT a server restart).
         // The World identity of the old log is removed while the Session facility registry
         // is retained; a fresh stock log gets a new monotonic net id and reaches only the
@@ -522,7 +522,10 @@ fn installed_audio_log_playback_delivers_only_new_stock_playbacks() {
     assert!(f.server.plugin_events().unsubscribe(watch));
     assert_eq!(trace.native_count, 4);
     assert_eq!(trace.deliveries, if case.deliver { 3 } else { 0 });
-    println!("AUDIO_LOG_664_PASS case={} native={} managed={}", case.name, trace.native_count, trace.deliveries);
+    println!(
+        "AUDIO_LOG_664_PASS case={} native={} managed={}",
+        case.name, trace.native_count, trace.deliveries
+    );
 }
 
 #[test]
@@ -535,9 +538,13 @@ fn installed_old_648_facility_props_gate() {
         std::env::var_os(facility_prop_installed_case::GATE).as_deref(),
         (arm == "old-on").then_some(std::ffi::OsStr::new("1")),
     );
-    assert_eq!(std::env::var("SLFORGE_PRIVATE_SCP914_ITEM_OUTCOME").as_deref(), Ok("1"));
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_SCP914_ITEM_OUTCOME").as_deref(),
+        Ok("1")
+    );
     let root = facility_prop_installed_case::assert_manifest(WITNESS, ASSEMBLY, ACTIVE)
-        .canonicalize().unwrap();
+        .canonicalize()
+        .unwrap();
     let path = |name| PathBuf::from(std::env::var_os(name).expect(name));
     let log = path(LOG);
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
@@ -559,7 +566,10 @@ fn installed_old_648_facility_props_gate() {
     let mut server = MirrorServer::new(Default::default());
     let runtime = Runtime::start(&settings, vec![scope], &mut server);
     if arm == "old-on" {
-        assert!(runtime.is_none(), "prior provider must not silently start requested 664");
+        assert!(
+            runtime.is_none(),
+            "prior provider must not silently start requested 664"
+        );
     } else {
         let mut runtime = runtime.expect("prior provider still starts with 664 off");
         assert!(runtime.greenfield.is_some());

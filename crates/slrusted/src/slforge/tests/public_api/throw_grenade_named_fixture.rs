@@ -39,8 +39,12 @@ fn require_pinned_pb1(data: &Path) {
     );
     for relative in PB1_FILES {
         let file = data.join(relative);
-        let metadata = std::fs::metadata(&file)
-            .unwrap_or_else(|error| panic!("missing required pinned PB1 file {}: {error}", file.display()));
+        let metadata = std::fs::metadata(&file).unwrap_or_else(|error| {
+            panic!(
+                "missing required pinned PB1 file {}: {error}",
+                file.display()
+            )
+        });
         assert!(
             metadata.is_file() && metadata.len() > 0,
             "required pinned PB1 file must be a non-empty file: {}",
@@ -152,7 +156,10 @@ impl Trace {
         }
         // Redrain at the same owner tick: no duplicate callbacks, log rows or charges.
         step(f, 0.0);
-        assert!(self.native.lock().unwrap().is_empty(), "{phase}: duplicate on redrain");
+        assert!(
+            self.native.lock().unwrap().is_empty(),
+            "{phase}: duplicate on redrain"
+        );
         check_log(&self.log, &self.rows);
         assert!(
             !f.runtime
@@ -198,7 +205,15 @@ fn identity(f: &Harness, conn: i32) -> (u32, i32, u64) {
 fn give(f: &mut Harness, item_type: i32) -> u16 {
     let inv = f.session.inventories_mut().expect("stock inventories");
     let given = inv
-        .give(PLAYER, item_type, 1, &f.players, &mut f.world, &mut f.server, f.now)
+        .give(
+            PLAYER,
+            item_type,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            f.now,
+        )
         .expect("stock item serial");
     let serial = inv
         .items(PLAYER)
@@ -226,7 +241,11 @@ fn throw(f: &mut Harness, serial: u16, action: u8) -> bool {
 }
 
 fn disconnect(f: &mut Harness) {
-    let net = f.players.get(PLAYER).expect("connected stock player").net_id;
+    let net = f
+        .players
+        .get(PLAYER)
+        .expect("connected stock player")
+        .net_id;
     f.session.on_disconnected(PLAYER, Some(net));
     f.players
         .on_disconnected(&mut f.world, &mut f.server, PLAYER, f.now);
@@ -267,10 +286,7 @@ fn throw_row_prefix(actor: (u32, i32, u64), serial: u16, item_type: i32) -> Stri
 }
 
 fn boom_row_prefix(actor: (u32, i32, u64)) -> String {
-    format!(
-        "65;{PLAYER};{PLAYER};{};{};{};",
-        actor.0, actor.1, actor.2
-    )
+    format!("65;{PLAYER};{PLAYER};{};{};{};", actor.0, actor.1, actor.2)
 }
 
 fn absent_boom_prefix() -> &'static str {
@@ -280,12 +296,17 @@ fn absent_boom_prefix() -> &'static str {
 fn check_position_bits(row: &str, prefix: &str) {
     // Checks the managed event bits against the same native event's bits only.
     // This is a round-trip encoding check, not an independent projectile-state oracle.
-    let rest = row.strip_prefix(prefix).unwrap_or_else(|| panic!("bad boom row {row}"));
+    let rest = row
+        .strip_prefix(prefix)
+        .unwrap_or_else(|| panic!("bad boom row {row}"));
     let bits: Vec<&str> = rest.split(';').collect();
     assert_eq!(bits.len(), 3, "boom row has three position bits: {row}");
     for value in bits {
         let raw = u32::from_str_radix(value, 16).expect("position bits");
-        assert!(f32::from_bits(raw).is_finite(), "position must be finite: {row}");
+        assert!(
+            f32::from_bits(raw).is_finite(),
+            "position must be finite: {row}"
+        );
     }
 }
 
@@ -327,7 +348,10 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     let log = path("SLFORGE_THROW_GRENADE_NAMED_LOG");
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let case = std::env::var("SLFORGE_THROW_GRENADE_CASE").expect("explicit installed case");
-    assert!(matches!(case.as_str(), "green" | "green-idle" | "green-off"), "unknown installed case {case}");
+    assert!(
+        matches!(case.as_str(), "green" | "green-idle" | "green-off"),
+        "unknown installed case {case}"
+    );
     let requested = matches!(case.as_str(), "green" | "green-idle");
     assert_eq!(
         std::env::var("SLFORGE_PRIVATE_THROWN_GRENADE_POST")
@@ -344,10 +368,7 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     require_witness_entry(&path("SLFORGE_PUBLIC_API_FIXTURE"), entry);
 
     let (mut f, _) = Harness::with_map_options(false);
-    assert_eq!(
-        f.runtime.greenfield.is_some(),
-        true,
-    );
+    assert!(f.runtime.greenfield.is_some());
     let mut tr = Trace {
         native: Arc::new(Mutex::new(Vec::new())),
         rows: vec!["enable".into()],
@@ -365,8 +386,7 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
         check_log(&tr.log, &tr.rows);
     }
 
-    let assets =
-        sl_proto::Templates::load(&f.schema, &data.join("world/identities.json")).unwrap();
+    let assets = sl_proto::Templates::load(&f.schema, &data.join("world/identities.json")).unwrap();
     assert!(f.session.set_grenade_templates(&assets) >= 2);
     let native = tr.native.clone();
     let throw_sub = {
@@ -398,7 +418,10 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
         f.now,
         &mut rand::thread_rng(),
     );
-    assert!(f.session.teleport(PLAYER, [0.0, 1.0, 0.0], &mut f.server, f.now));
+    assert!(
+        f.session
+            .teleport(PLAYER, [0.0, 1.0, 0.0], &mut f.server, f.now)
+    );
     step(&mut f, 0.01);
     let (net, pid, inc) = identity(&f, PLAYER);
     assert!(
@@ -416,7 +439,10 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     step(&mut f, 3.0);
     assert!(tr.take().is_empty(), "wind-up is silent");
     assert!(throw(&mut f, serial, 2), "full throw after wind-up");
-    assert!(tr.take().is_empty(), "producer queues until the owner drain");
+    assert!(
+        tr.take().is_empty(),
+        "producer queues until the owner drain"
+    );
     step(&mut f, 0.0);
     let rows = tr.take();
     assert_eq!(rows.len(), 1, "one ThrowableThrown in {rows:?}");
@@ -430,11 +456,17 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     assert!(rows[0].starts_with(&prefix), "{rows:?}");
     check_position_bits(&rows[0], &prefix);
     tr.expect(&mut f, "actor-full-explode", &rows);
-    assert!(f.world.get(projectile).is_none(), "projectile left the world");
+    assert!(
+        f.world.get(projectile).is_none(),
+        "projectile left the world"
+    );
     for _ in 0..6 {
         step(&mut f, 0.1);
     }
-    assert!(tr.take().is_empty(), "no duplicate after projectile removal");
+    assert!(
+        tr.take().is_empty(),
+        "no duplicate after projectile removal"
+    );
     tr.expect(&mut f, "actor-after-explode", &[]);
 
     // 2. Weak throw has full=false on #49 but the same actor on #65.
@@ -467,7 +499,10 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     let prefix = throw_row_prefix((net, pid, inc), serial, item::SNOWBALL);
     parse_full_throw(&rows[0], &prefix, "1", "1");
     tr.expect(&mut f, "actor-cooked-snowball-throw", &rows);
-    assert!(f.session.teleport(PLAYER, [50.0, 1.0, 0.0], &mut f.server, f.now));
+    assert!(
+        f.session
+            .teleport(PLAYER, [50.0, 1.0, 0.0], &mut f.server, f.now)
+    );
     for _ in 0..80 {
         step(&mut f, 0.1);
     }
@@ -476,7 +511,10 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
         "no GrenadeExploded observed during the window (snowball completion not independently proven)"
     );
     tr.expect(&mut f, "actor-cooked-snowball-observed-quiet", &[]);
-    assert!(f.session.teleport(PLAYER, [0.0, 1.0, 0.0], &mut f.server, f.now));
+    assert!(
+        f.session
+            .teleport(PLAYER, [0.0, 1.0, 0.0], &mut f.server, f.now)
+    );
 
     // A voluntary drop is ignored while the equipped throwable is locked.
     let serial = give(&mut f, item::GRENADE_HE);
@@ -497,17 +535,17 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
         "voluntary drop must leave the primed item equipped"
     );
     step(&mut f, 0.0);
-    assert!(tr.take().is_empty(), "voluntary drop emits no throwable callback");
+    assert!(
+        tr.take().is_empty(),
+        "voluntary drop emits no throwable callback"
+    );
     tr.expect(&mut f, "actor-primed-voluntary-drop-rejected", &[]);
 
     // Forced disarm releases the primed projectile without replacing its actor.
-    assert!(f.session.admin_disarm(
-        PLAYER,
-        &f.players,
-        &mut f.world,
-        &mut f.server,
-        f.now
-    ));
+    assert!(
+        f.session
+            .admin_disarm(PLAYER, &f.players, &mut f.world, &mut f.server, f.now)
+    );
     assert!(
         f.session
             .inventories()
@@ -530,10 +568,14 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     assert!(rows[0].starts_with(&prefix), "{rows:?}");
     check_position_bits(&rows[0], &prefix);
     tr.expect(&mut f, "actor-primed-drop-explode", &rows);
-    f.session.admin_release(PLAYER, &f.players, &mut f.server, f.now);
+    f.session
+        .admin_release(PLAYER, &f.players, &mut f.server, f.now);
     assert!(!f.session.is_disarmed(PLAYER));
     step(&mut f, 0.0);
-    assert!(tr.take().is_empty(), "releasing handcuffs emits neither tested event");
+    assert!(
+        tr.take().is_empty(),
+        "releasing handcuffs emits neither tested event"
+    );
     tr.expect(&mut f, "actor-primed-disarm-cleanup", &[]);
 
     // 5. Stale queued #49 is dropped on disconnect before drain. This proves
@@ -585,7 +627,10 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     assert_eq!(rows.len(), 1, "old projectile still detonates once");
     check_position_bits(&rows[0], absent_boom_prefix());
     tr.expect(&mut f, "stale-queued-throw-explode-after-reuse", &rows);
-    assert!(f.session.teleport(PLAYER, [0.0, 1.0, 0.0], &mut f.server, f.now));
+    assert!(
+        f.session
+            .teleport(PLAYER, [0.0, 1.0, 0.0], &mut f.server, f.now)
+    );
 
     // A genuine new throw must see the replacement. Then disconnect after the
     // throw already drained, but before its fuse, as the independent #65 check.
@@ -603,7 +648,10 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     let (net2, pid2, inc2) = reconnect(&mut f, [200.0, 1.0, 0.0]);
     assert_ne!(net2, net);
     assert_ne!(inc2, inc);
-    assert!(f.players.get(PLAYER).is_some(), "same connection is reused by a new actor");
+    assert!(
+        f.players.get(PLAYER).is_some(),
+        "same connection is reused by a new actor"
+    );
     tick_until_native(&mut f, &native);
     let rows = tr.take();
     assert_eq!(rows.len(), 1);
@@ -613,7 +661,10 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     );
     check_position_bits(&rows[0], absent_boom_prefix());
     tr.expect(&mut f, "stale-replaced-actor-explode", &rows);
-    assert!(f.session.teleport(PLAYER, [0.0, 1.0, 0.0], &mut f.server, f.now));
+    assert!(
+        f.session
+            .teleport(PLAYER, [0.0, 1.0, 0.0], &mut f.server, f.now)
+    );
     let serial = give(&mut f, item::GRENADE_HE);
     assert!(throw(&mut f, serial, 0));
     step(&mut f, 3.0);
@@ -674,7 +725,9 @@ fn installed_previous_544_thrown_grenade_request_is_attributable() {
     assert!(matches!(case.as_str(), "old-on" | "old-off"));
     let requested = case == "old-on";
     assert_eq!(
-        std::env::var("SLFORGE_PRIVATE_THROWN_GRENADE_POST").ok().as_deref(),
+        std::env::var("SLFORGE_PRIVATE_THROWN_GRENADE_POST")
+            .ok()
+            .as_deref(),
         requested.then_some("1"),
     );
     for prior_gate in [
@@ -682,7 +735,11 @@ fn installed_previous_544_thrown_grenade_request_is_attributable() {
         "SLFORGE_PRIVATE_VOICE_OBSERVATIONS",
         "SLFORGE_PRIVATE_ROUND_OBSERVATIONS",
     ] {
-        assert_eq!(std::env::var(prior_gate).as_deref(), Ok("1"), "{prior_gate}");
+        assert_eq!(
+            std::env::var(prior_gate).as_deref(),
+            Ok("1"),
+            "{prior_gate}"
+        );
     }
     let log = path("SLFORGE_THROW_GRENADE_NAMED_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
@@ -707,7 +764,10 @@ fn installed_previous_544_thrown_grenade_request_is_attributable() {
     println!("THROW_GRENADE_OLD_ATTEMPT case={case}");
     let runtime = Runtime::start(&settings, vec![scope], &mut server);
     if requested {
-        assert!(runtime.is_none(), "old Host must refuse specifically the 560 request");
+        assert!(
+            runtime.is_none(),
+            "old Host must refuse specifically the 560 request"
+        );
     } else {
         let mut runtime = runtime.expect("old Host must start with the new route flag absent");
         assert!(runtime.greenfield.is_some());

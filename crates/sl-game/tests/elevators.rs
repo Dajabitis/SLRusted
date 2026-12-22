@@ -41,7 +41,9 @@ pub fn observe_elevator_routes(
     mut hook: impl FnMut(&mut MirrorServer, &str, Option<sl_plugin_api::ElevatorUsed>),
 ) {
     let pinned = std::env::var_os("SLRUSTED_FACILITY_ROUTE_TEST_DATA");
-    let root = pinned.as_ref().map(std::path::PathBuf::from)
+    let root = pinned
+        .as_ref()
+        .map(std::path::PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     let paths = [
         root.join("schema/schema.json"),
@@ -53,7 +55,11 @@ pub fn observe_elevator_routes(
         root.join("world/roles.json"),
     ];
     if paths.iter().any(|p| !p.exists()) {
-        assert!(pinned.is_none(), "required facility route test data missing from {}", root.display());
+        assert!(
+            pinned.is_none(),
+            "required facility route test data missing from {}",
+            root.display()
+        );
         eprintln!("skipped: extracted data missing");
         return;
     }
@@ -227,9 +233,12 @@ pub fn observe_elevator_routes(
         .unwrap();
     let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
     let output = observed.clone();
-    server.plugin_events().subscribe::<sl_plugin_api::ElevatorUsed>(move |event| {
-        output.lock().unwrap().push(*event);
-    }).unwrap();
+    server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::ElevatorUsed>(move |event| {
+            output.lock().unwrap().push(*event);
+        })
+        .unwrap();
     hook(&mut server, "start", None);
     for (ride, rate) in [60.0, 24.0, 120.0].into_iter().enumerate() {
         let dt = 1.0 / rate;
@@ -250,12 +259,19 @@ pub fn observe_elevator_routes(
             &doors,
         ));
         assert!(session.elevator_interact(THROWER, door, &mut world, &doors));
-        assert_eq!(observed.lock().unwrap().len(), ride, "before owner tick {ride}");
+        assert_eq!(
+            observed.lock().unwrap().len(),
+            ride,
+            "before owner tick {ride}"
+        );
         let player = players.get(THROWER).unwrap();
         let elevator_event = sl_plugin_api::ElevatorUsed {
-            connection_id: THROWER, net_id: player.net_id, player_id: player.player_id,
+            connection_id: THROWER,
+            net_id: player.net_id,
+            player_id: player.player_id,
             player_incarnation: session.plugin_player_incarnation(THROWER),
-            elevator_net_id: door, collider_id: -1,
+            elevator_net_id: door,
+            collider_id: -1,
         };
         assert!(elevator_event.net_id != 0 && elevator_event.player_incarnation != 0);
         hook(&mut server, "before", None);
@@ -391,10 +407,16 @@ pub fn observe_elevator_routes(
             }
             session.update_with_simulation(&players, &mut world, &mut server, &[], t, t, dt);
             let routes = observed.lock().unwrap();
-            assert_eq!(routes.len(), ride + 1, "exactly one event by first tick, no duplicate");
+            assert_eq!(
+                routes.len(),
+                ride + 1,
+                "exactly one event by first tick, no duplicate"
+            );
             assert_eq!(routes[ride], elevator_event);
             if first_tick {
-                println!("FACILITY_NATIVE_ROUTE kind=27 ride={ride} first_owner_tick={t} payload={elevator_event:?}");
+                println!(
+                    "FACILITY_NATIVE_ROUTE kind=27 ride={ride} first_owner_tick={t} payload={elevator_event:?}"
+                );
                 first_tick = false;
                 drop(routes);
                 hook(&mut server, "first", Some(elevator_event));

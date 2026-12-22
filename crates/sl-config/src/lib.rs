@@ -597,7 +597,8 @@ impl Default for SlForgeSettings {
         Self {
             enabled: false,
             mode: slforge::Mode::default(),
-            host: "slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll".into(),
+            host: "slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll"
+                .into(),
             nethost: if cfg!(windows) {
                 "nethost.dll"
             } else {

@@ -674,12 +674,37 @@ impl Lockers {
 pub struct LockerAnimations {
     #[serde(default)]
     prefabs: Vec<PrefabAnimation>,
+    #[serde(default)]
+    conflicts: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 struct PrefabAnimation {
     object: String,
     #[serde(default)]
+    chambers: Vec<ChamberAnimation>,
+    #[serde(default)]
+    base_owners: Vec<AnimationOwner>,
+    #[serde(default)]
+    owner_overrides: Vec<OwnerAnimation>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct AnimationOwner {
+    owner_key: String,
+    locker_path: String,
+}
+
+impl AnimationOwner {
+    fn matches(&self, key: &str, path: &str) -> bool {
+        self.owner_key == key && self.locker_path == path
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct OwnerAnimation {
+    #[serde(flatten)]
+    owner: AnimationOwner,
     chambers: Vec<ChamberAnimation>,
 }
 
@@ -735,14 +760,65 @@ struct PanelCurve {
 impl LockerAnimations {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+        Self::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    fn chambers(&self, object: &str) -> Option<&[ChamberAnimation]> {
-        self.prefabs
+    fn from_json(text: &str) -> Result<Self, String> {
+        let animations: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        if !animations.conflicts.is_empty() {
+            return Err(format!(
+                "unresolved locker animations: {:?}",
+                animations.conflicts
+            ));
+        }
+        let mut names = BTreeSet::new();
+        for prefab in &animations.prefabs {
+            if !names.insert(&prefab.object) {
+                return Err(format!("duplicate locker animation: {}", prefab.object));
+            }
+            if prefab.base_owners.is_empty() != prefab.owner_overrides.is_empty() {
+                return Err(format!(
+                    "incomplete locker animation owners: {}",
+                    prefab.object
+                ));
+            }
+            let mut owners = BTreeSet::new();
+            for owner in prefab
+                .base_owners
+                .iter()
+                .chain(prefab.owner_overrides.iter().map(|a| &a.owner))
+            {
+                if owner.owner_key.is_empty()
+                    || owner.locker_path.is_empty()
+                    || !owners.insert((&owner.owner_key, &owner.locker_path))
+                {
+                    return Err(format!(
+                        "invalid or duplicate locker animation owner: {}",
+                        prefab.object
+                    ));
+                }
+            }
+        }
+        Ok(animations)
+    }
+
+    fn chambers(&self, object: &str, key: &str, path: &str) -> Option<&[ChamberAnimation]> {
+        let prefab = self.prefabs.iter().find(|prefab| prefab.object == object)?;
+        if prefab.base_owners.is_empty() && prefab.owner_overrides.is_empty() {
+            return Some(&prefab.chambers);
+        }
+        if let Some(animation) = prefab
+            .owner_overrides
             .iter()
-            .find(|prefab| prefab.object == object)
-            .map(|prefab| prefab.chambers.as_slice())
+            .find(|a| a.owner.matches(key, path))
+        {
+            return Some(&animation.chambers);
+        }
+        prefab
+            .base_owners
+            .iter()
+            .any(|owner| owner.matches(key, path))
+            .then_some(prefab.chambers.as_slice())
     }
 }
 
@@ -902,7 +978,7 @@ impl LockerPanelSet {
         animations: &LockerAnimations,
         next_group: &mut u32,
     ) {
-        let Some(found) = animations.chambers(object) else {
+        let Some(found) = animations.chambers(object, key, locker_path) else {
             return;
         };
         // The prefab-relative prefix the collision world's collider paths start with.
@@ -1054,6 +1130,56 @@ pub(crate) fn matching_motions<'a>(
 mod tests {
     use super::*;
     use sl_mapgen::{DotNetRandom, MapGenerator};
+
+    #[test]
+    fn split_locker_animation_uses_exact_owner_path_and_keeps_unambiguous_names() {
+        let source = serde_json::json!({"prefabs":[
+            {"object":"Rack","chambers":[{"path":"Door","open_time":1.0,"close_time":1.0}],
+             "base_owners":[{"owner_key":"room:base","locker_path":"Base/Rack"},
+                            {"owner_key":"structure:Rack","locker_path":"Rack"}],
+             "owner_overrides":[{"owner_key":"room:new","locker_path":"New/Rack",
+                "chambers":[{"path":"Door","open_time":2.0,"close_time":2.0}]}]},
+            {"object":"Rack (1)","chambers":[{"path":"Door","open_time":3.0,"close_time":3.0}]}
+        ]});
+        let data = LockerAnimations::from_json(&source.to_string()).unwrap();
+        assert_eq!(
+            data.chambers("Rack", "room:new", "New/Rack").unwrap()[0].open_time,
+            2.0
+        );
+        for (key, path) in [("room:base", "Base/Rack"), ("structure:Rack", "Rack")] {
+            assert_eq!(data.chambers("Rack", key, path).unwrap()[0].open_time, 1.0);
+        }
+        assert!(data.chambers("Rack", "room:new", "Base/Rack").is_none());
+        assert!(data.chambers("Rack", "room:other", "New/Rack").is_none());
+        assert_eq!(
+            data.chambers("Rack (1)", "room:new", "New/Rack (1)")
+                .unwrap()[0]
+                .open_time,
+            3.0
+        );
+    }
+
+    #[test]
+    fn locker_animation_rejects_unresolved_conflicts_and_duplicate_owner_paths() {
+        assert!(LockerAnimations::from_json(r#"{"conflicts":["ambiguous"]}"#).is_err());
+        let base = serde_json::json!({"owner_key":"room:base","locker_path":"Base/Rack"});
+        let variant =
+            serde_json::json!({"owner_key":"room:new","locker_path":"New/Rack","chambers":[]});
+        for (aliases, overrides) in [
+            (vec![base.clone(), base.clone()], vec![variant.clone()]),
+            (vec![base.clone()], vec![variant.clone(), variant.clone()]),
+            (
+                vec![base.clone()],
+                vec![
+                    serde_json::json!({"owner_key":"room:base","locker_path":"Base/Rack","chambers":[]}),
+                ],
+            ),
+            (vec![base], vec![]),
+        ] {
+            let json = serde_json::json!({"prefabs":[{"object":"Rack","base_owners":aliases,"owner_overrides":overrides}]});
+            assert!(LockerAnimations::from_json(&json.to_string()).is_err());
+        }
+    }
 
     #[test]
     fn panel_path_matching_strips_only_the_instance_prefix() {

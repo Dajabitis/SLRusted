@@ -141,7 +141,9 @@ pub(super) unsafe extern "C" fn list_pickups(
 }
 
 pub(super) unsafe extern "C" fn resolve_command_sender(
-    context: *mut c_void, connection: i32, incarnation: u64,
+    context: *mut c_void,
+    connection: i32,
+    incarnation: u64,
     result: *mut super::wire::CommandSenderRow,
 ) -> i32 {
     if result.is_null() || !result.is_aligned() {
@@ -149,9 +151,16 @@ pub(super) unsafe extern "C" fn resolve_command_sender(
     }
     super::commands::with_command_sender(context.cast(), connection, incarnation, |identity| {
         // SAFETY: this trusted caller supplied the aligned, synchronous output cell.
-        unsafe { result.write(super::wire::CommandSenderRow {
-            handle: EntityHandle { id: identity.handle.id, generation: identity.handle.generation },
-            net_id: identity.net_id, player_id: identity.player_id, incarnation: identity.incarnation,
-        }) };
+        unsafe {
+            result.write(super::wire::CommandSenderRow {
+                handle: EntityHandle {
+                    id: identity.handle.id,
+                    generation: identity.handle.generation,
+                },
+                net_id: identity.net_id,
+                player_id: identity.player_id,
+                incarnation: identity.incarnation,
+            })
+        };
     })
 }

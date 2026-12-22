@@ -163,9 +163,9 @@ impl Wave {
     }
 
     /// `NtfSpawnWave.SpawnFlags` leaves inventory and spawnpoint assignment enabled.
-    pub(crate) fn spawn_flags(self, helicopter_playing: bool) -> u8 {
+    pub(crate) fn spawn_flags(self, ropes_deployed: bool) -> u8 {
         use crate::roles::spawn_flags;
-        if self == Self::Ntf && helicopter_playing {
+        if self == Self::Ntf && ropes_deployed {
             spawn_flags::ALL & !spawn_flags::SHOW_INTRO_SCREEN
         } else {
             spawn_flags::ALL

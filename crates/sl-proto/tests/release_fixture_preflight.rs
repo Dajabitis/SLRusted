@@ -125,10 +125,7 @@ fn strict_release_workspace_fixtures() {
         std::fs::canonicalize(&data).expect("release data does not exist"),
         "SLRUSTED_TEST_DATA must match the workspace data directory"
     );
-    for (variable, suffix) in [
-        ("SLFORGE_NETHOST", ""),
-        ("SLFORGE_GAMEPLAY_HOST", ""),
-    ] {
+    for (variable, suffix) in [("SLFORGE_NETHOST", ""), ("SLFORGE_GAMEPLAY_HOST", "")] {
         let value = std::env::var_os(variable)
             .map(PathBuf::from)
             .unwrap_or_else(|| panic!("{variable} must be configured for release checks"));

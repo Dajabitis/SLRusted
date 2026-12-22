@@ -679,11 +679,16 @@ fn plugin_command(
         PluginCommandQuery::Sticky(claim) => claim.permission(),
     };
     if let Some(required) = required {
-        let valid_name = !required.is_empty() && required.len() <= 64
-            && !required.chars().any(|c| c.is_whitespace() || c.is_control());
+        let valid_name = !required.is_empty()
+            && required.len() <= 64
+            && !required
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control());
         let bit = if valid_name {
             sl_admin::permissions::permission_value_ci(required).unwrap_or_else(|| {
-                ctx.data.permissions.register_permission(required, false, false)
+                ctx.data
+                    .permissions
+                    .register_permission(required, false, false)
             })
         } else {
             0
@@ -695,7 +700,11 @@ fn plugin_command(
     }
     if let PluginCommandQuery::Sticky(claim) = route {
         // Never reselect another claimant after a stale or rejected completion.
-        return Some(claim.execute().unwrap_or_else(|_| "Plugin command is unavailable.".into()));
+        return Some(
+            claim
+                .execute()
+                .unwrap_or_else(|_| "Plugin command is unavailable.".into()),
+        );
     }
     // Phase 2 for the unchanged legacy event route.
     let mut attempt = make_attempt(false);

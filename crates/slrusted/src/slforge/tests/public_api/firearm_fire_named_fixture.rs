@@ -1,7 +1,7 @@
 //! Paired installed SDK 2 witness for stock firearm shots and dry fires; no sockets.
 use super::*;
 use mirror_proto::NetworkWriter;
-use sl_game::firearms::{write_autosync, ArchetypeTemplate, FirearmTemplates};
+use sl_game::firearms::{ArchetypeTemplate, FirearmTemplates, write_autosync};
 use sl_game::fpc::write_player_id;
 use sl_game::inventory::item;
 use sl_game::waypoints::RelativePosition;
@@ -128,9 +128,10 @@ fn shot_envelope(serial: u16, action: u8) -> Vec<u8> {
 }
 
 fn pull_trigger(f: &mut Harness, conn: ConnectionId, serial: u16, action: u8) {
-    assert!(f
-        .session
-        .on_autosync(conn, &shot_envelope(serial, action), f.now));
+    assert!(
+        f.session
+            .on_autosync(conn, &shot_envelope(serial, action), f.now)
+    );
     f.tick(0.2);
 }
 
@@ -179,7 +180,10 @@ fn installed_firearm_fire_delivers_committed_shots_and_dry_fires() {
         PathBuf::from(std::env::var_os("SLFORGE_FIREARM_FIRE_LOG").expect("fresh witness log"));
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let case = std::env::var("SLFORGE_FIREARM_FIRE_CASE").expect("explicit paired case");
-    assert!(matches!(case.as_str(), "green" | "green-idle" | "green-off"), "unknown installed case {case}");
+    assert!(
+        matches!(case.as_str(), "green" | "green-idle" | "green-off"),
+        "unknown installed case {case}"
+    );
     let delivers = matches!(case.as_str(), "active" | "green");
     assert_eq!(
         std::env::var("SLFORGE_PRIVATE_FIREARM_FIRE_POST")
@@ -430,9 +434,10 @@ fn installed_firearm_fire_delivers_committed_shots_and_dry_fires() {
         [shooter_pos[0] + 100.0, shooter_pos[1], shooter_pos[2]],
     );
 
-    assert!(f
-        .session
-        .on_autosync(PLAYER, &shot_envelope(serial, action), f.now));
+    assert!(
+        f.session
+            .on_autosync(PLAYER, &shot_envelope(serial, action), f.now)
+    );
     f.tick(0.3);
     assert_eq!(
         held(&f, serial),
@@ -459,9 +464,10 @@ fn installed_firearm_fire_delivers_committed_shots_and_dry_fires() {
         })
         .expect("unused serial");
     assert_ne!(foreign, serial);
-    assert!(f
-        .session
-        .on_autosync(PLAYER, &shot_envelope(foreign, action), f.now));
+    assert!(
+        f.session
+            .on_autosync(PLAYER, &shot_envelope(foreign, action), f.now)
+    );
     f.tick(0.2);
     assert_eq!(
         held(&f, serial),

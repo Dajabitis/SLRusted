@@ -2,7 +2,11 @@
 use super::*;
 use sl_game::firearms::{FirearmTemplates, write_autosync};
 
-#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+#[cfg(all(
+    feature = "greenfield-game-interop",
+    target_arch = "x86_64",
+    target_endian = "little"
+))]
 mod ads_empty_boot;
 
 const PILOT: &str = "example.nvd-ads-pilot";
@@ -206,7 +210,14 @@ fn csharp_nvd_ads_pilot_observes_committed_edges_and_retires() {
 
     f.host("slforge unload example.nvd-ads-pilot");
     f.drain();
-    assert!(f.runtime.greenfield.as_ref().unwrap().plugin_roster(Some(PILOT)).is_err());
+    assert!(
+        f.runtime
+            .greenfield
+            .as_ref()
+            .unwrap()
+            .plugin_roster(Some(PILOT))
+            .is_err()
+    );
     replacement.commit(&mut f, true);
     replacement.assert_held(&f);
     assert!(
@@ -244,11 +255,18 @@ fn greenfield_committed_ads_reaches_collectible_subscriber() {
     let callbacks = Arc::clone(&f.runtime.game_api.as_ref().unwrap().borrow().callbacks);
     let route = owner.subscribe_ads(f.server.plugin_events(), &callbacks);
     gun.request(&mut f, true);
-    assert!(captured.lock().unwrap().is_empty(), "raw input is not a committed ADS edge");
+    assert!(
+        captured.lock().unwrap().is_empty(),
+        "raw input is not a committed ADS edge"
+    );
     f.tick(0.1);
     assert!(gun.aimed(&f));
     gun.commit(&mut f, true);
-    assert_eq!(captured.lock().unwrap().len(), 1, "duplicate input repeated a native edge");
+    assert_eq!(
+        captured.lock().unwrap().len(),
+        1,
+        "duplicate input repeated a native edge"
+    );
     gun.commit(&mut f, false);
     let expected = FirearmAdsChanged {
         connection_id: PLAYER,
@@ -259,26 +277,48 @@ fn greenfield_committed_ads_reaches_collectible_subscriber() {
         item_type: item::GUN_COM18,
         aimed: true,
     };
-    assert_eq!(&*captured.lock().unwrap(), &[expected, FirearmAdsChanged { aimed: false, ..expected }]);
+    assert_eq!(
+        &*captured.lock().unwrap(),
+        &[
+            expected,
+            FirearmAdsChanged {
+                aimed: false,
+                ..expected
+            }
+        ]
+    );
     owner.finish();
     gun.commit(&mut f, true);
-    assert_eq!(captured.lock().unwrap()[2..], [expected], "native state must still advance after retire");
-    assert!(!f.server.plugin_events().unsubscribe(route), "the first post-retirement dispatch must prune the scoped route");
+    assert_eq!(
+        captured.lock().unwrap()[2..],
+        [expected],
+        "native state must still advance after retire"
+    );
+    assert!(
+        !f.server.plugin_events().unsubscribe(route),
+        "the first post-retirement dispatch must prune the scoped route"
+    );
     assert!(f.server.plugin_events().unsubscribe(observer));
     f.runtime.shutdown_with_bus(f.server.plugin_events());
     assert!(f.runtime.shutdown);
     println!("GREENFIELD_ADS_RETIRED expected_managed=2 native=3");
 }
 
-#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+#[cfg(all(
+    feature = "greenfield-game-interop",
+    target_arch = "x86_64",
+    target_endian = "little"
+))]
 #[test]
 #[ignore = "requires pinned production GameHost, AdsOwnerWitness and private plugin scope"]
 fn greenfield_runtime_starts_and_stops_a_single_committed_ads_owner() {
-
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut game, _) = Harness::with_map_options(false);
     assert!(game.runtime.greenfield.is_some());
-    assert!(game.runtime.take_cost_snapshot().is_empty(), "startup is not the price of an ADS event");
+    assert!(
+        game.runtime.take_cost_snapshot().is_empty(),
+        "startup is not the price of an ADS event"
+    );
 
     let joined = game.connect();
     assign(&mut game, role::SCIENTIST);
@@ -299,20 +339,39 @@ fn greenfield_runtime_starts_and_stops_a_single_committed_ads_owner() {
     gun.commit(&mut game, true);
     gun.commit(&mut game, false);
     let expected = sl_plugin_api::FirearmAdsChanged {
-        connection_id: PLAYER, net_id: joined.net_id, player_id: joined.player_id,
+        connection_id: PLAYER,
+        net_id: joined.net_id,
+        player_id: joined.player_id,
         player_incarnation: game.session.plugin_player_incarnation(PLAYER),
-        serial: gun.serial, item_type: item::GUN_COM18, aimed: true,
+        serial: gun.serial,
+        item_type: item::GUN_COM18,
+        aimed: true,
     };
-    assert_eq!(&*committed.lock().unwrap(), &[expected, sl_plugin_api::FirearmAdsChanged { aimed: false, ..expected }]);
+    assert_eq!(
+        &*committed.lock().unwrap(),
+        &[
+            expected,
+            sl_plugin_api::FirearmAdsChanged {
+                aimed: false,
+                ..expected
+            }
+        ]
+    );
 
     let costs = game.runtime.take_cost_snapshot();
-    let [cost] = costs.as_slice() else { panic!("expected exactly one plugin/operation accounting entry") };
-    assert_eq!((cost.plugin_id.as_str(), cost.operation.as_str(), cost.calls),
-        ("witness.ads", "firearm_ads_changed", 2));
+    let [cost] = costs.as_slice() else {
+        panic!("expected exactly one plugin/operation accounting entry")
+    };
+    assert_eq!(
+        (cost.plugin_id.as_str(), cost.operation.as_str(), cost.calls),
+        ("witness.ads", "firearm_ads_changed", 2)
+    );
     assert!(cost.total_ns >= cost.max_ns && cost.max_ns > 0);
     assert_eq!((cost.rejections, cost.dropped_records), (0, 0));
-    println!("GREENFIELD_BOOT_COST plugin={} operation={} calls={} total_ns={} max_ns={}",
-        cost.plugin_id, cost.operation, cost.calls, cost.total_ns, cost.max_ns);
+    println!(
+        "GREENFIELD_BOOT_COST plugin={} operation={} calls={} total_ns={} max_ns={}",
+        cost.plugin_id, cost.operation, cost.calls, cost.total_ns, cost.max_ns
+    );
 
     game.runtime.shutdown_with_bus(game.server.plugin_events());
     assert!(game.runtime.shutdown && game.runtime.greenfield.is_none());

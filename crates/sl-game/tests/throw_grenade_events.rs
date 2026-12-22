@@ -98,10 +98,16 @@ fn pinned_data_root() -> PathBuf {
     );
     for (relative, expected) in PB1_PINS {
         let path = root.join(relative);
-        let bytes = std::fs::read(&path)
-            .unwrap_or_else(|error| panic!("missing required PB1 file {}: {error}", path.display()));
+        let bytes = std::fs::read(&path).unwrap_or_else(|error| {
+            panic!("missing required PB1 file {}: {error}", path.display())
+        });
         let actual = format!("{:x}", Sha256::digest(&bytes));
-        assert_eq!(actual, expected, "PB1 digest mismatch for {}", path.display());
+        assert_eq!(
+            actual,
+            expected,
+            "PB1 digest mismatch for {}",
+            path.display()
+        );
     }
     root
 }
@@ -120,14 +126,14 @@ impl Fixture {
     fn new(actors: &[(ConnectionId, i8, [f32; 3])], required_items: &[i32]) -> Self {
         let root = pinned_data_root();
         let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
-        let templates = sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
-        let facility = MapGenerator::new(&MapGenData::load(&root.join("world/mapgen.json")).unwrap())
-            .unwrap()
-            .generate(12345);
-        let roles: Vec<HumanRoleData> = serde_json::from_slice(
-            &std::fs::read(root.join("world/roles.json")).unwrap(),
-        )
-        .unwrap();
+        let templates =
+            sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+        let facility =
+            MapGenerator::new(&MapGenData::load(root.join("world/mapgen.json")).unwrap())
+                .unwrap()
+                .generate(12345);
+        let roles: Vec<HumanRoleData> =
+            serde_json::from_slice(&std::fs::read(root.join("world/roles.json")).unwrap()).unwrap();
         let items_text = std::fs::read_to_string(root.join("world/items.json")).unwrap();
         let items_json: serde_json::Value = serde_json::from_str(&items_text).unwrap();
         let item_types = items_json["items"]
@@ -148,8 +154,7 @@ impl Fixture {
         );
         session.set_inventories(Inventories::new(items));
         assert!(session.set_grenade_templates(&templates) >= 2);
-        let factory =
-            PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap();
+        let factory = PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap();
         let mut players = Players::new(factory, "salt".into());
         let mut world = World::new();
         let mut server = MirrorServer::new(ServerConfig::default());
@@ -195,8 +200,15 @@ impl Fixture {
             self.now,
             &mut rand::thread_rng(),
         );
-        if self.session.role(conn).is_some_and(|state| state.is_alive()) {
-            assert!(self.session.teleport(conn, position, &mut self.server, self.now));
+        if self
+            .session
+            .role(conn)
+            .is_some_and(|state| state.is_alive())
+        {
+            assert!(
+                self.session
+                    .teleport(conn, position, &mut self.server, self.now)
+            );
         }
     }
 
@@ -218,7 +230,15 @@ impl Fixture {
     fn give(&mut self, conn: ConnectionId, item_type: i32) -> u16 {
         let inv = self.session.inventories_mut().expect("stock inventories");
         let given = inv
-            .give(conn, item_type, 1, &self.players, &mut self.world, &mut self.server, self.now)
+            .give(
+                conn,
+                item_type,
+                1,
+                &self.players,
+                &mut self.world,
+                &mut self.server,
+                self.now,
+            )
             .expect("stock item serial");
         let serial = inv
             .items(conn)
@@ -246,14 +266,20 @@ impl Fixture {
     }
 
     fn drain(&mut self) {
-        self.session.drain_pending_events(&mut self.server, &self.players);
+        self.session
+            .drain_pending_events(&mut self.server, &self.players);
     }
 
     fn tick_without_drain_at(&mut self, dt: f64) {
         // `Session::update` drains pending world events at the end of the frame.
         self.now += dt;
-        self.session
-            .update(&self.players, &mut self.world, &mut self.server, &[], self.now);
+        self.session.update(
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            &[],
+            self.now,
+        );
     }
 }
 
@@ -273,11 +299,7 @@ fn subscribe(server: &mut MirrorServer) -> (ThrowTrace, BoomTrace) {
     (throws, booms)
 }
 
-fn advance_until_one_more_boom(
-    f: &mut Fixture,
-    booms: &BoomTrace,
-    baseline: usize,
-) -> f64 {
+fn advance_until_one_more_boom(f: &mut Fixture, booms: &BoomTrace, baseline: usize) -> f64 {
     let deadline = f.now + 12.0;
     while booms.lock().unwrap().len() <= baseline && f.now < deadline {
         f.tick_without_drain_at(0.05);
@@ -299,23 +321,42 @@ fn full_throw_and_he_explosion_deliver_exact_native_facts_once() {
     assert!(f.throw(1, serial, 0), "begin is accepted");
     assert!(throws.lock().unwrap().is_empty() && booms.lock().unwrap().is_empty());
     f.tick_without_drain_at(2.0);
-    assert!(f.throw(1, serial, 2), "full is accepted after the throw wind-up");
+    assert!(
+        f.throw(1, serial, 2),
+        "full is accepted after the throw wind-up"
+    );
     // The world event is queued by the producer; only the owner drain dispatches it.
     assert!(throws.lock().unwrap().is_empty());
     f.drain();
     let got = std::mem::take(&mut *throws.lock().unwrap());
-    assert_eq!(got.len(), 1, "one ThrowableThrown for the accepted full throw");
+    assert_eq!(
+        got.len(),
+        1,
+        "one ThrowableThrown for the accepted full throw"
+    );
     let throw = got[0];
     assert_eq!(throw.connection_id, 1);
-    assert_eq!((throw.net_id, throw.player_id, throw.player_incarnation), identity);
+    assert_eq!(
+        (throw.net_id, throw.player_id, throw.player_incarnation),
+        identity
+    );
     assert_eq!(
         (throw.serial, throw.item_type, throw.full, throw.cooked),
         (u32::from(serial), item::GRENADE_HE, true, false)
     );
-    assert!(throw.projectile_net_id > 0, "the spawned projectile has a network id");
-    assert!(booms.lock().unwrap().is_empty(), "no explosion before the fuse");
+    assert!(
+        throw.projectile_net_id > 0,
+        "the spawned projectile has a network id"
+    );
+    assert!(
+        booms.lock().unwrap().is_empty(),
+        "no explosion before the fuse"
+    );
     f.drain();
-    assert!(throws.lock().unwrap().is_empty(), "redrain must not duplicate");
+    assert!(
+        throws.lock().unwrap().is_empty(),
+        "redrain must not duplicate"
+    );
     advance_until_one_more_boom(&mut f, &booms, 0);
     let got = std::mem::take(&mut *booms.lock().unwrap());
     assert_eq!(got.len(), 1, "one GrenadeExploded per detonated projectile");
@@ -330,12 +371,21 @@ fn full_throw_and_he_explosion_deliver_exact_native_facts_once() {
         (1, identity.0, identity.1, identity.2)
     );
     assert!(boom.position.iter().all(|value| value.is_finite()));
-    assert!(f.world.get(throw.projectile_net_id).is_none(), "the projectile was destroyed");
+    assert!(
+        f.world.get(throw.projectile_net_id).is_none(),
+        "the projectile was destroyed"
+    );
     for _ in 0..10 {
         f.tick_without_drain_at(0.1);
     }
-    assert!(throws.lock().unwrap().is_empty(), "no second ThrowableThrown");
-    assert!(booms.lock().unwrap().is_empty(), "no duplicate explosion after removal");
+    assert!(
+        throws.lock().unwrap().is_empty(),
+        "no second ThrowableThrown"
+    );
+    assert!(
+        booms.lock().unwrap().is_empty(),
+        "no duplicate explosion after removal"
+    );
 }
 
 #[test]
@@ -382,14 +432,10 @@ fn primed_drop_releases_a_non_full_non_cooked_projectile() {
     f.tick_without_drain_at(2.0);
     // A voluntary drop is ignored while the equipped throwable is locked.
     let dropped = drop_request(serial);
-    assert!(f.session.on_drop(
-        1,
-        &dropped,
-        &f.players,
-        &mut f.world,
-        &mut f.server,
-        f.now
-    ));
+    assert!(
+        f.session
+            .on_drop(1, &dropped, &f.players, &mut f.world, &mut f.server, f.now)
+    );
     assert_eq!(
         f.session.inventories().unwrap().current(1),
         Some((serial, item::GRENADE_HE)),
@@ -400,13 +446,10 @@ fn primed_drop_releases_a_non_full_non_cooked_projectile() {
     assert!(booms.lock().unwrap().is_empty());
 
     // Forced disarm releases the primed projectile without replacing its actor.
-    assert!(f.session.admin_disarm(
-        1,
-        &f.players,
-        &mut f.world,
-        &mut f.server,
-        f.now
-    ));
+    assert!(
+        f.session
+            .admin_disarm(1, &f.players, &mut f.world, &mut f.server, f.now)
+    );
     assert!(
         f.session
             .inventories()
@@ -444,7 +487,10 @@ fn primed_drop_releases_a_non_full_non_cooked_projectile() {
 #[ignore = "requires exact pinned PB1 assets and explicit strict fixture mode"]
 fn cooked_snowball_emits_throwable_thrown_and_stays_quiet_in_observed_window() {
     let mut f = Fixture::new(&[(1, role::CLASS_D, [0.0, 1.0, 0.0])], &[item::SNOWBALL]);
-    assert!(f.has_item(item::SNOWBALL), "pinned PB1 extraction includes Snowball(56)");
+    assert!(
+        f.has_item(item::SNOWBALL),
+        "pinned PB1 extraction includes Snowball(56)"
+    );
     let (throws, booms) = subscribe(&mut f.server);
     let serial = f.give(1, item::SNOWBALL);
     let identity = f.actor(1);
@@ -471,7 +517,10 @@ fn cooked_snowball_emits_throwable_thrown_and_stays_quiet_in_observed_window() {
     for _ in 0..120 {
         f.tick_without_drain_at(0.05);
     }
-    assert!(throws.lock().unwrap().is_empty(), "no duplicate ThrowableThrown");
+    assert!(
+        throws.lock().unwrap().is_empty(),
+        "no duplicate ThrowableThrown"
+    );
     assert!(
         booms.lock().unwrap().is_empty(),
         "no GrenadeExploded observed during the window (completion not independently proven)"
@@ -481,7 +530,10 @@ fn cooked_snowball_emits_throwable_thrown_and_stays_quiet_in_observed_window() {
 #[test]
 #[ignore = "requires exact pinned PB1 assets and explicit strict fixture mode"]
 fn flash_grenade_uses_the_same_grenade_exploded_producer() {
-    let mut f = Fixture::new(&[(1, role::CLASS_D, [0.0, 1.0, 0.0])], &[item::GRENADE_FLASH]);
+    let mut f = Fixture::new(
+        &[(1, role::CLASS_D, [0.0, 1.0, 0.0])],
+        &[item::GRENADE_FLASH],
+    );
     let (throws, booms) = subscribe(&mut f.server);
     let serial = f.give(1, item::GRENADE_FLASH);
     let identity = f.actor(1);
@@ -523,7 +575,10 @@ fn invalid_unknown_early_cancel_and_queued_disconnect_stay_quiet() {
     );
     let (throws, booms) = subscribe(&mut f.server);
     let serial = f.give(1, item::GRENADE_HE);
-    assert!(f.give(2, item::GRENADE_HE) > 0, "SCP actor has a selected stock item");
+    assert!(
+        f.give(2, item::GRENADE_HE) > 0,
+        "SCP actor has a selected stock item"
+    );
     // Unknown connection and non-human actor are ignored without an event or panic.
     assert!(f.throw(99, serial, 0));
     assert!(f.throw(99, serial, 2));
@@ -537,21 +592,39 @@ fn invalid_unknown_early_cancel_and_queued_disconnect_stay_quiet() {
     f.tick_without_drain_at(2.0);
     assert!(f.throw(1, medkit, 2));
     f.drain();
-    assert!(throws.lock().unwrap().is_empty(), "negative controls never queue #49");
+    assert!(
+        throws.lock().unwrap().is_empty(),
+        "negative controls never queue #49"
+    );
     assert!(booms.lock().unwrap().is_empty());
     // Restore the HE selection and exercise early Full, early Cancel and a real Cancel.
     let inv = f.session.inventories_mut().unwrap();
-    assert!(inv.select(1, &serial.to_le_bytes(), &f.players, &mut f.world).is_some());
+    assert!(
+        inv.select(1, &serial.to_le_bytes(), &f.players, &mut f.world)
+            .is_some()
+    );
     let start = f.now;
     assert!(f.throw(1, serial, 0));
-    assert!(f.throw(1, serial, 2), "Full during wind-up is quietly ignored");
-    assert!(f.throw(1, serial, 3), "Cancel during wind-up is quietly ignored");
+    assert!(
+        f.throw(1, serial, 2),
+        "Full during wind-up is quietly ignored"
+    );
+    assert!(
+        f.throw(1, serial, 3),
+        "Cancel during wind-up is quietly ignored"
+    );
     f.drain();
     assert!(throws.lock().unwrap().is_empty());
     f.now = start + 2.0;
-    assert!(f.throw(1, serial, 3), "Cancel inside the ready window is accepted");
+    assert!(
+        f.throw(1, serial, 3),
+        "Cancel inside the ready window is accepted"
+    );
     f.drain();
-    assert!(throws.lock().unwrap().is_empty(), "a cancel never spawns a projectile");
+    assert!(
+        throws.lock().unwrap().is_empty(),
+        "a cancel never spawns a projectile"
+    );
     for _ in 0..50 {
         f.tick_without_drain_at(0.1);
     }
@@ -611,7 +684,10 @@ fn replaced_actor_does_not_own_the_old_projectile_and_new_actor_does() {
     let replacement = f.actor(1);
     assert_ne!(replacement.0, old.0);
     assert_ne!(replacement.2, old.2);
-    assert!(f.players.get(1).is_some(), "connection id was reused by a fresh player");
+    assert!(
+        f.players.get(1).is_some(),
+        "connection id was reused by a fresh player"
+    );
     advance_until_one_more_boom(&mut f, &booms, 0);
     let got = std::mem::take(&mut *booms.lock().unwrap());
     assert_eq!(got.len(), 1);
@@ -676,15 +752,28 @@ fn two_players_keep_fifo_order_across_independent_routes_without_duplicates() {
     let got = std::mem::take(&mut *throws.lock().unwrap());
     assert_eq!(got.len(), 2, "both actors have one ThrowableThrown");
     assert_eq!(
-        (got[0].connection_id, got[0].net_id, got[0].player_id, got[0].player_incarnation),
+        (
+            got[0].connection_id,
+            got[0].net_id,
+            got[0].player_id,
+            got[0].player_incarnation
+        ),
         (1, one.0, one.1, one.2)
     );
     assert_eq!(
-        (got[1].connection_id, got[1].net_id, got[1].player_id, got[1].player_incarnation),
+        (
+            got[1].connection_id,
+            got[1].net_id,
+            got[1].player_id,
+            got[1].player_incarnation
+        ),
         (2, two.0, two.1, two.2)
     );
     assert_ne!(got[0].projectile_net_id, got[1].projectile_net_id);
-    assert!(booms.lock().unwrap().is_empty(), "explosions wait for their fuse");
+    assert!(
+        booms.lock().unwrap().is_empty(),
+        "explosions wait for their fuse"
+    );
     advance_until_one_more_boom(&mut f, &booms, 1);
     for _ in 0..10 {
         if booms.lock().unwrap().len() >= 2 {
@@ -712,7 +801,10 @@ fn two_players_keep_fifo_order_across_independent_routes_without_duplicates() {
         ),
         (2, two.0, two.1, two.2)
     );
-    assert!(got.iter().all(|boom| boom.position.iter().all(|value| value.is_finite())));
+    assert!(
+        got.iter()
+            .all(|boom| boom.position.iter().all(|value| value.is_finite()))
+    );
     for _ in 0..10 {
         f.tick_without_drain_at(0.1);
     }

@@ -16,9 +16,16 @@ struct Flight {
     index: usize,
     field: usize,
     duration: f64,
+    ground_points: Vec<[f32; 3]>,
+    waiting: [f32; 3],
+    rope_toggle: f64,
 }
 
 fn fixture() -> Option<Flight> {
+    fixture_with_rig(true)
+}
+
+fn fixture_with_rig(rig_available: bool) -> Option<Flight> {
     let strict = std::env::var_os("SLRUSTED_STRICT_FIXTURES").is_some();
     let root = std::env::var_os("SLRUSTED_TEST_DATA")
         .map(PathBuf::from)
@@ -60,9 +67,31 @@ fn fixture() -> Option<Flight> {
         None,
         20,
     );
+    let spawner = template
+        .behaviour_index("PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.NtfHelicopter.HelicopterSequenceSpawner")
+        .expect("stock NTF spawner");
+    let deployment = &template.behaviours[spawner].settings["deployment"];
+    let ground_points: Vec<[f32; 3]> =
+        serde_json::from_value(deployment["points"].clone()).unwrap();
+    let ground_points = ground_points
+        .into_iter()
+        .map(|p| sl_game::geometry::rotate(template.local_rotation, p))
+        .collect();
+    let waiting: [f32; 3] = serde_json::from_value(deployment["waiting"].clone()).unwrap();
+    let waiting = sl_game::geometry::rotate(template.local_rotation, waiting);
+    let rope_toggle = deployment["motion"]["toggle"].as_f64().unwrap();
+    let mut registration = template.clone();
+    if !rig_available {
+        assert!(
+            registration.behaviours[spawner]
+                .settings
+                .remove("deployment")
+                .is_some()
+        );
+    }
     session.register_facility_object(
         id,
-        template,
+        &registration,
         [0.0; 3],
         template.local_rotation,
         None,
@@ -80,6 +109,9 @@ fn fixture() -> Option<Flight> {
         index,
         field,
         duration,
+        ground_points,
+        waiting,
+        rope_toggle,
     })
 }
 
@@ -94,6 +126,7 @@ fn only_primary_ntf_updates_flight_time() {
         index,
         field,
         duration,
+        ..
     }) = fixture()
     else {
         return;
@@ -208,4 +241,108 @@ fn rappelling_wave_waits_for_last_dummy_at_120_hz() {
         }
     }
     panic!("helicopter never departed");
+}
+
+#[test]
+fn pb2_primary_ntf_uses_ground_until_ropes_are_deployed() {
+    use sl_game::roles::{role, spawn_flags};
+
+    // Each case gets an independent round/deployment; one eligible spectator
+    // removes wave-ranking random choices from the assertions.
+    for (rig_available, arrival, offset, expected_deployed) in [
+        (true, false, 0.0, false),
+        (true, true, -0.001, false),
+        (true, true, 0.0, false),
+        (true, true, 0.001, true),
+        (false, true, 0.001, false),
+    ] {
+        let Some(mut f) = fixture_with_rig(rig_available) else {
+            return;
+        };
+        assert_eq!(f.ground_points.len(), 14);
+        assert_eq!(f.rope_toggle, 12.0);
+        let (conn, _) = f
+            .players
+            .spawn_dummy(&mut f.world, &mut f.server, "NTF", 0.0)
+            .unwrap();
+        f.session.on_player_added(conn);
+        f.session.set_role(
+            conn,
+            role::SPECTATOR,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.0,
+            &mut rand::thread_rng(),
+        );
+        let before = f.session.role(conn).unwrap().position;
+        if arrival {
+            f.session
+                .trigger_wave_animation(Wave::Ntf, &mut f.world, &mut f.server, 10.0);
+        }
+        let now = 10.0 + f.rope_toggle + offset;
+        let ready = [(conn, "NTF".to_owned())];
+        assert_eq!(
+            f.session.force_spawn_wave(
+                Wave::Ntf,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                &ready,
+                now
+            ),
+            1,
+        );
+        let role = f.session.role(conn).unwrap();
+        assert_eq!(
+            role.spawn_flags & spawn_flags::SHOW_INTRO_SCREEN != 0,
+            !expected_deployed
+        );
+        assert_eq!(
+            f.session.effect_intensity(conn, "Rappelling"),
+            u8::from(expected_deployed)
+        );
+        if expected_deployed {
+            assert_eq!(role.position, f.waiting);
+        } else if rig_available {
+            assert!(
+                f.ground_points.contains(&role.position),
+                "{:?}",
+                role.position
+            );
+            assert_ne!(role.position, f.waiting);
+        } else {
+            // Empty ordinary-role spawnpoints in this fixture retain prior position.
+            assert_eq!(role.position, before);
+        }
+    }
+}
+
+#[test]
+fn pb2_empty_primary_wave_cancels_auto_return_but_mini_does_not() {
+    for wave in [Wave::Ntf, Wave::NtfMini] {
+        let Some(mut f) = fixture() else {
+            return;
+        };
+        let arrival = 10.0_f64;
+        f.session
+            .trigger_wave_animation(Wave::Ntf, &mut f.world, &mut f.server, arrival);
+        assert_eq!(
+            f.session.force_spawn_wave(
+                wave,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                &[],
+                arrival + 1.0
+            ),
+            0,
+        );
+        let later = arrival + f.duration + 1.0;
+        f.session
+            .update(&f.players, &mut f.world, &mut f.server, &[], later);
+        let state = f.world.get(f.id).unwrap().components[f.index].state();
+        let expected = if wave == Wave::Ntf { arrival } else { -later };
+        assert_eq!(state.sync_vars.get(f.field), expected.to_le_bytes());
+    }
 }

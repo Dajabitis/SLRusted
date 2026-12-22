@@ -355,7 +355,11 @@ mod tests {
         let snapshot = data.snapshot;
 
         let actual = (
-            snapshot.overview.cpu.as_ref().and_then(|v| v.process_percent),
+            snapshot
+                .overview
+                .cpu
+                .as_ref()
+                .and_then(|v| v.process_percent),
             snapshot.overview.memory.as_ref().and_then(|v| v.rss_bytes),
             snapshot.memory.as_ref().and_then(|v| v.rss_bytes),
             snapshot.server.uptime_secs,
@@ -628,8 +632,10 @@ mod tests {
         older.server.actual_tps = Some(40.0);
         respond(Some(&older));
         let result = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(matches!(&result, PollResult::Data(data) if data.source == SourceKind::Telemetry
-            && data.snapshot == older));
+        assert!(
+            matches!(&result, PollResult::Data(data) if data.source == SourceKind::Telemetry
+            && data.snapshot == older)
+        );
         app.apply(result);
         assert_eq!(app.snapshot().server.actual_tps, Some(40.0));
         let first = app.telemetry.received_at.expect("first poll receipt");
@@ -638,8 +644,10 @@ mod tests {
         poller.request_refresh();
         respond(None);
         let result = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(matches!(&result, PollResult::Failure { error, failures: 1, .. }
-            if error.contains("telemetry:")));
+        assert!(
+            matches!(&result, PollResult::Failure { error, failures: 1, .. }
+            if error.contains("telemetry:"))
+        );
         app.apply(result);
         assert_eq!(app.telemetry.received_at, Some(first));
         assert_eq!(app.snapshot().server.actual_tps, Some(40.0));
@@ -653,8 +661,10 @@ mod tests {
         poller.request_refresh();
         respond(Some(&newer));
         let result = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(matches!(&result, PollResult::Data(data) if data.source == SourceKind::Telemetry
-            && data.snapshot == newer));
+        assert!(
+            matches!(&result, PollResult::Data(data) if data.source == SourceKind::Telemetry
+            && data.snapshot == newer)
+        );
         app.apply(result);
         assert!(app.telemetry.received_at.is_some_and(|at| at > first));
         assert_eq!(app.identity, Some((std::process::id(), 200_123)));
@@ -668,7 +678,10 @@ mod tests {
     fn assert_unenriched_server_frame(data: &PollData, pid: u32) {
         assert_eq!(data.source, SourceKind::Telemetry);
         assert_eq!(data.snapshot.server.pid, Some(pid));
-        assert_eq!(data.local.process.as_ref().map(|process| process.pid), Some(pid));
+        assert_eq!(
+            data.local.process.as_ref().map(|process| process.pid),
+            Some(pid)
+        );
         assert_eq!(data.snapshot.server.started_unix_ms, Some(100_123));
         assert!(data.snapshot.server.uptime_secs.is_none());
         assert!(data.snapshot.overview.cpu.is_none());

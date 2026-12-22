@@ -3,8 +3,8 @@
 This opt-in SLForge example places one public, visible-only primitive beside a
 living Remote Admin caller. The prop is an authoritative server admin toy
 without a collision body; it is not a private visual, a Unity object, or a
-logical `SceneObject`. It uses the public ABI22 `WorldApiV1` primitive operations
-and no optional extensions.
+logical `SceneObject`. The source uses the current SDK's public `AdminToys`
+primitive operations. Use a matching Greenfield host and game build.
 
 ## Run locally
 
@@ -17,7 +17,7 @@ dotnet build slforge/examples/OwnedScenePropPlugin/OwnedScenePropPlugin.csproj -
 With a matching local Host/SDK/server, put the resulting
 `bin/Release/net8.0/OwnedScenePropPlugin.dll` and this folder's `plugin.json`
 in `<AppData>/SLForge/plugins/<port>/OwnedScenePropPlugin/`. Follow the
-[installation guide](../../../docs/SLFORGE.md#102-current-installation-exists)
+[installation guide](../../../docs/SLFORGE-GREENFIELD-CUTOVER.md#installed-host)
 for host setup. On the local server, use `slforge load OwnedScenePropPlugin`
 if it isn't already loaded. Reload with `slforge reload example.owned-scene-prop`.
 The manifest `apiVersion` is 2, not the native ABI number.

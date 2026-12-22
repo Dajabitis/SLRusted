@@ -13,9 +13,9 @@ visibility, damage or permissions.
 
 The sample uses one explicitly opted-in, held COM-18 serial as a local stand-in
 for the original item. It does not treat every COM-18 as an NVD. Build against
-the matching .NET 8 SLForge SDK/Host and native runtime with the optional
-`HostFirearmAdsChangedV1` export; ABI22 and manifest apiVersion 2 is required.
-On an older pair, a loaded plugin must not be mistaken for supported ADS.
+the matching .NET 8 Greenfield Host, SDK v10 and native runtime. The sample
+uses the public typed `Events.Firearm.FirearmAdsChanged` subscription and
+manifest `apiVersion: 2`. A loaded plugin does not by itself prove delivery.
 The original source or assets are not needed to build or test this example.
 
 With the matching local installation, a living player holding the stand-in
@@ -29,8 +29,10 @@ plugin instance; it never stores a live player/item handle.
 
 ## Acceptance (pending on this revision)
 
-Run `slforge/tests/run-nvd-ads-pilot.ps1 -Nethost <local-net8-nethost.dll> -Data <pinned-PB1-data>`
-when the single shared build slot is available. The selector is
+Run `slforge/tests/run-nvd-ads-pilot.ps1 -Nethost <local-net8-nethost.dll> -Data <matching-trusted-game-data>`
+when the local game data is complete, the candidate is qualified for testing
+and the shared build slot is available. Partial PB2 extraction is not an
+installed fixture. The selector is
 `slforge::tests::public_api::nvd_ads_fixture::csharp_nvd_ads_pilot_observes_committed_edges_and_retires`
 (explicit ignored test). It starts only an embedded CoreCLR and an in-memory
 Session/Mirror bus. The native fixture grants ordinary items locally and

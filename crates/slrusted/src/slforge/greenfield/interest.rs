@@ -74,10 +74,16 @@ pub(super) unsafe extern "C" fn set_event_interest_word(
     // The integer from C# is an ID, never a pointer to a word supplied by the caller.
     let word = TOKENS
         .try_with(|records| {
-            records.try_borrow().ok()?.iter().find_map(|record| match &record.context {
-                TokenContext::EventInterest(word) if record.id == token.addr() => word.upgrade(),
-                _ => None,
-            })
+            records
+                .try_borrow()
+                .ok()?
+                .iter()
+                .find_map(|record| match &record.context {
+                    TokenContext::EventInterest(word) if record.id == token.addr() => {
+                        word.upgrade()
+                    }
+                    _ => None,
+                })
         })
         .ok()
         .flatten();
@@ -88,14 +94,16 @@ pub(super) unsafe extern "C" fn set_event_interest_word(
         return InterestStatus::InvalidArgument as i32;
     }
     // A publisher may run during a retry. Only a successful owner poll clears a pending fault.
-    let _ = word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| Some((old & POLL_FAILED) | mask));
+    let _ = word.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        Some((old & POLL_FAILED) | mask)
+    });
     InterestStatus::Ok as i32
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::{TokenKind, resolve_token};
     use super::*;
-    use super::super::super::{resolve_token, TokenKind};
 
     #[test]
     fn failed_refresh_cannot_turn_stale_zero_into_a_false_negative() {
@@ -130,24 +138,41 @@ mod tests {
         assert_eq!(first.snapshot(), None);
         // SAFETY: this API treats its argument only as an opaque integer key.
         unsafe {
-            assert_eq!(set_event_interest_word(token, 0, 0), InterestStatus::Ok as i32);
+            assert_eq!(
+                set_event_interest_word(token, 0, 0),
+                InterestStatus::Ok as i32
+            );
             assert_eq!(first.snapshot(), Some(0));
-            assert_eq!(set_event_interest_word(token, 0, HEALED), InterestStatus::Ok as i32);
-            assert_eq!(set_event_interest_word(token, 1, 0), InterestStatus::InvalidArgument as i32);
-            assert_eq!(set_event_interest_word(token, 0, 1), InterestStatus::InvalidArgument as i32);
+            assert_eq!(
+                set_event_interest_word(token, 0, HEALED),
+                InterestStatus::Ok as i32
+            );
+            assert_eq!(
+                set_event_interest_word(token, 1, 0),
+                InterestStatus::InvalidArgument as i32
+            );
+            assert_eq!(
+                set_event_interest_word(token, 0, 1),
+                InterestStatus::InvalidArgument as i32
+            );
         }
         assert_eq!(first.snapshot(), Some(HEALED));
         assert_eq!(other.snapshot(), None);
         let wrong_thread = std::thread::spawn(move || {
             // SAFETY: no dereference; the owner's TLS registry cannot be reached from this thread.
             unsafe { set_event_interest_word(std::ptr::without_provenance_mut(id), 0, 0) }
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
         assert_eq!(wrong_thread, InterestStatus::UnknownOwner as i32);
         let obsolete = first.reader();
         drop(first);
         assert!(obsolete.upgrade().is_none());
         // SAFETY: a retired ID must be rejected before accessing a publication.
-        assert_eq!(unsafe { set_event_interest_word(token, 0, 0) }, InterestStatus::UnknownOwner as i32);
+        assert_eq!(
+            unsafe { set_event_interest_word(token, 0, 0) },
+            InterestStatus::UnknownOwner as i32
+        );
         assert_eq!(other.snapshot(), None);
     }
 }

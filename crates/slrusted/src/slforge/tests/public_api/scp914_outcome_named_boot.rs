@@ -471,7 +471,7 @@ fn begin_cycle(f: &mut Harness, station: &StockStation, to_intake: bool) {
     advance(f, station.config.item_upgrade_time - 0.05);
 }
 
-fn reach_commit(f: &mut Harness, station: &StockStation) {
+fn reach_commit(f: &mut Harness) {
     advance(f, 0.10); // item_upgrade_time - 0.05 -> item_upgrade_time + 0.05
 }
 
@@ -539,7 +539,7 @@ fn stage_scp2176_commit(
     let source_view = view_by_id(f, source);
     assert_eq!(source_view.item_type, item::SCP2176);
     begin_cycle(f, station, false);
-    reach_commit(f, station);
+    reach_commit(f);
     assert!(
         f.world.get(source).is_none(),
         "{label}: SCP-2176 source was not consumed"
@@ -595,22 +595,9 @@ fn installed_scp914_item_outcome_controls() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_SCP914_OUTCOME_CASE").expect("explicit SCP-914 outcome case");
     let (entry, delivers, expected_gate) = match case.as_str() {
-
-        "green" => (
-                        "Scp914OutcomeWitness",
-            true,
-            Some("1"),
-        ),
-        "green-idle" => (
-                        "Scp914OutcomeIdleWitness",
-            false,
-            Some("1"),
-        ),
-        "green-off" => (
-                        "Scp914OutcomeWitness",
-            false,
-            None,
-        ),
+        "green" => ("Scp914OutcomeWitness", true, Some("1")),
+        "green-idle" => ("Scp914OutcomeIdleWitness", false, Some("1")),
+        "green-off" => ("Scp914OutcomeWitness", false, None),
         _ => panic!("unknown SCP-914 outcome case: {case}"),
     };
     let green_active = delivers;
@@ -635,7 +622,8 @@ fn installed_scp914_item_outcome_controls() {
     );
     super::cassie_radio_installed_case::assert_manifest(WITNESS, "Scp914OutcomeWitness.dll", entry);
 
-    let (mut f, unrelated) = Harness::with_game_config(false,
+    let (mut f, unrelated) = Harness::with_game_config(
+        false,
         SessionConfig {
             scp914_mode: mode::DROPPED_AND_HELD,
             late_join_time: 60.0,
@@ -695,7 +683,7 @@ fn installed_scp914_item_outcome_controls() {
     turn_to(&mut f, &station, &mut setting, knob::ROUGH);
     begin_cycle(&mut f, &station, false);
     trace.assert_silent_before_drain(&mut f, "empty-cycle-before-upgrade");
-    reach_commit(&mut f, &station);
+    reach_commit(&mut f);
     trace.check_committed_phase(
         &mut f,
         "empty-cycle",
@@ -775,7 +763,7 @@ fn installed_scp914_item_outcome_controls() {
         assert_eq!(inv.reserve_ammo(PLAYER, item::AMMO_9), reserve_before);
     }
     trace.assert_silent_before_drain(&mut f, "held-firearm-before-upgrade");
-    reach_commit(&mut f, &station);
+    reach_commit(&mut f);
     {
         let inv = f.session.inventories().unwrap();
         assert!(!inv.contains_serial(gun), "source firearm was not consumed");
@@ -897,7 +885,7 @@ fn installed_scp914_item_outcome_controls() {
         .expect("locked neighbor pickup");
     begin_cycle(&mut f, &station, false);
     trace.assert_silent_before_drain(&mut f, "world-scp2176-before-upgrade");
-    reach_commit(&mut f, &station);
+    reach_commit(&mut f);
     let locked_view = view_by_id(&f, locked);
     assert_eq!(locked_view.item_type, item::FLASHLIGHT);
     assert!(locked_view.locked);
@@ -974,7 +962,7 @@ fn installed_scp914_item_outcome_controls() {
     let flash_before = view_by_id(&f, flash);
     begin_cycle(&mut f, &station, true);
     trace.assert_silent_before_drain(&mut f, "retained-flashlight-before-upgrade");
-    reach_commit(&mut f, &station);
+    reach_commit(&mut f);
     let flash_after = view_by_id(&f, flash);
     assert_eq!(flash_after.item_type, item::FLASHLIGHT);
     assert_eq!(flash_after.serial, flash_before.serial);
@@ -1055,7 +1043,7 @@ fn installed_scp914_item_outcome_controls() {
     );
     begin_cycle(&mut f, &station, true);
     trace.assert_silent_before_drain(&mut f, "inventory-overflow-before-upgrade");
-    reach_commit(&mut f, &station);
+    reach_commit(&mut f);
     let flash_serial = {
         let inv = f.session.inventories().unwrap();
         assert!(
@@ -1138,7 +1126,7 @@ fn installed_scp914_item_outcome_controls() {
     assert_ne!(first_jar, second_jar);
     begin_cycle(&mut f, &station, true);
     trace.assert_silent_before_drain(&mut f, "consumed-jars-before-upgrade");
-    reach_commit(&mut f, &station);
+    reach_commit(&mut f);
     {
         let inv = f.session.inventories().unwrap();
         assert!(!inv.contains_serial(first_jar) && !inv.contains_serial(second_jar));
