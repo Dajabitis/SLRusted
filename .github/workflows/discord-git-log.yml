@@ -1,24 +1,31 @@
 name: Discord development log
+run-name: ${{ github.event_name == 'push' && 'capture' || inputs.mode == 'publish' && format('publish-{0}', inputs.head) || inputs.mode }}
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       mode:
-        description: "Dry run or explicitly approved one-time live test"
+        description: "Dry run, one approved test, or a separately approved main push"
         required: true
         default: dry-run
         type: choice
-        options:
-          - dry-run
-          - live-test
-  push:
-    branches: [main]
+        options: [dry-run, live-test, publish]
+      push_run_id:
+        description: "Exact capture run ID (publish only)"
+        type: string
+        default: ""
+      head:
+        description: "Exact captured main commit (publish only)"
+        type: string
+        default: ""
 
 permissions: {}
 
 jobs:
   dry-run:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'dry-run' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'dry-run' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -29,64 +36,48 @@ jobs:
       - run: python3 -B tools/discord_git_log/test_notice.py
       - run: python3 -B tools/discord_git_log/notice.py dry-run
 
-  gate:
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == 1 && vars.DISCORD_GIT_LOG_ENABLED == 'true' }}
+  capture:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    outputs:
-      approved: ${{ steps.validate.outputs.approved }}
-      digest: ${{ steps.validate.outputs.digest }}
-      timestamp: ${{ steps.validate.outputs.timestamp }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - id: validate
-        env:
-          DISCORD_GIT_LOG_ENABLED: ${{ vars.DISCORD_GIT_LOG_ENABLED }}
-          DISCORD_GIT_LOG_ALLOWED_REFS: ${{ vars.DISCORD_GIT_LOG_ALLOWED_REFS }}
-          DISCORD_GIT_LOG_APPROVAL: ${{ vars.DISCORD_GIT_LOG_APPROVAL }}
-        run: python3 -B tools/discord_git_log/notice.py check
-
-  delivery:
-    needs: gate
-    if: ${{ needs.gate.outputs.approved == 'true' && github.run_attempt == 1 && vars.DISCORD_GIT_LOG_ENV_READY == 'true' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    environment: discord-public-log
-    steps:
-      - uses: actions/checkout@v4
+      - run: python3 -B tools/discord_git_log/notice.py capture
+      - uses: actions/upload-artifact@v4
         with:
-          persist-credentials: false
-      - env:
-          DISCORD_GIT_LOG_ENABLED: ${{ vars.DISCORD_GIT_LOG_ENABLED }}
-          DISCORD_GIT_LOG_ALLOWED_REFS: ${{ vars.DISCORD_GIT_LOG_ALLOWED_REFS }}
-          DISCORD_GIT_LOG_APPROVAL: ${{ vars.DISCORD_GIT_LOG_APPROVAL }}
-          DISCORD_GIT_LOG_ENV_READY: ${{ vars.DISCORD_GIT_LOG_ENV_READY }}
-          DISCORD_GIT_LOG_GATE_DIGEST: ${{ needs.gate.outputs.digest }}
-          DISCORD_GIT_LOG_GATE_TIMESTAMP: ${{ needs.gate.outputs.timestamp }}
-          DISCORD_GIT_LOG_WEBHOOK: ${{ secrets.DISCORD_GIT_LOG_WEBHOOK }}
-        run: python3 -B tools/discord_git_log/notice.py send
+          name: approved-push-metadata
+          path: capture.json
+          if-no-files-found: error
+          retention-days: 1
 
-  manual-live-test:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'live-test' && github.run_attempt == 1 && vars.DISCORD_GIT_LOG_ENABLED != 'true' && vars.DISCORD_GIT_LOG_TEST_ENABLED == 'true' && vars.DISCORD_GIT_LOG_ENV_READY == 'true' }}
+  owner-delivery:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event.repository.owner.type == 'User' && github.actor_id == format('{0}', github.event.repository.owner.id) && ((inputs.mode == 'live-test' && vars.DISCORD_GIT_LOG_TEST_ENABLED == 'true' && vars.DISCORD_GIT_LOG_ENABLED != 'true') || (inputs.mode == 'publish' && vars.DISCORD_GIT_LOG_ENABLED == 'true' && vars.DISCORD_GIT_LOG_TEST_ENABLED != 'true')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    environment: discord-public-log
+      actions: read
     concurrency:
-      group: discord-git-log-live-test
+      group: discord-public-log-owner-delivery
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - if: ${{ inputs.mode == 'publish' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: approved-push-metadata
+          path: approved-capture
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.push_run_id }}
       - env:
+          GH_TOKEN: ${{ github.token }}
           DISCORD_GIT_LOG_ENABLED: ${{ vars.DISCORD_GIT_LOG_ENABLED }}
           DISCORD_GIT_LOG_TEST_ENABLED: ${{ vars.DISCORD_GIT_LOG_TEST_ENABLED }}
-          DISCORD_GIT_LOG_ENV_READY: ${{ vars.DISCORD_GIT_LOG_ENV_READY }}
+          DISCORD_GIT_LOG_APPROVAL: ${{ vars.DISCORD_GIT_LOG_APPROVAL }}
           DISCORD_GIT_LOG_TEST_APPROVAL: ${{ vars.DISCORD_GIT_LOG_TEST_APPROVAL }}
           DISCORD_GIT_LOG_WEBHOOK: ${{ secrets.DISCORD_GIT_LOG_WEBHOOK }}
-        run: python3 -B tools/discord_git_log/notice.py manual-test
+        run: python3 -B tools/discord_git_log/notice.py owner-delivery
