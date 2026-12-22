@@ -20,6 +20,21 @@ fn smoke_data() -> std::path::PathBuf {
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"))
 }
 
+#[path = "../../sl-game/tests/fixture_guard/mod.rs"]
+mod fixture_guard;
+
+/// Strict release/proof runs must fail before binding; developer runs can skip missing assets.
+fn has_smoke_inputs(root: &Path) -> bool {
+    for relative in ["schema/schema.json", "world/identities.json"] {
+        let path = root.join(relative);
+        if !path.is_file() {
+            fixture_guard::missing(path.display());
+            return false;
+        }
+    }
+    true
+}
+
 fn server_test_guard() -> (LiveServerLock, std::sync::MutexGuard<'static, ()>) {
     let mutex = SERVER_TEST
         .lock()
@@ -219,7 +234,7 @@ fn voice_and_transmitter_position_are_relayed_over_udp() {
 
     let _guard = server_test_guard();
     let data = smoke_data();
-    if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
+    if !has_smoke_inputs(&data) {
         return;
     }
     let (mut server, mut first, peer, _) = connect(&data, "");
@@ -430,7 +445,7 @@ fn exercise_round_reloads(
 
     let _guard = server_test_guard();
     let data = smoke_data();
-    if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
+    if !has_smoke_inputs(&data) {
         assert!(witness.is_none(), "pinned stock test inputs missing");
         return;
     }
@@ -751,8 +766,7 @@ fn pb1_loopback_scene_progress_and_offline_local_identity() {
 fn client_joins_the_server_binary() {
     let _guard = server_test_guard();
     let data = smoke_data();
-    if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
-        eprintln!("skipped: extracted data missing");
+    if !has_smoke_inputs(&data) {
         return;
     }
     let (mut server, mut client, peer, deadline) = connect(&data, "");
@@ -1140,8 +1154,7 @@ fn client_messages_are_handled_without_log_lines() {
 
     let _guard = server_test_guard();
     let data = smoke_data();
-    if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
-        eprintln!("skipped: extracted data missing");
+    if !has_smoke_inputs(&data) {
         return;
     }
     let log = std::env::temp_dir().join(format!(
