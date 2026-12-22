@@ -629,3 +629,179 @@ def extract_identities(ex, scene_file: str, prefab_files: list[str], schema_path
         "prefabs": sorted(prefabs.values(), key=lambda x: x["asset_id"]),
         "nested": [nested[k] for k in sorted(nested)],
     }
+
+
+# Explicit local-only content cohort. This does not describe runtime behaviours.
+LOCAL_DOORS = {
+    "Interactables.Interobjects.BasicDoor",
+    "Interactables.Interobjects.BasicNonInteractableDoor",
+    "Interactables.Interobjects.BreakableDoor",
+    "Interactables.Interobjects.CheckpointDoor",
+    "Interactables.Interobjects.DiagonalCargoElevatorDoor",
+    "Interactables.Interobjects.ElevatorDoor",
+    "Interactables.Interobjects.PryableDoor",
+    "Interactables.Interobjects.Timed173PryableDoor",
+}
+LOCAL_ELEVATORS = {
+    "Interactables.Interobjects.DiagonalCargoElevatorDoor",
+    "Interactables.Interobjects.ElevatorDoor",
+}
+LOCAL_NTF = "PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.NtfHelicopter."
+LOCAL_SPAWNER = LOCAL_NTF + "HelicopterSequenceSpawner"
+LOCAL_ANIMATOR = LOCAL_NTF + "HelicopterSequenceAnimator"
+LOCAL_AIRLOCK = "Interactables.Interobjects.AirlockController"
+LOCAL_LIGHT = "RoomLightController"
+LOCAL_GAMEPLAY = LOCAL_DOORS | {
+    "BlastDoor", LOCAL_AIRLOCK, LOCAL_LIGHT, LOCAL_SPAWNER, LOCAL_ANIMATOR,
+}
+
+
+def _local_settings(ex, reader, script, go):
+    from door_anim import blast_door_animation, door_animation
+
+    tree = ex.typetree(reader, script)
+    if tree is None:
+        return {}, ["typetree"]
+    settings = {}
+    missing = []
+
+    def store(name, value):
+        if value is None:
+            missing.append(name)
+        else:
+            settings[name] = value
+
+    if script in LOCAL_DOORS:
+        store("animation", door_animation(ex, reader, tree, go))
+        if script in LOCAL_ELEVATORS:
+            for name in ("_group", "_targetPosition", "_topPosition", "_bottomPosition"):
+                value = tree.get(name)
+                if value is not None and name != "_group":
+                    value = [value[axis] for axis in "xyz"]
+                store(name, value)
+    elif script == "BlastDoor":
+        store("animation", blast_door_animation(ex, reader, go, go))
+    elif script == LOCAL_LIGHT:
+        key = "<PreventBlackouts>k__BackingField"
+        value = tree.get(key)
+        if value is not None and (type(value) not in (bool, int) or value not in (0, 1)):
+            raise ValueError(f"invalid room light flag: {value!r}")
+        store(key, None if value is None else bool(value))
+    elif script == LOCAL_AIRLOCK:
+        for name in ("_lockdownDuration", "_lockdownCooldown"):
+            store(name, tree.get(name))
+    elif script == LOCAL_SPAWNER:
+        store("deployment", _ntf_deployment(ex, reader, tree, go))
+    elif script == LOCAL_ANIMATOR:
+        curve = tree.get("_arrivalAnimation", {}).get("<ProgressCurve>k__BackingField", {}).get("m_Curve", [])
+        store("arrival_duration", curve[-1]["time"] if curve else None)
+        store("_serverAutoReturnTime", tree.get("_serverAutoReturnTime"))
+    return settings, missing
+
+
+def _local_sources(mapgen):
+    import re
+    sources = {}
+    for room_key, room in sorted(mapgen["rooms"].items()):
+        for entry in room["identities"]:
+            source = entry["source_key"]
+            if not re.fullmatch(r"sharedassets[0-9]+\.assets:-?[0-9]+", source):
+                raise ValueError(f"invalid room-local source key: {source}")
+            if source in sources:
+                raise ValueError(f"duplicate room-local source: {source}")
+            if not entry["path"].startswith(room["prefab"] + "/") and entry["path"] != room["prefab"]:
+                raise ValueError(f"room-local path outside owner: {source}")
+            sources[source] = (room_key, room["prefab"], entry)
+    if not sources:
+        raise ValueError("no room-local sources")
+    return sources
+
+
+def extract_local_gameplay(ex, mapgen, colliders):
+    """Project known room-local objects only; never produce a runtime template bundle."""
+    from integrity_report import audit
+    sources = _local_sources(mapgen)
+    files = sorted({source.rsplit(":", 1)[0] for source in sources})
+    env = ex.load(*files)
+    asset_files = {}
+    for file in env.files.values():
+        if file.name not in files:
+            continue
+        if file.name in asset_files:
+            raise ValueError(f"duplicate loaded asset file: {file.name}")
+        asset_files[file.name] = file
+    if set(asset_files) != set(files):
+        raise ValueError("loaded room-local asset cohort differs from requested files")
+
+    nested, excluded, field_gaps = [], [], []
+    selected = set()
+    for source, (room_key, root, entry) in sorted(sources.items()):
+        file, path_id = source.rsplit(":", 1)
+        reader = asset_files[file].objects.get(int(path_id))
+        if reader is None or reader.type.name != "MonoBehaviour" or ex.script_name(reader) != SCRIPT_IDENTITY:
+            raise ValueError(f"missing exact room-local identity: {source}")
+        go = ex.game_object(reader)
+        if go is None or _path_from_root(go) != (root, entry["path"]) or go.m_Name != entry["object"]:
+            raise ValueError(f"room-local owner/path mismatch: {source}")
+        components = []
+        for comp in go.m_Component:
+            candidate = comp.component.deref()
+            if candidate.type.name != "MonoBehaviour":
+                continue
+            script = ex.script_name(candidate)
+            if script not in LOCAL_GAMEPLAY:
+                continue
+            settings, missing = _local_settings(ex, candidate, script, go)
+            components.append({"script": script, "settings": settings})
+            field_gaps.extend({"source_key": source, "script": script, "field": name} for name in missing)
+        if not components:
+            excluded.append({"source_key": source, "room_key": room_key, "path": entry["path"]})
+            continue
+        tree = ex.typetree(reader, SCRIPT_IDENTITY)
+        if tree is None or "_assetId" not in tree:
+            raise ValueError(f"missing local asset identity: {source}")
+        selected.add(source)
+        nested.append({
+            **{name: entry[name] for name in ("source_key", "path", "object", "local_position",
+                                              "local_rotation", "local_scale", "active", "active_self")},
+            "root": root, "room_key": room_key, "asset_id": tree["_assetId"], "components": components,
+        })
+
+    if not selected:
+        raise ValueError("no selected ordinary local objects")
+    room_projection = {"rooms": {
+        key: {**room, "identities": [row for row in room["identities"] if row["source_key"] in selected]}
+        for key, room in mapgen["rooms"].items()
+    }}
+    projected_colliders = {"prefabs": {}}
+    collider_count = selected_collider_count = 0
+    for key in mapgen["rooms"]:
+        owner = f"room:{key}"
+        if owner not in colliders["prefabs"]:
+            raise ValueError(f"missing room collider cohort: {key}")
+        rows = colliders["prefabs"][owner]
+        collider_count += len(rows)
+        chosen = [row for row in rows if row.get("identity_source") in selected]
+        for row in chosen:
+            source = row["identity_source"]
+            expected_room, _, entry = sources[source]
+            if key != expected_room or row.get("identity") != entry["path"]:
+                raise ValueError(f"exact collider owner/source mismatch: {source}")
+        selected_collider_count += len(chosen)
+        projected_colliders["prefabs"][owner] = chosen
+    report = audit(room_projection, {"nested": nested}, projected_colliders)
+    counts = report["counts"]
+    if (counts["resolved"] != len(selected)
+            or counts["resolved_collider_sources"] != selected_collider_count
+            or counts["invalid_transforms"] or counts["duplicate_identity_keys"]
+            or counts["unmapped_collider_sources"] or counts["missing"] or counts["ambiguous"]):
+        raise ValueError("local identity/collider projection audit failed")
+    return {
+        "complete_runtime": False,
+        "scope": "direct authored room-local gameplay components only",
+        "coverage": {"room_identity_sources": len(sources), "selected": len(selected),
+                     "excluded": len(excluded), "room_colliders": collider_count,
+                     "selected_collider_sources": selected_collider_count},
+        "nested": nested, "excluded": excluded, "missing_fields": field_gaps,
+        "integrity": report, "typetree_failures": dict(ex.failures),
+    }
