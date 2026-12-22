@@ -2109,6 +2109,135 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires explicitly pinned private PB2 role and disguise assets"]
+    fn pb2_scp953_authored_ordinary_pounce_outcomes() {
+        use sha2::{Digest, Sha256};
+
+        let read = |key: &str, digest: &str| {
+            let path = std::env::var_os(key).expect("explicit PB2 fixture path required");
+            let bytes = std::fs::read(path).expect("PB2 fixture file");
+            assert_eq!(format!("{:x}", Sha256::digest(&bytes)), digest);
+            bytes
+        };
+        let roles = read(
+            "SLRUSTED_PB2_ROLES_FIXTURE",
+            "99c56d6cecf7a888056937663ba627be7a42fbdc40ef0fb7159166ff64ffeb3c",
+        );
+        let disguises = read(
+            "SLRUSTED_PB2_DISGUISES_FIXTURE",
+            "a41c1090c3855d0aa4499628a9ecc2ae96e1ba99fa428ed6e114c8ed5fab7d05",
+        );
+        let roles: Vec<HumanRoleData> = serde_json::from_slice(&roles).unwrap();
+        let disguises: serde_json::Value = serde_json::from_slice(&disguises).unwrap();
+        let disguises = serde_json::from_value(disguises["disguises"].clone()).unwrap();
+        let params = Scp953Params::from_roles(&roles, disguises).expect("PB2 SCP953 params");
+        assert_eq!(params.disguises.len(), 16);
+        assert!(params.disguises[params.reveal_index].is_reveal());
+        assert_eq!(params.base_damage, 30.0);
+        assert_eq!(params.hexed_damage, 40.0);
+        assert!((params.pounce_charge_duration - 1.5).abs() < 1e-6);
+        assert!((params.pounce_recovery_time - 0.8).abs() < 1e-6);
+        assert!((params.pounce_recovery_speed_multiplier - 0.3).abs() < 1e-6);
+
+        let target_position = [0.0, 0.0, 0.5];
+        let mut target = Target953 {
+            conn: 2,
+            player_id: 2,
+            team: i32::from(crate::roles::team::CLASS_D),
+            fpc: true,
+            alive: true,
+            position: target_position,
+            yaw: 0.0,
+            radius: 0.3,
+            height: 1.8,
+            hitbox_hit: true,
+            recent: crate::geometry::Bounds::point(target_position),
+            hexed: false,
+            armed: false,
+        };
+        for (wants_grapple, hexed, expect_grapple) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            target.hexed = hexed;
+            let mut state = Scp953::spawn(0.0, params.reveal_index);
+            let mut actions = Vec::new();
+            state.pounce_state = pounce_state::TRIGGERED;
+            let grappled = state.process_pounce_hit(
+                &params,
+                &ctx(1.0),
+                &me(),
+                &target,
+                wants_grapple,
+                1,
+                &mut actions,
+            );
+            assert_eq!(grappled, expect_grapple);
+            assert_eq!(state.grapple.is_some(), expect_grapple);
+            if expect_grapple {
+                assert_eq!(state.pounce_state, pounce_state::LAND_GRAPPLE);
+                assert_eq!(
+                    actions
+                        .iter()
+                        .filter(|action| matches!(action, Action::GrappleInit { victim: 2 }))
+                        .count(),
+                    1
+                );
+                assert!(!actions.iter().any(|action| matches!(
+                    action,
+                    Action::Damage { .. } | Action::HumeGain(_) | Action::Hitmarker(_)
+                )));
+                assert_eq!(state.essence, 0.0);
+            } else {
+                assert_eq!(state.pounce_state, pounce_state::LAND_HIT_REGULAR);
+                assert_eq!(
+                    actions
+                        .iter()
+                        .filter(|action| matches!(action, Action::Damage { .. }))
+                        .count(),
+                    1
+                );
+                assert!(actions.iter().any(|action| matches!(action, Action::Damage { target: 2, damage, damage_type: scp953_damage::POUNCE, zombie: false, .. } if *damage == 60.0)));
+                assert_eq!(
+                    actions
+                        .iter()
+                        .filter(|action| matches!(action, Action::HumeGain(_)))
+                        .count(),
+                    1
+                );
+                assert!(
+                    actions.iter().any(
+                        |action| matches!(action, Action::HumeGain(amount) if *amount == 250.0)
+                    )
+                );
+                assert_eq!(
+                    actions
+                        .iter()
+                        .filter(|action| matches!(action, Action::Hitmarker(_)))
+                        .count(),
+                    1
+                );
+                assert!(
+                    actions
+                        .iter()
+                        .any(|action| matches!(action, Action::Hitmarker(size) if *size == 1.0))
+                );
+                assert!(
+                    !actions
+                        .iter()
+                        .any(|action| matches!(action, Action::GrappleInit { .. }))
+                );
+                assert_eq!(state.essence, 0.0);
+                // The session calls this hook only after a confirmed regular pounce kill.
+                state.on_pounce_kill(2.0);
+                assert_eq!(state.essence, 25.0);
+            }
+        }
+    }
+
+    #[test]
     fn pb1_infinite_essence_overrides_only_the_essence_controller() {
         let p = params();
         let mut s = Scp953::spawn(0.0, p.reveal_index);
