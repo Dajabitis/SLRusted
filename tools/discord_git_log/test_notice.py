@@ -151,6 +151,31 @@ class NoticeTests(unittest.TestCase):
             self.assertFalse(notice.target_matches(request, FAKE_WEBHOOK, Mock(return_value={**target, key:value})))
         self.assertFalse(notice.target_matches(request, FAKE_WEBHOOK, Mock(side_effect=OSError())))
 
+    def test_omitted_optional_dispatch_inputs_only_for_no_push_modes(self):
+        for mode in ("dry-run", "live-test"):
+            for inputs in ({"mode": mode}, {"mode": mode, "head": ""},
+                           {"mode": mode, "push_run_id": ""}, {"mode": mode, "head": "", "push_run_id": ""}):
+                self.assertEqual(notice._dispatch_inputs({"inputs": inputs}),
+                                 {"mode": mode, "head": "", "push_run_id": ""})
+            for value in (None, False, 0, [], {}, "unexpected"):
+                self.assertIsNone(notice._dispatch_inputs({"inputs": {"mode": mode, "head": value}}))
+                self.assertIsNone(notice._dispatch_inputs({"inputs": {"mode": mode, "push_run_id": value}}))
+            self.assertIsNone(notice._dispatch_inputs({"inputs": {"mode": mode, "extra": ""}}))
+        env, event, capture = request_inputs("live-test")
+        event["inputs"] = {"mode": "live-test"}
+        self.assertIsNotNone(notice.approved_request(env, event, capture, NOW.date()))
+        env, event, capture = request_inputs()
+        for key in ("push_run_id", "head"):
+            candidate = copy.deepcopy(event)
+            del candidate["inputs"][key]
+            self.assertIsNone(notice.approved_request(env, candidate, capture, NOW.date()))
+        for value in (None, "", 42, False, "wrong"):
+            for key in ("push_run_id", "head"):
+                candidate = copy.deepcopy(event)
+                candidate["inputs"][key] = value
+                self.assertIsNone(notice.approved_request(env, candidate, capture, NOW.date()))
+        self.assertIsNone(notice._dispatch_inputs({"inputs": {}}))
+
     def test_history_complete_single_attempt_and_duplicate(self):
         for mode in ("publish", "live-test"):
             env, event, capture = request_inputs(mode)
@@ -192,32 +217,6 @@ class NoticeTests(unittest.TestCase):
         del approval["anchor_head"]
         env["DISCORD_GIT_LOG_TEST_APPROVAL"] = json.dumps(approval)
         self.assertIsNone(notice.approved_request(env, event, capture, NOW.date()))
-
-    def test_no_send_diagnostic_input_shape_and_history_codes(self):
-        env, event, capture = request_inputs("live-test")
-        request = notice.approved_request(env, event, capture, NOW.date())
-        get, rows, current, anchor = history_mock(request)
-        current["conclusion"] = "failure"
-        env["DISCORD_GIT_LOG_DIAGNOSTIC"] = json.dumps(
-            {"anchor_run_id": CAPTURE_ID, "anchor_head": HEAD, "prior_run_id": DELIVERY_ID})
-        event["inputs"]["mode"] = "diagnostic"
-        report = notice.diagnostic_report(env, event, NOW, get)
-        self.assertTrue(report["synthetic_request_admitted"])
-        self.assertEqual(report["historical_history_status"], "history_ok")
-        self.assertTrue(report["prior_attempt_visible"])
-        del event["inputs"]["push_run_id"]
-        report = notice.diagnostic_report(env, event, NOW, get)
-        self.assertFalse(report["exact_input_keys"])
-        self.assertFalse(report["synthetic_request_admitted"])
-        self.assertTrue(report["synthetic_request_if_defaults_filled"])
-        rows.pop(1)
-        report = notice.diagnostic_report(env, event, NOW, get)
-        self.assertEqual(report["historical_history_status"], "history_gap")
-        env["GITHUB_ACTOR_ID"] = "999"
-        spy = Mock()
-        report = notice.diagnostic_report(env, event, NOW, spy)
-        self.assertEqual(report["diagnostic_status"], "denied")
-        spy.assert_not_called()
 
     def test_history_incomplete_or_duplicate_records(self):
         env, event, capture = request_inputs(); request = self.approved()

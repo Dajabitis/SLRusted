@@ -11,7 +11,7 @@ on:
         required: true
         default: dry-run
         type: choice
-        options: [dry-run, live-test, publish, diagnostic]
+        options: [dry-run, live-test, publish]
       push_run_id:
         description: "Exact capture run ID (publish only)"
         type: string
@@ -35,21 +35,6 @@ jobs:
           persist-credentials: false
       - run: python3 -B tools/discord_git_log/test_notice.py
       - run: python3 -B tools/discord_git_log/notice.py dry-run
-
-  diagnostic:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'diagnostic' && github.run_attempt == 1 && github.event.repository.owner.type == 'User' && github.actor_id == format('{0}', github.event.repository.owner.id) }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          DISCORD_GIT_LOG_DIAGNOSTIC: ${{ vars.DISCORD_GIT_LOG_DIAGNOSTIC }}
-        run: python3 -B tools/discord_git_log/notice.py diagnostic
 
   capture:
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
