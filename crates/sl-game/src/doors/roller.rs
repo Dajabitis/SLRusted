@@ -2929,6 +2929,40 @@ mod tests {
                     near(actual, expected),
                     "{id} {phase} prototype endpoint differs"
                 );
+                let half = (capsule.height / 2.0 - capsule.radius).max(0.0);
+                let low = capsule.step_offset.min(2.0 * half);
+                let origins = [
+                    [actual[0], actual[1] - half + low, actual[2]],
+                    [actual[0], actual[1] + half, actual[2]],
+                ];
+                assert!(
+                    actual.iter().all(|v| v.is_finite())
+                        && correction.is_finite()
+                        && origins.iter().all(|&origin| {
+                            !world.check_sphere(origin, capsule.radius, Filter::solid(mask))
+                        }),
+                    "{id} {phase} prototype endpoint must have clear real-radius samples"
+                );
+                let repeat_target = add(actual, sub(target, p));
+                let repeat_delta = sub(repeat_target, actual);
+                let repeat_along = dot(repeat_delta, n);
+                assert!(
+                    repeat_along.abs() >= 2e-4
+                        && length(sub(repeat_delta, scale(n, repeat_along))) < 2e-4
+                        && frozen_collinear_recovery_probe(
+                            &world,
+                            Filter::solid(mask),
+                            &allowed,
+                            &seams,
+                            &capsule,
+                            slope,
+                            n,
+                            actual,
+                            repeat_target,
+                        )
+                        .is_none(),
+                    "{id} {phase} clear endpoint must not need another recovery"
+                );
                 checked += 1;
             }
         }
