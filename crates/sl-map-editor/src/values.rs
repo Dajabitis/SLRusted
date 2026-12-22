@@ -1,6 +1,6 @@
 //! Property conversions shared by schematics (JSON) and maps (YAML).
 
-use crate::geometry::Vec3;
+use crate::math::Vec3;
 
 pub const PRIMITIVE_TYPES: &[(&str, i32)] = &[
     ("Sphere", 0),
@@ -87,10 +87,10 @@ pub fn color(text: &str) -> Option<[f32; 4]> {
         ]);
     }
     if text.starts_with('#') {
-        return crate::admin_toys::parse_html_color(text);
+        return parse_html_color(text);
     }
     if text.len() == 8
-        && let Some(color) = crate::admin_toys::parse_html_color(&format!("#{text}"))
+        && let Some(color) = parse_html_color(&format!("#{text}"))
     {
         return Some(color);
     }
@@ -122,7 +122,42 @@ fn named_color(text: &str) -> Option<[f32; 4]> {
         "teal" => "#008080",
         _ => return None,
     };
-    crate::admin_toys::parse_html_color(hex)
+    parse_html_color(hex)
+}
+
+/// `ColorUtility.TryParseHtmlString` for the `#RGB`, `#RGBA`, `#RRGGBB` and `#RRGGBBAA`
+/// forms; named colours are not ported.
+pub fn parse_html_color(text: &str) -> Option<[f32; 4]> {
+    let hex = text.trim().strip_prefix('#')?;
+    let digit = |c: char| c.to_digit(16).map(|d| d as f32 / 15.0);
+    let byte = |a: char, b: char| {
+        let hi = a.to_digit(16)?;
+        let lo = b.to_digit(16)?;
+        Some((hi * 16 + lo) as f32 / 255.0)
+    };
+    let chars: Vec<char> = hex.chars().collect();
+    match chars.len() {
+        3 => Some([digit(chars[0])?, digit(chars[1])?, digit(chars[2])?, 1.0]),
+        4 => Some([
+            digit(chars[0])?,
+            digit(chars[1])?,
+            digit(chars[2])?,
+            digit(chars[3])?,
+        ]),
+        6 => Some([
+            byte(chars[0], chars[1])?,
+            byte(chars[2], chars[3])?,
+            byte(chars[4], chars[5])?,
+            1.0,
+        ]),
+        8 => Some([
+            byte(chars[0], chars[1])?,
+            byte(chars[2], chars[3])?,
+            byte(chars[4], chars[5])?,
+            byte(chars[6], chars[7])?,
+        ]),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

@@ -7,6 +7,8 @@
 //! load some again.
 
 mod map;
+mod math;
+mod placed;
 mod schematic;
 mod transform;
 mod values;
@@ -19,12 +21,13 @@ use rand::Rng;
 
 pub use map::CREATABLE;
 use map::{Anchor, Body};
+pub use placed::PlacedKind;
 use schematic::Schematic;
 use transform::Transform;
+pub use values::parse_html_color;
 use yaml::Yaml;
 
-use crate::admin_toys::PlacedKind;
-use crate::geometry::{Vec3, add};
+use math::{Vec3, add};
 
 /// `AdminToyBase.MovementSmoothing` ProjectMER gives its toys.
 const SMOOTHING: u8 = 60;
@@ -56,7 +59,7 @@ fn target(kind: i32) -> PlacedKind {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Content {
+pub enum Content {
     Toy(PlacedKind),
     Pickup {
         /// `ItemType` name or number.
@@ -69,7 +72,7 @@ pub(crate) enum Content {
 
 /// One object to spawn, in world space.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Placement {
+pub struct Placement {
     pub content: Content,
     pub position: Vec3,
     pub rotation: [f32; 4],
@@ -80,7 +83,7 @@ pub(crate) struct Placement {
 
 /// A room objects can be anchored to.
 #[derive(Clone, Debug)]
-pub(crate) struct RoomFrame {
+pub struct RoomFrame {
     /// `Zone_Shape_Name`, `GetRoomStringId`.
     id: String,
     frame: Transform,
@@ -289,7 +292,7 @@ struct Job {
 
 /// One tick's work, handed to the session.
 #[derive(Debug, Default)]
-pub(crate) struct Work {
+pub struct Work {
     pub remove_toys: Vec<u32>,
     pub remove_pickups: Vec<u32>,
     jobs: Vec<Job>,
@@ -303,7 +306,7 @@ impl Work {
 
 /// What became of a [`Work`] placement.
 #[derive(Clone, Debug)]
-pub(crate) enum Spawned {
+pub enum Spawned {
     Toy(u32),
     Pickup(u32),
     /// Its chance did not come up.
@@ -406,7 +409,7 @@ impl MapEditor {
         out
     }
 
-    pub(crate) fn load(&mut self, name: &str, rooms: &[RoomFrame]) -> Result<String, String> {
+    pub fn load(&mut self, name: &str, rooms: &[RoomFrame]) -> Result<String, String> {
         let data = self.library.read_map(name)?;
         self.unload(name);
         let mut notes = Notes::default();
@@ -544,7 +547,7 @@ impl MapEditor {
 
     /// Adds an object or schematic to the untitled map at a world position. `room` is the
     /// index of the room containing it.
-    pub(crate) fn create(
+    pub fn create(
         &mut self,
         what: &str,
         position: Vec3,
@@ -637,7 +640,7 @@ impl MapEditor {
     }
 
     /// Merges the untitled map into `name`, writes it and loads the result.
-    pub(crate) fn save(&mut self, name: &str, rooms: &[RoomFrame]) -> Result<String, String> {
+    pub fn save(&mut self, name: &str, rooms: &[RoomFrame]) -> Result<String, String> {
         checked(name)?;
         if name.eq_ignore_ascii_case(UNTITLED) {
             return Err("This map name is reserved for internal use!".to_owned());
@@ -665,7 +668,7 @@ impl MapEditor {
     }
 
     /// Runs the configured actions that are due, then hands out this tick's work.
-    pub(crate) fn work(&mut self, rooms: &[RoomFrame], round_started: bool, now: f64) -> Work {
+    pub fn work(&mut self, rooms: &[RoomFrame], round_started: bool, now: f64) -> Work {
         if !std::mem::replace(&mut self.opened, true) {
             let actions = self.on_waiting.clone();
             self.queue_actions(&actions);
@@ -692,7 +695,7 @@ impl MapEditor {
     }
 
     /// Whether [`MapEditor::work`] has anything to do.
-    pub(crate) fn is_idle(&self, round_started: bool) -> bool {
+    pub fn is_idle(&self, round_started: bool) -> bool {
         self.opened
             && (self.round_started || !round_started)
             && self.steps.is_empty()
@@ -703,7 +706,7 @@ impl MapEditor {
     }
 
     /// Records the outcome of every placement of `work`, in order. Returns console messages.
-    pub(crate) fn finish(&mut self, work: Work, results: Vec<Spawned>) -> Vec<String> {
+    pub fn finish(&mut self, work: Work, results: Vec<Spawned>) -> Vec<String> {
         for (job, result) in work.jobs.into_iter().zip(results) {
             let live = self
                 .maps

@@ -3,8 +3,8 @@
 use super::values;
 use super::yaml::Yaml;
 use super::{Content, TEXT_SIZE, target};
-use crate::admin_toys::PlacedKind;
-use crate::geometry::Vec3;
+use crate::math::Vec3;
+use crate::placed::PlacedKind;
 
 /// The sections this server spawns, in ProjectMER's spawn order.
 pub const SECTIONS: [&str; 9] = [

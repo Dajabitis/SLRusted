@@ -847,7 +847,7 @@ impl AdminToys {
                     parse_enum(args.get(1).copied(), &PRIMITIVE_TYPES).unwrap_or(0);
                 let color = args
                     .get(2)
-                    .and_then(|t| parse_html_color(t))
+                    .and_then(|t| sl_map_editor::parse_html_color(t))
                     .unwrap_or([0.5, 0.5, 0.5, 1.0]);
                 let flags = args.get(4).copied().and_then(parse_flags).unwrap_or(255);
                 let (primitive_type, color, flags) = plugin
@@ -2831,41 +2831,6 @@ fn parse_flags(text: &str) -> Option<u8> {
         flags |= value;
     }
     Some(flags)
-}
-
-/// `ColorUtility.TryParseHtmlString` for the `#RGB`, `#RGBA`, `#RRGGBB` and `#RRGGBBAA`
-/// forms; named colours are not ported.
-pub fn parse_html_color(text: &str) -> Option<[f32; 4]> {
-    let hex = text.trim().strip_prefix('#')?;
-    let digit = |c: char| c.to_digit(16).map(|d| d as f32 / 15.0);
-    let byte = |a: char, b: char| {
-        let hi = a.to_digit(16)?;
-        let lo = b.to_digit(16)?;
-        Some((hi * 16 + lo) as f32 / 255.0)
-    };
-    let chars: Vec<char> = hex.chars().collect();
-    match chars.len() {
-        3 => Some([digit(chars[0])?, digit(chars[1])?, digit(chars[2])?, 1.0]),
-        4 => Some([
-            digit(chars[0])?,
-            digit(chars[1])?,
-            digit(chars[2])?,
-            digit(chars[3])?,
-        ]),
-        6 => Some([
-            byte(chars[0], chars[1])?,
-            byte(chars[2], chars[3])?,
-            byte(chars[4], chars[5])?,
-            1.0,
-        ]),
-        8 => Some([
-            byte(chars[0], chars[1])?,
-            byte(chars[2], chars[3])?,
-            byte(chars[4], chars[5])?,
-            byte(chars[6], chars[7])?,
-        ]),
-        _ => None,
-    }
 }
 
 /// `Physics.Raycast` straight down, ignoring the "Ignore Raycast" layer.

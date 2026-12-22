@@ -2510,6 +2510,7 @@ dependencies = [
  "sl-auth",
  "sl-console",
  "sl-crypto",
+ "sl-map-editor",
  "sl-mapgen",
  "sl-metrics",
  "sl-multirate",
@@ -2522,6 +2523,16 @@ dependencies = [
  "slforge-modules",
  "thiserror",
  "unicode-general-category",
+]
+
+[[package]]
+name = "sl-map-editor"
+version = "0.1.0-alpha.5"
+dependencies = [
+ "rand 0.8.8",
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2680,6 +2691,7 @@ dependencies = [
  "sl-crypto",
  "sl-dependencies",
  "sl-game",
+ "sl-map-editor",
  "sl-mapgen",
  "sl-metrics",
  "sl-multirate",

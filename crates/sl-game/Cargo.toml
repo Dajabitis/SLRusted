@@ -12,6 +12,7 @@ rand = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sl-map-editor = { path = "../sl-map-editor" }
 sl-mapgen = { path = "../sl-mapgen" }
 sl-multirate = { path = "../sl-multirate" }
 sl-net = { path = "../sl-net" }

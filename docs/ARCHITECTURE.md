@@ -20,6 +20,7 @@ At 120 requested TPS the nominal tick budget is 8.33 ms. Report p50/p95/p99, mis
 | `crates/sl-proto` | loaded schema, messages, templates, enum lookup |
 | `crates/sl-mapgen`, `sl-world` | seeded facility and item/world data |
 | `crates/sl-game` | session, roles, motor, damage, weapons, inventory, SCPs, facilities, voice |
+| `crates/sl-map-editor` | ProjectMER maps and schematics, editing state; no game dependency |
 | `crates/sl-physics` | BVH queries, casts, collision and dynamic Rapier bodies |
 | `crates/sl-config` | TOML, vanilla-style config and runtime profile |
 | `crates/sl-admin`, `sl-console` | permissions, RA/console, query, admin stores and logs |

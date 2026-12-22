@@ -8,8 +8,8 @@ use serde_json::Value;
 use super::transform::Transform;
 use super::values::{self, BAD_COLOR};
 use super::{Content, Placement};
-use crate::admin_toys::PlacedKind;
-use crate::geometry::Vec3;
+use crate::math::Vec3;
+use crate::placed::PlacedKind;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 struct Vector {
@@ -326,7 +326,7 @@ mod tests {
             quad.content,
             Content::Toy(PlacedKind::Primitive { flags: 2, .. })
         ));
-        assert_eq!(quad.smoothing, crate::map_editor::SMOOTHING);
+        assert_eq!(quad.smoothing, crate::SMOOTHING);
         let text = toy(|k| matches!(k, PlacedKind::Text { .. }));
         assert_eq!(
             text.content,

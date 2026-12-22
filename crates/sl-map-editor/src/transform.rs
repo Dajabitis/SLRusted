@@ -1,6 +1,6 @@
 //! Unity's transform hierarchy, flattened: world pose and lossy scale of nested objects.
 
-use crate::geometry::{Vec3, add, conjugate, euler, multiply, normalize_quaternion, rotate};
+use crate::math::{Vec3, add, conjugate, euler, multiply, normalize_quaternion, rotate};
 
 /// A world transform. The basis keeps what position, rotation and lossy scale cannot: the
 /// shear of a rotated child under a non-uniformly scaled parent still moves its children.

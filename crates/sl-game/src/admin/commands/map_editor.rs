@@ -5,7 +5,7 @@ use sl_admin::permissions::perm;
 use super::Entry;
 use crate::admin::command::{CommandDef, Outcome, Registry};
 use crate::admin::{Ctx, Sender};
-use crate::map_editor::CREATABLE;
+use sl_map_editor::CREATABLE;
 
 pub fn commands() -> Vec<Entry> {
     vec![Entry::new(

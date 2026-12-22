@@ -1,0 +1,13 @@
+[package]
+name = "sl-map-editor"
+description = "Built-in map editor: ProjectMER maps and schematics, editing, undo and the tool gun's state."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rand = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

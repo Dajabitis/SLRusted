@@ -26,7 +26,7 @@ impl Drop for Folder {
 const NO_TURN: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 fn rooms() -> Vec<RoomFrame> {
-    let turned = crate::geometry::euler(0.0, 90.0, 0.0);
+    let turned = crate::math::euler(0.0, 90.0, 0.0);
     let lcz = "LightContainment";
     vec![
         RoomFrame::new(

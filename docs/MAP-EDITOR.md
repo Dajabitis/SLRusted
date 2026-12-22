@@ -51,6 +51,7 @@ Objects: `Primitive`, `Light`, `ItemSpawnpoint`, `Capybara`, `Text`, `Interactab
 
 ## Implementation
 
-`crates/sl-game/src/map_editor` holds formats, hierarchy and state; `session/map_editor.rs`
-connects rooms, commands and spawning; `admin_toys/placed.rs` spawns and removes toys in batches.
+`crates/sl-map-editor` holds formats, hierarchy and state and knows nothing about the game. In
+`crates/sl-game`, `session/map_editor.rs` connects rooms, commands and spawning, and
+`admin_toys/placed.rs` spawns and removes toys in batches.
 At most 128 objects are placed and 128 removed per tick.

@@ -7,7 +7,7 @@ use sl_net::{ConnectionId, MirrorServer};
 use super::Session;
 use crate::admin_toys::PlacedToy;
 use crate::geometry::Vec3;
-use crate::map_editor::{Content, MapEditor, RoomFrame, Spawned};
+use sl_map_editor::{Content, MapEditor, RoomFrame, Spawned};
 
 /// How far `mp create` and `mp delete` look.
 const REACH: f32 = 100.0;

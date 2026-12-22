@@ -902,7 +902,7 @@ pub struct Session {
     warhead_events: Vec<crate::warhead::Event>,
     /// The facility's rooms by grid cell, and each player's last known zone.
     pub(crate) rooms: crate::zones::Rooms,
-    map_editor: crate::map_editor::MapEditor,
+    map_editor: sl_map_editor::MapEditor,
     /// Per-player `MovementTracer` rings for backtracker bounds.
     backtrack_tracers: HashMap<ConnectionId, MovementTracerRing>,
     /// `AntiWallclipSubcontroller.Offset` per player (eased in the motor commit).
