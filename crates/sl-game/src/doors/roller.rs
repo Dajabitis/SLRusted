@@ -2230,4 +2230,520 @@ mod tests {
         }
         assert_eq!((checked, differing), (7, 14));
     }
+
+    // Restricted diagnostic only: a tiny frozen query world, explicitly identified boxes and one
+    // previously measured horizontal recovery direction. This is not a general CCT solver.
+    fn frozen_collinear_recovery_probe(
+        world: &sl_physics::PhysicsWorld,
+        solid: sl_physics::Filter,
+        allowed: &[usize],
+        capsule: &crate::motor::Capsule,
+        slope: f32,
+        n: Vec3,
+        from: Vec3,
+        to: Vec3,
+    ) -> Option<(Vec3, f32)> {
+        use crate::motor::sweep;
+        use sl_physics::Shape;
+        const EPS: f32 = 2e-4;
+        let delta = sub(to, from);
+        let along = dot(delta, n);
+        if world.instances().len() > 17
+            || world.dynamic_count() != 0
+            || world.dynamics().is_some()
+            || allowed.is_empty()
+            || allowed.len() > solid.excluded_instances.len()
+            || allowed
+                .iter()
+                .enumerate()
+                .any(|(i, &id)| id >= world.instances().len() || allowed[..i].contains(&id))
+            || ![
+                capsule.radius,
+                capsule.height,
+                capsule.step_offset,
+                capsule.skin_width,
+                slope,
+            ]
+            .iter()
+            .all(|v| v.is_finite())
+            || capsule.radius <= 0.0
+            || capsule.height < 2.0 * capsule.radius
+            || capsule.step_offset < 0.0
+            || capsule.skin_width <= 0.0
+            || !(0.0..90.0).contains(&slope)
+            || !n
+                .iter()
+                .chain(from.iter())
+                .chain(to.iter())
+                .chain(delta.iter())
+                .all(|v| v.is_finite())
+            || !along.is_finite()
+            || !(capsule.radius + capsule.skin_width).is_finite()
+            || n[1].abs() >= EPS
+            || (length(n) - 1.0).abs() >= EPS
+            || along.abs() < EPS
+            || length(sub(delta, scale(n, along))) >= EPS
+            || solid.excluded_instances.iter().any(|&i| i != u32::MAX)
+        {
+            return None;
+        }
+        if allowed.iter().any(|&id| {
+            let inst = &world.instances()[id];
+            !matches!(&inst.shape, Shape::Box)
+                || inst.trigger
+                || inst.transform.0.iter().flatten().any(|v| !v.is_finite())
+                || world.group_panel_count(inst.group) != 0
+        }) {
+            return None;
+        }
+        let half = (capsule.height / 2.0 - capsule.radius).max(0.0);
+        let low = capsule.step_offset.min(2.0 * half);
+        let origins = |p: Vec3| [[p[0], p[1] - half + low, p[2]], [p[0], p[1] + half, p[2]]];
+        let walkable = slope.to_radians().cos();
+        let thick = capsule.radius + capsule.skin_width;
+        let samples = origins(from);
+        let mut initial_thick: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+        for (sample, o) in samples.into_iter().enumerate() {
+            for (radius_index, radius) in [capsule.radius, thick].into_iter().enumerate() {
+                let hits = world.overlap_sphere(o, radius, solid);
+                if hits.is_empty() {
+                    return None;
+                }
+                for hit in hits {
+                    if !allowed.contains(&hit.instance) || hit.trigger {
+                        return None;
+                    }
+                    let inst = &world.instances()[hit.instance];
+                    if !matches!(&inst.shape, Shape::Box) {
+                        return None;
+                    }
+                    if inst
+                        .transform
+                        .inverse()?
+                        .point(o)
+                        .iter()
+                        .all(|v| v.abs() <= 0.5)
+                    {
+                        return None; // Interior recovery direction has not been qualified.
+                    }
+                    let mut only = solid;
+                    for (dst, i) in only
+                        .excluded_instances
+                        .iter_mut()
+                        .zip((0..world.instances().len()).filter(|&i| i != hit.instance))
+                    {
+                        *dst = i as u32;
+                    }
+                    let normal = world.sphere_overlap_normal(o, radius, only)?;
+                    if normal[1] >= walkable || length(sub(normal, n)) >= EPS {
+                        return None;
+                    }
+                    if radius_index == 1 && !initial_thick[sample].contains(&hit.instance) {
+                        initial_thick[sample].push(hit.instance);
+                    }
+                }
+            }
+        }
+        let mut correction = 0.0_f32;
+        for o in samples {
+            let (mut lo, mut hi) = (0.0, thick);
+            if world.check_sphere(add(o, scale(n, hi)), thick, solid) {
+                return None;
+            }
+            for _ in 0..22 {
+                let mid = (lo + hi) * 0.5;
+                if world.check_sphere(add(o, scale(n, mid)), thick, solid) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            if !(lo < hi
+                && hi - lo < EPS
+                && world.check_sphere(add(o, scale(n, lo)), thick, solid)
+                && !world.check_sphere(add(o, scale(n, hi)), thick, solid))
+            {
+                return None;
+            }
+            correction = correction.max(hi);
+        }
+        for (sample, o) in samples.into_iter().enumerate() {
+            let mut other = solid;
+            let initial = &initial_thick[sample];
+            if initial.is_empty() || initial.len() > other.excluded_instances.len() {
+                return None;
+            }
+            for (dst, &i) in other.excluded_instances.iter_mut().zip(initial.iter()) {
+                *dst = i as u32;
+            }
+            if world
+                .sphere_cast_with_normal(o, thick, n, correction, other, |_| true)
+                .is_some()
+            {
+                return None;
+            }
+        }
+        let separated = add(from, scale(n, correction));
+        if origins(separated)
+            .iter()
+            .any(|&o| world.check_sphere(o, thick, solid))
+        {
+            return None;
+        }
+        // Keep the requested displacement, not the pre-separation absolute target.
+        let end = sweep(
+            separated,
+            add(separated, delta),
+            capsule,
+            capsule.step_offset,
+            slope,
+            |o, dir, max| {
+                if let Some(normal) =
+                    world.sphere_overlap_normal_matching(o, capsule.radius, solid, |normal| {
+                        normal[1] < walkable && dot(dir, normal) < -1e-6
+                    })
+                {
+                    return Some((0.0, normal));
+                }
+                world
+                    .sphere_cast_with_normal(o, capsule.radius, dir, max, solid, |normal| {
+                        normal[1] < walkable
+                    })
+                    .map(|h| (h.distance, h.normal))
+            },
+        );
+        Some((end, correction))
+    }
+
+    #[test]
+    fn frozen_collinear_recovery_probe_controls() {
+        use crate::motor::Capsule;
+        use sl_physics::{Filter, Layers, PhysicsWorld, Placement, Shape};
+        let capsule = Capsule {
+            radius: 0.36,
+            height: 1.8,
+            step_offset: 0.22,
+            skin_width: 0.06,
+        };
+        let n = [1.0, 0.0, 0.0];
+        let from = [0.1, 0.0, 0.0];
+        let solid = Filter::solid(1);
+        let wall = |center, size: Vec3, q| -> Placement {
+            let t = Affine::from_pose(center, q).then(&Affine([
+                [size[0], 0.0, 0.0, 0.0],
+                [0.0, size[1], 0.0, 0.0],
+                [0.0, 0.0, size[2], 0.0],
+            ]));
+            (Shape::Box, t, 0, false, 1, 1)
+        };
+        let identity = [0.0, 0.0, 0.0, 1.0];
+        let main = || wall([0.0; 3], [0.1, 4.0, 4.0], identity);
+        let world = |placed| {
+            PhysicsWorld::new(
+                Layers {
+                    names: vec!["Door".into()],
+                    collision_matrix: vec![1],
+                },
+                vec![],
+                placed,
+            )
+        };
+        let isolated = world(vec![main()]);
+        let probe = |w: &PhysicsWorld, allowed: &[usize], p, t| {
+            frozen_collinear_recovery_probe(w, solid, allowed, &capsule, 45.0, n, p, t)
+        };
+        let (into, correction) = probe(&isolated, &[0], from, [0.0; 3]).unwrap();
+        let (retreat, away_correction) = probe(&isolated, &[0], from, [1.2, 0.0, 0.0]).unwrap();
+        let near = |a: Vec3, b: Vec3| length(sub(a, b)) < 2e-4;
+        assert!((correction - 0.37).abs() < 2e-4 && (away_correction - correction).abs() < 2e-4);
+        assert!(near(into, [0.47, 0.0, 0.0]) && near(retreat, [1.57, 0.0, 0.0]));
+        assert!(probe(&isolated, &[], from, [0.0; 3]).is_none()); // Not a designated door.
+        assert!(probe(&isolated, &[usize::MAX], from, [0.0; 3]).is_none());
+        assert!(probe(&isolated, &[0, 0], from, [0.0; 3]).is_none());
+        assert!(probe(&isolated, &[0], from, [f32::NAN, 0.0, 0.0]).is_none());
+        let mut moving = world(vec![main()]);
+        moving.add_body(7, vec![wall([2.0, 0.0, 0.0], [0.1, 4.0, 4.0], identity)]);
+        assert!(moving.dynamic_count() > 0);
+        assert!(probe(&moving, &[0], from, [0.0; 3]).is_none());
+        assert!(probe(&isolated, &[0], from, [0.1, 0.0, 1.0]).is_none()); // Tangential.
+        assert!(probe(&isolated, &[0], from, from).is_none());
+        assert!(probe(&isolated, &[0], [1.2, 0.0, 0.0], [1.3, 0.0, 0.0]).is_none());
+        assert!(probe(&isolated, &[0], [0.44, 0.0, 0.0], [0.0; 3]).is_none()); // Skin only.
+        assert!(probe(&isolated, &[0], [0.0; 3], [1.2, 0.0, 0.0]).is_none()); // Inside box.
+        let corner = world(vec![
+            main(),
+            wall([0.0, 0.0, -0.1], [4.0, 4.0, 0.1], identity),
+        ]);
+        assert!(probe(&corner, &[0, 1], from, [0.0; 3]).is_none()); // Same owner, second axis.
+        let floor = world(vec![
+            main(),
+            wall([0.0, -0.7, 0.0], [4.0, 0.1, 4.0], identity),
+        ]);
+        let lower = [0.1, -0.32, 0.0];
+        assert!(
+            floor
+                .overlap_sphere(lower, capsule.radius, solid)
+                .iter()
+                .any(|h| h.instance == 1)
+        );
+        assert!(probe(&floor, &[0], from, [0.0; 3]).is_none());
+        let q = [
+            0.0,
+            0.0,
+            15.0_f32.to_radians().sin(),
+            15.0_f32.to_radians().cos(),
+        ];
+        let slope = world(vec![main(), wall([0.0, -0.6, 0.0], [4.0, 0.1, 4.0], q)]);
+        let only_main = Filter {
+            excluded_instances: {
+                let mut e = solid.excluded_instances;
+                e[0] = 1;
+                e
+            },
+            ..solid
+        };
+        let only_second = Filter {
+            excluded_instances: {
+                let mut e = solid.excluded_instances;
+                e[0] = 0;
+                e
+            },
+            ..solid
+        };
+        assert!(
+            slope.check_sphere(lower, capsule.radius, only_main)
+                && slope.check_sphere([0.1, 0.54, 0.0], capsule.radius, only_main)
+        );
+        assert!(
+            slope
+                .sphere_overlap_normal(lower, capsule.radius, only_second)
+                .unwrap()[1]
+                > 45.0_f32.to_radians().cos()
+        );
+        assert!(probe(&slope, &[0, 1], from, [0.0; 3]).is_none());
+        let blocker = world(vec![
+            main(),
+            wall([0.7, 0.0, 0.0], [0.1, 4.0, 4.0], identity),
+        ]);
+        assert!(
+            !blocker
+                .overlap_sphere(lower, capsule.radius + capsule.skin_width, solid)
+                .iter()
+                .any(|h| h.instance == 1)
+        );
+        assert!(blocker.check_sphere(
+            [0.47, lower[1], 0.0],
+            capsule.radius + capsule.skin_width,
+            only_second
+        ));
+        assert!(probe(&blocker, &[0], from, [0.0; 3]).is_none()); // Correction endpoint blocked.
+        let crossing = world(vec![
+            main(),
+            wall([0.285, 0.0, 0.42], [0.01, 4.0, 0.01], identity),
+        ]);
+        let thick = capsule.radius + capsule.skin_width;
+        let only_crossing = Filter {
+            excluded_instances: {
+                let mut e = solid.excluded_instances;
+                e[0] = 0;
+                e
+            },
+            ..solid
+        };
+        assert!(!crossing.check_sphere(lower, thick, only_crossing));
+        assert!(!crossing.check_sphere([0.47, lower[1], 0.0], thick, only_crossing));
+        assert!(
+            crossing
+                .sphere_cast_with_normal(lower, thick, n, 0.37, only_crossing, |_| true)
+                .is_some()
+        );
+        assert!(probe(&crossing, &[0], from, [0.0; 3]).is_none()); // Other owner mid-correction crossing.
+        assert!(probe(&crossing, &[0, 1], from, [0.0; 3]).is_none()); // Even listed same-owner clear panel.
+    }
+
+    #[test]
+    #[ignore = "requires pinned frozen-rest PB2 geometry and Unity run02"]
+    fn pb2_roller_frozen_collinear_recovery_prototype() {
+        use crate::motor::Capsule;
+        use sl_physics::Filter;
+        use sl_physics::data::{ColliderFile, ShapeData, WorldBuilder, box_transform};
+        let read = |key, digest| {
+            let bytes =
+                std::fs::read(std::env::var_os(key).expect("explicit PB2 fixture")).unwrap();
+            assert_eq!(format!("{:x}", Sha256::digest(&bytes)), digest);
+            bytes
+        };
+        let authored: Artifact = serde_json::from_slice(&read(
+            "SLRUSTED_PB2_ROLLER_FIXTURE",
+            "aca61e66049250770e9f3ac3aaa5541978ea3d2d94446dd0ff77d7bd0f85396d",
+        ))
+        .unwrap();
+        let colliders: ColliderFile = serde_json::from_slice(&read(
+            "SLRUSTED_PB2_COLLIDERS_FIXTURE",
+            "eec0c81657dafe40b1b9aad9f2ca93badf0f2894a26bb1190f6c62d13862ab8a",
+        ))
+        .unwrap();
+        let auxiliary: serde_json::Value = serde_json::from_slice(&read(
+            "SLRUSTED_PB2_ROLLER_AUX_FIXTURE",
+            "20514862c44a8d75636149af78bf7bf077fa4a2067481f3d39198ab9034b8628",
+        ))
+        .unwrap();
+        assert_eq!(auxiliary["rows"].as_array().unwrap().len(), 14);
+        let roles: Vec<serde_json::Value> = serde_json::from_slice(&read(
+            "SLRUSTED_PB2_ROLES_FIXTURE",
+            "99c56d6cecf7a888056937663ba627be7a42fbdc40ef0fb7159166ff64ffeb3c",
+        ))
+        .unwrap();
+        let m = &roles.iter().find(|r| r["object"] == "ClassDRole").unwrap()["movement"];
+        let f = |k: &str| m[k].as_f64().unwrap() as f32;
+        let capsule = Capsule {
+            radius: f("radius"),
+            height: f("height"),
+            step_offset: f("step_offset"),
+            skin_width: f("skin_width"),
+        };
+        let slope = f("slope_limit");
+        assert_eq!(
+            (
+                capsule.radius,
+                capsule.height,
+                capsule.step_offset,
+                capsule.skin_width,
+                slope
+            ),
+            (0.36, 1.8, 0.22, 0.06, 45.0)
+        );
+        assert_eq!(m["controller_center"], serde_json::json!([0.0, 0.0, 0.0]));
+        let raw = read(
+            "SLRUSTED_PB2_ROLLER_CCT_MEASUREMENT",
+            "830597fe6ab227acf3ee732b73f2a3e06348a60d0960ad44ccee5f8a5780b402",
+        );
+        let records: Vec<serde_json::Value> = std::str::from_utf8(&raw)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(records.len(), 849);
+        assert!(
+            records
+                .iter()
+                .all(|r| r["finite"] == true && r["version"] == "6000.4.11f1")
+        );
+        let mut checked = 0;
+        for row in &authored.rows {
+            let (id, first) = match row.source_key.as_str() {
+                "sharedassets2.assets:391583" => ("391583", 3241),
+                "sharedassets2.assets:396696" => ("396696", 3248),
+                "sharedassets2.assets:420988" => ("420988", 3255),
+                "sharedassets2.assets:402302" => ("402302", 391),
+                "sharedassets2.assets:405657" => ("405657", 828),
+                "sharedassets2.assets:408435" => ("408435", 835),
+                "sharedassets2.assets:418584" => ("418584", 821),
+                _ => panic!("unexpected PB2 row"),
+            };
+            let owns = |c: &sl_physics::data::ColliderData| {
+                c.identity_source.as_deref() == Some(row.source_key.as_str())
+                    && c.identity.as_deref() == Some(row.identity_path.as_str())
+            };
+            let room = "room:sharedassets2.assets:391249";
+            let ids: Vec<_> = colliders.prefabs[room]
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| owns(c))
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(ids, (first..first + 7).collect::<Vec<_>>());
+            let mut builder = WorldBuilder::new(&colliders);
+            assert!(
+                builder
+                    .add_prefab_with_panels_filtered(
+                        room,
+                        [0.0; 3],
+                        [0.0, 0.0, 0.0, 1.0],
+                        1,
+                        |_| 1,
+                        |_| (vec![], [0.0; 3]),
+                        owns
+                    )
+                    .unwrap()
+            );
+            let world = builder.build();
+            assert_eq!(world.instances().len(), 7);
+            let mask = world.layers().mask(&["Door"]);
+            let allowed: Vec<_> = world
+                .instances()
+                .iter()
+                .enumerate()
+                .filter(|(_, inst)| {
+                    mask & (1_u32 << inst.layer) != 0
+                        && row.segments[1..].iter().any(|s| s.path == inst.path)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(allowed.len(), 5);
+            let values = |kind: &str, phase: &str| {
+                let hits: Vec<_> = records
+                    .iter()
+                    .filter(|r| r["row"] == id && r["kind"] == kind && r["phase"] == phase)
+                    .collect();
+                assert_eq!(hits.len(), 1);
+                hits[0]["values"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().parse::<f32>().unwrap())
+                    .collect::<Vec<_>>()
+            };
+            let a = values("approach", "closed");
+            let v3 = |a: &[f32]| [a[0], a[1], a[2]];
+            let n = v3(&a[3..6]);
+            let p = v3(&a[12..15]);
+            let near = |a, b| length(sub(a, b)) < 2e-4;
+            let first_box = &colliders.prefabs[room][first];
+            let ShapeData::Box { center, size } = &first_box.shape else {
+                panic!("expected box")
+            };
+            let rest = box_transform(&Affine::from_rows(&first_box.matrix), *center, *size);
+            let center = rest.point([0.0; 3]);
+            let axis = rest.vector([1.0, 0.0, 0.0]);
+            assert!(near(center, v3(&a[..3])) && near(n, unit([axis[0], 0.0, axis[2]]).unwrap()));
+            assert!(
+                near(p, add(center, scale(n, 0.1)))
+                    && near(v3(&a[9..12]), add(center, scale(n, 1.2)))
+            );
+            for (phase, target) in [
+                ("closed/inward", v3(&a[..3])),
+                ("closed/retreat", v3(&a[9..12])),
+            ] {
+                let observed = values("controller_move", phase);
+                assert!(
+                    near(p, v3(&observed[..3]))
+                        && near(p, v3(&observed[3..6]))
+                        && near(target, v3(&observed[6..9]))
+                );
+                let expected = v3(&observed[9..12]);
+                let (actual, correction) = frozen_collinear_recovery_probe(
+                    &world,
+                    Filter::solid(mask),
+                    &allowed,
+                    &capsule,
+                    slope,
+                    n,
+                    p,
+                    target,
+                )
+                .unwrap_or_else(|| panic!("{id} {phase} prototype eligibility HOLD"));
+                eprintln!(
+                    "PB2 frozen correction prototype {id} {phase} correction={correction} actual={actual:?} Unity={expected:?}"
+                );
+                assert!(
+                    near(actual, expected),
+                    "{id} {phase} prototype endpoint differs"
+                );
+                checked += 1;
+            }
+        }
+        // Direct prototype parity only; live motor, animated nonuniform shape and callbacks unchanged.
+        assert_eq!(checked, 14);
+    }
 }
