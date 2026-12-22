@@ -21,10 +21,16 @@ package = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(package)
 
 sys.path.insert(0, str(SCRIPT.parent))
-from verify import unpack
+from verify import RELEASE_DOCS as VERIFIED_DOCS, unpack
 
 
 class PackageTests(unittest.TestCase):
+    def test_release_documents_exist_and_verifier_uses_same_list(self):
+        self.assertEqual(package.RELEASE_DOCS, ("INSTALLATION.md",))
+        self.assertEqual(package.RELEASE_DOCS, VERIFIED_DOCS)
+        for name in package.RELEASE_DOCS:
+            self.assertTrue((package.DIST_FILES / name).is_file())
+
     def test_release_preflight_forces_strict_mode_and_propagates_failure(self):
         with mock.patch.object(package.subprocess, "check_call", side_effect=RuntimeError("failure")) as call:
             with self.assertRaises(RuntimeError):

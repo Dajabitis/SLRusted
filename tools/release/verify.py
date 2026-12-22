@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 
 # Running Python with -I removes the script directory from imports.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from package import PLATFORMS, check_no_forbidden, sha256, write_json
+from package import PLATFORMS, RELEASE_DOCS, check_no_forbidden, sha256, write_json
 
 
 def describe(path: Path) -> dict:
@@ -76,8 +76,7 @@ def verify(archive: Path, manifest_file: Path, destination: Path) -> tuple[dict,
     expected = launchers | {
         binary, "CHANGELOG.md", "LICENSE-NOTICE.txt", "REQUIRED-LOCAL-FILES.txt",
         "THIRD-PARTY-NOTICES", "release-manifest.json", "slrusted.example.toml",
-        "alpha-install.md", "alpha-known-issues.md", "alpha-qa.md", "alpha-release-notes.md",
-        "vanilla-configuration.md", "slforge-installation.md",
+        *RELEASE_DOCS,
     }
     if {path.name for path in stage.iterdir()} != expected:
         raise SystemExit("unexpected release file list")
