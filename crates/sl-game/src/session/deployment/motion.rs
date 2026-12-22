@@ -52,12 +52,17 @@ impl Motion {
     }
 
     pub(super) fn flight(&mut self, time: f64) {
-        self.start = (time >= 0.0).then_some(time + self.toggle);
+        self.start = (time > 0.0).then_some(time + self.toggle);
         self.frame = 0;
         for l in &mut self.lines {
             l.nodes.clear();
             l.previous.clear();
         }
+    }
+
+    /// PB2 arrival threshold is strict; the authored departure rope toggle is zero.
+    pub(super) fn rope_deployed(&self, now: f64) -> bool {
+        self.start.is_some_and(|start| now > start)
     }
 
     pub(super) fn tick(&mut self, now: f64) {

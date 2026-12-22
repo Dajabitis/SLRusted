@@ -6740,7 +6740,7 @@ impl Session {
             self.prepare_ntf(players, world, server, now);
         }
         self.active_wave = Some(wave);
-        let flags = wave.spawn_flags(self.ntf_return_at.is_some());
+        let flags = wave.spawn_flags(self.ntf_ropes_deployed(now));
         let mut committed = 0;
         for ((conn, _), role) in ranked.into_iter().zip(wave.roles(count)) {
             if !self.set_role_with_flags_and_context(
@@ -6762,6 +6762,10 @@ impl Session {
             }
         }
         self.active_wave = None;
+        // The primary NTF wave notification cancels auto-return even with no spawned crew.
+        if wave == Wave::Ntf {
+            self.ntf_return_at = None;
+        }
         let count = committed;
         if count > 0 {
             let scps = self
@@ -8094,13 +8098,13 @@ impl Session {
                     .map(|d| d.target_role as i8)
             })
             .unwrap_or(r);
-        let waiting =
+        let ntf_spawn =
             if use_spawnpoint && self.active_wave == Some(Wave::Ntf) && crate::roles::is_ntf(r) {
-                self.ntf_waiting()
+                self.ntf_spawnpoint(now, rng)
             } else {
                 None
             };
-        if let Some(position) = waiting {
+        if let Some((position, _)) = ntf_spawn {
             state.position = position;
             state.yaw = 0.0;
         } else if use_spawnpoint
@@ -8130,7 +8134,7 @@ impl Session {
         }
         self.voice.on_role_changed(conn);
         self.role_started_at.insert(conn, now);
-        if waiting.is_some() {
+        if ntf_spawn.is_some_and(|(_, deployed)| deployed) {
             self.enqueue_ntf(conn, players, world, now);
         }
         self.give_spawn_protection(conn, players, world, now);
