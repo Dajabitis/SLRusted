@@ -5,7 +5,6 @@ mod release_artifact;
 use std::path::{Path, PathBuf};
 
 const WORLD_JSON: &[&str] = &[
-    "schema/schema.json",
     "world/identities.json",
     "world/mapgen.json",
     "world/colliders.json",
@@ -61,6 +60,21 @@ fn check_game_version(value: &serde_json::Value) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn check_runtime_schema(value: serde_json::Value) -> Result<(), String> {
+    check_game_version(&value).map_err(str::to_owned)?;
+    if value.get("complete_runtime").is_some_and(|v| v.as_bool() != Some(true)) {
+        return Err("scoped or invalid complete_runtime marker on runtime schema".into());
+    }
+    let schema: sl_proto::schema::Schema =
+        serde_json::from_value(value).map_err(|e| format!("invalid runtime schema: {e}"))?;
+    if schema.messages.is_empty() || schema.behaviours.is_empty() || schema.writers.is_empty()
+        || schema.generated_writers.is_empty()
+    {
+        return Err("empty required runtime schema section".into());
+    }
+    Ok(())
+}
+
 fn required_file(path: &Path) -> Result<(), String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !meta.is_file() || meta.len() == 0 {
@@ -73,7 +87,7 @@ fn check(root: &Path, data: &Path, managed: &Path, replay: &Path) -> Result<(), 
     for relative in WORLD_JSON {
         json_file(&data.join(relative))?;
     }
-    check_game_version(&json_file(&data.join("schema/schema.json"))?).map_err(str::to_owned)?;
+    check_runtime_schema(json_file(&data.join("schema/schema.json"))?)?;
     for relative in [
         "crates/mirror-proto/tests/fixtures/mirror_vectors.json",
         "crates/sl-auth/tests/fixtures/game_auth_vectors.json",
@@ -182,4 +196,29 @@ fn empty_and_corrupt_json_fail_validation() {
     std::fs::remove_file(empty).unwrap();
     std::fs::remove_file(corrupt).unwrap();
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn scoped_or_incomplete_data_is_not_a_release_schema() {
+    use serde_json::json;
+    let valid = json!({
+        "game_version":"15.0.0", "messages":[{"name":"Sample", "id":1}],
+        "behaviours":[{"name":"Example","is_abstract":false,"overrides_on_serialize":false,
+                        "sync_vars":[],"sync_objects":[],"remote_calls":[]}],
+        "writers":{"Sample":"WriteSample"}, "generated_writers":{"Sample":[]}
+    });
+    assert!(check_runtime_schema(valid.clone()).is_ok());
+    for key in ["messages","behaviours","writers","generated_writers"] {
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        assert!(check_runtime_schema(missing).is_err(), "{key}");
+        let mut empty = valid.clone();
+        empty[key] = if valid[key].is_array() { json!([]) } else { json!({}) };
+        assert!(check_runtime_schema(empty).is_err(), "{key}");
+    }
+    for marker in [json!(false), json!("true"), json!(null)] {
+        let mut partial = valid.clone();
+        partial["complete_runtime"] = marker;
+        assert!(check_runtime_schema(partial).is_err());
+    }
 }
