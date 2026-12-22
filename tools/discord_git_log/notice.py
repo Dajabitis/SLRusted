@@ -1,7 +1,6 @@
 """Local-only validation and explicitly approved Discord development notices."""
 import argparse
 import datetime as dt
-import hashlib
 import json
 import math
 import os
@@ -39,134 +38,163 @@ def _number(value):
     return isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,19}", value) is not None
 
 
-def capture_push(env, event, date):
-    """Return only exact ordinary main-push metadata; no raw messages or authors."""
+# Conservative text policy, not a proof of semantic confidentiality.
+SUSPICIOUS = re.compile(
+    r"(?i)(?:[@<>`/\\{}\[\]=;]|://|\bwww\.|\b[a-f0-9]{7,}\b|"
+    r"\b(?:password|passwd|secret|token|credential|private|internal|confidential|authorization)\b|"
+    r"\b(?:api|access|client)[ _-]?key\b|\bgh[pousr]_[A-Za-z0-9_]+|\bgithub_pat_|"
+    r"\b(?:fn|class|struct|using|import|var|const|let)\s+[A-Za-z_][A-Za-z0-9_]*\s*[:(]|"
+    r"\b[A-Za-z0-9_-]{32,}\b|\b[A-Za-z0-9-]+\.[A-Za-z]{2,12}\b|\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b)")
+LONG_TOKEN = re.compile(r"[A-Za-z0-9_+-]{20,}")
+MAX_DESCRIPTION = 3500
+MAX_SUBJECT = 180
+MAX_MESSAGE = 16384
+TEST_KEY = "live-test-v10"
+
+
+def _risky(text):
+    if SUSPICIOUS.search(text):
+        return True
+    return any(any(c.isdigit() for c in token) and any(c.isupper() for c in token)
+               and any(c.islower() for c in token) for token in LONG_TOKEN.findall(text))
+
+
+def _private_terms(event, env, commits):
+    values = [env.get("GITHUB_ACTOR", ""), env.get("GITHUB_REPOSITORY", ""),
+              event.get("before", ""), event.get("after", "")]
+    for row in commits:
+        values.append(row.get("id", ""))
+        for key in ("author", "committer"):
+            who = row.get(key)
+            if isinstance(who, dict):
+                values.extend(who.get(k, "") for k in ("name", "email", "username"))
+    return {v.strip().casefold() for v in values if isinstance(v, str) and len(v.strip()) >= 3}
+
+
+def _safe_subject(message, private):
+    if (not isinstance(message, str) or not 1 <= len(message) <= MAX_MESSAGE
+            or any(not (32 <= ord(ch) <= 126 or ch == "\n") for ch in message)
+            or _risky(message)
+            or any(value in message.casefold() for value in private)):
+        return None
+    subject = message.split("\n", 1)[0]
+    if (not 1 <= len(subject) <= MAX_SUBJECT or subject != subject.strip()
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .,:()_+!?'-]*", subject)
+            or not re.search(r"[A-Za-z]", subject)):
+        return None
+    return subject
+
+
+def _style_text(value, default):
+    if value == "":
+        return default
+    if (not isinstance(value, str) or not 1 <= len(value) <= 100 or value != value.strip()
+            or _risky(value)
+            or any(not (ch.isalpha() or ch.isdecimal() or ch in " .,:()_+!?'-–—•’") for ch in value)):
+        raise ValueError("unsafe style")
+    return value
+
+
+def _style(env):
+    raw = env.get("DISCORD_GIT_LOG_COLOR", "") or "C77B42"
+    if not isinstance(raw, str) or not re.fullmatch(r"#?[0-9A-Fa-f]{6}", raw):
+        raise ValueError("unsafe color")
+    return (_style_text(env.get("DISCORD_GIT_LOG_TITLE", ""), TITLE),
+            int(raw.removeprefix("#"), 16),
+            _style_text(env.get("DISCORD_GIT_LOG_FOOTER", ""), FOOTER))
+
+
+def _payload(description, count, date, style):
+    title, color, footer = style
+    return {"allowed_mentions": {"parse": []},
+            "embeds": [{"title": title, "description": description, "color": color,
+                        "fields": [{"name": "Branch", "value": "main", "inline": True},
+                                   {"name": "Commits", "value": str(count), "inline": True},
+                                   {"name": "Date (UTC)", "value": date.isoformat(), "inline": True}],
+                        "footer": {"text": footer}}]}
+
+
+def _main_context(env, event, mode):
+    repo = event["repository"]
+    return (env.get("GITHUB_EVENT_NAME") == mode and env.get("GITHUB_REF") == "refs/heads/main"
+            and env.get("GITHUB_RUN_ATTEMPT") == "1" and _number(env.get("GITHUB_RUN_ID"))
+            and _number(env.get("GITHUB_ACTOR_ID")) and SHA.fullmatch(env.get("GITHUB_SHA", ""))
+            and repo["private"] is True and repo["default_branch"] == "main")
+
+
+def _push_commits(env, event):
+    if not _main_context(env, event, "push") or event["ref"] != "refs/heads/main":
+        return None
+    before, head = event["before"], event["after"]
+    if (head != env["GITHUB_SHA"] or not SHA.fullmatch(before) or not SHA.fullmatch(head)
+            or before == head or "0" * 40 in (before, head)
+            or any(event.get(k) is not False for k in ("created", "deleted", "forced"))):
+        return None
+    commits = event["commits"]
+    if not isinstance(commits, list) or not 1 <= len(commits) < 2048:
+        return None
+    if "size" in event and (type(event["size"]) is not int or event["size"] != len(commits)):
+        return None
+    if (not all(isinstance(row, dict) and isinstance(row.get("id"), str)
+                and isinstance(row.get("message"), str) for row in commits)
+            or not isinstance(event["head_commit"], dict)
+            or not isinstance(event["head_commit"].get("id"), str)
+            or not isinstance(event["head_commit"].get("message"), str)):
+        return None
+    ids = [row["id"] for row in commits]
+    if (not all(SHA.fullmatch(value) for value in ids) or len(set(ids)) != len(ids)
+            or head not in ids or event["head_commit"]["id"] != head
+            or event["head_commit"]["message"] != commits[ids.index(head)]["message"]):
+        return None
+    return commits
+
+
+def push_request(env, event, today):
     try:
-        if (env.get("GITHUB_EVENT_NAME") != "push" or env.get("GITHUB_RUN_ATTEMPT") != "1"
-                or env.get("GITHUB_REF") != "refs/heads/main" or event["ref"] != "refs/heads/main"
-                or not _number(env.get("GITHUB_RUN_ID"))):
+        if (env.get("DISCORD_GIT_LOG_ENABLED") != "true"
+                or env.get("DISCORD_GIT_LOG_TEST_ENABLED", "").casefold() == "true"):
             return None
-        before, head = event["before"], event["after"]
-        if (head != env.get("GITHUB_SHA") or not SHA.fullmatch(before) or not SHA.fullmatch(head)
-                or before == head or "0" * 40 in (before, head)
-                or any(event.get(k) is not False for k in ("created", "deleted", "forced"))):
+        webhook_id = env.get("DISCORD_GIT_LOG_WEBHOOK_ID", "")
+        if not SNOWFLAKE.fullmatch(webhook_id):
             return None
-        commits = event["commits"]
-        if not isinstance(commits, list) or not 1 <= len(commits) < 2048:
+        commits = _push_commits(env, event)
+        if not commits:
             return None
-        if "size" in event and (type(event["size"]) is not int or event["size"] != len(commits)):
+        style = _style(env)
+        private = _private_terms(event, env, commits)
+        # Style is owner-configured, but still must not accidentally expose a
+        # known private identity. The explicitly approved public brand is allowed.
+        if any(value in text.casefold() for value in private for text in (style[0], style[2])):
             return None
-        if (not all(isinstance(row, dict) and isinstance(row.get("id"), str)
-                    and isinstance(row.get("message"), str) for row in commits)
-                or not isinstance(event["head_commit"], dict)
-                or not isinstance(event["head_commit"].get("id"), str)
-                or not isinstance(event["head_commit"].get("message"), str)):
-            return None
-        ids = [row["id"] for row in commits]
-        if (not all(SHA.fullmatch(value) for value in ids) or len(set(ids)) != len(ids)
-                or head not in ids or event["head_commit"]["id"] != head
-                or event["head_commit"]["message"] != commits[ids.index(head)]["message"]):
-            return None
-        return {"run_id": env["GITHUB_RUN_ID"], "before": before, "head": head,
-                "count": len(commits), "date": date.isoformat()}
-    except (ValueError, KeyError, TypeError, AttributeError):
+        subjects, used = [], 0
+        for row in commits:
+            subject = _safe_subject(row["message"], private)
+            if subject is not None and used + len(subject) + 3 <= MAX_DESCRIPTION - 100:
+                subjects.append("- " + subject)
+                used += len(subject) + 3
+        omitted = len(commits) - len(subjects)
+        if omitted:
+            subjects.append(f"{omitted} commit subject(s) omitted by privacy or length checks.")
+        description = "\n".join(subjects)
+        return {"mode": "push", "webhook_id": webhook_id, "channel_id": CHANNEL_ID,
+                "payload": _payload(description, len(commits), today, style)}
+    except (AttributeError, KeyError, TypeError, ValueError):
         return None
 
 
-def _owner_dispatch(env, event):
-    owner = event["repository"]["owner"]
-    return (env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-            and env.get("GITHUB_REF") == "refs/heads/main"
-            and env.get("GITHUB_RUN_ATTEMPT") == "1"
-            and _number(env.get("GITHUB_RUN_ID"))
-            and _number(env.get("GITHUB_ACTOR_ID"))
-            and owner.get("type") == "User" and str(owner["id"]) == env["GITHUB_ACTOR_ID"]
-            and event["repository"]["private"] is True
-            and event["repository"]["default_branch"] == "main")
-
-
-def _public_summary(text, capture, env):
-    if (not isinstance(text, str) or not 1 <= len(text) <= 500 or text != text.strip()
-            or any(not 32 <= ord(ch) <= 126 for ch in text) or not re.search(r"[A-Za-z]", text)
-            or re.search(r"[@<>`]|://|\bwww\.|\b[a-fA-F0-9]{7,}\b", text)):
-        return False
-    # Raw commit text/author is intentionally not retained. Human approval is required.
-    private = ["refs/heads/main", "main", capture["before"], capture["head"],
-               env.get("GITHUB_ACTOR", ""), env.get("GITHUB_REPOSITORY", "")]
-    return not any(isinstance(v, str) and len(v.strip()) >= 3
-                   and v.strip().casefold() in text.casefold() for v in private)
-
-
-def _valid_capture(value):
-    return (isinstance(value, dict) and set(value) == {"run_id", "before", "head", "count", "date"}
-            and _number(value["run_id"]) and SHA.fullmatch(value["before"]) and SHA.fullmatch(value["head"])
-            and value["before"] != value["head"] and "0" * 40 not in (value["before"], value["head"])
-            and type(value["count"]) is int and 1 <= value["count"] < 2048
-            and dt.date.fromisoformat(value["date"]).isoformat() == value["date"])
-
-
-def _dispatch_inputs(event):
-    """GitHub omits unsupplied optional string inputs; only known modes allow blanks."""
-    inputs = event.get("inputs")
-    if (not isinstance(inputs, dict) or set(inputs) - {"mode", "push_run_id", "head"}
-            or not isinstance(inputs.get("mode"), str)):
-        return None
-    mode = inputs["mode"]
-    if mode in ("dry-run", "live-test"):
-        push_run_id, head = inputs.get("push_run_id", ""), inputs.get("head", "")
-        if push_run_id != "" or head != "":
-            return None
-        return {"mode": mode, "push_run_id": "", "head": ""}
-    if (mode == "publish" and set(inputs) == {"mode", "push_run_id", "head"}
-            and _number(inputs["push_run_id"]) and isinstance(inputs["head"], str)
-            and SHA.fullmatch(inputs["head"])):
-        return inputs
-    return None
-
-
-def approved_request(env, event, capture, today):
-    """Owner-approved fixed test or exact captured push. No automatic push send."""
+def manual_request(env, event, today):
     try:
-        if not _owner_dispatch(env, event):
+        owner = event["repository"]["owner"]
+        webhook_id = env.get("DISCORD_GIT_LOG_WEBHOOK_ID", "")
+        if (not _main_context(env, event, "workflow_dispatch")
+                or owner.get("type") != "User" or str(owner["id"]) != env.get("GITHUB_ACTOR_ID")
+                or event["inputs"] != {"mode": "live-test"} or today.isoformat() != "2026-12-22"
+                or env.get("DISCORD_GIT_LOG_TEST_ENABLED") != "true"
+                or env.get("DISCORD_GIT_LOG_ENABLED", "").casefold() == "true"
+                or not SNOWFLAKE.fullmatch(webhook_id) or _style(env) != (TITLE, 0xC77B42, FOOTER)):
             return None
-        inputs = _dispatch_inputs(event)
-        if inputs is None:
-            return None
-        auto, test = env.get("DISCORD_GIT_LOG_ENABLED", ""), env.get("DISCORD_GIT_LOG_TEST_ENABLED", "")
-        if inputs["mode"] == "live-test":
-            if (auto.casefold() == "true" or test != "true" or inputs["push_run_id"] or inputs["head"]
-                    or today.isoformat() != "2026-12-22"):
-                return None
-            approval = _parse(env.get("DISCORD_GIT_LOG_TEST_APPROVAL", "{}"))
-            if (set(approval) != {"anchor_run_id", "anchor_head", "webhook_id", "channel_id", "payload_sha256"}
-                    or not _number(approval["anchor_run_id"]) or not SHA.fullmatch(approval["anchor_head"])):
-                return None
-            payload = synthetic()
-            if approval["payload_sha256"] != hashlib.sha256(canonical(payload)).hexdigest():
-                return None
-            key, anchor, expected_head = "live-test", approval["anchor_run_id"], approval["anchor_head"]
-        elif inputs["mode"] == "publish":
-            if (auto != "true" or test.casefold() == "true" or not _valid_capture(capture)
-                    or inputs["push_run_id"] != capture["run_id"] or inputs["head"] != capture["head"]
-                    or not 0 <= (today - dt.date.fromisoformat(capture["date"])).days <= 1):
-                return None
-            approval = _parse(env.get("DISCORD_GIT_LOG_APPROVAL", "{}"))
-            if (set(approval) != {"run_id", "before", "head", "count", "date", "summary", "webhook_id", "channel_id"}
-                    or any(approval[k] != capture[k] for k in capture)
-                    or type(approval["count"]) is not int or not _public_summary(approval["summary"], capture, env)):
-                return None
-            payload = {"allowed_mentions": {"parse": []},
-                       "embeds": [{"title": TITLE, "description": approval["summary"], "color": 0xC77B42,
-                                   "fields": [{"name": "Commits", "value": str(capture["count"]), "inline": True},
-                                              {"name": "Date (UTC)", "value": capture["date"], "inline": True}],
-                                   "footer": {"text": FOOTER}}]}
-            key, anchor, expected_head = "publish-" + capture["head"], capture["run_id"], capture["head"]
-        else:
-            return None
-        if (not SNOWFLAKE.fullmatch(approval["webhook_id"]) or approval["channel_id"] != CHANNEL_ID):
-            return None
-        return {"key": key, "anchor_run_id": anchor, "expected_head": expected_head,
-                "webhook_id": approval["webhook_id"], "channel_id": CHANNEL_ID, "payload": payload}
+        return {"mode": "workflow_dispatch", "webhook_id": webhook_id, "channel_id": CHANNEL_ID,
+                "payload": synthetic()}
     except (AttributeError, KeyError, TypeError, ValueError):
         return None
 
@@ -192,45 +220,40 @@ def github_get(env, suffix):
         return _parse(data.decode("utf-8"))
 
 
-def history_admits(env, event, request, now, get=github_get):
-    """Fail closed on missing/ambiguous history; no durable remote write or retry."""
+def history_admits(env, event, request, get=github_get):
+    """Fail closed if same-head push or distinct test key already has another run."""
     try:
+        mode = request["mode"]
         current = get(env, "runs/" + env["GITHUB_RUN_ID"])
-        anchor = get(env, "runs/" + request["anchor_run_id"])
         repo_id = event["repository"]["id"]
         workflow_id = current["workflow_id"]
         def common(run):
             return (run["repository"]["id"] == repo_id and run["workflow_id"] == workflow_id
-                    and run["path"] in (WORKFLOW, WORKFLOW + "@main") and type(run["id"]) is int
-                    and type(run["run_number"]) is int and run["run_number"] > 0)
-        if (not common(current) or not common(anchor) or type(workflow_id) is not int
-                or str(current["id"]) != env["GITHUB_RUN_ID"] or current["event"] != "workflow_dispatch"
-                or current["head_branch"] != "main" or current["head_sha"] != env["GITHUB_SHA"]
-                or str(current["actor"]["id"]) != env["GITHUB_ACTOR_ID"]
-                or current["run_attempt"] != 1 or current["display_title"] != request["key"]
-                or str(anchor["id"]) != request["anchor_run_id"] or anchor["event"] != "push"
-                or anchor["head_branch"] != "main" or anchor["run_attempt"] != 1
-                or anchor["status"] != "completed" or anchor["conclusion"] != "success"
-                or anchor["display_title"] != "capture"
-                or anchor["run_number"] >= current["run_number"]
-                or anchor["head_sha"] != request["expected_head"]):
+                    and run["path"] in (WORKFLOW, WORKFLOW + "@main")
+                    and run["head_branch"] == "main" and run["event"] == mode
+                    and type(run["id"]) is int and type(run["run_attempt"]) is int)
+        if (mode not in ("push", "workflow_dispatch") or type(workflow_id) is not int
+                or not common(current) or str(current["id"]) != env["GITHUB_RUN_ID"]
+                or current["head_sha"] != env["GITHUB_SHA"] or current["run_attempt"] != 1
+                or str(current["actor"]["id"]) != env["GITHUB_ACTOR_ID"]):
             return False
-        created = dt.datetime.fromisoformat(anchor["created_at"].replace("Z", "+00:00"))
-        if not dt.timedelta(0) <= now - created <= dt.timedelta(hours=24):
+        key = "main-push" if mode == "push" else TEST_KEY
+        if current["display_title"] != key:
             return False
-        artifacts = get(env, "runs/" + request["anchor_run_id"] + "/artifacts?per_page=100&page=1")
-        if artifacts["total_count"] != 1 or len(artifacts["artifacts"]) != 1:
-            return False
-        artifact = artifacts["artifacts"][0]
-        if (artifact["name"] != "approved-push-metadata" or artifact["expired"] is not False
-                or artifact["workflow_run"]["id"] != anchor["id"]
-                or artifact["workflow_run"]["head_sha"] != anchor["head_sha"]):
-            return False
-        # The anchor must be the same reviewed workflow's recent capture; a gap
-        # in sequence or an absent current/anchor record is unknown, not approval.
+        query = f"workflows/{workflow_id}/runs?event={mode}&branch=main&per_page=100"
+        if mode == "push":
+            # A matching prior run of any conclusion, even a failed attempt,
+            # consumes this head. No need to read more pages if there is another.
+            data = get(env, query + "&head_sha=" + env["GITHUB_SHA"])
+            rows = data["workflow_runs"]
+            return (type(data["total_count"]) is int and data["total_count"] == 1
+                    and isinstance(rows, list) and len(rows) == 1
+                    and common(rows[0]) and rows[0]["id"] == current["id"]
+                    and rows[0]["head_sha"] == env["GITHUB_SHA"] and rows[0]["run_attempt"] == 1
+                    and rows[0]["display_title"] == key)
         all_runs, total = [], None
         for page in range(1, 11):
-            data = get(env, f"workflows/{workflow_id}/runs?per_page=100&page={page}")
+            data = get(env, query + f"&page={page}")
             rows, count = data["workflow_runs"], data["total_count"]
             if (type(count) is not int or not 1 <= count <= 1000
                     or (total is not None and total != count) or not isinstance(rows, list)
@@ -243,18 +266,10 @@ def history_admits(env, event, request, now, get=github_get):
         if len(all_runs) != total or not all(common(row) for row in all_runs):
             return False
         by_id = {row["id"]: row for row in all_runs}
-        by_number = {row["run_number"]: row for row in all_runs}
-        if (len(by_id) != total or len(by_number) != total
-                or by_id.get(current["id"], {}).get("display_title") != request["key"]
-                or by_id.get(anchor["id"], {}).get("head_sha") != anchor["head_sha"]):
+        if (len(by_id) != total or by_id.get(current["id"], {}).get("display_title") != key
+                or by_id[current["id"]]["run_attempt"] != 1):
             return False
-        if (current["run_number"] - anchor["run_number"] >= total
-                or any(n not in by_number for n in range(anchor["run_number"], current["run_number"] + 1))):
-            return False
-        # Any other dispatch with this stable key is a possible attempt, including
-        # failures/cancellations. Never re-send under a fresh dispatch ID.
-        return not any(row["id"] != current["id"] and row["event"] == "workflow_dispatch"
-                       and row["display_title"] == request["key"] for row in all_runs)
+        return not any(row["id"] != current["id"] and row["display_title"] == key for row in all_runs)
     except Exception:
         return False
 
@@ -382,18 +397,13 @@ def deliver(envelope, secret, post=_post, sleep=time.sleep):
 
 
 def synthetic():
-    return {"allowed_mentions": {"parse": []},
-            "embeds": [{"title": TITLE,
-                        "description": "Dry-run example only. Internal validation is in progress; this is not a release announcement.",
-                        "color": 0xC77B42,
-                        "fields": [{"name": "Commits", "value": "0", "inline": True},
-                                   {"name": "Date (UTC)", "value": "2026-12-22", "inline": True}],
-                        "footer": {"text": FOOTER}}]}
+    return _payload("Dry-run example only. Internal validation is in progress; this is not a release announcement.",
+                    0, dt.date(2026, 12, 22), (TITLE, 0xC77B42, FOOTER))
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("capture", "owner-delivery", "dry-run"))
+    parser.add_argument("mode", choices=("push-notice", "manual-test", "dry-run"))
     args = parser.parse_args()
     if args.mode == "dry-run":
         print(json.dumps(synthetic(), ensure_ascii=True))
@@ -401,33 +411,18 @@ def main():
     try:
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
             event = _parse(file.read())
-        now = dt.datetime.now(dt.timezone.utc)
-        if args.mode == "capture":
-            capture = capture_push(os.environ, event, now.date())
-            if not capture:
-                print("Push metadata not eligible.")
-                return 1
-            with open("capture.json", "xb") as file:
-                file.write(canonical(capture))
-            print("Private push metadata captured.")
-            return 0
-        capture = None
-        if event.get("inputs", {}).get("mode") == "publish":
-            from pathlib import Path
-            pin = Path("approved-capture/capture.json")
-            if pin.is_symlink() or not pin.is_file() or pin.stat().st_size > 4096:
-                return 1
-            capture = _parse(pin.read_text(encoding="utf-8"))
-        request = approved_request(os.environ, event, capture, now.date())
-        if not request or not history_admits(os.environ, event, request, now):
-            print("Owner delivery not admitted.")
+        today = dt.datetime.now(dt.timezone.utc).date()
+        request = (push_request(os.environ, event, today) if args.mode == "push-notice"
+                   else manual_request(os.environ, event, today))
+        if not request or not history_admits(os.environ, event, request):
+            print("Notice not admitted.")
             return 1
         secret = os.environ.get("DISCORD_GIT_LOG_WEBHOOK", "")
         if not target_matches(request, secret):
             print("Approved destination not confirmed.")
             return 1
         success = deliver(request, secret)
-        print("Owner delivery confirmed." if success else "Delivery not confirmed; no ambiguous retry.")
+        print("Notice delivery confirmed." if success else "Delivery not confirmed; no ambiguous retry.")
         return 0 if success else 1
     except Exception:
         print("Notice validation or delivery unavailable.")
