@@ -50,7 +50,7 @@ var medkit = player.Inventory.Give(ItemTypeId.Medkit);
 Log.Info($"Carried serial {medkit.Serial}, generation {medkit.Generation}");
 
 player.Inventory.SetAmmo(ItemTypeId.Ammo9, 23);
-if (player.Inventory.TryGetCurrentFirearm(out var gun))
+if (player.Inventory.TryGetCurrentFirearm(out var gun, out _))
     gun.TrySetAmmo(5);
 ```
 

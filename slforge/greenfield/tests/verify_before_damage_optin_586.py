@@ -19,22 +19,22 @@ NAME = "conformance.damage"
 IDLE = "facade-000"
 # case: (profile, offer, entryType, managed_calls, faults, plugin_id, private flags)
 ARMS = {
-    "current56-reserved": ("green", [56, False, True], "DamageModifier", 0, 0, NAME, {}),
-    "current96-reserved": ("green", [96, False, True], "DamageModifier", 0, 0, NAME,
+    "current56-reserved": ("green", [56, False, True], "BeforeDamageWitness", 0, 0, NAME, {}),
+    "current96-reserved": ("green", [96, False, True], "BeforeDamageWitness", 0, 0, NAME,
                            {"SLFORGE_PRIVATE_GENERATOR_COHORT": "1"}),
-    "current120-reserved": ("green", [120, False, True], "DamageModifier", 0, 0, NAME,
+    "current120-reserved": ("green", [120, False, True], "BeforeDamageWitness", 0, 0, NAME,
                             {"SLFORGE_PRIVATE_FACILITY_COHORT": "1"}),
-    "current56-active": ("green", [56, True, True], "DamageModifier", 4, 0, NAME,
+    "current56-active": ("green", [56, True, True], "BeforeDamageWitness", 4, 0, NAME,
                          {"SLFORGE_PRIVATE_BEFORE_DAMAGE": "1"}),
-    "current96-active": ("green", [96, True, True], "DamageModifier", 4, 0, NAME,
+    "current96-active": ("green", [96, True, True], "BeforeDamageWitness", 4, 0, NAME,
                          {"SLFORGE_PRIVATE_GENERATOR_COHORT": "1", "SLFORGE_PRIVATE_BEFORE_DAMAGE": "1"}),
-    "current120-active": ("green", [120, True, True], "DamageModifier", 4, 0, NAME,
+    "current120-active": ("green", [120, True, True], "BeforeDamageWitness", 4, 0, NAME,
                           {"SLFORGE_PRIVATE_FACILITY_COHORT": "1", "SLFORGE_PRIVATE_BEFORE_DAMAGE": "1"}),
-    "current144-active": ("green", [144, True, True], "DamageModifier", 4, 0, NAME,
+    "current144-active": ("green", [144, True, True], "BeforeDamageWitness", 4, 0, NAME,
                           {"SLFORGE_PRIVATE_ROUND_COHORT": "1", "SLFORGE_PRIVATE_BEFORE_DAMAGE": "1"}),
-    "current56-fault": ("green", [56, True, True], "DamageModifier", 4, 2, NAME,
+    "current56-fault": ("green", [56, True, True], "BeforeDamageWitness", 4, 2, NAME,
                         {"SLFORGE_PRIVATE_BEFORE_DAMAGE": "1"}),
-    "current56-idle": ("green", [56, True, True], "DamageCostProbe", 0, 0, IDLE,
+    "current56-idle": ("green", [56, True, True], "IdleBeforeDamageWitness", 0, 0, IDLE,
                        {"SLFORGE_PRIVATE_BEFORE_DAMAGE": "1"}),
 }
 
@@ -64,8 +64,8 @@ def run_arm(root, name, exe, host, nethost, data, probe):
     pkg.mkdir(parents=True)
     for folder in ("configs", "data"):
         (stage / folder).mkdir()
-    (pkg / "FixturePlugin.dll").write_bytes(probe)
-    manifest = {"id": plugin_id, "apiVersion": 2, "entryAssembly": "FixturePlugin.dll",
+    (pkg / "BeforeDamageWitness.dll").write_bytes(probe)
+    manifest = {"id": plugin_id, "apiVersion": 2, "entryAssembly": "BeforeDamageWitness.dll",
                 "entryType": entry}
     (pkg / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
     env = dict(boot_environment(), SLFORGE_PUBLIC_API_FIXTURE=str(stage),
@@ -119,10 +119,9 @@ def run_arm(root, name, exe, host, nethost, data, probe):
          f"{name}: unexpected exact semantics")
     need((raw + "\n" + errs).count("SLForge greenfield BeforeDamage: invalid managed before-damage response") == faults,
          f"{name}: invalid-reply diagnostic/cardinality mismatch")
-    if profile != "named":
-        need(raw.count("SLForge: started: 1 active, 0 refused.") == 1 and
-             raw.count("greenfield shutdown acknowledged") == 1,
-             f"{name}: installed roster or stop mismatch")
+    need(raw.count("SLForge: started: 1 active, 0 refused.") == 1 and
+         raw.count("greenfield shutdown acknowledged") == 1,
+         f"{name}: installed roster or stop mismatch")
     return {"row": row, "argv": argv, "exit": proc.returncode, "host_sha256": sha(host),
             "stdout_sha256": sha(stage / "stdout.log"), "stderr_sha256": sha(stage / "stderr.log")}
 
@@ -142,8 +141,8 @@ def main():
     verify_inputs(manifest, native, hosts, args.data, DATA_FILES)
     probe = args.fixture.read_bytes()
     probe_sha = hashlib.sha256(probe).hexdigest()
-    need(args.fixture.name == "FixturePlugin.dll" and probe_sha == args.fixture_sha256.lower(),
-         "expected the SHA-pinned FixturePlugin.dll")
+    need(args.fixture.name == "BeforeDamageWitness.dll" and probe_sha == args.fixture_sha256.lower(),
+         "expected the SHA-pinned BeforeDamageWitness.dll")
     need(not any(args.output.is_relative_to(root) for root in
                  (args.data, args.fixture.parent, args.test_bin.parent,
                   args.green_host.parent)),
@@ -154,7 +153,7 @@ def main():
             for name, (profile, *_rest) in ARMS.items()}
     verify_inputs(manifest, native, hosts, args.data, DATA_FILES)
     need(hashlib.sha256(args.fixture.read_bytes()).hexdigest() == probe_sha,
-         "FixturePlugin changed mid-witness")
+         "BeforeDamageWitness changed mid-witness")
     result = {"version": 1, "fixture_sha256": probe_sha,
               "input_manifest_sha256": hashlib.sha256(args.manifest.read_bytes()).hexdigest(),
               "cases": rows}

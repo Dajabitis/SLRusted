@@ -1,4 +1,4 @@
-"""Score startup owner-work ordering from an existing paired offline CLI receipt."""
+"""Score startup owner-work ordering from an existing Greenfield offline CLI receipt."""
 import argparse
 import json
 from pathlib import Path
@@ -37,13 +37,12 @@ def score(root, head):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--paired-results", required=True, type=Path)
+    parser.add_argument("--results", required=True, type=Path)
     parser.add_argument("--head", required=True)
     args = parser.parse_args()
-    arms = [score(args.paired_results / name, args.head) for name in ("named", "greenfield")]
-    need([arm["backend"] for arm in arms] == ["named", "greenfield"], "Passing receipts select wrong backends")
-    need(arms[0]["exact_native"] == arms[1]["exact_native"] and arms[0]["fixture"] == arms[1]["fixture"], "Paired inputs differ")
-    print(json.dumps({"result": "PASS", "head": args.head, "arms": arms,
+    arm = score(args.results, args.head)
+    need(arm["backend"] == "greenfield", "Expected Greenfield receipt")
+    print(json.dumps({"result": "PASS", "head": args.head, "arm": arm,
                       "scope": "Production initial physics ordering only; no restart or OwnerScope refusal"}, indent=2))
 
 

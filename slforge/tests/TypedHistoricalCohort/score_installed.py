@@ -12,8 +12,8 @@ POST = {
     "custom-effect-post": "CustomEffectPostWitness",
     "item-completed": "ItemUseCompletedWitness",
 }
-POST_CASES = {"named", "green", "green-idle", "green-off"}
-BEFORE_CASES = {"named", "green", "green-item", "idle", "off", "fault"}
+POST_CASES = {"green", "green-idle", "green-off"}
+BEFORE_CASES = {"green", "green-item", "idle", "off", "fault"}
 BEFORE_SELECTOR = (
     "slforge::tests::public_api::before_custom_effect_boot::"
     "installed_before_custom_effect_applied_preserves_real_commit"

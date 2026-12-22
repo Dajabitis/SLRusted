@@ -7,10 +7,10 @@ p.add_argument("--stdout", type=Path, required=True)
 p.add_argument("--witness", type=Path, required=True)
 p.add_argument("--exit", type=int, required=True)
 p.add_argument("--expected", choices=("active", "idle"), required=True)
-p.add_argument("--backend", choices=("named", "green", "off"), default="named")
+p.add_argument("--backend", choices=("green", "off"), default="green")
 p.add_argument("--stderr", type=Path)
 a = p.parse_args()
-active = a.expected == "active" and a.backend in {"named", "green"}
+active = a.expected == "active" and a.backend == "green"
 prefix = "CONNECTION_CLOSED_PHASE "
 stdout = a.stdout.read_text(encoding="utf-8-sig").splitlines()
 libtest_prefix = "test slforge::tests::public_api::connection_closed_named_boot::installed_connection_closed_named_control ... "
@@ -23,12 +23,11 @@ expected = [
 ]
 trace = ["enable"] + (["typed:41"] * 2 if active else []) + ["disable"]
 
-marker = ("CONNECTION_CLOSED_NAMED_PASS" if a.backend == "named" else "CONNECTION_CLOSED_PASS")
-expected_marker = (f"{marker} case={a.expected}" if a.backend == "named"
-                   else f"{marker} backend={a.backend} case={a.expected}")
+marker = "CONNECTION_CLOSED_PASS"
+expected_marker = f"{marker} backend={a.backend} case={a.expected}"
 if (a.exit != 0 or not any("test result: ok. 1 passed;" in line for line in stdout)
         or [line for line in stdout if line.startswith(marker)] != [expected_marker]
         or [line[len(prefix):] for line in stdout if line.startswith(prefix)] != expected
         or a.witness.read_text(encoding="utf-8").splitlines() != trace):
-    raise SystemExit("FAIL: close native phase, named cost, managed order or status mismatch")
+    raise SystemExit("FAIL: close native phase, managed cost, managed order or status mismatch")
 print(f"PASS: {a.backend} close {a.expected}; stock native phases={len(expected)}; managed close costs={2 * active}")

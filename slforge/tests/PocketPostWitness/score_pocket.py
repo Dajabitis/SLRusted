@@ -17,7 +17,7 @@ def main():
     parser.add_argument("--managed", type=Path, required=True)
     parser.add_argument("--costs", type=Path)
     parser.add_argument("--case", required=True,
-                        choices=("named", "green", "green-idle", "green-item", "green-off"))
+                        choices=("green", "green-idle", "green-item", "green-off"))
     args = parser.parse_args()
     native = args.native.read_text(encoding="utf-8")
     managed = args.managed.read_text(encoding="utf-8")
@@ -37,7 +37,7 @@ def main():
     capture = re.search(r"^SCALAR_NATIVE 43;(-?\d+);", native, re.MULTILINE)
     require(capture is not None and int(capture[1]) != attacker[0], "capture victim cannot be the capturing SCP-106")
     report = common["score"](catalog, native, managed, json.loads(args.costs.read_text()),
-                             args.case in ("named", "green", "green-item"))
+                             args.case in ("green", "green-item"))
     print(json.dumps(dict(report, case=args.case, post_stop_native_only=1), sort_keys=True))
 
 

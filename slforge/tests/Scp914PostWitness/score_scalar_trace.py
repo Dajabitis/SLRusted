@@ -74,7 +74,7 @@ def main():
     parser.add_argument("--costs", type=Path)
     parser.add_argument("--stderr", type=Path)
     parser.add_argument("--case", required=True,
-                        choices=("named", "green", "green-arrival", "green-idle", "green-off"))
+                        choices=("green", "green-arrival", "green-idle", "green-off"))
     args = parser.parse_args()
     native = args.native.read_text(encoding="utf-8")
     managed = args.managed.read_text(encoding="utf-8")
@@ -83,7 +83,7 @@ def main():
     require(f"SCP914_POST_INSTALLED case={args.case} native=5" in native, "wrong installed case")
     require("SCP914_POST_STOP_NATIVE_ONLY route=64" in native, "missing actual post-stop native event")
     report = score(json.loads(args.catalog.read_text()), native, managed, json.loads(args.costs.read_text()),
-                   args.case in ("named", "green", "green-arrival"))
+                   args.case in ("green", "green-arrival"))
     print(json.dumps(dict(report, case=args.case, post_stop_native_only=1), sort_keys=True))
 
 

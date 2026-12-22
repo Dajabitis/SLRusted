@@ -49,6 +49,28 @@ The Windows server executable SHA-256 is `e23147cd05b7b63ac9f3b713bd102eec601def
 
 The implementation checkpoint `8b4b8980` restored insertion generation, reserve and magazine writes, operator load and roster queries. The installed inventory and operator witness passed Windows and Linux. The SDK assertion suite passed 1,026 checks. At cleanup checkpoint `06402d28` the Rust and managed InProcess projects and test backend switch were deleted. The native server libtests reported 110 passed, 0 failed and 90 ignored on Windows and Linux.
 
-The [ignored-test audit](SLFORGE-1.0-IGNORED-TESTS.csv) covers the 92 baseline ignored tests individually. Three Named-only cases were retired, 33 migrated, 45 retained with their fixture requirements, and 11 classified as conditional old-prefix controls. The new installed inventory/operator case brings the current total to 90 ignored libtests.
+The [ignored-test audit](SLFORGE-1.0-IGNORED-TESTS.csv) covers the 92 baseline ignored tests individually. Three Named-only cases were retired, 33 migrated, 45 retained with their fixture requirements, and 11 classified as conditional old-prefix controls. The new installed inventory/operator case brings the current total to 90 ignored libtests. This audit includes fixtures beyond the route acceptance matrix.
 
-See the [route acceptance matrix](SLFORGE-1.0-ROUTE-ACCEPTANCE.csv) for per-route observations. A candidate is ready for further Atlas and .Diabelo testing when its Rust and managed outputs are paired. Full acceptance requires actual passing route receipts on both platforms.
+The local candidate uses the runtime source of `06402d28` and the corrected fixture source of `04dd6ce4`. Subsequent changes to fixture drivers and documentation do not change the production runtime. The [route acceptance matrix](SLFORGE-1.0-ROUTE-ACCEPTANCE.csv) records functional delivery of all 82 agreed routes on each platform.
+
+| Check | Windows x64 | Linux x64 (WSL Ubuntu) |
+| --- | --- | --- |
+| Strict native server libtests | 110 passed, 90 ignored | 110 passed, 90 ignored |
+| Installed fixture matrix | 90 successful cases across 53 distinct ignored selectors | 90 successful cases across 53 distinct ignored selectors |
+| Healed interest and copied payload | Four real owner cases passed | Four real owner cases passed |
+| Actual loopback arrival, departure, ordinary door and round scenarios | Passed, including automatic and operator restart | Passed, including automatic and operator restart |
+| Event route acceptance | 82/82 | 82/82 |
+| Host.Game managed contract groups | 35 passed | 35 passed |
+| Host.Loader managed contract groups | 18 passed | 18 passed |
+| Native `slforge-host` and `sl-config` | 17 and 52 passed | 17 and 52 passed |
+
+The SDK suite also passed 1,026 assertions after rebuilding from the exported developer kit with .NET SDK 8.0.419. The native insertion-reuse regression, stock medkit admission retry and damage-patch retirement test passed on Windows. The initially unsuccessful fixture runs and their corrected reruns are preserved in the evidence directory. Every positive route receipt links to an actual isolated managed event witness or scored loopback scenario. The per-route cohorts exercise narrower profiles where required by the fixture; the installed inventory/operator, public API and loopback tests use the full production profile.
+
+Local evidence root: `D:\SLRusted-Coordination\Greenfield-final-d4f48f88`. The matrix evidence columns are relative to that directory. The private candidate for Atlas and .Diabelo is `SLForge-Greenfield-04dd6ce4`, with the Windows and Linux executables and corresponding nethost libraries alongside the shared managed payload. These are debug native builds targeting local testing; official-client and production-load acceptance are separate.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Windows executable | `9fb03d3e33dbc374daf54551c4cab3913bf07b7f8c9a707493e15799ef9a1ce6` |
+| Linux executable | `76b65dd77138a4c0a132d1c0132e24b905aae5aca823a8cf4f8767277fc663f1` |
+| Shared SDK DLL | `ac4162f9c3976161b568bf65883b063f825d4d3a2d153d029f272ef811c1ca40` |
+| Shared Host.Game DLL | `b263ba51287aeccc0f283ac6000e669beb51c4404f02a9f958a8fd14e537827c` |

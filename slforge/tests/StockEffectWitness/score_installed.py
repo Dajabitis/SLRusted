@@ -37,12 +37,12 @@ if __name__=="__main__":
     for key in ("stdout","witness","exit"):
         a.add_argument("--"+key,type=Path,required=True)
     a.add_argument("--expected",choices=("active","silent"),required=True)
-    a.add_argument("--case",choices=("named","green","idle","off"),required=True)
+    a.add_argument("--case",choices=("green","idle","off"),required=True)
     a.add_argument("--stderr",type=Path)
     p=a.parse_args()
     rd=lambda f:f.read_text(encoding="utf-8-sig")
     raw, witness, code = rd(p.stdout), rd(p.witness), int(rd(p.exit))
-    required_mode = "active" if p.case in {"named","green"} else "silent"
+    required_mode = "active" if p.case in {"green"} else "silent"
     if p.expected != required_mode:
         raise SystemExit("arm and expectation mismatch")
     if re.findall(r"^STOCK_EFFECT_PASS case=(.+)$",raw,re.M) != [p.case]:
