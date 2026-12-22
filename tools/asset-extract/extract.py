@@ -390,6 +390,22 @@ def write_server_roles(ex, out_dir: Path, prefab_files: list[str]) -> None:
 
 
 def main() -> int:
+    if len(sys.argv) == 9 and sys.argv[3] == "local-identities-barbed-wire":
+        import hashlib
+        from identities import local_barbed_wire
+
+        out_dir = Path(sys.argv[2])
+        if out_dir.exists():
+            raise ValueError("local barbed wire needs a fresh private output directory")
+        payloads = [Path(sys.argv[i]).read_bytes() for i in (4, 5, 6, 7, 8)]
+        result = local_barbed_wire(*map(json.loads, payloads))
+        result["input_sha256"] = {name: hashlib.sha256(value).hexdigest() for name, value in zip(
+            ("classification", "mapgen", "colliders", "pb1_mapgen", "pb1_colliders"), payloads)}
+        out_dir.mkdir(parents=True)
+        (out_dir / "local_gameplay_barbed_wire.json").write_text(
+            json.dumps(result, indent=1, allow_nan=False) + "\n", encoding="utf-8")
+        print(result["prior_geometry_comparison"])
+        return 0
     if len(sys.argv) == 9 and sys.argv[3] == "local-identities-alarms":
         import hashlib
         from identities import local_alarm_cohort, extract_local_alarms

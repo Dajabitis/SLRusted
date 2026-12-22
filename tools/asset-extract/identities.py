@@ -1562,3 +1562,58 @@ def extract_local_alarms(ex, mapgen, colliders, cohort, prior_identities):
             "coverage": {"examined": len(rows), "resolved": sum(r["gap"] is None for r in rows),
                          "prior_comparison": dict(sorted(Counter(r["prior_comparison"] for r in rows).items()))},
             "rows": rows}
+
+
+def local_barbed_wire(classification, mapgen, colliders, prior_mapgen, prior_colliders):
+    """Project one approved ordinary hazard from already verified direct/geometry data."""
+    import math
+
+    script = "Hazards.BarbedWireHazard"
+    path = "SurfaceZone_ArtPass/SZ_Offset/SZ_EXTERIOR/SZ_Exterior_Colliders/Barbed Wire"
+    selected = [r for r in classification["rows"] if script in r.get("known_gameplay_headers", [])]
+    if len(selected) != 1 or classification.get("complete_runtime") is not False:
+        raise ValueError("unresolved local BarbedWire cohort")
+    row = selected[0]
+    if (row["known_gameplay_headers"] != [script] or row["unknown_counts"]
+            or row["known_container_headers"] or row["missing_native_enabled"]
+            or row["category"] != "requires_ordinary_exporter_support" or not row["active_self"]
+            or row["path"] != path or row["associated_collider_count"] != 1
+            or row["associated_triggers"] != 1
+            or row["native_enabled"] != [{"type": "BoxCollider", "enabled": True}]):
+        raise ValueError("unresolved local BarbedWire direct evidence")
+
+    def geometry(sources, shapes, source, expected_room=None):
+        room, root, entry = sources[source]
+        if root != row["root"] or entry["path"] != path or not entry["active"]:
+            raise ValueError("local BarbedWire owner/path mismatch")
+        if expected_room is not None and room != expected_room:
+            raise ValueError("local BarbedWire room mismatch")
+        owner = shapes["prefabs"][f"room:{room}"]
+        associated = [s for s in owner if s.get("identity_source") == source]
+        if (len(associated) != 1 or any(s.get("identity") == path and not s.get("identity_source")
+                                      for s in owner)):
+            raise ValueError("local BarbedWire collider association mismatch")
+        shape = associated[0]
+        if (shape.get("identity") != path or shape.get("path") != path
+                or shape.get("shape") != "box" or shape.get("trigger") is not True):
+            raise ValueError("local BarbedWire expected trigger box")
+        for field, count in (("matrix", 12), ("center", 3), ("size", 3)):
+            values = shape.get(field)
+            if (not isinstance(values, list) or len(values) != count
+                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in values)):
+                raise ValueError("invalid local BarbedWire geometry")
+        if any(v <= 0 for v in shape["size"]):
+            raise ValueError("invalid local BarbedWire size")
+        return {key: shape[key] for key in ("layer", "trigger", "matrix", "path", "shape", "center", "size")}
+
+    current = geometry(_local_sources(mapgen), colliders, row["source_key"], row["room_key"])
+    comparison = row["prior_comparison"]
+    previous = None
+    if comparison.get("template_source_match") == "exact" and comparison.get("semantic_match") == "unique":
+        previous = geometry(_local_sources(prior_mapgen), prior_colliders, comparison["prior_source_key"])
+    return {"complete_runtime": False, "scope": "local ordinary hazard rule and verified trigger geometry only",
+            "source_key": row["source_key"], "room_key": row["room_key"], "path": path,
+            "geometry": current, "effect_duration_seconds": 0.05,
+            "duration_provenance": "existing BarbedWireHazard rule in sl-game/src/session/movement.rs",
+            "prior_geometry_comparison": "unavailable" if previous is None else
+            "equal" if current == previous else "changed", "stock_representation_requirement": "unresolved"}

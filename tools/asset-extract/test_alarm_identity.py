@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from identities import ALARM_COMPONENT, ALARM_SYNC, ALARM_TRIGGERS, _alarm_trigger_settings, local_alarm_markers, local_alarm_cohort
+from identities import ALARM_COMPONENT, ALARM_SYNC, ALARM_TRIGGERS, _alarm_trigger_settings, local_alarm_markers, local_alarm_cohort, local_barbed_wire
 
 
 class Component:
@@ -92,6 +92,40 @@ class LocalAlarmMarkerTest(unittest.TestCase):
         group[2].get_raw_data = lambda: b""
         self.assertEqual(local_alarm_markers(extractor, game_object(*group)),
                          (None, "generic component flag unavailable"))
+
+
+class LocalBarbedWireTest(unittest.TestCase):
+    def test_exact_owner_trigger_and_prior_comparison(self):
+        root = "SurfaceZone_ArtPass"
+        path = root + "/SZ_Offset/SZ_EXTERIOR/SZ_Exterior_Colliders/Barbed Wire"
+        source, old = "sharedassets2.assets:1", "sharedassets2.assets:2"
+        row = {"source_key": source, "room_key": "new", "root": root, "path": path,
+               "known_gameplay_headers": ["Hazards.BarbedWireHazard"], "unknown_counts": {},
+               "known_container_headers": [], "missing_native_enabled": [], "active_self": True,
+               "category": "requires_ordinary_exporter_support", "associated_collider_count": 1,
+               "associated_triggers": 1, "native_enabled": [{"type": "BoxCollider", "enabled": True}],
+               "prior_comparison": {"template_source_match": "exact", "semantic_match": "unique",
+                                    "prior_source_key": old}}
+        def maps(owner, src):
+            return {"rooms": {owner: {"prefab": root, "identities": [
+                {"source_key": src, "path": path, "active": True}]}}}
+        def boxes(owner, src):
+            return {"prefabs": {"room:" + owner: [{"identity_source": src, "identity": path,
+                    "path": path, "layer": 16, "trigger": True, "shape": "box",
+                    "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0], "center": [0, 0, 0], "size": [1, 1, 1]}]}}
+        current = boxes("new", source)
+        earlier = boxes("old", old)
+        fixture = {"complete_runtime": False, "rows": [row]}
+        args = (fixture, maps("new", source), current, maps("old", old), earlier)
+        first = local_barbed_wire(*args)
+        self.assertEqual(first, local_barbed_wire(*args))
+        self.assertEqual(first["effect_duration_seconds"], 0.05)
+        self.assertEqual(first["prior_geometry_comparison"], "equal")
+        earlier["prefabs"]["room:old"][0]["size"] = [2, 1, 1]
+        self.assertEqual(local_barbed_wire(*args)["prior_geometry_comparison"], "changed")
+        current["prefabs"]["room:new"][0]["trigger"] = False
+        with self.assertRaisesRegex(ValueError, "trigger box"):
+            local_barbed_wire(*args)
 
 
 if __name__ == "__main__":
