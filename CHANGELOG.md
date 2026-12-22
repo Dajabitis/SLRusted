@@ -1,5 +1,9 @@
 # Changelog
 
+## SCP-079 cameras, generators and Tesla gates in the map editor · unpublished, 2026-12-23
+
+- `mp create Scp079Camera`, `Generator` and `TeslaGate`, their map sections and schematic blocks. SCP-079 can use the cameras and returns to its default one when its camera is removed; generators can be operated and count toward recontainment; Tesla gates trigger at their own ranges. Requires extracting `colliders.json` again. Not yet confirmed in the original client.
+
 ## Doors in the map editor, garage doors · unpublished, 2026-12-23
 
 - `mp create Door`, `doors` in maps and door blocks in schematics: all twelve of ProjectMER's door types with permissions, lock and initial state. They block, open, break and can be moved and resized. Requires extracting `colliders.json` again.

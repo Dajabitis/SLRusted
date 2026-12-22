@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::transform::Transform;
 use super::values::{self, BAD_COLOR};
-use super::{Content, DoorSpec, Placement};
+use super::{Content, DoorSpec, GeneratorSpec, Placement, TeslaSpec};
 use crate::math::Vec3;
 use crate::placed::PlacedKind;
 
@@ -64,8 +64,11 @@ mod block {
     pub const INTERACTABLE: i32 = 9;
     pub const WAYPOINT: i32 = 10;
     pub const DOOR: i32 = 30;
+    pub const CAMERA: i32 = 31;
     pub const SHOOTING_TARGET: i32 = 32;
     pub const CAPYBARA: i32 = 34;
+    pub const GENERATOR: i32 = 42;
+    pub const TESLA_GATE: i32 = 44;
 
     pub fn name(kind: i32) -> &'static str {
         match kind {
@@ -73,7 +76,6 @@ mod block {
             5 => "Schematic",
             6 => "Teleport",
             7 => "Locker",
-            31 => "Camera",
             33 => "PlayerSpawnPoint",
             35 => "PlayerBlocker",
             36 => "CullingParent",
@@ -82,9 +84,7 @@ mod block {
             39 => "Trigger",
             40 => "AudioPlayer",
             41 => "CullingZone",
-            42 => "Generator",
             43 => "CameraTransfer",
-            44 => "TeslaGate",
             _ => "unknown block",
         }
     }
@@ -148,7 +148,7 @@ impl Schematic {
                     continue;
                 }
                 let mut scale = Vec3::from(block.scale);
-                if block.block_type == block::EMPTY && scale == [0.0; 3] {
+                if matches!(block.block_type, block::EMPTY | block::CAMERA) && scale == [0.0; 3] {
                     scale = [1.0; 3];
                 }
                 let transform = parent.child(block.position.into(), block.rotation.into(), scale);
@@ -253,6 +253,32 @@ impl Block {
                     require_all: p.boolean("RequireAll").unwrap_or(true),
                 })));
             }
+            block::TESLA_GATE => return Some(Some(Content::Tesla(TeslaSpec::default()))),
+            block::GENERATOR => {
+                // `GeneratorBase.GeneratorFlags`.
+                let flags = p.number("GeneratorFlags").unwrap_or(0.0) as u8;
+                let default = GeneratorSpec::default();
+                return Some(Some(Content::Generator(GeneratorSpec {
+                    activation_time: p
+                        .number("TotalActivationTime")
+                        .unwrap_or(default.activation_time),
+                    deactivation_time: p
+                        .number("TotalDeactivationTime")
+                        .unwrap_or(default.deactivation_time),
+                    unlocked: flags & 2 != 0,
+                    open: flags & 4 != 0,
+                    activating: flags & 8 != 0,
+                    engaged: flags & 16 != 0,
+                    permissions: p
+                        .text("RequiredPermissions")
+                        .and_then(|text| values::door_permissions(&text))
+                        .unwrap_or(default.permissions),
+                })));
+            }
+            block::CAMERA => PlacedKind::Camera {
+                variant: p.choice("CameraType", values::CAMERA_TYPES)?,
+                label: p.text("Label").unwrap_or_default(),
+            },
             block::TEXT => {
                 let size = p.0.and_then(|p| p.get("DisplaySize"));
                 let axis = |key: &str| {
@@ -306,6 +332,11 @@ mod tests {
              "Properties":{"Text":"hi","DisplaySize":{"x":10,"y":2.5}}},
             {"Name":"item","ObjectId":6,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":3,
              "Properties":{"ItemType":5,"Chance":50}},
+            {"Name":"gen","ObjectId":8,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":42,
+             "Properties":{"GeneratorFlags":6,"TotalActivationTime":20,"RequiredPermissions":0}},
+            {"Name":"tesla","ObjectId":9,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":44},
+            {"Name":"cam","ObjectId":10,"ParentId":100,"Scale":{"x":0,"y":0,"z":0},"BlockType":31,
+             "Properties":{"CameraType":1,"Label":"Lab"}},
             {"Name":"loop","ObjectId":100,"ParentId":6,"BlockType":0}
         ]
     }"##;
@@ -317,7 +348,27 @@ mod tests {
         let (mut out, mut skipped) = (Vec::new(), BTreeMap::new());
         schematic.place(root, &mut out, &mut skipped);
         assert_eq!(skipped, BTreeMap::from([("Locker", 1)]));
-        assert_eq!(out.len(), 5);
+        assert_eq!(out.len(), 8);
+        for content in [
+            Content::Generator(GeneratorSpec {
+                activation_time: 20.0,
+                unlocked: true,
+                open: true,
+                permissions: 0,
+                ..GeneratorSpec::default()
+            }),
+            Content::Tesla(TeslaSpec::default()),
+        ] {
+            assert!(out.iter().any(|p| p.content == content), "{content:?}");
+        }
+        let camera = out.iter().find(|p| {
+            p.content
+                == Content::Toy(PlacedKind::Camera {
+                    variant: 1,
+                    label: "Lab".into(),
+                })
+        });
+        assert_eq!(camera.unwrap().scale, [1.0; 3]);
         assert!(out.iter().any(|p| p.content
             == Content::Door(DoorSpec {
                 kind: 4,

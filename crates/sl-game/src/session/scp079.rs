@@ -752,6 +752,24 @@ impl Session {
             }
         }
         let mut logs = Vec::new();
+        let stranded: Vec<ConnectionId> = self
+            .scp079
+            .iter()
+            .filter(|(_, s)| self.scp079_cameras.any_camera(s.camera).is_none())
+            .map(|(conn, _)| *conn)
+            .collect();
+        for conn in stranded {
+            let Some(default) = self.scp079_cameras.default_camera(&self.rooms) else {
+                break;
+            };
+            let actions = self
+                .scp079
+                .get_mut(&conn)
+                .map(|s| s.leave_camera(&p, default));
+            for action in actions.unwrap_or_default() {
+                logs.extend(self.run_scp079_action(conn, action, players, world, server, now));
+            }
+        }
         // Pending Ghostlight signal losses.
         for (conn, at) in std::mem::take(&mut self.scp079_pending_signal_loss) {
             if let Some(mut s) = self.scp079.remove(&conn) {

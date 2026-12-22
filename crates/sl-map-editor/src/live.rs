@@ -24,7 +24,7 @@ pub struct Pose {
 /// What became of a [`Work`] placement.
 #[derive(Clone, Debug)]
 pub enum Spawned {
-    /// A toy or a door, by net id.
+    /// Anything but a pickup, by net id.
     Toy(u32),
     Pickup(u32),
     /// Its chance did not come up.
@@ -83,10 +83,10 @@ pub struct Job {
 /// One tick's work, handed to the session.
 #[derive(Debug, Default)]
 pub struct Work {
-    /// Toys and doors.
+    /// Everything but pickups.
     pub remove_toys: Vec<u32>,
     pub remove_pickups: Vec<u32>,
-    /// Toys and doors.
+    /// Everything but pickups.
     pub moves: Vec<(u32, Pose)>,
     pub(crate) jobs: Vec<(Job, Placement)>,
 }
@@ -122,7 +122,7 @@ fn moves_to(from: &Placement, to: &Placement) -> bool {
     }
     from.content == to.content
         && from.smoothing == to.smoothing
-        && matches!(from.content, Content::Toy(_) | Content::Door(_))
+        && !matches!(from.content, Content::Pickup { .. })
         // Clients never look at a static toy's position again.
         && !from.is_static
         && !to.is_static

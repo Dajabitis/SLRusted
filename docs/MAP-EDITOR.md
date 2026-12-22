@@ -48,7 +48,7 @@ Requires `FacilityManagement`.
 | `mp save <map>` | Merges created objects into a map file and reloads it |
 
 Objects: `Primitive`, `Light`, `Door`, `ItemSpawnpoint`, `PlayerSpawnpoint`, `Capybara`, `Text`,
-`ShootingTarget`, `Teleport`, `Interactable`, `Waypoint`. An object is aimed at by its collider or
+`ShootingTarget`, `Teleport`, `Interactable`, `Waypoint`, `Scp079Camera`, `Generator`, `TeslaGate`. An object is aimed at by its collider or
 its indicator; new objects always have one.
 
 A primitive's `primitive_type` is one of `Sphere`, `Capsule`, `Cylinder`, `Cube`, `Plane`, `Quad`,
@@ -64,6 +64,20 @@ with any set, `Lcz`, `Ez` and `Gate` get their keycard readers. A `Gate` without
 buttons, so it opens only by command, by `is_open` or by SCPs that pry it. Scale 1 is the model's own
 size, which for gates is larger than in the facility (about 0.586). Doors need `colliders.json` and
 `identities.json` extracted with the current `tools/asset-extract`.
+
+A camera's `camera_type` is `Lcz`, `Hcz`, `Ez`, `EzArm` or `Sz`, and `label` is its name on SCP-079's
+map. It belongs to the room it is in. SCP-079 returns to its default camera when the one it uses is
+removed.
+
+A generator's times are in seconds; `required_permissions` works like a door's. Generators of a map
+count toward SCP-079's recontainment, so every one of them must be engaged too. Moving one keeps its
+state and progress; changing a property makes it anew.
+
+A Tesla gate's `trigger_range`, `idle_range` (meters), `windup_time` and `cooldown_time` (seconds) are
+the game's own while below 0. Scale 1 is the model's own size; the facility's gates use about 0.725.
+Scale does not change the ranges. When the shock hits is decided by the client's animation, whatever
+the times say. Cameras and Tesla gates need a `colliders.json` extracted with the current
+`tools/asset-extract`.
 
 ## Importing models
 
@@ -98,8 +112,7 @@ Using the gun and its keys requires `FacilityManagement`, whoever picked it up.
 
 ## Differences from ProjectMER
 
-- **Not supported yet**: workstations, lockers, SCP-079
-  cameras, generators, Tesla gates, mirror and game prefabs, player blockers, culling, triggers,
+- **Not supported yet**: workstations, lockers, camera transfers, mirror and game prefabs, player blockers, culling, triggers,
   clutter, audio, animations, light flicker and block actions. `mp load` lists what it left out, and `mp save` keeps those
   sections of the file.
 - Doors in schematics use every door type and the keycard variants, like doors in maps. ProjectMER
@@ -117,7 +130,7 @@ Using the gun and its keys requires `FacilityManagement`, whoever picked it up.
 `crates/sl-map-editor` holds formats, hierarchy and state and knows nothing about the game. In
 `crates/sl-game`, `session/map_editor.rs` connects rooms, commands, teleports and spawning,
 `session/tool_gun.rs` the gun, its settings and HUD, and
-`session/map_doors.rs` the doors, and
+`session/map_objects.rs` the doors, generators and Tesla gates, and
 `admin_toys/placed.rs` spawns and removes toys in batches.
 At most 128 objects are placed, 128 removed and 256 moved per tick. Editing moves an object's toys
 when only its place changed and respawns them otherwise.

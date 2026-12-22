@@ -33,6 +33,13 @@ impl Placeable for PlacedKind {
             Self::Interactable { .. } => ToyKind::InvisibleInteractable,
             Self::Waypoint { .. } => ToyKind::Waypoint,
             Self::Capybara { .. } => ToyKind::Capybara,
+            Self::Camera { variant, .. } => match variant {
+                0 => ToyKind::LczCamera,
+                1 => ToyKind::HczCamera,
+                2 => ToyKind::EzCamera,
+                3 => ToyKind::EzArmCamera,
+                _ => ToyKind::SzCamera,
+            },
             Self::SportTarget => ToyKind::SportTarget,
             Self::DboyTarget => ToyKind::DboyTarget,
             Self::BinaryTarget => ToyKind::BinaryTarget,
@@ -73,6 +80,9 @@ impl Placeable for PlacedKind {
                 shape, duration, ..
             } => (0..COLLIDER_SHAPES.len() as i32).contains(shape) && duration.is_finite(),
             Self::Waypoint { priority, .. } => priority.is_finite(),
+            Self::Camera { variant, label } => {
+                (0..=4).contains(variant) && label.len() <= mirror_proto::buffer::MAX_STRING_LENGTH
+            }
             Self::Capybara { .. } | Self::SportTarget | Self::DboyTarget | Self::BinaryTarget => {
                 true
             }
@@ -135,6 +145,7 @@ impl Placeable for PlacedKind {
                 ("VisualizeBounds", json!(visualize)),
             ],
             Self::Capybara { collisions } => vec![("CollisionsEnabled", json!(collisions))],
+            Self::Camera { label, .. } => vec![("Label", json!(label))],
             Self::SportTarget | Self::DboyTarget | Self::BinaryTarget => Vec::new(),
         }
     }
@@ -153,6 +164,8 @@ pub struct PlacedToy {
     pub smoothing: u8,
     /// `AdminToyBase.IsStatic`.
     pub is_static: bool,
+    /// The `MainCoords` of the room it is in, which only cameras report.
+    pub room: [i8; 3],
 }
 
 impl PlacedToy {
@@ -222,7 +235,7 @@ impl AdminToys {
                     feet: toy.position,
                     yaw: 0.0,
                     fpc: false,
-                    room: [0; 3],
+                    room: toy.room,
                 };
                 self.spawn_inner(
                     toy.kind.toy(),

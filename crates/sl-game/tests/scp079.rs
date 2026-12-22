@@ -1883,3 +1883,326 @@ fn cassie_lines(server: &mut MirrorServer, now: f64) -> Vec<String> {
     }
     out
 }
+
+/// The map editor over the facility, with a collision world that only holds what it places.
+fn with_editor(f: &mut Fixture) -> Option<EditorFolder> {
+    let root = scp_fixtures::root();
+    let path = root.join("world/colliders.json");
+    let colliders = path
+        .exists()
+        .then(|| Arc::new(sl_physics::data::ColliderFile::load(&path).unwrap()))
+        .filter(|c| c.prefabs.contains_key("toy:LczCameraToy"));
+    let Some(colliders) = colliders else {
+        scp_fixtures::missing("a colliders.json with camera and tesla prefabs is required");
+        return None;
+    };
+    let schema = sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap();
+    let templates =
+        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    f.session.set_admin_toy_templates(&templates, Some(1000));
+    let layers = sl_physics::Layers {
+        names: colliders.layers.clone(),
+        collision_matrix: colliders.collision_matrix.clone(),
+    };
+    f.session.set_admin_toy_colliders(Some(colliders));
+    f.session.set_physics(
+        sl_physics::PhysicsWorld::new(layers, Vec::new(), Vec::new()),
+        &f.world,
+    );
+    let folder = std::env::temp_dir().join(format!("sl-map-079-{}", rand::random::<u64>()));
+    f.session
+        .set_map_editor(sl_map_editor::MapEditor::open(folder.clone()));
+    Some(EditorFolder(folder))
+}
+
+struct EditorFolder(std::path::PathBuf);
+
+impl Drop for EditorFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Who edits.
+const EDITOR: ConnectionId = 3;
+
+impl Fixture {
+    fn edit(&mut self, now: f64) {
+        let said =
+            self.session
+                .update_map_editor(&mut self.world, &mut self.server, &mut self.doors, now);
+        assert!(said.is_empty(), "{said:?}");
+        self.step(now);
+    }
+
+    /// An object at a place, with properties. Returns its map id and net id.
+    fn place(
+        &mut self,
+        kind: &str,
+        at: [f32; 3],
+        properties: &[[&str; 2]],
+        now: f64,
+    ) -> (String, u32) {
+        let surface = self.session.editor_point(at);
+        let editor = self.session.map_editor();
+        let (id, _) = editor.create(Some(EDITOR), kind, &surface).unwrap();
+        for [key, value] in properties {
+            editor.modify(EDITOR, &[key, value]).unwrap();
+        }
+        self.edit(now);
+        let net_id = (0..100_000)
+            .rev()
+            .find(|net_id| self.session.map_editor().owner_of(*net_id) == Some(id.as_str()))
+            .expect("spawned");
+        (id, net_id)
+    }
+
+    fn shift(&mut self, by: [f32; 3], now: f64) {
+        self.session
+            .map_editor()
+            .transform(
+                EDITOR,
+                sl_map_editor::TransformPart::Position,
+                Some((by, true)),
+            )
+            .unwrap();
+        self.edit(now);
+    }
+
+    fn remove(&mut self, id: &str, now: f64) {
+        self.session.map_editor().delete(Some(EDITOR), id).unwrap();
+        self.edit(now);
+    }
+
+    /// Whether a sphere around a point meets the object's colliders.
+    fn is_solid(&self, net_id: u32, at: [f32; 3]) -> bool {
+        let physics = self.session.physics().unwrap();
+        let mask = physics.layers().mask(&["Default", "CCTV"]);
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+            .into_iter()
+            .any(|dir| {
+                (0..81).any(|i| {
+                    let (a, b) = ((i % 9) as f32 * 0.5 - 2.0, (i / 9) as f32 * 0.5 - 2.0);
+                    let [x, y, z] = at;
+                    let from = if dir[0] == 1.0 {
+                        [x - 5.0, y + a, z + b]
+                    } else if dir[1] == 1.0 {
+                        [x + a, y - 5.0, z + b]
+                    } else {
+                        [x + a, y + b, z - 5.0]
+                    };
+                    physics
+                        .raycast(from, dir, 10.0, sl_physics::Filter::solid(mask))
+                        .is_some_and(|hit| hit.group & !0x4000_0000 == net_id)
+                })
+            })
+    }
+
+    /// The RPCs an object sent, by function hash.
+    fn object_rpcs(&mut self, net_id: u32, now: f64) -> Vec<u16> {
+        self.server.broadcast(now, |_| Vec::new());
+        let mut out = Vec::new();
+        while let Some(tx) = self.server.poll_transmit() {
+            for message in unbatch(&tx.data).unwrap().1 {
+                let (id, payload) = unpack(message).unwrap();
+                if id == message_id("Mirror.RpcMessage") {
+                    let mut r = NetworkReader::new(payload);
+                    if r.read_u32().unwrap() == net_id {
+                        r.read_u8().unwrap();
+                        out.push(r.read_u16().unwrap());
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+#[test]
+fn a_map_camera_is_used_by_079_until_it_is_gone() {
+    let Some(mut f) = fixture(12345) else { return };
+    let Some(_folder) = with_editor(&mut f) else {
+        return;
+    };
+    f.set_role(1, role::SCP_079, 1.0);
+    let t = f.charge_aux(1, 1.0);
+    let default = f.session.scp079_camera(1).unwrap();
+    let near = f.cameras.position_of(default).unwrap();
+    let at = [near[0] + 1.0, near[1], near[2]];
+    let (id, net_id) = f.place(
+        "Scp079Camera",
+        at,
+        &[["cameratype", "Hcz"], ["label", "Vault"]],
+        t + 0.1,
+    );
+    let object = f.world.get(net_id).unwrap();
+    let state = object.components[0].state();
+    let bytes = |state: &mirror_proto::component::ComponentState| -> Vec<u8> {
+        (0..state.sync_vars.len())
+            .flat_map(|i| state.sync_vars.get(i).to_vec())
+            .collect()
+    };
+    assert!(bytes(state).windows(5).any(|w| w == b"Vault"));
+    let tail = &state.initial_tail;
+    let camera = u16::from_le_bytes([tail[tail.len() - 2], tail[tail.len() - 1]]);
+    assert!(camera > 1000);
+    assert!(f.is_solid(net_id, at), "the tools can aim at it");
+
+    f.rpcs(t + 0.1);
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(0).write_u16(camera);
+    f.command(1, f.params.camera, payload.into_bytes(), t + 0.2);
+    assert_eq!(f.session.scp079_camera(1), Some(camera));
+
+    f.shift([0.0, 0.0, 1.0], t + 0.3);
+    assert_eq!(f.session.scp079_camera(1), Some(camera), "still the same");
+    f.rpcs(t + 0.3);
+
+    f.remove(&id, t + 0.4);
+    assert_eq!(f.session.scp079_camera(1), Some(default));
+    let [low, high] = default.to_le_bytes();
+    let index = f.params.camera;
+    let told = f.rpcs(t + 0.5);
+    assert!(
+        told.iter()
+            .any(|(conn, i, p)| (*conn, *i) == (1, index) && p == &[0, low, high, 0]),
+        "{told:?}"
+    );
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(0).write_u16(camera);
+    f.command(1, index, payload.into_bytes(), t + 0.6);
+    assert_eq!(f.session.scp079_camera(1), Some(default), "gone");
+}
+
+#[test]
+fn a_map_tesla_gate_triggers_at_its_range_and_place() {
+    let Some(mut f) = fixture(12345) else { return };
+    let Some(_folder) = with_editor(&mut f) else {
+        return;
+    };
+    f.set_role(2, role::CLASS_D, 1.0);
+    let me = f.session.editor_look(2).unwrap().position;
+    // The world has no floor of its own.
+    f.place("Primitive", [me[0], me[1] - 1.6, me[2]], &[], 1.5);
+    let at = [me[0] + 3.0, me[1], me[2]];
+    let burst = mirror_proto::function_hash(
+        "System.Void TeslaGate::RpcPlayAnimation(TeslaGate/TriggerReason)",
+    );
+    let before = f.session.tesla_gate_positions();
+    // Three meters away: inside the game's own range, outside of this one.
+    let (id, _) = f.place("TeslaGate", at, &[["triggerrange", "2"]], 2.0);
+    let gate = |f: &Fixture| {
+        let gates = f.session.tesla_gate_positions();
+        assert_eq!(gates.len(), before.len() + 1);
+        *gates.last().unwrap()
+    };
+    let (net_id, place) = gate(&f);
+    for (a, b) in place.iter().zip(at) {
+        assert!((a - b).abs() < 1e-3);
+    }
+    assert!(f.is_solid(net_id, at));
+    f.object_rpcs(net_id, 2.0);
+    for i in 1..30 {
+        f.edit(2.0 + f64::from(i) / 60.0);
+    }
+    assert!(!f.object_rpcs(net_id, 2.6).contains(&burst), "too far");
+
+    f.shift([-2.0, 0.0, 0.0], 3.0);
+    f.edit(3.1);
+    assert_eq!(gate(&f).0, net_id);
+    assert!(
+        f.object_rpcs(net_id, 3.2).contains(&burst),
+        "one meter away"
+    );
+
+    f.session
+        .map_editor()
+        .modify(EDITOR, &["triggerrange", "-1"])
+        .unwrap();
+    f.shift([2.0, 0.0, 0.0], 5.0);
+    f.edit(5.1);
+    let (net_id, _) = gate(&f);
+    assert!(
+        f.object_rpcs(net_id, 5.2).contains(&burst),
+        "the game's range"
+    );
+
+    f.remove(&id, 6.0);
+    assert_eq!(f.session.tesla_gate_positions(), before);
+    assert!(f.world.get(net_id).is_none() && !f.is_solid(net_id, at));
+}
+
+#[test]
+fn a_map_generator_is_operated_moved_and_counted() {
+    let Some(mut f) = fixture(12345) else { return };
+    let Some(_folder) = with_editor(&mut f) else {
+        return;
+    };
+    f.set_role(2, role::CLASS_D, 1.0);
+    let at = f.session.editor_look(2).unwrap().position;
+    let properties = [["totalactivationtime", "2"], ["totaldeactivationtime", "2"]];
+    let (_, locked) = f.place("Generator", at, &properties, 2.0);
+    use sl_game::generators::{Interaction, collider};
+    let press = |f: &mut Fixture, net_id: u32, collider: u8, now: f64| {
+        f.session.interact_generator(
+            2,
+            net_id,
+            collider,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            now,
+        )
+    };
+    assert!(f.is_solid(locked, at));
+    assert_eq!(
+        press(&mut f, locked, collider::DOOR, 2.1),
+        Interaction::Denied(locked),
+        "ArmoryLevelTwo unless the map says otherwise"
+    );
+    let editor = f.session.map_editor();
+    editor
+        .modify(EDITOR, &["requiredpermissions", "None"])
+        .unwrap();
+    f.edit(2.2);
+    let id = f.session.map_editor().owner_of(locked);
+    assert_eq!(id, None, "made anew");
+    let net_id = (0..100_000)
+        .rev()
+        .find(|id| f.session.map_editor().owner_of(*id).is_some())
+        .unwrap();
+    let changed = Interaction::Changed(net_id);
+    assert_eq!(press(&mut f, net_id, collider::DOOR, 2.3), changed);
+    assert_eq!(press(&mut f, net_id, collider::DOOR, 2.5), changed);
+    assert_eq!(press(&mut f, net_id, collider::SWITCH, 5.6), changed);
+    let flags = |f: &Fixture| {
+        let vars = &f.world.get(net_id).unwrap().components[0].state().sync_vars;
+        (0..vars.len())
+            .find(|i| vars.get(*i).len() == 1)
+            .map(|i| vars.get(i)[0])
+            .unwrap()
+    };
+    let (open, activating, engaged) = (4, 8, 16);
+    let run = |f: &mut Fixture, from: f64, seconds: f64| {
+        for i in 1..=(seconds * 60.0) as i32 {
+            f.edit(from + f64::from(i) / 60.0);
+        }
+    };
+    run(&mut f, 5.6, 1.5);
+    assert_eq!(flags(&f) & (open | activating | engaged), open | activating);
+
+    // Moved in the middle of it: the same generator, still counting, used where it is now.
+    f.shift([30.0, 0.0, 0.0], 7.2);
+    assert_eq!(
+        press(&mut f, net_id, collider::SWITCH, 9.0),
+        Interaction::Ignored,
+        "too far"
+    );
+    run(&mut f, 7.2, 1.2);
+    assert_eq!(flags(&f) & engaged, engaged, "2 s in total");
+
+    let id = f.session.map_editor().owner_of(net_id).unwrap().to_owned();
+    f.remove(&id, 9.0);
+    assert!(!f.session.generator_handles(net_id));
+    assert!(f.world.get(net_id).is_none());
+}

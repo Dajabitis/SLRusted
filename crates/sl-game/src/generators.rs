@@ -14,16 +14,16 @@ use crate::{
     geometry,
 };
 
-const SCRIPT: &str = "MapGeneration.Distributors.Scp079Generator";
-const FLAGS: &str = "_flags";
-const SYNC_TIME: &str = "_syncTime";
-const TOTAL_ACTIVATION: &str = "_totalActivationTime";
-const TOTAL_DEACTIVATION: &str = "_totalDeactivationTime";
+pub(crate) const SCRIPT: &str = "MapGeneration.Distributors.Scp079Generator";
+pub(crate) const FLAGS: &str = "_flags";
+pub(crate) const SYNC_TIME: &str = "_syncTime";
+pub(crate) const TOTAL_ACTIVATION: &str = "_totalActivationTime";
+pub(crate) const TOTAL_DEACTIVATION: &str = "_totalDeactivationTime";
 
-const UNLOCKED: u8 = 2;
-const OPEN: u8 = 4;
-const ACTIVATING: u8 = 8;
-const ENGAGED: u8 = 16;
+pub(crate) const UNLOCKED: u8 = 2;
+pub(crate) const OPEN: u8 = 4;
+pub(crate) const ACTIVATING: u8 = 8;
+pub(crate) const ENGAGED: u8 = 16;
 const RPC_DENIED: &str = "System.Void MapGeneration.Distributors.GeneratorBase::RpcDenied(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
 
 pub mod collider {
@@ -102,7 +102,45 @@ fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     geometry::rotate(q, v)
 }
 
+fn place_colliders(
+    template: &ObjectTemplate,
+    position: [f32; 3],
+    rotation: [f32; 4],
+) -> Vec<Collider> {
+    template
+        .colliders
+        .iter()
+        .filter(|c| {
+            c.target
+                .as_ref()
+                .is_some_and(|target| target.script == SCRIPT)
+        })
+        .map(|c| Collider {
+            id: c.collider_id,
+            point: geometry::add(position, rotate(rotation, c.point)),
+        })
+        .collect()
+}
+
 impl Generators {
+    /// Moves a generator, which keeps its state and progress.
+    pub fn move_to(
+        &mut self,
+        net_id: u32,
+        template: &ObjectTemplate,
+        position: [f32; 3],
+        rotation: [f32; 4],
+    ) {
+        if let Some(g) = self.entries.get_mut(&net_id) {
+            g.colliders = place_colliders(template, position, rotation);
+        }
+    }
+
+    /// `Scp079Generator.OnDestroy`.
+    pub fn remove(&mut self, net_id: u32) -> bool {
+        self.entries.remove(&net_id).is_some()
+    }
+
     /// Whether any generator is registered.
     pub fn has_any(&self) -> bool {
         !self.entries.is_empty()
@@ -230,19 +268,7 @@ impl Generators {
         {
             return false;
         }
-        let colliders = template
-            .colliders
-            .iter()
-            .filter(|c| {
-                c.target
-                    .as_ref()
-                    .is_some_and(|target| target.script == SCRIPT)
-            })
-            .map(|c| Collider {
-                id: c.collider_id,
-                point: geometry::add(position, rotate(rotation, c.point)),
-            })
-            .collect();
+        let colliders = place_colliders(template, position, rotation);
         self.entries.insert(
             net_id,
             Generator {

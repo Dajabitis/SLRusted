@@ -230,6 +230,12 @@ extracted prefabs: closed blocks, open lets through, deleting removes it, permis
 scaling and the `NetIdWaypoint` numbering. `door_panels_register_once_and_never_duplicate_as_static`
 still fails, as before this change. Not yet seen in the original client.
 
+SCP-079 cameras, generators and Tesla gates (23 December 2026): three `a_map_*` tests in
+`tests/scp079.rs` place them in a generated facility. SCP-079 switches to a camera and falls back when
+it is removed; a generator checks permissions, keeps counting while moved and engages; a Tesla gate
+triggers at its range, moves and is removed. The affected `sl-game` tests and `sl-map-editor` pass;
+the workspace suite was not run. Not yet seen in the original client.
+
 ## Central Server auth against the installed 15.0 build · 22 December 2026
 
 Offline only: no request to the official Central Server was made. Source review of the

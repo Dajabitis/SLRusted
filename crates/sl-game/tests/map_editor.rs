@@ -23,6 +23,7 @@ fn toy(kind: PlacedKind, position: [f32; 3], scale: [f32; 3]) -> PlacedToy {
         scale,
         smoothing: 60,
         is_static: false,
+        room: [0; 3],
     }
 }
 

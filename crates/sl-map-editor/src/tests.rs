@@ -93,7 +93,10 @@ fn settle(editor: &mut MapEditor, next: &mut u32) -> (Vec<Placement>, Vec<u32>) 
             .map(|p| {
                 *next += 1;
                 match p.content {
-                    Content::Toy(_) | Content::Door(_) => Spawned::Toy(*next),
+                    Content::Toy(_)
+                    | Content::Door(_)
+                    | Content::Tesla(_)
+                    | Content::Generator(_) => Spawned::Toy(*next),
                     Content::Pickup { .. } => Spawned::Pickup(*next),
                 }
             })
@@ -529,7 +532,7 @@ fn the_gun_creates_selects_and_deletes() {
     // Backwards from schematics is the last object type.
     editor.next_object(5, false);
     let hud = editor.hud(ME, Some((5, Mode::Create)), None, &look, 0.0);
-    assert_eq!(hud.mode, Some((Mode::Create, "WAYPOINT".to_owned())));
+    assert_eq!(hud.mode, Some((Mode::Create, "TESLAGATE".to_owned())));
 }
 
 #[test]

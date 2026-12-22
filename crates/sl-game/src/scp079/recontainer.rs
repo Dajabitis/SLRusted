@@ -174,6 +174,11 @@ impl Recontainer {
         out
     }
 
+    /// A generator is gone: the next one to engage is announced again.
+    pub fn generator_removed(&mut self, engaged: usize) {
+        self.prev_engaged = self.prev_engaged.min(engaged);
+    }
+
     /// `OnServerRoleChanged`: the last non-079 SCP died while a 079 lives.
     pub fn last_scp_died(&mut self, scp079_alive: bool) -> Vec<Action> {
         if !scp079_alive {

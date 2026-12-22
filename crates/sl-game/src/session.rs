@@ -288,7 +288,7 @@ mod hitreg;
 pub mod intercom;
 mod jailbird;
 pub mod landline;
-mod map_doors;
+mod map_objects;
 mod map_editor;
 mod tool_gun;
 mod marshmallow;
@@ -905,7 +905,7 @@ pub struct Session {
     /// The facility's rooms by grid cell, and each player's last known zone.
     pub(crate) rooms: crate::zones::Rooms,
     map_editor: sl_map_editor::MapEditor,
-    map_doors: map_doors::MapDoors,
+    map_objects: map_objects::MapObjects,
     tool_guns: tool_gun::ToolGuns,
     /// Per-player `MovementTracer` rings for backtracker bounds.
     backtrack_tracers: HashMap<ConnectionId, MovementTracerRing>,
@@ -1167,7 +1167,7 @@ impl Session {
             warhead_events: Vec::new(),
             rooms: crate::zones::Rooms::default(),
             map_editor: Default::default(),
-            map_doors: Default::default(),
+            map_objects: Default::default(),
             tool_guns: Default::default(),
             backtrack_tracers: HashMap::new(),
             antiwallclip_offsets: HashMap::new(),
@@ -3864,7 +3864,7 @@ impl Session {
         templates: &sl_proto::Templates,
         scp079_map_count: Option<u16>,
     ) -> (usize, Vec<String>) {
-        self.map_doors.load(templates);
+        self.map_objects.load(templates);
         self.admin_toys.set_camera_map_count(scp079_map_count);
         self.admin_toys.load(templates)
     }
@@ -3919,18 +3919,23 @@ impl Session {
             server,
             now,
         )?;
-        // A camera toy joins the SCP-079 camera registry (`Scp079CameraToy.OnStartServer`).
-        if kind.is_camera()
-            && let Some((_, sync_id, label, vertical, horizontal, zoom)) = self
-                .admin_toys
-                .camera_toys()
-                .into_iter()
-                .find(|(id, ..)| *id == net_id)
-        {
-            self.scp079_cameras
-                .add_toy(sync_id, pose.camera, label, vertical, horizontal, zoom);
+        if kind.is_camera() {
+            self.register_camera_toy(net_id, pose.camera);
         }
         Ok(net_id)
+    }
+
+    /// A camera toy joins the SCP-079 camera registry (`Scp079CameraToy.OnStartServer`).
+    fn register_camera_toy(&mut self, net_id: u32, position: Vec3) {
+        if let Some((_, sync_id, label, vertical, horizontal, zoom)) = self
+            .admin_toys
+            .camera_toys()
+            .into_iter()
+            .find(|(id, ..)| *id == net_id)
+        {
+            self.scp079_cameras
+                .add_toy(sync_id, position, label, vertical, horizontal, zoom);
+        }
     }
 
     pub fn plugin_spawn_primitive(
@@ -3952,7 +3957,7 @@ impl Session {
         )
     }
 
-    /// Destroys toys placed by `spawn_placed_toys`; none of them are SCP-079 cameras.
+    /// Destroys toys placed by `spawn_placed_toys`.
     pub fn destroy_placed_toys(
         &mut self,
         ids: &[u32],
@@ -3960,9 +3965,12 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
-        for _ in ids {
+        for id in ids {
             self.lifecycle
                 .record(crate::resources::LifecycleEvent::ObjectDestroyed);
+            if let Some(camera) = self.admin_toys.camera_sync_id(*id) {
+                self.scp079_cameras.remove_toy(camera);
+            }
         }
         self.admin_toys.destroy_placed(
             ids,
@@ -3982,14 +3990,20 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Vec<Result<u32, crate::admin_toys::ToyError>> {
-        self.admin_toys.spawn_placed(
+        let results = self.admin_toys.spawn_placed(
             toys,
             self.physics.as_mut(),
             world,
             &mut self.waypoints,
             server,
             now,
-        )
+        );
+        for (toy, result) in toys.iter().zip(&results) {
+            if let (crate::admin_toys::PlacedKind::Camera { .. }, Ok(id)) = (&toy.kind, result) {
+                self.register_camera_toy(*id, toy.position);
+            }
+        }
+        results
     }
 
     pub fn plugin_update_private_primitive(

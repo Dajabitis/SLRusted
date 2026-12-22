@@ -300,6 +300,8 @@ struct Toy {
     body: bool,
     /// `Scp079CameraToy.OnStartServer`: the claimed `Scp079InteractableBase` SyncId.
     camera_sync_id: u16,
+    /// `Scp079CameraToy.Label` when it is not the prefab's.
+    camera_label: Option<String>,
 }
 
 /// `PrimitiveObjectToy`'s replicated shape state.
@@ -1129,6 +1131,10 @@ impl AdminToys {
             controller_id: 0,
             body: false,
             camera_sync_id,
+            camera_label: placed.and_then(|toy| match &toy.kind {
+                PlacedKind::Camera { label, .. } => Some(label.clone()),
+                _ => None,
+            }),
         };
         // The server-side collision body (`SetPrimitive`/`SetCollider`/the prefab's colliders).
         if let Some(physics) = physics {
@@ -1447,7 +1453,14 @@ impl AdminToys {
                     .body_placements_with_metadata(file, "toy:CapybaraToy", net_id, net_id)
                     .unwrap_or_default()
             }
-            ToyKind::SportTarget | ToyKind::DboyTarget | ToyKind::BinaryTarget => {
+            ToyKind::SportTarget
+            | ToyKind::DboyTarget
+            | ToyKind::BinaryTarget
+            | ToyKind::EzArmCamera
+            | ToyKind::EzCamera
+            | ToyKind::HczCamera
+            | ToyKind::LczCamera
+            | ToyKind::SzCamera => {
                 let Some(file) = &self.colliders else {
                     return Vec::new();
                 };
@@ -2289,6 +2302,18 @@ impl AdminToys {
         self.toys.keys().copied().collect()
     }
 
+    /// `Scp079InteractableBase.SyncId` of a camera toy.
+    pub fn camera_sync_id(&self, net_id: u32) -> Option<u16> {
+        let toy = self.toys.get(&net_id)?;
+        toy.kind.is_camera().then_some(toy.camera_sync_id)
+    }
+
+    /// `Scp079CameraToy.NetworkRoom`, by the room's `MainCoords`.
+    pub fn set_camera_room(&self, net_id: u32, room: [i8; 3], world: &mut World) -> bool {
+        self.camera_sync_id(net_id).is_some()
+            && self.set_var(net_id, "Room", json!(room.to_vec()), world)
+    }
+
     /// Every spawned camera toy: its net id, claimed SyncId, label and axis constraints.
     pub fn camera_toys(&self) -> Vec<CameraToyInfo> {
         let mut out = Vec::new();
@@ -2300,11 +2325,10 @@ impl AdminToys {
                 continue;
             };
             let settings = &template.template.behaviours[template.component].settings;
-            let label = settings
-                .get("Label")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
+            let label = toy.camera_label.clone().unwrap_or_else(|| {
+                let own = settings.get("Label").and_then(Value::as_str);
+                own.unwrap_or_default().to_owned()
+            });
             let constraint = |key: &str| {
                 let v = settings.get(key);
                 (

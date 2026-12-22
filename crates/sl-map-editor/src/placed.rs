@@ -40,6 +40,12 @@ pub enum PlacedKind {
     Capybara {
         collisions: bool,
     },
+    /// A camera SCP-079 can switch to.
+    Camera {
+        /// ProjectMER's `CameraType`, 0 to 4.
+        variant: i32,
+        label: String,
+    },
     SportTarget,
     DboyTarget,
     BinaryTarget,

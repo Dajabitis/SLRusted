@@ -8,8 +8,9 @@ Writes colliders.json:
   terrains          TerrainCollider heightmaps: resolution, scale and heights (int16, base64)
   prefabs           by "room:<mapgen room key>", "connector:<prefab name>", "structure:<prefab
                     name>" (the structure distributor's spawnables), "elevator:<prefab name>"
-                    (elevator chambers) and "door:<asset id>" (door prefabs that can be spawned
-                    on their own; their root's scale is included): the colliders of the prefab, in prefab root space
+                    (elevator chambers), "toy:<prefab name>" (admin toys), "door:<asset id>" and
+                    "tesla:<asset id>" (doors and tesla gates that can be spawned on their
+                    own; their root's scale is included): the colliders of the prefab, in prefab root space
 
 A collider has its layer, whether it is a trigger (Unity's queries hit triggers by default), the
 matrix from its GameObject to the prefab root (3x4, rows), its shape, and the path and source key
@@ -534,6 +535,11 @@ def extract_colliders(ex, schema: dict) -> dict:
         "sportTargetPrefab",
         "dboyTargetPrefab",
         "binaryTargetPrefab",
+        "LczCameraToy",
+        "HczCameraToy",
+        "EzCameraToy",
+        "EzArmCameraToy",
+        "SzCameraToy",
     }
     # 15.0 moved the toy prefabs from sharedassets1.assets to resources.assets.
     for sf, obj, _ in ex.monobehaviours(
@@ -548,7 +554,7 @@ def extract_colliders(ex, schema: dict) -> dict:
         key = f"toy:{go.m_Name}"
         if key not in prefabs:
             prefabs[key] = collector.prefab(go)
-    # The doors a client can be told to spawn outside the generated facility.
+    # The doors and tesla gates a client can be told to spawn outside the generated facility.
     door_script = "Interactables.Interobjects.DoorUtils.DoorVariant"
     door_scripts = {door_script} | _subclasses(schema, door_script)
     for _, obj, _ in ex.monobehaviours(ex.load("resources.assets"), {"Mirror.NetworkIdentity"}):
@@ -563,10 +569,11 @@ def extract_colliders(ex, schema: dict) -> dict:
             for reader in (c.component.deref() for c in go.m_Component)
             if reader.type.name == "MonoBehaviour"
         }
-        if scripts & door_scripts:
+        kind = "door" if scripts & door_scripts else "tesla" if "TeslaGate" in scripts else None
+        if kind:
             asset_id = ex.typetree(obj, "Mirror.NetworkIdentity")["_assetId"]
             if asset_id:
-                prefabs[f"door:{asset_id}"] = collector.prefab(go)
+                prefabs[f"{kind}:{asset_id}"] = collector.prefab(go)
     primitive_meshes = _builtin_primitive_meshes(ex, collector)
     primitive_meshes.update(_authored_primitive_meshes(ex, collector, schema, primitive_meshes))
     return {

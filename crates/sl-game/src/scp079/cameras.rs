@@ -329,6 +329,12 @@ impl Cameras {
         });
     }
 
+    pub fn move_toy(&mut self, id: u16, position: Vec3) {
+        if let Some(toy) = self.toys.iter_mut().find(|t| t.id == id) {
+            toy.position = position;
+        }
+    }
+
     /// `Scp079InteractableBase.OnDestroy` of a destroyed toy.
     pub fn remove_toy(&mut self, id: u16) {
         self.toys.retain(|t| t.id != id);

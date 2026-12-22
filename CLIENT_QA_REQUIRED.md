@@ -19,6 +19,9 @@
    walked through without rubber-banding. Repeat with `requiredpermissions Checkpoints`, with and
    without the card, and drag one with `mp position grab`. Also walk through an opened garage door of
    the facility.
+9. `mp create Scp079Camera`: as SCP-079, find it on the map, switch to it, then have it deleted.
+   `mp create Generator`: unlock, open and engage it. `mp create TeslaGate`: it idles, shocks and kills;
+   repeat after moving it. All three are solid without rubber-banding.
 
 ## Alpha 5 PB1 · follow-up to 604e4f70 (17 December 2026)
 

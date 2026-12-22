@@ -1422,6 +1422,24 @@ impl Scp079 {
         out
     }
 
+    /// The current camera was destroyed: SCP-079 falls back to the default one. The game keeps the
+    /// destroyed camera and leaves the player stuck.
+    pub fn leave_camera(&mut self, p: &Params, default: u16) -> Vec<Action> {
+        self.camera = default;
+        let mut w = NetworkWriter::new();
+        w.write_u8(switch_state::NONE)
+            .write_u16(default)
+            .write_u8(hud::NONE);
+        vec![
+            Action::CameraChanged,
+            Action::Rpc {
+                index: p.camera,
+                payload: w.into_bytes(),
+                to: Recipients::All,
+            },
+        ]
+    }
+
     /// `Scp079CameraRotationSync.ServerProcessCmd`: the axes of the current camera.
     pub fn cmd_rotation(
         &mut self,

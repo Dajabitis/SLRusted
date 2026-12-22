@@ -139,6 +139,17 @@ impl TeslaGates {
         Ok(())
     }
 
+    pub fn remove(&mut self, id: u32) {
+        if let Some(removed) = self.index.remove(&id) {
+            self.gates.remove(removed);
+            for slot in self.index.values_mut().filter(|slot| **slot > removed) {
+                *slot -= 1;
+            }
+            self.behaviours.remove(&id);
+            self.templates.remove(&id);
+        }
+    }
+
     pub fn handles(&self, id: u32) -> bool {
         self.index.contains_key(&id)
     }

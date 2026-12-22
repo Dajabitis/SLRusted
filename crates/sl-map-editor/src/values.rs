@@ -32,6 +32,10 @@ pub const LIGHT_SHAPES: &[(&str, i32)] = &[("Cone", 0), ("Pyramid", 1), ("Box", 
 /// ProjectMER's `TargetType`.
 pub const TARGET_TYPES: &[(&str, i32)] = &[("Sport", 0), ("ClassD", 1), ("Binary", 2)];
 
+/// ProjectMER's `CameraType`.
+pub const CAMERA_TYPES: &[(&str, i32)] =
+    &[("Lcz", 0), ("Hcz", 1), ("Ez", 2), ("EzArm", 3), ("Sz", 4)];
+
 /// ProjectMER's `DoorType`, each value once.
 pub const DOOR_TYPES: &[(&str, i32)] = &[
     ("Lcz", 0),

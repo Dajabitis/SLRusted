@@ -120,6 +120,8 @@ pub enum Content {
         locked: bool,
     },
     Door(DoorSpec),
+    Tesla(TeslaSpec),
+    Generator(GeneratorSpec),
 }
 
 /// A door as a map describes it.
@@ -133,6 +135,54 @@ pub struct DoorSpec {
     pub permissions: u16,
     /// Every permission is needed, not just one.
     pub require_all: bool,
+}
+
+/// A tesla gate as a map describes it. Below zero is the game's own value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TeslaSpec {
+    pub trigger_range: f32,
+    pub idle_range: f32,
+    pub windup_time: f32,
+    pub cooldown_time: f32,
+}
+
+impl Default for TeslaSpec {
+    fn default() -> Self {
+        Self {
+            trigger_range: -1.0,
+            idle_range: -1.0,
+            windup_time: -1.0,
+            cooldown_time: -1.0,
+        }
+    }
+}
+
+/// An SCP-079 generator as a map describes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeneratorSpec {
+    /// Seconds.
+    pub activation_time: f32,
+    pub deactivation_time: f32,
+    pub open: bool,
+    pub unlocked: bool,
+    pub engaged: bool,
+    pub activating: bool,
+    /// `DoorPermissionFlags`.
+    pub permissions: u16,
+}
+
+impl Default for GeneratorSpec {
+    fn default() -> Self {
+        Self {
+            activation_time: 125.0,
+            deactivation_time: 125.0,
+            open: false,
+            unlocked: false,
+            engaged: false,
+            activating: false,
+            permissions: 256,
+        }
+    }
 }
 
 /// One object to spawn, in world space.

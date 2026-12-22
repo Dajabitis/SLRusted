@@ -79,6 +79,25 @@ const DOOR: &[Field] = &[
     field("required_permissions", Kind::Permissions, "None"),
     field("require_all", Kind::Bool, "true"),
 ];
+const CAMERA: &[Field] = &[
+    field("camera_type", Kind::Enum(values::CAMERA_TYPES), "Lcz"),
+    field("label", Kind::Text, "CustomCamera"),
+];
+const GENERATOR: &[Field] = &[
+    field("total_activation_time", Kind::Float, "125"),
+    field("total_deactivation_time", Kind::Float, "125"),
+    field("is_open", Kind::Bool, "false"),
+    field("is_unlocked", Kind::Bool, "false"),
+    field("engaged", Kind::Bool, "false"),
+    field("activating", Kind::Bool, "false"),
+    field("required_permissions", Kind::Permissions, "ArmoryLevelTwo"),
+];
+const TESLA: &[Field] = &[
+    field("trigger_range", Kind::Float, "-1"),
+    field("idle_range", Kind::Float, "-1"),
+    field("windup_time", Kind::Float, "-1"),
+    field("cooldown_time", Kind::Float, "-1"),
+];
 const TARGET: &[Field] = &[field(
     "target_type",
     Kind::Enum(values::TARGET_TYPES),
@@ -113,6 +132,9 @@ pub fn of(section: &str) -> &'static [Field] {
         "texts" => TEXT,
         "interactables" => INTERACTABLE,
         "shooting_targets" => TARGET,
+        "scp079_cameras" => CAMERA,
+        "generators" => GENERATOR,
+        "tesla_gates" => TESLA,
         "item_spawnpoints" => ITEMS,
         "player_spawnpoints" => SPAWN,
         "teleports" => TELEPORT,

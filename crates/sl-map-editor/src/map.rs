@@ -2,12 +2,12 @@
 
 use super::values;
 use super::yaml::Yaml;
-use super::{Content, DoorSpec, TEXT_SIZE, target};
+use super::{Content, DoorSpec, GeneratorSpec, TEXT_SIZE, TeslaSpec, target};
 use crate::math::Vec3;
 use crate::placed::PlacedKind;
 
 /// The sections this server spawns, in ProjectMER's spawn order.
-pub const SECTIONS: [&str; 12] = [
+pub const SECTIONS: [&str; 15] = [
     "primitives",
     "lights",
     "doors",
@@ -16,14 +16,17 @@ pub const SECTIONS: [&str; 12] = [
     "capybaras",
     "texts",
     "interactables",
+    "scp079_cameras",
     "shooting_targets",
     "waypoints",
+    "generators",
+    "tesla_gates",
     "schematics",
     "teleports",
 ];
 
 /// The section and default properties of an object type `mp create` accepts.
-pub const CREATABLE: [(&str, &str); 11] = [
+pub const CREATABLE: [(&str, &str); 14] = [
     ("Primitive", "primitives"),
     ("Light", "lights"),
     ("Door", "doors"),
@@ -35,6 +38,9 @@ pub const CREATABLE: [(&str, &str); 11] = [
     ("Teleport", "teleports"),
     ("Interactable", "interactables"),
     ("Waypoint", "waypoints"),
+    ("Scp079Camera", "scp079_cameras"),
+    ("Generator", "generators"),
+    ("TeslaGate", "tesla_gates"),
 ];
 
 /// Where an object goes in every room it matches.
@@ -136,6 +142,10 @@ pub fn object(section: &str, entry: &Yaml) -> Result<(Anchor, Body), String> {
         },
         "capybaras" => PlacedKind::Capybara { collisions: true },
         "shooting_targets" => target(read!("target_type", choice(values::TARGET_TYPES), 1)),
+        "scp079_cameras" => PlacedKind::Camera {
+            variant: read!("camera_type", choice(values::CAMERA_TYPES), 0),
+            label: text("label").unwrap_or("CustomCamera").to_owned(),
+        },
         "waypoints" => PlacedKind::Waypoint {
             priority: 0.0,
             visualize: true,
@@ -149,6 +159,41 @@ pub fn object(section: &str, entry: &Yaml) -> Result<(Anchor, Body), String> {
                 require_all: read!("require_all", values::boolean, true),
             };
             return Ok((anchor, Body::Object(Content::Door(door))));
+        }
+        "tesla_gates" => {
+            let default = TeslaSpec::default();
+            let tesla = TeslaSpec {
+                trigger_range: read!("trigger_range", values::number, default.trigger_range),
+                idle_range: read!("idle_range", values::number, default.idle_range),
+                windup_time: read!("windup_time", values::number, default.windup_time),
+                cooldown_time: read!("cooldown_time", values::number, default.cooldown_time),
+            };
+            return Ok((anchor, Body::Object(Content::Tesla(tesla))));
+        }
+        "generators" => {
+            let default = GeneratorSpec::default();
+            let generator = GeneratorSpec {
+                activation_time: read!(
+                    "total_activation_time",
+                    values::number,
+                    default.activation_time
+                ),
+                deactivation_time: read!(
+                    "total_deactivation_time",
+                    values::number,
+                    default.deactivation_time
+                ),
+                open: read!("is_open", values::boolean, false),
+                unlocked: read!("is_unlocked", values::boolean, false),
+                engaged: read!("engaged", values::boolean, false),
+                activating: read!("activating", values::boolean, false),
+                permissions: read!(
+                    "required_permissions",
+                    values::door_permissions,
+                    default.permissions
+                ),
+            };
+            return Ok((anchor, Body::Object(Content::Generator(generator))));
         }
         "item_spawnpoints" => {
             let mut items = Vec::new();
@@ -286,6 +331,41 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn cameras_generators_and_tesla_gates_read_their_properties() {
+        let content = |section: &str, text: &str| match object(section, &Yaml::parse(text).unwrap())
+        {
+            Ok((_, Body::Object(content))) => content,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            content("scp079_cameras", "camera_type: EzArm\nlabel: Vault\n"),
+            Content::Toy(PlacedKind::Camera {
+                variant: 3,
+                label: "Vault".into()
+            })
+        );
+        assert_eq!(
+            content(
+                "generators",
+                "total_activation_time: 30\nis_unlocked: true\nrequired_permissions: None\n"
+            ),
+            Content::Generator(GeneratorSpec {
+                activation_time: 30.0,
+                unlocked: true,
+                permissions: 0,
+                ..GeneratorSpec::default()
+            })
+        );
+        assert_eq!(
+            content("tesla_gates", "trigger_range: 2.5\n"),
+            Content::Tesla(TeslaSpec {
+                trigger_range: 2.5,
+                ..TeslaSpec::default()
+            })
+        );
     }
 
     #[test]
