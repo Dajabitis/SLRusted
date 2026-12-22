@@ -28,6 +28,12 @@ const PRIMITIVE_BLOCK: i32 = 1;
 const SOLID_AND_VISIBLE: u8 = 3;
 /// The thickness of the game's `Triangle90Solid` mesh, given to the other solid shapes too.
 const THICKNESS: f64 = 0.05;
+/// How far shapes reach over their edges, so that no light shows between neighbours.
+const OVERLAP: f64 = 0.0005;
+/// About how far the sharp corners of a narrow triangle may reach out for it.
+const LONGEST_TIP: f64 = 0.002;
+/// The right angle of the game's `Triangle90` meshes is this much too far in, for its width.
+const RIGHT_ANGLE_GAP: f64 = 0.0005;
 /// The thickness of its `TriangleSolid` mesh.
 const TRIANGLE_THICKNESS: f64 = 0.025;
 
@@ -381,6 +387,16 @@ struct File {
     blocks: Vec<Block>,
 }
 
+/// How far a triangle with these sides reaches over its edges. Where shapes overlap a transparent
+/// colour would show twice, so those only meet.
+fn overlap(shortest: f64, longest: f64, color: Color) -> f64 {
+    if color[3] < 1.0 {
+        0.0
+    } else {
+        OVERLAP.min(LONGEST_TIP / 2.0 * shortest / longest)
+    }
+}
+
 struct Writer {
     solid: bool,
     blocks: Vec<Block>,
@@ -437,6 +453,8 @@ impl Writer {
         let front = cross(right, up);
         let front = front.map(|c| c / length(front));
         let center = middle(p, q);
+        let edge = 2.0 * overlap(1.0, 1.0, color);
+        let (width, height) = (width + edge, height + edge);
         if self.solid {
             // The front face stays where the mesh has it.
             let center = along(center, front, -THICKNESS / 2.0);
@@ -476,7 +494,12 @@ impl Writer {
                 } else {
                     ("Triangle", 1.0)
                 };
-                let center = middle(foot, apex);
+                // Grown around the centre of its inscribed circle, every side moves out alike.
+                let radius = double_area / (edge(0) + edge(1) + edge(2));
+                let grown = 1.0 + overlap(width.min(height), edge(longest), color) / radius;
+                let inner = along(foot, up, radius);
+                let center = along(inner, sub(middle(foot, apex), inner), grown);
+                let (width, height) = (width * grown, height * grown);
                 self.block(shape, center, axes, [width, height, depth], color);
                 return true;
             }
@@ -509,13 +532,27 @@ impl Writer {
         // The game's `Triangle90` mesh has its right angle at (0, -1, 0), a leg up to its pivot,
         // a leg to -x, and faces +z.
         let up = up.map(|c| c / height);
+        let right = cross(up, front);
+        // The legs move out by `edge`, the slope by as much, and the leg up also over the gap.
+        let edge = overlap(height.min(width), height.hypot(width), color);
+        let gap = if edge > 0.0 {
+            RIGHT_ANGLE_GAP * width
+        } else {
+            0.0
+        };
+        let grown = 1.0
+            + edge * height.hypot(width) / (width * height)
+            + (edge + gap) / width
+            + edge / height;
+        let corner = along(along(corner, right, edge + gap), up, -edge);
+        let (width, height) = (width * grown, height * grown);
+        let top = along(corner, up, height);
         let shape = if self.solid {
             "Triangle90Solid"
         } else {
             "Triangle90"
         };
-        let axes = [cross(up, front), up, front];
-        self.block(shape, a, axes, [width, height, 1.0], color);
+        self.block(shape, top, [right, up, front], [width, height, 1.0], color);
         true
     }
 
@@ -604,7 +641,7 @@ mod tests {
                         [0.5, -0.5, 0.0],
                     ],
                     7 | 8 => &[[0.5, -0.5, 0.0], [0.0, 0.5, 0.0], [-0.5, -0.5, 0.0]],
-                    9 | 10 => &[[0.0, -1.0, 0.0], [0.0; 3], [-1.0, -1.0, 0.0]],
+                    9 | 10 => &[[-0.0005, -1.0, 0.0], [0.0, 0.0001, 0.0], [-1.0, -1.0, 0.0]],
                     other => panic!("shape {other}"),
                 };
                 let transform = Transform::new(p.position, p.rotation, p.scale);
@@ -644,10 +681,29 @@ mod tests {
         let parts = placed(&import(&obj, "", options).unwrap());
         let expected = area(face);
         let front = expected.map(|c| c / length(expected));
-        let total = parts
-            .iter()
-            .fold([0.0; 3], |sum, p| along(sum, area(&p.corners), 1.0));
-        assert!(length(sub(total, expected)) < 1e-4, "{face:?}: {total:?}");
+        // Every point of the face is behind a part, seams and edges included.
+        let corners: Vec<usize> = (0..face.len()).collect();
+        for [a, b, c] in triangulate(&corners, face) {
+            for (i, j) in (0..=40).flat_map(|i| (0..=40 - i).map(move |j| (i, j))) {
+                let (u, v) = (f64::from(i) / 40.0, f64::from(j) / 40.0);
+                let point = along(
+                    along(face[a], sub(face[b], face[a]), u),
+                    sub(face[c], face[a]),
+                    v,
+                );
+                let covered = parts.iter().any(|part| {
+                    let n = part.corners.len();
+                    (0..n).all(|k| {
+                        let edge = [part.corners[k], part.corners[(k + 1) % n], point];
+                        dot(normal(edge), front) > 0.0
+                    })
+                });
+                assert!(covered, "{face:?}: a gap at {point:?}");
+            }
+        }
+        // Nothing reaches out of it by more than the overlap.
+        let extra = parts.iter().map(|p| length(area(&p.corners))).sum::<f64>() - length(expected);
+        assert!((0.0..0.03).contains(&extra), "{face:?}: {extra}");
         for part in &parts {
             assert!(
                 dot(area(&part.corners), front) > 0.0,
@@ -674,13 +730,6 @@ mod tests {
             for solid in [false, true] {
                 let parts = check_face(&face, Options { solid, ..OPTIONS });
                 assert_eq!(shapes(&parts), if solid { [10, 10] } else { [9, 9] });
-                for corner in parts.iter().flat_map(|p| &p.corners) {
-                    // Inside: the three triangles it makes with the edges fill the face.
-                    let around: f64 = (0..3)
-                        .map(|i| length(area(&[*corner, face[i], face[(i + 1) % 3]])))
-                        .sum();
-                    assert!((around - length(area(&face))).abs() < 1e-4, "{face:?}");
-                }
             }
         }
     }
@@ -724,9 +773,6 @@ mod tests {
             let mut face = l;
             face.rotate_left(start);
             let parts = check_face(&face, OPTIONS);
-            // Nothing overlaps, so the plain areas add up too.
-            let sum: f64 = parts.iter().map(|p| length(area(&p.corners))).sum();
-            assert!((sum - 4.0).abs() < 1e-4);
             for part in parts {
                 let n = part.corners.len() as f64;
                 let center = part
@@ -770,7 +816,8 @@ mod tests {
             assert_eq!(shapes(&parts), [if solid { 3 } else { 5 }; 6]);
             for part in parts {
                 let out = area(&part.corners);
-                assert!((length(out) - 1.0).abs() < 1e-5);
+                assert!((length(out) - 1.0).abs() < 0.01);
+                let out = out.map(|c| c / length(out));
                 for corner in part.corners {
                     assert!((dot(corner, out) - 0.5).abs() < 1e-5, "{corner:?} {out:?}");
                 }
@@ -797,6 +844,19 @@ mod tests {
         // Linear 0.5 is sRGB 188.
         let mtl = "# Blender 5.3.1 MTL File: 'None'\nnewmtl Glass\nKd 0.5 0 1\nd 0.4\n";
         assert_eq!(color(mtl), [188, 0, 255, 102]);
+    }
+
+    #[test]
+    fn narrow_and_transparent_shapes_stay_in_place() {
+        let reach = |mtl: &str, x: f64| {
+            let obj = format!("v 0 0 0\nv {x} 0 0\nv 0 0.002 0\nusemtl M\nf 1 2 3\n");
+            let parts = placed(&import(&obj, mtl, OPTIONS).unwrap());
+            let corners = parts.iter().flat_map(|p| &p.corners);
+            corners.map(|c| c[0] - x).fold(f64::MIN, f64::max)
+        };
+        assert!((1e-4..0.004).contains(&reach("", 2.0)));
+        // The game's mesh itself is 0.01% too long.
+        assert!(reach("newmtl M\nd 0.5\n", 2.0).abs() < 3e-4);
     }
 
     #[test]
