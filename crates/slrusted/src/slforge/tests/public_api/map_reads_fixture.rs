@@ -38,8 +38,7 @@ fn read_all<T: Copy + Default>(read: CopyRows<T>, token: *mut ()) -> Vec<T> {
 #[ignore = "requires pinned offline data and exact installed Greenfield managed component"]
 fn native_map_readers_use_real_greenfield_owner_scope() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
-    let (mut game, pickup_net_id) =
-        Harness::with_map_options(false);
+    let (mut game, pickup_net_id) = Harness::with_map_options(false);
     let context = game.runtime.game_api.as_ref().unwrap();
     let token = TOKENS.with(|tokens| {
         let tokens = tokens.borrow();
@@ -97,9 +96,17 @@ fn native_map_readers_use_real_greenfield_owner_scope() {
 
     Runtime::with_published_command_api(
         game.runtime.game_api.as_ref(),
-        &mut game.session, &mut game.world, &mut game.doors, &mut game.server, &game.players, game.now,
+        &mut game.session,
+        &mut game.world,
+        &mut game.doors,
+        &mut game.server,
+        &game.players,
+        game.now,
         |published| {
-            assert!(published, "real owner-command graph must publish its read context");
+            assert!(
+                published,
+                "real owner-command graph must publish its read context"
+            );
             // Publication by itself is insufficient; no callback admission is live yet.
             rejected(rooms, token, &mut outside_room);
             callbacks.with_call(|| {
@@ -126,7 +133,7 @@ fn native_map_readers_use_real_greenfield_owner_scope() {
                 println!("NATIVE_MAP_OWNER_READ rooms={room_count} doors={count_doors} pickups={} world={world_id}",
                     pickup_results.len());
             }).expect("real Greenfield owner callback admission");
-        }
+        },
     );
 
     rejected(rooms, token, &mut outside_room);

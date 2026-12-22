@@ -52,7 +52,6 @@ fn installed_tick_interest_changes_during_real_heal() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_CUSTOM_EFFECT_TICK_NAMED_CASE").unwrap();
     let (change, watches_tick, flag) = match case.as_str() {
-
         "green-add" => ("add", true, Some("1")),
         "green-dispose" => ("dispose", false, Some("1")),
         "green-idle" => ("idle", false, Some("1")),

@@ -565,7 +565,12 @@ impl State {
         }
     }
 
-    pub(super) fn set_plugin_magazine(&mut self, template: &Template, serial: u16, ammo: i32) -> Option<Effect> {
+    pub(super) fn set_plugin_magazine(
+        &mut self,
+        template: &Template,
+        serial: u16,
+        ammo: i32,
+    ) -> Option<Effect> {
         if !self.magazine_inserted() {
             return None;
         }

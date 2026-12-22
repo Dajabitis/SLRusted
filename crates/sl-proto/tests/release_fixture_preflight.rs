@@ -62,12 +62,17 @@ fn check_game_version(value: &serde_json::Value) -> Result<(), &'static str> {
 
 fn check_runtime_schema(value: serde_json::Value) -> Result<(), String> {
     check_game_version(&value).map_err(str::to_owned)?;
-    if value.get("complete_runtime").is_some_and(|v| v.as_bool() != Some(true)) {
+    if value
+        .get("complete_runtime")
+        .is_some_and(|v| v.as_bool() != Some(true))
+    {
         return Err("scoped or invalid complete_runtime marker on runtime schema".into());
     }
     let schema: sl_proto::schema::Schema =
         serde_json::from_value(value).map_err(|e| format!("invalid runtime schema: {e}"))?;
-    if schema.messages.is_empty() || schema.behaviours.is_empty() || schema.writers.is_empty()
+    if schema.messages.is_empty()
+        || schema.behaviours.is_empty()
+        || schema.writers.is_empty()
         || schema.generated_writers.is_empty()
     {
         return Err("empty required runtime schema section".into());
@@ -139,10 +144,7 @@ fn strict_release_workspace_fixtures() {
         std::fs::canonicalize(&data).expect("release data does not exist"),
         "SLRUSTED_TEST_DATA must match the workspace data directory"
     );
-    for (variable, suffix) in [
-        ("SLFORGE_NETHOST", ""),
-        ("SLFORGE_GAMEPLAY_HOST", ""),
-    ] {
+    for (variable, suffix) in [("SLFORGE_NETHOST", ""), ("SLFORGE_GAMEPLAY_HOST", "")] {
         let value = std::env::var_os(variable)
             .map(PathBuf::from)
             .unwrap_or_else(|| panic!("{variable} must be configured for release checks"));
@@ -208,12 +210,16 @@ fn scoped_or_incomplete_data_is_not_a_release_schema() {
         "writers":{"Sample":"WriteSample"}, "generated_writers":{"Sample":[]}
     });
     assert!(check_runtime_schema(valid.clone()).is_ok());
-    for key in ["messages","behaviours","writers","generated_writers"] {
+    for key in ["messages", "behaviours", "writers", "generated_writers"] {
         let mut missing = valid.clone();
         missing.as_object_mut().unwrap().remove(key);
         assert!(check_runtime_schema(missing).is_err(), "{key}");
         let mut empty = valid.clone();
-        empty[key] = if valid[key].is_array() { json!([]) } else { json!({}) };
+        empty[key] = if valid[key].is_array() {
+            json!([])
+        } else {
+            json!({})
+        };
         assert!(check_runtime_schema(empty).is_err(), "{key}");
     }
     for marker in [json!(false), json!("true"), json!(null)] {

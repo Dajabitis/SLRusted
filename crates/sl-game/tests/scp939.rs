@@ -1072,8 +1072,14 @@ fn lunge_acknowledges_only_accepted_damage() {
     for (reject, nonlethal, mixed, expected_size) in profiles {
         let mut f = fixture().expect("strict SCP-939 fixture");
         if nonlethal {
-            assert!(f.session.set_max_health(2, 300.0, &f.players, &mut f.server, 0.6));
-            assert!(f.session.set_health(2, 300.0, &f.players, &mut f.server, 0.6));
+            assert!(
+                f.session
+                    .set_max_health(2, 300.0, &f.players, &mut f.server, 0.6)
+            );
+            assert!(
+                f.session
+                    .set_health(2, 300.0, &f.players, &mut f.server, 0.6)
+            );
         }
         if mixed {
             f.server.on_connected(3, 0.6);

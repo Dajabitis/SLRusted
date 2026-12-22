@@ -7,8 +7,8 @@ use std::time::Instant;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::Serialize;
 use sl_telemetry::schema::{
-    GameplaySection, PhysicsSection, ProfilerRow, ProfilerSection, RuntimeSection,
-    Snapshot, WorkersSection,
+    GameplaySection, PhysicsSection, ProfilerRow, ProfilerSection, RuntimeSection, Snapshot,
+    WorkersSection,
 };
 
 use crate::config::Options;
@@ -1174,7 +1174,10 @@ mod tests {
         let old_memory = app.snapshot().overview.memory.clone();
         assert_eq!(old_cpu, snapshot.overview.cpu);
         assert_eq!(old_memory, snapshot.overview.memory);
-        assert_eq!(app.local.process.as_ref().map(|sample| sample.cpu_percent), Some(87.5));
+        assert_eq!(
+            app.local.process.as_ref().map(|sample| sample.cpu_percent),
+            Some(87.5)
+        );
         assert_eq!(app.snapshot().server.uptime_secs, None);
 
         app.apply(PollResult::Data(Box::new(data(snapshot.clone(), failure))));
@@ -1186,7 +1189,10 @@ mod tests {
         let recovered = failure + std::time::Duration::from_secs(1);
         snapshot.overview.cpu.as_mut().unwrap().process_percent = Some(25.0);
         snapshot.overview.memory.as_mut().unwrap().rss_bytes = Some(2048);
-        app.apply(PollResult::Data(Box::new(data(snapshot.clone(), recovered))));
+        app.apply(PollResult::Data(Box::new(data(
+            snapshot.clone(),
+            recovered,
+        ))));
         assert!(app.last_error.is_none());
         assert_eq!(app.telemetry.received_at, Some(recovered));
         assert_eq!(app.snapshot().overview.cpu, snapshot.overview.cpu);
@@ -1194,8 +1200,14 @@ mod tests {
         assert_eq!(app.snapshot().server.uptime_secs, None);
         assert!(app.snapshot().memory.is_none());
         assert_eq!(app.restarts, 0);
-        assert_eq!(series_values(&app.history.cpu_process), [Some(12.5), None, Some(25.0)]);
-        assert_eq!(series_values(&app.history.rss), [Some(4096.0), None, Some(2048.0)]);
+        assert_eq!(
+            series_values(&app.history.cpu_process),
+            [Some(12.5), None, Some(25.0)]
+        );
+        assert_eq!(
+            series_values(&app.history.rss),
+            [Some(4096.0), None, Some(2048.0)]
+        );
     }
 
     #[test]
@@ -1413,11 +1425,19 @@ mod tests {
         assert_eq!(frame.server.uptime_secs, None);
         assert!(frame.memory.is_none(), "must not fabricate detailed RSS");
         assert_eq!(
-            frame.overview.cpu.as_ref().and_then(|cpu| cpu.process_percent),
+            frame
+                .overview
+                .cpu
+                .as_ref()
+                .and_then(|cpu| cpu.process_percent),
             Some(12.5),
         );
         assert_eq!(
-            frame.overview.memory.as_ref().and_then(|memory| memory.rss_bytes),
+            frame
+                .overview
+                .memory
+                .as_ref()
+                .and_then(|memory| memory.rss_bytes),
             Some(4096),
         );
         assert_eq!(series_values(&app.history.cpu_process), [Some(12.5)]);

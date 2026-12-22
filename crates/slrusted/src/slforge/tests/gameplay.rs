@@ -59,8 +59,7 @@ fn managed_gameplay_round_trip() {
         .on_add_player(&mut world, &mut server, conn, 0.0)
         .unwrap();
     session.on_player_added(conn);
-    let root =
-        PathBuf::from(std::env::var_os("SLFORGE_GAMEPLAY_FIXTURE").expect("fixture root"));
+    let root = PathBuf::from(std::env::var_os("SLFORGE_GAMEPLAY_FIXTURE").expect("fixture root"));
     let scope = ManagedScope {
         plugins: root.join("plugins"),
         dependencies: vec![],
@@ -77,13 +76,18 @@ fn managed_gameplay_round_trip() {
         nethost: std::env::var_os("SLFORGE_NETHOST").expect("nethost").into(),
         plugins: scope.plugins.clone(),
     };
-    let mut runtime =
-        Runtime::start(&settings, vec![scope], &mut server).expect("start runtime");
+    let mut runtime = Runtime::start(&settings, vec![scope], &mut server).expect("start runtime");
     assert!(runtime.greenfield.is_some());
     macro_rules! operator {
         ($command:literal) => {
             assert!(runtime.command_with_game_api(
-                $command, &mut session, &mut world, &mut doors, &mut server, &players, 1.0,
+                $command,
+                &mut session,
+                &mut world,
+                &mut doors,
+                &mut server,
+                &players,
+                1.0,
             ));
         };
     }
@@ -126,7 +130,9 @@ fn managed_gameplay_round_trip() {
         handled: false,
         response: None,
     };
-    let PluginCommandQuery::Sticky(claim) = server.plugin_events().query_plugin_command(&mut attempt) else {
+    let PluginCommandQuery::Sticky(claim) =
+        server.plugin_events().query_plugin_command(&mut attempt)
+    else {
         panic!("managed plugin command did not claim the attempt");
     };
     assert_eq!(claim.execute().unwrap(), "hello world");
@@ -143,7 +149,12 @@ fn managed_gameplay_round_trip() {
         handled: false,
         response: None,
     };
-    assert!(matches!(server.plugin_events().query_plugin_command(&mut after_unload), PluginCommandQuery::NoClaim));
+    assert!(matches!(
+        server
+            .plugin_events()
+            .query_plugin_command(&mut after_unload),
+        PluginCommandQuery::NoClaim
+    ));
     runtime.shutdown();
 }
 
@@ -263,8 +274,7 @@ fn managed_custom_items_round_trip() {
         nethost: std::env::var_os("SLFORGE_NETHOST").expect("nethost").into(),
         plugins: scope.plugins.clone(),
     };
-    let mut runtime =
-        Runtime::start(&settings, vec![scope], &mut server).expect("start runtime");
+    let mut runtime = Runtime::start(&settings, vec![scope], &mut server).expect("start runtime");
     let log_path = root.join("data/custom-items-fixture/ci-log.txt");
     let read_log = |path: &Path| -> Vec<String> {
         std::fs::read_to_string(path)
@@ -408,7 +418,9 @@ fn managed_custom_items_round_trip() {
             handled: false,
             response: None,
         };
-        let PluginCommandQuery::Sticky(claim) = server.plugin_events().query_plugin_command(&mut attempt) else {
+        let PluginCommandQuery::Sticky(claim) =
+            server.plugin_events().query_plugin_command(&mut attempt)
+        else {
             panic!("ci-step command not claimed");
         };
         claim.execute().unwrap();
@@ -706,4 +718,3 @@ fn managed_custom_items_round_trip() {
     assert_eq!(read_log(&log_path), before, "no callbacks after unload");
     runtime.shutdown();
 }
-

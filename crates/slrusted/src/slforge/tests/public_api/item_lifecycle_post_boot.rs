@@ -6,8 +6,14 @@ use std::collections::BTreeMap;
 use std::io::Write;
 
 const WITNESS: &str = "witness.local.item-lifecycle-post";
-const OPERATIONS: [&str; 6] = ["item_use_started", "item_use_activated", "item_use_cancelled",
-    "reload_started", "reload_completed", "reload_cancelled"];
+const OPERATIONS: [&str; 6] = [
+    "item_use_started",
+    "item_use_activated",
+    "item_use_cancelled",
+    "reload_started",
+    "reload_completed",
+    "reload_cancelled",
+];
 type NativeTrace = Arc<Mutex<Vec<String>>>;
 
 fn path(key: &str) -> PathBuf {
@@ -16,7 +22,10 @@ fn path(key: &str) -> PathBuf {
 
 fn assert_trace(log: &Path, rows: &[String]) {
     let log = std::fs::read_to_string(log).expect("actual C# witness trace");
-    assert_eq!(log.lines().collect::<Vec<_>>(), rows.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(
+        log.lines().collect::<Vec<_>>(),
+        rows.iter().map(String::as_str).collect::<Vec<_>>()
+    );
 }
 
 struct Trace {
@@ -36,8 +45,12 @@ impl Trace {
         if self.delivers {
             for raw in &rows {
                 let operation = match raw.split_once(';').unwrap().0 {
-                    "17" => OPERATIONS[0], "18" => OPERATIONS[1], "20" => OPERATIONS[2],
-                    "23" => OPERATIONS[3], "24" => OPERATIONS[4], "25" => OPERATIONS[5],
+                    "17" => OPERATIONS[0],
+                    "18" => OPERATIONS[1],
+                    "20" => OPERATIONS[2],
+                    "23" => OPERATIONS[3],
+                    "24" => OPERATIONS[4],
+                    "25" => OPERATIONS[5],
                     unknown => panic!("unexpected native route {unknown}"),
                 };
                 *expected_cost.entry(operation.to_string()).or_insert(0_u64) += 1;
@@ -47,46 +60,101 @@ impl Trace {
         assert_trace(&self.log, &self.expected_rows);
         let mut observed = BTreeMap::new();
         for row in f.runtime.take_cost_snapshot() {
-            if !OPERATIONS.contains(&row.operation.as_str()) { continue; }
+            if !OPERATIONS.contains(&row.operation.as_str()) {
+                continue;
+            }
             assert_eq!(row.plugin_id, WITNESS, "{label}: wrong generation");
-            assert_eq!((row.rejections, row.dropped_records), (0, 0), "{label}: lost callback cost");
+            assert_eq!(
+                (row.rejections, row.dropped_records),
+                (0, 0),
+                "{label}: lost callback cost"
+            );
             *self.total.entry(row.operation.clone()).or_default() += row.calls;
             assert!(observed.insert(row.operation, row.calls).is_none());
         }
         assert_eq!(observed, expected_cost, "{label}: cost cardinality");
         println!("SCALAR_NATIVE_PHASE {label}");
-        for raw in rows { println!("SCALAR_NATIVE {raw}"); }
+        for raw in rows {
+            println!("SCALAR_NATIVE {raw}");
+        }
         f.tick(0.0);
-        assert!(self.native.lock().unwrap().is_empty(), "{label}: duplicate on redrain");
+        assert!(
+            self.native.lock().unwrap().is_empty(),
+            "{label}: duplicate on redrain"
+        );
         assert_trace(&self.log, &self.expected_rows);
-        assert!(!f.runtime.take_cost_snapshot().iter().any(|row| OPERATIONS.contains(&row.operation.as_str())),
-                "{label}: duplicate charge on redrain");
+        assert!(
+            !f.runtime
+                .take_cost_snapshot()
+                .iter()
+                .any(|row| OPERATIONS.contains(&row.operation.as_str())),
+            "{label}: duplicate charge on redrain"
+        );
     }
 }
 
 fn role_and_hurt(f: &mut Harness, owner: i32) {
-    f.session.set_role(owner, role::CLASS_D, &f.players, &mut f.world, &mut f.server,
-        f.now, &mut rand::thread_rng());
+    f.session.set_role(
+        owner,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now,
+        &mut rand::thread_rng(),
+    );
     f.tick(0.01);
-    f.session.deal_damage(owner, DamageHandler {
-        attacker: Some(Attacker { net_id: 0, player_id: 0, nickname: "fixture".into(), role: 0, unit_name_id: 0 }),
-        damage: 80.0, kind: Kind::Scp { translation: 16 },
-    }, None, &f.players, &mut f.world, &mut f.server, f.now);
+    f.session.deal_damage(
+        owner,
+        DamageHandler {
+            attacker: Some(Attacker {
+                net_id: 0,
+                player_id: 0,
+                nickname: "fixture".into(),
+                role: 0,
+                unit_name_id: 0,
+            }),
+            damage: 80.0,
+            kind: Kind::Scp { translation: 16 },
+        },
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now,
+    );
     assert_eq!(f.session.health(owner).unwrap().health, 20.0);
 }
 
 fn equip(f: &mut Harness, owner: i32, kind: i32) -> u16 {
     let inv = f.session.inventories_mut().unwrap();
-    let serial = inv.give(owner, kind, 1, &f.players, &mut f.world, &mut f.server, f.now).unwrap();
-    inv.select_serial(owner, serial, &f.players, &mut f.world).unwrap();
-    assert_eq!(f.session.inventories().unwrap().current(owner), Some((serial, kind)));
+    let serial = inv
+        .give(
+            owner,
+            kind,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            f.now,
+        )
+        .unwrap();
+    inv.select_serial(owner, serial, &f.players, &mut f.world)
+        .unwrap();
+    assert_eq!(
+        f.session.inventories().unwrap().current(owner),
+        Some((serial, kind))
+    );
     serial
 }
 
 fn medicine(f: &mut Harness, owner: i32, serial: u16, start: bool) {
     let mut w = mirror_proto::NetworkWriter::new();
     w.write_u8(u8::from(!start)).write_u16(serial);
-    assert!(f.session.on_usable(owner, w.as_bytes(), &mut f.server, f.now));
+    assert!(
+        f.session
+            .on_usable(owner, w.as_bytes(), &mut f.server, f.now)
+    );
 }
 
 fn reloader(f: &mut Harness, serial: u16, module: u8, action: u8) {
@@ -98,13 +166,18 @@ fn reloader(f: &mut Harness, serial: u16, module: u8, action: u8) {
 fn ammo(f: &Harness, serial: u16) -> (i32, u16, bool) {
     let inv = f.session.inventories().unwrap();
     let firearm = inv.firearms.get(serial).unwrap();
-    (firearm.magazine_ammo() + firearm.chambered(), inv.reserve_ammo(PLAYER, item::AMMO_12GAUGE),
-     firearm.busy())
+    (
+        firearm.magazine_ammo() + firearm.chambered(),
+        inv.reserve_ammo(PLAYER, item::AMMO_12GAUGE),
+        firearm.busy(),
+    )
 }
 
 fn settle(f: &mut Harness, serial: u16, step: &str) {
     for _ in 0..1200 {
-        if !ammo(f, serial).2 { return; }
+        if !ammo(f, serial).2 {
+            return;
+        }
         f.tick(0.02);
     }
     panic!("{step}: stock inventory reload never settled");
@@ -117,7 +190,9 @@ fn settle_cancelled(f: &mut Harness, serial: u16, expected: (i32, u16), step: &s
     for _ in 0..1200 {
         let (loaded, reserve, busy) = ammo(f, serial);
         assert_eq!((loaded, reserve), expected, "{step}: transfer after STOP");
-        if !busy && f.now >= cooldown_end { return; }
+        if !busy && f.now >= cooldown_end {
+            return;
+        }
         f.tick(0.02);
     }
     panic!("{step}: cancelled end animation never settled");
@@ -135,26 +210,54 @@ fn actor(f: &Harness, conn: i32) -> String {
 fn installed_stock_item_lifecycle_post_cohort() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_ITEM_LIFECYCLE_CASE").expect("explicit case");
-    assert_eq!(std::env::var("SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST").ok().as_deref(),
-        matches!(case.as_str(), "green" | "green-idle" | "green-scp914").then_some("1"));
-    assert_eq!(std::env::var("SLFORGE_PRIVATE_SCP914_POST").ok().as_deref(), (case == "green-scp914").then_some("1"));
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST")
+            .ok()
+            .as_deref(),
+        matches!(case.as_str(), "green" | "green-idle" | "green-scp914").then_some("1")
+    );
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_SCP914_POST").ok().as_deref(),
+        (case == "green-scp914").then_some("1")
+    );
     let log = path("SLFORGE_ITEM_LIFECYCLE_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    assert!(matches!(case.as_str(), "green" | "green-idle" | "green-scp914" | "green-off"), "unknown installed case {case}");
+    assert!(
+        matches!(
+            case.as_str(),
+            "green" | "green-idle" | "green-scp914" | "green-off"
+        ),
+        "unknown installed case {case}"
+    );
     let costs_path = path("SLFORGE_ITEM_LIFECYCLE_COSTS");
-    assert!(costs_path.is_absolute() && costs_path.parent().unwrap().is_dir() && !costs_path.exists());
+    assert!(
+        costs_path.is_absolute() && costs_path.parent().unwrap().is_dir() && !costs_path.exists()
+    );
     let data = path("SLRUSTED_TEST_DATA");
     assert!(data.is_dir());
-    let manifest = path("SLFORGE_PUBLIC_API_FIXTURE").join("plugins").join(WITNESS).join("plugin.json");
-    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
-    assert_eq!(manifest["entryType"].as_str(), Some(if case == "green-idle" {
-        "ItemLifecycleIdleWitness"
-    } else { "ItemLifecycleWitness" }));
+    let manifest = path("SLFORGE_PUBLIC_API_FIXTURE")
+        .join("plugins")
+        .join(WITNESS)
+        .join("plugin.json");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    assert_eq!(
+        manifest["entryType"].as_str(),
+        Some(if case == "green-idle" {
+            "ItemLifecycleIdleWitness"
+        } else {
+            "ItemLifecycleWitness"
+        })
+    );
     let (mut f, _) = Harness::with_map_options(false);
     assert!(f.runtime.greenfield.is_some());
-    let mut trace = Trace { native: NativeTrace::default(), log,
-        expected_rows: vec!["enable".into()], total: BTreeMap::new(),
-        delivers: matches!(case.as_str(), "green" | "green-scp914") };
+    let mut trace = Trace {
+        native: NativeTrace::default(),
+        log,
+        expected_rows: vec!["enable".into()],
+        total: BTreeMap::new(),
+        delivers: matches!(case.as_str(), "green" | "green-scp914"),
+    };
     assert_trace(&trace.log, &trace.expected_rows);
     f.connect();
     role_and_hurt(&mut f, PLAYER);
@@ -174,22 +277,32 @@ fn installed_stock_item_lifecycle_post_cohort() {
         }};
     }
     let subscriptions = [
-        watch!(ItemUseStarted, 17), watch!(ItemUseActivated, 18), watch!(ItemUseCancelled, 20),
-        watch!(ReloadStarted, 23, unloading), watch!(ReloadCompleted, 24, unloading),
+        watch!(ItemUseStarted, 17),
+        watch!(ItemUseActivated, 18),
+        watch!(ItemUseCancelled, 20),
+        watch!(ReloadStarted, 23, unloading),
+        watch!(ReloadCompleted, 24, unloading),
         watch!(ReloadCancelled, 25, unloading),
     ];
     println!("ITEM_POST_SERIAL medkit={medkit}");
     medicine(&mut f, PLAYER, medkit.wrapping_add(100), true);
     trace.phase(&mut f, "med-forged", &[]);
     medicine(&mut f, PLAYER, medkit, true);
-    assert!(trace.native.lock().unwrap().is_empty(), "use bypassed pending FIFO");
+    assert!(
+        trace.native.lock().unwrap().is_empty(),
+        "use bypassed pending FIFO"
+    );
     trace.phase(&mut f, "med-start", &[med(17)]);
     f.tick(1.0);
     medicine(&mut f, PLAYER, medkit, false);
     trace.phase(&mut f, "med-cancel", &[med(20)]);
     f.tick(4.1);
     assert_eq!(f.session.health(PLAYER).unwrap().health, 20.0);
-    assert!(f.session.inventory_items(PLAYER).contains(&(medkit, item::MEDKIT)));
+    assert!(
+        f.session
+            .inventory_items(PLAYER)
+            .contains(&(medkit, item::MEDKIT))
+    );
     trace.phase(&mut f, "med-cancel-no-effect", &[]);
     medicine(&mut f, PLAYER, medkit, true);
     trace.phase(&mut f, "med-restart", &[med(17)]);
@@ -198,28 +311,48 @@ fn installed_stock_item_lifecycle_post_cohort() {
     trace.phase(&mut f, "med-late-cancel-ignored", &[]);
     f.tick(1.1);
     assert_eq!(f.session.health(PLAYER).unwrap().health, 85.0);
-    assert!(!f.session.inventory_items(PLAYER).contains(&(medkit, item::MEDKIT)));
+    assert!(
+        !f.session
+            .inventory_items(PLAYER)
+            .contains(&(medkit, item::MEDKIT))
+    );
     trace.phase(&mut f, "med-activated-after-effect", &[med(18)]);
 
-    let templates = FirearmTemplates::parse(&std::fs::read_to_string(data.join("world/items.json")).unwrap()).unwrap();
-    let module = templates.get(item::GUN_SHOTGUN).expect("stock in-game shotgun").reloader_sync_id();
+    let templates =
+        FirearmTemplates::parse(&std::fs::read_to_string(data.join("world/items.json")).unwrap())
+            .unwrap();
+    let module = templates
+        .get(item::GUN_SHOTGUN)
+        .expect("stock in-game shotgun")
+        .reloader_sync_id();
     let gun = equip(&mut f, PLAYER, item::GUN_SHOTGUN);
     println!("ITEM_POST_SERIAL reload={gun}");
     let reload = |n, unloading: u8| format!("{n};{owner};{gun};{};{unloading}", item::GUN_SHOTGUN);
     // Normal give() is AddReason::AdminCommand; this PB1 prefab is filled by
     // shotgun::State::new_added, not by the test. The donor's stock first draw
     // chambers two and leaves twelve in the tube; an extra reload is not priming.
-    for _ in 0..125 { f.tick(0.02); }
+    for _ in 0..125 {
+        f.tick(0.02);
+    }
     let inv = f.session.inventories().unwrap();
     let drawn = inv.firearms.get(gun).unwrap();
-    assert_eq!((drawn.magazine_ammo(), drawn.chambered()), (12, 2),
-        "stock AdminCommand grant plus first draw differs from the pinned donor");
+    assert_eq!(
+        (drawn.magazine_ammo(), drawn.chambered()),
+        (12, 2),
+        "stock AdminCommand grant plus first draw differs from the pinned donor"
+    );
     let (loaded, reserve, busy) = ammo(&f, gun);
-    assert_eq!((loaded, reserve, busy), (14, 0, false),
-        "stock Class-D arm must start with fourteen loaded and no reserve");
+    assert_eq!(
+        (loaded, reserve, busy),
+        (14, 0, false),
+        "stock Class-D arm must start with fourteen loaded and no reserve"
+    );
     trace.phase(&mut f, "draw-no-reload", &[]);
     reloader(&mut f, gun, module, 1);
-    assert!(trace.native.lock().unwrap().is_empty(), "autosync request is not a committed phase");
+    assert!(
+        trace.native.lock().unwrap().is_empty(),
+        "autosync request is not a committed phase"
+    );
     trace.phase(&mut f, "unload-start", &[reload(23, 1)]);
     settle(&mut f, gun, "unload");
     let (empty, refunded, busy) = ammo(&f, gun);
@@ -259,10 +392,14 @@ fn installed_stock_item_lifecycle_post_cohort() {
 
     let stale = equip(&mut f, PLAYER, item::MEDKIT);
     medicine(&mut f, PLAYER, stale, true);
-    assert!(trace.native.lock().unwrap().is_empty(), "accepted use must wait for FIFO");
+    assert!(
+        trace.native.lock().unwrap().is_empty(),
+        "accepted use must wait for FIFO"
+    );
     let net = f.players.get(PLAYER).unwrap().net_id;
     f.session.on_disconnected(PLAYER, Some(net));
-    f.players.on_disconnected(&mut f.world, &mut f.server, PLAYER, f.now);
+    f.players
+        .on_disconnected(&mut f.world, &mut f.server, PLAYER, f.now);
     trace.phase(&mut f, "departed-before-use-drain", &[]);
 
     f.runtime.shutdown_with_bus(f.server.plugin_events());
@@ -276,16 +413,31 @@ fn installed_stock_item_lifecycle_post_cohort() {
     let medkit = equip(&mut f, replacement, item::MEDKIT);
     medicine(&mut f, replacement, medkit, true);
     f.tick(0.0);
-    assert_eq!(std::mem::take(&mut *trace.native.lock().unwrap()), [format!("17;{new_owner};{medkit};{}", item::MEDKIT)]);
+    assert_eq!(
+        std::mem::take(&mut *trace.native.lock().unwrap()),
+        [format!("17;{new_owner};{medkit};{}", item::MEDKIT)]
+    );
     assert_trace(&trace.log, &trace.expected_rows);
     assert!(f.runtime.take_cost_snapshot().is_empty());
     println!("ITEM_POST_STOP_NATIVE_ONLY route=17");
-    for id in subscriptions { assert!(f.server.plugin_events().unsubscribe(id)); }
+    for id in subscriptions {
+        assert!(f.server.plugin_events().unsubscribe(id));
+    }
 
-    let rows = trace.total.into_iter().map(|(operation, calls)| serde_json::json!({
-        "operation": operation, "calls": calls, "rejections": 0, "dropped_records": 0
-    })).collect::<Vec<_>>();
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(costs_path).unwrap();
+    let rows = trace
+        .total
+        .into_iter()
+        .map(|(operation, calls)| {
+            serde_json::json!({
+                "operation": operation, "calls": calls, "rejections": 0, "dropped_records": 0
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(costs_path)
+        .unwrap();
     write!(file, "{}", serde_json::json!(rows)).unwrap();
     println!("ITEM_POST_INSTALLED case={case}");
 }

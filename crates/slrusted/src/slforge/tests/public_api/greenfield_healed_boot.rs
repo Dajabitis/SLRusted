@@ -36,8 +36,7 @@ fn committed_heal_reaches_only_interested_generations_until_stop() {
         (0, 0) | (1, 0) | (1, 1) | (5, 5)
     ));
 
-    let (mut f, _) =
-        Harness::with_map_options(false);
+    let (mut f, _) = Harness::with_map_options(false);
     assert!(f.runtime.greenfield.is_some());
     assert!(
         f.server.plugin_events().has_handlers::<PlayerHealed>(),

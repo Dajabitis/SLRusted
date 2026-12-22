@@ -1398,7 +1398,10 @@ fn pb2_white_candy_flickers_live_room_once_per_activation() {
         14.627,
         &mut rand::thread_rng(),
     );
-    assert!(s.session.teleport(1, [15.0, 0.0, 0.0], &mut s.server, 14.627));
+    assert!(
+        s.session
+            .teleport(1, [15.0, 0.0, 0.0], &mut s.server, 14.627)
+    );
     assert_eq!(s.session.current_room(1), Some(1));
     assert_eq!(s.session.effect_intensity(1, "WhiteCandy"), 0);
     assert!(!s.session.room_lights_enabled(normal, &s.world));

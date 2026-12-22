@@ -453,15 +453,19 @@ mod tests {
             json!({"SavedAmmo":"15"}),
             json!({"SavedAmmo":65536}),
         ] {
-            assert!(load(pickup(fields))
+            assert!(
+                load(pickup(fields))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("SavedAmmo")
+            );
+        }
+        assert!(
+            load(Value::Null)
                 .unwrap_err()
                 .to_string()
-                .contains("SavedAmmo"));
-        }
-        assert!(load(Value::Null)
-            .unwrap_err()
-            .to_string()
-            .contains("SavedAmmo"));
+                .contains("SavedAmmo")
+        );
         for count in [0_u16, 6, 14, 15, 30, 40, u16::MAX] {
             let db = load(pickup(json!({"SavedAmmo": count}))).unwrap();
             let item = &db.templates[0];

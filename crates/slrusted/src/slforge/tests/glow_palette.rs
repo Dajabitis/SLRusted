@@ -103,7 +103,6 @@ fn embedded_glow_palette_reaches_rust_from_negotiated_csharp() {
     let evidence = data.join("GlowPaletteProbe/glow-palette.tsv");
     assert!(!evidence.exists(), "use a fresh evidence directory");
     let settings = SlForgeSettings {
-
         enabled: true,
         mode: Mode::Hybrid,
         host: path("SLFORGE_GLOW_PALETTE_HOST"),

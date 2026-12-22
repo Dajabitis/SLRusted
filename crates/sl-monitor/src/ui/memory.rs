@@ -8,9 +8,7 @@ use ratatui::widgets::{Paragraph, Row, Table};
 
 use crate::app::App;
 use crate::model::{NA, fmt_bytes, fmt_count, na_line};
-use crate::ui::widgets::{
-    CYAN, DIM, TEXT, YELLOW, kv, kv_colored, panel, render_graph,
-};
+use crate::ui::widgets::{CYAN, DIM, TEXT, YELLOW, kv, kv_colored, panel, render_graph};
 
 pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     let rows = Layout::vertical([
@@ -44,11 +42,7 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &App) {
     let working_set = memory.and_then(|memory| memory.working_set_bytes);
     let allocator_active = memory.and_then(|memory| memory.allocator_active);
     let lines = vec![
-        kv_colored(
-            "RSS",
-            fmt_bytes(rss),
-            rss.map_or(DIM, |_| TEXT),
-        ),
+        kv_colored("RSS", fmt_bytes(rss), rss.map_or(DIM, |_| TEXT)),
         kv("working set", fmt_bytes(working_set)),
         kv_colored(
             "Rust live",

@@ -23,7 +23,9 @@ fn installed_named_wave_counts_only_committed_roles() {
     let delivers = super::round_observations_boot::case_delivers(&case);
 
     assert_eq!(
-        std::env::var("SLFORGE_PRIVATE_PLAYER_OUTCOME_POST").ok().as_deref(),
+        std::env::var("SLFORGE_PRIVATE_PLAYER_OUTCOME_POST")
+            .ok()
+            .as_deref(),
         Some("1"),
     );
     let (mut f, _) = Harness::with_map_options(false);
@@ -49,7 +51,11 @@ fn installed_named_wave_counts_only_committed_roles() {
     let mut expected = read();
     assert_eq!(expected.len(), connected.len() + 2, "{expected:?}");
     assert_eq!(&expected[..connected.len()], connected.as_slice());
-    assert!(expected[connected.len()..].iter().all(|row| row.starts_with("typed;role;")));
+    assert!(
+        expected[connected.len()..]
+            .iter()
+            .all(|row| row.starts_with("typed;role;"))
+    );
     let setup_costs = f.runtime.take_cost_snapshot();
     assert!(
         !setup_costs
@@ -119,7 +125,9 @@ fn installed_named_wave_counts_only_committed_roles() {
         ]
     );
     expected.push(format!("typed;{}", native[0]));
-    if delivers { expected.push("typed;wave;0;1".to_owned()); }
+    if delivers {
+        expected.push("typed;wave;0;1".to_owned());
+    }
     assert_eq!(read(), expected);
 
     let chaos_before = f.session.wave_debug(Wave::Chaos, f.now).tokens;
@@ -135,7 +143,9 @@ fn installed_named_wave_counts_only_committed_roles() {
         (chaos_before - 1, 0.0, 330.0)
     );
     assert_eq!(&trace.lock().unwrap()[2..], ["wave;1;0"]);
-    if delivers { expected.push("typed;wave;1;0".to_owned()); }
+    if delivers {
+        expected.push("typed;wave;1;0".to_owned());
+    }
     assert_eq!(read(), expected);
 
     let mut costs = f
@@ -151,7 +161,9 @@ fn installed_named_wave_counts_only_committed_roles() {
         .collect::<Vec<_>>();
     costs.sort();
     let mut wanted = vec![("role_changed".to_owned(), 1)];
-    if delivers { wanted.push(("wave_spawned".to_owned(), 2)); }
+    if delivers {
+        wanted.push(("wave_spawned".to_owned(), 2));
+    }
     assert_eq!(costs, wanted);
     f.runtime.shutdown_with_bus(f.server.plugin_events());
     assert!(f.runtime.shutdown);
@@ -163,7 +175,12 @@ fn installed_named_wave_counts_only_committed_roles() {
     );
     assert_eq!(&trace.lock().unwrap()[3..], ["wave;0;0"]);
     assert_eq!(read(), expected);
-    assert!(f.runtime.take_cost_snapshot().iter().all(|row| row.operation != "wave_spawned"));
+    assert!(
+        f.runtime
+            .take_cost_snapshot()
+            .iter()
+            .all(|row| row.operation != "wave_spawned")
+    );
     for id in [role_sub, wave_sub] {
         assert!(f.server.plugin_events().unsubscribe(id));
     }

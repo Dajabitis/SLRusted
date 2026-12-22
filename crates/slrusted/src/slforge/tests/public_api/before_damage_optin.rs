@@ -10,7 +10,6 @@ fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_BEFORE_DAMAGE_CASE").expect("private decision case");
     let (has_policy, fault, offer) = match case.as_str() {
-
         "current56-reserved" => (false, false, Some((56, false, true))),
         "current96-reserved" => (false, false, Some((96, false, true))),
         "current120-reserved" => (false, false, Some((120, false, true))),
@@ -24,11 +23,26 @@ fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
     };
     let eligible = has_policy && case != "current56-idle";
     let (mut game, _) = Harness::with_map_options(false);
-    assert_eq!(game.runtime.greenfield.as_ref().and_then(|owner| owner.before_damage_probe_offer()), offer);
-    assert_eq!(game.server.plugin_events().has_handlers::<BeforeDamage>(), has_policy);
+    assert_eq!(
+        game.runtime
+            .greenfield
+            .as_ref()
+            .and_then(|owner| owner.before_damage_probe_offer()),
+        offer
+    );
+    assert_eq!(
+        game.server.plugin_events().has_handlers::<BeforeDamage>(),
+        has_policy
+    );
     if case == "current144-active" {
-        assert_eq!(std::env::var("SLFORGE_PRIVATE_ROUND_COHORT").as_deref(), Ok("1"));
-        assert_eq!(std::env::var("SLFORGE_PRIVATE_BEFORE_DAMAGE").as_deref(), Ok("1"));
+        assert_eq!(
+            std::env::var("SLFORGE_PRIVATE_ROUND_COHORT").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(
+            std::env::var("SLFORGE_PRIVATE_BEFORE_DAMAGE").as_deref(),
+            Ok("1")
+        );
         let bus = game.server.plugin_events();
         assert!(bus.has_handlers::<sl_plugin_api::RoundStarted>());
         assert!(bus.has_handlers::<sl_plugin_api::RoundEnded>());
@@ -38,8 +52,13 @@ fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
     let joined = game.connect();
     game.session.config.spawn_protect.enabled = false;
     game.session.set_role(
-        PLAYER, role::SCIENTIST, &game.players, &mut game.world, &mut game.server,
-        game.now, &mut rand::thread_rng(),
+        PLAYER,
+        role::SCIENTIST,
+        &game.players,
+        &mut game.world,
+        &mut game.server,
+        game.now,
+        &mut rand::thread_rng(),
     );
     let incarnation = game.session.plugin_player_incarnation(PLAYER);
     assert_ne!(incarnation, 0);
@@ -49,43 +68,87 @@ fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
 
     let record = Arc::new(Mutex::new(Vec::new()));
     let observations = Arc::clone(&record);
-    let veto = game.server.plugin_events().subscribe_with_priority(None, 10, |e: &mut BeforeDamage| {
-        if e.damage() == -1.0 || e.damage() == 37.0 {
-            e.cancel();
-        }
-    }).unwrap();
-    let observer = game.server.plugin_events().subscribe_with_priority(None, -10, move |e: &mut BeforeDamage| {
-        assert_eq!((e.victim(), e.victim_net_id(), e.victim_player_id(), e.victim_incarnation()),
-            (PLAYER, joined.net_id, joined.player_id, incarnation));
-        assert_eq!(e.victim_role(), role::SCIENTIST);
-        observations.lock().unwrap().push((e.damage(), e.is_cancelled()));
-    }).unwrap();
+    let veto = game
+        .server
+        .plugin_events()
+        .subscribe_with_priority(None, 10, |e: &mut BeforeDamage| {
+            if e.damage() == -1.0 || e.damage() == 37.0 {
+                e.cancel();
+            }
+        })
+        .unwrap();
+    let observer = game
+        .server
+        .plugin_events()
+        .subscribe_with_priority(None, -10, move |e: &mut BeforeDamage| {
+            assert_eq!(
+                (
+                    e.victim(),
+                    e.victim_net_id(),
+                    e.victim_player_id(),
+                    e.victim_incarnation()
+                ),
+                (PLAYER, joined.net_id, joined.player_id, incarnation)
+            );
+            assert_eq!(e.victim_role(), role::SCIENTIST);
+            observations
+                .lock()
+                .unwrap()
+                .push((e.damage(), e.is_cancelled()));
+        })
+        .unwrap();
 
     game.damage(10.0);
     let committed_amount = if eligible && !fault { 5.0 } else { 10.0 };
-    assert_eq!(game.health(), health - committed_amount, "ordinary decision or atomic native fallback");
+    assert_eq!(
+        game.health(),
+        health - committed_amount,
+        "ordinary decision or atomic native fallback"
+    );
     let mut before = vec![(committed_amount, false)];
     if eligible {
         game.damage(99.0);
         before.push((99.0, true));
-        assert_eq!(game.health(), health - committed_amount, "valid independent managed veto was lost");
+        assert_eq!(
+            game.health(),
+            health - committed_amount,
+            "valid independent managed veto was lost"
+        );
     }
     game.damage(37.0);
     before.push((if eligible && !fault { 18.5 } else { 37.0 }, true));
-    assert_eq!(game.health(), health - committed_amount, "sticky earlier native veto was lost");
+    assert_eq!(
+        game.health(),
+        health - committed_amount,
+        "sticky earlier native veto was lost"
+    );
     game.damage(-1.0);
     before.push((-1.0, true));
     assert_eq!(&*record.lock().unwrap(), &before);
-    assert_eq!(game.health(), health - committed_amount, "vetoed sentinel changed health");
+    assert_eq!(
+        game.health(),
+        health - committed_amount,
+        "vetoed sentinel changed health"
+    );
     let (crossings, faults) = take_before_damage_crossings();
     assert_eq!(crossings, if has_policy { before.len() } else { 0 });
     assert_eq!(faults, if fault { 2 } else { 0 });
-    let mut costs = game.runtime.take_cost_snapshot()
-        .into_iter().filter(|cost| cost.operation == "before_damage");
+    let mut costs = game
+        .runtime
+        .take_cost_snapshot()
+        .into_iter()
+        .filter(|cost| cost.operation == "before_damage");
     if eligible {
         let cost = costs.next().expect("real managed DamageModifier cost row");
-        assert_eq!((cost.plugin_id.as_str(), cost.calls, cost.rejections, cost.dropped_records),
-            ("conformance.damage", before.len() as u64, 0, 0));
+        assert_eq!(
+            (
+                cost.plugin_id.as_str(),
+                cost.calls,
+                cost.rejections,
+                cost.dropped_records
+            ),
+            ("conformance.damage", before.len() as u64, 0, 0)
+        );
     }
     assert!(costs.next().is_none());
 
@@ -104,11 +167,14 @@ fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
 
     // The test counter tracks real Greenfield crossings; the managed cost row
     // above independently proves execution even if the Rust fault discards it.
-    println!("SLFORGE_BEFORE_DAMAGE_OPTIN={}", serde_json::json!({
-        "case": case, "offer": offer, "decisions": before,
-        "greenfield_crossings": crossings, "injected_after_success": faults,
-        "managed_calls": if eligible { expected.len() - 1 } else { 0 },
-        "health_removed_before_stop": committed_amount,
-        "health_removed_after_stop": 10.0, "native_after_stop": expected.last(),
-    }));
+    println!(
+        "SLFORGE_BEFORE_DAMAGE_OPTIN={}",
+        serde_json::json!({
+            "case": case, "offer": offer, "decisions": before,
+            "greenfield_crossings": crossings, "injected_after_success": faults,
+            "managed_calls": if eligible { expected.len() - 1 } else { 0 },
+            "health_removed_before_stop": committed_amount,
+            "health_removed_after_stop": 10.0, "native_after_stop": expected.last(),
+        })
+    );
 }

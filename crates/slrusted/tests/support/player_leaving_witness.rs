@@ -76,8 +76,16 @@ fn installed_player_leaving_orders_disconnect_and_round_replacement() {
     );
     let (mut server, mut client, peer, _) = connect_logging(&data, &config, Some(&native));
     let first = wait_for_local_player(&mut client, peer);
-    wait_record(&managed, |s| s.lines().next() == Some("enable"), &mut client);
-    wait_record(&native, |s| s.contains("managed routes: 82 registered"), &mut client);
+    wait_record(
+        &managed,
+        |s| s.lines().next() == Some("enable"),
+        &mut client,
+    );
+    wait_record(
+        &native,
+        |s| s.contains("managed routes: 82 registered"),
+        &mut client,
+    );
     let addr = client.host.peer_addr(peer).expect("same loopback server");
 
     // A genuine independent peer never transmits Ready/AddPlayer.

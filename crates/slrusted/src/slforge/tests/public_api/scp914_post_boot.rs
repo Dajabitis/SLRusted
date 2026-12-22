@@ -1,12 +1,16 @@
 //! Installed no-socket parity using actual map-authored controls, recipes and Session FIFO.
-use super::*;
 use super::scp914_outcome_fixture::{StockStation, install_stock_station};
+use super::*;
 use sl_game::scp914::{interact, mode};
 use std::collections::BTreeMap;
 use std::io::Write;
 
 const WITNESS: &str = "witness.local.scp914-post";
-const OPERATIONS: [&str; 3] = ["scp914_knob_changed", "scp914_activated", "scp914_cycle_completed"];
+const OPERATIONS: [&str; 3] = [
+    "scp914_knob_changed",
+    "scp914_activated",
+    "scp914_cycle_completed",
+];
 type NativeTrace = Arc<Mutex<Vec<String>>>;
 
 fn path(key: &str) -> PathBuf {
@@ -15,7 +19,10 @@ fn path(key: &str) -> PathBuf {
 
 fn assert_trace(log: &Path, rows: &[String]) {
     let log = std::fs::read_to_string(log).expect("actual C# witness trace");
-    assert_eq!(log.lines().collect::<Vec<_>>(), rows.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(
+        log.lines().collect::<Vec<_>>(),
+        rows.iter().map(String::as_str).collect::<Vec<_>>()
+    );
 }
 
 struct Trace {
@@ -28,7 +35,10 @@ struct Trace {
 
 impl Trace {
     fn phase(&mut self, f: &mut Harness, label: &str, expected: &[String]) {
-        assert!(self.native.lock().unwrap().is_empty(), "{label}: forwarded before owner drain");
+        assert!(
+            self.native.lock().unwrap().is_empty(),
+            "{label}: forwarded before owner drain"
+        );
         f.tick(0.0);
         let rows = std::mem::take(&mut *self.native.lock().unwrap());
         assert_eq!(rows.as_slice(), expected, "{label}");
@@ -36,7 +46,9 @@ impl Trace {
         if self.delivers {
             for raw in &rows {
                 let operation = match raw.split_once(';').unwrap().0 {
-                    "64" => OPERATIONS[0], "48" => OPERATIONS[1], "68" => OPERATIONS[2],
+                    "64" => OPERATIONS[0],
+                    "48" => OPERATIONS[1],
+                    "68" => OPERATIONS[2],
                     unknown => panic!("unexpected native route {unknown}"),
                 };
                 *expected_cost.entry(operation.to_string()).or_insert(0_u64) += 1;
@@ -46,28 +58,55 @@ impl Trace {
         assert_trace(&self.log, &self.expected_rows);
         let mut observed = BTreeMap::new();
         for row in f.runtime.take_cost_snapshot() {
-            if !OPERATIONS.contains(&row.operation.as_str()) { continue; }
+            if !OPERATIONS.contains(&row.operation.as_str()) {
+                continue;
+            }
             assert_eq!(row.plugin_id, WITNESS, "{label}: wrong generation");
-            assert_eq!((row.rejections, row.dropped_records), (0, 0), "{label}: lost callback cost");
+            assert_eq!(
+                (row.rejections, row.dropped_records),
+                (0, 0),
+                "{label}: lost callback cost"
+            );
             *self.total.entry(row.operation.clone()).or_default() += row.calls;
             assert!(observed.insert(row.operation, row.calls).is_none());
         }
         assert_eq!(observed, expected_cost, "{label}: cost cardinality");
         println!("SCALAR_NATIVE_PHASE {label}");
-        for raw in rows { println!("SCALAR_NATIVE {raw}"); }
+        for raw in rows {
+            println!("SCALAR_NATIVE {raw}");
+        }
         f.tick(0.0);
-        assert!(self.native.lock().unwrap().is_empty(), "{label}: duplicate on redrain");
+        assert!(
+            self.native.lock().unwrap().is_empty(),
+            "{label}: duplicate on redrain"
+        );
         assert_trace(&self.log, &self.expected_rows);
-        assert!(!f.runtime.take_cost_snapshot().iter().any(|row| OPERATIONS.contains(&row.operation.as_str())),
-                "{label}: duplicate charge on redrain");
+        assert!(
+            !f.runtime
+                .take_cost_snapshot()
+                .iter()
+                .any(|row| OPERATIONS.contains(&row.operation.as_str())),
+            "{label}: duplicate charge on redrain"
+        );
     }
 }
 
 fn press(f: &mut Harness, station: &StockStation, conn: i32, control: u8) {
-    let point = if control == interact::CHANGE_MODE { station.knob } else { station.key };
+    let point = if control == interact::CHANGE_MODE {
+        station.knob
+    } else {
+        station.key
+    };
     assert!(f.session.teleport(conn, point, &mut f.server, f.now));
-    assert!(f.session.interact_scp914(conn, station.station_id, control, &f.players,
-        &mut f.world, &mut f.server, f.now));
+    assert!(f.session.interact_scp914(
+        conn,
+        station.station_id,
+        control,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now
+    ));
 }
 
 fn advance(f: &mut Harness, dt: f64) {
@@ -77,7 +116,14 @@ fn advance(f: &mut Harness, dt: f64) {
     for _ in 0..frames {
         f.now += frame;
         f.doors.update(&mut f.world, frame as f32);
-        f.session.update_scp914(&f.players, &mut f.world, &mut f.server, &mut f.doors, f.now, frame);
+        f.session.update_scp914(
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            &mut f.doors,
+            f.now,
+            frame,
+        );
     }
 }
 
@@ -89,8 +135,15 @@ fn assert_doors(f: &Harness, station: &StockStation, open: bool) {
 }
 
 fn give_role(f: &mut Harness, conn: i32) {
-    f.session.set_role(conn, role::CLASS_D, &f.players, &mut f.world, &mut f.server,
-        f.now, &mut rand::thread_rng());
+    f.session.set_role(
+        conn,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now,
+        &mut rand::thread_rng(),
+    );
 }
 
 fn actor(f: &Harness, conn: i32) -> String {
@@ -105,31 +158,59 @@ fn actor(f: &Harness, conn: i32) -> String {
 fn installed_stock_scp914_post_cohort() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_SCP914_POST_CASE").expect("explicit test case");
-    assert_eq!(std::env::var("SLFORGE_PRIVATE_SCP914_POST").ok().as_deref(),
-        matches!(case.as_str(), "green" | "green-arrival" | "green-idle").then_some("1"));
-    assert_eq!(std::env::var("SLFORGE_PRIVATE_PLAYER_ARRIVAL").ok().as_deref(),
-        (case == "green-arrival").then_some("1"));
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_SCP914_POST").ok().as_deref(),
+        matches!(case.as_str(), "green" | "green-arrival" | "green-idle").then_some("1")
+    );
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_PLAYER_ARRIVAL")
+            .ok()
+            .as_deref(),
+        (case == "green-arrival").then_some("1")
+    );
     let log = path("SLFORGE_SCP914_POST_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    assert!(matches!(case.as_str(), "green" | "green-arrival" | "green-idle" | "green-off"), "unknown installed case {case}");
+    assert!(
+        matches!(
+            case.as_str(),
+            "green" | "green-arrival" | "green-idle" | "green-off"
+        ),
+        "unknown installed case {case}"
+    );
     let costs_path = path("SLFORGE_SCP914_POST_COSTS");
-    assert!(costs_path.is_absolute() && !costs_path.exists()
-        && costs_path.parent().unwrap().is_dir());
+    assert!(
+        costs_path.is_absolute() && !costs_path.exists() && costs_path.parent().unwrap().is_dir()
+    );
     assert!(path("SLRUSTED_TEST_DATA").is_dir());
-    let manifest = path("SLFORGE_PUBLIC_API_FIXTURE").join("plugins")
-        .join(WITNESS).join("plugin.json");
-    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
-    assert_eq!(manifest["entryType"].as_str(), Some(if case == "green-idle" {
-        "Scp914PostIdleWitness"
-    } else {
-        "Scp914PostWitness"
-    }));
-    let (mut f, unrelated) = Harness::with_game_config(false,
-        sl_game::session::SessionConfig { scp914_mode: mode::DROPPED, ..Default::default() });
+    let manifest = path("SLFORGE_PUBLIC_API_FIXTURE")
+        .join("plugins")
+        .join(WITNESS)
+        .join("plugin.json");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    assert_eq!(
+        manifest["entryType"].as_str(),
+        Some(if case == "green-idle" {
+            "Scp914PostIdleWitness"
+        } else {
+            "Scp914PostWitness"
+        })
+    );
+    let (mut f, unrelated) = Harness::with_game_config(
+        false,
+        sl_game::session::SessionConfig {
+            scp914_mode: mode::DROPPED,
+            ..Default::default()
+        },
+    );
     assert!(f.runtime.greenfield.is_some());
-    let mut trace = Trace { native: NativeTrace::default(), log,
-        expected_rows: vec!["enable".into()], total: BTreeMap::new(),
-        delivers: matches!(case.as_str(), "green" | "green-arrival") };
+    let mut trace = Trace {
+        native: NativeTrace::default(),
+        log,
+        expected_rows: vec!["enable".into()],
+        total: BTreeMap::new(),
+        delivers: matches!(case.as_str(), "green" | "green-arrival"),
+    };
     assert_trace(&trace.log, &trace.expected_rows);
     let _ = f.runtime.take_cost_snapshot();
     let original_pos = f.world.get(unrelated).unwrap().position;
@@ -137,8 +218,17 @@ fn installed_stock_scp914_post_cohort() {
     assert!(station.config.door_close_time < station.config.item_upgrade_time);
     assert!(station.config.item_upgrade_time + 0.1 < station.config.door_open_time);
     assert!(station.config.door_open_time < station.config.total_sequence_time);
-    let input = f.session.plugin_spawn_pickup(item::MEDKIT, station.pose.intake_position,
-        [0., 0., 0., 1.], &mut f.world, &mut f.server, f.now).unwrap();
+    let input = f
+        .session
+        .plugin_spawn_pickup(
+            item::MEDKIT,
+            station.pose.intake_position,
+            [0., 0., 0., 1.],
+            &mut f.world,
+            &mut f.server,
+            f.now,
+        )
+        .unwrap();
     f.connect();
     give_role(&mut f, PLAYER);
     let owner = actor(&f, PLAYER);
@@ -174,13 +264,23 @@ fn installed_stock_scp914_post_cohort() {
     advance(&mut f, after - before);
     assert!(f.world.get(input).is_none());
     assert_eq!(f.world.get(unrelated).unwrap().position, original_pos);
-    let output = f.session.pickup_views(&f.world).into_iter()
-        .filter(|v| v.net_id != unrelated).collect::<Vec<_>>();
+    let output = f
+        .session
+        .pickup_views(&f.world)
+        .into_iter()
+        .filter(|v| v.net_id != unrelated)
+        .collect::<Vec<_>>();
     assert_eq!(output.len(), 1);
     assert_eq!(output[0].item_type, item::PAINKILLERS);
-    assert!(sl_game::geometry::sqr_distance(output[0].position, station.pose.output_position) < 0.01);
+    assert!(
+        sl_game::geometry::sqr_distance(output[0].position, station.pose.output_position) < 0.01
+    );
     assert_doors(&f, &station, false);
-    trace.phase(&mut f, "upgrade-before-reopen", &[format!("68;{owner};1;1")]);
+    trace.phase(
+        &mut f,
+        "upgrade-before-reopen",
+        &[format!("68;{owner};1;1")],
+    );
     advance(&mut f, done - after);
     assert_doors(&f, &station, true);
     trace.phase(&mut f, "reopen-no-repeat", &[]);
@@ -188,9 +288,14 @@ fn installed_stock_scp914_post_cohort() {
     trace.phase(&mut f, "second-key", &[format!("48;{owner};1")]);
     let net = f.players.get(PLAYER).unwrap().net_id;
     f.session.on_disconnected(PLAYER, Some(net));
-    f.players.on_disconnected(&mut f.world, &mut f.server, PLAYER, f.now);
+    f.players
+        .on_disconnected(&mut f.world, &mut f.server, PLAYER, f.now);
     advance(&mut f, after);
-    trace.phase(&mut f, "departed-before-upgrade", &["68;-1;0;0;0;1;1".into()]);
+    trace.phase(
+        &mut f,
+        "departed-before-upgrade",
+        &["68;-1;0;0;0;1;1".into()],
+    );
     advance(&mut f, done - after);
     trace.phase(&mut f, "final-no-repeat", &[]);
 
@@ -205,16 +310,31 @@ fn installed_stock_scp914_post_cohort() {
     assert_ne!(new_owner, owner);
     press(&mut f, &station, replacement, interact::CHANGE_MODE);
     f.tick(0.0);
-    assert_eq!(std::mem::take(&mut *trace.native.lock().unwrap()), [format!("64;{new_owner};1;2")]);
+    assert_eq!(
+        std::mem::take(&mut *trace.native.lock().unwrap()),
+        [format!("64;{new_owner};1;2")]
+    );
     assert_trace(&trace.log, &trace.expected_rows);
     assert!(f.runtime.take_cost_snapshot().is_empty());
     println!("SCP914_POST_STOP_NATIVE_ONLY route=64");
-    for id in subscriptions { assert!(f.server.plugin_events().unsubscribe(id)); }
+    for id in subscriptions {
+        assert!(f.server.plugin_events().unsubscribe(id));
+    }
 
-    let rows = trace.total.into_iter().map(|(operation, calls)| serde_json::json!({
-        "operation": operation, "calls": calls, "rejections": 0, "dropped_records": 0
-    })).collect::<Vec<_>>();
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(costs_path).unwrap();
+    let rows = trace
+        .total
+        .into_iter()
+        .map(|(operation, calls)| {
+            serde_json::json!({
+                "operation": operation, "calls": calls, "rejections": 0, "dropped_records": 0
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(costs_path)
+        .unwrap();
     write!(file, "{}", serde_json::json!(rows)).unwrap();
     println!("SCP914_POST_INSTALLED case={case} native=5");
 }

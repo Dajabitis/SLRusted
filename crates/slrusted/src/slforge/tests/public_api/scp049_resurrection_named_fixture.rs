@@ -407,25 +407,14 @@ fn installed_scp049_resurrection_controls() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_SCP049_RESURRECTION_CASE").expect("explicit SCP-049 case");
     let (delivers, expected_gate, disposed, witness_type) = match case.as_str() {
-
-        "green" => (
-                        true,
-            Some("1"),
-            false,
-            "Scp049ResurrectionNamedWitness",
-        ),
+        "green" => (true, Some("1"), false, "Scp049ResurrectionNamedWitness"),
         "green-idle" => (
-                        false,
+            false,
             Some("1"),
             false,
             "Scp049ResurrectionNamedIdleWitness",
         ),
-        "green-off" => (
-                        false,
-            None,
-            false,
-            "Scp049ResurrectionNamedWitness",
-        ),
+        "green-off" => (false, None, false, "Scp049ResurrectionNamedWitness"),
         _ => panic!("unexpected case: {case}"),
     };
     assert_eq!(
@@ -1096,14 +1085,7 @@ fn installed_scp049_resurrection_controls() {
     let lifecycle_rows = managed.len() - typed_events;
     assert_eq!(native_events, 3);
     assert_eq!(typed_events, if delivers { 2 } else { 0 });
-    assert_eq!(
-        lifecycle_rows,
-        if disposed {
-            6
-        } else {
-            2
-        }
-    );
+    assert_eq!(lifecycle_rows, if disposed { 6 } else { 2 });
     println!(
         "SCP049_RESURRECTION_INSTALLED_PASS case={case} witness={WITNESS} entry={witness_type} doctor={} first={} second={} post={} native={} typed={} lifecycle={}",
         fields(doctor),

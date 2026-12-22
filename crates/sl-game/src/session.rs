@@ -9950,8 +9950,8 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> (Outcome, f32) {
-        let (outcome, damage, _) =
-            self.deal_damage_with_acceptance(victim, handler, attacker, players, world, server, now);
+        let (outcome, damage, _) = self
+            .deal_damage_with_acceptance(victim, handler, attacker, players, world, server, now);
         (outcome, damage)
     }
 

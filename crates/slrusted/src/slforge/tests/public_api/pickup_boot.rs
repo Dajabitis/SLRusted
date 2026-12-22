@@ -41,7 +41,11 @@ fn collect_search(
             game.now,
         )
         .expect("tracked stock Medkit pickup");
-    assert_eq!(observed.lock().unwrap().as_slice(), earlier, "spawn notified a pickup");
+    assert_eq!(
+        observed.lock().unwrap().as_slice(),
+        earlier,
+        "spawn notified a pickup"
+    );
     let pickup = game
         .session
         .pickup_views(&game.world)
@@ -65,9 +69,20 @@ fn collect_search(
     };
 
     request(game, target, request_id);
-    assert_eq!(game.session.inventory_items(PLAYER), before, "request is not a transfer");
-    assert!(game.world.get(target).is_some(), "request removed the world pickup");
-    assert_eq!(observed.lock().unwrap().as_slice(), earlier, "request notified a pickup");
+    assert_eq!(
+        game.session.inventory_items(PLAYER),
+        before,
+        "request is not a transfer"
+    );
+    assert!(
+        game.world.get(target).is_some(),
+        "request removed the world pickup"
+    );
+    assert_eq!(
+        observed.lock().unwrap().as_slice(),
+        earlier,
+        "request notified a pickup"
+    );
 
     // Observe the actual search completion/drain tick. A single correct row
     // observed only after the loop would also accept a premature notification.
@@ -77,10 +92,17 @@ fn collect_search(
             let inventory = game.session.inventory_items(PLAYER);
             let in_inventory = inventory.iter().any(|&(serial, _)| serial == pickup.serial);
             let removed = game.world.get(target).is_none();
-            assert_eq!(in_inventory, removed, "world and inventory transfer split across ticks");
+            assert_eq!(
+                in_inventory, removed,
+                "world and inventory transfer split across ticks"
+            );
             let rows = observed.lock().unwrap();
             if !in_inventory {
-                assert_eq!(rows.as_slice(), earlier, "pickup notified before its transfer tick");
+                assert_eq!(
+                    rows.as_slice(),
+                    earlier,
+                    "pickup notified before its transfer tick"
+                );
                 return None;
             }
             assert_eq!(
@@ -92,11 +114,29 @@ fn collect_search(
         })
         .expect("search never committed the original pickup");
 
-    assert_eq!(after.iter().filter(|&&entry| entry == (pickup.serial, item::MEDKIT)).count(), 1);
-    let quantity = after.len().checked_sub(before.len()).expect("pickup cannot reduce inventory");
+    assert_eq!(
+        after
+            .iter()
+            .filter(|&&entry| entry == (pickup.serial, item::MEDKIT))
+            .count(),
+        1
+    );
+    let quantity = after
+        .len()
+        .checked_sub(before.len())
+        .expect("pickup cannot reduce inventory");
     assert_eq!(quantity, 1);
-    assert!(before.iter().all(|entry| after.contains(entry)), "pickup displaced a prior item");
-    assert!(!game.session.pickup_views(&game.world).iter().any(|entry| entry.net_id == target));
+    assert!(
+        before.iter().all(|entry| after.contains(entry)),
+        "pickup displaced a prior item"
+    );
+    assert!(
+        !game
+            .session
+            .pickup_views(&game.world)
+            .iter()
+            .any(|entry| entry.net_id == target)
+    );
     (event, quantity)
 }
 
@@ -120,7 +160,6 @@ fn committed_search_pickup_is_delivered_once_and_survives_managed_stop() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_PICKUP_CASE").expect("private pickup case");
     let witnessed = match case.as_str() {
-
         "green" => true,
         "green-empty" => false,
         _ => panic!("unexpected case: {case}"),
@@ -146,13 +185,20 @@ fn committed_search_pickup_is_delivered_once_and_survives_managed_stop() {
     let incarnation = game.session.plugin_player_incarnation(PLAYER);
     assert!(player.net_id != 0 && incarnation != 0);
     let mut start_costs = game.runtime.take_cost_snapshot().into_iter();
-    assert!(!start_costs.any(|cost| cost.operation == "item_picked_up"), "spawn is not a pickup");
+    assert!(
+        !start_costs.any(|cost| cost.operation == "item_picked_up"),
+        "spawn is not a pickup"
+    );
 
     let observed = Arc::new(Mutex::new(Vec::new()));
     let mirror = Arc::clone(&observed);
-    let native = game.server.plugin_events().subscribe(move |event: &mut ItemPickedUp| {
-        mirror.lock().unwrap().push(*event);
-    }).unwrap();
+    let native = game
+        .server
+        .plugin_events()
+        .subscribe(move |event: &mut ItemPickedUp| {
+            mirror.lock().unwrap().push(*event);
+        })
+        .unwrap();
 
     let (first, quantity) = collect_search(&mut game, player, 7, &observed, &[]);
     assert_eq!(first.player_incarnation, incarnation);
@@ -167,11 +213,23 @@ fn committed_search_pickup_is_delivered_once_and_survives_managed_stop() {
     assert_eq!(game.session.inventory_items(PLAYER), inventory);
     assert_eq!(&*observed.lock().unwrap(), &[first]);
     let costs = game.runtime.take_cost_snapshot();
-    let pickup_costs: Vec<_> = costs.iter().filter(|cost| cost.operation == "item_picked_up").collect();
+    let pickup_costs: Vec<_> = costs
+        .iter()
+        .filter(|cost| cost.operation == "item_picked_up")
+        .collect();
     let managed_calls = if witnessed {
-        let [cost] = pickup_costs.as_slice() else { panic!("expected exactly one plugin cost row"); };
-        assert_eq!((cost.plugin_id.as_str(), cost.calls, cost.rejections, cost.dropped_records),
-            ("witness.pickup", 1, 0, 0));
+        let [cost] = pickup_costs.as_slice() else {
+            panic!("expected exactly one plugin cost row");
+        };
+        assert_eq!(
+            (
+                cost.plugin_id.as_str(),
+                cost.calls,
+                cost.rejections,
+                cost.dropped_records
+            ),
+            ("witness.pickup", 1, 0, 0)
+        );
         cost.calls
     } else {
         assert!(pickup_costs.is_empty());
@@ -185,7 +243,12 @@ fn committed_search_pickup_is_delivered_once_and_survives_managed_stop() {
     // Free this exact item so the second identical stimulus cannot be denied
     // by a role/category limit. Dropping is not a pickup.
     assert!(game.session.plugin_drop_item(
-        PLAYER, first.serial as u16, &game.players, &mut game.world, &mut game.server, game.now,
+        PLAYER,
+        first.serial as u16,
+        &game.players,
+        &mut game.world,
+        &mut game.server,
+        game.now,
     ));
     assert_eq!(&*observed.lock().unwrap(), &[first]);
     let (second, after_stop_quantity) = collect_search(&mut game, player, 9, &observed, &[first]);

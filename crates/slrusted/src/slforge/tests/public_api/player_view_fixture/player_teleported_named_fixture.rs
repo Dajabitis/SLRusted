@@ -109,9 +109,7 @@ fn installed_named_teleport_is_deferred_after_position_override() {
     assert_eq!(std::fs::read_to_string(&log).unwrap(), expected);
 
     game.runtime.shutdown_with_bus(game.server.plugin_events());
-    assert!(
-        game.runtime.shutdown && game.runtime.greenfield.is_none()
-    );
+    assert!(game.runtime.shutdown && game.runtime.greenfield.is_none());
     assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
     expected.push_str("disable\n");
     let retired_from = game.session.role(PLAYER).unwrap().position;

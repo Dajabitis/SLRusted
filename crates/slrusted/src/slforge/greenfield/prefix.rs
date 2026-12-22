@@ -16,7 +16,10 @@ pub(crate) enum BindError {
 /// `address` must point to a trusted immutable allocation of at least `extent` bytes.
 /// Every non-null slot must have the declared signature. Keep the provider and its
 /// instance context alive until event admission closes and in-flight callbacks drain.
-pub(crate) unsafe fn bind_events(address: *const c_void, extent: usize) -> Result<Events, BindError> {
+pub(crate) unsafe fn bind_events(
+    address: *const c_void,
+    extent: usize,
+) -> Result<Events, BindError> {
     if address.is_null() || extent < 8 {
         return Err(BindError::BadExtent);
     }

@@ -338,7 +338,8 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
 fn installed_round_post_events_keep_successful_rebuild_order() {
     let path = |key| std::path::PathBuf::from(std::env::var_os(key).expect(key));
     assert!(path("SLRUSTED_TEST_DATA").is_dir());
-    let case = std::env::var("SLFORGE_ROUND_POST_CASE").expect("explicit Greenfield round witness case");
+    let case =
+        std::env::var("SLFORGE_ROUND_POST_CASE").expect("explicit Greenfield round witness case");
     let request_automatic = match case.as_str() {
         "green-request-auto" => Some(true),
         "green-request-admin" | "green-request-idle" => Some(false),
@@ -354,12 +355,17 @@ fn installed_round_post_events_keep_successful_rebuild_order() {
     let log = path("SLFORGE_ROUND_POST_LOG");
     let server_log = path("SLFORGE_ROUND_POST_SERVER_LOG");
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
-    assert!(server_log.is_absolute() && !server_log.exists() && server_log.parent().unwrap().is_dir());
+    assert!(
+        server_log.is_absolute() && !server_log.exists() && server_log.parent().unwrap().is_dir()
+    );
     // JSON quoting is valid for our absolute UTF-8 TOML basic strings.
-    let quoted = |key| serde_json::to_string(path(key).canonicalize().unwrap().to_str().unwrap()).unwrap();
+    let quoted =
+        |key| serde_json::to_string(path(key).canonicalize().unwrap().to_str().unwrap()).unwrap();
     let config = format!(
         "enabled = true\nmode = \"managed-only\"\nhost = {}\nnethost = {}\nplugins = {}\n",
-        quoted("SLFORGE_ROUND_POST_HOST"), quoted("SLFORGE_NETHOST"), quoted("SLFORGE_ROUND_POST_PLUGINS"),
+        quoted("SLFORGE_ROUND_POST_HOST"),
+        quoted("SLFORGE_NETHOST"),
+        quoted("SLFORGE_ROUND_POST_PLUGINS"),
     );
     exercise_round_reloads(
         Some((&config, &server_log)),
@@ -370,26 +376,45 @@ fn installed_round_post_events_keep_successful_rebuild_order() {
     let rows = std::fs::read_to_string(&log).unwrap();
     let expected = if let Some(automatic) = request_automatic {
         let native = std::fs::read_to_string(&server_log).unwrap();
-        let costs: Vec<_> = native.lines().filter(|line|
-            line.contains("SLForge cost witness.local.round-post/round_restart_requested:")).collect();
+        let costs: Vec<_> = native
+            .lines()
+            .filter(|line| {
+                line.contains("SLForge cost witness.local.round-post/round_restart_requested:")
+            })
+            .collect();
         assert_eq!(costs.len(), usize::from(request_delivers), "{native}");
         if request_delivers {
-            assert!(costs[0].contains("calls=1 ") && costs[0].ends_with("rejected=0 dropped=0"), "{native}");
+            assert!(
+                costs[0].contains("calls=1 ") && costs[0].ends_with("rejected=0 dropped=0"),
+                "{native}"
+            );
         }
         if automatic {
             "enable\ntyped;29;1\ntyped;30;1\ntyped;62;1\ntyped;63;-\ndisable\n"
         } else {
-            assert_eq!(native.lines().filter(|line| line.contains("Round restart forced.")).count(), 1,
-                "the real administrative command must execute once");
-            if request_delivers { "enable\ntyped;62;0\ntyped;63;-\ndisable\n" }
-            else { "enable\ntyped;63;-\ndisable\n" }
+            assert_eq!(
+                native
+                    .lines()
+                    .filter(|line| line.contains("Round restart forced."))
+                    .count(),
+                1,
+                "the real administrative command must execute once"
+            );
+            if request_delivers {
+                "enable\ntyped;62;0\ntyped;63;-\ndisable\n"
+            } else {
+                "enable\ntyped;63;-\ndisable\n"
+            }
         }
     } else if round_restart_subscribed == Some(false) {
         "enable\ntyped;29;1\ntyped;30;1\ntyped;29;1\ndisable\n"
     } else {
         "enable\ntyped;29;1\ntyped;30;1\ntyped;63;-\ntyped;29;1\ndisable\n"
     };
-    assert_eq!(rows, expected, "exact managed order, payload and closed generation");
+    assert_eq!(
+        rows, expected,
+        "exact managed order, payload and closed generation"
+    );
     if let Some(subscribed) = round_restart_subscribed {
         let native = std::fs::read_to_string(&server_log).unwrap();
         assert_round_post_costs(&native, subscribed);
@@ -404,7 +429,9 @@ fn installed_round_post_events_keep_successful_rebuild_order() {
         None if round_restart_subscribed == Some(false) => 3,
         None => 4,
     };
-    println!("ROUND_POST_RESULT case={case} scenes=2 committed_restarts=1 callback_rows={callback_rows}");
+    println!(
+        "ROUND_POST_RESULT case={case} scenes=2 committed_restarts=1 callback_rows={callback_rows}"
+    );
 }
 
 fn assert_round_post_costs(native: &str, restart_subscribed: bool) {
@@ -418,7 +445,11 @@ fn assert_round_post_costs(native: &str, restart_subscribed: bool) {
             .lines()
             .filter_map(|line| line.split_once(prefix.as_str()).map(|(_, cost)| cost))
             .collect();
-        assert_eq!(costs.len(), usize::from(calls != 0), "{operation}: {native}");
+        assert_eq!(
+            costs.len(),
+            usize::from(calls != 0),
+            "{operation}: {native}"
+        );
         if let Some(cost) = costs.first() {
             assert!(
                 cost.starts_with(format!(" calls={calls} ").as_str())
@@ -450,12 +481,17 @@ fn exercise_round_reloads(
         return;
     }
     let slots = if witness.is_some() { 2 } else { 4 };
-    let need_class_ds = match request_automatic { Some(true) => 1, Some(false) => 0, None => slots };
+    let need_class_ds = match request_automatic {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => slots,
+    };
     let extra = witness.map_or("enabled = false\n", |(config, _)| config);
     let config = format!(
         "[gameplay]\nend_round_on_one_player = true\nauto_round_restart_time = 5\n[central_server]\nlisting = false\nrefresh_keys = false\n[metrics]\nenabled = false\n[slforge]\n{extra}",
     );
-    let (mut server, mut client, peer, _) = connect_logging(&data, &config, witness.map(|(_, log)| log));
+    let (mut server, mut client, peer, _) =
+        connect_logging(&data, &config, witness.map(|(_, log)| log));
     let deadline = Instant::now() + Duration::from_secs(120);
     let seed_id = message_id("MapGeneration.SeedSynchronizer+SeedMessage");
     let role_sync = message_id("PlayerRoles.RoleSyncInfo");
@@ -602,9 +638,15 @@ fn exercise_round_reloads(
         client.flush().unwrap();
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!((scenes, seeds, players.len(), class_ds), (slots, slots, slots, need_class_ds));
+    assert_eq!(
+        (scenes, seeds, players.len(), class_ds),
+        (slots, slots, slots, need_class_ds)
+    );
     assert_eq!(reloads, slots - 1);
-    assert_eq!(completed_scenes, slots, "every scene needs its own completion");
+    assert_eq!(
+        completed_scenes, slots,
+        "every scene needs its own completion"
+    );
     if request_automatic.is_some() || capture_round_restart_costs {
         let managed_log = std::path::PathBuf::from(
             std::env::var_os("SLFORGE_ROUND_POST_LOG").expect("managed log"),
@@ -631,12 +673,20 @@ fn exercise_round_reloads(
             "round_started"
         } else {
             wait_for_rows(&managed_log, "typed;63;-", 1);
-            if request_delivers { "round_restart_requested" } else { "round_restarted" }
+            if request_delivers {
+                "round_restart_requested"
+            } else {
+                "round_restarted"
+            }
         };
         let stdin = server.0.stdin.as_mut().unwrap();
         writeln!(stdin, "slforge costs").unwrap();
         stdin.flush().unwrap();
-        wait_for_rows(server_log, &format!("SLForge cost witness.local.round-post/{operation}:"), 1);
+        wait_for_rows(
+            server_log,
+            &format!("SLForge cost witness.local.round-post/{operation}:"),
+            1,
+        );
     }
     let stdin = server.0.stdin.as_mut().unwrap();
     writeln!(stdin, "quit").unwrap();

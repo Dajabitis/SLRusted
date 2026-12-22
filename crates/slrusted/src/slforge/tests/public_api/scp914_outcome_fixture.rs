@@ -214,7 +214,11 @@ pub(super) struct StockStation {
 }
 
 // Reused by the existing Named recipe proof and the paired private post-fact driver.
-pub(super) fn install_stock_station(f: &mut Harness, original_pos: [f32; 3], kinds: &[i32]) -> StockStation {
+pub(super) fn install_stock_station(
+    f: &mut Harness,
+    original_pos: [f32; 3],
+    kinds: &[i32],
+) -> StockStation {
     use sl_game::geometry::{add, rotate};
     use sl_game::scp914::{Config, Instance, Recipes, interact};
     let data = std::env::var_os("SLRUSTED_TEST_DATA")
@@ -336,7 +340,14 @@ pub(super) fn install_stock_station(f: &mut Harness, original_pos: [f32; 3], kin
     }
     let knob = collider(interact::CHANGE_MODE);
     let key = collider(interact::ACTIVATE);
-    StockStation { station_id, config: cfg, pose, knob, key, doors }
+    StockStation {
+        station_id,
+        config: cfg,
+        pose,
+        knob,
+        key,
+        doors,
+    }
 }
 
 #[test]
@@ -347,9 +358,21 @@ fn stock_scp914_recipe_reaches_coreclr_and_rust_from_session() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, unrelated) = Harness::with_map();
     let original_pos = f.world.get(unrelated).unwrap().position;
-    let StockStation { station_id, config: cfg, pose, knob, key, .. } =
-        install_stock_station(&mut f, original_pos, &[item::SCP2176, item::COIN]);
-    let collider = |control| if control == interact::CHANGE_MODE { knob } else { key };
+    let StockStation {
+        station_id,
+        config: cfg,
+        pose,
+        knob,
+        key,
+        ..
+    } = install_stock_station(&mut f, original_pos, &[item::SCP2176, item::COIN]);
+    let collider = |control| {
+        if control == interact::CHANGE_MODE {
+            knob
+        } else {
+            key
+        }
+    };
     let source_id = f
         .session
         .plugin_spawn_pickup(

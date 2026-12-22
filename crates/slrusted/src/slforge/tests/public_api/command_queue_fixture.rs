@@ -55,8 +55,7 @@ fn installed_greenfield_queued_command_sender_and_retirement() {
         std::env::var("SLFORGE_COMMAND_PHASE_SCOPED").as_deref(),
         Ok("1")
     );
-    let (mut f, _) =
-        Harness::with_map_options(false);
+    let (mut f, _) = Harness::with_map_options(false);
     assert!(f.runtime.greenfield.is_some());
     let first = f.connect();
     assert_ne!(first.player_incarnation, 0);
@@ -149,8 +148,7 @@ fn installed_greenfield_commands_flag_off() {
         std::env::var("SLFORGE_PRIVATE_GREENFIELD_COMMANDS").as_deref(),
         Ok("1")
     );
-    let (mut f, _) =
-        Harness::with_map_options(false);
+    let (mut f, _) = Harness::with_map_options(false);
     assert!(f.runtime.greenfield.is_some());
     f.connect();
     let path = PathBuf::from(std::env::var_os("SLFORGE_COMMAND_PHASE_LOG").unwrap());

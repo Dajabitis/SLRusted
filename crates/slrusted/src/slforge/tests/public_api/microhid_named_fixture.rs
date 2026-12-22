@@ -226,7 +226,6 @@ fn installed_named_microhid_explosion_and_winddown_are_distinct() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_MICROHID_NAMED_CASE").expect("explicit stock item case");
     let (deliver, install_active, requested) = match case.as_str() {
-
         "green" => (true, true, true),
         "green-idle" => (false, false, true),
         "green-off" => (false, true, false),
@@ -241,19 +240,30 @@ fn installed_named_microhid_explosion_and_winddown_are_distinct() {
         std::env::var_os("SLFORGE_MICROHID_NAMED_LOG").expect("fresh absolute managed log"),
     );
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let root = PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").expect("exact fixture"));
+    let root =
+        PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").expect("exact fixture"));
     assert!(root.is_absolute() && root.is_dir());
     let package = root.join("plugins").join(WITNESS);
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(package.join("plugin.json")).unwrap()).unwrap();
     assert_eq!(manifest["id"].as_str(), Some(WITNESS));
     assert_eq!(manifest["apiVersion"].as_u64(), Some(2));
-    assert_eq!(manifest["entryAssembly"].as_str(), Some("MicroHidNamedWitness.dll"));
+    assert_eq!(
+        manifest["entryAssembly"].as_str(),
+        Some("MicroHidNamedWitness.dll")
+    );
     assert_eq!(
         manifest["entryType"].as_str(),
-        Some(if install_active { "MicroHidNamedProbe" } else { "MicroHidNamedIdleProbe" }),
+        Some(if install_active {
+            "MicroHidNamedProbe"
+        } else {
+            "MicroHidNamedIdleProbe"
+        }),
     );
-    assert!(package.join("MicroHidNamedWitness.dll").is_file(), "missing exact SDK2 witness");
+    assert!(
+        package.join("MicroHidNamedWitness.dll").is_file(),
+        "missing exact SDK2 witness"
+    );
     let (mut f, _) = Harness::with_map_options(false);
     assert!(f.runtime.greenfield.is_some());
     let mut trace = Trace {
@@ -877,8 +887,15 @@ fn installed_named_microhid_explosion_and_winddown_are_distinct() {
     assert!(f.server.plugin_events().unsubscribe(watch_exploded));
     assert!(f.server.plugin_events().unsubscribe(watch_winddown));
     assert_eq!(trace.consumed, 7, "exact scored native MicroHID facts");
-    let typed = trace.log_rows.iter().filter(|row| row.starts_with("typed;")).count();
+    let typed = trace
+        .log_rows
+        .iter()
+        .filter(|row| row.starts_with("typed;"))
+        .count();
     assert_eq!(typed, if deliver { 5 } else { 0 });
     println!("MICROHID_NAMED_INSTALLED case={case}");
-    println!("MICROHID_616_POST_PASS case={case} native={} typed={typed}", trace.consumed);
+    println!(
+        "MICROHID_616_POST_PASS case={case} native={} typed={typed}",
+        trace.consumed
+    );
 }

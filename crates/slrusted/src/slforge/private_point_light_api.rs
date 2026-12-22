@@ -1,9 +1,7 @@
 //! A typed light leaf over the existing owner-command and private world paths.
 use super::{GameApiContext, resolve_player_v1, with_player_api};
 use sl_game::admin_toys::PointLightSpec;
-use slforge_host::game::{
-    Handle, PointLightHandleV1, PointLightStateV1, PrivatePointLightApiV1,
-};
+use slforge_host::game::{Handle, PointLightHandleV1, PointLightStateV1, PrivatePointLightApiV1};
 
 fn recipient(api: &GameApiContext, id: PointLightHandleV1) -> Option<i32> {
     // SAFETY: only called under the live owner Game API permit.

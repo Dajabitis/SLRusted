@@ -167,7 +167,13 @@ fn render_process(frame: &mut Frame, area: Rect, app: &App) {
         .memory
         .as_ref()
         .and_then(|memory| memory.rss_bytes.or(memory.working_set_bytes))
-        .or_else(|| snapshot.overview.memory.as_ref().and_then(|memory| memory.rss_bytes));
+        .or_else(|| {
+            snapshot
+                .overview
+                .memory
+                .as_ref()
+                .and_then(|memory| memory.rss_bytes)
+        });
     let mut lines = vec![
         kv("network CPU", fmt_percent(app.derived.network_cpu_percent)),
         kv(
@@ -215,11 +221,7 @@ fn render_process(frame: &mut Frame, area: Rect, app: &App) {
             fmt_percent(wait),
             wait.map_or(DIM, |value| if value >= 50.0 { YELLOW } else { GREEN }),
         ),
-        kv_colored(
-            "RSS",
-            fmt_bytes(rss),
-            rss.map_or(DIM, |_| TEXT),
-        ),
+        kv_colored("RSS", fmt_bytes(rss), rss.map_or(DIM, |_| TEXT)),
         kv(
             "owner CPU total",
             fmt_ns(cpu.and_then(|cpu| cpu.owner_cpu_ns_total)),

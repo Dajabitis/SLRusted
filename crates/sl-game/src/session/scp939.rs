@@ -337,7 +337,13 @@ impl Session {
         for a in result? {
             let acknowledgement = (msg.index == p.lunge).then_some(&mut lunge_acknowledgement);
             logs.extend(self.run_scp939_action(
-                conn, a, players, world, server, now, acknowledgement,
+                conn,
+                a,
+                players,
+                world,
+                server,
+                now,
+                acknowledgement,
             ));
         }
         Ok(logs)
@@ -430,9 +436,16 @@ impl Session {
                     return Vec::new();
                 };
                 let yaw = self.role_with_live_yaw(owner).yaw;
-                let handler = DamageHandler::scp939(attacker, damage, damage_type, hit_position, yaw);
+                let handler =
+                    DamageHandler::scp939(attacker, damage, damage_type, hit_position, yaw);
                 let (outcome, _, accepted) = self.deal_damage_with_acceptance(
-                    target, handler, Some(owner), players, world, server, now,
+                    target,
+                    handler,
+                    Some(owner),
+                    players,
+                    world,
+                    server,
+                    now,
                 );
                 if let Some(acknowledgement) = lunge_acknowledgement {
                     record_lunge_acknowledgement(acknowledgement, damage_type, accepted);

@@ -8,22 +8,45 @@ pub(super) fn start_connection_state_control(
     server: &mut MirrorServer,
     _log: &Path,
 ) -> (String, Option<Runtime>) {
-    let backend = std::env::var("SLFORGE_CONNECTION_STATE_BACKEND").expect("explicit Greenfield connection state case");
+    let backend = std::env::var("SLFORGE_CONNECTION_STATE_BACKEND")
+        .expect("explicit Greenfield connection state case");
     let requested = backend == "green";
     assert!(matches!(backend.as_str(), "green" | "off"));
-    assert_eq!(std::env::var("SLFORGE_PRIVATE_CONNECTION_STATE_POST").ok().as_deref(), requested.then_some("1"));
-    let root = PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").unwrap()).canonicalize().unwrap();
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_CONNECTION_STATE_POST")
+            .ok()
+            .as_deref(),
+        requested.then_some("1")
+    );
+    let root = PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").unwrap())
+        .canonicalize()
+        .unwrap();
     let scope = ManagedScope {
-        plugins: root.join("plugins"), dependencies: vec![], configs: root.join("configs"),
-        data: root.join("data"), embedded_root: None,
+        plugins: root.join("plugins"),
+        dependencies: vec![],
+        configs: root.join("configs"),
+        data: root.join("data"),
+        embedded_root: None,
     };
     let settings = SlForgeSettings {
-        enabled: true, mode: Default::default(), plugins: scope.plugins.clone(),
-        host: PathBuf::from(std::env::var_os("SLFORGE_GAMEPLAY_HOST").unwrap()).canonicalize().unwrap(),
-        nethost: PathBuf::from(std::env::var_os("SLFORGE_NETHOST").unwrap()).canonicalize().unwrap(),
+        enabled: true,
+        mode: Default::default(),
+        plugins: scope.plugins.clone(),
+        host: PathBuf::from(std::env::var_os("SLFORGE_GAMEPLAY_HOST").unwrap())
+            .canonicalize()
+            .unwrap(),
+        nethost: PathBuf::from(std::env::var_os("SLFORGE_NETHOST").unwrap())
+            .canonicalize()
+            .unwrap(),
     };
     let runtime = Runtime::start(&settings, vec![scope], server);
-    assert!(runtime.as_ref().expect("installed runtime").greenfield.is_some());
+    assert!(
+        runtime
+            .as_ref()
+            .expect("installed runtime")
+            .greenfield
+            .is_some()
+    );
     (backend, runtime)
 }
 
@@ -48,28 +71,66 @@ fn installed_connection_closed_named_control() {
     let rows = Arc::new(std::sync::Mutex::new(Vec::new()));
     let bus = server.plugin_events();
     let open_rows = rows.clone();
-    let opened = bus.subscribe::<ConnectionOpened>(move |v| open_rows.lock().unwrap().push(("open", v.connection_id))).unwrap();
+    let opened = bus
+        .subscribe::<ConnectionOpened>(move |v| {
+            open_rows.lock().unwrap().push(("open", v.connection_id))
+        })
+        .unwrap();
     let close_rows = rows.clone();
-    let closed = bus.subscribe::<ConnectionClosed>(move |v| close_rows.lock().unwrap().push(("close", v.connection_id))).unwrap();
-    let veto = bus.subscribe_with_priority(None, 10, |v: &mut ConnectionOpening| {
-        if v.connection_id() == 44 { v.cancel(); }
-    }).unwrap();
+    let closed = bus
+        .subscribe::<ConnectionClosed>(move |v| {
+            close_rows.lock().unwrap().push(("close", v.connection_id))
+        })
+        .unwrap();
+    let veto = bus
+        .subscribe_with_priority(None, 10, |v: &mut ConnectionOpening| {
+            if v.connection_id() == 44 {
+                v.cancel();
+            }
+        })
+        .unwrap();
 
-    let check = |runtime: &Runtime, phase: &str, native: &[(&str, i32)], delivered: usize, stopped: bool| {
-        assert_eq!(std::mem::take(&mut *rows.lock().unwrap()).as_slice(), native, "{phase}");
+    let check = |runtime: &Runtime,
+                 phase: &str,
+                 native: &[(&str, i32)],
+                 delivered: usize,
+                 stopped: bool| {
+        assert_eq!(
+            std::mem::take(&mut *rows.lock().unwrap()).as_slice(),
+            native,
+            "{phase}"
+        );
         let mut expected = vec!["enable"];
-        for _ in 0..delivered { expected.push("typed:41"); }
-        if stopped { expected.push("disable"); }
+        for _ in 0..delivered {
+            expected.push("typed:41");
+        }
+        if stopped {
+            expected.push("disable");
+        }
         assert_eq!(read().lines().collect::<Vec<_>>(), expected, "{phase}");
-        let costs: Vec<_> = runtime.take_cost_snapshot().into_iter()
-            .filter(|row| row.operation == "connection_closed").collect();
+        let costs: Vec<_> = runtime
+            .take_cost_snapshot()
+            .into_iter()
+            .filter(|row| row.operation == "connection_closed")
+            .collect();
         let delta = usize::from(!idle && matches!(phase, "first-close" | "reuse-close"));
         assert_eq!(costs.len(), delta, "{phase}");
         if let Some(row) = costs.first() {
-            assert_eq!((row.plugin_id.as_str(), row.calls, row.rejections, row.dropped_records),
-                ("witness.local.connection-closed", 1, 0, 0));
+            assert_eq!(
+                (
+                    row.plugin_id.as_str(),
+                    row.calls,
+                    row.rejections,
+                    row.dropped_records
+                ),
+                ("witness.local.connection-closed", 1, 0, 0)
+            );
         }
-        let trace = native.iter().map(|(kind, id)| format!("{kind}:{id}")).collect::<Vec<_>>().join(",");
+        let trace = native
+            .iter()
+            .map(|(kind, id)| format!("{kind}:{id}"))
+            .collect::<Vec<_>>()
+            .join(",");
         println!("CONNECTION_CLOSED_PHASE {phase};{trace};{delta}");
     };
 
@@ -125,7 +186,9 @@ fn installed_connection_closed_named_control() {
     check(&runtime, "post-stop-close", &[("close", 46)], 2 * one, true);
     assert_eq!(server.poll_event(), Some(ServerEvent::Disconnected(46)));
     assert!(server.poll_event().is_none());
-    for id in [veto, opened, closed] { assert!(server.plugin_events().unsubscribe(id)); }
+    for id in [veto, opened, closed] {
+        assert!(server.plugin_events().unsubscribe(id));
+    }
     std::io::stdout().flush().unwrap();
     let case = if witness_idle { "idle" } else { "active" };
     println!("CONNECTION_CLOSED_PASS backend={backend} case={case}");
