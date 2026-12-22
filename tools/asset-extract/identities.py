@@ -1239,3 +1239,209 @@ def extract_local_gameplay(ex, mapgen, colliders, elevators, supplement=None, re
     if residual is not None:
         result["reused_mapgen_lockers"] = reused
     return result
+
+
+LOCAL_NATIVE_STRUCTURE = {"Transform", "RectTransform", "MeshFilter", "CanvasRenderer", "Rigidbody"}
+LOCAL_NATIVE_PRESENTATION = {
+    "MeshRenderer", "SkinnedMeshRenderer", "LODGroup", "Animator", "Animation", "Light",
+    "ParticleSystem", "ParticleSystemRenderer", "Canvas", "SpriteRenderer", "AudioSource",
+}
+LOCAL_NATIVE_COLLIDER = {
+    "BoxCollider", "MeshCollider", "SphereCollider", "CapsuleCollider", "TerrainCollider",
+    "WheelCollider", "CharacterController",
+}
+LOCAL_NATIVE_ENABLED = LOCAL_NATIVE_COLLIDER | {
+    "MeshRenderer", "SkinnedMeshRenderer", "Animator", "Animation", "Light",
+    "ParticleSystemRenderer", "Canvas", "SpriteRenderer", "AudioSource",
+}
+LOCAL_CLASSIFIER_CONTAINERS = {
+    "MapGeneration.RoomIdentifier", "MapGeneration.Rooms.MultiLevelRoomIdentifier",
+    "MapGeneration.SpawnableRoom", "MapGeneration.Distributors.Locker",
+    "MapGeneration.Distributors.PedestalScpLocker", "MapGeneration.Distributors.ExperimentalWeaponLocker",
+    "InventorySystem.Items.MicroHID.MicroHIDPedestal",
+}
+LOCAL_CLASSIFIER_GAMEPLAY = LOCAL_RESIDUAL_SCRIPTS | {
+    ALARM_COMPONENT, ALARM_SYNC, *ALARM_TRIGGERS,
+    "Hazards.BarbedWireHazard", "MapGeneration.Distributors.EmergencyGenerator",
+}
+
+
+def local_classifier_cohort(residual, expected_digest):
+    import hashlib
+
+    coverage = residual["coverage"]
+    rows = sorted(residual["excluded"], key=lambda row: row["source_key"])
+    if (residual.get("complete_runtime") is not False or len(rows) != coverage["excluded"]
+            or coverage["selected"] + coverage["excluded"] != coverage["examined"]
+            or coverage["examined"] + coverage["reused"] != coverage["eligible"]
+            or coverage["eligible"] + coverage["outside_scope"] != coverage["room_identity_sources"]):
+        raise ValueError("invalid classifier residual coverage")
+    all_sources = [row["source_key"] for row in rows + residual["nested"] + residual["reused_mapgen_lockers"]]
+    if len(all_sources) != coverage["eligible"] or len(set(all_sources)) != len(all_sources):
+        raise ValueError("duplicate or incomplete classifier source cohort")
+    if any(row["reason"] != "no reviewed direct ordinary component" for row in rows):
+        raise ValueError("classifier expects only prior unreviewed direct objects")
+    digest = hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":"),
+                                       ensure_ascii=True).encode("utf-8")).hexdigest()
+    if not rows or digest != expected_digest.lower():
+        raise ValueError(f"classifier source digest mismatch: {digest}")
+    return rows
+
+
+def classify_local_headers(native, gameplay, containers, unknown, missing_flags, collider_count):
+    """Classify direct evidence only; never infer descendant or stock template dispensability."""
+    if unknown or missing_flags or len(set(gameplay)) != len(gameplay) or len(set(containers)) != len(containers):
+        return "genuinely_unknown", "unreviewed or incomplete direct evidence"
+    if gameplay:
+        return "requires_ordinary_exporter_support", "reviewed direct ordinary game class"
+    if containers:
+        return "requires_ordinary_exporter_support", "container header without independently verified typed owner join"
+    if collider_count:
+        return "container_auxiliary", "exact existing associated collider geometry"
+    if any(name in LOCAL_NATIVE_COLLIDER or name == "Rigidbody" for name in native):
+        return "genuinely_unknown", "direct physical component without exact exported collider association"
+    if any(name in LOCAL_NATIVE_PRESENTATION for name in native):
+        return "decorative", "reviewed direct presentation headers only"
+    return "no_standalone_game_logic", "only reviewed direct structural headers"
+
+
+def _classifier_prior(mapgen, colliders, identities):
+    from collections import defaultdict
+
+    by_path = defaultdict(list)
+    for room_key, room in mapgen["rooms"].items():
+        for row in room["identities"]:
+            by_path[(room["prefab"], row["path"])].append((room_key, row))
+    templates = defaultdict(list)
+    known = LOCAL_CLASSIFIER_GAMEPLAY | LOCAL_CLASSIFIER_CONTAINERS
+    for template in identities["nested"]:
+        templates[(template["root"], template["path"])].append({
+            "source_key": template.get("source_key"),
+            "known_ordinary_template_classes": sorted({b["script"] for b in template.get("behaviours", [])
+                                                       if b.get("script") in known}),
+        })
+
+    def lookup(root, path, source):
+        matches = by_path.get((root, path), [])
+        older_templates = templates.get((root, path), [])
+        result = {"native_direct_headers": "unavailable from historical saved fixture"}
+        if len(matches) != 1 or len(older_templates) != 1:
+            result["semantic_match"] = "ambiguous" if len(matches) > 1 or len(older_templates) > 1 else "missing"
+            return result
+        room_key, row = matches[0]
+        prior_source = row.get("source_key")
+        template = older_templates[0]
+        result.update(semantic_match="unique", prior_source_key=prior_source,
+                      source_id_changed=(prior_source != source) if prior_source else None)
+        if not prior_source or template["source_key"] != prior_source:
+            result["template_source_match"] = "unavailable or inconsistent"
+            return result
+        result.update(template_source_match="exact", known_ordinary_template_classes=template["known_ordinary_template_classes"])
+        shapes = colliders["prefabs"].get(f"room:{room_key}")
+        if shapes is None:
+            result["collider_count"] = None
+            result["collider_count_status"] = "prior geometry unavailable"
+        else:
+            associated = [c for c in shapes if c.get("identity_source") == prior_source]
+            if (any(c.get("identity") != path for c in associated)
+                    or any(c.get("identity") == path and not c.get("identity_source") for c in shapes)):
+                result["collider_count"] = None
+                result["collider_count_status"] = "prior exact source association unavailable"
+            else:
+                result["collider_count"] = len(associated)
+                result["collider_count_status"] = "pinned prior exact rows only"
+        return result
+
+    return lookup
+
+
+def extract_local_classifier(ex, mapgen, colliders, cohort, prior_mapgen, prior_colliders, prior_identities):
+    from collections import Counter
+
+    sources = _local_sources(mapgen)
+    files = sorted({row["source_key"].rsplit(":", 1)[0] for row in cohort})
+    assets = {}
+    for file in ex.load(*files).files.values():
+        if file.name not in files:
+            continue
+        if file.name in assets:
+            raise ValueError(f"duplicate classifier asset file: {file.name}")
+        assets[file.name] = file
+    if set(assets) != set(files):
+        raise ValueError("classifier loaded asset cohort differs")
+    prior = _classifier_prior(prior_mapgen, prior_colliders, prior_identities)
+    rows = []
+    for expected in cohort:
+        source = expected["source_key"]
+        room_key, root, entry = sources[source]
+        if (room_key, entry["path"]) != (expected["room_key"], expected["path"]):
+            raise ValueError(f"classifier owner/path mismatch: {source}")
+        file, path_id = source.rsplit(":", 1)
+        reader = assets[file].objects.get(int(path_id))
+        if reader is None or reader.type.name != "MonoBehaviour" or ex.script_name(reader) != SCRIPT_IDENTITY:
+            raise ValueError(f"missing exact classifier identity: {source}")
+        go = ex.game_object(reader)
+        if go is None or _path_from_root(go) != (root, entry["path"]) or go.m_Name != entry["object"]:
+            raise ValueError(f"classifier raw owner/path mismatch: {source}")
+        native, gameplay, containers, flags = [], [], [], []
+        unknown = Counter()
+        missing_flags = []
+        markers = 0
+        for comp in go.m_Component:
+            candidate = comp.component.deref()
+            kind = candidate.type.name
+            if kind == "MonoBehaviour":
+                script = ex.script_name(candidate)
+                if script == SCRIPT_IDENTITY:
+                    markers += 1
+                elif script in LOCAL_CLASSIFIER_GAMEPLAY:
+                    gameplay.append(script)
+                elif script in LOCAL_CLASSIFIER_CONTAINERS:
+                    containers.append(script)
+                else:
+                    unknown["unreviewed_mono"] += 1
+            elif kind in LOCAL_NATIVE_STRUCTURE | LOCAL_NATIVE_PRESENTATION | LOCAL_NATIVE_COLLIDER:
+                native.append(kind)
+                if kind in LOCAL_NATIVE_ENABLED:
+                    try:
+                        value = candidate.read_typetree().get("m_Enabled")
+                    except Exception:
+                        value = None
+                    if type(value) not in (int, bool) or value not in (0, 1):
+                        missing_flags.append(kind)
+                    else:
+                        flags.append({"type": kind, "enabled": bool(value)})
+            else:
+                unknown["unreviewed_native"] += 1
+        if markers != 1:
+            unknown["identity_marker_count"] = markers
+        transforms = native.count("Transform") + native.count("RectTransform")
+        if transforms != 1:
+            unknown["transform_header_count"] = transforms
+        geometry = colliders["prefabs"].get(f"room:{room_key}")
+        if geometry is None:
+            raise ValueError(f"missing classifier collider owner: {room_key}")
+        joined = [row for row in geometry if row.get("identity_source") == source]
+        if any(row.get("identity") != entry["path"] for row in joined):
+            raise ValueError(f"classifier exact collider source mismatch: {source}")
+        category, reason = classify_local_headers(native, gameplay, containers, unknown, missing_flags, len(joined))
+        row = {
+            "source_key": source, "room_key": room_key, "root": root, "path": entry["path"],
+            "active_self": bool(go.m_IsActive), "category": category, "reason": reason,
+            "known_native_counts": dict(sorted(Counter(native).items())),
+            "known_gameplay_headers": sorted(gameplay), "known_container_headers": sorted(containers),
+            "native_enabled": flags, "missing_native_enabled": sorted(missing_flags), "unknown_counts": dict(unknown),
+            "associated_collider_count": len(joined), "associated_triggers": sum(bool(r.get("trigger")) for r in joined),
+            "stock_representation_requirement": "map_objects template lookup required when room instantiated; unresolved",
+            "prior_comparison": prior(root, entry["path"], source),
+        }
+        if any(script in {ALARM_COMPONENT, ALARM_SYNC, *ALARM_TRIGGERS} for script in gameplay):
+            row["reviewed_alarm_header_group"] = (
+                gameplay.count(ALARM_COMPONENT) == gameplay.count(ALARM_SYNC) == 1
+                and any(gameplay.count(trigger) == 1 for trigger in ALARM_TRIGGERS))
+        rows.append(row)
+    return {
+        "complete_runtime": False, "scope": "exact direct ordinary classifier only; no descendant or stock claim",
+        "coverage": {"examined": len(rows), "categories": dict(sorted(Counter(r["category"] for r in rows).items()))},
+        "rows": rows,
+    }

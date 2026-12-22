@@ -390,6 +390,27 @@ def write_server_roles(ex, out_dir: Path, prefab_files: list[str]) -> None:
 
 
 def main() -> int:
+    if len(sys.argv) == 11 and sys.argv[3] == "local-identities-classify":
+        import hashlib
+        from identities import local_classifier_cohort, extract_local_classifier
+
+        data_dir, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
+        if out_dir.exists():
+            raise ValueError("local classifier needs a fresh private output directory")
+        paths = [Path(sys.argv[i]) for i in (4, 5, 6, 8, 9, 10)]
+        payloads = [path.read_bytes() for path in paths]
+        mapgen, colliders, residual, prior_mapgen, prior_colliders, prior_identities = map(json.loads, payloads)
+        cohort = local_classifier_cohort(residual, sys.argv[7])
+        result = extract_local_classifier(Extractor(data_dir), mapgen, colliders, cohort,
+                                          prior_mapgen, prior_colliders, prior_identities)
+        result["cohort_sha256"] = sys.argv[7].lower()
+        result["input_sha256"] = {name: hashlib.sha256(value).hexdigest() for name, value in zip(
+            ("mapgen", "colliders", "prior_residual", "pb1_mapgen", "pb1_colliders", "pb1_identities"), payloads)}
+        out_dir.mkdir(parents=True)
+        (out_dir / "local_gameplay_classification.json").write_text(
+            json.dumps(result, indent=1, allow_nan=False) + "\n", encoding="utf-8")
+        print(result["coverage"])
+        return 1 if result["coverage"]["categories"].get("genuinely_unknown") else 0
     local_full = len(sys.argv) == 7 and sys.argv[3] == "local-identities"
     local_supplement = len(sys.argv) == 9 and sys.argv[3] == "local-identities-supplement"
     local_next = len(sys.argv) == 10 and sys.argv[3] == "local-identities-supplement-next"

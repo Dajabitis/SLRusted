@@ -8,7 +8,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from identities import (LOCAL_LIGHT, SCRIPT_IDENTITY, LOCAL_CHECKPOINT, LOCAL_DRIVER_PREFIX,
                         LOCAL_ELEVATORS, LOCAL_SUPPLEMENT, LOCAL_NEXT_SUPPLEMENT, _local_door_motion, _local_composite_gaps,
-                        _local_supplement_settings, local_supplement_cohort, local_residual_cohort, extract_local_gameplay)
+                        _local_supplement_settings, local_supplement_cohort, local_residual_cohort, extract_local_gameplay,
+                        local_classifier_cohort, classify_local_headers, _classifier_prior)
 
 
 def component(script, tree=None):
@@ -304,6 +305,56 @@ class LocalDriverTests(unittest.TestCase):
         self.assertEqual(_local_door_motion(self.ex, None, LOCAL_CHECKPOINT,
                                             SimpleNamespace(m_Component=[]), tree, {})[1],
                          ["composite_subdoors_or_sequence"])
+
+
+class LocalClassifierTests(unittest.TestCase):
+    def category(self, native, gameplay=(), containers=(), unknown=None, missing=(), colliders=0):
+        return classify_local_headers(native, gameplay, containers, unknown or {}, missing, colliders)[0]
+
+    def test_unknown_mixed_and_missing_override_known(self):
+        self.assertEqual(self.category(["MeshRenderer"], unknown={"unreviewed_mono": 1}), "genuinely_unknown")
+        self.assertEqual(self.category(["Light"], gameplay=["Snowpile"], unknown={"unreviewed_native": 1}),
+                         "genuinely_unknown")
+        self.assertEqual(self.category(["Animator"], missing=["Animator"]), "genuinely_unknown")
+        self.assertEqual(self.category(["Transform"], gameplay=["Snowpile", "Snowpile"]), "genuinely_unknown")
+        self.assertEqual(self.category(["Transform"], gameplay=["Snowpile"]), "requires_ordinary_exporter_support")
+
+    def test_geometry_blocks_decorative_or_no_logic_and_missing_join_stays_unknown(self):
+        self.assertEqual(self.category(["Transform", "MeshRenderer"]), "decorative")
+        self.assertEqual(self.category(["Transform", "MeshRenderer"], colliders=1), "container_auxiliary")
+        self.assertEqual(self.category(["Transform"], colliders=1), "container_auxiliary")
+        self.assertEqual(self.category(["Transform", "BoxCollider"]), "genuinely_unknown")
+        self.assertEqual(self.category(["Transform"]), "no_standalone_game_logic")
+        self.assertEqual(self.category(["Transform"], containers=["MapGeneration.SpawnableRoom"]),
+                         "requires_ordinary_exporter_support")
+
+    def test_classifier_cohort_exact_and_deterministic(self):
+        import hashlib
+        import json
+        a = {"source_key": "fixture:1", "room_key": "room", "path": "Room/A",
+             "reason": "no reviewed direct ordinary component"}
+        b = {**a, "source_key": "fixture:2", "path": "Room/B"}
+        residual = {"complete_runtime": False, "coverage": {"selected": 0, "excluded": 2,
+                    "examined": 2, "reused": 0, "eligible": 2, "outside_scope": 0, "room_identity_sources": 2},
+                    "excluded": [b, a], "nested": [], "reused_mapgen_lockers": []}
+        digest = hashlib.sha256(json.dumps([a, b], sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+        self.assertEqual(local_classifier_cohort(residual, digest), [a, b])
+        residual["excluded"] = [a, a]
+        with self.assertRaisesRegex(ValueError, "duplicate or incomplete classifier source"):
+            local_classifier_cohort(residual, digest)
+
+    def test_pb1_path_match_never_invents_native_evidence_or_falls_back_to_geometry_label(self):
+        mapgen = {"rooms": {"key": {"prefab": "Room", "identities": [{"source_key": "old:1", "path": "Room/A"}]}}}
+        identities = {"nested": [{"root": "Room", "path": "Room/A", "source_key": "old:1", "behaviours": []}]}
+        colliders = {"prefabs": {"room:key": [{"identity": "Room/A"}]}}
+        prior = _classifier_prior(mapgen, colliders, identities)
+        comparison = prior("Room", "Room/A", "new:1")
+        self.assertTrue(comparison["source_id_changed"])
+        self.assertIsNone(comparison["collider_count"])
+        self.assertEqual(comparison["native_direct_headers"], "unavailable from historical saved fixture")
+        identities["nested"].append(identities["nested"][0])
+        self.assertEqual(_classifier_prior(mapgen, colliders, identities)("Room", "Room/A", "new:1")["semantic_match"],
+                         "ambiguous")
 
 
 if __name__ == "__main__":
