@@ -27,3 +27,8 @@ The existing DISCORD_GIT_LOG_WEBHOOK secret is used only in the owner-delivery r
 ## Offline and deployment
 
 python -B tools/discord_git_log/test_notice.py; python -B tools/discord_git_log/notice.py dry-run. Tests use synthetic inputs and mocked transport. Deploy only the four reviewed workflow files to the verified private main; do not merge unrelated gameplay changes. No owner approval is inferred from arbitrary input or commit.
+
+
+## Temporary no-send diagnostic (V8)
+
+The first live-test attempt failed admission before any Discord request. It remains a consumed attempt; never rerun it or delete history. A new diagnostic dispatch on main by the owner is separate and has no webhook secret, no Discord call and no delivery path. With both publication gates disabled, set the nonsecret DISCORD_GIT_LOG_DIAGNOSTIC variable to {"anchor_run_id":"<exact original capture run>","anchor_head":"<exact original deployment SHA>","prior_run_id":"<exact failed live-test run>"}. Dispatch mode diagnostic with optional inputs omitted in the same manner as the failed test. It prints only booleans about field shape/owner admission and generic history status codes, using an in-memory synthetic approval and read-only GitHub history. It cannot retrieve the original raw event and is not proof of the original failure cause by itself. Clear the variable after diagnosis. No live retry.

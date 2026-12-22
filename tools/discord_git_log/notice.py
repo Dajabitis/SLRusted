@@ -173,8 +173,13 @@ def github_get(env, suffix):
         return _parse(data.decode("utf-8"))
 
 
-def history_admits(env, event, request, now, get=github_get):
+def history_admits(env, event, request, now, get=github_get, trace=None):
     """Fail closed on missing/ambiguous history; no durable remote write or retry."""
+    def deny(code):
+        if trace is not None:
+            trace.append(code)
+        return False
+
     try:
         current = get(env, "runs/" + env["GITHUB_RUN_ID"])
         anchor = get(env, "runs/" + request["anchor_run_id"])
@@ -195,18 +200,18 @@ def history_admits(env, event, request, now, get=github_get):
                 or anchor["display_title"] != "capture"
                 or anchor["run_number"] >= current["run_number"]
                 or anchor["head_sha"] != request["expected_head"]):
-            return False
+            return deny("run_binding")
         created = dt.datetime.fromisoformat(anchor["created_at"].replace("Z", "+00:00"))
         if not dt.timedelta(0) <= now - created <= dt.timedelta(hours=24):
-            return False
+            return deny("anchor_age")
         artifacts = get(env, "runs/" + request["anchor_run_id"] + "/artifacts?per_page=100&page=1")
         if artifacts["total_count"] != 1 or len(artifacts["artifacts"]) != 1:
-            return False
+            return deny("artifact_count")
         artifact = artifacts["artifacts"][0]
         if (artifact["name"] != "approved-push-metadata" or artifact["expired"] is not False
                 or artifact["workflow_run"]["id"] != anchor["id"]
                 or artifact["workflow_run"]["head_sha"] != anchor["head_sha"]):
-            return False
+            return deny("artifact_binding")
         # The anchor must be the same reviewed workflow's recent capture; a gap
         # in sequence or an absent current/anchor record is unknown, not approval.
         all_runs, total = [], None
@@ -216,28 +221,32 @@ def history_admits(env, event, request, now, get=github_get):
             if (type(count) is not int or not 1 <= count <= 1000
                     or (total is not None and total != count) or not isinstance(rows, list)
                     or len(rows) != min(100, max(0, count - len(all_runs)))):
-                return False
+                return deny("history_page")
             total = count
             all_runs.extend(rows)
             if len(all_runs) == total:
                 break
         if len(all_runs) != total or not all(common(row) for row in all_runs):
-            return False
+            return deny("history_incomplete")
         by_id = {row["id"]: row for row in all_runs}
         by_number = {row["run_number"]: row for row in all_runs}
         if (len(by_id) != total or len(by_number) != total
                 or by_id.get(current["id"], {}).get("display_title") != request["key"]
                 or by_id.get(anchor["id"], {}).get("head_sha") != anchor["head_sha"]):
-            return False
+            return deny("history_identity")
         if (current["run_number"] - anchor["run_number"] >= total
                 or any(n not in by_number for n in range(anchor["run_number"], current["run_number"] + 1))):
-            return False
+            return deny("history_gap")
         # Any other dispatch with this stable key is a possible attempt, including
         # failures/cancellations. Never re-send under a fresh dispatch ID.
-        return not any(row["id"] != current["id"] and row["event"] == "workflow_dispatch"
-                       and row["display_title"] == request["key"] for row in all_runs)
+        if any(row["id"] != current["id"] and row["event"] == "workflow_dispatch"
+               and row["display_title"] == request["key"] for row in all_runs):
+            return deny("duplicate_key")
+        if trace is not None:
+            trace.append("history_ok")
+        return True
     except Exception:
-        return False
+        return deny("history_unavailable")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -372,9 +381,74 @@ def synthetic():
                         "footer": {"text": FOOTER}}]}
 
 
+def diagnostic_report(env, event, now, get=github_get):
+    """No-send observation of a comparable event and the historical run."""
+    result = {}
+    try:
+        inputs = event.get("inputs")
+        result["inputs_object"] = isinstance(inputs, dict)
+        result["mode_diagnostic"] = isinstance(inputs, dict) and inputs.get("mode") == "diagnostic"
+        result["exact_input_keys"] = isinstance(inputs, dict) and set(inputs) == {"mode", "push_run_id", "head"}
+        result["push_run_id_present"] = isinstance(inputs, dict) and "push_run_id" in inputs
+        result["head_present"] = isinstance(inputs, dict) and "head" in inputs
+        result["push_run_id_empty_string"] = isinstance(inputs, dict) and inputs.get("push_run_id") == ""
+        result["head_empty_string"] = isinstance(inputs, dict) and inputs.get("head") == ""
+        result["actor_id_present"] = _number(env.get("GITHUB_ACTOR_ID"))
+        result["test_date_matches"] = now.date().isoformat() == "2026-12-22"
+        repository = event.get("repository", {})
+        result["owner_type_user"] = repository.get("owner", {}).get("type") == "User"
+        result["private_true"] = repository.get("private") is True
+        result["default_main"] = repository.get("default_branch") == "main"
+        result["owner_id_matches"] = str(repository.get("owner", {}).get("id")) == env.get("GITHUB_ACTOR_ID")
+        result["owner_dispatch"] = _owner_dispatch(env, event)
+        if not result["owner_dispatch"] or not result["mode_diagnostic"]:
+            result["diagnostic_status"] = "denied"
+            return result
+        config = _parse(env.get("DISCORD_GIT_LOG_DIAGNOSTIC", "{}"))
+        if (not isinstance(config, dict) or set(config) != {"anchor_run_id", "anchor_head", "prior_run_id"}
+                or not _number(config["anchor_run_id"]) or not _number(config["prior_run_id"])
+                or not SHA.fullmatch(config["anchor_head"])):
+            result["diagnostic_status"] = "config_invalid"
+            return result
+        historical = get(env, "runs/" + config["prior_run_id"])
+        result["prior_attempt_visible"] = (str(historical.get("id")) == config["prior_run_id"]
+                and historical.get("display_title") == "live-test"
+                and historical.get("event") == "workflow_dispatch"
+                and historical.get("head_branch") == "main"
+                and historical.get("head_sha") == config["anchor_head"]
+                and historical.get("conclusion") == "failure")
+        if not result["prior_attempt_visible"]:
+            result["diagnostic_status"] = "prior_unconfirmed"
+            return result
+        # In-memory synthetic approval only. Preserve observed optional input shape.
+        fake_env = dict(env)
+        fake_env.update(GITHUB_RUN_ID=config["prior_run_id"], GITHUB_SHA=config["anchor_head"],
+                        DISCORD_GIT_LOG_ENABLED="false", DISCORD_GIT_LOG_TEST_ENABLED="true",
+                        DISCORD_GIT_LOG_TEST_APPROVAL=json.dumps(
+                            {"anchor_run_id": config["anchor_run_id"], "anchor_head": config["anchor_head"],
+                             "webhook_id": "1234567890123456789", "channel_id": CHANNEL_ID,
+                             "payload_sha256": hashlib.sha256(canonical(synthetic())).hexdigest()}))
+        comparable = dict(event)
+        comparable["inputs"] = dict(inputs, mode="live-test")
+        result["synthetic_request_admitted"] = approved_request(fake_env, comparable, None, now.date()) is not None
+        # Counterfactual check only, never actual admission or publication.
+        comparable["inputs"] = {"push_run_id": "", "head": "", **comparable["inputs"]}
+        result["synthetic_request_if_defaults_filled"] = (
+            approved_request(fake_env, comparable, None, now.date()) is not None)
+        # History of the historical attempt, not a new delivery admission.
+        trace = []
+        history_admits(fake_env, event, {"key": "live-test", "anchor_run_id": config["anchor_run_id"],
+                                      "expected_head": config["anchor_head"]}, now, get=get, trace=trace)
+        result["historical_history_status"] = trace[0] if len(trace) == 1 else "unknown"
+        result["diagnostic_status"] = "observed"
+    except Exception:
+        result["diagnostic_status"] = "unavailable"
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("capture", "owner-delivery", "dry-run"))
+    parser.add_argument("mode", choices=("capture", "owner-delivery", "dry-run", "diagnostic"))
     args = parser.parse_args()
     if args.mode == "dry-run":
         print(json.dumps(synthetic(), ensure_ascii=True))
@@ -383,6 +457,10 @@ def main():
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
             event = _parse(file.read())
         now = dt.datetime.now(dt.timezone.utc)
+        if args.mode == "diagnostic":
+            result = diagnostic_report(os.environ, event, now)
+            print(json.dumps(result, sort_keys=True))
+            return 0 if result.get("diagnostic_status") == "observed" else 1
         if args.mode == "capture":
             capture = capture_push(os.environ, event, now.date())
             if not capture:
