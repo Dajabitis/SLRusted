@@ -376,18 +376,23 @@ impl Session {
         }
         if index == p.blackout_room {
             let camera_room = self.scp079_camera_room(s.camera);
-            let camera_y = self
-                .scp079_cameras
-                .position_of(s.camera)
-                .map_or(0.0, |p| p[1]);
             let controller = camera_room
-                .and_then(|room| self.facility.room_light_controller(room, camera_y))
-                .map(|id| (id, self.facility.lights_enabled(world, id)));
+                .zip(self.scp079_cameras.position_of(s.camera))
+                .and_then(|(room, position)| self.facility.room_light_controller(room, position[1]))
+                .and_then(|id| {
+                    self.facility
+                        .scp079_light_state(world, id)
+                        .map(|enabled| (id, enabled))
+                });
             let camera_zone = camera_room
                 .map(|r| self.rooms.room_zone(r))
                 .unwrap_or(zone::NONE);
             let actions = s.cmd_blackout_room(p, controller, camera_zone, now);
-            if let Some(room) = camera_room {
+            if let Some(room) = camera_room
+                && actions
+                    .iter()
+                    .any(|action| matches!(action, Action::BlackoutRoom { .. }))
+            {
                 s.mark_rooms(&[room], now);
             }
             return Ok(actions);
@@ -1205,12 +1210,12 @@ impl Session {
                 // The gate was validated in the command; the burst hook runs there.
                 Vec::new()
             }
-            Action::BlackoutRoom { seconds } => {
-                if let Some(s) = self.scp079.get(&owner)
-                    && let Some(room) = self.scp079_camera_room(s.camera)
-                {
-                    self.blackout(Some(room), seconds, world);
-                }
+            Action::BlackoutRoom {
+                controller,
+                seconds,
+            } => {
+                self.facility
+                    .flicker_scp079_light(&self.schema, world, controller, seconds);
                 Vec::new()
             }
             Action::BlackoutZone { zone, seconds } => {

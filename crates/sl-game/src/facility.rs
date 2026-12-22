@@ -94,6 +94,15 @@ pub struct Object {
     pub room: Option<usize>,
 }
 
+fn gameplay_light_index(object: &Object) -> Option<usize> {
+    let index = object.template.behaviour_index("RoomLightController")?;
+    object.template.behaviours[index]
+        .settings
+        .get("<PreventBlackouts>k__BackingField")
+        .is_none_or(|value| value.as_bool() == Some(false))
+        .then_some(index)
+}
+
 #[derive(Default)]
 pub struct FacilityObjects {
     pub objects: HashMap<u32, Object>,
@@ -174,14 +183,14 @@ impl FacilityObjects {
         })
     }
 
-    /// `Scp079BlackoutRoomAbility.RefreshCurrentController`: the room's light controller
-    /// within 50 m of the camera height, with its net id.
+    /// PB2 selects the first unprotected light within 50 m in Y, even if it is off.
+    /// Stock facility registration follows ascending spawn net ids.
     pub fn room_light_controller(&self, room: usize, camera_y: f32) -> Option<u32> {
         self.objects
             .iter()
             .filter(|(_, o)| {
                 o.room == Some(room)
-                    && o.template.behaviour_index("RoomLightController").is_some()
+                    && gameplay_light_index(o).is_some()
                     && (o.position[1] - camera_y).abs() <= 50.0
             })
             .map(|(&id, _)| id)
@@ -323,17 +332,7 @@ impl FacilityObjects {
         let ids: Vec<u32> = self
             .objects
             .iter()
-            .filter(|(_, o)| {
-                o.room == Some(room)
-                    && o.template
-                        .behaviour_index("RoomLightController")
-                        .is_some_and(|index| {
-                            o.template.behaviours[index]
-                                .settings
-                                .get("<PreventBlackouts>k__BackingField")
-                                .is_none_or(|value| value.as_bool() == Some(false))
-                        })
-            })
+            .filter(|(_, o)| o.room == Some(room) && gameplay_light_index(o).is_some())
             .map(|(&id, _)| id)
             .collect();
         let mut count = 0;
@@ -348,6 +347,34 @@ impl FacilityObjects {
             }
         }
         count
+    }
+
+    /// Unlike the general light-state query, SCP-079 cannot activate an absent controller.
+    pub(crate) fn scp079_light_state(&self, world: &World, id: u32) -> Option<bool> {
+        let object = self.objects.get(&id)?;
+        let index = gameplay_light_index(object)?;
+        let var = object.template.behaviours[index].sync_var_index("LightsEnabled")?;
+        let sync = &world.get(id)?.components.get(index)?.state().sync_vars;
+        if var >= sync.len() {
+            return None;
+        }
+        match sync.get(var) {
+            [0] => Some(false),
+            [1] => Some(true),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn flicker_scp079_light(
+        &mut self,
+        schema: &Schema,
+        world: &mut World,
+        id: u32,
+        seconds: f32,
+    ) -> bool {
+        seconds.is_finite()
+            && self.scp079_light_state(world, id) == Some(true)
+            && self.flicker_lights(schema, world, &[id], seconds) == 1
     }
 
     /// `RoomLightController.IsInDarkenedRoom`: any light controller of the room
@@ -527,5 +554,104 @@ impl FacilityObjects {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mirror_proto::component::{ComponentState, SyncVars};
+    use sl_proto::templates::BehaviourTemplate;
+
+    fn light(protected: bool) -> ObjectTemplate {
+        ObjectTemplate {
+            scene_id: 0,
+            asset_id: 1,
+            server_only: false,
+            object: "RoomLights".into(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: vec![BehaviourTemplate {
+                script: "RoomLightController".into(),
+                path: "RoomLights".into(),
+                enabled: true,
+                state: ComponentState::new(SyncVars::new(vec![1], vec![vec![1]]), 0),
+                custom_serialize: None,
+                unset: Vec::new(),
+                sync_vars: vec![("LightsEnabled".into(), "System.Boolean".into())],
+                effects: Vec::new(),
+                settings: [("<PreventBlackouts>k__BackingField".into(), json!(protected))].into(),
+                door: None,
+                blast: None,
+                elevator: None,
+                airlock: None,
+                decontamination: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn pb2_scp079_uses_first_eligible_light_not_nearest_or_next_enabled() {
+        let schema = serde_json::from_value::<Schema>(json!({
+            "messages": [], "behaviours": [], "generated_writers": {},
+            "writers": {"System.Boolean": "Mirror.NetworkWriterExtensions::WriteBool"}
+        }))
+        .unwrap();
+        let mut world = World::new();
+        let mut server = MirrorServer::new(Default::default());
+        let mut objects = FacilityObjects::default();
+        let protected = light(true);
+        let normal = light(false);
+        let mut missing_var = normal.clone();
+        missing_var.behaviours[0].sync_vars.clear();
+        let mut ids = Vec::new();
+        for (room, y, template) in [
+            (0, 0.0, &protected),
+            (0, 50.0, &normal),
+            (0, 0.0, &normal),
+            (1, 51.0, &normal),
+            (2, 0.0, &missing_var),
+        ] {
+            let id = world.spawn(
+                &mut server,
+                crate::objects::instantiate(template),
+                None,
+                0.0,
+            );
+            objects.add(
+                id,
+                template,
+                [0.0, y, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+                Some(room),
+                &schema,
+                &mut world,
+            );
+            ids.push(id);
+        }
+        let [protected, first, near, outside, missing] = ids[..] else {
+            panic!("expected five lights");
+        };
+        assert_eq!(objects.room_light_controller(0, 0.0), Some(first));
+        assert_eq!(objects.room_light_controller(1, 0.0), None);
+        assert_eq!(objects.room_light_controller(1, 1.0), Some(outside));
+        assert_eq!(objects.scp079_light_state(&world, protected), None);
+        assert_eq!(objects.scp079_light_state(&world, missing), None);
+        assert!(!objects.flicker_scp079_light(&schema, &mut world, protected, 1.0));
+        assert!(!objects.flicker_scp079_light(&schema, &mut world, missing, 1.0));
+        assert!(objects.flicker_scp079_light(&schema, &mut world, first, 1.0));
+        assert_eq!(objects.room_light_controller(0, 0.0), Some(first));
+        assert_eq!(objects.scp079_light_state(&world, first), Some(false));
+        assert!(!objects.flicker_scp079_light(&schema, &mut world, first, 1.0));
+        assert!(objects.lights_enabled(&world, near));
+        assert!(objects.lights_enabled(&world, protected));
+        objects.update(&schema, &mut world, 1.0);
+        assert_eq!(objects.scp079_light_state(&world, first), Some(true));
+        world.destroy(&mut server, first, 1.0);
+        assert_eq!(objects.scp079_light_state(&world, first), None);
+        assert!(!objects.flicker_scp079_light(&schema, &mut world, first, 1.0));
     }
 }
