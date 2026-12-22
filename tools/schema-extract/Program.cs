@@ -376,11 +376,11 @@ static async Task<int> ExtractOrdinaryGameplay(string managedArgument, string in
     (ModuleDefinition Module, string Name)[] enumTypes =
     [
         (game, "InventorySystem.Items.ItemType"), (game, "InventorySystem.Items.ItemCategory"),
-        (game, "InventorySystem.Items.Usables.Scp330.CandyKindID"),
+        (game, "InventorySystem.Items.ItemFlags"), (game, "InventorySystem.Items.Usables.Scp330.CandyKindID"),
         (game, "PlayerRoles.RoleTypeId"), (game, "MapGeneration.RoomName"),
         (versionModule, "MapGeneration.Holidays.HolidayType"), (game, "MapGeneration.FacilityZone"),
         (game, "Interactables.Interobjects.ElevatorGroup"), (unity, "UnityEngine.LightType"),
-        (unity, "UnityEngine.LightShadows"),
+        (unity, "UnityEngine.LightShadows"), (unity, "UnityEngine.PrimitiveType"),
     ];
     foreach (var (module, name) in enumTypes.OrderBy(entry => entry.Name, StringComparer.Ordinal))
     {
