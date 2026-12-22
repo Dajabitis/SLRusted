@@ -26,6 +26,35 @@ or unported, none hidden:
 - Reported with the original client, not reproduced server-side: Class-D cell doors invisible
   while the doorway still blocks. All 14 cell doors are spawned with animated panels.
 
+## Central Server auth against the installed 15.0 build · 22 December 2026
+
+Offline only: no request to the official Central Server was made. Source review of the
+installed `Northwood.SCPSL.dll` and `Northwood.Centrals.dll` (15.0.0 Public Beta, decompiled
+locally) against `crates/sl-auth`, plus reference vectors regenerated with
+`tools/litenet-harness` from the installed game code (`auth-vectors`, `mirror-vectors`).
+`cargo test --locked -p sl-auth -p mirror-proto -p sl-crypto --jobs 2` with
+`SLRUSTED_STRICT_FIXTURES=1`: all passed (mirror-proto 26, sl-auth 48, sl-crypto 9), 1 ignored
+(`live_central_server_token_key`, talks to the real server), none skipped.
+
+Matches 15.0: `SignedToken.TryGetToken` check order and texts (signature, version 2, usage,
+expiry, issuance +20 min, test signature); `AuthenticationToken`/`BadgeToken` fields;
+`ProcessAuthenticationResponse` order; `CheckBans`; `ProcessConnectionRequest` order, rejection
+codes, force flags and `CentralAuthPreauthFlags`; key URL `v5/publickey.php?major=15` and the
+360 s refresh.
+
+Differences, not changed:
+- 15.0 `CentralServer.Init` selects the fallback `api` for a dedicated server and never starts
+  the directory refresh, so a dedicated server does not request `servers.php`. SLRusted still
+  picks a random listed server (kept from 14.2.9). The key is verified against the master key
+  either way, but the network behaviour differs. Switching needs a live check first.
+- `Version.PrivateBeta` is false for this `PublicBeta` build, so the Private Beta DLC
+  ownership check in `ProcessAuthenticationResponse` is not ported (no effect here).
+- `-cs:`, `-csd:`, `-cstest` and `testserver.txt` (pinned or test Central Server) are not read.
+
+Open: real Steam sign-in through the Central Server (token issue, preauth, badge) has not been
+run and needs the owner's explicit scope. Vectors prove the encodings and checks, not
+acceptance by the real service or the original client.
+
 ## Alpha 5 PB1 · Gate B native trace preparation · 17 December 2026
 
 Source `c11d9e63f8af5ed798ea8c72b175f7f2a34af92c` adds body-local affine
