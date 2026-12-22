@@ -127,7 +127,8 @@ impl ItemDatabase {
                     .filter(|name| !name.trim().is_empty())
                     .cloned()
                     .ok_or_else(|| invalid(&raw, "missing or empty ItemType name"))?;
-                let weight = weight(&raw, &schema)?;
+                let saved_ammo = saved_ammo(&raw)?;
+                let weight = weight(&raw, &schema, saved_ammo)?;
                 let holidays = holidays(&raw, &schema)?;
                 Ok(ItemTemplate {
                     name,
@@ -135,11 +136,7 @@ impl ItemDatabase {
                     weight,
                     holidays,
                     pickup: raw.pickup.map(|p| PickupTemplate {
-                        saved_ammo: p
-                            .fields
-                            .get("SavedAmmo")
-                            .and_then(Value::as_u64)
-                            .map(|v| v as u16),
+                        saved_ammo,
                         script: p.script,
                         prefab: p.prefab,
                         asset_id: p.asset_id,
@@ -171,8 +168,24 @@ impl ItemDatabase {
     }
 }
 
+fn saved_ammo(raw: &RawItem) -> Result<Option<u16>, ItemDataError> {
+    raw.pickup
+        .as_ref()
+        .and_then(|p| p.fields.get("SavedAmmo"))
+        .map(|v| {
+            v.as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .ok_or_else(|| invalid(raw, "pickup SavedAmmo is not a u16"))
+        })
+        .transpose()
+}
+
 /// `Weight` of a template, following the getter of its class.
-fn weight(raw: &RawItem, schema: &SchemaSubset) -> Result<ItemWeight, ItemDataError> {
+fn weight(
+    raw: &RawItem,
+    schema: &SchemaSubset,
+    saved_ammo: Option<u16>,
+) -> Result<ItemWeight, ItemDataError> {
     let rule = schema
         .item_weights
         .get(&raw.script)
@@ -200,12 +213,8 @@ fn weight(raw: &RawItem, schema: &SchemaSubset) -> Result<ItemWeight, ItemDataEr
             }
             // 0.25f + (float)(int)SavedAmmo * 0.01f, evaluated the way Mono does (see `mono_float`).
             "InventorySystem.Items.Firearms.Ammo.AmmoItem" => {
-                let saved = raw
-                    .pickup
-                    .as_ref()
-                    .and_then(|p| p.fields.get("SavedAmmo"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
+                let saved =
+                    saved_ammo.ok_or_else(|| invalid(raw, "ammo pickup missing SavedAmmo"))?;
                 mono_float(0.25f32 as f64 + saved as i32 as f32 as f64 * 0.01f32 as f64)
             }
             // 0.01f + KeycardGfx.ExtraWeight
@@ -413,6 +422,57 @@ mod tests {
         }))
         .unwrap();
         ItemDatabase::from_data(items, schema)
+    }
+
+    #[test]
+    fn ammo_pickup_requires_exact_u16_for_template_and_weight() {
+        let load = |pickup: Value| {
+            let items = serde_json::from_value(json!({"items": [{
+                "item_type": 29, "script": "AmmoItem", "prefab": "Ammo9x19mm",
+                "category": 0, "tier_flags": 0, "fields": {}, "pickup": pickup
+            }]}))
+            .unwrap();
+            let schema = serde_json::from_value(json!({
+                "enums": [{"name": "ItemType", "values": [{"name": "Ammo9x19mm", "value": 29}]}],
+                "item_weights": {"AmmoItem": {"kind": "computed", "declared_in":
+                    "InventorySystem.Items.Firearms.Ammo.AmmoItem"}}, "holiday_items": {}
+            }))
+            .unwrap();
+            ItemDatabase::from_data(items, schema)
+        };
+        let pickup = |fields: Value| {
+            json!({
+                "script": "AmmoPickup", "prefab": "AmmoPickup", "asset_id": 1, "fields": fields
+            })
+        };
+        for fields in [
+            json!({}),
+            json!({"SavedAmmo":null}),
+            json!({"SavedAmmo":-1}),
+            json!({"SavedAmmo":1.5}),
+            json!({"SavedAmmo":"15"}),
+            json!({"SavedAmmo":65536}),
+        ] {
+            assert!(load(pickup(fields))
+                .unwrap_err()
+                .to_string()
+                .contains("SavedAmmo"));
+        }
+        assert!(load(Value::Null)
+            .unwrap_err()
+            .to_string()
+            .contains("SavedAmmo"));
+        for count in [0_u16, 6, 14, 15, 30, 40, u16::MAX] {
+            let db = load(pickup(json!({"SavedAmmo": count}))).unwrap();
+            let item = &db.templates[0];
+            assert_eq!(item.pickup.as_ref().unwrap().saved_ammo, Some(count));
+            assert_eq!(
+                item.weight,
+                ItemWeight::Known(mono_float(
+                    0.25f32 as f64 + f64::from(count) * 0.01f32 as f64
+                ))
+            );
+        }
     }
 
     #[test]
