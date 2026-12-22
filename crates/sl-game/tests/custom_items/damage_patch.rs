@@ -3,8 +3,8 @@
 use super::{Fixture, fixture, fixture_from};
 use sl_game::damage::{DamageHandler, Outcome, translation};
 use sl_game::slforge_sdk::{
-    DamageArguments, DamagePatch, DamagePatchError, DamagePrefix, Error, Game, Plugin, Plugins,
-    Registration, Result as PluginResult,
+    DamagePatch, DamagePatchError, DamagePrefix, Error, Game, Plugin, Plugins, Registration,
+    Result as PluginResult,
 };
 use sl_plugin_api::{BeforeDamage, Cancellable};
 use std::path::Path;
