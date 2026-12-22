@@ -2237,6 +2237,7 @@ mod tests {
         world: &sl_physics::PhysicsWorld,
         solid: sl_physics::Filter,
         allowed: &[usize],
+        seams: &[(usize, usize, f32)],
         capsule: &crate::motor::Capsule,
         slope: f32,
         n: Vec3,
@@ -2257,6 +2258,13 @@ mod tests {
                 .iter()
                 .enumerate()
                 .any(|(i, &id)| id >= world.instances().len() || allowed[..i].contains(&id))
+            || seams.iter().enumerate().any(|(i, &(edge, face, delta))| {
+                edge == face
+                    || !allowed.contains(&edge)
+                    || !allowed.contains(&face)
+                    || !delta.is_finite()
+                    || seams[..i].iter().any(|&(e, f, _)| e == edge && f == face)
+            })
             || ![
                 capsule.radius,
                 capsule.height,
@@ -2302,6 +2310,80 @@ mod tests {
         let walkable = slope.to_radians().cos();
         let thick = capsule.radius + capsule.skin_width;
         let samples = origins(from);
+
+        #[derive(Clone, Copy, Debug)]
+        struct FrozenFace {
+            plane: f32,
+            lateral: [f32; 2],
+            vertical: [f32; 2],
+            edge: bool,
+        }
+        let face_geometry = |inst: &sl_physics::Instance, o: Vec3| -> Option<FrozenFace> {
+            let columns = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+                .map(|axis| inst.transform.vector(axis));
+            let lengths = columns.map(length);
+            let axes = [
+                unit(columns[0]).ok()?,
+                unit(columns[1]).ok()?,
+                unit(columns[2]).ok()?,
+            ];
+            if (0..3).any(|i| ((i + 1)..3).any(|j| dot(axes[i], axes[j]).abs() >= EPS)) {
+                return None;
+            }
+            let thin = (0..3).min_by(|&i, &j| lengths[i].total_cmp(&lengths[j]))?;
+            if (0..3).any(|i| i != thin && lengths[i] - lengths[thin] < EPS) {
+                return None;
+            }
+            let sign = dot(axes[thin], n).signum();
+            if length(sub(scale(axes[thin], sign), n)) >= EPS {
+                return None;
+            }
+            let vertical = (0..3).find(|&i| {
+                i != thin && length(sub(scale(axes[i], axes[i][1].signum()), [0.0, 1.0, 0.0])) < EPS
+            })?;
+            let lateral_axis = (0..3).find(|&i| i != thin && i != vertical)?;
+            let local = inst.transform.inverse()?.point(o);
+            if sign * local[thin] <= 0.5 || local[lateral_axis].abs() > 0.5 {
+                return None; // Never admit interior or side/corner recovery.
+            }
+            let center = inst.transform.point([0.0; 3]);
+            let lateral = [-n[2], 0.0, n[0]];
+            let interval = |axis| {
+                let midpoint = dot(center, axis);
+                let half_extent = columns.iter().map(|&v| dot(v, axis).abs()).sum::<f32>() * 0.5;
+                [midpoint - half_extent, midpoint + half_extent]
+            };
+            Some(FrozenFace {
+                plane: dot(add(center, scale(columns[thin], sign * 0.5)), n),
+                lateral: interval(lateral),
+                vertical: interval([0.0, 1.0, 0.0]),
+                edge: local[vertical].abs() > 0.5,
+            })
+        };
+        let direction_clearance = |o: Vec3, radius: f32, filter: sl_physics::Filter| {
+            let (mut lo, mut hi) = (0.0, radius);
+            if !world.check_sphere(o, radius, filter)
+                || world.check_sphere(add(o, scale(n, hi)), radius, filter)
+            {
+                return None;
+            }
+            for _ in 0..22 {
+                let mid = (lo + hi) * 0.5;
+                if world.check_sphere(add(o, scale(n, mid)), radius, filter) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            if !(lo < hi
+                && hi - lo < EPS
+                && world.check_sphere(add(o, scale(n, lo)), radius, filter)
+                && !world.check_sphere(add(o, scale(n, hi)), radius, filter))
+            {
+                return None;
+            }
+            Some(hi)
+        };
         let mut initial_thick: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
         for (sample, o) in samples.into_iter().enumerate() {
             for (radius_index, radius) in [capsule.radius, thick].into_iter().enumerate() {
@@ -2309,6 +2391,7 @@ mod tests {
                 if hits.is_empty() {
                     return None;
                 }
+                let mut contacts = Vec::new();
                 for hit in hits {
                     if !allowed.contains(&hit.instance) || hit.trigger {
                         return None;
@@ -2334,12 +2417,66 @@ mod tests {
                     {
                         *dst = i as u32;
                     }
+
                     let normal = world.sphere_overlap_normal(o, radius, only)?;
-                    if normal[1] >= walkable || length(sub(normal, n)) >= EPS {
+                    let geometry = face_geometry(inst, o)?;
+                    if !normal.iter().all(|v| v.is_finite())
+                        || (geometry.edge && dot(normal, n) <= 0.0)
+                        || (!geometry.edge
+                            && (normal[1] >= walkable || length(sub(normal, n)) >= EPS))
+                    {
                         return None;
                     }
+                    let clearance = direction_clearance(o, radius, only)?;
+                    contacts.push((hit.instance, geometry, normal, clearance));
+
                     if radius_index == 1 && !initial_thick[sample].contains(&hit.instance) {
                         initial_thick[sample].push(hit.instance);
+                    }
+                }
+
+                // Each sample and radius needs a genuine separating face. A vertical edge is
+                // eligible only through its explicitly pinned adjacent same-owner slat pair.
+                if !contacts.iter().any(|(_, g, _, _)| !g.edge) {
+                    return None;
+                }
+                for &(edge_id, edge, normal, edge_clearance) in
+                    contacts.iter().filter(|(_, g, _, _)| g.edge)
+                {
+                    let matched = contacts.iter().any(|&(face_id, face, _, face_clearance)| {
+                        if face.edge {
+                            return false;
+                        }
+                        let seam = seams
+                            .iter()
+                            .find(|&&(e, f, _)| e == edge_id && f == face_id);
+                        let Some(&(_, _, plane_delta)) = seam else {
+                            return false;
+                        };
+                        let a = &world.instances()[edge_id];
+                        let b = &world.instances()[face_id];
+                        let adjacent = (edge.vertical[0] < face.vertical[0]
+                            && edge.vertical[1] < face.vertical[1])
+                            || (face.vertical[0] < edge.vertical[0]
+                                && face.vertical[1] < edge.vertical[1]);
+                        a.owner != 0
+                            && a.owner == b.owner
+                            && a.group == b.group
+                            && adjacent
+                            && edge.vertical[1].min(face.vertical[1])
+                                - edge.vertical[0].max(face.vertical[0])
+                                > EPS
+                            && (edge.lateral[0] - face.lateral[0]).abs() < EPS
+                            && (edge.lateral[1] - face.lateral[1]).abs() < EPS
+                            && (edge.plane - face.plane - plane_delta).abs() < EPS
+                            && edge_clearance + EPS < face_clearance
+                    });
+                    eprintln!(
+                        "frozen seam sample={sample} radius={radius} edge={edge_id} normal={normal:?} plane={} clearance={edge_clearance} matched={matched}",
+                        edge.plane
+                    );
+                    if !matched {
+                        return None;
                     }
                 }
             }
@@ -2450,13 +2587,42 @@ mod tests {
         };
         let isolated = world(vec![main()]);
         let probe = |w: &PhysicsWorld, allowed: &[usize], p, t| {
-            frozen_collinear_recovery_probe(w, solid, allowed, &capsule, 45.0, n, p, t)
+            frozen_collinear_recovery_probe(w, solid, allowed, &[], &capsule, 45.0, n, p, t)
         };
         let (into, correction) = probe(&isolated, &[0], from, [0.0; 3]).unwrap();
         let (retreat, away_correction) = probe(&isolated, &[0], from, [1.2, 0.0, 0.0]).unwrap();
         let near = |a: Vec3, b: Vec3| length(sub(a, b)) < 2e-4;
         assert!((correction - 0.37).abs() < 2e-4 && (away_correction - correction).abs() < 2e-4);
         assert!(near(into, [0.47, 0.0, 0.0]) && near(retreat, [1.57, 0.0, 0.0]));
+        // Two coplanar, overlapping vertical slats, with the upper sample straddling a seam.
+        let lower_slat = || wall([0.0, -0.6, 0.0], [0.1, 2.0, 4.0], identity);
+        let upper_slat = |x| wall([x, 0.9, 0.0], [0.1, 1.1, 4.0], identity);
+        let seam_world = world(vec![lower_slat(), upper_slat(0.0)]);
+        let seam_probe = |w: &PhysicsWorld, target| {
+            frozen_collinear_recovery_probe(
+                w,
+                solid,
+                &[0, 1],
+                &[(0, 1, 0.0)],
+                &capsule,
+                45.0,
+                n,
+                from,
+                target,
+            )
+        };
+        let (seam_into, seam_correction) =
+            seam_probe(&seam_world, [0.0; 3]).expect("coplanar seam");
+        let (seam_retreat, _) =
+            seam_probe(&seam_world, [1.2, 0.0, 0.0]).expect("coplanar seam retreat");
+        assert!((seam_correction - 0.37).abs() < 2e-4);
+        assert!(near(seam_into, [0.47, 0.0, 0.0]) && near(seam_retreat, [1.57, 0.0, 0.0]));
+        let unverified_stagger = world(vec![lower_slat(), upper_slat(0.02)]);
+        assert!(seam_probe(&unverified_stagger, [0.0; 3]).is_none());
+        let mut separate_owner = upper_slat(0.0);
+        separate_owner.5 = 2;
+        let foreign_seam = world(vec![lower_slat(), separate_owner]);
+        assert!(seam_probe(&foreign_seam, [0.0; 3]).is_none());
         assert!(probe(&isolated, &[], from, [0.0; 3]).is_none()); // Not a designated door.
         assert!(probe(&isolated, &[usize::MAX], from, [0.0; 3]).is_none());
         assert!(probe(&isolated, &[0, 0], from, [0.0; 3]).is_none());
@@ -2681,6 +2847,28 @@ mod tests {
                 .map(|(i, _)| i)
                 .collect();
             assert_eq!(allowed.len(), 5);
+            // Signed outward-face offsets are explicit observations of these frozen slats,
+            // not a tolerance permitting arbitrary staggered/noncoplanar panels.
+            let (front1_minus_front2, front3_minus_front2) = match id {
+                "391583" | "396696" => (0.006635666, None),
+                "420988" => (0.006633759, None),
+                "402302" => (0.004962921, Some(-0.000000954)),
+                "405657" => (0.004884719, Some(0.0)),
+                "408435" => (0.004885673, Some(-0.000000238)),
+                "418584" => (0.004885673, Some(0.0)),
+                _ => unreachable!(),
+            };
+            let slat = |index: usize| {
+                world
+                    .instances()
+                    .iter()
+                    .position(|i| i.path == row.segments[index].path)
+                    .unwrap()
+            };
+            let mut seams = vec![(slat(1), slat(2), front1_minus_front2)];
+            if let Some(delta) = front3_minus_front2 {
+                seams.push((slat(3), slat(2), delta));
+            }
             let values = |kind: &str, phase: &str| {
                 let hits: Vec<_> = records
                     .iter()
@@ -2726,6 +2914,7 @@ mod tests {
                     &world,
                     Filter::solid(mask),
                     &allowed,
+                    &seams,
                     &capsule,
                     slope,
                     n,
