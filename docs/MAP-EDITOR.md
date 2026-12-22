@@ -63,8 +63,8 @@ Export a mesh from Blender as Wavefront `.obj` (Y up), put the `.obj` and its `.
 `Schematics` folder and run `mp objimport <file>`. It writes a schematic with the file's name (`-`
 becomes `_`). Rectangles become one `Quad`, right-angled and isosceles triangles one primitive, and
 other triangles two; the limit is 20,000 primitives. Concave faces are supported, faces with holes
-are not. With `solid` every shape is 5 cm thick, inwards, and rectangles are cubes. Opaque shapes overlap by up to half a millimetre to hide
-seams; transparent ones only meet, so faint lines can remain. Names may
+are not. With `solid` every shape is 5 cm thick, inwards, and rectangles are cubes. Opaque shapes overlap by a twentieth of a millimetre to
+hide seams; transparent ones only meet, so faint lines can remain. Names may
 contain spaces; `mp objimport house 2` means `house 2.obj` when that exists, otherwise `house.obj`
 at twice the size.
 

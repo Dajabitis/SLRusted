@@ -14,7 +14,7 @@ type Color = [f64; 4];
 const MAX_PRIMITIVES: usize = 20_000;
 /// At most two triangles share a primitive, so a larger mesh cannot fit.
 const MAX_TRIANGLES: usize = 2 * MAX_PRIMITIVES;
-/// `ObjTriangleConverter.MinLeg`: thinner shapes are left out, and smaller gaps are not seen.
+/// `ObjTriangleConverter.MinLeg`: thinner shapes are left out.
 const MIN_LEG: f64 = 0.0005;
 /// Larger faces are taken as convex: cutting ears off takes the cube of their corners.
 const MAX_CONCAVE_CORNERS: usize = 512;
@@ -28,10 +28,11 @@ const PRIMITIVE_BLOCK: i32 = 1;
 const SOLID_AND_VISIBLE: u8 = 3;
 /// The thickness of the game's `Triangle90Solid` mesh, given to the other solid shapes too.
 const THICKNESS: f64 = 0.05;
-/// How far shapes reach over their edges, so that no light shows between neighbours.
-const OVERLAP: f64 = 0.0005;
+/// How far shapes reach over their edges, so that no light shows between neighbours. It only has to
+/// outweigh the rounding of world positions (0.03 mm at 300 m): more shows as a ledge on corners.
+const OVERLAP: f64 = 0.00005;
 /// About how far the sharp corners of a narrow triangle may reach out for it.
-const LONGEST_TIP: f64 = 0.002;
+const LONGEST_TIP: f64 = 0.001;
 /// The right angle of the game's `Triangle90` meshes is this much too far in, for its width.
 const RIGHT_ANGLE_GAP: f64 = 0.0005;
 /// The thickness of its `TriangleSolid` mesh.
@@ -88,9 +89,9 @@ fn normal([a, b, c]: [Vector; 3]) -> Vector {
     cross(sub(b, a), sub(c, a))
 }
 
-/// How far a shape may be from the exact one: unseen, and small beside the shape itself.
+/// How far a shape may be from the exact one: hidden by the overlap, and small beside the shape.
 fn tolerance(shortest: f64) -> f64 {
-    MIN_LEG.min(shortest * 0.01)
+    (OVERLAP / 2.0).min(shortest * 0.01)
 }
 
 /// `Quaternion.eulerAngles`, in degrees, of the rotation whose local axes are these.
@@ -703,7 +704,7 @@ mod tests {
         }
         // Nothing reaches out of it by more than the overlap.
         let extra = parts.iter().map(|p| length(area(&p.corners))).sum::<f64>() - length(expected);
-        assert!((0.0..0.03).contains(&extra), "{face:?}: {extra}");
+        assert!((0.0..0.01).contains(&extra), "{face:?}: {extra}");
         for part in &parts {
             assert!(
                 dot(area(&part.corners), front) > 0.0,
@@ -725,6 +726,8 @@ mod tests {
             [[0.0, 1.0, 0.0], [3.0, 1.0, 0.0], [0.5, 1.0, 2.0]],
             [[0.0, 1.0, 0.0], [0.5, 1.0, 2.0], [3.0, 1.0, 0.0]],
             [[1.0, 2.0, 3.0], [-2.0, 0.5, 1.0], [0.3, -1.0, 4.0]],
+            // Almost, but not quite, isosceles.
+            [[0.0, 0.0, 0.0], [0.0695, 0.0, 0.0], [0.0344, 0.0354, 0.0]],
         ];
         for face in faces {
             for solid in [false, true] {
