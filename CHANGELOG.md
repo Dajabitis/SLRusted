@@ -4,6 +4,7 @@
 
 - 15.0's `Cone`, `Triangle`, `TriangleSolid`, `Triangle90` and `Triangle90Solid` primitives work in schematics, maps, `spawntoy` and the primitive spawner settings, with collision from the game's meshes. Requires extracting `colliders.json` again.
 - `mp objimport` turns a Wavefront `.obj` mesh into a schematic of quads and triangles, with one `Quad` per rectangle, Blender's colours and opacity, and concave faces.
+- `tools/model-convert` converts other model formats for it, keeping texture and vertex colours per face.
 
 ## Map editor: Tool Gun, HUD and editing · unpublished, 2026-12-22
 

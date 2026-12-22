@@ -72,6 +72,10 @@ Colours and opacity come from the materials (`Kd`, `d`); textures are not used. 
 colours, which are converted; other programs' values are used as they are. ProjectMER's `tricalib`
 and `triinfo` are not needed: the triangles' layout is known.
 
+`tools/model-convert/convert.py` makes such an `.obj` from `.glb`, `.gltf`, `.fbx`, `.stl`, `.ply`,
+`.obj` or `.blend` with Blender. It turns textures and vertex colours into one colour per face, puts
+the pivot under the model, and can set its size (`--size`) and simplify it (`--faces`).
+
 ## Tool Gun
 
 A pistol that never fires. Its trigger creates with the flashlight on, selects with the flashlight
