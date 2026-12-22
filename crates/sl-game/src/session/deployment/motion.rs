@@ -187,6 +187,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pb2_rope_deployment_uses_strict_arrival_phase() {
+        let mut motion = Motion {
+            lines: Vec::new(),
+            step: 0.02,
+            gravity: crate::grenades::GRAVITY,
+            ground_mask: 0,
+            toggle: 12.0,
+            reference: [0.0; 3],
+            start: None,
+            frame: 0,
+        };
+        assert!(!motion.rope_deployed(10.0));
+        motion.flight(10.0);
+        assert!(!motion.rope_deployed(21.999));
+        assert!(!motion.rope_deployed(22.0));
+        assert!(motion.rope_deployed(22.001));
+        motion.flight(-25.0);
+        assert!(!motion.rope_deployed(25.0));
+        assert!(!motion.rope_deployed(26.0));
+        motion.flight(0.0);
+        assert!(!motion.rope_deployed(100.0));
+    }
+
+    #[test]
     fn spent_ntf_ropes_stop_until_the_next_flight() {
         use crate::objects::instantiate;
         use crate::player::PlayerFactory;
