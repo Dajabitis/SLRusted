@@ -283,34 +283,6 @@ pub fn has_flamingo_relocation_metadata(roles: &[HumanRoleData]) -> bool {
     })
 }
 
-#[cfg(test)]
-mod metadata_tests {
-    use super::*;
-
-    #[test]
-    fn old_role_exports_report_missing_flamingo_relocation() {
-        let ids = [
-            crate::roles::role::FLAMINGO,
-            crate::roles::role::ALPHA_FLAMINGO,
-            crate::roles::role::ZOMBIE_FLAMINGO,
-            crate::roles::role::NTF_FLAMINGO,
-            crate::roles::role::CHAOS_FLAMINGO,
-        ];
-        let make = |with_metadata: bool| {
-            ids.iter().map(|id| {
-                let mut movement = serde_json::json!({"script":"movement", "walk_speed":1.0, "sprint_speed":1.0});
-                if with_metadata { movement["flamingo_relocation"] = serde_json::json!({"min_position":0.5,"min_angle":15.0,"speed":5.0}); }
-                serde_json::from_value::<HumanRoleData>(serde_json::json!({"role":id,"team":0,"object":"Flamingo","active":true,"spawnpoint_handler":null,"movement":movement})).unwrap()
-            }).collect::<Vec<_>>()
-        };
-        assert!(!has_flamingo_relocation_metadata(&make(false)));
-        let mut current = make(true);
-        assert!(has_flamingo_relocation_metadata(&current));
-        current.pop();
-        assert!(!has_flamingo_relocation_metadata(&current));
-    }
-}
-
 /// A `DynamicHumeShieldController`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct HumeShieldData {
@@ -967,5 +939,33 @@ mod tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+
+    #[test]
+    fn old_role_exports_report_missing_flamingo_relocation() {
+        let ids = [
+            crate::roles::role::FLAMINGO,
+            crate::roles::role::ALPHA_FLAMINGO,
+            crate::roles::role::ZOMBIE_FLAMINGO,
+            crate::roles::role::NTF_FLAMINGO,
+            crate::roles::role::CHAOS_FLAMINGO,
+        ];
+        let make = |with_metadata: bool| {
+            ids.iter().map(|id| {
+                let mut movement = serde_json::json!({"script":"movement", "walk_speed":1.0, "sprint_speed":1.0});
+                if with_metadata { movement["flamingo_relocation"] = serde_json::json!({"min_position":0.5,"min_angle":15.0,"speed":5.0}); }
+                serde_json::from_value::<HumanRoleData>(serde_json::json!({"role":id,"team":0,"object":"Flamingo","active":true,"spawnpoint_handler":null,"movement":movement})).unwrap()
+            }).collect::<Vec<_>>()
+        };
+        assert!(!has_flamingo_relocation_metadata(&make(false)));
+        let mut current = make(true);
+        assert!(has_flamingo_relocation_metadata(&current));
+        current.pop();
+        assert!(!has_flamingo_relocation_metadata(&current));
     }
 }

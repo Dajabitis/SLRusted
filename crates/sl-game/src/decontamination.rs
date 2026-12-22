@@ -369,17 +369,6 @@ fn server_time_elapsed(now: f64, round_start: f64, time_offset: f32) -> f64 {
     now - round_start + f64::from(time_offset)
 }
 
-#[cfg(test)]
-mod offset_tests {
-    use super::*;
-
-    #[test]
-    fn offset_changes_server_time_and_non_finite_values_are_ignored() {
-        assert_eq!(server_time_elapsed(105.0, 100.0, 0.0), 5.0);
-        assert_eq!(server_time_elapsed(105.0, 100.0, 30.0), 35.0);
-    }
-}
-
 /// The subtitles `UpdateTime` sends for a phase (by its index), as a packed `SubtitleMessage`.
 fn subtitle_message(phase: usize) -> Vec<u8> {
     let part: Option<(u8, Option<&str>)> = match phase {
@@ -434,5 +423,16 @@ mod tests {
         let message = subtitle_message(5);
         let (_, payload) = unpack(&message).unwrap();
         assert_eq!(payload, &[0]);
+    }
+}
+
+#[cfg(test)]
+mod offset_tests {
+    use super::*;
+
+    #[test]
+    fn offset_changes_server_time_and_non_finite_values_are_ignored() {
+        assert_eq!(server_time_elapsed(105.0, 100.0, 0.0), 5.0);
+        assert_eq!(server_time_elapsed(105.0, 100.0, 30.0), 35.0);
     }
 }

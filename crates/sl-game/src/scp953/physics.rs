@@ -165,63 +165,6 @@ pub fn dragger_step(settings: DraggerSettings, input: DraggerInput) -> Option<Dr
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn fixture() -> (DraggerSettings, DraggerInput) {
-        (
-            DraggerSettings {
-                stiffness: 4.0,
-                damping: 2.0,
-                max_acceleration: 10.0,
-                softening_distance: 2.0,
-                softening_exponent: 1.0,
-            },
-            DraggerInput {
-                attachment_position: [1.0, 0.0, 0.0],
-                previous_attachment_position: None,
-                attachment_rotation: [0.0, 0.0, 0.0, 1.0],
-                root_position: [1.0, 0.0, 0.0],
-                root_rotation: [0.0, 0.0, 0.0, 1.0],
-                root_velocity: [0.0; 3],
-                root_angular_velocity: [0.0; 3],
-                total_mass: 1.0,
-                fixed_delta: 0.02,
-            },
-        )
-    }
-
-    #[test]
-    fn still_attachment_and_root_apply_no_force() {
-        let (settings, input) = fixture();
-        let out = dragger_step(settings, input).expect("valid physics");
-        assert_eq!(out.translation, Translation::Force([0.0; 3]));
-        assert_eq!(out.angular_acceleration, [0.0; 3]);
-    }
-
-    #[test]
-    fn fast_attachment_snaps_instead_of_applying_spring_force() {
-        let (settings, mut input) = fixture();
-        input.previous_attachment_position = Some([0.0; 3]);
-        let out = dragger_step(settings, input).expect("valid physics");
-        assert_eq!(
-            out.translation,
-            Translation::Snap {
-                position: [1.0, 0.0, 0.0],
-                velocity: [50.0, 0.0, 0.0]
-            }
-        );
-    }
-
-    #[test]
-    fn invalid_timestep_is_rejected() {
-        let (settings, mut input) = fixture();
-        input.fixed_delta = 0.0;
-        assert!(dragger_step(settings, input).is_none());
-    }
-}
-
 /// Extracted by tools/asset-extract/grapple_rig.py.
 #[derive(Deserialize)]
 pub struct GrapplePrefab {
@@ -464,5 +407,62 @@ mod simulator_tests {
         assert_eq!(wp.world(&pos), bodies[0].position);
         crate::geometry::read_low_precision_quaternion(&mut r).unwrap();
         assert_eq!(r.remaining(), 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (DraggerSettings, DraggerInput) {
+        (
+            DraggerSettings {
+                stiffness: 4.0,
+                damping: 2.0,
+                max_acceleration: 10.0,
+                softening_distance: 2.0,
+                softening_exponent: 1.0,
+            },
+            DraggerInput {
+                attachment_position: [1.0, 0.0, 0.0],
+                previous_attachment_position: None,
+                attachment_rotation: [0.0, 0.0, 0.0, 1.0],
+                root_position: [1.0, 0.0, 0.0],
+                root_rotation: [0.0, 0.0, 0.0, 1.0],
+                root_velocity: [0.0; 3],
+                root_angular_velocity: [0.0; 3],
+                total_mass: 1.0,
+                fixed_delta: 0.02,
+            },
+        )
+    }
+
+    #[test]
+    fn still_attachment_and_root_apply_no_force() {
+        let (settings, input) = fixture();
+        let out = dragger_step(settings, input).expect("valid physics");
+        assert_eq!(out.translation, Translation::Force([0.0; 3]));
+        assert_eq!(out.angular_acceleration, [0.0; 3]);
+    }
+
+    #[test]
+    fn fast_attachment_snaps_instead_of_applying_spring_force() {
+        let (settings, mut input) = fixture();
+        input.previous_attachment_position = Some([0.0; 3]);
+        let out = dragger_step(settings, input).expect("valid physics");
+        assert_eq!(
+            out.translation,
+            Translation::Snap {
+                position: [1.0, 0.0, 0.0],
+                velocity: [50.0, 0.0, 0.0]
+            }
+        );
+    }
+
+    #[test]
+    fn invalid_timestep_is_rejected() {
+        let (settings, mut input) = fixture();
+        input.fixed_delta = 0.0;
+        assert!(dragger_step(settings, input).is_none());
     }
 }
