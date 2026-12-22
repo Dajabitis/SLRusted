@@ -318,8 +318,10 @@ impl Geometry {
             ))
         } else {
             if self.start_threshold == self.finish_threshold {
-                // The tall door calls Unity Slerp with two zero vectors at this boundary.
-                // No original runtime sample confirms its result.
+                // Exact Unity 6000.4.11f1 zero-vector Slerp returns zero.
+                if self.start == self.center && self.finish == self.center {
+                    return Ok(self.center);
+                }
                 return Err(MotionError::DegenerateArcBoundary);
             }
             let u = (t - self.start_threshold) / (self.finish_threshold - self.start_threshold);
@@ -511,8 +513,31 @@ mod tests {
         .unwrap();
         let half = tall.evaluate(&sample(0.5)).unwrap();
         coordinate(half.segments[5].point([0.0; 3]), [0.0, 3.5, 0.0]);
+        coordinate(
+            tall.evaluate(&sample(1.0)).unwrap().segments[5].point([0.0; 3]),
+            [0.0, 5.0, 0.0],
+        );
+        coordinate(
+            tall.evaluate(&sample(f32::from_bits(0x3f7fffff)))
+                .unwrap()
+                .segments[5]
+                .point([0.0; 3]),
+            [0.0, 5.0, 0.0],
+        );
         assert!(matches!(
-            tall.evaluate(&sample(1.0)),
+            tall.evaluate(&sample(f32::from_bits(0x3f800001))),
+            Err(MotionError::InvalidInput)
+        ));
+        let unsupported = Geometry::new(
+            [[0.0; 3], [0.0, 5.0, 0.0], [0.0, 5.1, 0.0], [0.0, 5.1, 0.0]],
+            [1.0, 0.0, 0.0],
+            segments,
+            pose([0.0, 2.0, 0.0]),
+            [0.0, 0.0, 0.0, 1.0],
+        )
+        .unwrap();
+        assert!(matches!(
+            unsupported.evaluate(&sample(1.0)),
             Err(MotionError::DegenerateArcBoundary)
         ));
         for bad in [f32::NAN, -0.1, 1.1] {
@@ -702,10 +727,10 @@ mod tests {
                 approx(geometry.offsets[0], -0.14085302);
                 approx(half.segments[1].point([0.0; 3])[1], 2.491558);
                 approx(half.segments[5].point([0.0; 3])[1], 5.814980);
-                assert!(matches!(
-                    geometry.evaluate(&sample(1.0)),
-                    Err(MotionError::DegenerateArcBoundary)
-                ));
+                coordinate(
+                    geometry.evaluate(&sample(1.0)).unwrap().segments[5].point([0.0; 3]),
+                    p.end.pose().position,
+                );
             } else {
                 approx(geometry.start_threshold, 0.41243239);
                 approx(geometry.finish_threshold, 0.57445083);
@@ -716,6 +741,117 @@ mod tests {
                     geometry.evaluate(&sample(1.0)).unwrap().segments[5].point([0.0; 3]),
                     p.end.pose().position,
                 );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires pinned Unity 6000.4.11f1 editor measurement and PB2 authored fixture"]
+    fn pb2_roller_tall_editor_endpoint() {
+        let read = |key, digest| {
+            let path = std::env::var_os(key).expect("explicit private fixture required");
+            let bytes = std::fs::read(path).expect("private fixture");
+            assert_eq!(format!("{:x}", Sha256::digest(&bytes)), digest);
+            bytes
+        };
+        let authored = read(
+            "SLRUSTED_PB2_ROLLER_FIXTURE",
+            "aca61e66049250770e9f3ac3aaa5541978ea3d2d94446dd0ff77d7bd0f85396d",
+        );
+        let measurement = read(
+            "SLRUSTED_PB2_ROLLER_EDITOR_MEASUREMENT",
+            "648afbff3ee8846949bdc232bd492b5a593dce0099b4b1b7b83fb3e14b9418db",
+        );
+        let artifact: Artifact = serde_json::from_slice(&authored).unwrap();
+        let records: Vec<serde_json::Value> = std::str::from_utf8(&measurement)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(records.len(), 5272);
+        assert!(records.iter().all(|r| r["version"] == "6000.4.11f1"));
+        assert_eq!(records.last().unwrap()["kind"], "complete");
+        let zero: Vec<_> = records
+            .iter()
+            .filter(|r| {
+                r["kind"] == "slerp" && r["label"].as_str().unwrap().starts_with("zero_zero:")
+            })
+            .collect();
+        assert_eq!(zero.len(), 3);
+        for (r, t) in zero.into_iter().zip(["00000000", "3F000000", "3F800000"]) {
+            assert_eq!(
+                r["bits"],
+                serde_json::json!([t, "00000000", "00000000", "00000000"])
+            );
+        }
+        let equal = records
+            .iter()
+            .find(|r| r["kind"] == "inverse_lerp")
+            .unwrap();
+        assert_eq!(
+            equal["bits"],
+            serde_json::json!(["3F800000", "3F800000", "3F800000", "00000000"])
+        );
+        let row = artifact
+            .rows
+            .iter()
+            .find(|r| r.source_key == "sharedassets2.assets:420988")
+            .unwrap();
+        let p = &row.points;
+        let geometry = Geometry::new(
+            [
+                p.bottom.placed_pose().position,
+                p.start.placed_pose().position,
+                p.finish.placed_pose().position,
+                p.end.placed_pose().position,
+            ],
+            q_rotate(p.start.placed_pose().rotation, [0.0, 0.0, 1.0]),
+            std::array::from_fn(|i| row.segments[i].placed_pose()),
+            p.holder.placed_pose(),
+            p.holder_final.placed_pose().rotation,
+        )
+        .unwrap();
+        assert_eq!(
+            (geometry.start_threshold, geometry.finish_threshold),
+            (1.0, 1.0)
+        );
+        assert_eq!(geometry.start, geometry.center);
+        assert_eq!(geometry.finish, geometry.center);
+        for (phase, state) in [("sample1", f32::from_bits(0x3f7fffff)), ("sample2", 1.0)] {
+            let poses = geometry
+                .evaluate(&Sample {
+                    exact: state,
+                    pose: state,
+                    holder: 0.0,
+                })
+                .unwrap();
+            for i in 0..6 {
+                let expected: Vec<_> = records
+                    .iter()
+                    .filter(|r| {
+                        r["kind"] == "segment"
+                            && r["row"] == "420988"
+                            && r["phase"] == phase
+                            && r["index"].as_u64() == Some(i as u64)
+                    })
+                    .collect();
+                assert_eq!(expected.len(), 1);
+                let expected = expected[0];
+                assert_eq!(expected["finite"], true);
+                if i == 5 {
+                    assert!(expected["label"].as_str().unwrap().starts_with("arc:"));
+                    assert_eq!(expected["bits"][1], "3F800000");
+                }
+                let expected_position: Vec3 = std::array::from_fn(|axis| {
+                    f32::from_bits(
+                        u32::from_str_radix(expected["bits"][axis + 2].as_str().unwrap(), 16)
+                            .unwrap(),
+                    )
+                });
+                let actual = poses.segments[i].point([0.0; 3]);
+                for axis in 0..3 {
+                    assert!((actual[axis] - expected_position[axis]).abs() < 2e-4);
+                }
             }
         }
     }
@@ -778,7 +914,7 @@ mod tests {
                         [0.41243239, 0.57445083],
                         [-5.28, 3.857058, -15.804869],
                         [-5.28, 5.583, -17.68448],
-                        Some([-5.28, 5.582999, -19.696]),
+                        [-5.28, 5.582999, -19.696],
                     ),
                     "sharedassets2.assets:396696" => (
                         3248,
@@ -786,7 +922,7 @@ mod tests {
                         [0.41243239, 0.57445083],
                         [-10.51, 3.857058, -15.804869],
                         [-10.51, 5.583, -17.68448],
-                        Some([-10.51, 5.582999, -19.696]),
+                        [-10.51, 5.582999, -19.696],
                     ),
                     "sharedassets2.assets:402302" => (
                         391,
@@ -794,7 +930,7 @@ mod tests {
                         [0.41243239, 0.57445083],
                         [-18.424001, 4.750614, 10.720918],
                         [-18.424, 6.041618, 12.126867],
-                        Some([-18.423999, 6.041618, 13.631484]),
+                        [-18.423999, 6.041618, 13.631484],
                     ),
                     "sharedassets2.assets:405657" => (
                         828,
@@ -802,7 +938,7 @@ mod tests {
                         [0.40826929, 0.57143567],
                         [-28.549197, 3.245593, -3.968015],
                         [-27.166851, 4.467838, -3.968014],
-                        Some([-25.683965, 4.467838, -3.968014]),
+                        [-25.683965, 4.467838, -3.968014],
                     ),
                     "sharedassets2.assets:408435" => (
                         835,
@@ -810,7 +946,7 @@ mod tests {
                         [0.40826926, 0.57143566],
                         [-35.190682, 3.245592, 2.565472],
                         [-35.190682, 4.467837, 3.947818],
-                        Some([-35.190681, 4.467837, 5.430704]),
+                        [-35.190681, 4.467837, 5.430704],
                     ),
                     "sharedassets2.assets:418584" => (
                         821,
@@ -818,7 +954,7 @@ mod tests {
                         [0.41243242, 0.57445084],
                         [-6.772197, 4.767899, 5.536976],
                         [-5.388146, 6.038796, 5.536977],
-                        Some([-3.906965, 6.038795, 5.536977]),
+                        [-3.906965, 6.038795, 5.536977],
                     ),
                     "sharedassets2.assets:420988" => (
                         3255,
@@ -826,7 +962,7 @@ mod tests {
                         [1.0, 1.0],
                         [-4.864, -0.052442, -26.974131],
                         [-4.864, 3.27098, -26.974131],
-                        None,
+                        [-4.864, 4.80599976, -26.97413],
                     ),
                     other => panic!("unexpected PB2 garage door {other}"),
                 };
@@ -900,14 +1036,7 @@ mod tests {
             };
             near_point(at(0.5, 1).unwrap(), half_first);
             near_point(at(0.5, 5).unwrap(), half_last);
-            if let Some(end) = open_last {
-                near_point(at(1.0, 5).unwrap(), end);
-            } else {
-                assert!(matches!(
-                    at(1.0, 5),
-                    Err(MotionError::DegenerateArcBoundary)
-                ));
-            }
+            near_point(at(1.0, 5).unwrap(), open_last);
             if !uniform {
                 // Nonuniform parent scale changes collider geometry as rotations change. The existing
                 // dynamic collider API only reposes, so this row earns placed positions only.
@@ -991,16 +1120,11 @@ mod tests {
             for dt in [1.0, 0.0, 1.0, 0.0] {
                 stages.push(playback.advance(&curves, dt).unwrap().unwrap());
             }
-            if open_last.is_some() {
-                stages.push(playback.advance(&curves, 3.0).unwrap().unwrap());
-                stages.push(playback.advance(&curves, 0.0).unwrap().unwrap());
-                playback.set_target(false);
-                for dt in [2.5, 2.5] {
-                    stages.push(playback.advance(&curves, dt).unwrap().unwrap());
-                }
-            } else {
-                // The tall endpoint is excluded explicitly, not approximated by a different curve.
-                stages.push(sample(0.0));
+            stages.push(playback.advance(&curves, 3.0).unwrap().unwrap());
+            stages.push(playback.advance(&curves, 0.0).unwrap().unwrap());
+            playback.set_target(false);
+            for dt in [2.5, 2.5] {
+                stages.push(playback.advance(&curves, dt).unwrap().unwrap());
             }
             for state in stages {
                 let poses = geometry.evaluate(&state).unwrap();
