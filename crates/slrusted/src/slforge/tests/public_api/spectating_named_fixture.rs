@@ -1,6 +1,5 @@
 //! Named/Greenfield #54 post-commit witnesses; actual offline Session transitions.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_plugin_api::SpectatingTargetChanged;
 use std::sync::Mutex;
 
@@ -8,7 +7,7 @@ const SECOND: ConnectionId = 2;
 
 struct Trace {
     case: &'static str,
-    backend: ManagedBackend,
+
     active: bool,
     native_total: u64,
     typed_cost: u64,
@@ -21,19 +20,17 @@ struct Trace {
 
 impl Trace {
     fn new(id: &'static str, operation: &'static str) -> Self {
-        let (case, backend, active, installs_active, flag) =
+        let (case, active, installs_active, flag) =
             match std::env::var("SLFORGE_LOCAL_OBSERVATIONS_CASE").as_deref() {
-                Ok("active") => ("active", ManagedBackend::Named, true, true, None),
-                Ok("idle") => ("idle", ManagedBackend::Named, false, false, None),
-                Ok("green") => ("green", ManagedBackend::Greenfield, true, true, Some("1")),
+
+                Ok("green") => ("green", true, true, Some("1")),
                 Ok("green-idle") => (
                     "green-idle",
-                    ManagedBackend::Greenfield,
-                    false,
+                                        false,
                     false,
                     Some("1"),
                 ),
-                Ok("green-off") => ("green-off", ManagedBackend::Greenfield, false, true, None),
+                Ok("green-off") => ("green-off", false, true, None),
                 _ => panic!("explicit local observations case required"),
             };
         let requested = std::env::var_os("SLFORGE_PRIVATE_LOCAL_OBSERVATIONS_POST");
@@ -62,7 +59,7 @@ impl Trace {
         assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
         Self {
             case,
-            backend,
+
             active,
             native_total: 0,
             typed_cost: 0,
@@ -75,30 +72,13 @@ impl Trace {
     }
 
     fn start(&self) -> (Harness, u32) {
-        #[cfg(not(all(
-            feature = "greenfield-game-interop",
-            target_arch = "x86_64",
-            target_endian = "little"
-        )))]
-        assert_eq!(
-            self.backend,
-            ManagedBackend::Named,
-            "Greenfield is not built on this platform"
-        );
-        let (fixture, pickup) = Harness::with_managed_backend(false, self.backend);
-        assert_eq!(
-            fixture.runtime.host.is_some(),
-            self.backend == ManagedBackend::Named
-        );
+        let (fixture, pickup) = Harness::with_map_options(false);
         #[cfg(all(
             feature = "greenfield-game-interop",
             target_arch = "x86_64",
             target_endian = "little"
         ))]
-        assert_eq!(
-            fixture.runtime.greenfield.is_some(),
-            self.backend == ManagedBackend::Greenfield
-        );
+        assert!(fixture.runtime.greenfield.is_some());
         self.assert_managed();
         (fixture, pickup)
     }
@@ -155,7 +135,7 @@ impl Trace {
 
     fn retire(&mut self, f: &mut Harness) {
         f.runtime.shutdown_with_bus(f.server.plugin_events());
-        assert!(f.runtime.shutdown && f.runtime.host.is_none());
+        assert!(f.runtime.shutdown);
         #[cfg(all(
             feature = "greenfield-game-interop",
             target_arch = "x86_64",

@@ -2,7 +2,6 @@
 //! No production source changes; no sockets and no event injection.
 use super::*;
 use super::facility_prop_installed_case::{self, FacilityPropCase};
-use sl_config::slforge::ManagedBackend;
 use sl_game::geometry::{add, rotate};
 use sl_game::objects::instantiate;
 use sl_plugin_api::AudioLogPlaybackStarted;
@@ -213,7 +212,7 @@ fn drain_logs(
 }
 
 struct Trace {
-    backend: ManagedBackend,
+
     active: bool,
     native_count: usize,
     log: PathBuf,
@@ -233,7 +232,7 @@ impl Trace {
             expected.push("disposed".to_owned());
         }
         Self {
-            backend: case.backend,
+
             active: case.deliver,
             native_count: 0,
             log,
@@ -291,7 +290,7 @@ impl Trace {
                 "{label}: unexpected audio log playback cost"
             );
         }
-        let mode = if self.backend == ManagedBackend::Named { "NAMED" } else { "GREENFIELD" };
+        let mode = "GREENFIELD";
         println!("AUDIO_LOG_{mode}_PHASE {label}");
         for fact in facts {
             println!("AUDIO_LOG_{mode}_NATIVE {fact}");
@@ -306,10 +305,8 @@ fn installed_audio_log_playback_delivers_only_new_stock_playbacks() {
     let case = FacilityPropCase::read(CASE, WITNESS, ASSEMBLY, ACTIVE,
         "AudioLogNamedIdleWitness", Some("AudioLogNamedOffWitness"));
     let mut trace = Trace::new(&case);
-    let (mut f, _) = Harness::with_managed_backend(false, case.backend);
-    assert_eq!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()),
-        case.backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), case.backend == ManagedBackend::Greenfield);
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     trace.assert_managed("startup");
     let stock = stock_log(&f);
     let id = register_log(&mut f, &stock, 0.0);
@@ -426,17 +423,7 @@ fn installed_audio_log_playback_delivers_only_new_stock_playbacks() {
     assert!(drain_logs(&mut f.server, &[id], stock.component, f.now).is_empty());
     trace.stage(&mut f, &[], "owner-update-not-duplicate", true);
 
-    let rebuild = trace.active || case.backend == ManagedBackend::Greenfield;
-    let (final_id, final_play_at) = if rebuild {
-        if case.backend == ManagedBackend::Named {
-            // Only Named exposes operator reload on this exact Runtime. Greenfield's
-            // command can consume the string without reloading; skip it explicitly.
-            f.host(&format!("slforge reload {WITNESS}"));
-            trace.expected.push("disable".to_owned());
-            trace.expected.push("enable".to_owned());
-            trace.assert_managed("reload");
-            trace.stage(&mut f, &[], "reload", true);
-        }
+    let (final_id, final_play_at) = {
 
         // Partial in-process World rebuild on the SAME Session (NOT a server restart).
         // The World identity of the old log is removed while the Session facility registry
@@ -503,41 +490,26 @@ fn installed_audio_log_playback_delivers_only_new_stock_playbacks() {
         trace.stage(
             &mut f,
             &[new_id.to_string()],
-            if case.backend == ManagedBackend::Named { "fresh-log-new-generation" } else { "fresh-log-new-world-id" },
+            "fresh-log-new-world-id",
             true,
         );
         (new_id, replay_at)
-    } else {
-        (id, cooldown_end)
     };
 
     // Post-stop: retire the managed generation; later stock playback remains native-only.
     // Active plan totals: 4 native facts and 3 typed deliveries (including native-only post-stop);
     // idle/disposed totals: 3 native facts and 0 typed deliveries.
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     trace.expected.push("disable".to_owned());
     trace.assert_managed("shutdown");
     let _ = f.runtime.take_cost_snapshot();
     place(&mut f, PLAYER, stock.reach, final_play_at);
     let post_stop = final_play_at + f64::from(stock.duration) + AUDIO_LOG_COOLDOWN;
     interact(&mut f, PLAYER, final_id, stock.collider, post_stop);
-    let observers: &[ConnectionId] = if rebuild {
-        &[PLAYER]
-    } else {
-        &[PLAYER, SECOND, THIRD]
-    };
-    let tracked: Vec<u32> = if rebuild {
-        vec![id, final_id]
-    } else {
-        vec![final_id]
-    };
     assert_eq!(
-        drain_logs(&mut f.server, &tracked, stock.component, post_stop),
-        observers
-            .iter()
-            .map(|&conn| (final_id, conn, Delivery::Play(stock.skip)))
-            .collect::<Vec<_>>()
+        drain_logs(&mut f.server, &[id, final_id], stock.component, post_stop),
+        vec![(final_id, PLAYER, Delivery::Play(stock.skip))]
     );
     trace.stage(
         &mut f,
@@ -545,14 +517,11 @@ fn installed_audio_log_playback_delivers_only_new_stock_playbacks() {
         "post-stop-native-only",
         false,
     );
-    assert!(drain_logs(&mut f.server, &tracked, stock.component, post_stop).is_empty());
+    assert!(drain_logs(&mut f.server, &[id, final_id], stock.component, post_stop).is_empty());
     assert!(f.runtime.take_cost_snapshot().is_empty());
     assert!(f.server.plugin_events().unsubscribe(watch));
-    assert_eq!(trace.native_count, if rebuild { 4 } else { 3 });
+    assert_eq!(trace.native_count, 4);
     assert_eq!(trace.deliveries, if case.deliver { 3 } else { 0 });
-    if case.backend == ManagedBackend::Named {
-        println!("AUDIO_LOG_NAMED_PASS case={} deliveries={}", case.name, trace.deliveries);
-    }
     println!("AUDIO_LOG_664_PASS case={} native={} managed={}", case.name, trace.native_count, trace.deliveries);
 }
 
@@ -582,7 +551,7 @@ fn installed_old_648_facility_props_gate() {
     let settings = SlForgeSettings {
         enabled: true,
         mode: Default::default(),
-        managed_backend: ManagedBackend::Greenfield,
+
         host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
         nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(),
         plugins: scope.plugins.clone(),
@@ -593,7 +562,7 @@ fn installed_old_648_facility_props_gate() {
         assert!(runtime.is_none(), "prior provider must not silently start requested 664");
     } else {
         let mut runtime = runtime.expect("prior provider still starts with 664 off");
-        assert!(runtime.greenfield.is_some() && runtime.host.is_none());
+        assert!(runtime.greenfield.is_some());
         runtime.shutdown_with_bus(server.plugin_events());
         assert!(runtime.shutdown && runtime.greenfield.is_none());
     }

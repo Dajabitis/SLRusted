@@ -2,7 +2,6 @@
 //! transitions through ordinary stock Session mechanics; no synthetic events or sockets.
 use super::*;
 use mirror_proto::NetworkWriter;
-use sl_config::slforge::ManagedBackend;
 use sl_game::firearms::write_autosync;
 use sl_game::microhid::{self, input, phase};
 use sl_plugin_api::{MicroHidExploded, MicroHidWindDown, PlayerDied, RoleChangeCompleted};
@@ -97,7 +96,7 @@ impl Trace {
 
     fn retire(&mut self, f: &mut Harness) {
         f.runtime.shutdown_with_bus(f.server.plugin_events());
-        assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+        assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
         self.retired = true;
         self.log_rows.push("disable".into());
         assert_eq!(read_log(&self.log), self.log_rows, "retire: managed trace");
@@ -226,12 +225,11 @@ fn wait_broken(f: &mut Harness, serial: u16, limit: usize) -> usize {
 fn installed_named_microhid_explosion_and_winddown_are_distinct() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_MICROHID_NAMED_CASE").expect("explicit stock item case");
-    let (backend, deliver, install_active, requested) = match case.as_str() {
-        "active" => (ManagedBackend::Named, true, true, false),
-        "idle" => (ManagedBackend::Named, false, false, false),
-        "green" => (ManagedBackend::Greenfield, true, true, true),
-        "green-idle" => (ManagedBackend::Greenfield, false, false, true),
-        "green-off" => (ManagedBackend::Greenfield, false, true, false),
+    let (deliver, install_active, requested) = match case.as_str() {
+
+        "green" => (true, true, true),
+        "green-idle" => (false, false, true),
+        "green-off" => (false, true, false),
         _ => panic!("unknown MicroHID case {case}"),
     };
     assert_eq!(
@@ -256,9 +254,8 @@ fn installed_named_microhid_explosion_and_winddown_are_distinct() {
         Some(if install_active { "MicroHidNamedProbe" } else { "MicroHidNamedIdleProbe" }),
     );
     assert!(package.join("MicroHidNamedWitness.dll").is_file(), "missing exact SDK2 witness");
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     let mut trace = Trace {
         native: Default::default(),
         log,

@@ -1,6 +1,5 @@
 //! Actual native Session state with real Named/current managed event callbacks.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_plugin_api::{PlayerDied, RoleChangeCompleted};
 
 #[test]
@@ -13,9 +12,9 @@ fn installed_player_outcomes_keep_native_order() {
     let log = PathBuf::from(std::env::var_os("SLFORGE_PLAYER_OUTCOME_LOG").unwrap());
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let read = || std::fs::read_to_string(&log).unwrap();
-    assert!(matches!(case.as_str(), "named" | "green" | "green-idle" | "green-off"));
-    let backend = if case == "named" { ManagedBackend::Named } else { ManagedBackend::Greenfield };
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
+    assert!(matches!(case.as_str(), "green" | "green-idle" | "green-off"));
+
+    let (mut f, _) = Harness::with_map_options(false);
     f.connect();
     let attacker_conn = PLAYER + 1;
     let attacker_joined = f.connect_at(attacker_conn);
@@ -44,7 +43,7 @@ fn installed_player_outcomes_keep_native_order() {
     let attacker_epoch = f.session.plugin_player_incarnation(attacker_conn);
     assert!(attacker_epoch > 0);
     f.session.config.spawn_protect.enabled = false;
-    let active = matches!(case.as_str(), "named" | "green");
+    let active = matches!(case.as_str(), "green");
     let setup_row = format!("role;{};{};{};{};-1;{};255;646972656374",
         attacker_conn, attacker_joined.net_id, attacker_joined.player_id, attacker_epoch, role::FACILITY_GUARD);
     assert_eq!(std::mem::take(&mut *trace.lock().unwrap()), [setup_row.clone()]);

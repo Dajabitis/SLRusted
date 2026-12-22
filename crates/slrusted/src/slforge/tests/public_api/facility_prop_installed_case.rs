@@ -1,12 +1,11 @@
 //! Exact SDK2 manifest and active/idle/flag-off mapping for the two stock facility props.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 
 pub(super) const GATE: &str = "SLFORGE_PRIVATE_FACILITY_PROPS_POST";
 
 pub(super) struct FacilityPropCase {
     pub(super) name: String,
-    pub(super) backend: ManagedBackend,
+
     pub(super) deliver: bool,
     pub(super) retire_before_stimulus: bool,
 }
@@ -16,13 +15,11 @@ impl FacilityPropCase {
         selector: &str, id: &str, assembly: &str, active: &str, idle: &str, disposed: Option<&str>,
     ) -> Self {
         let name = std::env::var(selector).expect("explicit fresh installed case");
-        let (backend, deliver, entry, gate, retire_before_stimulus) = match name.as_str() {
-            "active" => (ManagedBackend::Named, true, active, None, false),
-            "idle" => (ManagedBackend::Named, false, idle, None, false),
-            "off" => (ManagedBackend::Named, false, disposed.unwrap_or(active), None, disposed.is_none()),
-            "green" => (ManagedBackend::Greenfield, true, active, Some("1"), false),
-            "green-idle" => (ManagedBackend::Greenfield, false, idle, Some("1"), false),
-            "green-off" => (ManagedBackend::Greenfield, false, active, None, false),
+        let (deliver, entry, gate, retire_before_stimulus) = match name.as_str() {
+
+            "green" => (true, active, Some("1"), false),
+            "green-idle" => (false, idle, Some("1"), false),
+            "green-off" => (false, active, None, false),
             _ => panic!("unsupported 664 stock fixture case {name}"),
         };
         assert_eq!(
@@ -31,7 +28,7 @@ impl FacilityPropCase {
             "exact advertised flag for live Greenfield and OFF controls",
         );
         assert_manifest(id, assembly, entry);
-        Self { name, backend, deliver, retire_before_stimulus }
+        Self { name, deliver, retire_before_stimulus }
     }
 }
 

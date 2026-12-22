@@ -13,7 +13,6 @@
 //! only. Strict PB1 pins are required; missing files fail explicitly.
 use super::*;
 use mirror_proto::NetworkWriter;
-use sl_config::slforge::ManagedBackend;
 use sl_game::waypoints::RelativePosition;
 use std::collections::BTreeMap;
 
@@ -328,11 +327,7 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     let log = path("SLFORGE_THROW_GRENADE_NAMED_LOG");
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let case = std::env::var("SLFORGE_THROW_GRENADE_CASE").expect("explicit installed case");
-    let backend = match case.as_str() {
-        "active" | "idle" | "off" => ManagedBackend::Named,
-        "green" | "green-idle" | "green-off" => ManagedBackend::Greenfield,
-        _ => panic!("unknown throw/grenade case: {case}"),
-    };
+    assert!(matches!(case.as_str(), "green" | "green-idle" | "green-off"), "unknown installed case {case}");
     let requested = matches!(case.as_str(), "green" | "green-idle");
     assert_eq!(
         std::env::var("SLFORGE_PRIVATE_THROWN_GRENADE_POST")
@@ -348,11 +343,10 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
     };
     require_witness_entry(&path("SLFORGE_PUBLIC_API_FIXTURE"), entry);
 
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
+    let (mut f, _) = Harness::with_map_options(false);
     assert_eq!(
         f.runtime.greenfield.is_some(),
-        backend == ManagedBackend::Greenfield,
+        true,
     );
     let mut tr = Trace {
         native: Arc::new(Mutex::new(Vec::new())),
@@ -640,7 +634,7 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
 
     // 7. Post-stop native facts remain visible to the bus, with no managed rows or charges.
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     if case != "off" {
         tr.rows.push("disable".into());
         check_log(&tr.log, &tr.rows);
@@ -705,7 +699,7 @@ fn installed_previous_544_thrown_grenade_request_is_attributable() {
         enabled: true,
         mode: Default::default(),
         plugins: scope.plugins.clone(),
-        managed_backend: ManagedBackend::Greenfield,
+
         host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
         nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(),
     };

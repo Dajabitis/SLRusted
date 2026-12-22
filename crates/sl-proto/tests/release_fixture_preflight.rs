@@ -127,13 +127,7 @@ fn strict_release_workspace_fixtures() {
     );
     for (variable, suffix) in [
         ("SLFORGE_NETHOST", ""),
-        ("SLFORGE_INPROCESS_DIR", "SLForge.InProcess.dll"),
-        (
-            "SLFORGE_INPROCESS_DIR",
-            "SLForge.InProcess.runtimeconfig.json",
-        ),
-        ("SLFORGE_INPROCESS_PLUGIN", "plugin.json"),
-        ("SLFORGE_LEGACY_DIR", "SLForge.InProcess.dll"),
+        ("SLFORGE_GAMEPLAY_HOST", ""),
     ] {
         let value = std::env::var_os(variable)
             .map(PathBuf::from)

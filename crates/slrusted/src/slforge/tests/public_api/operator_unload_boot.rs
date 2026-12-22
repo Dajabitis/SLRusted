@@ -1,6 +1,5 @@
 //! Installed Rust -> Greenfield Loader lifetime contract. Reuses the ordinary SDK2 witness.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use std::rc::Rc;
 
 const WITNESS: &str = "witness.local.round-post";
@@ -11,8 +10,15 @@ const REQUEST: &str = "slforge unload witness.local.round-post";
 fn installed_greenfield_carried_inventory_and_operator_load() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let trace = round_witness_trace("CarriedItemsWitness");
-    let (mut game, _) = Harness::with_managed_backend(false, ManagedBackend::Greenfield);
+    let root = PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").unwrap());
+    let bundle = root.join("plugins").join(WITNESS);
+    let staged = root.join(WITNESS);
+    std::fs::rename(&bundle, &staged).unwrap();
+    let (mut game, _) = Harness::with_map_options(false);
+    std::fs::rename(&staged, &bundle).unwrap();
     let roster = |game: &Harness, id| game.runtime.greenfield.as_ref().unwrap().plugin_roster(id);
+    assert!(!roster(&game, None).unwrap().contains(WITNESS));
+    game.host("slforge load witness.local.round-post");
     assert!(roster(&game, None).unwrap().contains(WITNESS));
     game.host(REQUEST);
     assert!(!roster(&game, None).unwrap().contains(WITNESS));
@@ -39,8 +45,8 @@ fn installed_greenfield_local_unload_needs_publication_and_retires_once() {
     let trace = round_witness_trace("RoundPostWitness");
     let seen = |expected: &str| assert_eq!(std::fs::read_to_string(&trace).unwrap(), expected);
 
-    let (mut game, _) = Harness::with_managed_backend(false, ManagedBackend::Greenfield);
-    assert!(game.runtime.greenfield.is_some() && game.runtime.host.is_none());
+    let (mut game, _) = Harness::with_map_options(false);
+    assert!(game.runtime.greenfield.is_some());
     seen("enable\n");
 
     println!("OPERATOR_UNLOAD_PHASE case={case} general");
@@ -67,11 +73,11 @@ fn installed_greenfield_local_unload_needs_publication_and_retires_once() {
     seen("enable\ndisable\n");
     game.host(REQUEST);
     seen("enable\ndisable\n");
-    assert!(game.runtime.greenfield.is_some() && game.runtime.host.is_none(),
+    assert!(game.runtime.greenfield.is_some(),
         "one plugin command must neither retire the Host nor fall back");
     println!("OPERATOR_UNLOAD_PHASE case={case} stop");
     game.runtime.shutdown_with_bus(game.server.plugin_events());
-    assert!(game.runtime.shutdown && game.runtime.greenfield.is_none() && game.runtime.host.is_none());
+    assert!(game.runtime.shutdown && game.runtime.greenfield.is_none());
     seen("enable\ndisable\n");
     println!("OPERATOR_UNLOAD_INSTALLED_PASS case={case}");
 }
@@ -101,8 +107,8 @@ fn installed_greenfield_local_reload_preserves_scope_and_replaces_the_generation
     let trace = round_witness_trace("RoundPostWitness");
     let seen = |expected: &str| assert_eq!(std::fs::read_to_string(&trace).unwrap(), expected);
     let request = "slforge reload witness.local.round-post";
-    let (mut game, _) = Harness::with_managed_backend(false, ManagedBackend::Greenfield);
-    assert!(game.runtime.greenfield.is_some() && game.runtime.host.is_none());
+    let (mut game, _) = Harness::with_map_options(false);
+    assert!(game.runtime.greenfield.is_some());
     seen("enable\n");
 
     println!("OPERATOR_RELOAD_PHASE general");
@@ -123,7 +129,7 @@ fn installed_greenfield_local_reload_preserves_scope_and_replaces_the_generation
 
     println!("OPERATOR_RELOAD_PHASE published");
     game.host(request);
-    assert!(game.runtime.greenfield.is_some() && game.runtime.host.is_none());
+    assert!(game.runtime.greenfield.is_some());
     seen("enable\ndisable\nenable\n");
     println!("OPERATOR_RELOAD_PHASE stop");
     game.runtime.shutdown_with_bus(game.server.plugin_events());
@@ -143,7 +149,7 @@ fn installed_greenfield_services_and_pickup_retire_with_generation() {
 
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let trace = round_witness_trace("CapabilityRetirementWitness");
-    let (mut game, original) = Harness::with_managed_backend(false, ManagedBackend::Greenfield);
+    let (mut game, original) = Harness::with_map_options(false);
     let read_trace = || std::fs::read_to_string(&trace).unwrap();
     assert_eq!(read_trace(), "enable\nnative-service;0\n");
     let mut previous = None;

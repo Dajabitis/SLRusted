@@ -587,9 +587,6 @@ pub enum RuntimeMode {
 pub struct SlForgeSettings {
     pub enabled: bool,
     pub mode: slforge::Mode,
-    #[doc(hidden)]
-    #[serde(skip)]
-    pub managed_backend: slforge::ManagedBackend,
     pub host: PathBuf,
     pub nethost: PathBuf,
     pub plugins: PathBuf,
@@ -600,7 +597,6 @@ impl Default for SlForgeSettings {
         Self {
             enabled: false,
             mode: slforge::Mode::default(),
-            managed_backend: slforge::ManagedBackend::default(),
             host: "slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll".into(),
             nethost: if cfg!(windows) {
                 "nethost.dll"

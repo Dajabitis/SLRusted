@@ -1,6 +1,5 @@
 //! Installed role-decision acceptance through the real Session, with no synthetic dispatch.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_plugin_api::{BeforeRoleChange, Cancellable, RoleChangeCompleted};
 
 type Observed = (i8, u8, bool);
@@ -45,20 +44,20 @@ fn assign(f: &mut Harness, requested: i8) -> bool {
 fn installed_before_role_change_preserves_real_veto_flags_and_death() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_BEFORE_ROLE_CHANGE_CASE").expect("arm");
-    assert!(matches!(case.as_str(), "named" | "green" | "idle" | "off"));
+    assert!(matches!(case.as_str(), "green" | "idle" | "off"));
     let requested = matches!(case.as_str(), "green" | "idle");
-    let active = matches!(case.as_str(), "named" | "green");
+    let active = matches!(case.as_str(), "green");
     assert_eq!(std::env::var("SLFORGE_PRIVATE_BEFORE_ROLE_CHANGE").ok().as_deref(), requested.then_some("1"));
     let root = input_path("SLFORGE_PUBLIC_API_FIXTURE").canonicalize().unwrap();
     let (enable, disable) = expected_witness(&root, case == "idle");
     let log = input_path("SLFORGE_BEFORE_ROLE_CHANGE_LOG");
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let read = || std::fs::read_to_string(&log).unwrap();
-    let backend = if case == "named" { ManagedBackend::Named } else { ManagedBackend::Greenfield };
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
+
+    let (mut f, _) = Harness::with_map_options(false);
     let offer = f.runtime.greenfield.as_ref().and_then(|owner| owner.before_role_change_test_offer());
     assert_eq!(offer, match case.as_str() {
-        "named" => None,
+
         "green" | "idle" => Some((584, true)),
         _ => Some((56, false)),
     });
@@ -124,9 +123,8 @@ fn installed_before_role_change_preserves_real_veto_flags_and_death() {
             expected.push(format!("before;{PLAYER};{};{};{before_incarnation};{before_role};{target};255;direct;{native_veto}",
                 actor.net_id, actor.player_id));
             if target == role::SCIENTIST {
-                let reason = if case == "named" { "ContextRejected" } else { "HostNotConfigured" };
-                expected.push(format!("resolve;try;{reason}"));
-                expected.push(format!("resolve;get;{reason}"));
+                expected.push("resolve;try;HostNotConfigured".into());
+                expected.push("resolve;get;HostNotConfigured".into());
             }
             expected.push(format!("after;{role};{flags};{cancelled}"));
         }
@@ -159,7 +157,7 @@ fn installed_before_role_change_preserves_real_veto_flags_and_death() {
     }
 
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     expected.push(disable);
     assert!(assign(&mut f, role::NTF_PRIVATE), "retired plugin still vetoed native assignment");
     assert_eq!(f.session.role(PLAYER).unwrap().role, role::NTF_PRIVATE);
@@ -169,7 +167,6 @@ fn installed_before_role_change_preserves_real_veto_flags_and_death() {
     for id in [veto, observed, post] { assert!(f.server.plugin_events().unsubscribe(id)); }
     println!("BEFORE_ROLE_CHANGE_PASS case={case} native_decisions=5 death_bypass=1 managed_decisions={}", if active { 5 } else { 0 });
 }
-
 
 // Sole test process; use an actual separately verified full-576 GameHost closure.
 // Runtime::start returns None for unrelated failures too, so credit requires the
@@ -197,7 +194,7 @@ fn installed_old_576_before_role_change_gate() {
     let settings = SlForgeSettings {
         enabled: true,
         mode: Default::default(),
-        managed_backend: ManagedBackend::Greenfield,
+
         host: input_path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
         nethost: input_path("SLFORGE_NETHOST").canonicalize().unwrap(),
         plugins: scope.plugins.clone(),
@@ -209,7 +206,6 @@ fn installed_old_576_before_role_change_gate() {
         assert!(runtime.is_none(), "old 576 must never silently install a requested role-decision bridge");
     } else {
         let mut running = runtime.expect("old full-576 must still start with role decision disabled");
-        assert!(running.host.is_none(), "unexpected Named fallback");
         let facts = running.greenfield.as_ref().and_then(|owner| owner.before_role_change_test_offer());
         assert_eq!(facts, Some((576, false)), "wrong old prefix or an unexpected role slot");
         println!("BEFORE_ROLE_CHANGE_OLD_576_BOUND bytes=576 decision=false");

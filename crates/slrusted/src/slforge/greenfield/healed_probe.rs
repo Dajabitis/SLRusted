@@ -3,7 +3,6 @@ use super::{events, prefix, provider, wire};
 use core::ffi::c_void;
 use netcorehost::pdcstr;
 use sl_plugin_api::{EventBus, PlayerHealed};
-use slforge_inprocess::production::Host;
 use slforge_host::callbacks::OwnerCallbacks;
 use std::cell::RefCell;
 use std::fmt::Write;
@@ -91,7 +90,7 @@ impl Drop for Cohort {
     }
 }
 
-pub(in crate::slforge) fn run(host: &Arc<Host>, game: *mut ()) {
+pub(in crate::slforge) fn run(callbacks: &Arc<OwnerCallbacks>, game: *mut ()) {
     let nethost = path("SLFORGE_NETHOST");
     let assembly = path("SLFORGE_GREENFIELD_GAME_CONTRACTS");
     let config = path("SLFORGE_GREENFIELD_RUNTIMECONFIG");
@@ -126,12 +125,12 @@ pub(in crate::slforge) fn run(host: &Arc<Host>, game: *mut ()) {
     assert_eq!(published, if interested { HEALED } else { 0 });
     let mut bus = EventBus::default();
     let lifetime = Arc::new(());
-    let registration = unsafe { events::subscribe_healed(&mut bus, &host.owner_callbacks(), &bound, &owner,
+    let registration = unsafe { events::subscribe_healed(&mut bus, callbacks, &bound, &owner,
         Arc::downgrade(&lifetime)) }.unwrap().unwrap();
-    assert!(!host.game_state_allowed());
+    assert!(!callbacks.game_state_allowed());
     assert!(CROSSINGS.with_borrow(Vec::is_empty));
     assert_eq!(bus.dispatch(&mut event), 1);
-    assert!(!host.game_state_allowed());
+    assert!(!callbacks.game_state_allowed());
     let rows = CROSSINGS.with_borrow_mut(std::mem::take);
     if interested {
         assert_eq!(rows, vec![(true, 0, expected.clone())]);

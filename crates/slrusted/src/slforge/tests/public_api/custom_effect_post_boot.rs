@@ -1,6 +1,5 @@
 //! Existing post effects from real Session insertion/removal; no socket or fabricated event.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_plugin_api::{BeforeCustomEffectApplied, Cancellable, CustomEffectApplied, CustomEffectRemoved};
 use std::sync::Mutex;
 const TYPE: &str = "fixture.effect.薬";
@@ -30,13 +29,9 @@ fn installed_custom_effect_post_uses_committed_native_instances() {
     let log=path("SLFORGE_CUSTOM_EFFECT_POST_LOG");
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let read = || std::fs::read_to_string(&log).unwrap();
-    let backend=match case.as_str() {
-        "named" => ManagedBackend::Named,
-        "green"|"green-idle"|"green-off" => ManagedBackend::Greenfield,
-        x=>panic!("unexpected arm {x}"),
-    };
-    let active=matches!(case.as_str(),"named"|"green");
-    let (mut f,_)=Harness::with_managed_backend(false,backend);
+    assert!(matches!(case.as_str(), "green" | "green-idle" | "green-off"));
+    let active=matches!(case.as_str(),"green");
+    let (mut f,_)=Harness::with_map_options(false);
     let ply=f.connect();
     f.session.set_role(PLAYER,role::CLASS_D,&f.players,&mut f.world,&mut f.server,f.now,&mut rand::thread_rng());
     f.tick(0.01);
@@ -109,7 +104,7 @@ fn installed_custom_effect_post_uses_committed_native_instances() {
     f.tick(0.1);
     check(&f,"drain-repeat",None,true);
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     let third=apply(&mut f,2.0,5.0).unwrap();
     check(&f,"after-stop-apply",Some((format!("75;{actor};{TYPE};{third};2;5"),"custom_effect_applied")),false);
     assert!(f.session.remove_custom_effect(PLAYER,epoch,third,&mut f.server));

@@ -1,6 +1,5 @@
 //! Paired installed witness for stock fictional Tesla windup facts, not damage or hit messages.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 
 const TESLA_WITNESS: &str = "witness.local.tesla-shocked";
 const TESLA_OP: &str = "tesla_shocked";
@@ -50,7 +49,6 @@ impl TeslaTrace {
     }
 }
 
-
 fn ticks(f: &mut Harness, count: usize) {
     for _ in 0..count { f.tick(0.05); }
 }
@@ -67,12 +65,11 @@ fn identity(f: &Harness, conn: ConnectionId) -> String {
 fn installed_named_tesla_is_windup_not_damage() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_TESLA_NAMED_CASE").expect("explicit Named arm");
-    let (backend, deliver) = super::session_observations_boot::case_backend(&case);
+    let deliver = super::session_observations_boot::case_delivers(&case);
     let log = path("SLFORGE_TESLA_NAMED_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     let mut trace = TeslaTrace { native: Default::default(), log,
         expected: vec!["enable".into()], deliver };
     assert_trace(&trace.log, &trace.expected);
@@ -145,7 +142,7 @@ fn installed_named_tesla_is_windup_not_damage() {
     assert_healthy(&f, SECOND);
 
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     trace.expected.push("disable".into());
     trace.deliver = false;
     put(&mut f, SECOND, origin);

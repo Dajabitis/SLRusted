@@ -3,7 +3,6 @@
 //! explosion, reload/retire, reconnect and post-stop controls; no event injection.
 use super::*;
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unpack};
-use sl_config::slforge::ManagedBackend;
 use sl_game::firearms::write_autosync;
 use sl_game::fpc::SyncData;
 use sl_game::jailbird::{JailbirdTemplate, msg, wear};
@@ -86,13 +85,11 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let case = std::env::var("SLFORGE_JAILBIRD_CASE").expect("explicit stock item case");
-        let (backend, delivers, install_active, requested) = match case.as_str() {
-            "active" => (ManagedBackend::Named, true, true, false),
-            "idle" => (ManagedBackend::Named, false, false, false),
-            "off" => (ManagedBackend::Named, false, false, false),
-            "green" => (ManagedBackend::Greenfield, true, true, true),
-            "green-idle" => (ManagedBackend::Greenfield, false, false, true),
-            "green-off" => (ManagedBackend::Greenfield, false, true, false),
+        let (delivers, install_active, requested) = match case.as_str() {
+
+            "green" => (true, true, true),
+            "green-idle" => (false, false, true),
+            "green-off" => (false, true, false),
             _ => panic!("unknown Jailbird case {case}"),
         };
         assert_eq!(
@@ -190,7 +187,7 @@ impl Fixture {
                 embedded_root: None,
             };
             let settings = SlForgeSettings {
-                managed_backend: backend,
+
                 enabled: true,
                 mode: Default::default(),
                 host: path("SLFORGE_GAMEPLAY_HOST")
@@ -222,8 +219,7 @@ impl Fixture {
             assert!(assembly.is_file(), "missing exact staged SDK2 witness");
             let runtime = Runtime::start(&settings, vec![scope], &mut server)
                 .expect("exact requested SDK2 runtime");
-            assert_eq!(runtime.host.is_some(), backend == ManagedBackend::Named);
-            assert_eq!(runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+            assert!(runtime.greenfield.is_some());
             Some(runtime)
         };
 
@@ -623,7 +619,7 @@ impl Fixture {
         if let Some(runtime) = self.runtime.as_mut() {
             runtime.shutdown_with_bus(self.server.plugin_events());
             assert!(
-                runtime.shutdown && runtime.host.is_none() && runtime.greenfield.is_none(),
+                runtime.shutdown && runtime.greenfield.is_none(),
                 "exact managed retirement"
             );
         }

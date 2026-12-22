@@ -1,7 +1,6 @@
 //! Stock fictional Intercom state transitions, using only small synthetic fixture bytes.
 use super::*;
 use mirror_proto::NetworkWriter;
-use sl_config::slforge::ManagedBackend;
 use sl_game::intercom::State;
 use sl_game::session::admin::mute_flag;
 use sl_game::voice::Channel;
@@ -60,7 +59,6 @@ impl Trace {
     }
 }
 
-
 fn frame(f: &mut Harness, claimed_id: i32) {
     // Voice is opaque bytes to this stock ingress. Nothing is recorded, played,
     // decoded, or sent outside the in-memory local fixture.
@@ -79,16 +77,11 @@ fn installed_stock_intercom_post_cohort() {
         matches!(case.as_str(), "green" | "green-idle").then_some("1"));
     let log = path("SLFORGE_INTERCOM_POST_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let backend = match case.as_str() {
-        "named" => ManagedBackend::Named,
-        "green" | "green-off" | "green-idle" => ManagedBackend::Greenfield,
-        _ => panic!("unexpected case: {case}"),
-    };
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    assert!(matches!(case.as_str(), "green" | "green-off" | "green-idle"), "unknown installed case {case}");
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     let mut tr = Trace { native: Default::default(), rows: vec!["enable".into()], log,
-        costs: BTreeMap::new(), delivers: matches!(case.as_str(), "named" | "green") };
+        costs: BTreeMap::new(), delivers: matches!(case.as_str(), "green") };
     check_log(&tr.log, &tr.rows);
     let player = f.connect();
     f.session.set_role(PLAYER, role::CLASS_D, &f.players, &mut f.world, &mut f.server, f.now, &mut rand::thread_rng());
@@ -188,7 +181,7 @@ fn installed_stock_intercom_post_cohort() {
     state(&f, State::Cooldown);
 
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     tr.rows.push("disable".into());
     tr.delivers = false;
     f.now += f64::from(sl_game::session::SessionConfig::default().intercom_cooldown) + 0.1;

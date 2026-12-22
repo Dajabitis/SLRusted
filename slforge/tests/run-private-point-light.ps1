@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Push-Location (Resolve-Path (Join-Path $PSScriptRoot '../..'))
 $previous = @{}
-foreach ($name in 'SLFORGE_NETHOST', 'SLFORGE_GAMEPLAY_HOST', 'SLFORGE_PUBLIC_API_FIXTURE',
+foreach ($name in 'SLFORGE_TEST_FULL_GREENFIELD', 'SLFORGE_NETHOST', 'SLFORGE_GAMEPLAY_HOST', 'SLFORGE_PUBLIC_API_FIXTURE',
     'SLRUSTED_TEST_DATA', 'SLRUSTED_STRICT_FIXTURES', 'DOTNET_CLI_TELEMETRY_OPTOUT',
     'DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE', 'DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER',
     'SLFORGE_LIGHT_CAPABILITY_ONLY', 'SLFORGE_DAMAGE_MATRIX', 'SLFORGE_DX_BENCH', 'SLFORGE_BENCH') {
@@ -35,7 +35,7 @@ try {
     $env:SLFORGE_PUBLIC_API_FIXTURE = Join-Path $target "$fixtureKind/$([guid]::NewGuid())"
     $local = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE 'empty-local-feed'
     New-Item -ItemType Directory -Force -Path $local | Out-Null
-    $projects = @('slforge/SLForge.InProcess', 'slforge/examples/FireLightPlugin', 'slforge/tests/FireLightProbe')
+    $projects = @('slforge/greenfield/SLForge.Host.Game', 'slforge/examples/FireLightPlugin', 'slforge/tests/FireLightProbe')
     if (!$StationaryPuddle) { $projects += 'slforge/tests/SLForge.SDK.Tests' }
     foreach ($project in $projects) {
         dotnet restore $project --source $local -p:NuGetAudit=false --disable-parallel --nologo
@@ -43,7 +43,8 @@ try {
         dotnet build $project --no-restore -c Release --nologo -m:2 -nodeReuse:false -p:UseSharedCompilation=false
         if ($LASTEXITCODE) { throw "Build failed for $project" }
     }
-    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll').Path
+    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll').Path
+    $env:SLFORGE_TEST_FULL_GREENFIELD = "1"
     $env:SLFORGE_LIGHT_CAPABILITY_ONLY = '1'
     $env:SLFORGE_DAMAGE_MATRIX = '0'
     $env:SLFORGE_DX_BENCH = '0'

@@ -4,7 +4,6 @@
 use super::*;
 use super::cassie_radio_installed_case::{self, CassieRadioCase};
 use mirror_proto::{NetworkReader, message_id, unbatch};
-use sl_config::slforge::ManagedBackend;
 use sl_game::announcements::Payload;
 use sl_game::cassie::{self, Database};
 use sl_plugin_api::CassieAnnouncementQueued;
@@ -122,7 +121,7 @@ impl Trace {
 
     fn retire(&mut self, f: &mut Harness) {
         f.runtime.shutdown_with_bus(f.server.plugin_events());
-        assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+        assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
         self.expected.push("disable".into());
         self.assert_managed();
     }
@@ -177,9 +176,8 @@ fn installed_cassie_queue_reports_only_accepted_enqueue() {
     let data = PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").expect("pinned PB1 data"));
     assert!(data.is_absolute() && data.is_dir());
 
-    let (mut f, _) = Harness::with_managed_backend(false, case.backend);
-    assert_eq!(f.runtime.host.is_some(), case.backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), case.backend == ManagedBackend::Greenfield);
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     trace.assert_enabled();
     let stopped = case.retire_before_stimulus;
     if stopped {
@@ -455,7 +453,7 @@ fn installed_old_616_cassie_radio_gate() {
     let settings = SlForgeSettings {
         enabled: true,
         mode: Default::default(),
-        managed_backend: ManagedBackend::Greenfield,
+
         host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
         nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(),
         plugins: scope.plugins.clone(),
@@ -466,7 +464,7 @@ fn installed_old_616_cassie_radio_gate() {
         assert!(runtime.is_none(), "prior provider must not silently start requested 632");
     } else {
         let mut runtime = runtime.expect("prior provider still starts with 632 off");
-        assert!(runtime.greenfield.is_some() && runtime.host.is_none());
+        assert!(runtime.greenfield.is_some());
         runtime.shutdown_with_bus(server.plugin_events());
         assert!(runtime.shutdown && runtime.greenfield.is_none());
     }

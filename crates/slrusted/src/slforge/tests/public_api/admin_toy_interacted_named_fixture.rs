@@ -1,7 +1,6 @@
 //! Installed Named and Greenfield reference for after-only #41, no sockets or injected facts.
 use super::*;
 use super::facility_prop_installed_case::FacilityPropCase;
-use sl_config::slforge::ManagedBackend;
 use sl_game::admin_toys::{Interact, ToyKind};
 use sl_game::geometry::{add, rotate};
 use sl_plugin_api::{AdminToyInteracted, PlayerJoined};
@@ -103,7 +102,7 @@ impl Trace {
 
     fn stop(&mut self, f: &mut Harness) {
         f.runtime.shutdown_with_bus(f.server.plugin_events());
-        assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+        assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
         self.managed.push("disable".into());
         self.delivers = false;
         self.trace();
@@ -199,10 +198,8 @@ fn installed_admin_toy_interaction_is_committed() {
         native_count: 0,
         typed_cost: 0,
     };
-    let (mut f, _) = Harness::with_managed_backend(true, case.backend);
-    assert_eq!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()),
-        case.backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), case.backend == ManagedBackend::Greenfield);
+    let (mut f, _) = Harness::with_map_options(true);
+    assert!(f.runtime.greenfield.is_some());
     trace.trace();
     if case.retire_before_stimulus {
         trace.stop(&mut f);

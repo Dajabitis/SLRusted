@@ -1,6 +1,5 @@
 //! Real stock/custom medicine via Session; trusted custom setup is not a custom SDK feature test.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_game::inventory::item_event::REMOVED_CONSUMED;
 use sl_plugin_api::{ConsumedCustomItem, ItemRemoved, ItemUseCompleted};
 use std::sync::Mutex;
@@ -59,15 +58,10 @@ fn installed_item_completion_preserves_owned_snapshots() {
         matches!(case.as_str(), "green" | "green-idle").then_some("1"));
     let log = path("SLFORGE_ITEM_COMPLETED_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let backend = match case.as_str() {
-        "named" => ManagedBackend::Named,
-        "green" | "green-off" | "green-idle" => ManagedBackend::Greenfield,
-        _ => panic!("unexpected case: {case}"),
-    };
-    let delivers = matches!(case.as_str(), "named" | "green");
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    assert!(matches!(case.as_str(), "green" | "green-off" | "green-idle"), "unknown installed case {case}");
+    let delivers = matches!(case.as_str(), "green");
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     let player = f.connect();
     f.session.set_role(PLAYER, role::CLASS_D, &f.players, &mut f.world, &mut f.server, f.now, &mut rand::thread_rng());
     f.tick(0.01);
@@ -98,7 +92,7 @@ fn installed_item_completion_preserves_owned_snapshots() {
         let live = phase != "post-stop";
         if !live {
             f.runtime.shutdown_with_bus(f.server.plugin_events());
-            assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+            assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
             managed.extend(retained.iter().map(|row| format!("retained;{row}")));
             managed.push("disable".to_owned());
             check_log(&log, &managed);

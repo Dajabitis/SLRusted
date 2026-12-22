@@ -19,7 +19,6 @@ NAME = "conformance.damage"
 IDLE = "facade-000"
 # case: (profile, offer, entryType, managed_calls, faults, plugin_id, private flags)
 ARMS = {
-    "named": ("named", None, "DamageModifier", 4, 0, NAME, {}),
     "current56-reserved": ("green", [56, False, True], "DamageModifier", 0, 0, NAME, {}),
     "current96-reserved": ("green", [96, False, True], "DamageModifier", 0, 0, NAME,
                            {"SLFORGE_PRIVATE_GENERATOR_COHORT": "1"}),
@@ -103,7 +102,7 @@ def run_arm(root, name, exe, host, nethost, data, probe):
     need(proc.returncode == 0 and raw.count("test result: ok. 1 passed;") == 1 and len(records) == 1,
          f"{name}: no passing witness")
     row = json.loads(records[0])
-    active = name == "named" or (calls > 0 and faults == 0)
+    active = calls > 0 and faults == 0
     eligible = calls > 0
     damage = 5.0 if active else 10.0
     expected = [[damage, False]]
@@ -112,7 +111,7 @@ def run_arm(root, name, exe, host, nethost, data, probe):
     expected.append([18.5 if active else 37.0, True])
     expected.append([-1.0, True])
     reserved = ("current56-reserved", "current96-reserved", "current120-reserved")
-    crossings = 0 if profile == "named" or name in reserved else len(expected)
+    crossings = 0 if name in reserved else len(expected)
     need(row == {"case": name, "offer": offer, "decisions": expected,
                  "greenfield_crossings": crossings, "injected_after_success": faults,
                  "managed_calls": calls, "health_removed_before_stop": damage,
@@ -130,13 +129,13 @@ def run_arm(root, name, exe, host, nethost, data, probe):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("test-bin", "nethost", "data", "named-host", "green-host", "fixture",
+    for key in ("test-bin", "nethost", "data", "green-host", "fixture",
                 "manifest", "output"):
         parser.add_argument("--" + key, type=lambda s: Path(s).resolve(), required=True)
     parser.add_argument("--fixture-sha256", required=True,
                         help="hash of the one FixturePlugin build used for every arm")
     args = parser.parse_args()
-    hosts = {"named": (args.named_host, "SLForge.InProcess.dll"),
+    hosts = {
              "green": (args.green_host, "SLForge.Host.Game.dll")}
     native = {"test_bin": args.test_bin, "nethost": args.nethost}
     manifest = read_object(args.manifest.read_bytes())
@@ -147,7 +146,7 @@ def main():
          "expected the SHA-pinned FixturePlugin.dll")
     need(not any(args.output.is_relative_to(root) for root in
                  (args.data, args.fixture.parent, args.test_bin.parent,
-                  args.named_host.parent, args.green_host.parent)),
+                  args.green_host.parent)),
          "Output overlaps immutable inputs")
     args.output.mkdir()
     rows = {name: run_arm(args.output, name, args.test_bin, hosts[profile][0],

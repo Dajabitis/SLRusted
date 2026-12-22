@@ -1,6 +1,5 @@
 //! Installed #77 comparison: the genuine Session heals before it dispatches the same due tick.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_plugin_api::{CustomEffectRemoved, CustomEffectTicked, PlayerHealed};
 use std::sync::Mutex;
 
@@ -52,14 +51,12 @@ fn add_effect(f: &mut Harness, duration: f32) -> u64 {
 fn installed_tick_interest_changes_during_real_heal() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_CUSTOM_EFFECT_TICK_NAMED_CASE").unwrap();
-    let (backend, change, watches_tick, flag) = match case.as_str() {
-        "add" => (ManagedBackend::Named, "add", true, None),
-        "dispose" => (ManagedBackend::Named, "dispose", false, None),
-        "idle" => (ManagedBackend::Named, "idle", false, None),
-        "green-add" => (ManagedBackend::Greenfield, "add", true, Some("1")),
-        "green-dispose" => (ManagedBackend::Greenfield, "dispose", false, Some("1")),
-        "green-idle" => (ManagedBackend::Greenfield, "idle", false, Some("1")),
-        "green-off" => (ManagedBackend::Greenfield, "add", false, None),
+    let (change, watches_tick, flag) = match case.as_str() {
+
+        "green-add" => ("add", true, Some("1")),
+        "green-dispose" => ("dispose", false, Some("1")),
+        "green-idle" => ("idle", false, Some("1")),
+        "green-off" => ("add", false, None),
         _ => panic!("unsupported #77 fixture case {case}"),
     };
     let watches_heal = change != "idle";
@@ -70,7 +67,7 @@ fn installed_tick_interest_changes_during_real_heal() {
     );
     assert_eq!(
         std::env::var_os("SLFORGE_PRIVATE_CUSTOM_EFFECT_POST").as_deref(),
-        (backend == ManagedBackend::Greenfield).then(|| std::ffi::OsStr::new("1")),
+        Some(std::ffi::OsStr::new("1")),
         "Keep the earlier Removed route offered separately in every live Greenfield arm"
     );
     let entry = if watches_heal {
@@ -88,21 +85,8 @@ fn installed_tick_interest_changes_during_real_heal() {
     let data = PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").expect("pinned PB1 assets"));
     assert!(data.is_absolute() && data.is_dir(), "no fallback game data");
     let read = || std::fs::read_to_string(&log).unwrap();
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    match backend {
-        ManagedBackend::Named => {
-            assert!(
-                f.runtime.host.as_ref().is_some_and(|host| host.is_active())
-                    && f.runtime.greenfield.is_none()
-            );
-        }
-        ManagedBackend::Greenfield => {
-            assert!(
-                f.runtime.greenfield.is_some() && f.runtime.host.is_none(),
-                "must not fall back"
-            );
-        }
-    }
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     let player = f.connect();
     f.session.set_role(
         PLAYER,
@@ -332,7 +316,7 @@ fn installed_tick_interest_changes_during_real_heal() {
     cost(&f, &[]);
 
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     managed.push("disable".to_owned());
     let retained = add_effect(&mut f, 0.5);
     assert_ne!(retained, first);

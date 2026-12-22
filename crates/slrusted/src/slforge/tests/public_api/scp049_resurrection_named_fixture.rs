@@ -5,7 +5,6 @@
 //! a socket-free `SubroutineMessage` resurrection request, and owner `Session::update`.
 use super::*;
 use mirror_proto::{NetworkReader, message_id, unpack};
-use sl_config::slforge::ManagedBackend;
 use sl_game::damage::{DamageHandler, KILL, Ragdolls, scp049_attack};
 use sl_game::roles::spawn_flags;
 use sl_game::scp049::{Scp049Params, resurrect_error};
@@ -407,45 +406,22 @@ fn settled(
 fn installed_scp049_resurrection_controls() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_SCP049_RESURRECTION_CASE").expect("explicit SCP-049 case");
-    let (backend, delivers, expected_gate, disposed, witness_type) = match case.as_str() {
-        "active" => (
-            ManagedBackend::Named,
-            true,
-            None,
-            false,
-            "Scp049ResurrectionNamedWitness",
-        ),
-        "idle" => (
-            ManagedBackend::Named,
-            false,
-            None,
-            false,
-            "Scp049ResurrectionNamedIdleWitness",
-        ),
-        "off" => (
-            ManagedBackend::Named,
-            false,
-            None,
-            true,
-            "Scp049ResurrectionNamedOffWitness",
-        ),
+    let (delivers, expected_gate, disposed, witness_type) = match case.as_str() {
+
         "green" => (
-            ManagedBackend::Greenfield,
-            true,
+                        true,
             Some("1"),
             false,
             "Scp049ResurrectionNamedWitness",
         ),
         "green-idle" => (
-            ManagedBackend::Greenfield,
-            false,
+                        false,
             Some("1"),
             false,
             "Scp049ResurrectionNamedIdleWitness",
         ),
         "green-off" => (
-            ManagedBackend::Greenfield,
-            false,
+                        false,
             None,
             false,
             "Scp049ResurrectionNamedWitness",
@@ -466,20 +442,8 @@ fn installed_scp049_resurrection_controls() {
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let data = path("SLRUSTED_TEST_DATA");
     assert!(data.is_dir(), "pinned PB1 fixtures are required");
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    match backend {
-        ManagedBackend::Named => {
-            assert!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()));
-            assert!(f.runtime.greenfield.is_none());
-        }
-        ManagedBackend::Greenfield => {
-            assert!(
-                f.runtime.greenfield.is_some(),
-                "installed Greenfield, not Named fallback"
-            );
-            assert!(f.runtime.host.is_none());
-        }
-    }
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
 
     let native = Arc::new(Mutex::new(Vec::<String>::new()));
     // Record committed SCP-049-2 resurrection role completions in the same ordered trace as
@@ -894,18 +858,6 @@ fn installed_scp049_resurrection_controls() {
         0,
     );
 
-    // Current Greenfield does not expose the Named reload command. Keep this
-    // control Named-only; the Greenfield arm tests actual full retirement below.
-    if backend == ManagedBackend::Named {
-        f.host("slforge reload witness.local.scp049-resurrection");
-        managed.push(lifecycle_row("disable", witness_type));
-        managed.push(lifecycle_row("enable", witness_type));
-        if disposed {
-            managed.push(lifecycle_row("disposed", witness_type));
-        }
-        settled(&mut f, &log, &managed, &native, "reload-generation", &[], 0);
-    }
-
     // Second genuine conversion of the same player from a dead-zombie corpse after reload.
     put(&mut f, FIRST_VICTIM, [0.0, 0.0, -0.25]);
     f.tick(0.05);
@@ -1077,7 +1029,7 @@ fn installed_scp049_resurrection_controls() {
     );
     f.runtime.shutdown_with_bus(f.server.plugin_events());
     assert!(f.runtime.shutdown);
-    assert!(f.runtime.host.is_none());
+
     assert!(f.runtime.greenfield.is_none());
     managed.push(lifecycle_row("disable", witness_type));
     settled(&mut f, &log, &managed, &native, "host-stop", &[], 0);
@@ -1148,8 +1100,6 @@ fn installed_scp049_resurrection_controls() {
         lifecycle_rows,
         if disposed {
             6
-        } else if backend == ManagedBackend::Named {
-            4
         } else {
             2
         }

@@ -107,9 +107,5 @@ fn installed_connection_opened_named_control() {
     for id in [veto, opened] { assert!(server.plugin_events().unsubscribe(id)); }
     std::io::stdout().flush().unwrap();
     let case = if witness_idle { "idle" } else { "active" };
-    if backend == "named" {
-        println!("CONNECTION_OPENED_NAMED_PASS case={case}");
-    } else {
-        println!("CONNECTION_OPENED_PASS backend={backend} case={case}");
-    }
+    println!("CONNECTION_OPENED_PASS backend={backend} case={case}");
 }

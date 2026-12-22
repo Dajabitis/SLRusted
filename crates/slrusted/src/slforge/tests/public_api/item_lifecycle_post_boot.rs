@@ -1,6 +1,5 @@
 //! Stock Session boundary: medicine and in-game inventory reloader, no manually emitted facts.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_game::damage::{Attacker, DamageHandler, Kind};
 use sl_game::firearms::{FirearmTemplates, write_autosync};
 use std::collections::BTreeMap;
@@ -64,7 +63,6 @@ impl Trace {
                 "{label}: duplicate charge on redrain");
     }
 }
-
 
 fn role_and_hurt(f: &mut Harness, owner: i32) {
     f.session.set_role(owner, role::CLASS_D, &f.players, &mut f.world, &mut f.server,
@@ -142,11 +140,7 @@ fn installed_stock_item_lifecycle_post_cohort() {
     assert_eq!(std::env::var("SLFORGE_PRIVATE_SCP914_POST").ok().as_deref(), (case == "green-scp914").then_some("1"));
     let log = path("SLFORGE_ITEM_LIFECYCLE_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let backend = match case.as_str() {
-        "named" => ManagedBackend::Named,
-        "green" | "green-idle" | "green-scp914" | "green-off" => ManagedBackend::Greenfield,
-        _ => panic!("unknown case: {case}"),
-    };
+    assert!(matches!(case.as_str(), "green" | "green-idle" | "green-scp914" | "green-off"), "unknown installed case {case}");
     let costs_path = path("SLFORGE_ITEM_LIFECYCLE_COSTS");
     assert!(costs_path.is_absolute() && costs_path.parent().unwrap().is_dir() && !costs_path.exists());
     let data = path("SLRUSTED_TEST_DATA");
@@ -156,12 +150,11 @@ fn installed_stock_item_lifecycle_post_cohort() {
     assert_eq!(manifest["entryType"].as_str(), Some(if case == "green-idle" {
         "ItemLifecycleIdleWitness"
     } else { "ItemLifecycleWitness" }));
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     let mut trace = Trace { native: NativeTrace::default(), log,
         expected_rows: vec!["enable".into()], total: BTreeMap::new(),
-        delivers: matches!(case.as_str(), "named" | "green" | "green-scp914") };
+        delivers: matches!(case.as_str(), "green" | "green-scp914") };
     assert_trace(&trace.log, &trace.expected_rows);
     f.connect();
     role_and_hurt(&mut f, PLAYER);
@@ -273,7 +266,7 @@ fn installed_stock_item_lifecycle_post_cohort() {
     trace.phase(&mut f, "departed-before-use-drain", &[]);
 
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     trace.expected_rows.push("disable".into());
     assert_trace(&trace.log, &trace.expected_rows);
     let replacement = PLAYER + 1;

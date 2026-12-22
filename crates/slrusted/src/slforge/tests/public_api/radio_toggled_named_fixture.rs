@@ -3,7 +3,6 @@
 use super::*;
 use super::cassie_radio_installed_case::CassieRadioCase;
 use mirror_proto::message_id;
-use sl_config::slforge::ManagedBackend;
 use sl_game::waypoints::Waypoints;
 
 const WITNESS: &str = "witness.local.radio-toggled";
@@ -22,7 +21,7 @@ fn assert_trace(log: &Path, rows: &[String]) {
     );
 }
 
-fn start_runtime(server: &mut MirrorServer, backend: ManagedBackend) -> Option<Runtime> {
+fn start_runtime(server: &mut MirrorServer) -> Option<Runtime> {
     let root = path("SLFORGE_PUBLIC_API_FIXTURE").canonicalize().unwrap();
     let scope = ManagedScope {
         plugins: root.join("plugins"),
@@ -33,7 +32,7 @@ fn start_runtime(server: &mut MirrorServer, backend: ManagedBackend) -> Option<R
     };
     let settings = SlForgeSettings {
         enabled: true,
-        managed_backend: backend,
+
         mode: Default::default(),
         host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
         nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(),
@@ -157,7 +156,7 @@ struct RadioFixture {
 }
 
 impl RadioFixture {
-    fn new(backend: ManagedBackend) -> Self {
+    fn new() -> Self {
         let data = path("SLRUSTED_TEST_DATA");
         assert!(data.is_dir());
         let schema = Arc::new(sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap());
@@ -202,12 +201,8 @@ impl RadioFixture {
             PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
         let mut players = Players::new(factory, "offline".into());
         players.spawn_host(&mut world, &mut server, 0.0).unwrap();
-        let mut runtime = start_runtime(&mut server, backend).expect("managed runtime");
-        assert_eq!(runtime.host.is_some(), backend == ManagedBackend::Named);
-        assert_eq!(
-            runtime.greenfield.is_some(),
-            backend == ManagedBackend::Greenfield
-        );
+        let mut runtime = start_runtime(&mut server).expect("managed runtime");
+        assert!(runtime.greenfield.is_some());
         for conn in [1, 2, 3] {
             server.on_connected(conn, 0.0);
             players
@@ -384,7 +379,7 @@ fn installed_radio_is_stock_state_change() {
         "RadioToggledNamedWitness", "RadioToggledNamedIdleWitness");
     let log = path("SLFORGE_RADIO_TOGGLED_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let mut f = RadioFixture::new(case.backend);
+    let mut f = RadioFixture::new();
     let mut trace = RadioTrace {
         native: Default::default(),
         log,
@@ -395,7 +390,7 @@ fn installed_radio_is_stock_state_change() {
     assert_trace(&trace.log, &trace.expected);
     if case.retire_before_stimulus {
         f.runtime.shutdown_with_bus(f.server.plugin_events());
-        assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+        assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
         trace.expected.push("disable".into());
         assert_trace(&trace.log, &trace.expected);
     }
@@ -629,7 +624,7 @@ fn installed_radio_is_stock_state_change() {
 
     if !case.retire_before_stimulus {
         f.runtime.shutdown_with_bus(f.server.plugin_events());
-        assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+        assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
         trace.expected.push("disable".into());
     }
     trace.deliver = false;

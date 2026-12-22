@@ -1,20 +1,10 @@
 use super::*;
-use sl_config::slforge::ManagedBackend;
 
 const FLAG: &str = "SLFORGE_PRIVATE_SESSION_OBSERVATIONS";
 
-pub(super) fn case_backend(case: &str) -> (ManagedBackend, bool) {
-    assert!(matches!(case, "active" | "idle" | "green" | "green-idle" | "green-off"));
-    assert_eq!(
-        std::env::var(FLAG).ok().as_deref(),
-        matches!(case, "green" | "green-idle").then_some("1"),
-    );
-    let backend = if matches!(case, "active" | "idle") {
-        ManagedBackend::Named
-    } else {
-        ManagedBackend::Greenfield
-    };
-    (backend, matches!(case, "active" | "green"))
+pub(super) fn case_delivers(case: &str) -> bool {
+    assert!(matches!(case, "green" | "green-idle" | "green-off"), "unknown installed case {case}");
+    case == "green"
 }
 
 #[test]
@@ -37,7 +27,7 @@ fn old_session_observations_offer_is_refused() {
         enabled: true,
         mode: Default::default(),
         plugins: scope.plugins.clone(),
-        managed_backend: ManagedBackend::Greenfield,
+
         host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
         nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(),
     };

@@ -3,7 +3,6 @@
 //! No gameplay, native or managed callback entry is faked.
 
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use std::sync::{Arc, Mutex};
 
 use sl_game::{
@@ -251,10 +250,10 @@ fn generator_template(templates: &sl_proto::Templates) -> (&sl_proto::ObjectTemp
 fn committed_generator_group_routes_once_in_owner_order() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_GENERATOR_CASE").expect("private generator case");
-    let (backend, delivers) = match case.as_str() {
-        "named" => (ManagedBackend::Named, true),
-        "green" => (ManagedBackend::Greenfield, true),
-        "green-off" => (ManagedBackend::Greenfield, false),
+    let delivers = match case.as_str() {
+
+        "green" => (true),
+        "green-off" => (false),
         _ => panic!("unknown generator case: {case}"),
     };
     assert_eq!(
@@ -263,7 +262,7 @@ fn committed_generator_group_routes_once_in_owner_order() {
         "set the exact private cohort mode explicitly"
     );
     let (mut f, templates) = Fixture::new(required_path("SLRUSTED_TEST_DATA"));
-    f.witness = Some(Witness::start(&mut f.server, backend, delivers));
+    f.witness = Some(Witness::start(&mut f.server, delivers));
     let (template, gap) = generator_template(&templates);
     let g = f.spawn(template);
     let p = f.actor();
@@ -366,7 +365,7 @@ struct Witness {
 }
 
 impl Witness {
-    fn start(server: &mut MirrorServer, backend: ManagedBackend, delivers: bool) -> Self {
+    fn start(server: &mut MirrorServer, delivers: bool) -> Self {
         let log = required_path("SLFORGE_GENERATOR_NAMED_LOG");
         assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
         let root = required_path("SLFORGE_PUBLIC_API_FIXTURE").canonicalize().unwrap();
@@ -378,7 +377,7 @@ impl Witness {
             embedded_root: None,
         };
         let settings = SlForgeSettings {
-            managed_backend: backend,
+
             enabled: true,
             mode: Default::default(),
             host: required_path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
@@ -386,8 +385,7 @@ impl Witness {
             plugins: scope.plugins.clone(),
         };
         let runtime = Runtime::start(&settings, vec![scope], server).expect("actual managed runtime");
-        assert_eq!(runtime.host.is_some(), backend == ManagedBackend::Named);
-        assert_eq!(runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+        assert!(runtime.greenfield.is_some());
         let mut witness = Self { runtime, delivers, log, consumed: Vec::new() };
         witness.consume("enable", &["enable".into()]);
         let _ = witness.runtime.take_cost_snapshot();
@@ -432,7 +430,7 @@ impl Witness {
 
     fn stop(&mut self, server: &mut MirrorServer) {
         self.runtime.shutdown_with_bus(server.plugin_events());
-        assert!(self.runtime.shutdown && self.runtime.host.is_none() && self.runtime.greenfield.is_none());
+        assert!(self.runtime.shutdown && self.runtime.greenfield.is_none());
         assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
         self.consume("disable", &["disable".into()]);
         self.delivers = false;

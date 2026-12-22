@@ -1,7 +1,6 @@
 //! Stock fictional game custody facts through actual in-memory Session ownership.
 use super::*;
 use mirror_proto::NetworkWriter;
-use sl_config::slforge::ManagedBackend;
 use sl_plugin_api::handcuffs_removed_cause as cause;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -59,8 +58,6 @@ impl Trace {
     }
 }
 
-
-
 fn role(f: &mut Harness, owner: ConnectionId, value: i8) {
     f.session.set_role(owner, value, &f.players, &mut f.world, &mut f.server, f.now, &mut rand::thread_rng());
 }
@@ -98,16 +95,11 @@ fn installed_stock_handcuff_post_cohort() {
         matches!(case.as_str(), "green" | "green-idle").then_some("1"));
     let log = path("SLFORGE_HANDCUFF_POST_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let backend = match case.as_str() {
-        "named" => ManagedBackend::Named,
-        "green" | "green-off" | "green-idle" => ManagedBackend::Greenfield,
-        _ => panic!("unexpected case: {case}"),
-    };
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    assert!(matches!(case.as_str(), "green" | "green-off" | "green-idle"), "unknown installed case {case}");
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     let mut tr = Trace { native: Default::default(), rows: vec!["enable".into()], log,
-        costs: BTreeMap::new(), delivers: matches!(case.as_str(), "named" | "green") };
+        costs: BTreeMap::new(), delivers: matches!(case.as_str(), "green") };
     check_log(&tr.log, &tr.rows);
     let victim = f.connect();
     let attacker = f.connect_at(ATTACKER);
@@ -200,7 +192,7 @@ fn installed_stock_handcuff_post_cohort() {
     tr.check(&mut f, "already-released", &[]);
 
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     tr.rows.push("disable".into());
     tr.delivers = false;
     admin_cuff(&mut f);

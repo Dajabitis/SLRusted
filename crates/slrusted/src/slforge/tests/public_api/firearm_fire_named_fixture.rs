@@ -1,7 +1,6 @@
 //! Paired installed SDK 2 witness for stock firearm shots and dry fires; no sockets.
 use super::*;
 use mirror_proto::NetworkWriter;
-use sl_config::slforge::ManagedBackend;
 use sl_game::firearms::{write_autosync, ArchetypeTemplate, FirearmTemplates};
 use sl_game::fpc::write_player_id;
 use sl_game::inventory::item;
@@ -180,11 +179,7 @@ fn installed_firearm_fire_delivers_committed_shots_and_dry_fires() {
         PathBuf::from(std::env::var_os("SLFORGE_FIREARM_FIRE_LOG").expect("fresh witness log"));
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let case = std::env::var("SLFORGE_FIREARM_FIRE_CASE").expect("explicit paired case");
-    let backend = match case.as_str() {
-        "active" | "idle" => ManagedBackend::Named,
-        "green" | "green-idle" | "green-off" => ManagedBackend::Greenfield,
-        _ => panic!("unknown firearm-fire case"),
-    };
+    assert!(matches!(case.as_str(), "green" | "green-idle" | "green-off"), "unknown installed case {case}");
     let delivers = matches!(case.as_str(), "active" | "green");
     assert_eq!(
         std::env::var("SLFORGE_PRIVATE_FIREARM_FIRE_POST")
@@ -193,15 +188,8 @@ fn installed_firearm_fire_delivers_committed_shots_and_dry_fires() {
         matches!(case.as_str(), "green" | "green-idle").then_some("1"),
     );
 
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(
-        f.runtime.host.as_ref().is_some_and(|host| host.is_active()),
-        backend == ManagedBackend::Named
-    );
-    assert_eq!(
-        f.runtime.greenfield.is_some(),
-        backend == ManagedBackend::Greenfield
-    );
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     let items =
         std::fs::read_to_string(data.join("world/items.json")).expect("pinned PB1 items.json");
     let templates = FirearmTemplates::parse(&items).expect("stock firearm templates");
@@ -534,7 +522,7 @@ fn installed_firearm_fire_delivers_committed_shots_and_dry_fires() {
 
     f.runtime.shutdown_with_bus(f.server.plugin_events());
     assert!(f.runtime.shutdown);
-    assert!(f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.greenfield.is_none());
     evidence.subscribed = false;
     evidence.managed.push("disable".into());
     evidence.check_managed();
@@ -650,7 +638,7 @@ fn old_firearm_fire_post_offer_is_refused() {
         enabled: true,
         mode: Default::default(),
         plugins: scope.plugins.clone(),
-        managed_backend: ManagedBackend::Greenfield,
+
         host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
         nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(),
     };
@@ -694,7 +682,7 @@ fn old_host_off_control_without_firearm_flag_starts() {
         enabled: true,
         mode: Default::default(),
         plugins: scope.plugins.clone(),
-        managed_backend: ManagedBackend::Greenfield,
+
         host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
         nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(),
     };

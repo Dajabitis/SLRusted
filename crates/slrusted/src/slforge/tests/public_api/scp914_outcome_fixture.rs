@@ -120,7 +120,7 @@ fn rows(batch: &[(Scp914ItemOutcome, String)]) -> String {
 fn scp914_item_outcomes_match_across_coreclr_and_rust_generations() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, unrelated) = Harness::with_map();
-    assert!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()));
+    assert!(f.runtime.greenfield.is_some());
     let unrelated_pos = f
         .world
         .get(unrelated)

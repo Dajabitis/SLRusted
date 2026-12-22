@@ -97,7 +97,7 @@ fn rows(scenes: &[u64]) -> String {
 fn waiting_for_players_entered_reaches_coreclr_once_and_retires() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, _) = Harness::with_map();
-    assert!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()));
+    assert!(f.runtime.greenfield.is_some());
     const REPORT: &str = "waiting-for-players-probe/lobby.tsv";
     let log = f.root.join("data").join(REPORT);
     assert!(!log.exists(), "use an empty local evidence directory");
@@ -188,15 +188,14 @@ fn waiting_for_players_stock_named_synchronous_start_and_replacement() {
     const REPORT: &str = "stock-waiting-for-players-probe/sync.tsv";
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_STOCK_LOBBY_CASE").expect("explicit paired case");
-    let (backend, delivers) = super::round_observations_boot::case_backend(&case);
-    use sl_config::slforge::ManagedBackend;
+    let delivers = super::round_observations_boot::case_delivers(&case);
+
     assert_eq!(
         std::env::var("SLFORGE_PRIVATE_ROUND_COHORT").ok().as_deref(),
-        (backend == ManagedBackend::Greenfield).then_some("1"),
+        Some("1"),
     );
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     let report = f.root.join("data").join(REPORT);
     assert_eq!(f.read(REPORT), "enable\n");
 

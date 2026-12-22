@@ -33,8 +33,8 @@ fn committed_ads_respects_only_a_proven_sealed_empty_roster() {
         _ => panic!("unexpected case: {case}"),
     };
     let (mut game, _) =
-        Harness::with_managed_backend(false, sl_config::slforge::ManagedBackend::Greenfield);
-    assert!(game.runtime.greenfield.is_some() && game.runtime.host.is_none());
+        Harness::with_map_options(false);
+    assert!(game.runtime.greenfield.is_some());
     assert_eq!(
         game.server
             .plugin_events()

@@ -1,6 +1,5 @@
-//! Same committed stock trajectory for Named and the optional Greenfield transport.
+//! Committed stock effect changes across the installed Greenfield boundary.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_plugin_api::EffectStateChanged;
 use std::sync::Mutex;
 const NAME: &str = "MovementBoost";
@@ -17,15 +16,13 @@ fn installed_stock_effect_changed_named_control() {
     assert!(p.is_absolute() && !p.exists() && p.parent().unwrap().is_dir());
     let read=||std::fs::read_to_string(&p).unwrap();
     let case = std::env::var("SLFORGE_STOCK_EFFECT_CASE").expect("explicit installed arm");
-    assert!(matches!(case.as_str(), "named" | "green" | "idle" | "off"));
+    assert!(matches!(case.as_str(), "green" | "idle" | "off"));
     let requested = matches!(case.as_str(), "green" | "idle");
     assert_eq!(std::env::var("SLFORGE_PRIVATE_STOCK_EFFECT_STATE").ok().as_deref(), requested.then_some("1"));
-    let named = case == "named";
-    let delivers = named || case == "green";
-    let backend = if named { ManagedBackend::Named } else { ManagedBackend::Greenfield };
-    let (mut f,_) = Harness::with_managed_backend(false, backend);
-    assert_eq!(f.runtime.host.is_some(), named);
-    assert_eq!(f.runtime.greenfield.is_some(), !named);
+    let delivers = case == "green";
+
+    let (mut f,_) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     let player=f.connect();
     f.session.set_role(PLAYER,role::CLASS_D,&f.players,&mut f.world,&mut f.server,f.now,&mut rand::thread_rng());
     f.tick(0.01);
@@ -90,7 +87,7 @@ fn installed_stock_effect_changed_named_control() {
     f.tick(0.125);
     check(&f,"after-expiry-redrain",0,false,true);
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     assert!(effect(&mut f,NAME,10,1.0));
     check(&f,"retired-native-only",10,true,false);
     assert!(f.server.plugin_events().unsubscribe(sub));

@@ -18,8 +18,8 @@ fn drain_phase(game: &mut Harness) {
 fn greenfield_owner_drain_retries_same_work_after_denied_publication() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut game, _) =
-        Harness::with_managed_backend(false, sl_config::slforge::ManagedBackend::Greenfield);
-    assert!(game.runtime.greenfield.is_some() && game.runtime.host.is_none());
+        Harness::with_map_options(false);
+    assert!(game.runtime.greenfield.is_some());
     let api = Rc::clone(game.runtime.game_api.as_ref().expect("installed Greenfield Game API"));
     assert!(game.runtime.has_pending_work(), "fixture did not enqueue during OnEnabled");
     assert!(game.runtime.take_cost_snapshot().is_empty(), "work already ran");
@@ -74,8 +74,8 @@ fn greenfield_owner_drain_retries_same_work_after_owner_scope_rejection() {
 
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut game, _) =
-        Harness::with_managed_backend(false, sl_config::slforge::ManagedBackend::Greenfield);
-    assert!(game.runtime.greenfield.is_some() && game.runtime.host.is_none());
+        Harness::with_map_options(false);
+    assert!(game.runtime.greenfield.is_some());
     assert!(game.runtime.has_pending_work(), "fixture did not enqueue during OnEnabled");
     assert!(game.runtime.take_cost_snapshot().is_empty(), "work already ran");
 

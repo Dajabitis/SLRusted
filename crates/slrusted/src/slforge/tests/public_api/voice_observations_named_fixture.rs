@@ -1,6 +1,5 @@
 //! Paired installed SDK 2 witness for ordinary voice-state observations; no sockets.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
 use sl_game::fpc::write_player_id;
 use sl_game::session::admin::{SYNC_MUTE_MESSAGE, mute_flag};
@@ -101,19 +100,14 @@ fn installed_voice_observes_accepted_bursts_and_mute_changes() {
     let log = PathBuf::from(std::env::var_os("SLFORGE_VOICE_OBSERVATIONS_LOG").expect("fresh witness log"));
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let case = std::env::var("SLFORGE_VOICE_OBSERVATIONS_CASE").expect("explicit paired case");
-    let backend = match case.as_str() {
-        "active" | "idle" => ManagedBackend::Named,
-        "green" | "green-idle" | "green-off" => ManagedBackend::Greenfield,
-        _ => panic!("unknown voice-observations case"),
-    };
+    assert!(matches!(case.as_str(), "green" | "green-idle" | "green-off"), "unknown installed case {case}");
     assert_eq!(
         std::env::var("SLFORGE_PRIVATE_VOICE_OBSERVATIONS").ok().as_deref(),
         matches!(case.as_str(), "green" | "green-idle").then_some("1"),
     );
 
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()), backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     let joined = f.connect();
     assert!(joined.net_id != 0 && joined.player_incarnation != 0);
     f.session.set_role(PLAYER, role::CLASS_D, &f.players, &mut f.world, &mut f.server,
@@ -235,7 +229,7 @@ fn old_voice_observations_offer_is_refused() {
         enabled: true,
         mode: Default::default(),
         plugins: scope.plugins.clone(),
-        managed_backend: ManagedBackend::Greenfield,
+
         host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
         nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(),
     };
@@ -298,18 +292,13 @@ fn installed_voice_pending_rows_do_not_follow_reused_connection() {
     let log = PathBuf::from(std::env::var_os("SLFORGE_VOICE_OBSERVATIONS_LOG").expect("fresh witness log"));
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let case = std::env::var("SLFORGE_VOICE_OBSERVATIONS_CASE").expect("explicit active actor-reuse case");
-    let backend = match case.as_str() {
-        "active" => ManagedBackend::Named,
-        "green" => ManagedBackend::Greenfield,
-        _ => panic!("actor-reuse requires an active Named or Greenfield witness"),
-    };
+    assert!(matches!(case.as_str(), "green"), "unknown installed case {case}");
     assert_eq!(
         std::env::var("SLFORGE_PRIVATE_VOICE_OBSERVATIONS").ok().as_deref(),
-        (backend == ManagedBackend::Greenfield).then_some("1"),
+        Some("1"),
     );
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()), backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     let old = f.connect();
     f.connect_at(LISTENER);
     f.now += 1.0;

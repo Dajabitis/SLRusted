@@ -1,14 +1,11 @@
-//! Opt-in per-listener steady-state probes. See slforge/tests/measure-damage.ps1.
-//! The baseline runner drops only the marked ABI-22-only sections on ABI 21.
+//! Opt-in per-listener steady-state probes for native damage hooks.
 use super::bench::COUNTS;
 use super::{Fixture, fixture};
 use sl_game::damage::{DamageHandler, Outcome, translation};
 use sl_plugin_api::{BeforeDamage, Cancellable, EventBus, PlayerAdded};
-use slforge_inprocess::production::{self, Host};
 use slforge_modules::{GameApp, GameModule, ModuleContext};
 use std::hint::black_box;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const ROUNDS: usize = 7;
@@ -267,61 +264,8 @@ fn rust_paths(n: usize) {
     }
 }
 
-fn calls(host: &Host) -> u64 {
-    host.cost_snapshot()
-        .iter()
-        .filter(|e| e.operation == "before_damage")
-        .map(|e| e.calls)
-        .sum()
-}
-
-fn mark(bus: &mut EventBus, id: i32) {
-    assert_eq!(
-        bus.dispatch(&mut PlayerAdded {
-            connection_id: id,
-            net_id: 1,
-            player_id: 1,
-            player_incarnation: 1
-        }),
-        1
-    );
-}
-
-fn bridge(host: &Host, bus: &mut EventBus, root: &Path, mode: &str, n: usize) {
-    let id = format!("{mode}-{n:03}");
-    host.command(1, root.join(&id).to_str().unwrap()).unwrap();
-    let iters = if n == 100 { 10_000 } else { 30_000 };
-    send(bus, n, 10_000);
-    let mut rows = [0.; ROUNDS];
-    let start_calls = calls(host);
-    for sample in &mut rows {
-        let start = Instant::now();
-        send(bus, n, iters);
-        *sample = start.elapsed().as_secs_f64() * 1e9 / f64::from(iters);
-    }
-    let measured = calls(host) - start_calls;
-    assert_eq!(
-        measured,
-        if n == 0 {
-            0
-        } else {
-            u64::from(iters) * ROUNDS as u64
-        }
-    );
-    // Warm markers first and capture adjacent empty-marker overhead separately.
-    for id in [11, 12, 13, 14, 11, 12, 13] {
-        mark(bus, id);
-    }
-    let count = counted(|| send(bus, n, SAMPLE));
-    mark(bus, 14);
-    print("bridge", mode, n, iters, rows, count);
-    println!("SLFORGE_CALLS id={id} calls={measured} allocated_sample={SAMPLE}");
-    host.command(2, &id).unwrap();
-    send(bus, 0, 1);
-}
-
 #[test]
-#[ignore = "opt-in damage matrix; strict real fixtures, matching managed host required"]
+#[ignore = "opt-in native damage matrix with strict PB1 fixtures"]
 fn costs() {
     // Shared-target fingerprints may be relative to a different source tree.
     assert_eq!(
@@ -336,51 +280,5 @@ fn costs() {
     for n in [0, 1, 10, 100] {
         rust_paths(n);
     }
-    let get = |key: &str| PathBuf::from(std::env::var_os(key).expect(key));
-    let host_dir = get("SLFORGE_INPROCESS_DIR");
-    let root = get("SLFORGE_DAMAGE_FIXTURES");
-    // SAFETY: the offline runner builds and selects the matching trusted
-    // assembly and nethost. Host::start separately verifies the ABI version.
-    let host = unsafe {
-        Host::start(
-            &get("SLFORGE_NETHOST"),
-            &host_dir.join("SLForge.InProcess.dll"),
-            &host_dir.join("SLForge.InProcess.runtimeconfig.json"),
-            None,
-            None,
-        )
-    }
-    .unwrap();
-    let mut bus = EventBus::default();
-    production::attach(&mut bus, &host).unwrap();
-    for n in [0, 1, 10, 100] {
-        bridge(&host, &mut bus, &root, "legacy", n);
-        // sdk22-begin
-        bridge(&host, &mut bus, &root, "facade", n);
-        // sdk22-end
-    }
-    // Same native handler with the host attached but no interested plugins.
-    let mut app = GameApp::default();
-    app.register_module_with_bus(&Legacy(1, "legacy"), Some(&mut bus))
-        .unwrap();
-    let mut rows = [0.; ROUNDS];
-    send(&mut bus, 1, 10_000);
-    let before = calls(&host);
-    for sample in &mut rows {
-        let start = Instant::now();
-        send(&mut bus, 1, 100_000);
-        *sample = start.elapsed().as_secs_f64() * 1e9 / 100_000.;
-    }
-    assert_eq!(before, calls(&host));
-    print(
-        "host-idle",
-        "legacy",
-        1,
-        100_000,
-        rows,
-        counted(|| send(&mut bus, 1, SAMPLE)),
-    );
-    assert!(app.unregister_module_with_bus("damage-cost", &mut bus));
-    host.shutdown().unwrap();
-    println!("SLFORGE_DAMAGE_MATRIX_VERIFIED");
+    println!("SLFORGE_NATIVE_DAMAGE_MATRIX_VERIFIED");
 }

@@ -1,6 +1,5 @@
 //! Installed C# witness through actual fictional game countdown/panel state; no sockets.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_game::warhead::{self, Config};
 use sl_proto::ObjectTemplate;
 use std::collections::BTreeMap;
@@ -60,7 +59,6 @@ impl Trace {
     }
 }
 
-
 fn interact(f: &mut Harness, template: &ObjectTemplate, script: &str, panel: u32,
             origin: [f32; 3], collider: u8, distant: bool) {
     let point = template.colliders.iter().find(|c|
@@ -92,16 +90,11 @@ fn installed_stock_warhead_post_cohort() {
         matches!(case.as_str(), "green" | "green-idle").then_some("1"));
     let log = path("SLFORGE_WARHEAD_POST_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let backend = match case.as_str() {
-        "named" => ManagedBackend::Named,
-        "green" | "green-off" | "green-idle" => ManagedBackend::Greenfield,
-        _ => panic!("unexpected case: {case}"),
-    };
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    assert!(matches!(case.as_str(), "green" | "green-off" | "green-idle"), "unknown installed case {case}");
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     let mut tr = Trace { native: Default::default(), rows: vec!["enable".into()], log,
-        costs: BTreeMap::new(), delivers: matches!(case.as_str(), "named" | "green") };
+        costs: BTreeMap::new(), delivers: matches!(case.as_str(), "green") };
     check_log(&tr.log, &tr.rows);
     let player = f.connect();
     f.session.set_role(PLAYER, role::CLASS_D, &f.players, &mut f.world, &mut f.server, f.now, &mut rand::thread_rng());
@@ -202,7 +195,7 @@ fn installed_stock_warhead_post_cohort() {
     tr.check(&mut f, "detonation-no-repeat", &[]);
     assert!(f.session.warhead().unwrap().kills().is_some());
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     tr.rows.push("disable".into());
     tr.delivers = false;
     // The local actor may die at the finalized map phase. The independent stock

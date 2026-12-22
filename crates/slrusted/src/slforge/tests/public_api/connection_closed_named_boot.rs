@@ -8,9 +8,9 @@ pub(super) fn start_connection_state_control(
     server: &mut MirrorServer,
     _log: &Path,
 ) -> (String, Option<Runtime>) {
-    let backend = std::env::var("SLFORGE_CONNECTION_STATE_BACKEND").unwrap_or_else(|_| "named".into());
+    let backend = std::env::var("SLFORGE_CONNECTION_STATE_BACKEND").expect("explicit Greenfield connection state case");
     let requested = backend == "green";
-    assert!(matches!(backend.as_str(), "named" | "green" | "off"));
+    assert!(matches!(backend.as_str(), "green" | "off"));
     assert_eq!(std::env::var("SLFORGE_PRIVATE_CONNECTION_STATE_POST").ok().as_deref(), requested.then_some("1"));
     let root = PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").unwrap()).canonicalize().unwrap();
     let scope = ManagedScope {
@@ -19,13 +19,11 @@ pub(super) fn start_connection_state_control(
     };
     let settings = SlForgeSettings {
         enabled: true, mode: Default::default(), plugins: scope.plugins.clone(),
-        managed_backend: if backend == "named" { sl_config::slforge::ManagedBackend::Named }
-            else { sl_config::slforge::ManagedBackend::Greenfield },
         host: PathBuf::from(std::env::var_os("SLFORGE_GAMEPLAY_HOST").unwrap()).canonicalize().unwrap(),
         nethost: PathBuf::from(std::env::var_os("SLFORGE_NETHOST").unwrap()).canonicalize().unwrap(),
     };
     let runtime = Runtime::start(&settings, vec![scope], server);
-    assert_eq!(runtime.as_ref().expect("installed runtime").host.is_some(), backend == "named");
+    assert!(runtime.as_ref().expect("installed runtime").greenfield.is_some());
     (backend, runtime)
 }
 
@@ -130,9 +128,5 @@ fn installed_connection_closed_named_control() {
     for id in [veto, opened, closed] { assert!(server.plugin_events().unsubscribe(id)); }
     std::io::stdout().flush().unwrap();
     let case = if witness_idle { "idle" } else { "active" };
-    if backend == "named" {
-        println!("CONNECTION_CLOSED_NAMED_PASS case={case}");
-    } else {
-        println!("CONNECTION_CLOSED_PASS backend={backend} case={case}");
-    }
+    println!("CONNECTION_CLOSED_PASS backend={backend} case={case}");
 }

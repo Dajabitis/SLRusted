@@ -2,7 +2,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 #[cfg(test)]
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -26,8 +26,6 @@ use slforge_host::game::{
     AmmoEntryV1, GameApi, Handle, InventoryEntryV1, ManagedServiceCallArgs, PLAYER_API_MAX_ENTRIES,
     PLAYER_API_MAX_TEXT, PlayerApiV1, PlayerInfo, PlayerStateV1,
 };
-#[cfg(test)]
-use slforge_inprocess::production::{Host, ServiceCallFn, ServiceDrainFn, attach};
 use slforge_host::resources::{
     AccessDeclaration, AccessPermit, DispatchPhase, ResourceGate, ResourceId, is_valid_plugin_id,
 };
@@ -1010,8 +1008,6 @@ fn player_api_v1() -> PlayerApiV1 {
 struct ServiceContext {
     app: GameApp,
     negotiated: NegotiatedServices,
-    #[cfg(test)]
-    host: Option<Arc<Host>>,
     #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
     greenfield: Option<(
         Arc<slforge_host::callbacks::OwnerCallbacks>,
@@ -1034,10 +1030,6 @@ impl ServiceContext {
         if let Some((owner, _)) = &self.greenfield {
             return owner.check().is_ok() && greenfield::policies::services_allowed();
         }
-        #[cfg(test)]
-        if let Some(host) = &self.host {
-            return host.service_dispatch_allowed();
-        }
         false
     }
 
@@ -1045,13 +1037,6 @@ impl ServiceContext {
         #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
         if let Some((owner, endpoint)) = &self.greenfield {
             return owner.with_call(|| unsafe { endpoint.call(args) }).unwrap_or(2);
-        }
-        #[cfg(test)]
-        if let Some(host) = &self.host {
-            return host.call_managed_service(
-                args.service_ptr, args.service_len, args.version, args.method_ptr, args.method_len,
-                args.args_ptr, args.args_len, args.out_ptr, args.out_len, args.out_written,
-            );
         }
         let _ = args;
         2
@@ -1486,10 +1471,6 @@ pub struct Runtime {
     #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
     greenfield: Option<greenfield::startup::ManagedRuntime>,
     linked: Option<native::Linked>,
-    #[cfg(test)]
-    host: Option<Arc<Host>>,
-    #[cfg(test)]
-    plugin_roots: Vec<PathBuf>,
     service_ctx: Option<Rc<RefCell<ServiceContext>>>,
     game_api: Option<Rc<RefCell<GameApiContext>>>,
     shutdown: bool,
@@ -1534,10 +1515,6 @@ impl Runtime {
         let mut runtime = Self {
             #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
             greenfield: None,
-            #[cfg(test)]
-            host: None,
-            #[cfg(test)]
-            plugin_roots: Vec::new(),
             service_ctx: Some(Rc::clone(&service_ctx)),
             game_api: None,
             linked: None,
@@ -1575,10 +1552,6 @@ impl Runtime {
         server: &mut MirrorServer,
         service_ctx: Rc<RefCell<ServiceContext>>,
     ) -> Result<(), String> {
-        #[cfg(test)]
-        if settings.managed_backend == sl_config::slforge::ManagedBackend::Named {
-            return self.start_named_fixture(settings, scopes, server, service_ctx);
-        }
         #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
         {
             let nethost = settings.nethost.canonicalize().map_err(|error| format!("nethost: {error}"))?;
@@ -1606,113 +1579,6 @@ impl Runtime {
             let _ = (settings, scopes, server, service_ctx);
             Err("this build has no Greenfield managed host".into())
         }
-    }
-
-    #[cfg(test)]
-    fn start_named_fixture(
-        &mut self,
-        settings: &SlForgeSettings,
-        mut scopes: Vec<ManagedScope>,
-        server: &mut MirrorServer,
-        service_ctx: Rc<RefCell<ServiceContext>>,
-    ) -> Result<(), String> {
-        let service_token = issue_token(TokenContext::Service(Rc::clone(&service_ctx)))?;
-        let dispatch = Some((
-            service_call as ServiceCallFn,
-            service_drain as ServiceDrainFn,
-            service_token,
-        ));
-        let nethost = settings
-            .nethost
-            .canonicalize()
-            .map_err(|e| format!("nethost: {e}"))?;
-        let assembly = settings
-            .host
-            .canonicalize()
-            .map_err(|e| format!("managed assembly: {e}"))?;
-        let config = assembly.with_file_name("SLForge.InProcess.runtimeconfig.json");
-        // SAFETY: token ownership stays on this owner thread through host teardown.
-        let host = unsafe { Host::start(&nethost, &assembly, &config, dispatch, None) }?;
-        self.host = Some(Arc::clone(&host));
-        service_ctx.borrow_mut().host = Some(Arc::clone(&host));
-        // SAFETY: service_token is owned by this runtime through managed teardown.
-        match unsafe { host.set_negotiated_services(negotiated_service, service_token) } {
-            Ok(true) => {}
-            Ok(false) => crate::log("SLForge: managed host has no NegotiatedServiceV1 extension"),
-            Err(error) => crate::log(format!("SLForge: NegotiatedServiceV1 unavailable: {error}")),
-        }
-        let game_api = Rc::new(RefCell::new(GameApiContext::new(host.owner_callbacks())));
-        let game_token = issue_token(TokenContext::Game(Rc::clone(&game_api)))?;
-        self.game_api = Some(game_api);
-        let api = GameApi {
-            ctx: game_token,
-            player_info,
-            player_get_health,
-            player_set_health,
-            object_exists,
-            player_handle,
-            object_handle,
-        };
-        host.set_game_api(api)?;
-        if !host.set_player_api(player_api_v1())? {
-            crate::log(
-                "SLForge: managed host has no PlayerApiV1 extension; inventory/role APIs are unavailable",
-            );
-        }
-        if !host.set_gameplay_api(gameplay::table())? {
-            crate::log(
-                "SLForge: managed host has no GameplayApiV1 extension; gameplay APIs are unavailable",
-            );
-        }
-        if !host.set_world_api(world_api::table())? {
-            crate::log(
-                "SLForge: managed host has no WorldApiV1 extension; world APIs are unavailable",
-            );
-        }
-        match host.set_player_view_api(player_view_api::table()) {
-            Ok(true) => {}
-            Ok(false) => crate::log("SLForge: managed host has no PlayerViewApiV1"),
-            Err(error) => crate::log(format!("SLForge: PlayerViewApiV1 unavailable: {error}")),
-        }
-        match host.set_private_point_light_api(private_point_light_api::table()) {
-            Ok(true) => {}
-            Ok(false) => crate::log("SLForge: managed host has no PrivatePointLightApiV1"),
-            Err(error) => crate::log(format!(
-                "SLForge: PrivatePointLightApiV1 unavailable: {error}"
-            )),
-        }
-        attach(server.plugin_events(), &host).map_err(|e| e.to_string())?;
-        let mut enhanced_scope = scopes.iter().any(|scope| scope.embedded_root.is_some());
-        if enhanced_scope
-            && !host.command_text(8, ".").is_ok_and(|status| {
-                status.lines().any(|line| line == "embedded_scope_layout_v1=true")
-            })
-        {
-            crate::log(
-                "SLForge embedded scope unsupported by this managed host; using ordinary plugin scopes only",
-            );
-            for scope in &mut scopes {
-                scope.embedded_root = None;
-            }
-            enhanced_scope = false;
-        }
-        let scopes_result = serde_json::to_string(&scopes)
-            .map_err(|error| error.to_string())
-            .and_then(|layout| host.command(5, &layout));
-        self.plugin_roots = scopes.into_iter().map(|scope| scope.plugins).collect();
-        if let Err(error) = scopes_result {
-            if enhanced_scope {
-                // The owner may have applied part of op5; never load the roots again.
-                return Err(format!("SLForge embedded scope layout failed: {error}"));
-            }
-            crate::log(format!(
-                "SLForge scoped loading unavailable: {error}; using legacy loading"
-            ));
-            for root in &self.plugin_roots {
-                load_plugins(&host, root);
-            }
-        }
-        Ok(())
     }
 
     pub fn shutdown_with_bus(&mut self, bus: &mut sl_plugin_api::EventBus) {
@@ -1788,20 +1654,11 @@ impl Runtime {
             }
             self.greenfield = None;
         }
-        #[cfg(test)]
-        if let Some(host) = self.host.as_ref()
-            && let Err(error) = host.shutdown()
-        {
-            crate::log(format!("SLForge shutdown: {error}"));
-            return;
-        }
         self.shutdown = true;
         self.game_api = None;
         invalidate_tokens();
         self.retire_linked(bus);
         self.service_ctx = None;
-        #[cfg(test)]
-        { self.host = None; }
         release_runtime();
     }
 
@@ -1817,10 +1674,6 @@ impl Runtime {
         if let Some(owner) = &self.greenfield {
             return owner.take_costs();
         }
-        #[cfg(test)]
-        if let Some(host) = &self.host {
-            return host.take_cost_snapshot();
-        }
         Vec::new()
     }
 
@@ -1835,10 +1688,6 @@ impl Runtime {
         #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
         if let Some(owner) = &self.greenfield {
             return owner.has_pending_work();
-        }
-        #[cfg(test)]
-        if let Some(host) = &self.host {
-            return host.has_pending_work();
         }
         false
     }
@@ -1921,10 +1770,6 @@ impl Runtime {
             }
             return true;
         }
-        #[cfg(test)]
-        if self.host.is_some() {
-            return self.command_named_fixture(command, subcommand.as_deref(), words);
-        }
         if let (Some(linked), Some(ctx)) = (&self.linked, &self.service_ctx)
         {
             match (subcommand.as_deref(), words.next()) {
@@ -1940,97 +1785,6 @@ impl Runtime {
             return true;
         }
         crate::log("SLForge: runtime is unavailable");
-        true
-    }
-
-    #[cfg(test)]
-    fn command_named_fixture(&self, command: &str, subcommand: Option<&str>, mut words: std::str::SplitWhitespace<'_>) -> bool {
-        // Text-returning queries (list/info/status) log managed output lines directly.
-        {
-            let mut probe = command.split_whitespace();
-            let _ = probe.next();
-            let text_request = match (probe.next(), probe.next(), probe.next()) {
-                (Some(op), None, None) if op.eq_ignore_ascii_case("list") => {
-                    Some((4, ".".to_string()))
-                }
-                (Some(op), None, None) if op.eq_ignore_ascii_case("status") => {
-                    Some((8, ".".to_string()))
-                }
-                (Some(op), Some(id), None) if op.eq_ignore_ascii_case("info") => {
-                    match module_id(id) {
-                        Ok(validated) => Some((7, validated.to_string())),
-                        Err(error) => {
-                            crate::log(format!("SLForge: {error}"));
-                            return true;
-                        }
-                    }
-                }
-                _ => None,
-            };
-            if let Some((operation, arg)) = text_request {
-                let result = self
-                    .host
-                    .as_ref()
-                    .ok_or_else(|| "runtime is shut down".to_string())
-                    .and_then(|host| host.command_text(operation, &arg));
-                match result {
-                    Ok(text) => {
-                        for line in text.lines() {
-                            crate::log(format!("SLForge: {line}"));
-                        }
-                    }
-                    Err(error) => crate::log(format!("SLForge: {error}")),
-                }
-                return true;
-            }
-        }
-        let request = match (subcommand, words.next(), words.next()) {
-            (Some("costs"), None, None) => {
-                self.report_costs();
-                return true;
-            }
-            (Some("disable"), Some(id), None) => module_id(id).map(|id| (2, id.to_string())),
-            // Aliases without persistence: enable == load by directory, disable == unload by id.
-            (Some("enable"), Some(name), None) => self
-                .plugin_roots
-                .iter()
-                .find(|root| root.join(name).join("plugin.json").is_file())
-                .ok_or_else(|| "plugin directory does not exist".to_string())
-                .and_then(|root| plugin_directory(root, name))
-                .and_then(|path| {
-                    path.to_str()
-                        .map(|s| (1, s.to_string()))
-                        .ok_or("plugin path is not UTF-8".into())
-                }),
-            (Some("drain"), None, None) => Ok((6, ".".to_string())),
-            (Some("reload"), Some(id), None) => module_id(id).map(|id| (3, id.to_string())),
-            (Some("unload"), Some(id), None) => module_id(id).map(|id| (2, id.to_string())),
-            (Some("load"), Some(name), None) => self
-                .plugin_roots
-                .iter()
-                .find(|root| root.join(name).join("plugin.json").is_file())
-                .ok_or_else(|| "plugin directory does not exist".to_string())
-                .and_then(|root| plugin_directory(root, name))
-                .and_then(|path| {
-                    path.to_str()
-                        .map(|s| (1, s.to_string()))
-                        .ok_or("plugin path is not UTF-8".into())
-                }),
-            _ => Err(
-                "Usage: slforge list | info <id> | status | costs | load <directory> | enable <directory> | disable <id> | reload <id> | unload <id> | drain"
-                    .into(),
-            ),
-        };
-        let result = self
-            .host
-            .as_ref()
-            .ok_or_else(|| "runtime is shut down".to_string())
-            .and_then(|host| request.and_then(|(operation, arg)| host.command(operation, &arg)));
-        match result {
-            Ok(()) if command == "slforge drain" => {}
-            Ok(()) => crate::log("SLForge command succeeded"),
-            Err(error) => crate::log(format!("SLForge: {error}")),
-        }
         true
     }
 
@@ -2180,14 +1934,8 @@ impl Drop for Runtime {
             // leaked manager cannot brick every later start until process restart;
             // retire tokens so no stale callback can reach game state afterwards.
             crate::log("SLForge: managed host refused shutdown; force-releasing runtime claim");
-            #[cfg(test)]
-            if let Some(host) = self.host.as_ref() {
-                host.force_detach();
-            }
             invalidate_tokens();
             self.retire_linked(None);
-            #[cfg(test)]
-            { self.host = None; }
             self.service_ctx = None;
             self.game_api = None;
             release_runtime();
@@ -2241,244 +1989,19 @@ fn module_id(id: &str) -> Result<&str, String> {
 }
 
 #[cfg(test)]
-fn load_plugins(host: &Host, root: &Path) {
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(error) => {
-            crate::log(format!(
-                "SLForge plugin directory {}: {error}",
-                root.display()
-            ));
-            return;
-        }
-    };
-    let mut paths: Vec<_> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().join("plugin.json").is_file())
-        .map(|entry| entry.file_name())
-        .collect();
-    paths.sort();
-    for name in paths {
-        let result = name
-            .to_str()
-            .ok_or_else(|| "plugin name is not UTF-8".into())
-            .and_then(|name| plugin_directory(root, name))
-            .and_then(|path| {
-                let path = path.to_str().ok_or("plugin path is not UTF-8")?;
-                host.command(1, path)
-            });
-        let path = root.join(name);
-        match result {
-            Ok(()) => crate::log(format!("SLForge loaded {}", path.display())),
-            Err(error) => crate::log(format!(
-                "SLForge failed to load {}: {error}",
-                path.display()
-            )),
-        }
-    }
-}
-
-#[cfg(test)]
-fn plugin_directory(root: &Path, name: &str) -> Result<PathBuf, String> {
-    let mut parts = Path::new(name).components();
-    if !matches!(parts.next(), Some(Component::Normal(_))) || parts.next().is_some() {
-        return Err("plugin directory must be a single name".into());
-    }
-    let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let path = root.join(name).canonicalize().map_err(|e| e.to_string())?;
-    if path.parent() != Some(root.as_path()) || !path.join("plugin.json").is_file() {
-        return Err("plugin directory must be a direct child with plugin.json".into());
-    }
-    Ok(path)
-}
-
-#[cfg(test)]
 mod tests {
-    #[test]
-    #[ignore = "requires fixtures from slforge/tests/run-negotiation-real.ps1"]
-    fn real_managed_v1_callbacks_and_plugin_lifecycle() {
-        use slforge_modules::{Contract, GameModule, ModuleContext, Service, ServiceError};
-        use std::{any::Any, path::PathBuf};
-
-        struct FixtureModule {
-            contract: Contract,
-            legacy: bool,
-        }
-        struct FixtureService {
-            calls: usize,
-            legacy: bool,
-        }
-
-        impl GameModule for FixtureModule {
-            fn id(&self) -> &str {
-                &self.contract.service_id
-            }
-            fn version(&self) -> u32 {
-                self.contract.version
-            }
-            fn register(&self, cx: &mut ModuleContext<'_>) -> Result<(), String> {
-                cx.register_service(
-                    self.contract.clone(),
-                    FixtureService {
-                        calls: 0,
-                        legacy: self.legacy,
-                    },
-                )
-            }
-        }
-
-        impl Service for FixtureService {
-            fn call(&mut self, method: &str, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
-                let mut out = abi::Writer::default();
-                if self.legacy {
-                    assert_eq!(method, "modes");
-                    assert!(args.is_empty());
-                    out.u32(1);
-                    out.i32(1);
-                } else {
-                    assert_eq!(method, "read");
-                    let mut reader = abi::Reader::new(args);
-                    assert_eq!((reader.i32()?, reader.i32()?), (41, 7));
-                    reader.finish()?;
-                    out.string(&"x".repeat(5000))?;
-                }
-                self.calls += 1;
-                Ok(out.into_bytes())
-            }
-            fn as_any_mut(&mut self) -> &mut dyn Any {
-                self
-            }
-        }
-
-        struct Harness {
-            host: Option<Arc<Host>>,
-        }
-        impl Drop for Harness {
-            fn drop(&mut self) {
-                if let Some(host) = &self.host
-                    && host.shutdown().is_err()
-                {
-                    host.force_detach();
-                }
-                invalidate_tokens();
-                release_runtime();
-            }
-        }
-
-        let setting = |name| PathBuf::from(std::env::var_os(name).expect(name));
-        let paths = setting("SLFORGE_NEGOTIATION_MANAGED")
-            .canonicalize()
-            .unwrap();
-        let host_assembly = paths.join("SLForge.InProcess.dll");
-        let host_config = paths.join("SLForge.InProcess.runtimeconfig.json");
-        let nethost = setting("SLFORGE_NEGOTIATION_NETHOST")
-            .canonicalize()
-            .unwrap();
-        let plugin = setting("SLFORGE_NEGOTIATION_PLUGIN")
-            .canonicalize()
-            .unwrap();
-        let log = setting("SLFORGE_NEGOTIATION_FIXTURE_LOG");
-        let hashfile = setting("SLFORGE_NEGOTIATION_WRONG_HASH_FILE");
-        let contract: Contract = serde_json::from_str(include_str!(
-            "../../../slforge/tests/negotiated-fixtures/methods.json"
-        ))
-        .unwrap();
-        let legacy_contract: Contract = serde_json::from_str(include_str!(
-            "../../../slforge/tests/wrapper-fixtures/wire-shapes.json"
-        ))
-        .unwrap();
-        let mut wrong = contract.clone();
-        wrong.dtos[0].fields.swap(0, 1);
-        assert_ne!(
-            wrong.fingerprint().unwrap(),
-            contract.fingerprint().unwrap()
-        );
-        std::fs::write(
-            &hashfile,
-            format!("sha256:{}", wrong.fingerprint().unwrap()),
-        )
-        .unwrap();
-        assert!(
-            claim_runtime(),
-            "another SLForge runtime is active in this test process"
-        );
-        let mut harness = Harness { host: None };
-        let mut app = GameApp::default();
-        for (c, legacy) in [(contract.clone(), false), (legacy_contract.clone(), true)] {
-            app.register_module(&FixtureModule {
-                contract: c,
-                legacy,
-            })
-            .unwrap();
-        }
-        let context = Rc::new(RefCell::new(ServiceContext {
-            app,
-            ..ServiceContext::default()
-        }));
-        let token = issue_token(TokenContext::Service(Rc::clone(&context))).unwrap();
-        // These are actual production callbacks. Only the local managed host is started, no server.
-        let host = unsafe {
-            Host::start(
-                &nethost,
-                &host_assembly,
-                &host_config,
-                Some((service_call, service_drain, token)),
-                None,
-            )
-        }
-        .unwrap();
-        context.borrow_mut().host = Some(Arc::clone(&host));
-        harness.host = Some(Arc::clone(&host));
-        assert!(unsafe { host.set_negotiated_services(negotiated_service, token) }.unwrap());
-        host.command(1, plugin.to_str().unwrap()).unwrap();
-        assert_eq!(
-            context
-                .borrow_mut()
-                .app
-                .service_mut::<FixtureService>(&contract.service_id)
-                .unwrap()
-                .calls,
-            1,
-            "schema-mismatched bind must not execute; 5004-byte real response executes only once through retry"
-        );
-        assert_eq!(
-            context
-                .borrow_mut()
-                .app
-                .service_mut::<FixtureService>(&legacy_contract.service_id)
-                .unwrap()
-                .calls,
-            1
-        );
-        host.command(2, "negotiation").unwrap();
-        let lines = std::fs::read_to_string(log).unwrap();
-        assert_eq!(
-            lines.lines().collect::<Vec<_>>(),
-            ["schema_mismatch", "legacy-ok", "strict-ok", "stale_epoch"]
-        );
-        assert_eq!(
-            context
-                .borrow_mut()
-                .app
-                .service_mut::<FixtureService>(&contract.service_id)
-                .unwrap()
-                .calls,
-            1,
-            "retired plugin must not re-enter native service from OnDisabled"
-        );
-        host.shutdown().unwrap();
-        harness.host = None;
-    }
-
     #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
     mod generator_boot;
     #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
     mod facility_paired;
+    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
     mod glow_palette;
     #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
     mod greenfield_operator_unload;
-    mod managed_terminal_stop;
+    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    mod gameplay;
     mod native_runtime;
+    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
     mod public_api;
     use super::*;
     use slforge_host::resources::ResourceSet;
@@ -2598,711 +2121,6 @@ mod tests {
     }
 
     /// Runs only with the real CLR and extracted server fixtures. No client or network socket.
-    #[test]
-    #[ignore = "run slforge/tests/run-gameplay.ps1 with the .NET 8 nethost"]
-    fn managed_gameplay_round_trip() {
-        use sl_game::player::{PlayerConfig, PlayerFactory};
-        use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
-        use sl_mapgen::{MapGenData, MapGenerator};
-        let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
-        let data = std::env::var_os("SLRUSTED_TEST_DATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
-        let files = [
-            "schema/schema.json",
-            "world/identities.json",
-            "world/mapgen.json",
-            "world/roles.json",
-        ]
-        .map(|name| data.join(name));
-        if let Some(missing) = files.iter().find(|p| !p.exists()) {
-            assert_ne!(
-                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-                Ok("1"),
-                "missing {}",
-                missing.display()
-            );
-            eprintln!("skipped: missing {}", missing.display());
-            return;
-        }
-        let schema = Arc::new(sl_proto::Schema::load(&files[0]).unwrap());
-        let templates = sl_proto::Templates::load(&schema, &files[1]).unwrap();
-        let facility = MapGenerator::new(&MapGenData::load(&files[2]).unwrap())
-            .unwrap()
-            .generate(12345);
-        let roles: Vec<HumanRoleData> =
-            serde_json::from_slice(&std::fs::read(&files[3]).unwrap()).unwrap();
-        let spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rand::thread_rng());
-        let factory =
-            PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
-        let mut players = Players::new(factory, "offline".into());
-        let mut world = World::new();
-        let mut server = MirrorServer::new(Default::default());
-        let mut doors = Doors::new(schema.clone());
-        let mut session = Session::new(
-            Default::default(),
-            schema,
-            spawnpoints,
-            Default::default(),
-            None,
-            20,
-        );
-        players.spawn_host(&mut world, &mut server, 0.0).unwrap();
-        let conn = 1;
-        server.on_connected(conn, 0.0);
-        server.set_ready(conn);
-        players
-            .on_add_player(&mut world, &mut server, conn, 0.0)
-            .unwrap();
-        session.on_player_added(conn);
-        let root =
-            PathBuf::from(std::env::var_os("SLFORGE_GAMEPLAY_FIXTURE").expect("fixture root"));
-        let scope = ManagedScope {
-            plugins: root.join("plugins"),
-            dependencies: vec![],
-            configs: root.join("configs"),
-            data: root.join("data"),
-            embedded_root: None,
-        };
-        let settings = SlForgeSettings {
-            managed_backend: sl_config::slforge::ManagedBackend::Named,
-            enabled: true,
-            mode: Default::default(),
-            host: std::env::var_os("SLFORGE_GAMEPLAY_HOST")
-                .expect("managed host")
-                .into(),
-            nethost: std::env::var_os("SLFORGE_NETHOST").expect("nethost").into(),
-            plugins: scope.plugins.clone(),
-        };
-        let mut runtime =
-            Runtime::start(&settings, vec![scope], &mut server).expect("start runtime");
-        let host = Arc::clone(runtime.host.as_ref().unwrap());
-        // Retiring a generation must discard its queued command before any mutation.
-        assert!(runtime.has_pending_work());
-        host.command(3, "roundtrip").unwrap();
-        assert!(runtime.has_pending_work());
-        host.command(2, "roundtrip").unwrap();
-        assert!(!runtime.has_pending_work());
-        host.command(1, settings.plugins.join("roundtrip").to_str().unwrap())
-            .unwrap();
-        assert!(runtime.has_pending_work());
-        runtime.command_with_game_api(
-            "slforge drain",
-            &mut session,
-            &mut world,
-            &mut doors,
-            &mut server,
-            &players,
-            1.0,
-        );
-        assert!(!runtime.has_pending_work());
-        assert_eq!(
-            session.role(conn).unwrap().role,
-            sl_game::roles::role::SCIENTIST
-        );
-        assert_eq!(session.health(conn).unwrap().health, 73.0);
-        assert_eq!(
-            std::fs::read_to_string(root.join("data/roundtrip/verified")).unwrap(),
-            "verified"
-        );
-        // A built-in miss offered on the event bus reaches the managed command handler.
-        let mut attempt = sl_plugin_api::PluginCommandAttempt {
-            name: "roundtrip-hello".into(),
-            args: vec!["world".into()],
-            sender_kind: sl_plugin_api::command_sender::SERVER_CONSOLE,
-            connection_id: None,
-            player_incarnation: 0,
-            permissions: u64::MAX,
-            permission_query: false,
-            handled: false,
-            response: None,
-        };
-        server.plugin_events().dispatch(&mut attempt);
-        assert!(
-            attempt.handled,
-            "managed plugin command did not claim the attempt"
-        );
-        assert_eq!(attempt.response.as_deref(), Some("hello world"));
-        // After unload the generation's registrations are gone: same attempt is unclaimed.
-        host.command(2, "roundtrip").unwrap();
-        let mut after_unload = sl_plugin_api::PluginCommandAttempt {
-            name: "roundtrip-hello".into(),
-            args: vec!["world".into()],
-            sender_kind: sl_plugin_api::command_sender::SERVER_CONSOLE,
-            connection_id: None,
-            player_incarnation: 0,
-            permissions: u64::MAX,
-            permission_query: false,
-            handled: false,
-            response: None,
-        };
-        server.plugin_events().dispatch(&mut after_unload);
-        assert!(
-            !after_unload.handled,
-            "unloaded plugin still claimed a command"
-        );
-        runtime.shutdown();
-    }
-
-    /// Custom items lifecycle through the real Session: the managed fixture
-    /// registers/spawns/uses/destroys while this harness injects search and
-    /// use packets and drives reload + round restart (fresh Session).
-    #[test]
-    #[ignore = "run slforge/tests/run-gameplay.ps1 with the .NET 8 nethost"]
-    fn managed_custom_items_round_trip() {
-        use mirror_proto::{NetworkWriter, message_id};
-        use sl_game::inventory::{Inventories, ItemData, item};
-        use sl_game::player::{PlayerConfig, PlayerFactory};
-        use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
-        use sl_mapgen::{MapGenData, MapGenerator};
-        use sl_net::ConnectionId;
-        let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
-        let data = std::env::var_os("SLRUSTED_TEST_DATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
-        let files = [
-            "schema/schema.json",
-            "world/identities.json",
-            "world/mapgen.json",
-            "world/roles.json",
-            "world/items.json",
-        ]
-        .map(|name| data.join(name));
-        if let Some(missing) = files.iter().find(|p| !p.exists()) {
-            assert_ne!(
-                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-                Ok("1"),
-                "missing {}",
-                missing.display()
-            );
-            eprintln!("skipped: missing {}", missing.display());
-            return;
-        }
-        let schema = Arc::new(sl_proto::Schema::load(&files[0]).unwrap());
-        let templates = sl_proto::Templates::load(&schema, &files[1]).unwrap();
-        let facility = MapGenerator::new(&MapGenData::load(&files[2]).unwrap())
-            .unwrap()
-            .generate(12345);
-        let roles: Vec<HumanRoleData> =
-            serde_json::from_slice(&std::fs::read(&files[3]).unwrap()).unwrap();
-        let items_data = ItemData::parse(&std::fs::read_to_string(&files[4]).unwrap()).unwrap();
-        let items_json: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&files[4]).unwrap()).unwrap();
-        let medkit_asset = items_json["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|i| i["item_type"].as_i64() == Some(i64::from(item::MEDKIT)))
-            .unwrap()["pickup"]["asset_id"]
-            .as_u64()
-            .unwrap() as u32;
-        let make_spawnpoints =
-            |rng: &mut rand::rngs::ThreadRng| RoleSpawnpoints::new(&roles, &facility, rng);
-        let factory =
-            PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
-        let mut players = Players::new(factory, "offline".into());
-        let mut world = World::new();
-        let mut server = MirrorServer::new(Default::default());
-        let mut doors = Doors::new(schema.clone());
-        let mut session = Session::new(
-            Default::default(),
-            schema.clone(),
-            make_spawnpoints(&mut rand::thread_rng()),
-            Default::default(),
-            None,
-            20,
-        );
-        session.set_inventories(Inventories::new(items_data.clone()));
-        session.add_pickup_template(
-            item::MEDKIT,
-            templates.prefabs[&medkit_asset].clone(),
-            Some(1.0),
-        );
-        players.spawn_host(&mut world, &mut server, 0.0).unwrap();
-        let mut ready: Vec<(ConnectionId, String)> = Vec::new();
-        for conn in [1, 2] {
-            server.on_connected(conn, 0.0);
-            server.set_ready(conn);
-            players
-                .on_add_player(&mut world, &mut server, conn, 0.0)
-                .unwrap();
-            session.on_player_added(conn);
-            ready.push((conn, format!("ID_Offline_{conn}")));
-        }
-        session.force_start(&mut world, 0.0);
-        let mut rng = rand::thread_rng();
-        for conn in [1, 2] {
-            session.set_role(
-                conn,
-                sl_game::roles::role::SCIENTIST,
-                &players,
-                &mut world,
-                &mut server,
-                1.0,
-                &mut rng,
-            );
-        }
-        let root =
-            PathBuf::from(std::env::var_os("SLFORGE_CUSTOMITEMS_FIXTURE").expect("fixture root"));
-        let scope = ManagedScope {
-            plugins: root.join("plugins"),
-            dependencies: vec![],
-            configs: root.join("configs"),
-            data: root.join("data"),
-            embedded_root: None,
-        };
-        let settings = SlForgeSettings {
-            managed_backend: sl_config::slforge::ManagedBackend::Named,
-            enabled: true,
-            mode: Default::default(),
-            host: std::env::var_os("SLFORGE_GAMEPLAY_HOST")
-                .expect("managed host")
-                .into(),
-            nethost: std::env::var_os("SLFORGE_NETHOST").expect("nethost").into(),
-            plugins: scope.plugins.clone(),
-        };
-        let mut runtime =
-            Runtime::start(&settings, vec![scope], &mut server).expect("start runtime");
-        let log_path = root.join("data/custom-items-fixture/ci-log.txt");
-        let read_log = |path: &Path| -> Vec<String> {
-            std::fs::read_to_string(path)
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_owned)
-                .collect()
-        };
-        let drain = |runtime: &mut Runtime,
-                     session: &mut Session,
-                     world: &mut World,
-                     doors: &mut Doors,
-                     server: &mut MirrorServer,
-                     players: &Players,
-                     now: f64| {
-            // Owner work is capped per drain (8 callbacks / 0.5 ms); loop
-            // until the queue is empty so phases never starve silently.
-            for _ in 0..16 {
-                runtime.command_with_game_api(
-                    "slforge drain",
-                    session,
-                    world,
-                    doors,
-                    server,
-                    players,
-                    now,
-                );
-                if !runtime.has_pending_work() {
-                    break;
-                }
-            }
-        };
-        let mut now = 2.0;
-        // Phase 0: register, spawn A+B, set states, drop B (plugin-side).
-        drain(
-            &mut runtime,
-            &mut session,
-            &mut world,
-            &mut doors,
-            &mut server,
-            &players,
-            now,
-        );
-        let log = read_log(&log_path);
-        let p0 = log
-            .iter()
-            .find(|l| l.starts_with("p0:"))
-            .unwrap_or_else(|| panic!("phase0 missing, log: {log:?}"))
-            .clone();
-        let p0: Vec<&str> = p0.split(':').collect();
-        let serial_a: u16 = p0[1].parse().unwrap();
-        let generation_a: u64 = p0[2].parse().unwrap();
-        let serial_b: u16 = p0[3].parse().unwrap();
-        let generation_b: u64 = p0[4].parse().unwrap();
-        assert_eq!(
-            session.custom_item_info(serial_b, generation_b),
-            Some(("fixture:tonic".into(), "charged:2".into()))
-        );
-        let fx_fields = |lines: &[String], marker: &str| -> Vec<u64> {
-            let rows: Vec<_> = lines
-                .iter()
-                .filter_map(|line| line.strip_prefix(marker))
-                .collect();
-            assert_eq!(rows.len(), 1, "expected exactly one {marker} in {lines:?}");
-            rows[0].split(':').map(|s| s.parse().unwrap()).collect()
-        };
-        let owners = fx_fields(&log, "fx-players:");
-        assert_eq!(log.iter().filter(|l| *l == "fx-cancel").count(), 1);
-        assert!(log.contains(&format!("fx-removed:1:{}:Manual", owners[0])));
-        assert_eq!(
-            log.iter().filter(|l| l.starts_with("fx-applied:")).count(),
-            2
-        );
-        // Player 2 picks B up through the real search path.
-        let p1_pos = session.role(1).unwrap().position;
-        assert!(session.teleport(2, p1_pos, &mut server, now));
-        let search_pickup = |session: &mut Session,
-                             world: &mut World,
-                             server: &mut MirrorServer,
-                             players: &Players,
-                             ready: &[(ConnectionId, String)],
-                             conn: ConnectionId,
-                             serial: u16,
-                             now: &mut f64| {
-            let net_id = session
-                .pickup_views(world)
-                .into_iter()
-                .find(|view| view.serial == serial)
-                .map(|view| view.net_id)
-                .unwrap_or_else(|| panic!("no pickup for serial {serial}"));
-            let mut request = NetworkWriter::new();
-            request.write_u8(7);
-            request.write_u32(net_id);
-            request.write_f64(*now);
-            request.write_f64(*now);
-            assert!(session.on_search(
-                conn,
-                message_id(sl_game::pickups::SEARCH_REQUEST),
-                request.as_bytes(),
-                world,
-                server,
-                *now,
-            ));
-            for _ in 0..60 {
-                *now += 0.1;
-                let tick = *now;
-                session.update(players, world, server, ready, tick);
-                if session
-                    .inventory_items(conn)
-                    .iter()
-                    .any(|&(s, _)| s == serial)
-                {
-                    return;
-                }
-            }
-            panic!("search did not complete for serial {serial}");
-        };
-        search_pickup(
-            &mut session,
-            &mut world,
-            &mut server,
-            &players,
-            &ready,
-            2,
-            serial_b,
-            &mut now,
-        );
-        assert_eq!(
-            session.custom_item_info(serial_b, generation_b),
-            Some(("fixture:tonic".into(), "charged:2".into()))
-        );
-        let step_command = |server: &mut MirrorServer| {
-            let mut attempt = sl_plugin_api::PluginCommandAttempt {
-                name: "ci-step".into(),
-                args: vec![],
-                sender_kind: sl_plugin_api::command_sender::SERVER_CONSOLE,
-                connection_id: None,
-                player_incarnation: 0,
-                permissions: u64::MAX,
-                permission_query: false,
-                handled: false,
-                response: None,
-            };
-            server.plugin_events().dispatch(&mut attempt);
-            assert!(attempt.handled, "ci-step command claimed");
-        };
-        // Phase 1 (plugin): transfer verified, player 2 killed (B drops).
-        let p2_pos = session.role(2).unwrap().position;
-        step_command(&mut server);
-        drain(
-            &mut runtime,
-            &mut session,
-            &mut world,
-            &mut doors,
-            &mut server,
-            &players,
-            now,
-        );
-        let log1 = read_log(&log_path);
-        assert!(
-            log1.iter().any(|l| l == "p1"),
-            "phase1 missing, log: {log1:?}"
-        );
-        assert_eq!(
-            session.custom_item_info(serial_b, generation_b),
-            Some(("fixture:tonic".into(), "charged:2".into())),
-            "B survives player 2 death"
-        );
-        assert!(log1.contains(&format!("fx-removed:2:{}:RoleChanged", owners[1])));
-        // Player 1 reclaims B, then really uses (consumes) A.
-        assert!(session.teleport(1, p2_pos, &mut server, now));
-        search_pickup(
-            &mut session,
-            &mut world,
-            &mut server,
-            &players,
-            &ready,
-            1,
-            serial_b,
-            &mut now,
-        );
-        let _ = session.plugin_damage(1, 80.0, None, 0, &players, &mut world, &mut server, now);
-        assert!(
-            session
-                .on_select_item(
-                    1,
-                    &serial_a.to_le_bytes(),
-                    &players,
-                    &mut world,
-                    &mut server,
-                    now,
-                )
-                .is_some()
-                || session
-                    .inventory_items(1)
-                    .iter()
-                    .find(|&&(s, _)| s == serial_a)
-                    .is_some_and(|_| {
-                        session
-                            .inventories()
-                            .and_then(|inv| inv.current(1))
-                            .is_some_and(|(s, _)| s == serial_a)
-                    })
-        );
-        assert!(session.on_usable(
-            1,
-            &[0, (serial_a & 0xff) as u8, (serial_a >> 8) as u8],
-            &mut server,
-            now,
-        ));
-        for _ in 0..50 {
-            now += 0.1;
-            let tick = now;
-            session.update(&players, &mut world, &mut server, &ready, tick);
-        }
-        assert_eq!(
-            session.custom_item_info(serial_a, generation_a),
-            None,
-            "A consumed by real medkit use"
-        );
-        // ItemUseCompleted queued owner work. Baseline is after vanilla healing;
-        // the additional HP must come from the two independent custom stacks.
-        let hp = session.health(1).unwrap().health;
-        assert!(
-            hp > 20.0 && hp <= 90.0,
-            "target still wounded after medkit: {hp}"
-        );
-        drain(
-            &mut runtime,
-            &mut session,
-            &mut world,
-            &mut doors,
-            &mut server,
-            &players,
-            now,
-        );
-        let stacks = fx_fields(&read_log(&log_path), "fx-use:");
-        let inc = session.plugin_player_incarnation(1);
-        assert_eq!(
-            session.custom_effect_generations(1, inc, "fixture:regen"),
-            stacks
-        );
-        for (elapsed, healed) in [(0.25, 0.0), (0.50, 6.0), (1.0, 10.0)] {
-            session.update(&players, &mut world, &mut server, &ready, now + elapsed);
-            assert_eq!(
-                session.health(1).unwrap().health,
-                hp + healed,
-                "regen at {elapsed}"
-            );
-        }
-        now += 1.0;
-        assert!(
-            session
-                .custom_effect_generations(1, inc, "fixture:regen")
-                .is_empty()
-        );
-        let tick_log = read_log(&log_path);
-        assert!(tick_log.contains(&"fx-reentry-rejected".to_string()));
-        for (&generation, expected_ticks) in stacks.iter().zip([2, 1]) {
-            assert_eq!(
-                tick_log
-                    .iter()
-                    .filter(|l| **l == format!("fx-tick:1:{generation}"))
-                    .count(),
-                expected_ticks
-            );
-            assert_eq!(
-                tick_log
-                    .iter()
-                    .filter(|l| **l == format!("fx-removed:1:{generation}:Expired"))
-                    .count(),
-                1
-            );
-        }
-        // Phase 2 (plugin): stale A rejected, B destroyed, C spawned.
-        step_command(&mut server);
-        drain(
-            &mut runtime,
-            &mut session,
-            &mut world,
-            &mut doors,
-            &mut server,
-            &players,
-            now,
-        );
-        for _ in 0..3 {
-            now += 0.1;
-            let tick = now;
-            session.update(&players, &mut world, &mut server, &ready, tick);
-        }
-        let log = read_log(&log_path);
-        let p2 = log
-            .iter()
-            .find(|l| l.starts_with("p2:"))
-            .unwrap_or_else(|| panic!("phase2 missing, log: {log:?}"))
-            .clone();
-        let p2: Vec<&str> = p2.split(':').collect();
-        let serial_c: u16 = p2[1].parse().unwrap();
-        let generation_c: u64 = p2[2].parse().unwrap();
-        assert!(log.iter().any(|l| l == &format!("removed:1:{serial_b}:4")));
-        assert!(
-            log.iter()
-                .any(|l| l == &format!("use-completed:1:{serial_a}"))
-        );
-        let old_fx = fx_fields(&log, "fx-reload:");
-        assert!(
-            session
-                .custom_effect_info(1, old_fx[0], old_fx[1])
-                .is_some()
-        );
-        // Reload through the production console path (publishes the game API,
-        // so unload cleanup destroys C before the new generation activates).
-        runtime.command_with_game_api(
-            "slforge reload custom-items-fixture",
-            &mut session,
-            &mut world,
-            &mut doors,
-            &mut server,
-            &players,
-            now,
-        );
-        drain(
-            &mut runtime,
-            &mut session,
-            &mut world,
-            &mut doors,
-            &mut server,
-            &players,
-            now,
-        );
-        let log3 = read_log(&log_path);
-        assert!(
-            log3.iter().any(|l| l.starts_with("p3:")),
-            "phase3 missing, log: {log3:?}"
-        );
-        assert_eq!(
-            session.custom_item_info(serial_c, generation_c),
-            None,
-            "reload cleanup destroyed C"
-        );
-        assert_eq!(session.custom_item_type_of(serial_c), None);
-        assert!(
-            session
-                .custom_effect_info(1, old_fx[0], old_fx[1])
-                .is_none()
-        );
-        let restart_fx = fx_fields(&log3, "fx-restart:");
-        assert_ne!(restart_fx[0], old_fx[1]);
-        assert_ne!(restart_fx[1], old_fx[2]);
-        assert!(session.custom_effect_info(1, inc, restart_fx[0]).is_some());
-        // Restart: fresh Session on the same server/bus; old handles die.
-        step_command(&mut server);
-        let mut restarted = Session::new(
-            Default::default(),
-            schema.clone(),
-            make_spawnpoints(&mut rand::thread_rng()),
-            Default::default(),
-            None,
-            20,
-        );
-        restarted.set_inventories(Inventories::new(items_data.clone()));
-        restarted.carry_custom_item_types(&mut session);
-        restarted.carry_custom_effect_types(&mut session);
-        session.drain_pending_events(&mut server, &players);
-        restarted.on_player_added(1);
-        restarted.set_role(
-            1,
-            sl_game::roles::role::SCIENTIST,
-            &players,
-            &mut world,
-            &mut server,
-            now,
-            &mut rng,
-        );
-        drain(
-            &mut runtime,
-            &mut restarted,
-            &mut world,
-            &mut doors,
-            &mut server,
-            &players,
-            now,
-        );
-        let log4 = read_log(&log_path);
-        assert!(
-            log4.iter().any(|l| l == "p4"),
-            "phase4 missing, log: {log4:?}"
-        );
-        assert_eq!(restarted.custom_item_info(serial_c, generation_c), None);
-        let fresh = fx_fields(&log4, "fx-fresh:");
-        assert_ne!(fresh[0], restart_fx[0]);
-        assert!(log4.contains(&format!("fx-removed:1:{}:RoundRestarted", restart_fx[0])));
-        assert!(log4.contains(&format!("fx-removed:1:{}:OwnerUnloaded", fresh[0])));
-        // Exercise the real unload command while game access is published.
-        let unload = fx_fields(&log4, "fx-unload:");
-        assert!(
-            restarted
-                .custom_effect_info(1, unload[0], unload[1])
-                .is_some()
-        );
-        runtime.command_with_game_api(
-            "slforge unload custom-items-fixture",
-            &mut restarted,
-            &mut world,
-            &mut doors,
-            &mut server,
-            &players,
-            now,
-        );
-        assert!(
-            restarted
-                .custom_effect_info(1, unload[0], unload[1])
-                .is_none()
-        );
-        assert!(
-            restarted
-                .register_custom_effect_type("fixture:regen", "replacement", 0.5)
-                .is_ok()
-        );
-        let before = read_log(&log_path);
-        assert!(
-            restarted
-                .apply_custom_effect(
-                    1,
-                    "fixture:regen",
-                    99.0,
-                    0.5,
-                    0.0,
-                    "",
-                    &players,
-                    &mut server
-                )
-                .is_some(),
-            "unloaded listener no longer cancels"
-        );
-        restarted.update(&players, &mut world, &mut server, &ready, now + 0.5);
-        assert_eq!(read_log(&log_path), before, "no callbacks after unload");
-        runtime.shutdown();
-    }
-
     #[test]
     fn disabled_runtime_starts_no_host_and_claims_nothing() {
         let _test_guard = TEST_RUNTIME_LOCK.lock().unwrap();
@@ -3557,14 +2375,6 @@ mod tests {
         ));
         assert!(ctx.pending.is_none());
     }
-    #[test]
-    fn plugin_load_rejects_paths_instead_of_single_directory_names() {
-        let root = Path::new(".");
-        assert!(plugin_directory(root, "..").is_err());
-        assert!(plugin_directory(root, "a/b").is_err());
-        assert!(plugin_directory(root, "").is_err());
-    }
-
     #[test]
     fn token_registry_rejects_unknown_addresses() {
         assert!(resolve_token(std::ptr::null_mut(), TokenKind::Game).is_none());

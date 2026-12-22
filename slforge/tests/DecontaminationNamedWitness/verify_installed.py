@@ -62,9 +62,9 @@ def score(root, case):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("test-bin", "nethost", "data", "named-host", "fixture", "manifest", "output"):
+    for key in ("test-bin", "nethost", "data", "fixture", "manifest", "output"):
         parser.add_argument("--"+key, type=lambda s: Path(s).resolve(), required=True)
-    parser.add_argument("--green-host", type=lambda s: Path(s).resolve())
+    parser.add_argument("--green-host", type=lambda s: Path(s).resolve(), required=True)
     parser.add_argument("--old-green-host", type=lambda s: Path(s).resolve())
     arg = parser.parse_args()
     helper = runpy.run_path(str(HERE.parent / "IntercomPostWitness/verify_installed.py"))
@@ -76,11 +76,9 @@ def main():
     raw = arg.manifest.read_bytes()
     m = helper["read_object"](raw)
     required = {"version", "head", "native", "managed", "data", "fixture"}
-    if arg.green_host is not None:
-        required.add("managed_green")
     if arg.old_green_host is not None:
         required.add("managed_old")
-        need(arg.old_green_host.parent != (arg.green_host or arg.named_host).parent,
+        need(arg.old_green_host.parent != arg.green_host.parent,
              "old provider must be a distinct closure")
     need(set(m) == required and m["version"] == 1
          and set(m["data"]) == set(DATA) and set(m["native"]) == {"test_bin", "nethost"},
@@ -88,18 +86,16 @@ def main():
     head = subprocess.check_output(["git", "-C", str(SOURCE), "rev-parse", "HEAD"], timeout=10).decode().strip()
     need(re.fullmatch(r"[a-f0-9]{40}", m["head"]) and head == m["head"] and
          not subprocess.check_output(["git", "-C", str(SOURCE), "status", "--porcelain"], timeout=10).strip(),
-         "dirty or mismatched Named source")
+         "dirty or mismatched Greenfield source")
     need(arg.fixture.name == "DecontaminationNamedWitness.dll" and
-         not any(arg.output.is_relative_to(p) for p in (SOURCE, arg.data, arg.named_host.parent, (arg.green_host or arg.named_host).parent,
-                                                  (arg.old_green_host or arg.named_host).parent)),
+         not any(arg.output.is_relative_to(p) for p in (SOURCE, arg.data, arg.green_host.parent,
+                                                  (arg.old_green_host or arg.green_host).parent)),
          "unisolated or unexpected fixture/profile")
     def verify():
         verify_file(arg.test_bin, m["native"]["test_bin"])
         verify_file(arg.nethost, m["native"]["nethost"])
         verify_file(arg.fixture, m["fixture"])
-        verify_managed(arg.named_host, "SLForge.InProcess.dll", m["managed"])
-        if arg.green_host is not None:
-            verify_managed(arg.green_host, "SLForge.Host.Game.dll", m["managed_green"])
+        verify_managed(arg.green_host, "SLForge.Host.Game.dll", m["managed"])
         if arg.old_green_host is not None:
             verify_managed(arg.old_green_host, "SLForge.Host.Game.dll", m["managed_old"])
         for rel, sha in m["data"].items():
@@ -111,9 +107,7 @@ def main():
     custody = arg.output / "input-manifest.json"
     custody.write_bytes(raw)
     report = {}
-    cases = ("active", "idle")
-    if arg.green_host is not None:
-        cases += ("green", "green-idle", "green-off")
+    cases = ("green", "green-idle", "green-off")
     if arg.old_green_host is not None:
         cases += ("old-requested",)
     for case in cases:
@@ -129,7 +123,7 @@ def main():
         (package / "plugin.json").write_bytes(manifest.read_bytes())
         env = dict(clean, SLRUSTED_STRICT_FIXTURES="1", SLRUSTED_TEST_DATA=str(arg.data),
                    SLFORGE_PUBLIC_API_FIXTURE=str(root), SLFORGE_NETHOST=str(arg.nethost),
-                   SLFORGE_GAMEPLAY_HOST=str(arg.old_green_host if case == "old-requested" else (arg.green_host if case.startswith("green") else arg.named_host)), SLFORGE_DECON_NAMED_CASE=case,
+                   SLFORGE_GAMEPLAY_HOST=str(arg.old_green_host if case == "old-requested" else (arg.green_host)), SLFORGE_DECON_NAMED_CASE=case,
                    SLFORGE_DECON_NAMED_LOG=str(root / "witness.log"))
         if case in ("green", "green-idle", "old-requested"):
             env["SLFORGE_PRIVATE_SESSION_OBSERVATIONS"] = "1"

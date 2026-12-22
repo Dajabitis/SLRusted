@@ -54,10 +54,10 @@ impl AbilityTrace {
 fn installed_named_ability_is_inline_invocation() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_ABILITY_NAMED_CASE").expect("explicit Named arm");
-    let (backend, deliver) = super::super::session_observations_boot::case_backend(&case);
+    let deliver = super::super::session_observations_boot::case_delivers(&case);
     let log = path("SLFORGE_ABILITY_NAMED_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let mut f = PocketFixture::new(backend);
+    let mut f = PocketFixture::new();
     let mut trace = AbilityTrace { native: Default::default(), log,
         expected: vec!["enable".into()], deliver };
     assert_trace(&trace.log, &trace.expected);
@@ -105,7 +105,7 @@ fn installed_named_ability_is_inline_invocation() {
     f.tick(0.05);
     trace.check(&mut f, "quiet-owner-updates", &[]);
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     trace.expected.push("disable".into());
     trace.deliver = false;
     f.now += 1.3;

@@ -5,7 +5,6 @@ using System.Runtime.InteropServices;
 using SLForge.SDK.Features.Players;
 using SLForge.SDK.World;
 
-[assembly: InternalsVisibleTo("SLForge.InProcess")]
 [assembly: InternalsVisibleTo("SLForge.Host.Game")]
 
 namespace SLForge.SDK.Plugin;

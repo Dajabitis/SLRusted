@@ -1,6 +1,5 @@
 //! Paired managed witness reusing the actual stock Session fixture (no callback injection).
 use super::*;
-use sl_config::slforge::ManagedBackend;
 
 #[path = "../../../../sl-game/tests/elevators.rs"]
 mod elevator_fixture;
@@ -13,10 +12,10 @@ fn real_stock_elevator_and_locker_managed_pair() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let fixture = std::env::var("SLFORGE_FACILITY_FIXTURE").expect("elevator or locker");
     let case = std::env::var("SLFORGE_FACILITY_CASE").expect("named, green or green-off");
-    let (backend, delivers) = match case.as_str() {
-        "named" => (ManagedBackend::Named, true),
-        "green" => (ManagedBackend::Greenfield, true),
-        "green-off" => (ManagedBackend::Greenfield, false),
+    let delivers = match case.as_str() {
+
+        "green" => (true),
+        "green-off" => (false),
         _ => panic!("unexpected case: {case}"),
     };
     assert_eq!(
@@ -33,7 +32,7 @@ fn real_stock_elevator_and_locker_managed_pair() {
         data: root.join("data"), embedded_root: None,
     };
     let settings = SlForgeSettings {
-        enabled: true, managed_backend: backend, mode: Default::default(),
+        enabled: true, mode: Default::default(),
         host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
         nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(),
         plugins: scope.plugins.clone(),
@@ -50,8 +49,7 @@ fn real_stock_elevator_and_locker_managed_pair() {
                     data: scope.data.clone(), embedded_root: None,
                 };
                 let active = Runtime::start(&settings, vec![run_scope], server).expect("actual backend");
-                assert_eq!(active.host.is_some(), backend == ManagedBackend::Named);
-                assert_eq!(active.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+                assert!(active.greenfield.is_some());
                 let _ = active.take_cost_snapshot();
                 runtime = Some(active);
                 rows.push("enable".into());
@@ -59,7 +57,7 @@ fn real_stock_elevator_and_locker_managed_pair() {
             "stop" => {
                 let mut active = runtime.take().unwrap();
                 active.shutdown_with_bus(server.plugin_events());
-                assert!(active.shutdown && active.host.is_none() && active.greenfield.is_none());
+                assert!(active.shutdown && active.greenfield.is_none());
                 rows.push("disable".into());
             }
             _ => {

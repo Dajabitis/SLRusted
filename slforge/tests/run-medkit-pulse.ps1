@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Push-Location (Resolve-Path (Join-Path $PSScriptRoot '../..'))
 $previous = @{}
-foreach ($name in 'SLFORGE_NETHOST', 'SLFORGE_GAMEPLAY_HOST', 'SLFORGE_PUBLIC_API_FIXTURE',
+foreach ($name in 'SLFORGE_TEST_FULL_GREENFIELD', 'SLFORGE_NETHOST', 'SLFORGE_GAMEPLAY_HOST', 'SLFORGE_PUBLIC_API_FIXTURE',
     'SLRUSTED_TEST_DATA', 'SLRUSTED_STRICT_FIXTURES', 'DOTNET_CLI_TELEMETRY_OPTOUT',
     'DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE', 'DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER') {
     $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
@@ -30,13 +30,14 @@ try {
     $env:SLFORGE_PUBLIC_API_FIXTURE = Join-Path $target "medkit-pulse-fixture/$([guid]::NewGuid())"
     $local = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE 'empty-local-feed'
     New-Item -ItemType Directory -Force -Path $local | Out-Null
-    foreach ($project in 'slforge/SLForge.InProcess', 'slforge/examples/MedkitPulsePlugin') {
+    foreach ($project in 'slforge/greenfield/SLForge.Host.Game', 'slforge/examples/MedkitPulsePlugin') {
         dotnet restore $project --source $local -p:NuGetAudit=false --disable-parallel --nologo
         if ($LASTEXITCODE) { throw "Local restore failed for $project" }
         dotnet build $project --no-restore -c Release --nologo -m:2 -nodeReuse:false -p:UseSharedCompilation=false
         if ($LASTEXITCODE) { throw "Build failed for $project" }
     }
-    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll').Path
+    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll').Path
+    $env:SLFORGE_TEST_FULL_GREENFIELD = "1"
     $source = 'slforge/examples/MedkitPulsePlugin'
     $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE 'plugins/example.medkit-pulse'
     New-Item -ItemType Directory -Force -Path $plugin | Out-Null

@@ -37,8 +37,8 @@ fn committed_heal_reaches_only_interested_generations_until_stop() {
     ));
 
     let (mut f, _) =
-        Harness::with_managed_backend(false, sl_config::slforge::ManagedBackend::Greenfield);
-    assert!(f.runtime.greenfield.is_some() && f.runtime.host.is_none());
+        Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     assert!(
         f.server.plugin_events().has_handlers::<PlayerHealed>(),
         "no installed Healed route"

@@ -149,15 +149,10 @@ impl Harness {
     }
 
     fn with_map_options(toys: bool) -> (Self, u32) {
-        Self::with_managed_backend(toys, sl_config::slforge::ManagedBackend::Named)
+        Self::with_game_config(toys, Default::default())
     }
 
-    fn with_managed_backend(toys: bool, backend: sl_config::slforge::ManagedBackend) -> (Self, u32) {
-        Self::with_managed_backend_and_mode(toys, backend, Default::default())
-    }
-
-    fn with_managed_backend_and_mode(toys: bool, backend: sl_config::slforge::ManagedBackend,
-        mut session_config: sl_game::session::SessionConfig) -> (Self, u32) {
+    fn with_game_config(toys: bool, mut session_config: sl_game::session::SessionConfig) -> (Self, u32) {
         session_config.late_join_time = 60.0;
         let data = std::env::var_os("SLRUSTED_TEST_DATA")
             .map(PathBuf::from)
@@ -256,7 +251,7 @@ impl Harness {
             embedded_root: None,
         };
         let settings = SlForgeSettings {
-            managed_backend: backend,
+
             enabled: true,
             mode: Default::default(),
             host: std::env::var_os("SLFORGE_GAMEPLAY_HOST")

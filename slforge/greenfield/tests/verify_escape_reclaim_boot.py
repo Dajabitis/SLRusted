@@ -92,15 +92,15 @@ def run(args, image, arm, host, subscribed, pins, base_env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("test-bin", "named-host", "green-host", "nethost", "data", "fixture", "output", "manifest"):
+    for key in ("test-bin", "green-host", "nethost", "data", "fixture", "output", "manifest"):
         parser.add_argument("--" + key, type=lambda s: Path(s).resolve(), required=True)
     parser.add_argument("--fixture-sha256", required=True,
                         help="hash of the FixturePlugin build staged for both subscribed arms")
     args = parser.parse_args()
-    hosts = {"named": (args.named_host, "SLForge.InProcess.dll"),
+    hosts = {
              "green": (args.green_host, "SLForge.Host.Game.dll")}
     if any(args.output.is_relative_to(path) for path in
-           (args.data, args.fixture.parent, args.test_bin.parent, args.named_host.parent, args.green_host.parent)):
+           (args.data, args.fixture.parent, args.test_bin.parent, args.green_host.parent)):
         raise ValueError("use a fresh output directory apart from pinned products and data")
     fixture = args.fixture.read_bytes()
     fixture_sha256 = hashlib.sha256(fixture).hexdigest()
@@ -110,14 +110,11 @@ def main():
     raw = args.manifest.read_bytes()
     manifest = read_object(raw)
     verify_inputs(manifest, native, hosts, args.data, DATA_FILES)
-    host_hashes = [manifest["managed"][product][entry] for product, (_, entry) in hosts.items()]
-    if len(set(host_hashes)) != 2:
-        raise ValueError("expected distinct pinned Named and Greenfield products")
     base_env = boot_environment()
     args.output.mkdir()
     (args.output / "input-manifest.json").write_bytes(raw)
     cases = [run(args, fixture, name, hosts[product][0], subscribed, manifest["managed"][product], base_env)
-             for name, product, subscribed in (("named", "named", True), ("green", "green", True),
+             for name, product, subscribed in (("green", "green", True),
                                                ("green-empty", "green", False))]
     verify_inputs(manifest, native, hosts, args.data, DATA_FILES)
     if hashlib.sha256(args.fixture.read_bytes()).hexdigest() != fixture_sha256:

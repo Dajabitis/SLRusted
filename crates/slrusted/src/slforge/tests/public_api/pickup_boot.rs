@@ -1,6 +1,5 @@
 use super::*;
 use mirror_proto::{NetworkWriter, message_id};
-use sl_config::slforge::ManagedBackend;
 use sl_game::inventory::item_event::SOURCE_SEARCH;
 use sl_game::pickups::SEARCH_REQUEST;
 use sl_plugin_api::{ItemPickedUp, PlayerJoined};
@@ -120,15 +119,14 @@ fn fields(event: &ItemPickedUp) -> serde_json::Value {
 fn committed_search_pickup_is_delivered_once_and_survives_managed_stop() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_PICKUP_CASE").expect("private pickup case");
-    let (backend, witnessed) = match case.as_str() {
-        "named" => (ManagedBackend::Named, true),
-        "green" => (ManagedBackend::Greenfield, true),
-        "green-empty" => (ManagedBackend::Greenfield, false),
+    let witnessed = match case.as_str() {
+
+        "green" => true,
+        "green-empty" => false,
         _ => panic!("unexpected case: {case}"),
     };
-    let (mut game, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(game.runtime.host.is_some(), backend == ManagedBackend::Named);
-    assert_eq!(game.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    let (mut game, _) = Harness::with_map_options(false);
+    assert!(game.runtime.greenfield.is_some());
     // This is measured BEFORE adding the test's native listener. In the
     // sealed-empty case there must be no managed pickup registration at all.
     let had_managed_route = game.server.plugin_events().has_handlers::<ItemPickedUp>();
@@ -181,7 +179,7 @@ fn committed_search_pickup_is_delivered_once_and_survives_managed_stop() {
     };
 
     game.runtime.shutdown_with_bus(game.server.plugin_events());
-    assert!(game.runtime.shutdown && game.runtime.host.is_none() && game.runtime.greenfield.is_none());
+    assert!(game.runtime.shutdown && game.runtime.greenfield.is_none());
     assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
     TOKENS.with(|tokens| assert!(tokens.borrow().is_empty()));
     // Free this exact item so the second identical stimulus cannot be denied

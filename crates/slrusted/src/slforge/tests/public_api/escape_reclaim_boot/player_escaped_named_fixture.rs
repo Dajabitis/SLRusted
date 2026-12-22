@@ -12,12 +12,11 @@ enum Fact {
 fn installed_named_escape_follows_real_role_commit() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_PLAYER_ESCAPED_NAMED_CASE").unwrap();
-    let (backend, active) = super::super::player_transitions_boot::case_backend(&case);
+    let active = super::super::player_transitions_boot::case_delivers(&case);
     let log = PathBuf::from(std::env::var_os("SLFORGE_PLAYER_ESCAPED_NAMED_LOG").unwrap());
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let (mut game, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(game.runtime.host.is_some(), backend == ManagedBackend::Named);
-    assert_eq!(game.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    let (mut game, _) = Harness::with_map_options(false);
+    assert!(game.runtime.greenfield.is_some());
     install_coin_asset(&mut game);
     let actor = game.connect();
     game.server.set_ready(PLAYER);
@@ -135,7 +134,7 @@ fn installed_named_escape_follows_real_role_commit() {
 
     game.runtime.shutdown_with_bus(game.server.plugin_events());
     assert!(
-        game.runtime.shutdown && game.runtime.host.is_none() && game.runtime.greenfield.is_none()
+        game.runtime.shutdown && game.runtime.greenfield.is_none()
     );
     assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
     expected_log.push_str("disable\n");

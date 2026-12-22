@@ -2519,7 +2519,6 @@ dependencies = [
  "sl-profiling",
  "sl-proto",
  "sl-world",
- "slforge-inprocess",
  "slforge-modules",
  "thiserror",
  "unicode-general-category",
@@ -2654,15 +2653,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "slforge-inprocess"
-version = "0.1.0-alpha.5"
-dependencies = [
- "netcorehost",
- "sl-plugin-api",
- "slforge-host",
-]
-
-[[package]]
 name = "slforge-modules"
 version = "0.1.0-alpha.5"
 dependencies = [
@@ -2703,7 +2693,6 @@ dependencies = [
  "sl-worker-pool",
  "sl-world",
  "slforge-host",
- "slforge-inprocess",
  "slforge-modules",
 ]
 

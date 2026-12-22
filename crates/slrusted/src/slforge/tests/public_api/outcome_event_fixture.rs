@@ -85,7 +85,7 @@ fn emit(
 fn scp049_outcome_event_reaches_coreclr_and_retires() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, _) = Harness::with_map();
-    assert!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()));
+    assert!(f.runtime.greenfield.is_some());
     const REPORT: &str = "scp049-outcome-probe/resurrection.tsv";
     const AUDIO_REPORT: &str = "scp049-outcome-probe/audio-log.tsv";
     let log = f.root.join("data").join(REPORT);

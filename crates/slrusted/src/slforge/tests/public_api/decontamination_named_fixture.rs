@@ -1,6 +1,5 @@
 //! Paired installed witness for stock fictional decontamination clock phases. No damage targets.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_game::decontamination::{COMPONENT, Status};
 
 const DECON_WITNESS: &str = "witness.local.decontamination-phase";
@@ -50,8 +49,6 @@ impl DeconTrace {
     }
 }
 
-
-
 fn owner_update(f: &mut Harness) {
     // No connected players, targets, damage messages or effects are set up.
     f.session.update(&f.players, &mut f.world, &mut f.server, &[], f.now);
@@ -76,12 +73,11 @@ fn status(f: &mut Harness, desired: Status) {
 fn installed_named_decontamination_phase_is_controller_commit() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_DECON_NAMED_CASE").expect("explicit Named arm");
-    let (backend, deliver) = super::session_observations_boot::case_backend(&case);
+    let deliver = super::session_observations_boot::case_delivers(&case);
     let log = path("SLFORGE_DECON_NAMED_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     let mut trace = DeconTrace { native: Default::default(), log,
         expected: vec!["enable".into()], deliver };
     assert_trace(&trace.log, &trace.expected);
@@ -152,7 +148,7 @@ fn installed_named_decontamination_phase_is_controller_commit() {
     trace.check(&mut f, "catchup-exhausted-no-repeat", &[]);
 
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     trace.expected.push("disable".into());
     trace.deliver = false;
     let delta = thresholds[3] + 0.25 - elapsed(&f);

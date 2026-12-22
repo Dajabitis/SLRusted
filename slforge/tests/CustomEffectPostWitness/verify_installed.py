@@ -46,7 +46,7 @@ def score(root, case):
         identities.append(actor);generations.append(generation)
     need(len(set(identities))==1 and generations[::2]==generations[1::2]
          and len(set(generations))==3,"actor or generation mismatch")
-    active = case in ("named", "green")
+    active = case == "green"
     calls = re.findall(r"^CUSTOM_EFFECT_POST_COSTS (\d+)$", text, re.M)
     need(calls == (["4"] if active else ["0"]), "wrong scoped cost count")
     wanted = ["enable"]
@@ -85,7 +85,7 @@ def guarded_run(argv, root, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("test-bin", "nethost", "data", "named-host", "green-host",
+    for key in ("test-bin", "nethost", "data", "green-host",
                 "fixture", "manifest", "output"):
         parser.add_argument("--"+key, type=lambda s: Path(s).resolve(), required=True)
     args = parser.parse_args()
@@ -95,9 +95,9 @@ def main():
     checkout = Path(__file__).resolve().parents[3]
     commit = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], timeout=10).decode().strip()
     need(commit == m["head"], "scorer/worktree does not match exact new source")
-    need(set(m["native"]) == {"test_bin", "nethost"} and {"named", "green"} <= set(m["managed"])
+    need(set(m["native"]) == {"test_bin", "nethost"} and set(m["managed"]) == {"green"}
          and set(m["data"]) == set(FILES), "incomplete custody profile")
-    hosts = {"named":args.named_host, "green":args.green_host}
+    hosts = {"green": args.green_host}
     here = Path(__file__).resolve().parent
     need(args.fixture.name == "CustomEffectPostWitness.dll", "wrong witness DLL")
     need(not any(args.output.is_relative_to(p) for p in (args.data, checkout, *(h.parent for h in hosts.values()))),
@@ -107,7 +107,7 @@ def main():
         verify_file(args.nethost, m["native"]["nethost"])
         verify_file(args.fixture, m["fixture"])
         for profile, host in hosts.items():
-            entry = "SLForge.InProcess.dll" if profile == "named" else "SLForge.Host.Game.dll"
+            entry = "SLForge.Host.Game.dll"
             verify_managed_product(host, entry, m["managed"][profile])
         for name, pin in m["data"].items():
             f = args.data / name
@@ -120,7 +120,7 @@ def main():
     custody = args.output / "input-manifest.json"
     custody.write_bytes(args.manifest.read_bytes())
     result = {}
-    for case, profile, opted in [("named","named",False), ("green","green",True),
+    for case, profile, opted in [("green","green",True),
         ("green-idle","green",True), ("green-off","green",False)]:
         root = args.output / case
         root.mkdir()

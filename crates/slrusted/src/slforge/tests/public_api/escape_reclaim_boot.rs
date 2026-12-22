@@ -1,5 +1,4 @@
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_game::escape::Scenario;
 use sl_game::inventory::item_event::{DROP_ROLE_CHANGE, SOURCE_ESCAPE_RECLAIM};
 use sl_plugin_api::{BeforeRoleChange, Cancellable, ItemDropped, ItemPickedUp, PlayerJoined};
@@ -277,21 +276,14 @@ fn fields((drop, pickup): (ItemDropped, ItemPickedUp)) -> serde_json::Value {
 fn escape_reclaims_the_same_coin_after_drop_once_at_commit_and_after_stop() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_ESCAPE_CASE").expect("private EscapeReclaim case");
-    let (backend, witnessed) = match case.as_str() {
-        "named" => (ManagedBackend::Named, true),
-        "green" => (ManagedBackend::Greenfield, true),
-        "green-empty" => (ManagedBackend::Greenfield, false),
+    let witnessed = match case.as_str() {
+
+        "green" => true,
+        "green-empty" => false,
         _ => panic!("unexpected case: {case}"),
     };
-    let (mut game, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(
-        game.runtime.host.is_some(),
-        backend == ManagedBackend::Named
-    );
-    assert_eq!(
-        game.runtime.greenfield.is_some(),
-        backend == ManagedBackend::Greenfield
-    );
+    let (mut game, _) = Harness::with_map_options(false);
+    assert!(game.runtime.greenfield.is_some());
     let routes = [
         game.server.plugin_events().has_handlers::<ItemDropped>(),
         game.server.plugin_events().has_handlers::<ItemPickedUp>(),
@@ -331,7 +323,7 @@ fn escape_reclaims_the_same_coin_after_drop_once_at_commit_and_after_stop() {
 
     game.runtime.shutdown_with_bus(game.server.plugin_events());
     assert!(
-        game.runtime.shutdown && game.runtime.host.is_none() && game.runtime.greenfield.is_none()
+        game.runtime.shutdown && game.runtime.greenfield.is_none()
     );
     assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
     TOKENS.with(|tokens| assert!(tokens.borrow().is_empty()));

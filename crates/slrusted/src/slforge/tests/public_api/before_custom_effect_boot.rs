@@ -1,6 +1,5 @@
 //! Prospective installed proof over actual Session state; no synthetic event dispatch.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_plugin_api::{BeforeCustomEffectApplied, Cancellable, CustomEffectApplied};
 
 const TYPE: &str = "probe:regen";
@@ -15,19 +14,19 @@ fn apply(f: &mut Harness, intensity: f32, duration: f32, heal: f32) -> Option<u6
 fn installed_before_custom_effect_applied_preserves_real_commit() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_BEFORE_CUSTOM_EFFECT_CASE").expect("arm");
-    assert!(matches!(case.as_str(), "named" | "green" | "green-item" | "idle" | "off" | "fault"));
+    assert!(matches!(case.as_str(), "green" | "green-item" | "idle" | "off" | "fault"));
     let request = matches!(case.as_str(), "green" | "green-item" | "idle" | "fault");
     assert_eq!(std::env::var("SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT").ok().as_deref(), request.then_some("1"));
     assert_eq!(std::env::var("SLFORGE_PRIVATE_ITEM_USE_COMPLETED").ok().as_deref(), (case == "green-item").then_some("1"));
     let log = PathBuf::from(std::env::var_os("SLFORGE_BEFORE_CUSTOM_EFFECT_LOG").unwrap());
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let read = || std::fs::read_to_string(&log).unwrap();
-    let backend = if case == "named" { ManagedBackend::Named } else { ManagedBackend::Greenfield };
-    let delivered = matches!(case.as_str(), "named" | "green" | "green-item" | "fault");
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
+
+    let delivered = matches!(case.as_str(), "green" | "green-item" | "fault");
+    let (mut f, _) = Harness::with_map_options(false);
     let offer = f.runtime.greenfield.as_ref().and_then(|owner| owner.before_custom_effect_test_offer());
     assert_eq!(offer, match case.as_str() {
-        "named" => None,
+
         "green-item" => Some((304, true, true)),
         "green" | "idle" | "fault" => Some((304, true, false)),
         _ => Some((56, false, false)),
@@ -102,7 +101,7 @@ fn installed_before_custom_effect_applied_preserves_real_commit() {
     f.tick(3.0);
     assert!(f.session.custom_effect_generations(PLAYER, incidence, TYPE).is_empty());
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     lines.push("disable".to_owned());
     let post = apply(&mut f, 2.0, 1.0, 2.0).unwrap();
     assert_eq!(f.session.custom_effect_info(PLAYER, incidence, post).unwrap().1, 2.0);

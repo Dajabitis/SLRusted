@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use sl_plugin_api::{EventBus, SubscriptionId};
-use slforge_inprocess::production::Host;
+use slforge_host::callbacks::OwnerCallbacks;
 
 type Attach = unsafe extern "system" fn(isize, isize, *const c_void, usize) -> i32;
 type GetEvents = unsafe extern "system" fn(isize, *mut c_void, usize) -> i32;
@@ -97,12 +97,12 @@ impl Pair {
     pub(in crate::slforge) fn subscribe_ads(
         &self,
         bus: &mut EventBus,
-        host: &Arc<Host>,
+        callbacks: &Arc<OwnerCallbacks>,
     ) -> SubscriptionId {
         // SAFETY: this test owns the managed instance and expires the route before retiring it.
         unsafe {
             super::startup::subscribe_ads(
-                bus, &host.owner_callbacks(), self.events.as_ref().expect("admitted event owner"),
+                bus, callbacks, self.events.as_ref().expect("admitted event owner"),
                 std::ptr::without_provenance_mut(self.owner as usize),
                 Arc::downgrade(self.lifetime.as_ref().expect("live event owner")),
             )

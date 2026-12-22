@@ -1,4 +1,4 @@
-"""Score a committed ItemDropped in Named, Greenfield and sealed-empty Greenfield."""
+"""Score a committed ItemDropped in active and sealed-empty Greenfield."""
 import argparse
 import hashlib
 import json
@@ -86,14 +86,14 @@ def run(args, image, name, host, subscribed, host_sha256, environment):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ["test-bin", "named-host", "green-host", "nethost", "data", "fixture", "output"]:
+    for key in ["test-bin", "green-host", "nethost", "data", "fixture", "output"]:
         parser.add_argument("--" + key, type=lambda s: Path(s).resolve(), required=True)
-    parser.add_argument("--fixture-sha256", required=True, help="hash of the one FixturePlugin build used for both arms")
+    parser.add_argument("--fixture-sha256", required=True, help="hash of the one FixturePlugin build used for both Greenfield arms")
     parser.add_argument("--manifest", type=lambda s: Path(s).resolve(), required=True,
-                        help="version 1 boot pins with managed keys named and green; green-empty reuses green")
+                        help="version 1 boot pins with one managed key green")
     args = parser.parse_args()
     hosts = {
-        "named": (args.named_host, "SLForge.InProcess.dll"),
+
         "green": (args.green_host, "SLForge.Host.Game.dll"),
     }
     native = {"test_bin": args.test_bin, "nethost": args.nethost}
@@ -108,14 +108,12 @@ def main():
     manifest = read_object(manifest_bytes)
     verify_inputs(manifest, native, hosts, args.data, DATA_FILES)
     host_hashes = {product: manifest["managed"][product][entry] for product, (_, entry) in hosts.items()}
-    if len(set(host_hashes.values())) != 2:
-        raise ValueError("expected distinct exact Named and Greenfield products")
     args.output.mkdir()
     (args.output / "input-manifest.json").write_bytes(manifest_bytes)
     cases = [
         run(args, image, case, hosts[product][0], subscribed, host_hashes[product], environment)
         for case, product, subscribed in [
-            ("named", "named", True), ("green", "green", True), ("green-empty", "green", False),
+            ("green", "green", True), ("green-empty", "green", False),
         ]
     ]
     # Absolute running-game IDs belong to each process. Each managed payload

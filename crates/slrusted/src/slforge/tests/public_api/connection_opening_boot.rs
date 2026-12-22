@@ -1,6 +1,5 @@
 //! True stock Mirror admission with installed C#; no sockets or manual event dispatch.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_net::ServerEvent;
 use sl_plugin_api::{Cancellable, ConnectionOpened, ConnectionOpening};
 use std::io::Write;
@@ -10,7 +9,7 @@ use std::io::Write;
 fn installed_connection_opening_decides_before_registration() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_CONNECTION_OPENING_CASE").expect("arm");
-    assert!(matches!(case.as_str(), "named" | "green" | "green-pocket" | "idle" | "fault" |
+    assert!(matches!(case.as_str(), "green" | "green-pocket" | "idle" | "fault" |
         "off"));
     assert_eq!(std::env::var("SLFORGE_PRIVATE_POCKET_POST").ok().as_deref(),
         (case == "green-pocket").then_some("1"));
@@ -27,7 +26,7 @@ fn installed_connection_opening_decides_before_registration() {
     };
     let settings = SlForgeSettings {
         enabled: true, mode: Default::default(), plugins: scope.plugins.clone(),
-        managed_backend: if case == "named" { ManagedBackend::Named } else { ManagedBackend::Greenfield },
+
         host: PathBuf::from(std::env::var_os("SLFORGE_GAMEPLAY_HOST").unwrap()).canonicalize().unwrap(),
         nethost: PathBuf::from(std::env::var_os("SLFORGE_NETHOST").unwrap()).canonicalize().unwrap(),
     };
@@ -36,12 +35,12 @@ fn installed_connection_opening_decides_before_registration() {
     let mut runtime = runtime.expect("installed managed runtime");
     let offer = runtime.greenfield.as_ref().and_then(|owner| owner.connection_opening_test_offer());
     assert_eq!(offer, match case.as_str() {
-        "named" => None,
+
         "green-pocket" => Some((264, true, true)),
         "green" | "idle" | "fault" => Some((264, true, false)),
         _ => Some((56, false, false)),
     });
-    let managed_decides = matches!(case.as_str(), "named" | "green" | "green-pocket" | "fault");
+    let managed_decides = matches!(case.as_str(), "green" | "green-pocket" | "fault");
     let veto = server.plugin_events().subscribe_with_priority(None, 10, |e: &mut ConnectionOpening| {
         if e.connection_id() == 44 { e.cancel(); }
     }).unwrap();

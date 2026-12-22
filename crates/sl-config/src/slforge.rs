@@ -29,14 +29,6 @@ pub enum Mode {
     Hybrid,
 }
 
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ManagedBackend {
-    Named,
-    #[default]
-    Greenfield,
-}
-
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct AppSettings {

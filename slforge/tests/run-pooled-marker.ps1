@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Push-Location (Resolve-Path (Join-Path $PSScriptRoot '../..'))
 $previous = @{}
-foreach ($name in 'SLFORGE_NETHOST', 'SLFORGE_GAMEPLAY_HOST', 'SLFORGE_PUBLIC_API_FIXTURE',
+foreach ($name in 'SLFORGE_TEST_FULL_GREENFIELD', 'SLFORGE_NETHOST', 'SLFORGE_GAMEPLAY_HOST', 'SLFORGE_PUBLIC_API_FIXTURE',
     'SLRUSTED_TEST_DATA', 'SLRUSTED_STRICT_FIXTURES', 'DOTNET_CLI_TELEMETRY_OPTOUT',
     'DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE', 'DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER') {
     $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
@@ -32,13 +32,14 @@ try {
     $env:SLFORGE_PUBLIC_API_FIXTURE = Join-Path $target "pooled-marker-fixture/$([guid]::NewGuid())"
     $local = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE 'empty-local-feed'
     New-Item -ItemType Directory -Force -Path $local | Out-Null
-    foreach ($project in 'slforge/SLForge.InProcess', 'slforge/examples/PooledMarkerPlugin', 'slforge/tests/PooledMarkerProbe') {
+    foreach ($project in 'slforge/greenfield/SLForge.Host.Game', 'slforge/examples/PooledMarkerPlugin', 'slforge/tests/PooledMarkerProbe') {
         dotnet restore $project --source $local -p:NuGetAudit=false --disable-parallel --nologo
         if ($LASTEXITCODE) { throw "Local restore failed for $project" }
         dotnet build $project --no-restore -c Release --nologo -m:2 -nodeReuse:false -p:UseSharedCompilation=false
         if ($LASTEXITCODE) { throw "Build failed for $project" }
     }
-    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll').Path
+    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll').Path
+    $env:SLFORGE_TEST_FULL_GREENFIELD = "1"
     $entries = [ordered]@{'pooled-marker-probe'='PooledMarkerProbe'; 'pooled-marker-control'='PooledMarkerControl'}
     foreach ($id in $entries.Keys) {
         $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE "plugins/$id"

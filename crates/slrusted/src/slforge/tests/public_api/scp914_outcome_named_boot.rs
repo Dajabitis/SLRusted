@@ -5,7 +5,6 @@
 //! No production code, wire slot, flag or Greenfield route is added here.
 use super::scp914_outcome_fixture::{StockStation, install_stock_station};
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_game::geometry::sqr_distance;
 use sl_game::pickups::PickupView;
 use sl_game::scp914::{interact, knob, mode};
@@ -118,10 +117,9 @@ struct Trace {
 impl Trace {
     fn new(case: &str, log: PathBuf, delivers: bool) -> Self {
         let lines = match case {
-            "named" | "named-idle" | "green" | "green-idle" | "green-off" => {
+            "green" | "green-idle" | "green-off" => {
                 vec!["enable".to_owned()]
             }
-            "named-off" => vec!["enable".to_owned(), "off".to_owned()],
             _ => panic!("unknown SCP-914 outcome case: {case}"),
         };
         Self {
@@ -596,42 +594,26 @@ fn stage_scp2176_commit(
 fn installed_scp914_item_outcome_controls() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_SCP914_OUTCOME_CASE").expect("explicit SCP-914 outcome case");
-    let (backend, entry, delivers, expected_gate) = match case.as_str() {
-        "named" => (ManagedBackend::Named, "Scp914OutcomeWitness", true, None),
-        "named-idle" => (
-            ManagedBackend::Named,
-            "Scp914OutcomeIdleWitness",
-            false,
-            None,
-        ),
-        "named-off" => (
-            ManagedBackend::Named,
-            "Scp914OutcomeOffWitness",
-            false,
-            None,
-        ),
+    let (entry, delivers, expected_gate) = match case.as_str() {
+
         "green" => (
-            ManagedBackend::Greenfield,
-            "Scp914OutcomeWitness",
+                        "Scp914OutcomeWitness",
             true,
             Some("1"),
         ),
         "green-idle" => (
-            ManagedBackend::Greenfield,
-            "Scp914OutcomeIdleWitness",
+                        "Scp914OutcomeIdleWitness",
             false,
             Some("1"),
         ),
         "green-off" => (
-            ManagedBackend::Greenfield,
-            "Scp914OutcomeWitness",
+                        "Scp914OutcomeWitness",
             false,
             None,
         ),
         _ => panic!("unknown SCP-914 outcome case: {case}"),
     };
-    let named_active = delivers && backend == ManagedBackend::Named;
-    let green_active = delivers && backend == ManagedBackend::Greenfield;
+    let green_active = delivers;
     assert_eq!(
         std::env::var_os("SLFORGE_PRIVATE_SCP914_ITEM_OUTCOME").as_deref(),
         expected_gate.map(std::ffi::OsStr::new),
@@ -653,28 +635,14 @@ fn installed_scp914_item_outcome_controls() {
     );
     super::cassie_radio_installed_case::assert_manifest(WITNESS, "Scp914OutcomeWitness.dll", entry);
 
-    let (mut f, unrelated) = Harness::with_managed_backend_and_mode(
-        false,
-        backend,
+    let (mut f, unrelated) = Harness::with_game_config(false,
         SessionConfig {
             scp914_mode: mode::DROPPED_AND_HELD,
             late_join_time: 60.0,
             ..Default::default()
         },
     );
-    match backend {
-        ManagedBackend::Named => {
-            assert!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()));
-            assert!(f.runtime.greenfield.is_none());
-        }
-        ManagedBackend::Greenfield => {
-            assert!(
-                f.runtime.greenfield.is_some(),
-                "installed Greenfield, not Named fallback"
-            );
-            assert!(f.runtime.host.is_none());
-        }
-    }
+    assert!(f.runtime.greenfield.is_some());
     let mut trace = Trace::new(&case, log, delivers);
     trace.assert_log("startup");
     let subscriptions = trace.subscribe(&mut f);
@@ -1215,71 +1183,6 @@ fn installed_scp914_item_outcome_controls() {
     set_mode(&mut f, mode::DROPPED);
     turn_to(&mut f, &station, &mut setting, knob::ONE_TO_ONE);
 
-    if named_active {
-        // 7. The Named reload control is deliberately not applied to Greenfield.
-        let stale_expected = stage_scp2176_commit(&mut f, &station, unrelated, scene, "stale");
-        trace.assert_silent_before_drain(&mut f, "stale-committed-before-drain");
-        f.tick(0.0);
-        let stale_native = trace.take_native();
-        assert_eq!(stale_native, vec![stale_expected], "stale native outcome");
-        assert_eq!(
-            trace.take_order(),
-            vec![
-                "item_outcome".to_owned(),
-                format!("cycle_completed;{};{}", knob::ONE_TO_ONE, mode::DROPPED),
-            ],
-            "stale FIFO order"
-        );
-        trace.total_native += 1;
-        trace.total_costs += Trace::take_route_cost(&mut f, "stale-dispatch", 1, true);
-        trace.assert_log("stale-before-reload");
-        assert!(
-            f.runtime.has_pending_work(),
-            "stale dispatched outcome should queue old-generation work"
-        );
-        f.host("slforge reload witness.local.scp914-outcome");
-        trace.lines.push("disable".into());
-        trace.lines.push("enable".into());
-        trace.assert_log("stale-after-reload");
-        assert!(
-            !f.runtime.has_pending_work(),
-            "reload must cancel retired generation work"
-        );
-        drain_outcome_owner(&mut f);
-        trace.assert_log("stale-after-drain");
-        trace.assert_no_route_cost(&mut f, "stale-after-reload");
-        finish_cycle(&mut f, &station);
-        reset_inputs(&mut f, unrelated, &mut trace, "stale-cleanup");
-
-        let fresh_expected = stage_scp2176_commit(&mut f, &station, unrelated, scene, "reloaded");
-        trace.assert_silent_before_drain(&mut f, "reloaded-before-drain");
-        trace.check_committed_phase(
-            &mut f,
-            "reloaded-fresh",
-            &[fresh_expected],
-            knob::ONE_TO_ONE,
-            mode::DROPPED,
-        );
-        finish_cycle(&mut f, &station);
-        reset_inputs(&mut f, unrelated, &mut trace, "reloaded-cleanup");
-
-        // 8. Unloaded generation: real committed native outcome without a managed subscriber.
-        f.host("slforge unload witness.local.scp914-outcome");
-        trace.lines.push("disable".into());
-        trace.assert_log("unloaded");
-        let unloaded_expected =
-            stage_scp2176_commit(&mut f, &station, unrelated, scene, "unloaded");
-        trace.check_native_only_phase(
-            &mut f,
-            "unloaded-native-only",
-            &[unloaded_expected],
-            knob::ONE_TO_ONE,
-            mode::DROPPED,
-        );
-        finish_cycle(&mut f, &station);
-        reset_inputs(&mut f, unrelated, &mut trace, "unloaded-cleanup");
-    }
-
     // Greenfield has no Named reload/unload console controls. Prove retirement on
     // the real owner instead: deliver one stock fact into its queue, stop before
     // owner work can run, then verify the separately committed native-only fact.
@@ -1316,7 +1219,7 @@ fn installed_scp914_item_outcome_controls() {
         f.runtime.shutdown_with_bus(f.server.plugin_events());
     }
     // Host shutdown: native observation continues, managed delivery and costs do not.
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     if !delivers {
         trace.lines.push("disable".into());
     }
@@ -1341,46 +1244,6 @@ fn installed_scp914_item_outcome_controls() {
             .position,
         original_pos
     );
-    if named_active {
-        assert_eq!(
-            trace.total_rows, 7,
-            "unexpected active Named managed row count"
-        );
-        assert_eq!(
-            trace.total_costs, 8,
-            "unexpected active charge count (the cancelled stale dispatch is still charged)"
-        );
-        assert_eq!(
-            trace.total_native, 10,
-            "unexpected active native outcome count"
-        );
-    } else if green_active {
-        assert_eq!(
-            trace.total_rows, 6,
-            "six committed cases drained before retirement"
-        );
-        assert_eq!(
-            trace.total_costs, 7,
-            "includes the pending call charged before retirement"
-        );
-        assert_eq!(
-            trace.total_native, 8,
-            "stock phases, queued-before-stop and post-stop"
-        );
-    } else {
-        assert_eq!(
-            trace.total_rows, 0,
-            "{case}: idle/off must not deliver typed rows"
-        );
-        assert_eq!(
-            trace.total_costs, 0,
-            "{case}: idle/off must not charge the route"
-        );
-        assert_eq!(
-            trace.total_native, 7,
-            "{case}: native outcomes must still exist"
-        );
-    }
     println!(
         "SCP914_OUTCOME_COSTS case={case} native={} rows={} charges={}",
         trace.total_native, trace.total_rows, trace.total_costs

@@ -1,7 +1,6 @@
 //! Isolated mixed-provider test of the existing reserved staged-decision slot.
 use super::*;
 use crate::slforge::greenfield::take_before_damage_crossings;
-use sl_config::slforge::ManagedBackend;
 use sl_plugin_api::{BeforeDamage, Cancellable};
 use std::sync::Mutex;
 
@@ -10,22 +9,21 @@ use std::sync::Mutex;
 fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_BEFORE_DAMAGE_CASE").expect("private decision case");
-    let (backend, has_policy, fault, offer) = match case.as_str() {
-        "named" => (ManagedBackend::Named, true, false, None),
-        "current56-reserved" => (ManagedBackend::Greenfield, false, false, Some((56, false, true))),
-        "current96-reserved" => (ManagedBackend::Greenfield, false, false, Some((96, false, true))),
-        "current120-reserved" => (ManagedBackend::Greenfield, false, false, Some((120, false, true))),
-        "current56-active" => (ManagedBackend::Greenfield, true, false, Some((56, true, true))),
-        "current96-active" => (ManagedBackend::Greenfield, true, false, Some((96, true, true))),
-        "current120-active" => (ManagedBackend::Greenfield, true, false, Some((120, true, true))),
-        "current144-active" => (ManagedBackend::Greenfield, true, false, Some((144, true, true))),
-        "current56-fault" => (ManagedBackend::Greenfield, true, true, Some((56, true, true))),
-        "current56-idle" => (ManagedBackend::Greenfield, true, false, Some((56, true, true))),
+    let (has_policy, fault, offer) = match case.as_str() {
+
+        "current56-reserved" => (false, false, Some((56, false, true))),
+        "current96-reserved" => (false, false, Some((96, false, true))),
+        "current120-reserved" => (false, false, Some((120, false, true))),
+        "current56-active" => (true, false, Some((56, true, true))),
+        "current96-active" => (true, false, Some((96, true, true))),
+        "current120-active" => (true, false, Some((120, true, true))),
+        "current144-active" => (true, false, Some((144, true, true))),
+        "current56-fault" => (true, true, Some((56, true, true))),
+        "current56-idle" => (true, false, Some((56, true, true))),
         _ => panic!("unexpected case: {case}"),
     };
     let eligible = has_policy && case != "current56-idle";
-    let (mut game, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(game.runtime.host.is_some(), backend == ManagedBackend::Named);
+    let (mut game, _) = Harness::with_map_options(false);
     assert_eq!(game.runtime.greenfield.as_ref().and_then(|owner| owner.before_damage_probe_offer()), offer);
     assert_eq!(game.server.plugin_events().has_handlers::<BeforeDamage>(), has_policy);
     if case == "current144-active" {
@@ -80,7 +78,7 @@ fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
     assert_eq!(&*record.lock().unwrap(), &before);
     assert_eq!(game.health(), health - committed_amount, "vetoed sentinel changed health");
     let (crossings, faults) = take_before_damage_crossings();
-    assert_eq!(crossings, if backend == ManagedBackend::Greenfield && has_policy { before.len() } else { 0 });
+    assert_eq!(crossings, if has_policy { before.len() } else { 0 });
     assert_eq!(faults, if fault { 2 } else { 0 });
     let mut costs = game.runtime.take_cost_snapshot()
         .into_iter().filter(|cost| cost.operation == "before_damage");
@@ -92,7 +90,7 @@ fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
     assert!(costs.next().is_none());
 
     game.runtime.shutdown_with_bus(game.server.plugin_events());
-    assert!(game.runtime.shutdown && game.runtime.host.is_none() && game.runtime.greenfield.is_none());
+    assert!(game.runtime.shutdown && game.runtime.greenfield.is_none());
     assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
     TOKENS.with(|tokens| assert!(tokens.borrow().is_empty()));
     game.damage(10.0);

@@ -83,7 +83,7 @@ fn production_rust_only_without_coreclr() {
     let cfg = settings(Mode::RustOnly);
     let token_id = NEXT_TOKEN_ID.load(Ordering::Acquire);
     let mut rt = Runtime::start(&cfg, Vec::new(), &mut server).expect("native startup");
-    assert!(rt.host.is_none() && rt.game_api.is_none());
+    assert!(rt.game_api.is_none());
     assert_eq!(*lock(&RUNTIME_OWNER), Some(std::thread::current().id()));
     assert!(!rt.has_pending_work());
     assert!(rt.take_cost_snapshot().is_empty());
@@ -93,7 +93,6 @@ fn production_rust_only_without_coreclr() {
     let contract = counter_contract();
     let binding = {
         let mut ctx = services.borrow_mut();
-        assert!(ctx.host.is_none());
         let provider = ctx
             .app
             .bind_service(&contract.service_id, 1, contract.fingerprint().unwrap())

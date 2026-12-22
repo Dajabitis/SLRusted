@@ -131,7 +131,7 @@ fn pb1_com18_ads_module() -> u8 {
 fn csharp_nvd_ads_pilot_observes_committed_edges_and_retires() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, _) = Harness::with_map();
-    assert!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()));
+    assert!(f.runtime.greenfield.is_some());
     let ads_module = pb1_com18_ads_module();
     f.connect();
     assign(&mut f, role::SCIENTIST);
@@ -206,8 +206,7 @@ fn csharp_nvd_ads_pilot_observes_committed_edges_and_retires() {
 
     f.host("slforge unload example.nvd-ads-pilot");
     f.drain();
-    let host = f.runtime.host.as_ref().unwrap();
-    assert_eq!(host.command_text(7, PILOT), Err("not found".to_owned()));
+    assert!(f.runtime.greenfield.as_ref().unwrap().plugin_roster(Some(PILOT)).is_err());
     replacement.commit(&mut f, true);
     replacement.assert_held(&f);
     assert!(
@@ -242,7 +241,8 @@ fn greenfield_committed_ads_reaches_collectible_subscriber() {
             event.item_type, event.serial, u8::from(event.aimed), entries.len()
         );
     }).unwrap();
-    let route = owner.subscribe_ads(f.server.plugin_events(), f.runtime.host.as_ref().unwrap());
+    let callbacks = Arc::clone(&f.runtime.game_api.as_ref().unwrap().borrow().callbacks);
+    let route = owner.subscribe_ads(f.server.plugin_events(), &callbacks);
     gun.request(&mut f, true);
     assert!(captured.lock().unwrap().is_empty(), "raw input is not a committed ADS edge");
     f.tick(0.1);
@@ -274,11 +274,10 @@ fn greenfield_committed_ads_reaches_collectible_subscriber() {
 #[test]
 #[ignore = "requires pinned production GameHost, AdsOwnerWitness and private plugin scope"]
 fn greenfield_runtime_starts_and_stops_a_single_committed_ads_owner() {
-    use sl_config::slforge::ManagedBackend;
 
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
-    let (mut game, _) = Harness::with_managed_backend(false, ManagedBackend::Greenfield);
-    assert!(game.runtime.greenfield.is_some() && game.runtime.host.is_none());
+    let (mut game, _) = Harness::with_map_options(false);
+    assert!(game.runtime.greenfield.is_some());
     assert!(game.runtime.take_cost_snapshot().is_empty(), "startup is not the price of an ADS event");
 
     let joined = game.connect();

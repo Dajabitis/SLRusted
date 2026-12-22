@@ -1,12 +1,11 @@
 //! Exact case and installed SDK2 manifest custody shared by the two 632 stock fixtures.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 
 pub(super) const GATE: &str = "SLFORGE_PRIVATE_CASSIE_RADIO_POST";
 
 pub(super) struct CassieRadioCase {
     pub(super) name: String,
-    pub(super) backend: ManagedBackend,
+
     pub(super) deliver: bool,
     pub(super) retire_before_stimulus: bool,
 }
@@ -16,13 +15,11 @@ impl CassieRadioCase {
         selector: &str, id: &str, assembly: &str, active_type: &str, idle_type: &str,
     ) -> Self {
         let name = std::env::var(selector).expect("explicit fresh installed case");
-        let (backend, deliver, install_active, gate, retire_before_stimulus) = match name.as_str() {
-            "active" => (ManagedBackend::Named, true, true, None, false),
-            "idle" => (ManagedBackend::Named, false, false, None, false),
-            "off" => (ManagedBackend::Named, false, true, None, true),
-            "green" => (ManagedBackend::Greenfield, true, true, Some("1"), false),
-            "green-idle" => (ManagedBackend::Greenfield, false, false, Some("1"), false),
-            "green-off" => (ManagedBackend::Greenfield, false, true, None, false),
+        let (deliver, install_active, gate, retire_before_stimulus) = match name.as_str() {
+
+            "green" => (true, true, Some("1"), false),
+            "green-idle" => (false, false, Some("1"), false),
+            "green-off" => (false, true, None, false),
             _ => panic!("unsupported 632 stock fixture case {name}"),
         };
         assert_eq!(
@@ -31,7 +28,7 @@ impl CassieRadioCase {
             "only live Greenfield enabled arms may request the new cohort",
         );
         assert_manifest(id, assembly, if install_active { active_type } else { idle_type });
-        Self { name, backend, deliver, retire_before_stimulus }
+        Self { name, deliver, retire_before_stimulus }
     }
 }
 

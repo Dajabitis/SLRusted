@@ -20,15 +20,14 @@ fn installed_named_wave_counts_only_committed_roles() {
             .collect::<Vec<_>>()
     };
     let case = std::env::var("SLFORGE_WAVE_SPAWNED_CASE").expect("explicit paired case");
-    let (backend, delivers) = super::round_observations_boot::case_backend(&case);
-    use sl_config::slforge::ManagedBackend;
+    let delivers = super::round_observations_boot::case_delivers(&case);
+
     assert_eq!(
         std::env::var("SLFORGE_PRIVATE_PLAYER_OUTCOME_POST").ok().as_deref(),
-        (backend == ManagedBackend::Greenfield).then_some("1"),
+        Some("1"),
     );
-    let (mut f, _) = Harness::with_managed_backend(false, backend);
-    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    let (mut f, _) = Harness::with_map_options(false);
+    assert!(f.runtime.greenfield.is_some());
     assert_eq!(read(), ["enable"]);
     let joined = f.connect();
     let connected = read();

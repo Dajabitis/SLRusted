@@ -1,7 +1,6 @@
 //! Installed no-socket parity using actual map-authored controls, recipes and Session FIFO.
 use super::*;
 use super::scp914_outcome_fixture::{StockStation, install_stock_station};
-use sl_config::slforge::ManagedBackend;
 use sl_game::scp914::{interact, mode};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -112,11 +111,7 @@ fn installed_stock_scp914_post_cohort() {
         (case == "green-arrival").then_some("1"));
     let log = path("SLFORGE_SCP914_POST_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let backend = match case.as_str() {
-        "named" => ManagedBackend::Named,
-        "green" | "green-arrival" | "green-idle" | "green-off" => ManagedBackend::Greenfield,
-        _ => panic!("unknown test mode: {case}"),
-    };
+    assert!(matches!(case.as_str(), "green" | "green-arrival" | "green-idle" | "green-off"), "unknown installed case {case}");
     let costs_path = path("SLFORGE_SCP914_POST_COSTS");
     assert!(costs_path.is_absolute() && !costs_path.exists()
         && costs_path.parent().unwrap().is_dir());
@@ -129,13 +124,12 @@ fn installed_stock_scp914_post_cohort() {
     } else {
         "Scp914PostWitness"
     }));
-    let (mut f, unrelated) = Harness::with_managed_backend_and_mode(false, backend,
+    let (mut f, unrelated) = Harness::with_game_config(false,
         sl_game::session::SessionConfig { scp914_mode: mode::DROPPED, ..Default::default() });
-    assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);
-    assert_eq!(f.runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+    assert!(f.runtime.greenfield.is_some());
     let mut trace = Trace { native: NativeTrace::default(), log,
         expected_rows: vec!["enable".into()], total: BTreeMap::new(),
-        delivers: matches!(case.as_str(), "named" | "green" | "green-arrival") };
+        delivers: matches!(case.as_str(), "green" | "green-arrival") };
     assert_trace(&trace.log, &trace.expected_rows);
     let _ = f.runtime.take_cost_snapshot();
     let original_pos = f.world.get(unrelated).unwrap().position;
@@ -201,7 +195,7 @@ fn installed_stock_scp914_post_cohort() {
     trace.phase(&mut f, "final-no-repeat", &[]);
 
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     trace.expected_rows.push("disable".into());
     assert_trace(&trace.log, &trace.expected_rows);
     let replacement = PLAYER + 1;

@@ -1,6 +1,5 @@
 //! Installed no-socket parity using actual SCP-106 requests, PB1 trigger and normal decay.
 use super::*;
-use sl_config::slforge::ManagedBackend;
 use sl_game::damage::Ragdolls;
 use sl_game::fpc::{SyncData, write_player_id};
 use sl_game::scp106::Scp106Params;
@@ -28,14 +27,14 @@ fn assert_trace(log: &Path, rows: &[String]) {
     assert_eq!(log.lines().collect::<Vec<_>>(), rows.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
-fn start_runtime(server: &mut MirrorServer, backend: ManagedBackend) -> Option<Runtime> {
+fn start_runtime(server: &mut MirrorServer) -> Option<Runtime> {
     let root = path("SLFORGE_PUBLIC_API_FIXTURE").canonicalize().unwrap();
     let scope = ManagedScope {
         plugins: root.join("plugins"), dependencies: vec![], configs: root.join("configs"),
         data: root.join("data"), embedded_root: None,
     };
     let settings = SlForgeSettings {
-        enabled: true, managed_backend: backend, mode: Default::default(),
+        enabled: true, mode: Default::default(),
         host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
         nethost: path("SLFORGE_NETHOST").canonicalize().unwrap(), plugins: scope.plugins.clone(),
     };
@@ -86,8 +85,6 @@ impl Trace {
     }
 }
 
-
-
 struct PocketFixture {
     runtime: Runtime,
     schema: Arc<sl_proto::Schema>,
@@ -103,7 +100,7 @@ struct PocketFixture {
 }
 
 impl PocketFixture {
-    fn new(backend: ManagedBackend) -> Self {
+    fn new() -> Self {
         let data = path("SLRUSTED_TEST_DATA");
         assert!(data.is_dir());
         let schema = Arc::new(sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap());
@@ -150,9 +147,8 @@ impl PocketFixture {
         let factory = PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
         let mut players = Players::new(factory, "offline".into());
         players.spawn_host(&mut world, &mut server, 0.0).unwrap();
-        let runtime = start_runtime(&mut server, backend).expect("managed runtime");
-        assert_eq!(runtime.host.is_some(), backend == ManagedBackend::Named);
-        assert_eq!(runtime.greenfield.is_some(), backend == ManagedBackend::Greenfield);
+        let runtime = start_runtime(&mut server).expect("managed runtime");
+        assert!(runtime.greenfield.is_some());
         for conn in [ATTACKER, VICTIM] {
             server.on_connected(conn, 0.0);
             players.on_add_player(&mut world, &mut server, conn, 0.0).unwrap().unwrap();
@@ -236,11 +232,7 @@ fn installed_stock_pocket_post_cohort() {
         (case == "green-item").then_some("1"));
     let log = path("SLFORGE_POCKET_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let backend = match case.as_str() {
-        "named" => ManagedBackend::Named,
-        "green" | "green-item" | "green-idle" | "green-off" => ManagedBackend::Greenfield,
-        _ => panic!("unknown case: {case}"),
-    };
+    assert!(matches!(case.as_str(), "green" | "green-item" | "green-idle" | "green-off"), "unknown installed case {case}");
     let costs_path = path("SLFORGE_POCKET_COSTS");
     assert!(costs_path.is_absolute() && costs_path.parent().unwrap().is_dir() && !costs_path.exists());
     let manifest = path("SLFORGE_PUBLIC_API_FIXTURE").join("plugins").join(WITNESS).join("plugin.json");
@@ -248,10 +240,10 @@ fn installed_stock_pocket_post_cohort() {
     assert_eq!(manifest["entryType"].as_str(), Some(if case == "green-idle" {
         "PocketPostIdleWitness"
     } else { "PocketPostWitness" }));
-    let mut f = PocketFixture::new(backend);
+    let mut f = PocketFixture::new();
     let mut trace = Trace { native: NativeTrace::default(), log,
         expected_rows: vec!["enable".into()], total: BTreeMap::new(),
-        delivers: matches!(case.as_str(), "named" | "green" | "green-item") };
+        delivers: matches!(case.as_str(), "green" | "green-item") };
     assert_trace(&trace.log, &trace.expected_rows);
     let _ = f.runtime.take_cost_snapshot();
     let victim = f.identity(VICTIM);
@@ -327,7 +319,7 @@ fn installed_stock_pocket_post_cohort() {
     trace.phase(&mut f, "committed-decay-death", &[format!("45;{victim}")]);
 
     f.runtime.shutdown_with_bus(f.server.plugin_events());
-    assert!(f.runtime.shutdown && f.runtime.host.is_none() && f.runtime.greenfield.is_none());
+    assert!(f.runtime.shutdown && f.runtime.greenfield.is_none());
     trace.expected_rows.push("disable".into());
     assert_trace(&trace.log, &trace.expected_rows);
     f.session.set_role(VICTIM, role::CLASS_D, &f.players, &mut f.world, &mut f.server,

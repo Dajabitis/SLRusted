@@ -39,11 +39,7 @@ fn read_all<T: Copy + Default>(read: CopyRows<T>, token: *mut ()) -> Vec<T> {
 fn native_map_readers_use_real_greenfield_owner_scope() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut game, pickup_net_id) =
-        Harness::with_managed_backend(false, sl_config::slforge::ManagedBackend::Greenfield);
-    assert!(
-        game.runtime.host.is_none(),
-        "must not bind the global Named GameplayApi"
-    );
+        Harness::with_map_options(false);
     let context = game.runtime.game_api.as_ref().unwrap();
     let token = TOKENS.with(|tokens| {
         let tokens = tokens.borrow();
