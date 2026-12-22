@@ -1063,16 +1063,45 @@ fn focus_enables_the_lunge_and_the_lunge_kills() {
 fn lunge_acknowledges_only_accepted_damage() {
     use sl_plugin_api::{BeforeDamage, Cancellable};
 
-    for (reject, nonlethal, expected) in [(false, false, 1), (false, true, 1), (true, false, 0)] {
+    let profiles = [
+        (false, false, false, Some(100u8)),
+        (false, true, false, Some(100)),
+        (true, false, false, None),
+        (true, false, true, Some(60)),
+    ];
+    for (reject, nonlethal, mixed, expected_size) in profiles {
         let mut f = fixture().expect("strict SCP-939 fixture");
         if nonlethal {
             assert!(f.session.set_max_health(2, 300.0, &f.players, &mut f.server, 0.6));
             assert!(f.session.set_health(2, 300.0, &f.players, &mut f.server, 0.6));
         }
+        if mixed {
+            f.server.on_connected(3, 0.6);
+            f.players
+                .on_add_player(&mut f.world, &mut f.server, 3, 0.6)
+                .unwrap()
+                .unwrap();
+            f.session.on_player_added(3);
+            f.ready.push((3, "ID_Offline_3".into()));
+            f.session.set_role(
+                3,
+                role::CLASS_D,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                0.7,
+                &mut f.rng,
+            );
+            place(&mut f.session, 3, 1.0, 32768);
+        }
         if reject {
             f.server
                 .plugin_events()
-                .subscribe::<BeforeDamage>(|event| event.cancel())
+                .subscribe::<BeforeDamage>(|event| {
+                    if event.victim() == 2 {
+                        event.cancel();
+                    }
+                })
                 .unwrap();
         }
         place(&mut f.session, 1, 0.0, 0);
@@ -1088,6 +1117,7 @@ fn lunge_acknowledges_only_accepted_damage() {
         }
 
         let before = f.session.health(2).unwrap().health;
+        let secondary_before = mixed.then(|| f.session.health(3).unwrap().health);
         assert!(f.server.is_ready(1));
         f.messages(now);
         let victim_id = f.players.get(2).unwrap().player_id;
@@ -1111,16 +1141,25 @@ fn lunge_acknowledges_only_accepted_damage() {
         .write(&mut payload);
         f.command(1, f.params.lunge, payload.as_bytes(), now + 0.1);
 
-        let count = |messages: &[(ConnectionId, Vec<u8>)]| {
-            messages.iter()
-                .filter(|(conn, message)| {
-                    *conn == 1
-                        && unpack(message).unwrap().0 == message_id(sl_game::damage::HITMARKER)
+        let sizes = |messages: &[(ConnectionId, Vec<u8>)]| {
+            messages
+                .iter()
+                .filter_map(|(conn, message)| {
+                    let (id, body) = unpack(message).unwrap();
+                    (*conn == 1 && id == message_id(sl_game::damage::HITMARKER))
+                        .then(|| *body.first().expect("hitmarker size"))
                 })
-                .count()
+                .collect::<Vec<u8>>()
         };
-        assert_eq!(count(&f.messages(now + 0.1)), expected);
-        assert_eq!(count(&f.messages(now + 0.2)), 0);
+        assert_eq!(
+            sizes(&f.messages(now + 0.1)),
+            expected_size.into_iter().collect::<Vec<_>>()
+        );
+        assert!(sizes(&f.messages(now + 0.2)).is_empty());
+        if let Some(before) = secondary_before {
+            assert!(f.session.health(3).unwrap().health < before);
+            assert_eq!(f.session.role(3).unwrap().role, role::CLASS_D);
+        }
         if reject {
             assert_eq!(f.session.health(2).unwrap().health, before);
             assert_eq!(f.session.role(2).unwrap().role, role::CLASS_D);
