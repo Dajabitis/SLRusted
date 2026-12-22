@@ -3275,10 +3275,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
     fn runtime_can_restart_repeatedly_without_retaining_hosts_or_tokens() {
         let _test_guard = TEST_RUNTIME_LOCK.lock().unwrap();
-        let (Some(dir), Some(nethost)) = (
-            std::env::var_os("SLFORGE_INPROCESS_DIR"),
+        let (Some(assembly), Some(nethost)) = (
+            std::env::var_os("SLFORGE_GAMEPLAY_HOST"),
             std::env::var_os("SLFORGE_NETHOST"),
         ) else {
             assert_ne!(
@@ -3289,23 +3290,30 @@ mod tests {
             eprintln!("skipped: configure the managed fixture");
             return;
         };
-        let dir = PathBuf::from(dir);
-        let plugin_dir = std::env::temp_dir().join(format!("slforge-empty-{}", std::process::id()));
-        std::fs::create_dir_all(&plugin_dir).unwrap();
+        let dir = std::env::temp_dir().join(format!("slforge-greenfield-empty-{}", std::process::id()));
+        let scope = || ManagedScope {
+            plugins: dir.join("plugins"),
+            configs: dir.join("configs"),
+            data: dir.join("data"),
+            dependencies: Vec::new(),
+            embedded_root: None,
+        };
+        for path in [scope().plugins, scope().configs, scope().data] {
+            std::fs::create_dir_all(path).unwrap();
+        }
         let settings = SlForgeSettings {
-            managed_backend: sl_config::slforge::ManagedBackend::Named,
             enabled: true,
-            mode: Default::default(),
-            host: dir.join("SLForge.InProcess.dll"),
+            host: assembly.into(),
             nethost: nethost.into(),
-            plugins: plugin_dir.clone(),
+            plugins: scope().plugins,
+            ..SlForgeSettings::default()
         };
         let mut server = MirrorServer::new(Default::default());
         for _ in 0..20 {
             let mut runtime =
-                Runtime::start(&settings, Vec::new(), &mut server).expect("runtime starts");
-            assert!(Runtime::start(&settings, Vec::new(), &mut server).is_none());
-            assert!(runtime.linked.is_some(), "legacy enabled means hybrid");
+                Runtime::start(&settings, vec![scope()], &mut server).expect("runtime starts");
+            assert!(Runtime::start(&settings, vec![scope()], &mut server).is_none());
+            assert!(runtime.linked.is_some(), "the default host mode is hybrid");
             assert!(
                 runtime
                     .service_ctx
@@ -3317,8 +3325,10 @@ mod tests {
                     .iter()
                     .any(|c| c.service_id == "slforge.example.counter")
             );
-            let weak = Arc::downgrade(runtime.host.as_ref().unwrap());
-            let token = TOKENS.with(|entries| entries.borrow()[0].id);
+            let weak = Arc::downgrade(&runtime.greenfield.as_ref().unwrap().callback_view());
+            let token = TOKENS.with(|entries| {
+                entries.borrow().iter().find(|entry| entry.context.kind() == TokenKind::Service).unwrap().id
+            });
             runtime.shutdown();
             runtime.shutdown();
             assert!(weak.upgrade().is_none());
@@ -3338,8 +3348,8 @@ mod tests {
             ..settings
         };
         let mut runtime =
-            Runtime::start(&managed_only, Vec::new(), &mut server).expect("managed-only startup");
-        assert!(runtime.host.as_ref().is_some_and(|host| host.is_active()));
+            Runtime::start(&managed_only, vec![scope()], &mut server).expect("managed-only startup");
+        assert!(runtime.greenfield.is_some());
         assert!(runtime.linked.is_none());
         assert!(
             runtime
@@ -3353,7 +3363,9 @@ mod tests {
         );
         runtime.shutdown_with_bus(server.plugin_events());
         assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
-        std::fs::remove_dir(plugin_dir).unwrap();
+        for path in [scope().plugins, scope().configs, scope().data, dir.clone()] {
+            std::fs::remove_dir(path).unwrap();
+        }
     }
 
     #[test]
