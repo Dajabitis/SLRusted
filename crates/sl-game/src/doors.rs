@@ -654,6 +654,8 @@ pub struct Doors {
     /// `InteractableCollider.Target` script and object name, and the verification point.
     /// `rebuild_collider_owners` resolves these onto the door they belong to.
     interact_colliders: HashMap<u32, Vec<InteractCollider>>,
+    /// `DoorVariant._serverDoorIdClock`.
+    door_id_clock: u32,
 }
 
 /// Result of applying the game's `BreakableDoor.ServerDamage` rules.
@@ -894,6 +896,7 @@ impl Doors {
             scp106_passable: HashMap::new(),
             colliders_by_door: HashMap::new(),
             interact_colliders: HashMap::new(),
+            door_id_clock: 0,
         }
     }
 
@@ -1253,6 +1256,41 @@ impl Doors {
     /// The room (prefab instance index) of a door object, for `RoomTPCommand`.
     pub fn set_room(&mut self, net_id: u32, room: usize) {
         self.rooms.insert(net_id, room);
+    }
+
+    /// Continues the numbering of the facility's doors (`apply_spawn_state`).
+    pub fn set_door_id_clock(&mut self, clock: u32) {
+        self.door_id_clock = clock;
+    }
+
+    /// `DoorVariant.Awake`: the next door id, wrapping 255 to 1.
+    pub(crate) fn next_door_id(&mut self) -> u8 {
+        self.door_id_clock = self.door_id_clock % 255 + 1;
+        self.door_id_clock as u8
+    }
+
+    /// Forgets a door added on its own, without links to others.
+    pub fn remove(&mut self, net_id: u32) {
+        self.doors.retain(|(id, _), _| *id != net_id);
+        self.checkpoints.retain(|(id, _), _| *id != net_id);
+        self.active_doors.retain(|(id, _)| *id != net_id);
+        self.remaining_health.retain(|(id, _), _| *id != net_id);
+        self.scheduled_unlocks.retain(|(id, _), _| *id != net_id);
+        self.colliders_by_door.retain(|(id, _), _| *id != net_id);
+        self.changed.retain(|id| *id != net_id);
+        self.colliders.remove(&net_id);
+        self.interact_colliders.remove(&net_id);
+        self.templates.remove(&net_id);
+        self.names.remove(&net_id);
+        self.rooms.remove(&net_id);
+        self.room_names.remove(&net_id);
+        self.object_paths.remove(&net_id);
+        self.scp106_passable.remove(&net_id);
+    }
+
+    /// [`Self::panel_motions`] of one door.
+    pub(crate) fn panel_motions_of(&self, net_id: u32) -> Option<Vec<(String, Vec3, Vec3)>> {
+        self.panel_motions().remove(&net_id)
     }
 
     /// `DoorVariant.RequesterLogSignature` uses the registered room enum when unnamed.

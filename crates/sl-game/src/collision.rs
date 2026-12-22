@@ -51,7 +51,10 @@ pub(crate) fn elevator_pit_group(net_id: u32) -> u32 {
 
 /// The animated motion of the collider at `path`, when a panel's hierarchy path is its ancestor.
 /// The longest matching path wins for nested transforms (a leaf inside an animated frame).
-fn panel_motion_for(panels: Option<&Vec<DoorPanelMotion>>, path: &str) -> (Vec<PanelMotion>, Vec3) {
+pub(crate) fn panel_motion_for(
+    panels: Option<&Vec<DoorPanelMotion>>,
+    path: &str,
+) -> (Vec<PanelMotion>, Vec3) {
     let Some(panels) = panels else {
         return (Vec::new(), [0.0; 3]);
     };

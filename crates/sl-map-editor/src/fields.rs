@@ -13,6 +13,8 @@ pub enum Kind {
     Enum(&'static [(&'static str, i32)]),
     /// `PrimitiveFlags`.
     Flags,
+    /// `DoorPermissionFlags`.
+    Permissions,
     Color,
     Text,
     Vector,
@@ -70,6 +72,13 @@ const INTERACTABLE: &[Field] = &[
     field("interaction_duration", Kind::Float, "0"),
     field("is_locked", Kind::Bool, "false"),
 ];
+const DOOR: &[Field] = &[
+    field("door_type", Kind::Enum(values::DOOR_TYPES), "Lcz"),
+    field("is_open", Kind::Bool, "false"),
+    field("is_locked", Kind::Bool, "false"),
+    field("required_permissions", Kind::Permissions, "None"),
+    field("require_all", Kind::Bool, "true"),
+];
 const TARGET: &[Field] = &[field(
     "target_type",
     Kind::Enum(values::TARGET_TYPES),
@@ -100,6 +109,7 @@ pub fn of(section: &str) -> &'static [Field] {
     match section {
         "primitives" => PRIMITIVE,
         "lights" => LIGHT,
+        "doors" => DOOR,
         "texts" => TEXT,
         "interactables" => INTERACTABLE,
         "shooting_targets" => TARGET,
@@ -142,7 +152,13 @@ impl Field {
     pub fn is_stepped(&self) -> bool {
         matches!(
             self.kind,
-            Kind::Float | Kind::Int | Kind::Bool | Kind::Enum(_) | Kind::Flags | Kind::Item
+            Kind::Float
+                | Kind::Int
+                | Kind::Bool
+                | Kind::Enum(_)
+                | Kind::Flags
+                | Kind::Permissions
+                | Kind::Item
         )
     }
 
@@ -171,9 +187,13 @@ impl Field {
                     .map_or(0, |items| items.entries().len())
                     .to_string(),
             ),
-            Kind::Enum(_) | Kind::Flags | Kind::Float | Kind::Int | Kind::Vector | Kind::Item => {
-                yellow(text)
-            }
+            Kind::Enum(_)
+            | Kind::Flags
+            | Kind::Permissions
+            | Kind::Float
+            | Kind::Int
+            | Kind::Vector
+            | Kind::Item => yellow(text),
         };
         format!("{}: {value}", self.name())
     }
@@ -217,6 +237,13 @@ impl Field {
                 cycle(&names, at)
             }
             Kind::Flags => cycle(&FLAGS, values::primitive_flags(text).map(usize::from)),
+            Kind::Permissions => {
+                let value = values::door_permissions(text).map(i32::from);
+                let names = values::DOOR_PERMISSIONS;
+                let at = names.iter().position(|(_, v)| Some(*v) == value);
+                let names: Vec<_> = names.iter().map(|(name, _)| *name).collect();
+                cycle(&names, at)
+            }
             Kind::Item => {
                 let names: Vec<_> = catalog.items.iter().map(String::as_str).collect();
                 let at = names.iter().position(|n| n.eq_ignore_ascii_case(text));
@@ -263,6 +290,13 @@ impl Field {
                     choices(&mut FLAGS.iter().enumerate().map(|(v, n)| format!("{n} = {v}")))
                 })?;
                 Yaml::plain(FLAGS[usize::from(flags)])
+            }
+            Kind::Permissions => {
+                let flags = values::door_permissions(&args.join(" ")).ok_or_else(|| {
+                    let names = values::DOOR_PERMISSIONS.iter();
+                    choices(&mut names.map(|(n, v)| format!("{n} = {v}")))
+                })?;
+                Yaml::plain(values::door_permissions_text(flags))
             }
             Kind::Item => {
                 let item = args

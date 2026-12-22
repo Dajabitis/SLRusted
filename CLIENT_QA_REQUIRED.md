@@ -15,6 +15,10 @@
    `PlayerSpawnpoint` with a role spawns that role there, facing its arrow.
 7. `mp objimport <model>`, then `mp create` it: the faces look outward and close without gaps, colours
    match the materials, and it is solid. Repeat with `solid`.
+8. `mp create Door`, then `mp modify doortype` through the types: each opens with its buttons and can be
+   walked through without rubber-banding. Repeat with `requiredpermissions Checkpoints`, with and
+   without the card, and drag one with `mp position grab`. Also walk through an opened garage door of
+   the facility.
 
 ## Alpha 5 PB1 · follow-up to 604e4f70 (17 December 2026)
 

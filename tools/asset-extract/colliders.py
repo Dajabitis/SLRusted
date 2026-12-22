@@ -7,8 +7,9 @@ Writes colliders.json:
                     indices (uint32), base64 little-endian
   terrains          TerrainCollider heightmaps: resolution, scale and heights (int16, base64)
   prefabs           by "room:<mapgen room key>", "connector:<prefab name>", "structure:<prefab
-                    name>" (the structure distributor's spawnables) and "elevator:<prefab name>"
-                    (elevator chambers): the colliders of the prefab, in prefab root space
+                    name>" (the structure distributor's spawnables), "elevator:<prefab name>"
+                    (elevator chambers) and "door:<asset id>" (door prefabs that can be spawned
+                    on their own; their root's scale is included): the colliders of the prefab, in prefab root space
 
 A collider has its layer, whether it is a trigger (Unity's queries hit triggers by default), the
 matrix from its GameObject to the prefab root (3x4, rows), its shape, and the path and source key
@@ -547,6 +548,25 @@ def extract_colliders(ex, schema: dict) -> dict:
         key = f"toy:{go.m_Name}"
         if key not in prefabs:
             prefabs[key] = collector.prefab(go)
+    # The doors a client can be told to spawn outside the generated facility.
+    door_script = "Interactables.Interobjects.DoorUtils.DoorVariant"
+    door_scripts = {door_script} | _subclasses(schema, door_script)
+    for _, obj, _ in ex.monobehaviours(ex.load("resources.assets"), {"Mirror.NetworkIdentity"}):
+        go = ex.game_object(obj)
+        if go is None:
+            continue
+        transform = _transform_of(go)
+        if transform is None or transform.m_Father.m_PathID:
+            continue
+        scripts = {
+            ex.script_name(reader)
+            for reader in (c.component.deref() for c in go.m_Component)
+            if reader.type.name == "MonoBehaviour"
+        }
+        if scripts & door_scripts:
+            asset_id = ex.typetree(obj, "Mirror.NetworkIdentity")["_assetId"]
+            if asset_id:
+                prefabs[f"door:{asset_id}"] = collector.prefab(go)
     primitive_meshes = _builtin_primitive_meshes(ex, collector)
     primitive_meshes.update(_authored_primitive_meshes(ex, collector, schema, primitive_meshes))
     return {
@@ -562,6 +582,16 @@ def extract_colliders(ex, schema: dict) -> dict:
         "failures": collector.failures,
         "empty_meshes": collector.empty_meshes,
     }
+
+
+def _subclasses(schema: dict, base: str) -> set[str]:
+    """Every behaviour class below `base`."""
+    found = {base}
+    while True:
+        more = {b["name"] for b in schema["behaviours"] if b.get("base") in found} - found
+        if not more:
+            return found - {base}
+        found |= more
 
 
 def _authored_primitive_meshes(ex, collector, schema: dict, known: dict) -> dict:

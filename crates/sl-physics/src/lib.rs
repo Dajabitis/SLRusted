@@ -1269,10 +1269,38 @@ impl PhysicsWorld {
         group: u32,
         owner: u32,
     ) -> Option<Vec<ColliderPlacement>> {
+        self.prefab_placements(data, key, owner, &Affine::IDENTITY, |_| (group, Vec::new()))
+    }
+
+    /// Adds a prefab's colliders, posed by `root`, as one body that itself stays at the origin.
+    /// `part` gives each its group and the motion of the panel it is on. Returns how many
+    /// colliders were placed.
+    pub fn add_prefab_body(
+        &mut self,
+        data: &data::ColliderFile,
+        key: &str,
+        id: u32,
+        owner: u32,
+        root: &Affine,
+        part: impl FnMut(&data::ColliderData) -> (u32, Vec<PanelMotion>),
+    ) -> usize {
+        let placements = self.prefab_placements(data, key, owner, root, part);
+        self.add_body_with_metadata(id, placements.unwrap_or_default())
+    }
+
+    fn prefab_placements(
+        &mut self,
+        data: &data::ColliderFile,
+        key: &str,
+        owner: u32,
+        root: &Affine,
+        mut part: impl FnMut(&data::ColliderData) -> (u32, Vec<PanelMotion>),
+    ) -> Option<Vec<ColliderPlacement>> {
         let colliders = data.prefabs.get(key)?;
         let mut out = Vec::new();
         for c in colliders {
-            let transform = Affine::from_rows(&c.matrix);
+            let (group, panel_motions) = part(c);
+            let transform = root.then(&Affine::from_rows(&c.matrix));
             let mut placement = match &c.shape {
                 data::ShapeData::Mesh { mesh, convex } => {
                     let index = self.shared_mesh(data, *mesh)?;
@@ -1293,6 +1321,8 @@ impl PhysicsWorld {
                 }
             };
             placement.material = c.material;
+            placement.panel_motions = panel_motions;
+            placement.path = c.path.clone();
             out.push(placement);
         }
         Some(out)

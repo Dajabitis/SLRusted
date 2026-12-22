@@ -26,6 +26,8 @@ const TOY_SAMPLE_STEPS: f64 = 4.0;
 pub struct Waypoints {
     /// (waypoint id, world position).
     list: Vec<(u8, [f32; 3])>,
+    /// How many of them the facility has; objects spawned later follow.
+    facility: usize,
     movable: Vec<Movable>,
     lockers: BTreeMap<u8, (LockerFrame, bool)>,
     /// `AdminToyWaypoint`s of spawned `WaypointToy`s.
@@ -239,11 +241,26 @@ impl Waypoints {
             .take(255 - FIRST_ID as usize)
             .enumerate()
             .map(|(i, (_, p))| (FIRST_ID + i as u8, p))
-            .collect();
+            .collect::<Vec<_>>();
         Self {
+            facility: list.len(),
             list,
             ..Self::default()
         }
+    }
+
+    /// Whether one more `NetIdWaypoint` gets an id no other waypoint holds.
+    pub fn can_add_net_id(&self) -> bool {
+        u8::try_from(usize::from(FIRST_ID) + self.list.len())
+            .is_ok_and(|id| id < 255 && !self.has(id))
+    }
+
+    /// `NetIdWaypoint.Update` with the objects spawned after the facility, by ascending net id.
+    pub(crate) fn set_added_net_ids(&mut self, positions: Vec<[f32; 3]>) {
+        self.list.truncate(self.facility);
+        let first = usize::from(FIRST_ID) + self.list.len();
+        let ids = (first..255).map(|id| id as u8);
+        self.list.extend(ids.zip(positions));
     }
 
     /// `WaypointBase.TryGetWaypoint`: whether the id resolves to a static, movable or toy anchor.

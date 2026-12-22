@@ -6,8 +6,9 @@ use sl_net::{ConnectionId, MirrorServer};
 
 use super::Session;
 use crate::admin_toys::PlacedToy;
+use crate::doors::Doors;
 use crate::geometry::Vec3;
-use sl_map_editor::{Catalog, Content, Look, MapEditor, RoomFrame, Spawned, Surface};
+use sl_map_editor::{Catalog, Content, Look, MapEditor, Pose, RoomFrame, Spawned, Surface};
 
 /// How far the tools look.
 const REACH: f32 = 100.0;
@@ -88,7 +89,7 @@ impl Session {
                     point: hit.point,
                     normal: hit.normal,
                     distance: hit.distance,
-                    toy: hit.group,
+                    toy: self.map_doors.of_group(hit.group).unwrap_or(hit.group),
                     room: self.rooms.room_at(hit.point, self.physics.as_ref()),
                 }),
         })
@@ -124,22 +125,33 @@ impl Session {
         &mut self,
         world: &mut World,
         server: &mut MirrorServer,
+        doors: &mut Doors,
         now: f64,
     ) -> Vec<String> {
         self.update_tool_guns(server, now);
         self.run_teleports(server, now);
+        self.move_map_doors(doors, world, server, now);
         let round_started = self.round_started();
         if self.map_editor.is_idle(round_started) {
             return Vec::new();
         }
         let work = self.map_editor().work(round_started, now);
         if !work.remove_toys.is_empty() {
-            self.destroy_placed_toys(&work.remove_toys, world, server, now);
+            let (gone, toys): (Vec<u32>, Vec<u32>) = work
+                .remove_toys
+                .iter()
+                .partition(|id| self.map_doors.contains(**id));
+            self.destroy_placed_toys(&toys, world, server, now);
+            self.destroy_map_doors(&gone, doors, world, server, now);
         }
         for &id in &work.remove_pickups {
             self.plugin_destroy_pickup(id, world, server, now);
         }
         for (id, to) in &work.moves {
+            if self.map_doors.contains(*id) {
+                self.aim_map_door(*id, *to);
+                continue;
+            }
             self.set_admin_toy_transform(
                 *id,
                 Some(to.position),
@@ -161,7 +173,7 @@ impl Session {
                     smoothing: p.smoothing,
                     is_static: p.is_static,
                 }),
-                Content::Pickup { .. } => None,
+                Content::Pickup { .. } | Content::Door(_) => None,
             })
             .collect();
         let mut toys = self
@@ -175,6 +187,15 @@ impl Session {
                     Some(Err(e)) => Spawned::Failed(e.to_string()),
                     None => Spawned::Nothing,
                 },
+                Content::Door(door) => {
+                    let pose = Pose {
+                        position: p.position,
+                        rotation: p.rotation,
+                        scale: p.scale,
+                    };
+                    self.spawn_map_door(door, &pose, doors, world, server, now)
+                        .map_or_else(Spawned::Failed, Spawned::Toy)
+                }
                 Content::Pickup {
                     item,
                     chance,

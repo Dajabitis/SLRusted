@@ -83,7 +83,7 @@ pub fn of(body: &Body, frames: &[Transform], scale: Vec3, catalog: &Catalog) -> 
                 let (position, rotation) = arrow(at, 0.6);
                 mark(CUBE, color, VISIBLE, position, rotation, [0.1, 0.1, 1.0]);
             }
-            Body::Object(Content::Pickup { .. }) | Body::Schematic(_) => {}
+            Body::Object(Content::Pickup { .. } | Content::Door(_)) | Body::Schematic(_) => {}
         }
     }
     out

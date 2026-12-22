@@ -225,6 +225,11 @@ HUD canvas and settings are sent, and nothing happens without `FacilityManagemen
 on the release server spawned at a map's spawnpoint and was moved by its teleport. The full
 workspace suite was not run for this change. Nothing of the editor, including the HUD's look, has been seen in the original client yet.
 
+Doors (23 December 2026): `tests/map_editor_doors.rs` runs every door type through `Session` with the
+extracted prefabs: closed blocks, open lets through, deleting removes it, permissions, lock, moving,
+scaling and the `NetIdWaypoint` numbering. `door_panels_register_once_and_never_duplicate_as_static`
+still fails, as before this change. Not yet seen in the original client.
+
 ## Central Server auth against the installed 15.0 build · 22 December 2026
 
 Offline only: no request to the official Central Server was made. Source review of the

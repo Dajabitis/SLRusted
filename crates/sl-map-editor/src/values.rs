@@ -32,6 +32,45 @@ pub const LIGHT_SHAPES: &[(&str, i32)] = &[("Cone", 0), ("Pyramid", 1), ("Box", 
 /// ProjectMER's `TargetType`.
 pub const TARGET_TYPES: &[(&str, i32)] = &[("Sport", 0), ("ClassD", 1), ("Binary", 2)];
 
+/// ProjectMER's `DoorType`, each value once.
+pub const DOOR_TYPES: &[(&str, i32)] = &[
+    ("Lcz", 0),
+    ("Hcz", 1),
+    ("Ez", 2),
+    ("Bulkdoor", 3),
+    ("Gate", 4),
+    ("SzExteriorDouble", 5),
+    ("SzExteriorSingle", 6),
+    ("SzInteriorSingle", 7),
+    ("GarageWhite", 8),
+    ("GarageWhiteTall", 9),
+    ("GarageYellow", 10),
+    ("Prison", 11),
+];
+/// Its second names.
+const DOOR_ALIASES: &[(&str, i32)] = &[
+    ("LightContainmentDoor", 0),
+    ("HeavyContainmentDoor", 1),
+    ("EntranceDoor", 2),
+    ("HeavyBulkDoor", 3),
+];
+/// `DoorPermissionFlags`.
+pub const DOOR_PERMISSIONS: &[(&str, i32)] = &[
+    ("None", 0),
+    ("Checkpoints", 1),
+    ("ExitGates", 2),
+    ("Intercom", 4),
+    ("AlphaWarhead", 8),
+    ("ContainmentLevelOne", 16),
+    ("ContainmentLevelTwo", 32),
+    ("ContainmentLevelThree", 64),
+    ("ArmoryLevelOne", 128),
+    ("ArmoryLevelTwo", 256),
+    ("ArmoryLevelThree", 512),
+    ("ScpOverride", 1024),
+    ("All", 2047),
+];
+
 /// `Color.magenta * 3`, what ProjectMER shows for an unreadable color.
 pub const BAD_COLOR: [f32; 4] = [3.0, 0.0, 3.0, 3.0];
 
@@ -55,6 +94,44 @@ pub fn primitive_flags(text: &str) -> Option<u8> {
     text.split(',').try_fold(0, |flags, name| {
         Some(flags | enum_value(name, &[("None", 0), ("Collidable", 1), ("Visible", 2)])? as u8)
     })
+}
+
+pub fn door_type(text: &str) -> Option<i32> {
+    enum_value(text, DOOR_TYPES).or_else(|| enum_value(text, DOOR_ALIASES))
+}
+
+/// `DoorPermissionFlags`: a number or names separated by commas or spaces.
+pub fn door_permissions(text: &str) -> Option<u16> {
+    if let Ok(value) = text.trim().parse::<u16>() {
+        return (value <= 2047).then_some(value);
+    }
+    let mut names = text
+        .split([',', ' '])
+        .filter(|name| !name.is_empty())
+        .peekable();
+    names.peek()?;
+    names.try_fold(0, |flags, name| {
+        let (_, value) = DOOR_PERMISSIONS
+            .iter()
+            .find(|(known, _)| known.eq_ignore_ascii_case(name))?;
+        Some(flags | *value as u16)
+    })
+}
+
+/// `DoorPermissionFlags.ToString`.
+pub fn door_permissions_text(flags: u16) -> String {
+    let whole = DOOR_PERMISSIONS
+        .iter()
+        .find(|(_, value)| *value == i32::from(flags));
+    if let Some((name, _)) = whole {
+        return (*name).to_owned();
+    }
+    let names: Vec<_> = DOOR_PERMISSIONS
+        .iter()
+        .filter(|(_, value)| value.count_ones() == 1 && i32::from(flags) & value != 0)
+        .map(|(name, _)| *name)
+        .collect();
+    names.join(", ")
 }
 
 pub fn number(text: &str) -> Option<f32> {

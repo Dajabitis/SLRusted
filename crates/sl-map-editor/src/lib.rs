@@ -119,6 +119,20 @@ pub enum Content {
         chance: f32,
         locked: bool,
     },
+    Door(DoorSpec),
+}
+
+/// A door as a map describes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DoorSpec {
+    /// ProjectMER's `DoorType`, 0 to 11.
+    pub kind: i32,
+    pub open: bool,
+    pub locked: bool,
+    /// `DoorPermissionFlags`.
+    pub permissions: u16,
+    /// Every permission is needed, not just one.
+    pub require_all: bool,
 }
 
 /// One object to spawn, in world space.

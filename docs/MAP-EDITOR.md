@@ -47,7 +47,7 @@ Requires `FacilityManagement`.
 | `mp delete [id]` | Deletes the object you look at, or by ID |
 | `mp save <map>` | Merges created objects into a map file and reloads it |
 
-Objects: `Primitive`, `Light`, `ItemSpawnpoint`, `PlayerSpawnpoint`, `Capybara`, `Text`,
+Objects: `Primitive`, `Light`, `Door`, `ItemSpawnpoint`, `PlayerSpawnpoint`, `Capybara`, `Text`,
 `ShootingTarget`, `Teleport`, `Interactable`, `Waypoint`. An object is aimed at by its collider or
 its indicator; new objects always have one.
 
@@ -56,6 +56,14 @@ A primitive's `primitive_type` is one of `Sphere`, `Capsule`, `Cylinder`, `Cube`
 triangles are seen from one side; the solid ones are closed. `Triangle90` hangs down and to the left
 of its pivot. Collision of the cone and triangles needs a `colliders.json` extracted with the
 current `tools/asset-extract`.
+
+A door's `door_type` is one of `Lcz`, `Hcz`, `Ez`, `Bulkdoor`, `Gate`, `SzExteriorDouble`,
+`SzExteriorSingle`, `SzInteriorSingle`, `GarageWhite`, `GarageWhiteTall`, `GarageYellow` and `Prison`.
+`required_permissions` takes names or a number (`mp modify requiredpermissions Checkpoints ExitGates`);
+with any set, `Lcz`, `Ez` and `Gate` get their keycard readers. A `Gate` without permissions has no
+buttons, so it opens only by command, by `is_open` or by SCPs that pry it. Scale 1 is the model's own
+size, which for gates is larger than in the facility (about 0.586). Doors need `colliders.json` and
+`identities.json` extracted with the current `tools/asset-extract`.
 
 ## Importing models
 
@@ -90,10 +98,12 @@ Using the gun and its keys requires `FacilityManagement`, whoever picked it up.
 
 ## Differences from ProjectMER
 
-- **Not supported yet**: doors, workstations, lockers, SCP-079
+- **Not supported yet**: workstations, lockers, SCP-079
   cameras, generators, Tesla gates, mirror and game prefabs, player blockers, culling, triggers,
   clutter, audio, animations, light flicker and block actions. `mp load` lists what it left out, and `mp save` keeps those
   sections of the file.
+- Doors in schematics use every door type and the keycard variants, like doors in maps. ProjectMER
+  makes plain ones and turns the newer types into `Ez`. A moved door keeps its state.
 - Toys have no parent: each gets its world pose. A rotated block under a non-uniformly scaled
   parent is placed correctly but not sheared.
 - Teleports react to a player's body approximated by a rounded upright line, checked every tick.
@@ -107,6 +117,7 @@ Using the gun and its keys requires `FacilityManagement`, whoever picked it up.
 `crates/sl-map-editor` holds formats, hierarchy and state and knows nothing about the game. In
 `crates/sl-game`, `session/map_editor.rs` connects rooms, commands, teleports and spawning,
 `session/tool_gun.rs` the gun, its settings and HUD, and
+`session/map_doors.rs` the doors, and
 `admin_toys/placed.rs` spawns and removes toys in batches.
 At most 128 objects are placed, 128 removed and 256 moved per tick. Editing moves an object's toys
 when only its place changed and respawns them otherwise.

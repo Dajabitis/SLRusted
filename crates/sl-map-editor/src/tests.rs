@@ -93,7 +93,7 @@ fn settle(editor: &mut MapEditor, next: &mut u32) -> (Vec<Placement>, Vec<u32>) 
             .map(|p| {
                 *next += 1;
                 match p.content {
-                    Content::Toy(_) => Spawned::Toy(*next),
+                    Content::Toy(_) | Content::Door(_) => Spawned::Toy(*next),
                     Content::Pickup { .. } => Spawned::Pickup(*next),
                 }
             })
@@ -118,13 +118,13 @@ fn a_map_spawns_in_every_matching_room_and_unloads() {
          primitives:\n  p:\n    room: Entrance_Endroom_EzChef\n    index: 0\n\
          \x20 surface:\n    position: (1, 2, 3)\n    room: Surface_Undefined_Outside\n\
          \x20 gone:\n    room: Entrance_Curve_Unnamed\n\
-         doors:\n  d:\n    room: Surface_Undefined_Outside\n",
+         lockers:\n  d:\n    room: Surface_Undefined_Outside\n",
     );
     let mut editor = open(&folder);
     assert_eq!(editor.library.schematic_names(), ["Box"]);
     let reply = editor.load("test").unwrap();
     assert!(reply.contains("4 objects"), "{reply}");
-    assert!(reply.contains("doors x1"), "{reply}");
+    assert!(reply.contains("lockers x1"), "{reply}");
     assert!(reply.contains("1 objects have no matching room"), "{reply}");
 
     let mut next = 0;
@@ -151,7 +151,7 @@ fn a_map_spawns_in_every_matching_room_and_unloads() {
 fn created_objects_save_merge_and_keep_unknown_sections() {
     let folder = Folder::new();
     folder.write("Schematics/Box/Box.json", CUBE);
-    folder.write("Maps/base.yml", "doors:\n  d:\n    door_type: Hcz\n");
+    folder.write("Maps/base.yml", "lockers:\n  d:\n    locker_type: Misc\n");
     let mut editor = open(&folder);
     let mut next = 0;
     // 3 units along world X from a room turned by 90 degrees.
@@ -182,8 +182,8 @@ fn created_objects_save_merge_and_keep_unknown_sections() {
         Some("(0.000, 0.000, 3.000)")
     );
     assert_eq!(entry.get("index").unwrap().text(), Some("0"));
-    let door = saved.get("doors").unwrap().get("d").unwrap();
-    assert_eq!(door.get("door_type").unwrap().text(), Some("Hcz"));
+    let door = saved.get("lockers").unwrap().get("d").unwrap();
+    assert_eq!(door.get("locker_type").unwrap().text(), Some("Misc"));
 
     let (placed, removed) = settle(&mut editor, &mut next);
     assert_eq!(
@@ -306,6 +306,47 @@ fn moving_keeps_the_toy_and_recoloring_replaces_it() {
     editor.modify(ME, &["color", "blue"]).unwrap();
     let (placed, removed) = settle(&mut editor, &mut next);
     assert_eq!((placed.len(), removed), (1, vec![1]));
+}
+
+#[test]
+fn a_door_moves_as_one_object_and_respawns_when_it_changes() {
+    let folder = Folder::new();
+    let mut editor = open(&folder);
+    let mut next = 0;
+    let id = created(&mut editor, "Door", [0.0; 3]);
+    let (placed, _) = settle(&mut editor, &mut next);
+    assert!(matches!(placed[0].content, Content::Door(door) if door.kind == 0));
+    assert_eq!(editor.owner_of(1), Some(id.as_str()));
+
+    editor
+        .transform(ME, TransformPart::Position, Some(([1.0, 0.0, 0.0], true)))
+        .unwrap();
+    let work = editor.work(false, 0.0);
+    assert_eq!((work.moves.len(), work.remove_toys.len()), (1, 0));
+    editor.finish(work, Vec::new());
+
+    editor.modify(ME, &["doortype", "gate"]).unwrap();
+    editor
+        .modify(ME, &["requiredperm", "exitgates", "checkpoints"])
+        .unwrap();
+    assert_eq!(
+        property(&editor, &id, "required_permissions").as_deref(),
+        Some("Checkpoints, ExitGates")
+    );
+    let (placed, removed) = settle(&mut editor, &mut next);
+    assert_eq!(removed, vec![1]);
+    assert!(matches!(
+        placed[..],
+        [Placement {
+            content: Content::Door(DoorSpec {
+                kind: 4,
+                permissions: 3,
+                ..
+            }),
+            ..
+        }]
+    ));
+    assert!(editor.modify(ME, &["requiredperm", "cheese"]).is_err());
 }
 
 #[test]

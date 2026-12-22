@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::transform::Transform;
 use super::values::{self, BAD_COLOR};
-use super::{Content, Placement};
+use super::{Content, DoorSpec, Placement};
 use crate::math::Vec3;
 use crate::placed::PlacedKind;
 
@@ -63,6 +63,7 @@ mod block {
     pub const TEXT: i32 = 8;
     pub const INTERACTABLE: i32 = 9;
     pub const WAYPOINT: i32 = 10;
+    pub const DOOR: i32 = 30;
     pub const SHOOTING_TARGET: i32 = 32;
     pub const CAPYBARA: i32 = 34;
 
@@ -72,7 +73,6 @@ mod block {
             5 => "Schematic",
             6 => "Teleport",
             7 => "Locker",
-            30 => "Door",
             31 => "Camera",
             33 => "PlayerSpawnPoint",
             35 => "PlayerBlocker",
@@ -238,6 +238,21 @@ impl Block {
                     locked: p.0.is_some_and(|p| p.contains_key("Locked")),
                 }));
             }
+            block::DOOR => {
+                return Some(Some(Content::Door(DoorSpec {
+                    kind: p
+                        .text("DoorType")
+                        .and_then(|text| values::door_type(&text))
+                        .unwrap_or(0),
+                    open: p.boolean("IsOpen").unwrap_or(false),
+                    locked: p.boolean("IsLocked").unwrap_or(false),
+                    permissions: p
+                        .text("RequiredPermissions")
+                        .and_then(|text| values::door_permissions(&text))
+                        .unwrap_or(0),
+                    require_all: p.boolean("RequireAll").unwrap_or(true),
+                })));
+            }
             block::TEXT => {
                 let size = p.0.and_then(|p| p.get("DisplaySize"));
                 let axis = |key: &str| {
@@ -283,8 +298,10 @@ mod tests {
              "Properties":{"PrimitiveType":3,"Color":"510:0:0:1","PrimitiveFlags":2,"Static":true}},
             {"Name":"old","ObjectId":3,"ParentId":100,"Scale":{"x":-1,"y":1,"z":1},"BlockType":1,
              "Properties":{"PrimitiveType":"Quad","Color":"00FF00FF"}},
-            {"Name":"door","ObjectId":4,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":30,
+            {"Name":"locker","ObjectId":4,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":7,
              "Properties":{}},
+            {"Name":"door","ObjectId":7,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":30,
+             "Properties":{"DoorType":4,"IsLocked":true,"RequiredPermissions":2}},
             {"Name":"text","ObjectId":5,"ParentId":4,"Scale":{"x":1,"y":1,"z":1},"BlockType":8,
              "Properties":{"Text":"hi","DisplaySize":{"x":10,"y":2.5}}},
             {"Name":"item","ObjectId":6,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":3,
@@ -299,8 +316,16 @@ mod tests {
         let root = Transform::new([10.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
         let (mut out, mut skipped) = (Vec::new(), BTreeMap::new());
         schematic.place(root, &mut out, &mut skipped);
-        assert_eq!(skipped, BTreeMap::from([("Door", 1)]));
-        assert_eq!(out.len(), 4);
+        assert_eq!(skipped, BTreeMap::from([("Locker", 1)]));
+        assert_eq!(out.len(), 5);
+        assert!(out.iter().any(|p| p.content
+            == Content::Door(DoorSpec {
+                kind: 4,
+                open: false,
+                locked: true,
+                permissions: 2,
+                require_all: true
+            })));
         let toy = |pick: fn(&PlacedKind) -> bool| {
             out.iter()
                 .find(|p| matches!(&p.content, Content::Toy(k) if pick(k)))

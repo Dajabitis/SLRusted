@@ -986,6 +986,23 @@ impl World {
         self.players.retain(|_, id| *id != net_id);
     }
 
+    /// `NetworkServer.UnSpawn` and `Spawn` of the same object: its observers build it anew.
+    pub fn respawn(&mut self, server: &mut MirrorServer, net_id: u32, now: f64) {
+        let Some(object) = self.objects.get_mut(&net_id) else {
+            return;
+        };
+        let observers = std::mem::take(&mut object.observers);
+        for &conn in &observers {
+            let writer = &mut self.control_writer;
+            writer.clear();
+            Message::ObjectDestroy { net_id }.encode_into(writer);
+            server.send_packed(conn, writer.as_bytes(), RELIABLE, now);
+        }
+        for conn in observers {
+            self.add_observer(server, net_id, conn, now, None);
+        }
+    }
+
     /// `OnTransportDisconnected` → `DestroyPlayerForConnection`: owned objects are destroyed and
     /// the connection stops observing.
     pub fn on_disconnected(&mut self, server: &mut MirrorServer, conn: ConnectionId, now: f64) {

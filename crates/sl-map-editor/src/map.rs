@@ -2,14 +2,15 @@
 
 use super::values;
 use super::yaml::Yaml;
-use super::{Content, TEXT_SIZE, target};
+use super::{Content, DoorSpec, TEXT_SIZE, target};
 use crate::math::Vec3;
 use crate::placed::PlacedKind;
 
 /// The sections this server spawns, in ProjectMER's spawn order.
-pub const SECTIONS: [&str; 11] = [
+pub const SECTIONS: [&str; 12] = [
     "primitives",
     "lights",
+    "doors",
     "item_spawnpoints",
     "player_spawnpoints",
     "capybaras",
@@ -22,9 +23,10 @@ pub const SECTIONS: [&str; 11] = [
 ];
 
 /// The section and default properties of an object type `mp create` accepts.
-pub const CREATABLE: [(&str, &str); 10] = [
+pub const CREATABLE: [(&str, &str); 11] = [
     ("Primitive", "primitives"),
     ("Light", "lights"),
+    ("Door", "doors"),
     ("ItemSpawnpoint", "item_spawnpoints"),
     ("PlayerSpawnpoint", "player_spawnpoints"),
     ("Capybara", "capybaras"),
@@ -138,6 +140,16 @@ pub fn object(section: &str, entry: &Yaml) -> Result<(Anchor, Body), String> {
             priority: 0.0,
             visualize: true,
         },
+        "doors" => {
+            let door = DoorSpec {
+                kind: read!("door_type", values::door_type, 0),
+                open: read!("is_open", values::boolean, false),
+                locked: read!("is_locked", values::boolean, false),
+                permissions: read!("required_permissions", values::door_permissions, 0),
+                require_all: read!("require_all", values::boolean, true),
+            };
+            return Ok((anchor, Body::Object(Content::Door(door))));
+        }
         "item_spawnpoints" => {
             let mut items = Vec::new();
             for (item, weight) in entry.get("items").map(Yaml::entries).unwrap_or_default() {
@@ -239,6 +251,41 @@ mod tests {
         assert!(object("schematics", &Yaml::default()).is_err());
         let bad = Yaml::parse("position: (1, x, 2)\n").unwrap();
         assert!(object("texts", &bad).unwrap_err().contains("position"));
+    }
+
+    #[test]
+    fn doors_read_types_locks_and_permissions() {
+        let entry = Yaml::parse(
+            "door_type: HeavyBulkDoor\nis_open: true\nis_locked: true\n\
+             required_permissions: Checkpoints, ArmoryLevelOne\nrequire_all: false\n",
+        )
+        .unwrap();
+        let door = |entry: &Yaml| match object("doors", entry).unwrap().1 {
+            Body::Object(Content::Door(door)) => door,
+            other => panic!("{other:?}"),
+        };
+        let read = door(&entry);
+        assert_eq!((read.kind, read.open, read.locked), (3, true, true));
+        assert_eq!((read.permissions, read.require_all), (129, false));
+        assert_eq!(
+            values::door_permissions_text(129),
+            "Checkpoints, ArmoryLevelOne"
+        );
+        let plain = door(&Yaml::default());
+        assert_eq!(
+            (plain.kind, plain.permissions, plain.require_all),
+            (0, 0, true)
+        );
+        for bad in [
+            "door_type: Barn",
+            "required_permissions: Cheese",
+            "required_permissions: 4096",
+        ] {
+            assert!(
+                object("doors", &Yaml::parse(bad).unwrap()).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

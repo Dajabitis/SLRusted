@@ -288,6 +288,7 @@ mod hitreg;
 pub mod intercom;
 mod jailbird;
 pub mod landline;
+mod map_doors;
 mod map_editor;
 mod tool_gun;
 mod marshmallow;
@@ -904,6 +905,7 @@ pub struct Session {
     /// The facility's rooms by grid cell, and each player's last known zone.
     pub(crate) rooms: crate::zones::Rooms,
     map_editor: sl_map_editor::MapEditor,
+    map_doors: map_doors::MapDoors,
     tool_guns: tool_gun::ToolGuns,
     /// Per-player `MovementTracer` rings for backtracker bounds.
     backtrack_tracers: HashMap<ConnectionId, MovementTracerRing>,
@@ -1165,6 +1167,7 @@ impl Session {
             warhead_events: Vec::new(),
             rooms: crate::zones::Rooms::default(),
             map_editor: Default::default(),
+            map_doors: Default::default(),
             tool_guns: Default::default(),
             backtrack_tracers: HashMap::new(),
             antiwallclip_offsets: HashMap::new(),
@@ -3861,6 +3864,7 @@ impl Session {
         templates: &sl_proto::Templates,
         scp079_map_count: Option<u16>,
     ) -> (usize, Vec<String>) {
+        self.map_doors.load(templates);
         self.admin_toys.set_camera_map_count(scp079_map_count);
         self.admin_toys.load(templates)
     }

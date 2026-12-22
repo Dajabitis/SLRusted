@@ -1,5 +1,10 @@
 # Changelog
 
+## Doors in the map editor, garage doors · unpublished, 2026-12-23
+
+- `mp create Door`, `doors` in maps and door blocks in schematics: all twelve of ProjectMER's door types with permissions, lock and initial state. They block, open, break and can be moved and resized. Requires extracting `colliders.json` again.
+- Garage doors stop blocking players once open. They have no animation clip, so the server did not know their panels move; the extractor now takes the motion from the game's roller settings. Requires extracting `identities.json` again. Neither is confirmed in the original client yet.
+
 ## Editor HUD position and Remote Admin members · unpublished, 2026-12-22
 
 - The map editor HUD fills the screen again: its card sits below the noclip hints and its status line at the bottom, instead of everything at the top edge. Not yet confirmed in the original client.

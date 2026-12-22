@@ -1761,6 +1761,7 @@ fn build_round(
     let mut warhead_objects = Vec::new();
     let mut facility_objects = Vec::new();
     let mut doors = Doors::new(schema.clone());
+    doors.set_door_id_clock(door_id_clock);
     // (prefab instance, identity path) -> net id, for the door panels of the collision world.
     let mut owners: HashMap<(usize, String), u32> = HashMap::new();
     // (prefab instance, identity path) -> every spawn of that identity; a prefab can hold two
@@ -4730,7 +4731,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             ) {
                 log(l);
             }
-            for message in session.update_map_editor(&mut world, &mut driver.mirror, now) {
+            for message in session.update_map_editor(&mut world, &mut driver.mirror, &mut doors, now) {
                 log(message);
             }
             for pass in 0..2 {

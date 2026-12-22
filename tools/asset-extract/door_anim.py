@@ -597,6 +597,81 @@ def _find_go(anim_go, path):
     return cur
 
 
+ROLLER_DRIVER = "Interactables.Interobjects.DoorUtils.RollerDoorDriver"
+
+
+def _roller_animation(ex, owner, tree, driver, root_go) -> dict | None:
+    """`RollerDoorDriver`: a garage door whose segments follow a track up and back under the
+    ceiling. It has no clips; the endpoints are those of `UpdateSegment` at state 0 and 1. Like the
+    clips' panels, a segment travels straight between them, and it keeps its authored rotation."""
+    source = ex.typetree(driver, ROLLER_DRIVER)
+
+    def place(ref):
+        go = ex.pptr(driver, ref).deref().read().m_GameObject.read()
+        pose = _pose_relative(go, root_go)
+        return _path_to(go, root_go), [pose[i][3] for i in range(3)] if pose else None
+
+    places = [place(ref) for ref in source["_segments"]]
+    marks = [
+        place(source[field])[1]
+        for field in ("_bottomRefPoint", "_startTurnRefPoint", "_finishTurnRefPoint", "_endpointRefPoint")
+    ]
+    if not places or any(path is None or at is None for path, at in places) or None in marks:
+        return None
+    bottom, start, finish, end = marks
+
+    def lerp(a, b, t):
+        return [x + (y - x) * t for x, y in zip(a, b)]
+
+    def angle(a, b):
+        lengths = math.hypot(*a) * math.hypot(*b)
+        return math.acos(max(-1.0, min(1.0, sum(x * y for x, y in zip(a, b)) / lengths)))
+
+    # `RefreshCache`
+    center = [finish[0], start[1], finish[2]]
+    out, up = ([m[k] - center[k] for k in range(3)] for m in (start, finish))
+    arc = math.pi * math.hypot(*out) / 2.0
+    rise = abs(bottom[1] - start[1])
+    back = math.hypot(finish[0] - end[0], finish[2] - end[2])
+    turn_start = rise / (arc + rise + back)
+    turn_end = turn_start + arc / (arc + rise + back)
+
+    # `GetDefaultSegmentStateNormalized`
+    def offset(at):
+        if at[1] < start[1] or arc == 0.0:
+            return (at[1] - bottom[1]) / (start[1] - bottom[1]) * turn_start
+        turned = angle(out, [at[k] - center[k] for k in range(3)]) / angle(out, up)
+        return turn_start + (turn_end - turn_start) * max(0.0, min(1.0, turned))
+
+    # `UpdateSegment`
+    def position(state):
+        # The tall door only goes up: its other reference points are the same one.
+        if state < turn_start or arc == 0.0:
+            return lerp(bottom, start, state / turn_start)
+        if state > turn_end:
+            return lerp(finish, end, (state - turn_end) / (1.0 - turn_end))
+        t = (state - turn_start) / (turn_end - turn_start)
+        whole = angle(out, up)
+        a, b = math.sin((1.0 - t) * whole) / math.sin(whole), math.sin(t * whole) / math.sin(whole)
+        return [center[k] + out[k] * a + up[k] * b for k in range(3)]
+
+    offsets = [offset(at) for _, at in places]
+    travel = 1.0 - offsets[-1]
+    panels = []
+    for (path, _), at in zip(places, offsets):
+        closed, opened = position(at), position(at + travel)
+        panels.append({"path": path, "delta": [o - c for o, c in zip(opened, closed)]})
+    timing = source["_openCloseTiming"]
+    return {
+        "open_time": timing["<ToggleOnDuration>k__BackingField"],
+        "close_time": timing["<ToggleOffDuration>k__BackingField"],
+        "open_reverse": False,
+        "close_reverse": False,
+        "panels": panels,
+        "state": _state_panels(ex, owner, tree, root_go, panels),
+    }
+
+
 def door_animation(
     ex,
     owner,
@@ -620,6 +695,8 @@ def door_animation(
             # (AnimatorDoorDriver) finds its Animator with GetComponent on the
             # same GameObject.
             driver = ex.pptr(owner, tree["_mainDriver"]).deref()
+            if ex.script_name(driver) == ROLLER_DRIVER:
+                return _roller_animation(ex, owner, tree, driver, root_go)
             if ex.script_name(driver) != "Interactables.Interobjects.DoorUtils.AnimatorDoorDriver":
                 return None
             driver_go = ex.game_object(driver)

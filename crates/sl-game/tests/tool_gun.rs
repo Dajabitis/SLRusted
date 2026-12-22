@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
 use sl_admin::permissions::perm;
+use sl_game::doors::Doors;
 use sl_game::firearms::{AUTOSYNC_MESSAGE, read_autosync, write_autosync};
 use sl_game::fpc::{SyncData, write_player_id};
 use sl_game::inventory::{Inventories, ItemData, item};
@@ -29,6 +30,7 @@ struct Game {
     players: Players,
     world: World,
     server: MirrorServer,
+    doors: Doors,
     now: f64,
     folder: std::path::PathBuf,
 }
@@ -79,12 +81,13 @@ fn game() -> Option<Game> {
         PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
     let mut session = Session::new(
         SessionConfig::default(),
-        schema,
+        schema.clone(),
         RoleSpawnpoints::new(&roles, &sl_mapgen::Facility::default(), &mut rng),
         Waypoints::from_net_ids(vec![(100, [0.0; 3])]),
         None,
         20,
     );
+    let doors = Doors::new(schema);
     session.set_inventories(Inventories::new(items));
     session.set_admin_toy_templates(&templates, Some(0));
     let folder = std::env::temp_dir().join(format!("sl-tool-gun-{}", std::process::id()));
@@ -114,6 +117,7 @@ fn game() -> Option<Game> {
         players,
         world,
         server,
+        doors,
         now: 0.0,
         folder,
     })
@@ -144,7 +148,7 @@ impl Game {
             let ready = [(ME, "ID_Offline_1".to_owned())];
             let (session, world, server) = (&mut self.session, &mut self.world, &mut self.server);
             session.update(&self.players, world, server, &ready, self.now);
-            let said = session.update_map_editor(world, server, self.now);
+            let said = session.update_map_editor(world, server, &mut self.doors, self.now);
             assert!(said.is_empty(), "{said:?}");
             server.broadcast(self.now, |_| vec![]);
             while let Some(t) = server.poll_transmit() {
