@@ -9943,20 +9943,37 @@ impl Session {
     pub fn deal_damage(
         &mut self,
         victim: ConnectionId,
-        mut handler: DamageHandler,
+        handler: DamageHandler,
         attacker: Option<ConnectionId>,
         players: &Players,
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
     ) -> (Outcome, f32) {
+        let (outcome, damage, _) =
+            self.deal_damage_with_acceptance(victim, handler, attacker, players, world, server, now);
+        (outcome, damage)
+    }
+
+    /// Also returns whether damage or the resulting kill was accepted.
+    #[allow(clippy::too_many_arguments)]
+    fn deal_damage_with_acceptance(
+        &mut self,
+        victim: ConnectionId,
+        mut handler: DamageHandler,
+        attacker: Option<ConnectionId>,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> (Outcome, f32, bool) {
         // PlayerStats.DealDamage: god mode takes nothing.
         let god_mode = self.has_admin_flag(victim, admin::admin_flag::GOD_MODE);
         if god_mode {
-            return (Outcome::Nothing, 0.0);
+            return (Outcome::Nothing, 0.0, false);
         }
         let Some(mut stats) = self.health.get(&victim).cloned() else {
-            return (Outcome::Nothing, 0.0);
+            return (Outcome::Nothing, 0.0, false);
         };
         // `PitDeath.GetDamageModifier` cancels ordinary fall damage while pending.
         if matches!(
@@ -9969,7 +9986,7 @@ impl Session {
             .effects
             .active(victim, Status::PitDeath, self.simulation_now)
         {
-            return (Outcome::Nothing, 0.0);
+            return (Outcome::Nothing, 0.0, false);
         }
         // `StandardDamageHandler.ApplyDamage` applies PitDeath's kill before effect modifiers.
         let pit_kill = handler.damage == crate::damage::KILL
@@ -9997,12 +10014,12 @@ impl Session {
             if protected_shooter {
                 // `AttackerDamageHandler.DisableSpawnProtect` zeroes the damage before the
                 // victim's damage modifiers run, so no `SpawnProtected` pulse is sent.
-                return (Outcome::Nothing, 0.0);
+                return (Outcome::Nothing, 0.0, false);
             }
             if protected_victim {
                 // The 15.0 `DealDamage` gate returns before `ApplyDamage`, so the
                 // `SpawnProtected` modifier (and its pulse) never runs.
-                return (Outcome::Nothing, 0.0);
+                return (Outcome::Nothing, 0.0, false);
             }
         }
         // IDamageHandlerProcessingRole (Scp3114DamageProcessor) runs before ApplyDamage.
@@ -10113,7 +10130,7 @@ impl Session {
             }
             bus.dispatch(&mut event);
             if sl_plugin_api::Cancellable::is_cancelled(&event) {
-                return (Outcome::Nothing, 0.0);
+                return (Outcome::Nothing, 0.0, false);
             }
             handler.damage = event.damage();
         }
@@ -10128,19 +10145,19 @@ impl Session {
                 self.simulation_now <= saved + crate::scp1509::DAMAGE_IMMUNITY_TIME
             })
         {
-            return (Outcome::Nothing, 0.0);
+            return (Outcome::Nothing, 0.0, false);
         }
         // `Prismatic.GetDamageModifier`: the rainbow candy's death save and its 0.25 s damage /
         // 2 s tesla immunity windows. The effect disables itself when it saves the player.
         match self.prismatic_modifier(victim, &handler, &mut stats, players, world, server, now) {
             scp330::PrismaticModifier::Normal => {}
             scp330::PrismaticModifier::Immune => {
-                return (Outcome::Nothing, 0.0);
+                return (Outcome::Nothing, 0.0, false);
             }
             scp330::PrismaticModifier::Saved => {
                 self.health.insert(victim, stats);
                 self.send_health(victim, players, server, now);
-                return (Outcome::Nothing, 0.0);
+                return (Outcome::Nothing, 0.0, false);
             }
         }
         // `AntiScp207.GetDamageModifier`: the cola's death save and its immunity windows.
@@ -10149,12 +10166,12 @@ impl Session {
         ) {
             cola::AntiScp207Modifier::Normal => {}
             cola::AntiScp207Modifier::Immune => {
-                return (Outcome::Nothing, 0.0);
+                return (Outcome::Nothing, 0.0, false);
             }
             cola::AntiScp207Modifier::Saved => {
                 self.health.insert(victim, stats);
                 self.send_health(victim, players, server, now);
-                return (Outcome::Nothing, 0.0);
+                return (Outcome::Nothing, 0.0, false);
             }
         }
         let outcome = apply_damage_scoped(
@@ -10202,8 +10219,8 @@ impl Session {
                 self.send_subroutine(victim, index, payload, &to, players, server, now);
             }
         }
-        match outcome {
-            Outcome::Nothing => {}
+        let accepted = match outcome {
+            Outcome::Nothing => false,
             Outcome::Damaged {
                 health: health_dealt,
                 hume_shield: hume_dealt,
@@ -10279,6 +10296,7 @@ impl Session {
                 }
                 self.health.insert(victim, stats);
                 self.send_health(victim, players, server, now);
+                true
             }
             Outcome::Death => {
                 self.on_scp953_victim_died(victim, attacker, players, world, server, now);
@@ -10294,13 +10312,13 @@ impl Session {
                     self.on_scp096_damaged(victim, attacker, players, world, server, now);
                 }
                 // PlayerDied dispatches inside kill_with_drops (all kill paths).
-                self.kill(victim, &handler, players, world, server, now);
+                self.kill(victim, &handler, players, world, server, now)
             }
-        }
+        };
         if let Some(fall_damage) = metal_fall {
             self.metal_fall_area(victim, fall_damage, players, world, server, now);
         }
-        (outcome, handler.damage)
+        (outcome, handler.damage, accepted)
     }
 
     /// `HealthStat`, `AhpStat` and `HumeShieldStat` current values to the owner and spectators.

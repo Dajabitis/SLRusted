@@ -1059,6 +1059,81 @@ fn focus_enables_the_lunge_and_the_lunge_kills() {
 }
 
 #[test]
+#[ignore = "requires exact extracted role/world/schema fixture"]
+fn lunge_acknowledges_only_accepted_damage() {
+    use sl_plugin_api::{BeforeDamage, Cancellable};
+
+    for (reject, nonlethal, expected) in [(false, false, 1), (false, true, 1), (true, false, 0)] {
+        let mut f = fixture().expect("strict SCP-939 fixture");
+        if nonlethal {
+            assert!(f.session.set_max_health(2, 300.0, &f.players, &mut f.server, 0.6));
+            assert!(f.session.set_health(2, 300.0, &f.players, &mut f.server, 0.6));
+        }
+        if reject {
+            f.server
+                .plugin_events()
+                .subscribe::<BeforeDamage>(|event| event.cancel())
+                .unwrap();
+        }
+        place(&mut f.session, 1, 0.0, 0);
+        place(&mut f.session, 2, 0.5, 32768);
+        f.update(1.0);
+        let mut hold = NetworkWriter::new();
+        hold.write_bool(true);
+        f.command(1, f.params.focus_key, hold.as_bytes(), 1.1);
+        let mut now = 1.1;
+        for _ in 0..30 {
+            now += 0.1;
+            f.update(now);
+        }
+
+        let before = f.session.health(2).unwrap().health;
+        assert!(f.server.is_ready(1));
+        f.messages(now);
+        let victim_id = f.players.get(2).unwrap().player_id;
+        let mut payload = NetworkWriter::new();
+        RelativePosition {
+            waypoint: 32,
+            x: 0,
+            y: 0,
+            z: 0,
+            out_of_range: false,
+        }
+        .write(&mut payload);
+        write_player_id(&mut payload, victim_id);
+        RelativePosition {
+            waypoint: 32,
+            x: 0,
+            y: 0,
+            z: 128,
+            out_of_range: false,
+        }
+        .write(&mut payload);
+        f.command(1, f.params.lunge, payload.as_bytes(), now + 0.1);
+
+        let count = |messages: &[(ConnectionId, Vec<u8>)]| {
+            messages.iter()
+                .filter(|(conn, message)| {
+                    *conn == 1
+                        && unpack(message).unwrap().0 == message_id(sl_game::damage::HITMARKER)
+                })
+                .count()
+        };
+        assert_eq!(count(&f.messages(now + 0.1)), expected);
+        assert_eq!(count(&f.messages(now + 0.2)), 0);
+        if reject {
+            assert_eq!(f.session.health(2).unwrap().health, before);
+            assert_eq!(f.session.role(2).unwrap().role, role::CLASS_D);
+        } else if nonlethal {
+            assert!(f.session.health(2).unwrap().health < before);
+            assert_eq!(f.session.role(2).unwrap().role, role::CLASS_D);
+        } else {
+            assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+        }
+    }
+}
+
+#[test]
 fn focus_enables_and_disables_soundtrack_mute() {
     let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 0.0, 0);
