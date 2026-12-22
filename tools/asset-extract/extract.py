@@ -390,6 +390,25 @@ def write_server_roles(ex, out_dir: Path, prefab_files: list[str]) -> None:
 
 
 def main() -> int:
+    if len(sys.argv) == 9 and sys.argv[3] == "local-identities-alarms":
+        import hashlib
+        from identities import local_alarm_cohort, extract_local_alarms
+
+        data_dir, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
+        if out_dir.exists():
+            raise ValueError("local alarms need a fresh private output directory")
+        payloads = [Path(sys.argv[i]).read_bytes() for i in (4, 5, 6, 8)]
+        mapgen, colliders, classification, prior = map(json.loads, payloads)
+        cohort = local_alarm_cohort(classification, sys.argv[7])
+        result = extract_local_alarms(Extractor(data_dir), mapgen, colliders, cohort, prior)
+        result["cohort_sha256"] = sys.argv[7].lower()
+        result["input_sha256"] = {name: hashlib.sha256(value).hexdigest() for name, value in zip(
+            ("mapgen", "colliders", "classification", "pb1_identities"), payloads)}
+        out_dir.mkdir(parents=True)
+        (out_dir / "local_gameplay_alarms.json").write_text(
+            json.dumps(result, indent=1, allow_nan=False) + "\n", encoding="utf-8")
+        print(result["coverage"])
+        return 0 if result["coverage"]["resolved"] == len(cohort) else 1
     if len(sys.argv) == 11 and sys.argv[3] == "local-identities-classify":
         import hashlib
         from identities import local_classifier_cohort, extract_local_classifier

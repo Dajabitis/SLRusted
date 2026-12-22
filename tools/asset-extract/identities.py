@@ -1445,3 +1445,120 @@ def extract_local_classifier(ex, mapgen, colliders, cohort, prior_mapgen, prior_
         "coverage": {"examined": len(rows), "categories": dict(sorted(Counter(r["category"] for r in rows).items()))},
         "rows": rows,
     }
+
+
+def local_alarm_cohort(classification, expected_digest):
+    import hashlib
+
+    rows = classification["rows"]
+    sources = [row["source_key"] for row in rows]
+    if (classification.get("complete_runtime") is not False
+            or len(sources) != len(set(sources))
+            or len(rows) != classification["coverage"]["examined"]):
+        raise ValueError("invalid local alarm classifier prerequisite")
+    selected = sorted((row for row in rows if row.get("reviewed_alarm_header_group") is True),
+                      key=lambda row: row["source_key"])
+    expected_headers = {ALARM_COMPONENT, ALARM_SYNC, *ALARM_TRIGGERS}
+    for row in selected:
+        if (row["category"] != "requires_ordinary_exporter_support" or row["unknown_counts"]
+                or set(row["known_gameplay_headers"]) != expected_headers
+                or len(row["known_gameplay_headers"]) != len(expected_headers)
+                or row["known_container_headers"] or row["missing_native_enabled"]):
+            raise ValueError("unresolved local alarm header group")
+    projection = [{k: row[k] for k in ("source_key", "room_key", "root", "path")} for row in selected]
+    digest = hashlib.sha256(json.dumps(projection, sort_keys=True, separators=(",", ":"),
+                                      ensure_ascii=True).encode("utf-8")).hexdigest()
+    if not projection or digest != expected_digest.lower():
+        raise ValueError(f"local alarm cohort mismatch: {digest}")
+    return selected
+
+
+def local_alarm_markers(ex, go):
+    """Use only the generic component enabled flag on four reviewed direct classes."""
+    flags = {}
+    reviewed = {ALARM_COMPONENT, ALARM_SYNC, *ALARM_TRIGGERS}
+    for member in go.m_Component:
+        component = member.component.deref()
+        if component.type.name != "MonoBehaviour":
+            continue
+        script = ex.script_name(component)
+        if script == SCRIPT_IDENTITY:
+            continue
+        if script not in reviewed or script in flags:
+            return None, "unreviewed or duplicate direct component"
+        try:
+            enabled = component.get_raw_data()[12]
+        except Exception:
+            return None, "generic component flag unavailable"
+        if enabled not in (0, 1):
+            return None, "invalid generic component flag"
+        flags[script] = enabled == 1
+    if set(flags) != reviewed:
+        return None, "missing reviewed direct component"
+    if not flags[ALARM_COMPONENT] or not flags[ALARM_SYNC]:
+        return None, "ordinary alarm group not enabled"
+    return {marker: flags[script] for script, marker in ALARM_TRIGGERS.items()}, None
+
+
+def extract_local_alarms(ex, mapgen, colliders, cohort, prior_identities):
+    from collections import Counter
+
+    sources = _local_sources(mapgen)
+    files = sorted({row["source_key"].rsplit(":", 1)[0] for row in cohort})
+    assets = {}
+    for file in ex.load(*files).files.values():
+        if file.name in files:
+            if file.name in assets:
+                raise ValueError("duplicate local alarm asset")
+            assets[file.name] = file
+    if set(assets) != set(files):
+        raise ValueError("local alarm asset cohort differs")
+    prior = {}
+    for row in prior_identities["nested"]:
+        key = (row["root"], row["path"], row.get("source_key"))
+        if key in prior:
+            prior[key] = None
+        else:
+            prior[key] = row
+    rows = []
+    for expected in cohort:
+        source = expected["source_key"]
+        room_key, root, entry = sources[source]
+        path = entry["path"]
+        if (room_key, root, path) != (expected["room_key"], expected["root"], expected["path"]):
+            raise ValueError("local alarm owner/path mismatch")
+        file, path_id = source.rsplit(":", 1)
+        reader = assets[file].objects.get(int(path_id))
+        if reader is None or reader.type.name != "MonoBehaviour" or ex.script_name(reader) != SCRIPT_IDENTITY:
+            raise ValueError("local alarm source identity mismatch")
+        go = ex.game_object(reader)
+        if (go is None or _path_from_root(go) != (root, path) or go.m_Name != entry["object"]
+                or bool(go.m_IsActive) != expected["active_self"]):
+            raise ValueError("local alarm raw owner mismatch")
+        geometry = colliders["prefabs"][f"room:{room_key}"]
+        joined = [r for r in geometry if r.get("identity_source") == source]
+        if (any(r.get("identity") != path for r in joined)
+                or any(r.get("identity") == path and not r.get("identity_source") for r in geometry)
+                or len(joined) != expected["associated_collider_count"]
+                or sum(bool(r.get("trigger")) for r in joined) != expected["associated_triggers"]):
+            raise ValueError("local alarm geometry mismatch")
+        markers, gap = local_alarm_markers(ex, go)
+        comparison = expected["prior_comparison"]
+        old = prior.get((root, path, comparison.get("prior_source_key")))
+        previous = None
+        if old is not None and comparison.get("template_source_match") == "exact":
+            components = [b for b in old.get("behaviours", ()) if b.get("script") == ALARM_SYNC]
+            if len(components) == 1:
+                settings = components[0].get("settings", {})
+                if all(type(settings.get(marker)) is bool for marker in ALARM_TRIGGERS.values()):
+                    previous = {marker: settings[marker] for marker in ALARM_TRIGGERS.values()}
+        comparison_status = ("unavailable" if previous is None or markers is None else
+                             "equal" if markers == previous else "changed")
+        rows.append({"source_key": source, "room_key": room_key, "root": root, "path": path,
+                     "associated_collider_count": len(joined), "markers": markers, "gap": gap,
+                     "prior_markers": previous, "prior_comparison": comparison_status,
+                     "stock_representation_requirement": "unresolved"})
+    return {"complete_runtime": False, "scope": "ordinary local alarm trigger markers only",
+            "coverage": {"examined": len(rows), "resolved": sum(r["gap"] is None for r in rows),
+                         "prior_comparison": dict(sorted(Counter(r["prior_comparison"] for r in rows).items()))},
+            "rows": rows}
