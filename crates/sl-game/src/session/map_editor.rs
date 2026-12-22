@@ -7,9 +7,9 @@ use sl_net::{ConnectionId, MirrorServer};
 use super::Session;
 use crate::admin_toys::PlacedToy;
 use crate::geometry::Vec3;
-use sl_map_editor::{Content, MapEditor, RoomFrame, Spawned};
+use sl_map_editor::{Catalog, Content, Look, MapEditor, RoomFrame, Spawned, Surface};
 
-/// How far `mp create` and `mp delete` look.
+/// How far the tools look.
 const REACH: f32 = 100.0;
 
 impl Session {
@@ -18,6 +18,29 @@ impl Session {
     }
 
     pub fn map_editor(&mut self) -> &mut MapEditor {
+        if !self.map_editor.has_facility() {
+            let names = |kind: &str| {
+                let mut values = self.schema.enum_values(kind);
+                values.retain(|(value, _)| *value >= 0);
+                values
+            };
+            let catalog = Catalog {
+                items: names("ItemType")
+                    .into_iter()
+                    .map(|(_, name)| name.to_owned())
+                    .collect(),
+                roles: names("RoleTypeId")
+                    .into_iter()
+                    .map(|(role, name)| {
+                        let stats = self.spawnpoints.stats(role as i32);
+                        let color = stats.and_then(|s| s.role_color).unwrap_or([1.0; 4]);
+                        (name.to_owned(), color)
+                    })
+                    .collect(),
+            };
+            let rooms = self.room_frames();
+            self.map_editor.set_facility(rooms, catalog);
+        }
         &mut self.map_editor
     }
 
@@ -44,47 +67,88 @@ impl Session {
             .collect()
     }
 
-    pub fn load_custom_map(&mut self, name: &str) -> Result<String, String> {
-        let rooms = self.room_frames();
-        self.map_editor.load(name, &rooms)
-    }
-
-    pub fn save_custom_map(&mut self, name: &str) -> Result<String, String> {
-        let rooms = self.room_frames();
-        self.map_editor.save(name, &rooms)
-    }
-
-    pub fn create_custom_object(&mut self, what: &str, position: Vec3) -> Result<String, String> {
-        let rooms = self.room_frames();
-        let room = self.rooms.room_at(position, self.physics.as_ref());
-        self.map_editor.create(what, position, room, &rooms)
-    }
-
-    /// The solid surface a player looks at.
-    pub fn looked_at(&self, conn: ConnectionId) -> Option<sl_physics::Hit> {
-        let state = self.roles.get(&conn)?;
+    /// Where a living player is and what they look at.
+    pub fn editor_look(&self, conn: ConnectionId) -> Option<Look> {
+        let state = self.roles.get(&conn).filter(|role| role.is_alive())?;
         let camera = self.camera(conn, state);
-        self.plugin_raycast(camera.position, camera.forward(), REACH, u32::MAX)
+        let forward = camera.forward();
+        // `ToolGunHandler.RaycastMask`.
+        let mask = self
+            .physics
+            .as_ref()
+            .map_or(0, |p| p.layers().mask(&["Default", "Door", "CCTV"]));
+        Some(Look {
+            origin: camera.position,
+            forward,
+            position: state.position,
+            room: self.rooms.room_at(state.position, self.physics.as_ref()),
+            hit: self
+                .plugin_raycast(camera.position, forward, REACH, mask)
+                .map(|hit| Surface {
+                    point: hit.point,
+                    normal: hit.normal,
+                    distance: hit.distance,
+                    toy: hit.group,
+                    room: self.rooms.room_at(hit.point, self.physics.as_ref()),
+                }),
+        })
     }
 
-    /// One tick of spawning and removing map objects. Returns console messages.
+    /// The floor at a position typed into the console.
+    pub fn editor_point(&self, point: Vec3) -> Surface {
+        Surface {
+            point,
+            normal: [0.0, 1.0, 0.0],
+            distance: 0.0,
+            toy: 0,
+            room: self.rooms.room_at(point, self.physics.as_ref()),
+        }
+    }
+
+    fn run_teleports(&mut self, server: &mut MirrorServer, now: f64) {
+        let players: Vec<_> = self
+            .roles
+            .iter()
+            .filter(|(conn, role)| **conn != super::HOST_CONNECTION && role.is_alive())
+            .map(|(conn, role)| (*conn, role.position))
+            .collect();
+        for to in self.map_editor.enter_teleports(&players, now) {
+            if self.teleport(to.user, to.position, server, now) {
+                self.send_rotation_override(to.user, to.look, server, now);
+            }
+        }
+    }
+
+    /// One tick of the editor: tools, teleports, spawning and removing map objects. Returns console messages.
     pub fn update_map_editor(
         &mut self,
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
     ) -> Vec<String> {
+        self.update_tool_guns(server, now);
+        self.run_teleports(server, now);
         let round_started = self.round_started();
         if self.map_editor.is_idle(round_started) {
             return Vec::new();
         }
-        let rooms = self.room_frames();
-        let work = self.map_editor.work(&rooms, round_started, now);
+        let work = self.map_editor().work(round_started, now);
         if !work.remove_toys.is_empty() {
             self.destroy_placed_toys(&work.remove_toys, world, server, now);
         }
         for &id in &work.remove_pickups {
             self.plugin_destroy_pickup(id, world, server, now);
+        }
+        for (id, to) in &work.moves {
+            self.set_admin_toy_transform(
+                *id,
+                Some(to.position),
+                Some(to.rotation),
+                Some(to.scale),
+                world,
+                server,
+                now,
+            );
         }
         let toys: Vec<PlacedToy> = work
             .placements()

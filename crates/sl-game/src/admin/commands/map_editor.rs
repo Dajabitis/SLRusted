@@ -5,14 +5,15 @@ use sl_admin::permissions::perm;
 use super::Entry;
 use crate::admin::command::{CommandDef, Outcome, Registry};
 use crate::admin::{Ctx, Sender};
-use sl_map_editor::CREATABLE;
+use sl_map_editor::{CREATABLE, Look, MapEditor, TransformPart};
+use sl_net::ConnectionId;
 
 pub fn commands() -> Vec<Entry> {
     vec![Entry::new(
         "SLRusted.MapEditorCommand",
         CommandDef::new("mapeditor", "Loads and edits custom maps.", map_editor)
             .aliases(&["mer", "mp"])
-            .usage(&["list/load/unload/create/delete/save"])
+            .usage(&["toolgun/create/select/modify/load/save/..."])
             .subcommands(subcommands),
     )]
 }
@@ -39,6 +40,51 @@ fn subcommands() -> Registry {
         CommandDef::new("save", "Saves created objects to a map.", save)
             .aliases(&["s"])
             .usage(&["Map"]),
+        CommandDef::new("merge", "Merges maps into one file.", merge).usage(&[
+            "Output Map",
+            "Map",
+            "Map...",
+        ]),
+        CommandDef::new("diff", "Shows what saving would change.", diff).usage(&["Map (Optional)"]),
+        CommandDef::new("toolgun", "Gives or takes the Tool Gun.", tool_gun).aliases(&["tg"]),
+        CommandDef::new("select", "Selects the object you are looking at.", select)
+            .aliases(&["sel", "choose"])
+            .usage(&["ID (Optional)"]),
+        CommandDef::new("position", "Moves the selected object.", position)
+            .aliases(&["pos"])
+            .usage(&["set/add/bring/grab", "X Y Z"]),
+        CommandDef::new("rotation", "Rotates the selected object.", rotation)
+            .aliases(&["rot"])
+            .usage(&["set/add", "X Y Z"]),
+        CommandDef::new("scale", "Scales the selected object.", scale)
+            .aliases(&["scl"])
+            .usage(&["set/add", "X Y Z"]),
+        CommandDef::new(
+            "modify",
+            "Shows or changes the selected object's properties.",
+            modify,
+        )
+        .aliases(&["mod"])
+        .usage(&["Property (Optional)", "Value"]),
+        CommandDef::new("undo", "Reverts your last change.", undo).aliases(&["u"]),
+        CommandDef::new("redo", "Applies an undone change again.", redo).aliases(&["re"]),
+        CommandDef::new("copy", "Copies the selected object.", copy).aliases(&["cp"]),
+        CommandDef::new("paste", "Pastes where you are looking.", paste).aliases(&["pa"]),
+        CommandDef::new("snap", "Snaps objects to a grid.", snap)
+            .aliases(&["grid"])
+            .usage(&["Size/off (Optional)"]),
+        CommandDef::new(
+            "align",
+            "Turns created objects to the surface they are on.",
+            align,
+        )
+        .aliases(&["al"]),
+        CommandDef::new(
+            "indicators",
+            "Shows or hides invisible objects.",
+            indicators,
+        )
+        .aliases(&["ind", "showindicators", "si"]),
     ])
 }
 
@@ -70,11 +116,18 @@ fn outcome(result: Result<String, String>) -> Outcome {
     }
 }
 
-fn list(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
-    outcome(
-        ctx.check_permission(sender, perm::FACILITY_MANAGEMENT)
-            .map(|()| ctx.session.map_editor().list()),
-    )
+fn allowed(sender: &Sender, ctx: &mut Ctx) -> Result<(), String> {
+    ctx.check_permission(sender, perm::FACILITY_MANAGEMENT)
+}
+
+/// The player running a command that works on their selection, and what they look at.
+fn user(sender: &Sender, ctx: &mut Ctx) -> Result<(ConnectionId, Look), String> {
+    allowed(sender, ctx)?;
+    let Sender::Player(conn) = sender else {
+        return Err("This command can't be run from the server console.".to_owned());
+    };
+    let look = ctx.session.editor_look(*conn);
+    Ok((*conn, look.ok_or("You need to be alive to do this.")?))
 }
 
 /// Map and schematic names may contain spaces.
@@ -85,22 +138,35 @@ fn name(args: &[&str]) -> Result<String, String> {
     Ok(args.join(" "))
 }
 
+fn list(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    outcome(allowed(sender, ctx).map(|()| ctx.session.map_editor().list()))
+}
+
 fn load(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
-    outcome(
-        ctx.check_permission(sender, perm::FACILITY_MANAGEMENT)
-            .and_then(|()| ctx.session.load_custom_map(&name(args)?)),
-    )
+    outcome(allowed(sender, ctx).and_then(|()| ctx.session.map_editor().load(&name(args)?)))
 }
 
 fn save(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
-    outcome(
-        ctx.check_permission(sender, perm::FACILITY_MANAGEMENT)
-            .and_then(|()| ctx.session.save_custom_map(&name(args)?)),
-    )
+    outcome(allowed(sender, ctx).and_then(|()| ctx.session.map_editor().save(&name(args)?)))
+}
+
+fn merge(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    outcome(allowed(sender, ctx).and_then(|()| match args {
+        [output, first, second, more @ ..] => {
+            let inputs = [&[*first, *second], more].concat();
+            ctx.session.map_editor().merge(output, &inputs)
+        }
+        _ => Err("Usage: mp merge <output map> <map> <map> ...".to_owned()),
+    }))
+}
+
+fn diff(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    let map = (!args.is_empty()).then(|| args.join(" "));
+    outcome(allowed(sender, ctx).and_then(|()| ctx.session.map_editor().diff(map.as_deref())))
 }
 
 fn unload(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
-    if let Err(error) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
+    if let Err(error) = allowed(sender, ctx) {
         return (false, error);
     }
     let editor = ctx.session.map_editor();
@@ -116,81 +182,169 @@ fn unload(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     }
 }
 
+fn vector(args: &[&str]) -> Option<[f32; 3]> {
+    let [x, y, z] = args else { return None };
+    let number = |a: &str| a.parse().ok().filter(|v: &f32| v.is_finite());
+    Some([number(x)?, number(y)?, number(z)?])
+}
+
 fn create(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
-    if let Err(error) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
-        return (false, error);
-    }
+    outcome(try_create(args, sender, ctx))
+}
+
+fn try_create(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Result<String, String> {
+    allowed(sender, ctx)?;
     if args.is_empty() {
         let objects: Vec<_> = CREATABLE.iter().map(|(n, _)| format!("\n- {n}")).collect();
-        return (
-            true,
-            format!(
-                "List of all spawnable objects:{}\nTo spawn a schematic, use its name.",
-                objects.concat()
-            ),
-        );
+        return Ok(format!(
+            "List of all spawnable objects:{}\nTo spawn a schematic, use its name.",
+            objects.concat()
+        ));
     }
-    // The last three arguments are a position when all of them are numbers.
-    let numbers: Option<Vec<f32>> = (args.len() >= 4)
-        .then(|| {
-            args[args.len() - 3..]
-                .iter()
-                .map(|a| a.parse().ok().filter(|v: &f32| v.is_finite()))
-                .collect()
-        })
-        .flatten();
-    let (what, position) = match numbers.as_deref() {
-        Some(&[x, y, z]) => (args[..args.len() - 3].join(" "), [x, y, z]),
-        _ => {
-            let Sender::Player(conn) = sender else {
-                return (
-                    false,
-                    "From the console, a position is required: create <object> <x> <y> <z>"
-                        .to_owned(),
-                );
-            };
-            let Some(hit) = ctx.session.looked_at(*conn) else {
-                return (
-                    false,
-                    "Couldn't find a valid surface on which the object could be spawned!"
-                        .to_owned(),
-                );
-            };
-            (args.join(" "), hit.point)
-        }
+    let conn = match sender {
+        Sender::Player(conn) => Some(*conn),
+        _ => None,
     };
-    outcome(ctx.session.create_custom_object(&what, position))
+    // The last three arguments are a position when all of them are numbers.
+    let split = args.len().saturating_sub(3);
+    let (what, at) = match vector(&args[split..]).filter(|_| split > 0) {
+        Some(point) => (args[..split].join(" "), ctx.session.editor_point(point)),
+        None if conn.is_none() => {
+            return Err(
+                "From the console, a position is required: create <object> <x> <y> <z>".to_owned(),
+            );
+        }
+        None => (
+            args.join(" "),
+            user(sender, ctx)?
+                .1
+                .hit
+                .ok_or("Couldn't find a valid surface on which the object could be spawned!")?,
+        ),
+    };
+    let created = ctx.session.map_editor().create(conn, &what, &at)?;
+    Ok(created.1)
 }
 
 fn delete(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
-    if let Err(error) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
-        return (false, error);
-    }
-    let id = match (args.first(), sender) {
+    outcome(try_delete(args, sender, ctx))
+}
+
+fn try_delete(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Result<String, String> {
+    allowed(sender, ctx)?;
+    let conn = match sender {
+        Sender::Player(conn) => Some(*conn),
+        _ => None,
+    };
+    let id = match (args.first(), conn) {
         (Some(id), _) => (*id).to_owned(),
-        (None, Sender::Player(conn)) => {
-            let owner = ctx.session.looked_at(*conn).and_then(|hit| {
-                ctx.session
-                    .map_editor()
-                    .owner_of(hit.group)
-                    .map(str::to_owned)
-            });
-            match owner {
-                Some(id) => id,
-                None => {
-                    return (
-                        false,
-                        "You aren't looking at any Map Editor object!".to_owned(),
-                    );
-                }
-            }
-        }
-        (None, _) => {
-            return (
-                false,
-                "From the console, an object ID is required.".to_owned(),
-            );
+        (None, None) => return Err("From the console, an object ID is required.".to_owned()),
+        (None, Some(_)) => {
+            let (_, look) = user(sender, ctx)?;
+            ctx.session
+                .map_editor()
+                .target(&look)
+                .ok_or("You aren't looking at any Map Editor object!")?
         }
     };
-    outcome(ctx.session.map_editor().delete(&id))
+    ctx.session.map_editor().delete(conn, &id)
+}
+
+/// Runs an edit for the player who sent the command.
+fn edit(
+    sender: &Sender,
+    ctx: &mut Ctx,
+    run: impl FnOnce(&mut MapEditor, ConnectionId, &Look) -> Result<String, String>,
+) -> Outcome {
+    outcome(user(sender, ctx).and_then(|(conn, look)| run(ctx.session.map_editor(), conn, &look)))
+}
+
+fn select(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    edit(sender, ctx, |editor, conn, look| {
+        editor.select(conn, args.first().copied(), look)
+    })
+}
+
+fn position(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+        Some("bring" | "b") => edit(sender, ctx, |e, conn, look| e.bring(conn, look)),
+        Some("grab" | "g") => edit(sender, ctx, |e, conn, look| e.grab(conn, look)),
+        _ => transform(TransformPart::Position, args, sender, ctx),
+    }
+}
+
+fn rotation(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    transform(TransformPart::Rotation, args, sender, ctx)
+}
+
+fn scale(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    transform(TransformPart::Scale, args, sender, ctx)
+}
+
+fn transform(part: TransformPart, args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    edit(sender, ctx, |editor, conn, _| {
+        let value = match args.split_first() {
+            None => None,
+            Some((verb, rest)) => {
+                let (relative, numbers) = match verb.to_ascii_lowercase().as_str() {
+                    "set" | "s" => (false, rest),
+                    "add" | "a" => (true, rest),
+                    _ => (false, args),
+                };
+                let value = vector(numbers).ok_or("Usage: set <x> <y> <z>, or add <x> <y> <z>")?;
+                Some((value, relative))
+            }
+        };
+        editor.transform(conn, part, value)
+    })
+}
+
+fn modify(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    edit(sender, ctx, |editor, conn, _| editor.modify(conn, args))
+}
+
+fn undo(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    edit(sender, ctx, |editor, conn, _| editor.undo(conn))
+}
+
+fn redo(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    edit(sender, ctx, |editor, conn, _| editor.redo(conn))
+}
+
+fn copy(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    edit(sender, ctx, |editor, conn, look| editor.copy(conn, look))
+}
+
+fn paste(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    edit(sender, ctx, |editor, conn, look| editor.paste(conn, look))
+}
+
+fn snap(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    edit(sender, ctx, |editor, conn, _| match args {
+        [] => Ok(editor.toggle_snap(conn)),
+        ["off", ..] => Ok(editor.set_snap(conn, None)),
+        [size, ..] => size
+            .parse()
+            .ok()
+            .filter(|size: &f32| (0.01..=100.0).contains(size))
+            .map(|size| editor.set_snap(conn, Some(size)))
+            .ok_or_else(|| "Usage: mp snap [size from 0.01 to 100 | off]".to_owned()),
+    })
+}
+
+fn align(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    edit(sender, ctx, |editor, conn, _| {
+        Ok(editor.toggle_align(conn).to_owned())
+    })
+}
+
+fn indicators(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    outcome(allowed(sender, ctx).map(|()| ctx.session.map_editor().toggle_indicators().to_owned()))
+}
+
+fn tool_gun(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    outcome(user(sender, ctx).and_then(|(conn, _)| {
+        ctx.session
+            .toggle_tool_gun(conn, ctx.players, ctx.world, ctx.server, ctx.now)
+    }))
 }

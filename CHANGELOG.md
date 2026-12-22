@@ -1,5 +1,11 @@
 # Changelog
 
+## Map editor: Tool Gun, HUD and editing · unpublished, 2026-12-22
+
+- `mp toolgun` gives ProjectMER's Tool Gun with its HUD, schematic list and key binds. New commands: `select`, `position`, `rotation`, `scale`, `modify`, `undo`, `redo`, `copy`, `paste`, `snap`, `align`, `indicators`, `diff`, `merge`.
+- Map teleports and player spawnpoints work. Lights, spawnpoints and other invisible objects have indicators.
+- The editor's formats and state moved to their own crate, `sl-map-editor`.
+
 ## Console colours · unpublished, 2026-12-22
 
 - Console lines are coloured by meaning with the game's `ConsoleColor`s: green when ready or a player joins, red for errors, yellow for warnings, dark cyan for shutdown and restarts, cyan for connections and the Central Server, dark gray for details. Remote Admin replies on the console are green or red by result. LocalAdmin receives the same colours; timestamps are dimmed on a terminal. Colours are off when stdout is not a terminal or `NO_COLOR` is set.

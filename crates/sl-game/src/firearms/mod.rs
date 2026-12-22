@@ -415,6 +415,22 @@ impl Firearms {
         self.instances.get_mut(&serial)
     }
 
+    /// Turns an automatic firearm into the map editor's ToolGun. Its attachments are taken as
+    /// they are (`ApplyAttachmentsCode(code, reValidate: false)`): the flashlight shares its slot.
+    pub(crate) fn make_tool(&mut self, serial: u16, code: u32) -> Option<(i32, Vec<Effect>)> {
+        let gun = self.instances.get_mut(&serial)?;
+        let template = self.templates.get(gun.item_type)?;
+        let (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) =
+            (&template.archetype, &mut gun.state)
+        else {
+            return None;
+        };
+        gun.code = code;
+        let mut out = vec![Effect::AttachmentCode(code)];
+        s.make_tool(t, serial, &mut out);
+        Some((gun.item_type, out))
+    }
+
     pub(crate) fn set_magazine(&mut self, serial: u16, rounds: i32) -> Option<(i32, Effect)> {
         let gun = self.instances.get_mut(&serial)?;
         let template = self.templates.get(gun.item_type)?;

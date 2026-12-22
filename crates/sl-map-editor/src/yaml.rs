@@ -64,6 +64,16 @@ impl Yaml {
         }
     }
 
+    /// Sets an entry of a mapping, keeping its place when it exists.
+    pub fn set(&mut self, key: &str, value: Yaml) {
+        if let Self::Map(entries) = self {
+            match entries.iter_mut().find(|(k, _)| k == key) {
+                Some((_, old)) => *old = value,
+                None => entries.push((key.to_owned(), value)),
+            }
+        }
+    }
+
     pub fn entries(&self) -> &[(String, Yaml)] {
         match self {
             Self::Map(entries) => entries,

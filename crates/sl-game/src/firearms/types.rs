@@ -287,6 +287,9 @@ pub enum Effect {
     AdsChanged(bool),
     /// The trigger was pulled with no live round (dry-fire click played).
     DryFired,
+    /// The map editor's ToolGun: its trigger, and its reload key.
+    ToolShot,
+    ToolReload,
     /// A reload lifecycle transition (phase: 0 started, 1 completed, 2 cancelled).
     ReloadPhase { phase: i32, unloading: bool },
     /// `AudioModule` clip broadcast.

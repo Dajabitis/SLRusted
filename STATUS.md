@@ -212,12 +212,18 @@ or unported, none hidden:
 
 ## Built-in map editor · 22 December 2026
 
-ProjectMER's formats and basic commands are ported ([guide](docs/MAP-EDITOR.md)). Checked with unit
+ProjectMER's formats, editing commands, Tool Gun and HUD are ported ([guide](docs/MAP-EDITOR.md)). Checked with unit
 tests, real toy prefabs with collision, and a local release server with a protocol bot: a demo map
 and a 20,000-block schematic reached the client. Placing the 20,000 blocks took under 4 s with
 gameplay ticks averaging 5.6 ms; sending them took longer than 10 s to the debug-build bot. A
 raycast past 20,000 collidable blocks costs about 0.08 ms (nanoseconds without them), so very large
-collidable schematics will load the simulation. Not yet seen in the original client.
+collidable schematics will load the simulation.
+
+The Tool Gun is covered through `Session` with the extracted data (`tests/tool_gun.rs`): the
+trigger places objects without firing, reload and drop switch the object, keys undo and redo, the
+HUD canvas and settings are sent, and nothing happens without `FacilityManagement`. A protocol bot
+on the release server spawned at a map's spawnpoint and was moved by its teleport. The full
+workspace suite was not run for this change. Nothing of the editor, including the HUD's look, has been seen in the original client yet.
 
 ## Central Server auth against the installed 15.0 build · 22 December 2026
 

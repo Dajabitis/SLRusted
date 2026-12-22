@@ -971,6 +971,7 @@ impl Session {
         now: f64,
     ) {
         let mut w = NetworkWriter::new();
+        let settings = &[settings, &self.tool_gun_settings(conn)].concat();
         sss::write_entries_pack(&mut w, settings, VERSION);
         let id = message_id(ENTRIES_PACK);
         if sss_trace() {
@@ -981,6 +982,11 @@ impl Session {
             );
         }
         server.send_packed(conn, &pack(id, w.as_bytes()), RELIABLE, now);
+    }
+
+    /// The defined settings to one client, after its own part of them changed.
+    pub(super) fn sss_resend(&self, conn: ConnectionId, server: &mut MirrorServer, now: f64) {
+        self.sss_send_pack(conn, &self.sss.defined, server, now);
     }
 
     /// `SendToAll`: the defined settings to every authenticated client.
@@ -1068,6 +1074,15 @@ impl Session {
                 );
             }
             return false;
+        }
+        if let Some(setting) = self.tool_gun_settings(conn).into_iter().find(|s| {
+            s.id == response.id && s.kind.type_code() == response.type_code
+        }) {
+            let Some(value) = setting.read_value(&mut NetworkReader::new(&response.payload)) else {
+                return setting.response_mode() == ResponseMode::None;
+            };
+            self.tool_guns.setting(conn, setting.id, &value);
+            return true;
         }
         // `ServerPrevalidateClientResponse`: a defined setting of the same id and type.
         let Some(setting) = self

@@ -7,27 +7,31 @@ use crate::math::Vec3;
 use crate::placed::PlacedKind;
 
 /// The sections this server spawns, in ProjectMER's spawn order.
-pub const SECTIONS: [&str; 9] = [
+pub const SECTIONS: [&str; 11] = [
     "primitives",
     "lights",
     "item_spawnpoints",
+    "player_spawnpoints",
     "capybaras",
     "texts",
     "interactables",
     "shooting_targets",
     "waypoints",
     "schematics",
+    "teleports",
 ];
 
 /// The section and default properties of an object type `mp create` accepts.
-pub const CREATABLE: [(&str, &str); 8] = [
+pub const CREATABLE: [(&str, &str); 10] = [
     ("Primitive", "primitives"),
     ("Light", "lights"),
     ("ItemSpawnpoint", "item_spawnpoints"),
+    ("PlayerSpawnpoint", "player_spawnpoints"),
     ("Capybara", "capybaras"),
     ("Text", "texts"),
-    ("Interactable", "interactables"),
     ("ShootingTarget", "shooting_targets"),
+    ("Teleport", "teleports"),
+    ("Interactable", "interactables"),
     ("Waypoint", "waypoints"),
 ];
 
@@ -55,6 +59,15 @@ pub enum Body {
         locked: bool,
     },
     Schematic(String),
+    /// Where players of `roles` spawn.
+    PlayerSpawn {
+        roles: Vec<String>,
+    },
+    /// A box the size of the object that sends players to one of `targets`.
+    Teleport {
+        targets: Vec<String>,
+        cooldown: f32,
+    },
 }
 
 /// More pickups than this from one spawnpoint is a typo, not a map.
@@ -152,17 +165,38 @@ pub fn object(section: &str, entry: &Yaml) -> Result<(Anchor, Body), String> {
             let name = text("schematic_name").ok_or("no schematic_name")?;
             return Ok((anchor, Body::Schematic(name.to_owned())));
         }
+        "player_spawnpoints" => {
+            let roles = list(entry, "roles");
+            return Ok((anchor, Body::PlayerSpawn { roles }));
+        }
+        "teleports" => {
+            let body = Body::Teleport {
+                targets: list(entry, "targets"),
+                cooldown: read!("cooldown", values::number, 5.0),
+            };
+            return Ok((anchor, body));
+        }
         other => return Err(format!("unsupported section {other}")),
     };
     Ok((anchor, Body::Object(Content::Toy(kind))))
 }
 
+fn list(entry: &Yaml, key: &str) -> Vec<String> {
+    let items = entry.get(key).map(Yaml::items).unwrap_or_default();
+    items
+        .iter()
+        .filter_map(|item| Some(item.text()?.to_owned()))
+        .collect()
+}
+
+/// `Vector3.ToString("F3")`.
+pub fn vector_text([x, y, z]: Vec3) -> String {
+    format!("({x:.3}, {y:.3}, {z:.3})").replace("-0.000", "0.000")
+}
+
 /// The entry `mp create` adds to a map.
 pub fn new_entry(anchor: &Anchor, schematic: Option<&str>) -> Yaml {
-    let vector = |[x, y, z]: Vec3| {
-        let text = format!("({x:.3}, {y:.3}, {z:.3})");
-        Yaml::plain(text.replace("-0.000", "0.000"))
-    };
+    let vector = |v: Vec3| Yaml::plain(vector_text(v));
     let mut entry = vec![
         ("position".to_owned(), vector(anchor.position)),
         ("rotation".to_owned(), vector(anchor.rotation)),

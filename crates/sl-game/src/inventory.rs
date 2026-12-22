@@ -1384,6 +1384,15 @@ impl Inventories {
         true
     }
 
+    /// Turns a firearm into the map editor's ToolGun.
+    pub(crate) fn make_tool_gun(&mut self, conn: ConnectionId, serial: u16, code: u32) -> bool {
+        let Some((item_type, effects)) = self.firearms.make_tool(serial, code) else {
+            return false;
+        };
+        self.push_effects(conn, serial, item_type, effects);
+        true
+    }
+
     /// `ItemBase.AllowHolster`: checks active usable/throwable lock plus firearm, Micro-HID and
     /// Jailbird holster locks.
     pub fn allow_holster(&self, serial: u16) -> bool {

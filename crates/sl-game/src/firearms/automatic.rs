@@ -448,6 +448,9 @@ pub struct State {
     draw: Option<DrawPlayback>,
     /// SCP-127 voice collections emitted by animation clip events, drained by the archetype.
     pending_voice: Vec<i64>,
+    /// The map editor's ToolGun: never loaded, always cocked, and its trigger and reload key
+    /// belong to the editor.
+    tool: bool,
 }
 
 impl State {
@@ -481,6 +484,7 @@ impl State {
             next_command_id: 0,
             draw: None,
             pending_voice: Vec::new(),
+            tool: false,
         };
         if tmpl.fixed_magazine {
             s.magazine = s.magazine.max(1);
@@ -506,6 +510,18 @@ impl State {
         }
         out.push(tmpl.action_sync(&s));
         s
+    }
+
+    /// Turns the gun into a ToolGun.
+    pub(crate) fn make_tool(&mut self, tmpl: &Template, serial: u16, out: &mut Vec<Effect>) {
+        self.tool = true;
+        // Inserted and empty.
+        self.magazine = 1;
+        self.chambered = 0;
+        self.cocked = true;
+        self.bolt_locked = false;
+        out.push(tmpl.magazine_sync(serial, self));
+        out.push(tmpl.action_sync(self));
     }
 
     pub fn magazine_ammo(&self) -> i32 {
@@ -565,7 +581,12 @@ impl State {
         }
     }
 
-    pub(super) fn set_plugin_magazine(&mut self, template: &Template, serial: u16, ammo: i32) -> Option<Effect> {
+    pub(super) fn set_plugin_magazine(
+        &mut self,
+        template: &Template,
+        serial: u16,
+        ammo: i32,
+    ) -> Option<Effect> {
         if !self.magazine_inserted() {
             return None;
         }
@@ -743,6 +764,14 @@ impl State {
                 1 => false,
                 _ => return Ok(true),
             };
+            if self.tool {
+                out.push(tmpl.reloader_rpc(RELOADER_REQUEST_REJECTED, To::Owner));
+                out.push(tmpl.reloader_rpc(RELOADER_STOP, To::All));
+                if reload {
+                    out.push(Effect::ToolReload);
+                }
+                return Ok(true);
+            }
             let ammo_max = tmpl.ammo_max(table, code);
             let prevent = table.value(code, param::PREVENT_RELOAD, ctx.scp1853_intensity) > 0.0;
             let scp127 = item_type == crate::inventory::item::GUN_SCP127;
@@ -1177,6 +1206,10 @@ impl State {
                     max_duration: burn.max_duration,
                 });
             }
+        } else if self.tool {
+            // A cancelled `PlayerDryFiringWeaponEventArgs`: the gun stays cocked, no response.
+            out.push(Effect::ToolShot);
+            return;
         } else {
             self.cocked = false;
             out.push(tmpl.action_sync(self));
@@ -1302,6 +1335,7 @@ mod trace_tests {
             last_shot_at: Some(8.5),
             next_command_id: 7,
             draw: None,
+            tool: false,
             pending_voice: Vec::new(),
         };
         let request = ShotRequest {

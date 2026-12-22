@@ -1,3 +1,4 @@
+use super::live::SPAWN_BUDGET;
 use super::*;
 
 /// A fresh folder, removed when the test ends.
@@ -59,11 +60,31 @@ fn rooms() -> Vec<RoomFrame> {
     ]
 }
 
+fn open(folder: &Folder) -> MapEditor {
+    let mut editor = MapEditor::open(folder.0.clone());
+    let catalog = Catalog {
+        items: vec!["Medkit".into(), "Lantern".into()],
+        roles: vec![("ClassD".into(), [1.0, 0.5, 0.0, 1.0])],
+    };
+    editor.set_facility(rooms(), catalog);
+    editor
+}
+
+fn floor(point: Vec3, room: Option<usize>) -> Surface {
+    Surface {
+        point,
+        normal: [0.0, 1.0, 0.0],
+        distance: 5.0,
+        toy: 0,
+        room,
+    }
+}
+
 /// Runs every pending tick, giving toys and pickups increasing ids.
 fn settle(editor: &mut MapEditor, next: &mut u32) -> (Vec<Placement>, Vec<u32>) {
     let (mut placed, mut removed) = (Vec::new(), Vec::new());
     while !editor.is_idle(false) {
-        let work = editor.work(&rooms(), false, 0.0);
+        let work = editor.work(false, 0.0);
         removed.extend(&work.remove_toys);
         removed.extend(&work.remove_pickups);
         placed.extend(work.placements().cloned());
@@ -99,9 +120,9 @@ fn a_map_spawns_in_every_matching_room_and_unloads() {
          \x20 gone:\n    room: Entrance_Curve_Unnamed\n\
          doors:\n  d:\n    room: Surface_Undefined_Outside\n",
     );
-    let mut editor = MapEditor::open(folder.0.clone());
+    let mut editor = open(&folder);
     assert_eq!(editor.library.schematic_names(), ["Box"]);
-    let reply = editor.load("test", &rooms()).unwrap();
+    let reply = editor.load("test").unwrap();
     assert!(reply.contains("4 objects"), "{reply}");
     assert!(reply.contains("doors x1"), "{reply}");
     assert!(reply.contains("1 objects have no matching room"), "{reply}");
@@ -131,29 +152,30 @@ fn created_objects_save_merge_and_keep_unknown_sections() {
     let folder = Folder::new();
     folder.write("Schematics/Box/Box.json", CUBE);
     folder.write("Maps/base.yml", "doors:\n  d:\n    door_type: Hcz\n");
-    let mut editor = MapEditor::open(folder.0.clone());
+    let mut editor = open(&folder);
     let mut next = 0;
     // 3 units along world X from a room turned by 90 degrees.
     let reply = editor
-        .create("Box", [18.0, 100.0, 0.0], Some(0), &rooms())
-        .unwrap();
+        .create(None, "Box", &floor([18.0, 100.0, 0.0], Some(0)))
+        .unwrap()
+        .1;
     editor
-        .create("primitive", [5.0, 6.0, 7.0], None, &rooms())
+        .create(None, "primitive", &floor([5.0, 6.0, 7.0], None))
         .unwrap();
-    assert!(editor.create("Missing", [0.0; 3], None, &rooms()).is_err());
+    assert!(
+        editor
+            .create(None, "Missing", &floor([0.0; 3], None))
+            .is_err()
+    );
     let (placed, _) = settle(&mut editor, &mut next);
     assert_eq!(placed.len(), 2);
     assert!((placed[0].position[0] - 20.0).abs() < 1e-3);
     let id = reply.split("ID ").nth(1).unwrap()[..8].to_owned();
     assert_eq!(editor.owner_of(1), Some(id.as_str()));
 
-    assert!(editor.save("untitled", &rooms()).is_err());
-    editor.save("base", &rooms()).unwrap();
-    let saved = Library {
-        root: folder.0.clone(),
-    }
-    .read_map("base")
-    .unwrap();
+    assert!(editor.save("untitled").is_err());
+    editor.save("base").unwrap();
+    let saved = editor.library.read_map("base").unwrap();
     let entry = saved.get("schematics").unwrap().get(&id).unwrap();
     assert_eq!(
         entry.get("position").unwrap().text(),
@@ -169,8 +191,8 @@ fn created_objects_save_merge_and_keep_unknown_sections() {
         (2, 2),
         "reloaded under its name"
     );
-    editor.delete(&id).unwrap();
-    assert!(editor.delete(&id).is_err());
+    editor.delete(None, &id).unwrap();
+    assert!(editor.delete(None, &id).is_err());
     assert_eq!(settle(&mut editor, &mut next).1.len(), 1);
 }
 
@@ -181,9 +203,9 @@ fn unloading_drops_objects_that_have_not_spawned() {
         "Maps/items.yml",
         "item_spawnpoints:\n  i:\n    item_type: Medkit\n    number_of_items: 200\n",
     );
-    let mut editor = MapEditor::open(folder.0.clone());
-    editor.load("items", &rooms()).unwrap();
-    let work = editor.work(&rooms(), false, 0.0);
+    let mut editor = open(&folder);
+    editor.load("items").unwrap();
+    let work = editor.work(false, 0.0);
     assert_eq!(work.placements().count(), SPAWN_BUDGET);
     editor.unload("items");
     // The batch in flight when the map went away is removed as soon as it lands.
@@ -207,15 +229,15 @@ fn configured_actions_load_maps() {
         "on_waiting_for_players:\n- load:event_*,other\n- unload:other\n\
          on_round_started:\n- wait:500\n- load:other||other\n- dance:1\n",
     );
-    let mut editor = MapEditor::open(folder.0.clone());
-    editor.work(&rooms(), false, 0.0);
+    let mut editor = open(&folder);
+    editor.work(false, 0.0);
     assert_eq!(
         editor.maps.keys().collect::<Vec<_>>(),
         ["event_a", "event_b"]
     );
-    editor.work(&rooms(), true, 1.0);
+    editor.work(true, 1.0);
     assert!(!editor.maps.contains_key("other"));
-    editor.work(&rooms(), true, 1.6);
+    editor.work(true, 1.6);
     assert!(editor.maps.contains_key("other"));
     assert!(editor.messages.iter().any(|m| m.contains("dance")));
 }
@@ -224,13 +246,322 @@ fn configured_actions_load_maps() {
 fn names_cannot_leave_the_folder() {
     let folder = Folder::new();
     folder.write("secret.yml", "primitives: {}\n");
-    let mut editor = MapEditor::open(folder.0.clone());
+    let mut editor = open(&folder);
     for name in ["../secret", "", ".", "a/b", "a\\b"] {
-        assert!(editor.load(name, &rooms()).is_err(), "{name}");
-        assert!(editor.save(name, &rooms()).is_err(), "{name}");
+        assert!(editor.load(name).is_err(), "{name}");
+        assert!(editor.save(name).is_err(), "{name}");
         assert!(
-            editor.create(name, [0.0; 3], None, &rooms()).is_err(),
+            editor.create(None, name, &floor([0.0; 3], None)).is_err(),
             "{name}"
         );
+    }
+}
+
+const ME: User = 7;
+
+/// Looking down at a floor point from five units above.
+fn look_at(point: Vec3, toy: u32) -> Look {
+    Look {
+        origin: add(point, [0.0, 5.0, 0.0]),
+        forward: [0.0, -1.0, 0.0],
+        position: [50.0, 1.0, 0.0],
+        room: None,
+        hit: Some(Surface {
+            toy,
+            ..floor(point, None)
+        }),
+    }
+}
+
+fn created(editor: &mut MapEditor, what: &str, point: Vec3) -> String {
+    editor
+        .create(Some(ME), what, &floor(point, None))
+        .unwrap()
+        .0
+}
+
+fn property(editor: &MapEditor, id: &str, key: &str) -> Option<String> {
+    let (_, _, entry) = editor.object(id)?;
+    Some(entry.get(key)?.text()?.to_owned())
+}
+
+#[test]
+fn moving_keeps_the_toy_and_recoloring_replaces_it() {
+    let folder = Folder::new();
+    let mut editor = open(&folder);
+    let mut next = 0;
+    created(&mut editor, "Primitive", [1.0, 0.0, 0.0]);
+    settle(&mut editor, &mut next);
+    editor
+        .transform(ME, TransformPart::Position, Some(([0.0, 2.0, 0.0], true)))
+        .unwrap();
+    let work = editor.work(false, 0.0);
+    assert_eq!(work.placements().count() + work.remove_toys.len(), 0);
+    assert_eq!(work.moves.len(), 1);
+    assert_eq!(
+        (work.moves[0].0, work.moves[0].1.position),
+        (1, [1.0, 2.0, 0.0])
+    );
+
+    editor.modify(ME, &["color", "blue"]).unwrap();
+    let (placed, removed) = settle(&mut editor, &mut next);
+    assert_eq!((placed.len(), removed), (1, vec![1]));
+}
+
+#[test]
+fn undo_and_redo_walk_the_history() {
+    let folder = Folder::new();
+    let mut editor = open(&folder);
+    let id = created(&mut editor, "Light", [0.0; 3]);
+    editor.modify(ME, &["intens", "5"]).unwrap();
+    editor.delete(Some(ME), &id).unwrap();
+    assert!(editor.selected(ME).is_none());
+
+    assert!(editor.undo(ME).unwrap().contains("object restored"));
+    assert_eq!(property(&editor, &id, "intensity").as_deref(), Some("5"));
+    let reply = editor.undo(ME).unwrap();
+    assert!(
+        reply.contains("Intensity") && reply.contains('5'),
+        "{reply}"
+    );
+    assert_eq!(
+        property(&editor, &id, "intensity"),
+        None,
+        "back to the default"
+    );
+    editor.undo(ME).unwrap();
+    assert!(editor.object(&id).is_none());
+    assert!(editor.undo(ME).is_err());
+
+    for _ in 0..3 {
+        editor.redo(ME).unwrap();
+    }
+    assert!(editor.object(&id).is_none());
+    assert!(editor.redo(ME).is_err());
+
+    // Saving moves the objects to another map; their history follows.
+    editor.undo(ME).unwrap();
+    editor.save("kept").unwrap();
+    editor.undo(ME).unwrap();
+    assert_eq!(property(&editor, &id, "intensity"), None);
+}
+
+#[test]
+fn bad_values_change_nothing() {
+    let folder = Folder::new();
+    let mut editor = open(&folder);
+    let id = created(&mut editor, "Primitive", [0.0; 3]);
+    let before = editor.object(&id).unwrap().2.clone();
+    for args in [
+        &["color", "nonsense"][..],
+        &["primitivetype", "Teapot"],
+        &["primitivetype"],
+        &["index", "x"],
+        &["nothing", "1"],
+        &["id", "a b"],
+        &["map", "../x"],
+    ] {
+        assert!(editor.modify(ME, args).is_err(), "{args:?}");
+    }
+    assert_eq!(*editor.object(&id).unwrap().2, before);
+    editor.modify(ME, &["primitivetype", "0"]).unwrap();
+    assert_eq!(
+        property(&editor, &id, "primitive_type").as_deref(),
+        Some("Sphere")
+    );
+    editor.modify(ME, &["id", "sphere-1"]).unwrap();
+    assert_eq!(editor.selected(ME), Some("sphere-1"));
+}
+
+#[test]
+fn quick_edit_steps_the_chosen_field_as_one_undo() {
+    let folder = Folder::new();
+    let mut editor = open(&folder);
+    let id = created(&mut editor, "Light", [0.0; 3]);
+    let look = look_at([0.0; 3], 0);
+    let key = |label: &str| {
+        let found = settings().into_iter().find(|s| s.label == label);
+        found.unwrap().id
+    };
+    for _ in 0..3 {
+        editor.press(ME, key("Edit: increase"), &look, 0.0);
+    }
+    assert_eq!(property(&editor, &id, "intensity").as_deref(), Some("4"));
+    editor.press(ME, key("Undo"), &look, 0.0);
+    assert_eq!(property(&editor, &id, "intensity"), None);
+    // Backwards from the first field to the last.
+    editor.press(ME, key("Edit: previous field"), &look, 0.0);
+    editor.press(ME, key("Edit: change step"), &look, 0.0);
+    editor.press(ME, key("Edit: increase"), &look, 0.0);
+    assert_eq!(
+        property(&editor, &id, "inner_spot_angle").as_deref(),
+        Some("10")
+    );
+}
+
+#[test]
+fn copies_paste_on_the_grid() {
+    let folder = Folder::new();
+    let mut editor = open(&folder);
+    created(&mut editor, "Text", [0.0; 3]);
+    editor.modify(ME, &["text", "hi", "there"]).unwrap();
+    let look = look_at([3.13, 0.07, -1.9], 0);
+    assert!(editor.paste(ME, &look).is_err());
+    editor.copy(ME, &look).unwrap();
+    editor.toggle_snap(ME);
+    editor.paste(ME, &look).unwrap();
+    let id = editor.selected(ME).unwrap().to_owned();
+    assert_eq!(property(&editor, &id, "text").as_deref(), Some("hi there"));
+    // The floor's height is kept, only the directions along it snap.
+    assert_eq!(
+        property(&editor, &id, "position").as_deref(),
+        Some("(3.250, 0.070, -2.000)")
+    );
+}
+
+#[test]
+fn a_grabbed_object_follows_the_aim_and_undoes_at_once() {
+    let folder = Folder::new();
+    let mut editor = open(&folder);
+    let id = created(&mut editor, "Primitive", [0.0; 3]);
+    let mut look = look_at([0.0; 3], 0);
+    editor.grab(ME, &look).unwrap();
+    look.forward = [1.0, 0.0, 0.0];
+    editor.drag(ME, &look);
+    look.origin[1] = 9.0;
+    editor.drag(ME, &look);
+    editor.grab(ME, &look).unwrap();
+    assert_eq!(
+        property(&editor, &id, "position").as_deref(),
+        Some("(5.000, 9.000, 0.000)")
+    );
+    editor.undo(ME).unwrap();
+    assert_eq!(
+        property(&editor, &id, "position").as_deref(),
+        Some("(0.000, 0.000, 0.000)")
+    );
+}
+
+#[test]
+fn the_gun_creates_selects_and_deletes() {
+    let folder = Folder::new();
+    folder.write("Schematics/Box/Box.json", CUBE);
+    let mut editor = open(&folder);
+    let mut next = 0;
+    editor.add_gun(5);
+    let look = look_at([0.0; 3], 0);
+    let modes = |light, aim| Mode::new(light, aim);
+    editor.shoot(ME, 5, modes(true, false), None, &look, 0.0);
+    let hud = editor.hud(ME, Some((5, Mode::Create)), None, &look, 1.0);
+    assert!(hud.toast.unwrap().contains("No schematic is selected"));
+    assert!(editor.hud(ME, None, None, &look, 6.0).is_empty());
+
+    editor.shoot(ME, 5, modes(true, false), Some("Box"), &look, 0.0);
+    settle(&mut editor, &mut next);
+    let hud = editor.hud(
+        ME,
+        Some((5, Mode::Delete)),
+        Some("Box"),
+        &look_at([0.0; 3], 1),
+        0.0,
+    );
+    assert_eq!(hud.mode, Some((Mode::Delete, "BOX".to_owned())));
+    assert!(
+        hud.object
+            .unwrap()
+            .contains("SchematicName: <noparse>Box</noparse>")
+    );
+
+    // Aiming with the light on at nothing clears the selection.
+    editor.shoot(ME, 5, modes(true, true), None, &look, 0.0);
+    assert!(editor.selected(ME).is_none());
+    editor.shoot(ME, 5, modes(true, true), None, &look_at([0.0; 3], 1), 0.0);
+    let id = editor.selected(ME).unwrap().to_owned();
+    editor.shoot(ME, 5, modes(false, true), None, &look_at([0.0; 3], 1), 0.0);
+    assert!(
+        editor.object(&id).is_some(),
+        "aiming without the light is safe"
+    );
+    editor.shoot(ME, 5, modes(false, false), None, &look_at([0.0; 3], 1), 0.0);
+    assert!(editor.object(&id).is_none());
+
+    // Backwards from schematics is the last object type.
+    editor.next_object(5, false);
+    let hud = editor.hud(ME, Some((5, Mode::Create)), None, &look, 0.0);
+    assert_eq!(hud.mode, Some((Mode::Create, "WAYPOINT".to_owned())));
+}
+
+#[test]
+fn indicators_make_invisible_objects_targets() {
+    let folder = Folder::new();
+    folder.write(
+        "Maps/m.yml",
+        "player_spawnpoints:\n  s:\n    roles:\n    - ClassD\n    position: (0, 1, 0)\n",
+    );
+    let mut editor = open(&folder);
+    let mut next = 0;
+    editor.load("m").unwrap();
+    assert!(settle(&mut editor, &mut next).0.is_empty());
+    let look = look_at([0.1, 0.0, 0.0], 0);
+    assert_eq!(editor.target(&look), None);
+    editor.toggle_indicators();
+    assert_eq!(settle(&mut editor, &mut next).0.len(), 2);
+    assert_eq!(editor.target(&look).as_deref(), Some("s"));
+    editor.toggle_indicators();
+    assert_eq!(settle(&mut editor, &mut next).1.len(), 2);
+    assert_eq!(editor.target(&look), None);
+}
+
+#[test]
+fn teleports_and_spawnpoints_move_players() {
+    let folder = Folder::new();
+    folder.write(
+        "Maps/m.yml",
+        "player_spawnpoints:\n  s:\n    roles: [ClassD]\n    position: (4, 5, 6)\n    \
+         rotation: (0, 90, 0)\nteleports:\n  a:\n    targets: [b]\n    cooldown: 5\n    \
+         scale: (2, 2, 2)\n  b:\n    targets: [a]\n    position: (20, 1, 0)\n    \
+         rotation: (10, 270, 0)\n",
+    );
+    let mut editor = open(&folder);
+    editor.load("m").unwrap();
+    let (position, yaw) = editor.player_spawn("ClassD").unwrap();
+    assert_eq!(position, [4.0, 5.0, 6.0]);
+    assert!((yaw - 90.0).abs() < 1e-3);
+    assert_eq!(editor.player_spawn("Scientist"), None);
+
+    let far = [(ME, [3.0, 0.0, 0.0])];
+    let at_a = [(ME, [1.2, 0.0, 0.0])];
+    let at_b = [(ME, [20.0, 1.0, 0.0])];
+    assert!(editor.enter_teleports(&far, 0.0).is_empty());
+    let sent = editor.enter_teleports(&at_a, 1.0);
+    assert_eq!((sent.len(), sent[0].position), (1, [20.0, 1.0, 0.0]));
+    assert!((sent[0].look[0] - 10.0).abs() < 1e-3 && (sent[0].look[1] - 270.0).abs() < 1e-3);
+    assert!(editor.enter_teleports(&at_b, 1.1).is_empty(), "on cooldown");
+    assert!(
+        editor.enter_teleports(&at_b, 9.0).is_empty(),
+        "never left it"
+    );
+    editor.enter_teleports(&far, 9.1);
+    assert_eq!(editor.enter_teleports(&at_b, 9.2).len(), 1);
+}
+
+#[test]
+fn diff_lists_what_a_save_would_change() {
+    let folder = Folder::new();
+    folder.write(
+        "Maps/m.yml",
+        "lights:\n  l:\n    intensity: 1\n  gone:\n    range: 1\n",
+    );
+    let mut editor = open(&folder);
+    editor.load("m").unwrap();
+    assert!(editor.diff(None).unwrap().contains("no unsaved"));
+    let look = look_at([0.0; 3], 0);
+    editor.select(ME, Some("l"), &look).unwrap();
+    editor.modify(ME, &["intensity", "3"]).unwrap();
+    editor.delete(Some(ME), "gone").unwrap();
+    created(&mut editor, "Waypoint", [0.0; 3]);
+    let diff = editor.diff(None).unwrap();
+    for part in ["~ lights l", "Intensity", "- lights gone", "+ waypoints"] {
+        assert!(diff.contains(part), "{part}: {diff}");
     }
 }

@@ -1,0 +1,120 @@
+//! What map objects do to players.
+
+use rand::Rng;
+
+use super::indicators::look;
+use super::map::Body;
+use super::math::{Vec3, conjugate, rotate};
+use super::transform::Transform;
+use super::{MapEditor, User};
+
+/// A player's capsule: half its height without the caps, and its radius.
+const HALF_HEIGHT: f32 = 0.7;
+const RADIUS: f32 = 0.3;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Teleported {
+    pub user: User,
+    pub position: Vec3,
+    /// Pitch and yaw.
+    pub look: [f32; 2],
+}
+
+impl MapEditor {
+    /// A random spawnpoint of the loaded maps for a role: its position and yaw.
+    pub fn player_spawn(&self, role: &str) -> Option<(Vec3, f32)> {
+        let points: Vec<_> = self
+            .maps
+            .values()
+            .flat_map(|map| &map.live)
+            .filter(|live| {
+                matches!(&live.object, Some(Body::PlayerSpawn { roles })
+                    if roles.iter().any(|r| r.eq_ignore_ascii_case(role)))
+            })
+            .flat_map(|live| &live.frames)
+            .collect();
+        let at = points.get(rand::thread_rng().gen_range(0..points.len().max(1)))?;
+        Some((at.position, look(at)[1]))
+    }
+
+    /// `TeleportObject.OnTriggerEnter`: players who just stepped into a teleport.
+    pub fn enter_teleports(&mut self, players: &[(User, Vec3)], now: f64) -> Vec<Teleported> {
+        let mut entered = Vec::new();
+        let mut inside = std::collections::HashSet::new();
+        for live in self.maps.values().flat_map(|map| &map.live) {
+            let Some(Body::Teleport { targets, cooldown }) = &live.object else {
+                continue;
+            };
+            for (room, at) in live.frames.iter().enumerate() {
+                for &(user, position) in players {
+                    if !touches(at, live.scale, position) {
+                        continue;
+                    }
+                    let key = (live.id.clone(), room, user);
+                    if !self.inside.contains(&key) {
+                        entered.push((user, live.id.clone(), targets.clone(), *cooldown));
+                    }
+                    inside.insert(key);
+                }
+            }
+        }
+        self.inside = inside;
+        let mut out: Vec<Teleported> = Vec::new();
+        for (user, id, targets, cooldown) in entered {
+            if targets.is_empty()
+                || out.iter().any(|t| t.user == user)
+                || self
+                    .teleported
+                    .get(&(id.clone(), user))
+                    .is_some_and(|until| *until > now)
+            {
+                continue;
+            }
+            let target = &targets[rand::thread_rng().gen_range(0..targets.len())];
+            let at = self
+                .maps
+                .values()
+                .flat_map(|map| &map.live)
+                .find(|l| l.id == *target && matches!(l.object, Some(Body::Teleport { .. })))
+                .and_then(|live| live.frames.first());
+            let Some(at) = at else {
+                continue;
+            };
+            let until = now + f64::from(cooldown);
+            self.teleported.insert((id, user), until);
+            self.teleported.insert((target.clone(), user), until);
+            out.push(Teleported {
+                user,
+                position: at.position,
+                look: look(at),
+            });
+        }
+        out
+    }
+}
+
+/// Whether a player standing at `position` (the middle of the body) touches the object's box.
+fn touches(at: &Transform, scale: Vec3, position: Vec3) -> bool {
+    let inverse = conjugate(at.rotation);
+    let local = |height: f32| {
+        let point = [position[0], position[1] + height, position[2]];
+        rotate(inverse, std::array::from_fn(|i| point[i] - at.position[i]))
+    };
+    let (from, to) = (local(-HALF_HEIGHT), local(HALF_HEIGHT));
+    // The body's axis against the box grown by the body's radius.
+    let (mut enter, mut leave) = (0.0f32, 1.0f32);
+    for axis in 0..3 {
+        let half = scale[axis].abs() / 2.0 + RADIUS;
+        let step = to[axis] - from[axis];
+        if step.abs() < 1e-6 {
+            if from[axis].abs() > half {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((-half - from[axis]) / step, (half - from[axis]) / step);
+        enter = enter.max(a.min(b));
+        leave = leave.min(a.max(b));
+    }
+    enter <= leave
+}

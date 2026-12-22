@@ -289,6 +289,7 @@ pub mod intercom;
 mod jailbird;
 pub mod landline;
 mod map_editor;
+mod tool_gun;
 mod marshmallow;
 mod microhid;
 mod movement;
@@ -903,6 +904,7 @@ pub struct Session {
     /// The facility's rooms by grid cell, and each player's last known zone.
     pub(crate) rooms: crate::zones::Rooms,
     map_editor: sl_map_editor::MapEditor,
+    tool_guns: tool_gun::ToolGuns,
     /// Per-player `MovementTracer` rings for backtracker bounds.
     backtrack_tracers: HashMap<ConnectionId, MovementTracerRing>,
     /// `AntiWallclipSubcontroller.Offset` per player (eased in the motor commit).
@@ -1163,6 +1165,7 @@ impl Session {
             warhead_events: Vec::new(),
             rooms: crate::zones::Rooms::default(),
             map_editor: Default::default(),
+            tool_guns: Default::default(),
             backtrack_tracers: HashMap::new(),
             antiwallclip_offsets: HashMap::new(),
             connector_poses: Vec::new(),
@@ -3622,6 +3625,10 @@ impl Session {
         }) {
             return true;
         }
+        if self.map_editor.is_gun(serial) {
+            self.map_editor.next_object(serial, true);
+            return true;
+        }
         if self.start_visor_drop(conn, serial, players, world, server, now) {
             return true;
         }
@@ -4249,6 +4256,8 @@ impl Session {
         world: &mut World,
     ) -> bool {
         self.custom_zones.forget_applied(conn);
+        self.map_editor.forget_user(conn);
+        self.tool_guns.forget(conn);
         crate::environment::set_player_fog(&mut self.effects, conn, fog, now, players, world)
     }
 
@@ -8165,6 +8174,13 @@ impl Session {
             state.yaw = 0.0;
         } else if use_spawnpoint
             && let Some((position, yaw)) = self.spawnpoints.get(spawn_role as i32, rng)
+        {
+            state.position = position;
+            state.yaw = yaw;
+        }
+        if use_spawnpoint
+            && let Some(name) = self.schema.enum_name("RoleTypeId", i64::from(r))
+            && let Some((position, yaw)) = self.map_editor.player_spawn(name)
         {
             state.position = position;
             state.yaw = yaw;

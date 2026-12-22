@@ -6,23 +6,35 @@
 //! round's `Session`: like ProjectMER, a new round starts with no maps, and `config.yml` can
 //! load some again.
 
+mod edit;
+mod fields;
+mod gameplay;
+mod indicators;
+mod library;
+mod live;
 mod map;
 mod math;
 mod placed;
 mod schematic;
+mod tool_gun;
 mod transform;
 mod values;
 mod yaml;
 
-use std::collections::{BTreeMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 
 use rand::Rng;
 
+pub use edit::{Look, Part as TransformPart, Surface};
+pub use gameplay::Teleported;
+use library::{Library, checked};
+use live::{Live, Part, Spawner};
+pub use live::{Pose, Spawned, Work};
 pub use map::CREATABLE;
 use map::{Anchor, Body};
 pub use placed::PlacedKind;
-use schematic::Schematic;
+pub use tool_gun::{Hud, Mode, SCHEMATIC_SETTING, Setting, settings};
 use transform::Transform;
 pub use values::parse_html_color;
 use yaml::Yaml;
@@ -49,6 +61,18 @@ const PREFAB_NAMES: [&str; 9] = [
     "HczStraightC",
     "HczStraightPipeRoom",
 ];
+
+/// Whoever edits: a connection.
+pub type User = i32;
+
+/// Names only the game knows.
+#[derive(Clone, Debug, Default)]
+pub struct Catalog {
+    /// `ItemType`.
+    pub items: Vec<String>,
+    /// `RoleTypeId` with each role's color.
+    pub roles: Vec<(String, [f32; 4])>,
+}
 
 fn target(kind: i32) -> PlacedKind {
     match kind {
@@ -148,134 +172,6 @@ fn frames(anchor: &Anchor, rooms: &[RoomFrame]) -> Vec<Transform> {
         .collect()
 }
 
-/// The maps and schematics folders.
-#[derive(Clone, Debug, Default)]
-struct Library {
-    root: PathBuf,
-}
-
-/// A name that is a file's, not a path.
-fn checked(name: &str) -> Result<&str, String> {
-    let plain = !name.is_empty()
-        && !name.starts_with('.')
-        && !name
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?'));
-    plain
-        .then_some(name)
-        .ok_or_else(|| format!("\"{name}\" is not a valid name!"))
-}
-
-/// Every file with an extension under a folder, shallowest first.
-fn files(folder: &Path, extension: &str) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut level = vec![folder.to_owned()];
-    // Symbolic links are not followed, so this ends.
-    while !level.is_empty() {
-        let mut next = Vec::new();
-        for entry in level
-            .iter()
-            .filter_map(|folder| std::fs::read_dir(folder).ok())
-            .flatten()
-            .flatten()
-        {
-            let path = entry.path();
-            match entry.file_type() {
-                Ok(kind) if kind.is_dir() => next.push(path),
-                Ok(_) if path.extension().is_some_and(|e| e == extension) => found.push(path),
-                _ => {}
-            }
-        }
-        level = next;
-    }
-    found
-}
-
-fn stem(path: &Path) -> Option<String> {
-    Some(path.file_stem()?.to_str()?.to_owned())
-}
-
-impl Library {
-    fn maps(&self) -> PathBuf {
-        self.root.join("Maps")
-    }
-
-    fn schematics(&self) -> PathBuf {
-        self.root.join("Schematics")
-    }
-
-    fn map_path(&self, name: &str) -> PathBuf {
-        self.maps().join(format!("{name}.yml"))
-    }
-
-    fn map_names(&self) -> Vec<String> {
-        let mut names: Vec<_> = std::fs::read_dir(self.maps())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "yml"))
-            .filter_map(|path| stem(&path))
-            .collect();
-        names.sort();
-        names
-    }
-
-    fn schematic_names(&self) -> Vec<String> {
-        // `<name>-Rigidbodies.json` and the like are a schematic's companions.
-        let mut names: Vec<_> = files(&self.schematics(), "json")
-            .iter()
-            .filter_map(|path| stem(path))
-            .filter(|name| !name.contains('-'))
-            .collect();
-        names.sort();
-        names.dedup();
-        names
-    }
-
-    fn read_map(&self, name: &str) -> Result<Yaml, String> {
-        let text = std::fs::read_to_string(self.map_path(checked(name)?)).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                format!("Failed to load map data: File {name}.yml does not exist!")
-            } else {
-                format!("Failed to load map data: {name}.yml: {e}")
-            }
-        })?;
-        Yaml::parse(&text)
-            .map_err(|e| format!("Failed to load map data: File {name}.yml has YAML errors!\n{e}"))
-    }
-
-    fn read_schematic(&self, name: &str) -> Result<Schematic, String> {
-        let file = format!("{}.json", checked(name)?);
-        let path = files(&self.schematics(), "json")
-            .into_iter()
-            .find(|path| path.file_name().is_some_and(|f| f == file.as_str()))
-            .ok_or_else(|| format!("Failed to load schematic data: File {file} does not exist!"))?;
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("Failed to load schematic data: {file}: {e}"))?;
-        Schematic::parse(&text).map_err(|e| {
-            format!("Failed to load schematic data: File {file} has JSON errors!\n{e}")
-        })
-    }
-
-    fn write_map(&self, name: &str, map: &Yaml) -> Result<(), String> {
-        let path = self.map_path(checked(name)?);
-        let temporary = path.with_extension("yml.tmp");
-        std::fs::create_dir_all(self.maps())
-            .and_then(|()| std::fs::write(&temporary, map.emit()))
-            .and_then(|()| std::fs::rename(&temporary, &path))
-            .map_err(|e| format!("Could not save {name}.yml: {e}"))
-    }
-}
-
-/// What a map object put into the world.
-#[derive(Debug, Default)]
-struct Live {
-    id: String,
-    toys: Vec<u32>,
-    pickups: Vec<u32>,
-}
-
 #[derive(Debug, Default)]
 struct LoadedMap {
     data: Yaml,
@@ -283,48 +179,22 @@ struct LoadedMap {
     live: Vec<Live>,
 }
 
-#[derive(Debug)]
-struct Job {
-    map: String,
-    object: String,
-    placement: Placement,
-}
-
-/// One tick's work, handed to the session.
-#[derive(Debug, Default)]
-pub struct Work {
-    pub remove_toys: Vec<u32>,
-    pub remove_pickups: Vec<u32>,
-    jobs: Vec<Job>,
-}
-
-impl Work {
-    pub fn placements(&self) -> impl Iterator<Item = &Placement> {
-        self.jobs.iter().map(|job| &job.placement)
-    }
-}
-
-/// What became of a [`Work`] placement.
-#[derive(Clone, Debug)]
-pub enum Spawned {
-    Toy(u32),
-    Pickup(u32),
-    /// Its chance did not come up.
-    Nothing,
-    Failed(String),
-}
-
-/// Spawned per tick: fast to appear, without stalling the tick or flooding the connections.
-const SPAWN_BUDGET: usize = 128;
-const REMOVE_BUDGET: usize = 128;
-
 #[derive(Debug, Default)]
 pub struct MapEditor {
     library: Library,
     maps: BTreeMap<String, LoadedMap>,
-    jobs: VecDeque<Job>,
-    remove_toys: VecDeque<u32>,
-    remove_pickups: VecDeque<u32>,
+    rooms: Vec<RoomFrame>,
+    has_facility: bool,
+    catalog: Catalog,
+    spawner: Spawner,
+    /// Every object shows its indicator, not only those just created.
+    marks: bool,
+    users: HashMap<User, edit::UserState>,
+    guns: HashMap<u16, usize>,
+    /// Who stands in which teleport: object id and room.
+    inside: HashSet<(String, usize, User)>,
+    teleported: HashMap<(String, User), f64>,
+    auto_select: bool,
     /// `config.yml`.
     on_waiting: Vec<String>,
     on_round_started: Vec<String>,
@@ -342,13 +212,18 @@ const CONFIG: &str = "\
 # parts of names, `a||b` picks one at random, `,` separates several, `wait:<ms>` pauses.
 on_waiting_for_players: []
 on_round_started: []
+# Whether an object made with the ToolGun or paste is selected right away.
+auto_select: true
 ";
 
 impl MapEditor {
     /// Opens (and creates) the editor's folder. Problems are reported by the first update.
     pub fn open(root: PathBuf) -> Self {
-        let library = Library { root };
-        let mut editor = Self::default();
+        let library = Library::new(root);
+        let mut editor = Self {
+            auto_select: true,
+            ..Self::default()
+        };
         let config = library.root.join("config.yml");
         let ready = std::fs::create_dir_all(library.maps())
             .and_then(|()| std::fs::create_dir_all(library.schematics()))
@@ -373,6 +248,11 @@ impl MapEditor {
                 };
                 editor.on_waiting = list("on_waiting_for_players");
                 editor.on_round_started = list("on_round_started");
+                editor.auto_select = config
+                    .get("auto_select")
+                    .and_then(Yaml::text)
+                    .and_then(values::boolean)
+                    .unwrap_or(true);
             }
             Err(e) => editor
                 .messages
@@ -409,21 +289,32 @@ impl MapEditor {
         out
     }
 
-    pub fn load(&mut self, name: &str, rooms: &[RoomFrame]) -> Result<String, String> {
+    /// The rooms and names of this round's facility.
+    pub fn set_facility(&mut self, rooms: Vec<RoomFrame>, catalog: Catalog) {
+        self.rooms = rooms;
+        self.catalog = catalog;
+        self.has_facility = true;
+    }
+
+    pub fn has_facility(&self) -> bool {
+        self.has_facility
+    }
+
+    pub fn load(&mut self, name: &str) -> Result<String, String> {
         let data = self.library.read_map(name)?;
         self.unload(name);
         let mut notes = Notes::default();
         for (section, objects) in data.entries() {
-            if map::SECTIONS.contains(&section.as_str()) {
-                continue;
-            }
-            if !objects.entries().is_empty() {
+            if !map::SECTIONS.contains(&section.as_str()) && !objects.entries().is_empty() {
                 *notes.skipped.entry(section.clone()).or_default() += objects.entries().len();
             }
         }
         for section in map::SECTIONS {
             for (id, entry) in data.get(section).map(Yaml::entries).unwrap_or_default() {
-                self.enqueue(name, section, id, entry, rooms, &mut notes);
+                match self.show(name, section, id, entry) {
+                    Ok(shown) => notes.add(shown),
+                    Err(e) => notes.problems.push(e),
+                }
             }
         }
         let map = self.maps.entry(name.to_owned()).or_default();
@@ -432,35 +323,23 @@ impl MapEditor {
         Ok(format!("{name} map has been loaded!{notes}"))
     }
 
-    /// Queues one map object for every room it is anchored to.
-    fn enqueue(
-        &mut self,
-        map: &str,
-        section: &str,
-        id: &str,
-        entry: &Yaml,
-        rooms: &[RoomFrame],
-        notes: &mut Notes,
-    ) {
-        let (anchor, body) = match map::object(section, entry) {
-            Ok(object) => object,
-            Err(e) => return notes.problems.push(format!("{id}: {e}")),
-        };
-        let frames = frames(&anchor, rooms);
-        if frames.is_empty() {
-            notes.no_room += 1;
-            return;
-        }
+    /// Brings what the world has of one map object in line with its entry.
+    fn show(&mut self, map: &str, section: &str, id: &str, entry: &Yaml) -> Result<Shown, String> {
+        let (anchor, body) = map::object(section, entry).map_err(|e| format!("{id}: {e}"))?;
         let schematic = match &body {
-            Body::Schematic(name) => match self.library.read_schematic(name) {
-                Ok(schematic) => Some(schematic),
-                Err(e) => return notes.problems.push(e),
-            },
+            Body::Schematic(name) => Some(self.library.read_schematic(name)?),
             _ => None,
         };
+        let frames: Vec<_> = frames(&anchor, &self.rooms)
+            .into_iter()
+            .map(|room| room.child(anchor.position, anchor.rotation, anchor.scale))
+            .collect();
+        let mut shown = Shown {
+            rooms: frames.len(),
+            ..Shown::default()
+        };
         let mut placements = Vec::new();
-        for frame in frames {
-            let at = frame.child(anchor.position, anchor.rotation, anchor.scale);
+        for &at in &frames {
             let single = |content: Content, position: Vec3| Placement {
                 content,
                 position,
@@ -493,43 +372,84 @@ impl MapEditor {
                         placements.push(single(content, add(at.position, offset)));
                     }
                 }
-                Body::Schematic(_) => {
-                    let mut skipped = BTreeMap::new();
-                    schematic.as_ref().expect("read above").place(
-                        at,
-                        &mut placements,
-                        &mut skipped,
-                    );
-                    for (kind, count) in skipped {
-                        *notes.skipped.entry(kind.to_owned()).or_default() += count;
-                    }
-                }
+                Body::Schematic(_) => schematic.as_ref().expect("read above").place(
+                    at,
+                    &mut placements,
+                    &mut shown.skipped,
+                ),
+                Body::PlayerSpawn { .. } | Body::Teleport { .. } => {}
             }
         }
-        notes.spawned += placements.len();
-        self.maps
-            .entry(map.to_owned())
-            .or_default()
-            .live
-            .push(Live {
+        shown.spawned = match body {
+            Body::PlayerSpawn { .. } | Body::Teleport { .. } => frames.len(),
+            _ => placements.len(),
+        };
+        let live = &mut self.maps.entry(map.to_owned()).or_default().live;
+        let index = live.iter().position(|l| l.id == id).unwrap_or_else(|| {
+            live.push(Live {
                 id: id.to_owned(),
                 ..Live::default()
             });
-        self.jobs
-            .extend(placements.into_iter().map(|placement| Job {
-                map: map.to_owned(),
-                object: id.to_owned(),
-                placement,
-            }));
+            live.len() - 1
+        });
+        let live = &mut live[index];
+        live.frames = frames;
+        live.object = Some(body);
+        live.scale = anchor.scale;
+        self.spawner
+            .replace(map, id, Part::Body, &mut live.body, placements);
+        self.show_marks(map, id);
+        Ok(shown)
+    }
+
+    fn show_marks(&mut self, map: &str, id: &str) {
+        let Some(live) = self
+            .maps
+            .get_mut(map)
+            .and_then(|m| m.live.iter_mut().find(|l| l.id == id))
+        else {
+            return;
+        };
+        let marks = match &live.object {
+            Some(body) if self.marks || live.marked => {
+                indicators::of(body, &live.frames, live.scale, &self.catalog)
+            }
+            _ => Vec::new(),
+        };
+        self.spawner
+            .replace(map, id, Part::Marks, &mut live.marks, marks);
+    }
+
+    /// `mp indicators`.
+    pub fn toggle_indicators(&mut self) -> &'static str {
+        let shown = self
+            .maps
+            .values()
+            .any(|map| map.live.iter().any(|live| !live.marks.is_empty()));
+        self.marks = !shown;
+        let mut ids = Vec::new();
+        for (name, map) in &mut self.maps {
+            for live in &mut map.live {
+                live.marked = false;
+                ids.push((name.clone(), live.id.clone()));
+            }
+        }
+        for (map, id) in ids {
+            self.show_marks(&map, &id);
+        }
+        if shown {
+            "Removed all indicators!"
+        } else {
+            "Indicators have been shown!"
+        }
     }
 
     pub fn unload(&mut self, name: &str) -> bool {
         let Some(map) = self.maps.remove(name) else {
             return false;
         };
-        self.jobs.retain(|job| job.map != name);
         for live in map.live {
-            self.retire(live);
+            self.spawner.retire(name, live);
         }
         true
     }
@@ -540,135 +460,112 @@ impl MapEditor {
         }
     }
 
-    fn retire(&mut self, live: Live) {
-        self.remove_toys.extend(live.toys);
-        self.remove_pickups.extend(live.pickups);
-    }
-
-    /// Adds an object or schematic to the untitled map at a world position. `room` is the
-    /// index of the room containing it.
-    pub fn create(
-        &mut self,
-        what: &str,
-        position: Vec3,
-        room: Option<usize>,
-        rooms: &[RoomFrame],
-    ) -> Result<String, String> {
-        let object = CREATABLE
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(what));
-        let (section, schematic) = match object {
-            Some((_, section)) => (*section, None),
-            None => {
-                self.library.read_schematic(what)?;
-                ("schematics", Some(what))
-            }
-        };
-        let room = room
-            .and_then(|i| Some((i, rooms.get(i)?)))
-            .filter(|(_, room)| !room.is_outside());
-        let anchor = match room {
-            Some((i, room)) => Anchor {
-                room: room.id.clone(),
-                index: rooms[..i].iter().filter(|r| r.id == room.id).count() as i32,
-                position: room.frame.inverse_point_unscaled(position),
-                rotation: [0.0; 3],
-                scale: [1.0; 3],
-            },
-            None => Anchor {
-                room: format!("Surface_Undefined_{OUTSIDE}"),
-                index: 0,
-                position,
-                rotation: [0.0; 3],
-                scale: [1.0; 3],
-            },
-        };
-        let entry = map::new_entry(&anchor, schematic);
-        let id = loop {
-            let id = format!("{:08x}", rand::thread_rng().r#gen::<u32>());
-            if self
-                .maps
-                .values()
-                .all(|m| m.live.iter().all(|o| o.id != id))
-            {
-                break id;
-            }
-        };
-        let mut notes = Notes::default();
-        self.enqueue(UNTITLED, section, &id, &entry, rooms, &mut notes);
-        if let Some(problem) = notes.problems.first() {
-            return Err(problem.clone());
-        }
-        let map = self.maps.entry(UNTITLED.to_owned()).or_default();
-        map.data.section_mut(section).push((id.clone(), entry));
-        map.dirty = true;
-        Ok(format!("{what} has been spawned with ID {id}!{notes}"))
-    }
-
     /// The map object a spawned toy belongs to.
     pub fn owner_of(&self, toy: u32) -> Option<&str> {
         self.maps
             .values()
             .flat_map(|map| &map.live)
-            .find(|live| live.toys.contains(&toy))
+            .find(|live| live.body.has(toy) || live.marks.has(toy))
             .map(|live| live.id.as_str())
     }
 
-    pub fn delete(&mut self, id: &str) -> Result<String, String> {
-        let name = self
-            .maps
-            .iter()
-            .find(|(_, map)| map.live.iter().any(|live| live.id == id))
-            .map(|(name, _)| name.clone())
-            .ok_or_else(|| format!("Unable to find object with ID of {id}!"))?;
-        let map = self.maps.get_mut(&name).expect("just found");
-        for section in map::SECTIONS {
-            if map.data.get(section).is_some() {
-                map.data.section_mut(section).retain(|(key, _)| key != id);
-            }
-        }
-        map.dirty = true;
-        let (gone, kept) = std::mem::take(&mut map.live)
-            .into_iter()
-            .partition::<Vec<_>, _>(|live| live.id == id);
-        map.live = kept;
-        self.jobs.retain(|job| job.object != id || job.map != name);
-        for live in gone {
-            self.retire(live);
-        }
-        Ok(format!("Object {id} has been deleted from {name}!"))
-    }
-
     /// Merges the untitled map into `name`, writes it and loads the result.
-    pub fn save(&mut self, name: &str, rooms: &[RoomFrame]) -> Result<String, String> {
+    pub fn save(&mut self, name: &str) -> Result<String, String> {
         checked(name)?;
         if name.eq_ignore_ascii_case(UNTITLED) {
             return Err("This map name is reserved for internal use!".to_owned());
         }
+        let data = self.merged(name)?;
+        self.library.write_map(name, &data)?;
+        self.unload(UNTITLED);
+        self.rename_history(UNTITLED, name, None);
+        self.load(name)?;
+        Ok(format!("Map named {name} has been successfully saved!"))
+    }
+
+    /// What `mp save` would write.
+    fn merged(&self, name: &str) -> Result<Yaml, String> {
         let mut data = match self.maps.get(name) {
             Some(map) => map.data.clone(),
             None if self.library.map_path(name).exists() => self.library.read_map(name)?,
             None => Yaml::default(),
         };
         if let Some(untitled) = self.maps.get(UNTITLED) {
-            for (section, objects) in untitled.data.entries() {
-                let target = data.section_mut(section);
-                for (id, object) in objects.entries() {
-                    match target.iter_mut().find(|(key, _)| key == id) {
-                        Some((_, old)) => *old = object.clone(),
-                        None => target.push((id.clone(), object.clone())),
-                    }
+            merge(&mut data, &untitled.data);
+        }
+        Ok(data)
+    }
+
+    /// `mp merge`.
+    pub fn merge(&mut self, output: &str, inputs: &[&str]) -> Result<String, String> {
+        checked(output)?;
+        if output.eq_ignore_ascii_case(UNTITLED) {
+            return Err("This map name is reserved for internal use!".to_owned());
+        }
+        let mut data = Yaml::default();
+        for input in inputs {
+            merge(&mut data, &self.library.read_map(input)?);
+        }
+        self.library.write_map(output, &data)?;
+        Ok(format!(
+            "You've successfully merged {} maps into one!",
+            inputs.len()
+        ))
+    }
+
+    /// `mp diff`: what saving to `name` would change in its file.
+    pub fn diff(&self, name: Option<&str>) -> Result<String, String> {
+        let name = match name {
+            Some(name) => name,
+            None => {
+                let loaded: Vec<&String> = self.maps.keys().filter(|n| *n != UNTITLED).collect();
+                match *loaded {
+                    [name] => name.as_str(),
+                    [] => return Err("No map is loaded. Usage: mp diff <map>".to_owned()),
+                    _ => return Err("More than one map is loaded. Usage: mp diff <map>".to_owned()),
+                }
+            }
+        };
+        checked(name)?;
+        let new = self.merged(name)?;
+        let old = if self.library.map_path(name).exists() {
+            self.library.read_map(name)?
+        } else {
+            Yaml::default()
+        };
+        let mut lines = Vec::new();
+        let object = |data: &Yaml, section: &str, id: &str| {
+            data.get(section)
+                .and_then(|objects| objects.get(id))
+                .cloned()
+        };
+        for (section, objects) in new.entries() {
+            for (id, entry) in objects.entries() {
+                match object(&old, section, id) {
+                    None => lines.push(format!("\n<color=green>+ {section} {id}</color>")),
+                    Some(before) if before != *entry => lines.push(format!(
+                        "\n<color=yellow>~ {section} {id}</color>{}",
+                        fields::changes(section, &before, entry)
+                    )),
+                    Some(_) => {}
                 }
             }
         }
-        self.library.write_map(name, &data)?;
-        self.unload(UNTITLED);
-        self.load(name, rooms)?;
-        Ok(format!("Map named {name} has been successfully saved!"))
+        for (section, objects) in old.entries() {
+            for (id, _) in objects.entries() {
+                if object(&new, section, id).is_none() {
+                    lines.push(format!("\n<color=red>- {section} {id}</color>"));
+                }
+            }
+        }
+        if lines.is_empty() {
+            return Ok(format!("{name} has no unsaved changes."));
+        }
+        Ok(format!("Unsaved changes of {name}:{}", lines.concat()))
     }
 
     /// Runs the configured actions that are due, then hands out this tick's work.
-    pub fn work(&mut self, rooms: &[RoomFrame], round_started: bool, now: f64) -> Work {
+    pub fn work(&mut self, round_started: bool, now: f64) -> Work {
         if !std::mem::replace(&mut self.opened, true) {
             let actions = self.on_waiting.clone();
             self.queue_actions(&actions);
@@ -680,18 +577,9 @@ impl MapEditor {
         while now >= self.resume_at
             && let Some(step) = self.steps.pop_front()
         {
-            self.run(&step, rooms, now);
+            self.run(&step, now);
         }
-        let take = |queue: &mut VecDeque<u32>| {
-            let count = queue.len().min(REMOVE_BUDGET);
-            queue.drain(..count).collect()
-        };
-        let count = self.jobs.len().min(SPAWN_BUDGET);
-        Work {
-            remove_toys: take(&mut self.remove_toys),
-            remove_pickups: take(&mut self.remove_pickups),
-            jobs: self.jobs.drain(..count).collect(),
-        }
+        self.spawner.take(&self.maps)
     }
 
     /// Whether [`MapEditor::work`] has anything to do.
@@ -699,29 +587,19 @@ impl MapEditor {
         self.opened
             && (self.round_started || !round_started)
             && self.steps.is_empty()
-            && self.jobs.is_empty()
-            && self.remove_toys.is_empty()
-            && self.remove_pickups.is_empty()
+            && self.spawner.is_idle()
             && self.messages.is_empty()
     }
 
     /// Records the outcome of every placement of `work`, in order. Returns console messages.
     pub fn finish(&mut self, work: Work, results: Vec<Spawned>) -> Vec<String> {
-        for (job, result) in work.jobs.into_iter().zip(results) {
-            let live = self
-                .maps
-                .get_mut(&job.map)
-                .and_then(|map| map.live.iter_mut().rev().find(|live| live.id == job.object));
-            match (result, live) {
-                (Spawned::Toy(id), Some(live)) => live.toys.push(id),
-                (Spawned::Pickup(id), Some(live)) => live.pickups.push(id),
-                (Spawned::Toy(id), None) => self.remove_toys.push_back(id),
-                (Spawned::Pickup(id), None) => self.remove_pickups.push_back(id),
-                (Spawned::Failed(e), _) => *self.failures.entry(e).or_default() += 1,
-                (Spawned::Nothing, _) => {}
+        for ((job, _), result) in work.jobs.into_iter().zip(results) {
+            if let Spawned::Failed(e) = &result {
+                *self.failures.entry(e.clone()).or_default() += 1;
             }
+            self.spawner.landed(&mut self.maps, &job, result);
         }
-        if self.jobs.is_empty() {
+        if self.spawner.nothing_queued() {
             for (reason, count) in std::mem::take(&mut self.failures) {
                 self.messages
                     .push(format!("map editor: {count} objects not spawned: {reason}"));
@@ -747,7 +625,7 @@ impl MapEditor {
         }
     }
 
-    fn run(&mut self, step: &str, rooms: &[RoomFrame], now: f64) {
+    fn run(&mut self, step: &str, now: f64) {
         let (verb, argument) = step.split_once(':').unwrap_or((step, ""));
         let choices: Vec<&str> = argument.split('|').filter(|c| !c.is_empty()).collect();
         let pattern = match choices.len() {
@@ -767,7 +645,7 @@ impl MapEditor {
                         .push(format!("map editor: no map matches \"{pattern}\""));
                 }
                 for name in names {
-                    let message = self.load(&name, rooms).unwrap_or_else(|e| e);
+                    let message = self.load(&name).unwrap_or_else(|e| e);
                     self.messages.push(format!("map editor: {message}"));
                 }
             }
@@ -789,6 +667,27 @@ impl MapEditor {
     }
 }
 
+/// Adds a map's objects to another's; the same id is replaced.
+fn merge(data: &mut Yaml, from: &Yaml) {
+    for (section, objects) in from.entries() {
+        let target = data.section_mut(section);
+        for (id, object) in objects.entries() {
+            match target.iter_mut().find(|(key, _)| key == id) {
+                Some((_, old)) => *old = object.clone(),
+                None => target.push((id.clone(), object.clone())),
+            }
+        }
+    }
+}
+
+/// What showing one object did.
+#[derive(Debug, Default)]
+struct Shown {
+    rooms: usize,
+    spawned: usize,
+    skipped: BTreeMap<&'static str, usize>,
+}
+
 /// What a load left out.
 #[derive(Debug, Default)]
 struct Notes {
@@ -796,6 +695,16 @@ struct Notes {
     skipped: BTreeMap<String, usize>,
     no_room: usize,
     problems: Vec<String>,
+}
+
+impl Notes {
+    fn add(&mut self, shown: Shown) {
+        self.spawned += shown.spawned;
+        self.no_room += usize::from(shown.rooms == 0);
+        for (kind, count) in shown.skipped {
+            *self.skipped.entry(kind.to_owned()).or_default() += count;
+        }
+    }
 }
 
 impl std::fmt::Display for Notes {

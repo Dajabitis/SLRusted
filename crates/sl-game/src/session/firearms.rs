@@ -316,6 +316,8 @@ impl Session {
                         }
                     }
                 }
+                Effect::ToolShot => self.tool_guns.shot(o.owner, o.serial),
+                Effect::ToolReload => self.map_editor.next_object(o.serial, false),
                 Effect::DryFired => {
                     if self
                         .roles

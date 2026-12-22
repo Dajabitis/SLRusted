@@ -2023,8 +2023,19 @@ impl Session {
             fpc.rot_h = 0;
             fpc.rot_v = 0;
         }
+        self.send_rotation_override(conn, [0.0; 2], server, now);
+    }
+
+    /// `FpcRotationOverrideMessage`: the client looks at `[pitch, yaw]`, up being positive.
+    pub(super) fn send_rotation_override(
+        &self,
+        conn: ConnectionId,
+        look: [f32; 2],
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
         let mut w = NetworkWriter::new();
-        w.write_vector2([0.0; 2]);
+        w.write_vector2(look);
         server.send_packed(
             conn,
             &pack(self.network.rotation_override_id, w.as_bytes()),
