@@ -1,5 +1,9 @@
 # Changelog
 
+## Large schematics no longer slow the server · unpublished, 2026-12-22
+
+- Physics queries skip distant toys in groups instead of testing each one. With 12,204 primitives and one bot a tick took 23–33 ms at worst percentiles and now takes about 4 ms, close to an empty map's 3.5 ms.
+
 ## Triangles and model import · unpublished, 2026-12-22
 
 - 15.0's `Cone`, `Triangle`, `TriangleSolid`, `Triangle90` and `Triangle90Solid` primitives work in schematics, maps, `spawntoy` and the primitive spawner settings, with collision from the game's meshes. Requires extracting `colliders.json` again.
