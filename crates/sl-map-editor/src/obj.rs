@@ -1,37 +1,50 @@
-//! `mp objimport`: a Wavefront `.obj` mesh as a schematic of `Triangle90` primitives.
+//! `mp objimport`: a Wavefront `.obj` mesh as a schematic of quads and triangles.
 //!
-//! The game only has right-angled and isosceles triangles, so each triangle of the mesh is split
-//! into two right-angled ones along its longest edge.
+//! Rectangles become one `Quad`, triangles with two equal sides one `Triangle`, right-angled ones
+//! one `Triangle90`, and any other triangle is split into two of those along its longest edge.
 
 use std::collections::HashMap;
 
-use serde_json::{Value, json};
+use serde::Serialize;
 
 type Vector = [f64; 3];
+type Color = [f64; 4];
 
 /// ProjectMER's `ObjTriangleConverter.MaxPrimitives`.
 const MAX_PRIMITIVES: usize = 20_000;
-/// `ObjTriangleConverter.MinLeg`: thinner triangles are left out.
+/// At most two triangles share a primitive, so a larger mesh cannot fit.
+const MAX_TRIANGLES: usize = 2 * MAX_PRIMITIVES;
+/// `ObjTriangleConverter.MinLeg`: thinner shapes are left out, and smaller gaps are not seen.
 const MIN_LEG: f64 = 0.0005;
+/// Larger faces are taken as convex: cutting ears off takes the cube of their corners.
+const MAX_CONCAVE_CORNERS: usize = 512;
 /// The colour of faces without a material.
-const DEFAULT_COLOR: Vector = [0.8; 3];
+const DEFAULT_COLOR: Color = [0.8, 0.8, 0.8, 1.0];
+/// The schematic's own id, which no block may have.
+const ROOT: usize = 0;
 /// `BlockType.Primitive`.
 const PRIMITIVE_BLOCK: i32 = 1;
 /// `PrimitiveFlags.Collidable | PrimitiveFlags.Visible`.
 const SOLID_AND_VISIBLE: u8 = 3;
+/// The thickness of the game's `Triangle90Solid` mesh, given to the other solid shapes too.
+const THICKNESS: f64 = 0.05;
+/// The thickness of its `TriangleSolid` mesh.
+const TRIANGLE_THICKNESS: f64 = 0.025;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
     pub scale: f64,
     /// Mirrors x: `.obj` files are right-handed, Unity is left-handed.
     pub flip: bool,
-    /// Uses `Triangle90Solid`, which is 5 cm thick, instead of the flat `Triangle90`.
+    /// Uses shapes 5 cm thick instead of flat ones.
     pub solid: bool,
 }
 
 pub struct Imported {
     pub json: String,
+    /// Triangles in the mesh.
     pub triangles: usize,
+    pub quads: usize,
     pub primitives: usize,
     pub skipped: usize,
 }
@@ -42,6 +55,10 @@ fn sub(a: Vector, b: Vector) -> Vector {
 
 fn along(a: Vector, d: Vector, t: f64) -> Vector {
     std::array::from_fn(|i| a[i] + d[i] * t)
+}
+
+fn middle(a: Vector, b: Vector) -> Vector {
+    std::array::from_fn(|i| (a[i] + b[i]) / 2.0)
 }
 
 fn dot(a: Vector, b: Vector) -> f64 {
@@ -58,6 +75,16 @@ fn cross(a: Vector, b: Vector) -> Vector {
 
 fn length(a: Vector) -> f64 {
     dot(a, a).sqrt()
+}
+
+/// The normal of a triangle, as long as twice its area.
+fn normal([a, b, c]: [Vector; 3]) -> Vector {
+    cross(sub(b, a), sub(c, a))
+}
+
+/// How far a shape may be from the exact one: unseen, and small beside the shape itself.
+fn tolerance(shortest: f64) -> f64 {
+    MIN_LEG.min(shortest * 0.01)
 }
 
 /// `Quaternion.eulerAngles`, in degrees, of the rotation whose local axes are these.
@@ -90,39 +117,126 @@ pub fn material_file(obj: &str) -> Option<&str> {
     path.trim().rsplit(['/', '\\']).next()
 }
 
-/// Diffuse colours (`Kd`) by material name.
-fn materials(mtl: &str) -> HashMap<&str, Vector> {
+/// `Color.gamma` of one channel.
+fn linear_to_srgb(c: f64) -> f64 {
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// Diffuse colours (`Kd`) and opacity (`d`, or `Tr` for its opposite) by material name.
+fn materials(mtl: &str) -> HashMap<&str, Color> {
+    // The format does not say which colour space it uses. Blender writes its linear values as they
+    // are, while the game's colours are sRGB; other programs mostly write what they display.
+    let linear = mtl
+        .lines()
+        .next()
+        .is_some_and(|l| l.starts_with("# Blender"));
     let mut colors = HashMap::new();
-    let mut name = None;
+    let mut current = None;
     for line in mtl.lines() {
         let words: Vec<_> = line.split_whitespace().collect();
-        match (words.as_slice(), name) {
-            (["newmtl", material, ..], _) => name = Some(*material),
-            (["Kd", rest @ ..], Some(material)) => {
-                if let Some(color) = numbers(rest) {
-                    colors.insert(material, color);
+        if let ["newmtl", name, ..] = *words {
+            current = Some(name);
+            colors.insert(name, DEFAULT_COLOR);
+            continue;
+        }
+        let Some(color) = current.and_then(|name| colors.get_mut(name)) else {
+            continue;
+        };
+        let opacity = |word: &str| word.parse().ok().filter(|v: &f64| v.is_finite());
+        match *words {
+            ["Kd", ref rest @ ..] => {
+                if let Some(rgb) = numbers(rest) {
+                    for (channel, value) in color.iter_mut().zip(rgb) {
+                        let value = value.clamp(0.0, 1.0);
+                        *channel = if linear { linear_to_srgb(value) } else { value };
+                    }
                 }
             }
+            ["d", value] => color[3] = opacity(value).unwrap_or(color[3]),
+            ["Tr", value] => color[3] = opacity(value).map_or(color[3], |v| 1.0 - v),
             _ => {}
         }
     }
     colors
 }
 
-struct Writer {
-    options: Options,
-    blocks: Vec<Value>,
+/// Cuts a face into triangles of vertex indices, keeping its winding.
+fn triangulate(face: &[usize], vertices: &[Vector]) -> Vec<[usize; 3]> {
+    let at = |i: usize| vertices[i];
+    // Newell's normal, which holds for concave faces too.
+    let facing = (1..face.len().saturating_sub(1)).fold([0.0; 3], |sum, i| {
+        along(
+            sum,
+            normal([at(face[0]), at(face[i]), at(face[i + 1])]),
+            1.0,
+        )
+    });
+    let turn = |a, b, c| dot(normal([at(a), at(b), at(c)]), facing);
+    let fan = |rest: &[usize]| -> Vec<[usize; 3]> {
+        rest.windows(2)
+            .skip(1)
+            .map(|pair| [rest[0], pair[0], pair[1]])
+            .collect()
+    };
+    let mut rest = face.to_vec();
+    let corner = |rest: &[usize], i: usize| {
+        let n = rest.len();
+        (rest[(i + n - 1) % n], rest[i], rest[(i + 1) % n])
+    };
+    let convex = (0..rest.len()).all(|i| {
+        let (a, b, c) = corner(&rest, i);
+        turn(a, b, c) >= 0.0
+    });
+    if convex || rest.len() > MAX_CONCAVE_CORNERS {
+        return fan(&rest);
+    }
+    let mut out = Vec::new();
+    while rest.len() > 3 {
+        let ear = (0..rest.len()).find(|&i| {
+            let (a, b, c) = corner(&rest, i);
+            turn(a, b, c) > 0.0
+                && !rest.iter().any(|&p| {
+                    ![a, b, c].contains(&p)
+                        && turn(a, b, p) >= 0.0
+                        && turn(b, c, p) >= 0.0
+                        && turn(c, a, p) >= 0.0
+                })
+        });
+        // A face that crosses itself has no ear left; what remains is filled as it comes.
+        let Some(i) = ear else { break };
+        let (a, b, c) = corner(&rest, i);
+        out.push([a, b, c]);
+        rest.remove(i);
+    }
+    out.extend(fan(&rest));
+    out
 }
 
-pub fn import(obj: &str, mtl: &str, options: Options) -> Result<Imported, String> {
+struct Triangle {
+    /// Vertices, equal for equal positions.
+    corners: [usize; 3],
+    color: Color,
+}
+
+fn too_large() -> String {
+    format!(
+        "The mesh needs more than {MAX_PRIMITIVES} primitives. Simplify it (e.g. Blender's \
+         Decimate modifier) and try again."
+    )
+}
+
+fn read(obj: &str, mtl: &str, options: Options) -> Result<(Vec<Vector>, Vec<Triangle>), String> {
     let colors = materials(mtl);
     let mut color = DEFAULT_COLOR;
     let mut vertices: Vec<Vector> = Vec::new();
-    let mut writer = Writer {
-        options,
-        blocks: Vec::new(),
-    };
-    let (mut triangles, mut skipped) = (0, 0);
+    // Faces that touch may repeat a vertex: each is known by the first at its position.
+    let mut firsts: Vec<usize> = Vec::new();
+    let mut known: HashMap<[u64; 3], usize> = HashMap::new();
+    let mut triangles = Vec::new();
     for (line, text) in obj.lines().enumerate() {
         let words: Vec<_> = text.split_whitespace().collect();
         match words.as_slice() {
@@ -130,105 +244,307 @@ pub fn import(obj: &str, mtl: &str, options: Options) -> Result<Imported, String
                 let [x, y, z] =
                     numbers(rest).ok_or_else(|| format!("line {}: bad vertex", line + 1))?;
                 let x = if options.flip { -x } else { x };
-                vertices.push([x, y, z].map(|c| c * options.scale));
+                // Adding zero makes -0 and 0 the same.
+                let vertex = [x, y, z].map(|c| c * options.scale + 0.0);
+                let first = *known
+                    .entry(vertex.map(f64::to_bits))
+                    .or_insert(vertices.len());
+                firsts.push(first);
+                vertices.push(vertex);
             }
             ["usemtl", name, ..] => color = colors.get(name).copied().unwrap_or(DEFAULT_COLOR),
             ["f", corners @ ..] if corners.len() >= 3 => {
                 // 1-based; negative indices count back from the last vertex.
-                let corners: Option<Vec<Vector>> = corners
+                let corners: Option<Vec<usize>> = corners
                     .iter()
                     .map(|corner| {
                         let index: i64 = corner.split('/').next()?.parse().ok()?;
                         let index = if index > 0 {
                             index - 1
                         } else {
-                            index.checked_add(i64::try_from(vertices.len()).ok()?)?
+                            index.checked_add(i64::try_from(firsts.len()).ok()?)?
                         };
-                        vertices.get(usize::try_from(index).ok()?).copied()
+                        firsts.get(usize::try_from(index).ok()?).copied()
                     })
                     .collect();
-                let corners =
+                let mut corners =
                     corners.ok_or_else(|| format!("line {}: bad vertex index", line + 1))?;
-                for pair in corners[1..].windows(2) {
-                    // Mirroring turns the faces inside out; the other order turns them back.
-                    let (b, c) = if options.flip {
-                        (pair[1], pair[0])
-                    } else {
-                        (pair[0], pair[1])
-                    };
-                    triangles += 1;
-                    if !writer.triangle([corners[0], b, c], color) {
-                        skipped += 1;
-                    }
-                    if writer.blocks.len() > MAX_PRIMITIVES {
-                        return Err(format!(
-                            "The mesh needs more than {MAX_PRIMITIVES} primitives. Simplify it \
-                             (e.g. Blender's Decimate modifier) and try again."
-                        ));
-                    }
+                // Mirroring turns the faces inside out; the other order turns them back.
+                if options.flip {
+                    corners.reverse();
+                }
+                triangles.extend(
+                    triangulate(&corners, &vertices)
+                        .into_iter()
+                        .map(|corners| Triangle { corners, color }),
+                );
+                if triangles.len() > MAX_TRIANGLES {
+                    return Err(too_large());
                 }
             }
             _ => {}
         }
     }
-    if writer.blocks.is_empty() {
-        return Err("The mesh has no faces.".to_owned());
+    Ok((vertices, triangles))
+}
+
+/// The corners from a right angle on, in winding order; `at` gives their positions.
+fn right_angle<T: Copy>(corners: [T; 3], at: impl Fn(T) -> Vector) -> Option<[T; 3]> {
+    (0..3).find_map(|i| {
+        let [r, p, q] = std::array::from_fn(|k| corners[(i + k) % 3]);
+        let (a, b) = (sub(at(p), at(r)), sub(at(q), at(r)));
+        let shortest = length(a).min(length(b));
+        // How far an end is from where a right angle would put it.
+        let lean = dot(a, b).abs() / shortest;
+        (shortest > 0.0 && lean <= tolerance(shortest)).then_some([r, p, q])
+    })
+}
+
+/// Pairs of triangles that make a rectangle, by index, with its corner and its legs' ends.
+fn rectangles(
+    triangles: &[Triangle],
+    vertices: &[Vector],
+) -> (Vec<(usize, [usize; 3])>, Vec<bool>) {
+    let mut found = Vec::new();
+    let mut used = vec![false; triangles.len()];
+    let angles: Vec<_> = triangles
+        .iter()
+        .map(|t| right_angle(t.corners, |i| vertices[i]))
+        .collect();
+    // The two halves see their diagonal in opposite directions.
+    let mut open: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
+    for (i, angle) in angles.iter().enumerate() {
+        let Some([r, p, q]) = *angle else { continue };
+        let shortest =
+            length(sub(vertices[p], vertices[r])).min(length(sub(vertices[q], vertices[r])));
+        let opposite = along(vertices[p], sub(vertices[q], vertices[r]), 1.0);
+        let waiting = open.entry([q, p]).or_default();
+        let partner = waiting.iter().position(|&other| {
+            angles[other].is_some_and(|[corner, ..]| {
+                length(sub(vertices[corner], opposite)) <= tolerance(shortest)
+            }) && triangles[other].color == triangles[i].color
+        });
+        if let Some(at) = partner {
+            used[waiting.swap_remove(at)] = true;
+            used[i] = true;
+            found.push((i, [r, p, q]));
+        } else {
+            open.entry([p, q]).or_default().push(i);
+        }
+    }
+    (found, used)
+}
+
+#[derive(Serialize)]
+struct Point {
+    x: f32,
+    y: f32,
+    z: f32,
+}
+
+impl From<Vector> for Point {
+    fn from([x, y, z]: Vector) -> Self {
+        Self {
+            x: x as f32,
+            y: y as f32,
+            z: z as f32,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct Properties {
+    primitive_type: &'static str,
+    color: String,
+    primitive_flags: u8,
+}
+
+/// A schematic's block, as `Schematic` reads it.
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct Block {
+    name: String,
+    object_id: usize,
+    parent_id: usize,
+    position: Point,
+    rotation: Point,
+    scale: Point,
+    block_type: i32,
+    properties: Properties,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct File {
+    root_object_id: usize,
+    blocks: Vec<Block>,
+}
+
+struct Writer {
+    solid: bool,
+    blocks: Vec<Block>,
+}
+
+pub fn import(obj: &str, mtl: &str, options: Options) -> Result<Imported, String> {
+    let (vertices, triangles) = read(obj, mtl, options)?;
+    let mut writer = Writer {
+        solid: options.solid,
+        blocks: Vec::new(),
+    };
+    let mut skipped = 0;
+    let (rectangles, used) = rectangles(&triangles, &vertices);
+    for (triangle, corners) in rectangles {
+        if !writer.rectangle(corners.map(|i| vertices[i]), triangles[triangle].color) {
+            skipped += 2;
+        }
+    }
+    let quads = writer.blocks.len();
+    for (triangle, _) in triangles.iter().zip(used).filter(|(_, used)| !used) {
+        if !writer.triangle(triangle.corners.map(|i| vertices[i]), triangle.color) {
+            skipped += 1;
+        }
+        if writer.blocks.len() > MAX_PRIMITIVES {
+            return Err(too_large());
+        }
     }
     let primitives = writer.blocks.len();
+    if primitives == 0 {
+        return Err("The mesh has no faces.".to_owned());
+    }
+    let file = File {
+        root_object_id: ROOT,
+        blocks: writer.blocks,
+    };
     Ok(Imported {
-        json: json!({ "RootObjectId": 0, "Blocks": writer.blocks }).to_string(),
-        triangles,
+        json: serde_json::to_string(&file).map_err(|e| e.to_string())?,
+        triangles: triangles.len(),
+        quads,
         primitives,
         skipped,
     })
 }
 
 impl Writer {
-    fn triangle(&mut self, corners: [Vector; 3], color: Vector) -> bool {
-        let edge = |i: usize| length(sub(corners[(i + 1) % 3], corners[i]));
-        let longest = (0..3).fold(0, |best, i| if edge(i) > edge(best) { i } else { best });
-        let [p, q, r] = std::array::from_fn(|i| corners[(longest + i) % 3]);
-        let base = sub(q, p);
-        let normal = cross(base, sub(r, p));
-        if length(base) < MIN_LEG || length(normal) == 0.0 {
+    /// A rectangle with a corner at `r`, whose front is where `r`, `p`, `q` turn around.
+    fn rectangle(&mut self, [r, p, q]: [Vector; 3], color: Color) -> bool {
+        let (across, up) = (sub(p, r), sub(q, r));
+        let (width, height) = (length(across), length(up));
+        if width < MIN_LEG || height < MIN_LEG {
             return false;
         }
+        let right = across.map(|c| c / width);
+        let front = cross(right, up);
+        let front = front.map(|c| c / length(front));
+        let center = middle(p, q);
+        if self.solid {
+            // The front face stays where the mesh has it.
+            let center = along(center, front, -THICKNESS / 2.0);
+            let axes = [right, cross(front, right), front];
+            self.block("Cube", center, axes, [width, height, THICKNESS], color);
+        } else {
+            // Unity's quad faces its -z.
+            let forward = front.map(|c| -c);
+            let axes = [right, cross(forward, right), forward];
+            self.block("Quad", center, axes, [width, height, 1.0], color);
+        }
+        true
+    }
+
+    fn triangle(&mut self, corners: [Vector; 3], color: Color) -> bool {
+        let facing = normal(corners);
+        let edge = |i: usize| length(sub(corners[(i + 1) % 3], corners[i]));
+        let longest = (0..3).fold(0, |best, i| if edge(i) > edge(best) { i } else { best });
+        let double_area = length(facing);
+        // The height on the longest edge is the smallest.
+        if edge(longest) == 0.0 || double_area / edge(longest) < MIN_LEG {
+            return false;
+        }
+        let front = facing.map(|c| c / double_area);
+        for i in 0..3 {
+            let [p, q, apex] = std::array::from_fn(|k| corners[(i + k) % 3]);
+            let (width, foot) = (edge(i), middle(p, q));
+            let up = sub(apex, foot);
+            let height = length(up);
+            let lean = dot(up, sub(q, p)).abs() / width;
+            if lean <= tolerance(width.min(height)) {
+                // The mesh of `Triangle` is centred, one unit wide and high, and faces +z.
+                let up = up.map(|c| c / height);
+                let axes = [cross(up, front), up, front];
+                let (shape, depth) = if self.solid {
+                    ("TriangleSolid", THICKNESS / TRIANGLE_THICKNESS)
+                } else {
+                    ("Triangle", 1.0)
+                };
+                let center = middle(foot, apex);
+                self.block(shape, center, axes, [width, height, depth], color);
+                return true;
+            }
+        }
+        if let Some([r, p, q]) = right_angle(corners, |corner| corner) {
+            return self.right_angled(r, p, q, front, color);
+        }
+        let [p, q, r] = std::array::from_fn(|i| corners[(longest + i) % 3]);
+        let base = sub(q, p);
         let foot = along(p, base, dot(sub(r, p), base) / dot(base, base));
-        let first = self.right_angled(foot, q, r, color);
-        let second = self.right_angled(foot, r, p, color);
+        let first = self.right_angled(foot, q, r, front, color);
+        let second = self.right_angled(foot, r, p, front, color);
         first || second
     }
 
-    /// A right angle at `corner`; the front is where `corner`, `a`, `b` turn around the normal.
-    fn right_angled(&mut self, corner: Vector, a: Vector, b: Vector, color: Vector) -> bool {
-        let (up, left) = (sub(a, corner), sub(b, corner));
-        let (height, width) = (length(up), length(left));
+    /// A right angle at `corner`; the front is where `corner`, `a`, `b` turn around.
+    fn right_angled(
+        &mut self,
+        corner: Vector,
+        a: Vector,
+        b: Vector,
+        front: Vector,
+        color: Color,
+    ) -> bool {
+        let up = sub(a, corner);
+        let (height, width) = (length(up), length(sub(b, corner)));
         if height < MIN_LEG || width < MIN_LEG {
             return false;
         }
         // The game's `Triangle90` mesh has its right angle at (0, -1, 0), a leg up to its pivot,
         // a leg to -x, and faces +z.
         let up = up.map(|c| c / height);
-        let right = left.map(|c| -c / width);
-        let rotation = euler_angles(right, up, cross(right, up));
-        let vector = |[x, y, z]: Vector| json!({ "x": x as f32, "y": y as f32, "z": z as f32 });
-        let id = self.blocks.len() + 1;
-        let [red, green, blue] = color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-        self.blocks.push(json!({
-            "Name": format!("Tri{}", id - 1),
-            "ObjectId": id,
-            "ParentId": 0,
-            "Position": vector(a),
-            "Rotation": vector(rotation),
-            "Scale": vector([width, height, 1.0]),
-            "BlockType": PRIMITIVE_BLOCK,
-            "Properties": {
-                "PrimitiveType": if self.options.solid { "Triangle90Solid" } else { "Triangle90" },
-                "Color": format!("#{red:02X}{green:02X}{blue:02X}FF"),
-                "PrimitiveFlags": SOLID_AND_VISIBLE,
-            },
-        }));
+        let shape = if self.solid {
+            "Triangle90Solid"
+        } else {
+            "Triangle90"
+        };
+        let axes = [cross(up, front), up, front];
+        self.block(shape, a, axes, [width, height, 1.0], color);
         true
+    }
+
+    /// `axes` are the shape's right, up and forward.
+    fn block(
+        &mut self,
+        shape: &'static str,
+        position: Vector,
+        axes: [Vector; 3],
+        scale: Vector,
+        color: Color,
+    ) {
+        let id = self.blocks.len() + 1;
+        let [red, green, blue, alpha] = color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let [right, up, forward] = axes;
+        self.blocks.push(Block {
+            name: format!("{shape}{id}"),
+            object_id: id,
+            parent_id: ROOT,
+            position: position.into(),
+            rotation: euler_angles(right, up, forward).into(),
+            scale: scale.into(),
+            block_type: PRIMITIVE_BLOCK,
+            properties: Properties {
+                primitive_type: shape,
+                color: format!("#{red:02X}{green:02X}{blue:02X}{alpha:02X}"),
+                primitive_flags: SOLID_AND_VISIBLE,
+            },
+        });
     }
 }
 
@@ -247,8 +563,18 @@ mod tests {
         solid: false,
     };
 
-    /// The placed triangles' corners (right angle, up, left), in world space, and their colours.
-    fn placed(imported: &Imported) -> Vec<([Vector; 3], [f32; 4])> {
+    const CUBE: &str = "v -1 -1 1\nv -1 1 1\nv -1 -1 -1\nv -1 1 -1\nv 1 -1 1\nv 1 1 1\n\
+        v 1 -1 -1\nv 1 1 -1\nf 1 2 4 3\nf 3 4 8 7\nf 7 8 6 5\nf 5 6 2 1\nf 3 7 5 1\nf 8 4 2 6\n";
+
+    struct Part {
+        shape: i32,
+        /// The outline in winding order seen from the front.
+        corners: Vec<Vector>,
+        color: [f32; 4],
+    }
+
+    /// What the schematic places, with the vertices of the game's meshes, in world space.
+    fn placed(imported: &Imported) -> Vec<Part> {
         let mut out = Vec::new();
         let mut skipped = BTreeMap::new();
         Schematic::parse(&imported.json).unwrap().place(
@@ -257,26 +583,85 @@ mod tests {
             &mut skipped,
         );
         assert!(skipped.is_empty());
+        assert_eq!(out.len(), imported.primitives);
         out.iter()
             .map(|p| {
-                let Content::Toy(PlacedKind::Primitive { color, .. }) = p.content else {
+                let Content::Toy(PlacedKind::Primitive { color, shape, .. }) = p.content else {
                     panic!("not a primitive");
                 };
+                let mesh: &[[f32; 3]] = match shape {
+                    // The cube's front.
+                    3 => &[
+                        [-0.5, -0.5, 0.5],
+                        [0.5, -0.5, 0.5],
+                        [0.5, 0.5, 0.5],
+                        [-0.5, 0.5, 0.5],
+                    ],
+                    5 => &[
+                        [-0.5, -0.5, 0.0],
+                        [-0.5, 0.5, 0.0],
+                        [0.5, 0.5, 0.0],
+                        [0.5, -0.5, 0.0],
+                    ],
+                    7 | 8 => &[[0.5, -0.5, 0.0], [0.0, 0.5, 0.0], [-0.5, -0.5, 0.0]],
+                    9 | 10 => &[[0.0, -1.0, 0.0], [0.0; 3], [-1.0, -1.0, 0.0]],
+                    other => panic!("shape {other}"),
+                };
                 let transform = Transform::new(p.position, p.rotation, p.scale);
-                // The vertices of the game's mesh, in its winding order.
-                let corners = [[0.0, -1.0, 0.0], [0.0; 3], [-1.0, -1.0, 0.0]]
-                    .map(|v| transform.point(v).map(f64::from));
-                (corners, color)
+                Part {
+                    shape,
+                    corners: mesh
+                        .iter()
+                        .map(|v| transform.point(*v).map(f64::from))
+                        .collect(),
+                    color,
+                }
             })
             .collect()
     }
 
-    fn area([a, b, c]: [Vector; 3]) -> Vector {
-        cross(sub(b, a), sub(c, a)).map(|v| v / 2.0)
+    /// The area of a flat outline, along its normal.
+    fn area(corners: &[Vector]) -> Vector {
+        (1..corners.len() - 1).fold([0.0; 3], |sum, i| {
+            along(sum, normal([corners[0], corners[i], corners[i + 1]]), 0.5)
+        })
+    }
+
+    fn shapes(parts: &[Part]) -> Vec<i32> {
+        parts.iter().map(|p| p.shape).collect()
+    }
+
+    /// Imports one face and checks that its parts fill it exactly, facing its way.
+    fn check_face(face: &[Vector], options: Options) -> Vec<Part> {
+        let mut obj: String = face
+            .iter()
+            .map(|[x, y, z]| format!("v {x} {y} {z}\n"))
+            .collect();
+        obj.push('f');
+        for i in 1..=face.len() {
+            obj.push_str(&format!(" {i}/{i}/1"));
+        }
+        let parts = placed(&import(&obj, "", options).unwrap());
+        let expected = area(face);
+        let front = expected.map(|c| c / length(expected));
+        let total = parts
+            .iter()
+            .fold([0.0; 3], |sum, p| along(sum, area(&p.corners), 1.0));
+        assert!(length(sub(total, expected)) < 1e-4, "{face:?}: {total:?}");
+        for part in &parts {
+            assert!(
+                dot(area(&part.corners), front) > 0.0,
+                "{face:?}: inside out"
+            );
+            for corner in &part.corners {
+                assert!(dot(sub(*corner, face[0]), front).abs() < 1e-4, "{face:?}");
+            }
+        }
+        parts
     }
 
     #[test]
-    fn triangles_cover_the_mesh_and_face_its_way() {
+    fn every_triangle_is_filled_and_faces_its_way() {
         // Every orientation, including ones that look straight up and down.
         let faces = [
             [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [1.0, 2.0, 0.0]],
@@ -284,64 +669,134 @@ mod tests {
             [[0.0, 1.0, 0.0], [3.0, 1.0, 0.0], [0.5, 1.0, 2.0]],
             [[0.0, 1.0, 0.0], [0.5, 1.0, 2.0], [3.0, 1.0, 0.0]],
             [[1.0, 2.0, 3.0], [-2.0, 0.5, 1.0], [0.3, -1.0, 4.0]],
-            [[5.0, 0.0, 0.0], [5.0, 1.0, 0.0], [5.0, 0.0, 1.0]],
         ];
         for face in faces {
-            let mut obj: String = face
-                .iter()
-                .map(|[x, y, z]| format!("v {x} {y} {z}\n"))
-                .collect();
-            obj.push_str("f 1/1/1 2//2 -1\n");
-            let parts = placed(&import(&obj, "", OPTIONS).unwrap());
-            assert!((1..=2).contains(&parts.len()));
-            let total = parts.iter().fold([0.0; 3], |sum, (corners, _)| {
-                along(sum, area(*corners), 1.0)
-            });
-            let expected = area(face);
-            assert!(length(sub(total, expected)) < 1e-4, "{face:?}: {total:?}");
-            let normal = expected.map(|c| c / length(expected));
-            for (corners, _) in parts {
-                assert!(dot(area(corners), normal) > 0.0, "{face:?} is inside out");
-                for corner in corners {
-                    // Inside the face: the three triangles it makes with the edges fill it.
+            for solid in [false, true] {
+                let parts = check_face(&face, Options { solid, ..OPTIONS });
+                assert_eq!(shapes(&parts), if solid { [10, 10] } else { [9, 9] });
+                for corner in parts.iter().flat_map(|p| &p.corners) {
+                    // Inside: the three triangles it makes with the edges fill the face.
                     let around: f64 = (0..3)
-                        .map(|i| length(area([corner, face[i], face[(i + 1) % 3]])))
+                        .map(|i| length(area(&[*corner, face[i], face[(i + 1) % 3]])))
                         .sum();
-                    assert!((around - length(expected)).abs() < 1e-4, "{face:?}");
+                    assert!((around - length(area(&face))).abs() < 1e-4, "{face:?}");
                 }
             }
         }
     }
 
     #[test]
-    fn flipping_mirrors_x_and_keeps_faces_outward() {
-        let obj = "v 0 0 0\nv 2 0 0\nv 0 2 0\nf 1 2 3\n";
-        let options = Options {
-            scale: 0.5,
-            flip: true,
-            solid: true,
-        };
-        let imported = import(obj, "", options).unwrap();
-        assert!(imported.json.contains("Triangle90Solid"));
-        let total = placed(&imported)
-            .iter()
-            .fold([0.0; 3], |sum, (corners, _)| {
-                assert!(corners.iter().all(|c| c[0] < 1e-6));
-                along(sum, area(*corners), 1.0)
-            });
-        assert!(length(sub(total, [0.0, 0.0, 0.5])) < 1e-5, "{total:?}");
+    fn simple_shapes_take_one_primitive() {
+        let turned = |[x, y]: [f64; 2]| [x * 0.6, y, x * 0.8];
+        let cases: [(&[[f64; 2]], i32, i32); 4] = [
+            (&[[0.0, 0.0], [3.0, 0.0], [3.0, 2.0], [0.0, 2.0]], 5, 3),
+            // Its base is the shortest side.
+            (&[[-1.0, 0.0], [1.0, 0.0], [0.0, 5.0]], 7, 8),
+            (&[[-2.0, 0.0], [2.0, 0.0], [0.0, 1.0]], 7, 8),
+            (&[[0.0, 0.0], [3.0, 0.0], [0.0, 2.0]], 9, 10),
+        ];
+        for (face, flat, solid) in cases {
+            let mut face: Vec<Vector> = face.iter().map(|p| turned(*p)).collect();
+            for _ in 0..2 {
+                assert_eq!(shapes(&check_face(&face, OPTIONS)), [flat]);
+                let options = Options {
+                    solid: true,
+                    ..OPTIONS
+                };
+                assert_eq!(shapes(&check_face(&face, options)), [solid]);
+                face.reverse();
+            }
+        }
     }
 
     #[test]
-    fn quads_take_their_material_color() {
-        let obj = "mtllib folder\\my box.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n\
-                   usemtl Red\nf 1 2 3 4\nusemtl Missing\nf 1 2 3\n";
-        assert_eq!(material_file(obj), Some("my box.mtl"));
-        let imported = import(obj, "newmtl Red\nNs 10\nKd 1 0 0\n", OPTIONS).unwrap();
-        assert_eq!(imported.triangles, 3);
-        let parts = placed(&imported);
-        assert_eq!(parts[0].1, [1.0, 0.0, 0.0, 1.0]);
-        assert!((parts.last().unwrap().1[0] - 0.8).abs() < 0.01);
+    fn concave_faces_keep_their_notch() {
+        // An L: cut from its first corner, it would cover the notch.
+        let l = [
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 3.0, 0.0],
+            [0.0, 3.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        for start in 0..l.len() {
+            let mut face = l;
+            face.rotate_left(start);
+            let parts = check_face(&face, OPTIONS);
+            // Nothing overlaps, so the plain areas add up too.
+            let sum: f64 = parts.iter().map(|p| length(area(&p.corners))).sum();
+            assert!((sum - 4.0).abs() < 1e-4);
+            for part in parts {
+                let n = part.corners.len() as f64;
+                let center = part
+                    .corners
+                    .iter()
+                    .fold([0.0; 3], |sum, c| along(sum, *c, 1.0 / n));
+                assert!(center[0] < 1.0 || center[1] < 1.0, "covers the notch");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cube_is_six_outward_quads() {
+        let triangulated: String = CUBE
+            .lines()
+            .map(|line| match line.strip_prefix("f ") {
+                Some(face) => {
+                    let c: Vec<_> = face.split(' ').collect();
+                    format!(
+                        "f {} {} {}\nf {} {} {}\n",
+                        c[0], c[1], c[2], c[0], c[2], c[3]
+                    )
+                }
+                None => format!("{line}\n"),
+            })
+            .collect();
+        for (obj, flip, solid) in [
+            (CUBE, false, false),
+            (CUBE, true, false),
+            (CUBE, true, true),
+            (&triangulated, true, false),
+        ] {
+            let options = Options {
+                scale: 0.5,
+                flip,
+                solid,
+            };
+            let imported = import(obj, "", options).unwrap();
+            assert_eq!((imported.triangles, imported.quads), (12, 6));
+            let parts = placed(&imported);
+            assert_eq!(shapes(&parts), [if solid { 3 } else { 5 }; 6]);
+            for part in parts {
+                let out = area(&part.corners);
+                assert!((length(out) - 1.0).abs() < 1e-5);
+                for corner in part.corners {
+                    assert!((dot(corner, out) - 0.5).abs() < 1e-5, "{corner:?} {out:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn colors_split_quads_and_follow_blender() {
+        assert_eq!(
+            material_file("mtllib folder\\my box.mtl\n"),
+            Some("my box.mtl")
+        );
+        let obj = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nusemtl Glass\nf 1 2 3\n\
+                   usemtl Missing\nf 1 3 4\n";
+        let mtl = "newmtl Glass\nTr 0.6\nKd 0.5 0 1\n";
+        let color = |mtl: &str| {
+            let parts = placed(&import(obj, mtl, OPTIONS).unwrap());
+            assert_eq!(parts.len(), 2);
+            assert!((parts[1].color[0] - 0.8).abs() < 0.01);
+            parts[0].color.map(|c| (c * 255.0).round() as u8)
+        };
+        assert_eq!(color(mtl), [128, 0, 255, 102]);
+        // Linear 0.5 is sRGB 188.
+        let mtl = "# Blender 5.3.1 MTL File: 'None'\nnewmtl Glass\nKd 0.5 0 1\nd 0.4\n";
+        assert_eq!(color(mtl), [188, 0, 255, 102]);
     }
 
     #[test]
@@ -352,6 +807,7 @@ mod tests {
             "v 0 0 nan\n",
             "v 0 0 0\nf 1 2 3\n",
             "f 0 0 0\n",
+            "v 1 1 1\nf 1 1 1 1\n",
         ] {
             assert!(import(bad, "", OPTIONS).is_err(), "{bad:?}");
         }

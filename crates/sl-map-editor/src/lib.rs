@@ -42,6 +42,32 @@ use yaml::Yaml;
 
 use math::{Vec3, add};
 
+/// The options after the file of `mp objimport`, and whether to overwrite.
+fn mesh_options(args: &[&str]) -> Result<(obj::Options, bool), String> {
+    let mut options = obj::Options {
+        scale: 1.0,
+        flip: true,
+        solid: false,
+    };
+    let mut overwrite = false;
+    for arg in args {
+        match arg.to_ascii_lowercase().as_str() {
+            "solid" => options.solid = true,
+            "noflip" => options.flip = false,
+            "overwrite" => overwrite = true,
+            text => {
+                options.scale = text
+                    .replace(',', ".")
+                    .parse()
+                    .ok()
+                    .filter(|scale| (0.0001..=10_000.0).contains(scale))
+                    .ok_or_else(|| format!("\"{arg}\" isn't a valid scale or option."))?;
+            }
+        }
+    }
+    Ok((options, overwrite))
+}
+
 /// `AdminToyBase.MovementSmoothing` ProjectMER gives its toys.
 const SMOOTHING: u8 = 60;
 /// `TextToy.DefaultDisplaySize`.
@@ -502,47 +528,51 @@ impl MapEditor {
         const USAGE: &str = "Usage: mp objimport <file> [scale] [solid] [noflip] [overwrite]\n\
             file: a .obj in the Schematics folder\n\
             scale: multiplies the size (default 1)\n\
-            solid: uses 5 cm thick triangles\n\
+            solid: uses shapes 5 cm thick\n\
             noflip: does not mirror the model\n\
             overwrite: replaces the schematic with this name";
-        let mut options = obj::Options {
-            scale: 1.0,
-            flip: true,
-            solid: false,
-        };
-        let mut overwrite = false;
-        // File names may contain spaces, so the options are read from the end.
-        let mut file = args;
-        while let [rest @ .., last] = file {
-            if rest.is_empty() {
-                break;
-            }
-            match last.to_ascii_lowercase().as_str() {
-                "solid" => options.solid = true,
-                "noflip" => options.flip = false,
-                "overwrite" => overwrite = true,
-                text => match text.replace(',', ".").parse::<f64>() {
-                    Ok(scale) if (0.0001..=10_000.0).contains(&scale) => options.scale = scale,
-                    Ok(_) => return Err(format!("\"{last}\" isn't a valid scale.")),
-                    Err(_) => break,
-                },
-            }
-            file = rest;
-        }
-        if file.is_empty() {
+        if args.is_empty() {
             return Err(USAGE.to_owned());
         }
-        let (name, imported) = self
-            .library
-            .import_mesh(&file.join(" "), options, overwrite)?;
+        // Names may contain spaces and end like an option ("house 2"): the longest that is a
+        // file wins.
+        let meshes = self.library.meshes();
+        let mut problem = None;
+        let mut chosen = None;
+        for split in (1..=args.len()).rev() {
+            let name = args[..split].join(" ").to_lowercase();
+            let Some(path) = meshes.get(name.strip_suffix(".obj").unwrap_or(&name)) else {
+                continue;
+            };
+            match mesh_options(&args[split..]) {
+                Ok(options) => {
+                    chosen = Some((path, options));
+                    break;
+                }
+                Err(error) => problem = problem.or(Some(error)),
+            }
+        }
+        let Some((path, (options, overwrite))) = chosen else {
+            return Err(problem.unwrap_or_else(|| {
+                format!(
+                    "Couldn't find an .obj file for \"{}\" in {}",
+                    args.join(" "),
+                    self.library.schematics().display()
+                )
+            }));
+        };
+        let (name, imported) = self.library.import_mesh(path, options, overwrite)?;
         let skipped = match imported.skipped {
             0 => String::new(),
             count => format!(" ({count} too thin, left out)"),
         };
         Ok(format!(
-            "Created schematic {name}: {} triangles -> {} primitives{skipped}. \
-             Spawn it with: mp create {name}",
-            imported.triangles, imported.primitives
+            "Created schematic {name}: {} triangles -> {} primitives ({} quads, {} \
+             triangles){skipped}. Spawn it with: mp create {name}",
+            imported.triangles,
+            imported.primitives,
+            imported.quads,
+            imported.primitives - imported.quads
         ))
     }
 

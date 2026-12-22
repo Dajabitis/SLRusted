@@ -48,7 +48,13 @@ fn files(folder: &Path, extension: &str) -> Vec<PathBuf> {
             let path = entry.path();
             match entry.file_type() {
                 Ok(kind) if kind.is_dir() => next.push(path),
-                Ok(_) if path.extension().is_some_and(|e| e == extension) => found.push(path),
+                Ok(_)
+                    if path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(extension)) =>
+                {
+                    found.push(path)
+                }
                 _ => {}
             }
         }
@@ -143,19 +149,25 @@ impl Library {
         Ok(schematic)
     }
 
-    /// `mp objimport`: writes the schematic of a mesh in the schematics folder.
+    /// The mesh files in the schematics folder, by lower-case name without extension.
+    pub fn meshes(&self) -> HashMap<String, PathBuf> {
+        let mut found = HashMap::new();
+        for path in files(&self.schematics(), "obj") {
+            if let Some(name) = stem(&path) {
+                found.entry(name.to_lowercase()).or_insert(path);
+            }
+        }
+        found
+    }
+
+    /// `mp objimport`: writes the schematic of a mesh file.
     pub fn import_mesh(
         &self,
-        file: &str,
+        path: &Path,
         options: obj::Options,
         overwrite: bool,
     ) -> Result<(String, obj::Imported), String> {
-        let stem_name = checked(file.strip_suffix(".obj").unwrap_or(file))?;
         let folder = self.schematics();
-        let path = files(&folder, "obj")
-            .into_iter()
-            .find(|path| stem(path).is_some_and(|s| s == stem_name))
-            .ok_or_else(|| format!("Couldn't find {stem_name}.obj in {}", folder.display()))?;
         let read = |path: &Path| {
             let size = path.metadata().map_err(|e| e.to_string())?.len();
             if size > MAX_MESH_BYTES {
@@ -165,13 +177,15 @@ impl Library {
             Ok(String::from_utf8_lossy(&bytes).into_owned())
         };
         let failed = |e: String| format!("Import failed: {}: {e}", path.display());
-        let mesh = read(&path).map_err(failed)?;
+        let mesh = read(path).map_err(failed)?;
         // Without its material file a mesh is gray, as in ProjectMER.
         let materials = obj::material_file(&mesh)
             .and_then(|name| read(&path.with_file_name(checked(name).ok()?)).ok())
             .unwrap_or_default();
         // `schematic_names` takes a dash for the mark of a companion file.
-        let name = stem_name.replace('-', "_");
+        let name = stem(path)
+            .ok_or("The file name is not valid text.")?
+            .replace('-', "_");
         let target = files(&folder, "json")
             .into_iter()
             .find(|path| stem(path).is_some_and(|s| s == name));

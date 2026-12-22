@@ -43,7 +43,7 @@ Requires `FacilityManagement`.
 | `mp indicators` | Shows or hides lights, spawnpoints and other invisible objects |
 | `mp diff [map]` | What a save would change |
 | `mp merge <output> <map> <map>...` | Merges map files |
-| `mp objimport <file> [scale] [solid] [noflip] [overwrite]` | Turns an `.obj` mesh into a schematic of triangles |
+| `mp objimport <file> [scale] [solid] [noflip] [overwrite]` | Turns an `.obj` mesh into a schematic of quads and triangles |
 | `mp delete [id]` | Deletes the object you look at, or by ID |
 | `mp save <map>` | Merges created objects into a map file and reloads it |
 
@@ -61,9 +61,15 @@ current `tools/asset-extract`.
 
 Export a mesh from Blender as Wavefront `.obj` (Y up), put the `.obj` and its `.mtl` in the
 `Schematics` folder and run `mp objimport <file>`. It writes a schematic with the file's name (`-`
-becomes `_`), coloured by the materials' diffuse colour; textures are not used. Each triangle of the
-mesh takes up to two primitives, and 20,000 is the limit. ProjectMER's `tricalib` and `triinfo` are
-not needed: the triangles' layout is known.
+becomes `_`). Rectangles become one `Quad`, right-angled and isosceles triangles one primitive, and
+other triangles two; the limit is 20,000 primitives. Concave faces are supported, faces with holes
+are not. With `solid` every shape is 5 cm thick, inwards, and rectangles are cubes. Names may
+contain spaces; `mp objimport house 2` means `house 2.obj` when that exists, otherwise `house.obj`
+at twice the size.
+
+Colours and opacity come from the materials (`Kd`, `d`); textures are not used. Blender writes linear
+colours, which are converted; other programs' values are used as they are. ProjectMER's `tricalib`
+and `triinfo` are not needed: the triangles' layout is known.
 
 ## Tool Gun
 

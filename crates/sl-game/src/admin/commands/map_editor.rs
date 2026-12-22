@@ -47,7 +47,7 @@ fn subcommands() -> Registry {
         ]),
         CommandDef::new(
             "objimport",
-            "Turns an .obj mesh from the Schematics folder into a schematic of triangles.",
+            "Turns an .obj mesh from the Schematics folder into a schematic.",
             import_mesh,
         )
         .aliases(&["obj"])

@@ -565,3 +565,34 @@ fn diff_lists_what_a_save_would_change() {
         assert!(diff.contains(part), "{part}: {diff}");
     }
 }
+
+#[test]
+fn mesh_names_may_end_like_an_option() {
+    let folder = Folder::new();
+    let schematics = folder.0.join("Schematics");
+    std::fs::create_dir_all(&schematics).unwrap();
+    let mesh = |name: &str| {
+        let square = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n";
+        std::fs::write(schematics.join(name), square).unwrap();
+    };
+    mesh("house.obj");
+    mesh("house 2.OBJ");
+    let mut editor = MapEditor::open(folder.0.clone());
+    let mut run = |text: &str| editor.import_mesh(&text.split(' ').collect::<Vec<_>>());
+    assert!(
+        run("House 2")
+            .unwrap()
+            .contains("schematic house 2: 2 triangles -> 1 primitives")
+    );
+    assert!(run("house 2").unwrap_err().contains("already exists"));
+    assert!(
+        run("house 2 3 solid overwrite")
+            .unwrap()
+            .contains("house 2:")
+    );
+    assert!(run("house.obj 3").unwrap().contains("schematic house:"));
+    assert!(run("house big").unwrap_err().contains("\"big\""));
+    assert!(run("house -1").unwrap_err().contains("\"-1\""));
+    assert!(run("barn 2").unwrap_err().contains("Couldn't find"));
+    assert!(run("../house").is_err());
+}
