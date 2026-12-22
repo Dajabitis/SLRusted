@@ -3,7 +3,10 @@ use super::*;
 const FLAG: &str = "SLFORGE_PRIVATE_PLAYER_TRANSITIONS";
 
 pub(super) fn case_delivers(case: &str) -> bool {
-    assert!(matches!(case, "green" | "green-idle" | "green-off"), "unknown installed case {case}");
+    assert!(
+        matches!(case, "green" | "green-idle" | "green-off"),
+        "unknown installed case {case}"
+    );
     case == "green"
 }
 

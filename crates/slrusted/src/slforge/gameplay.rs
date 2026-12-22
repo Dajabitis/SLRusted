@@ -4,9 +4,9 @@ use super::{GameApiContext, copy_player_buffer, resolve_player_v1, with_player_a
 use sl_game::respawn::Wave;
 use sl_net::server::RELIABLE;
 use slforge_host::game::{
-    CenterOfMassV1, CombatStatsV1, FirearmStateV1, GameplayApiV1, Handle,
-    HitboxStateV1, PLAYER_API_MAX_ENTRIES, PlayerHitV1, RaycastHitV1, RoomStateV1,
-    RoundStateV1, ToyStateV1, WarheadStateV1, WaveStateV1,
+    CenterOfMassV1, CombatStatsV1, FirearmStateV1, GameplayApiV1, Handle, HitboxStateV1,
+    PLAYER_API_MAX_ENTRIES, PlayerHitV1, RaycastHitV1, RoomStateV1, RoundStateV1, ToyStateV1,
+    WarheadStateV1, WaveStateV1,
 };
 
 pub(super) mod map_reads;
@@ -152,7 +152,12 @@ unsafe extern "C" fn give_item(
     })
 }
 
-unsafe extern "C" fn select_item(ctx: *mut (), handle: Handle, serial: u32, generation: u64) -> i32 {
+unsafe extern "C" fn select_item(
+    ctx: *mut (),
+    handle: Handle,
+    serial: u32,
+    generation: u64,
+) -> i32 {
     with_player_api(ctx, true, |api| unsafe {
         let Ok(serial) = u16::try_from(serial) else {
             return 3;
@@ -161,7 +166,11 @@ unsafe extern "C" fn select_item(ctx: *mut (), handle: Handle, serial: u32, gene
             return 2;
         };
         let session = &mut *api.session;
-        if generation != 0 && !session.inventories().is_some_and(|inv| inv.carries_generation(conn, serial, generation)) {
+        if generation != 0
+            && !session
+                .inventories()
+                .is_some_and(|inv| inv.carries_generation(conn, serial, generation))
+        {
             return 2;
         }
         if session.inventories().is_none() || !session.role(conn).is_some_and(|r| r.is_alive()) {
@@ -1166,7 +1175,11 @@ unsafe extern "C" fn drop_item(ctx: *mut (), handle: Handle, serial: u32, genera
             return 2;
         };
         let session = &mut *api.session;
-        if generation != 0 && !session.inventories().is_some_and(|inv| inv.carries_generation(conn, serial, generation)) {
+        if generation != 0
+            && !session
+                .inventories()
+                .is_some_and(|inv| inv.carries_generation(conn, serial, generation))
+        {
             return 2;
         }
         accepted(session.plugin_drop_item(

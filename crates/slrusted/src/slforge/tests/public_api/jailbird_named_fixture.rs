@@ -86,7 +86,6 @@ impl Fixture {
     fn new() -> Self {
         let case = std::env::var("SLFORGE_JAILBIRD_CASE").expect("explicit stock item case");
         let (delivers, install_active, requested) = match case.as_str() {
-
             "green" => (true, true, true),
             "green-idle" => (false, false, true),
             "green-off" => (false, true, false),
@@ -187,7 +186,6 @@ impl Fixture {
                 embedded_root: None,
             };
             let settings = SlForgeSettings {
-
                 enabled: true,
                 mode: Default::default(),
                 host: path("SLFORGE_GAMEPLAY_HOST")
@@ -215,7 +213,10 @@ impl Fixture {
                     "JailbirdIdleProbe"
                 })
             );
-            let assembly = manifest_path.parent().unwrap().join("JailbirdNamedWitness.dll");
+            let assembly = manifest_path
+                .parent()
+                .unwrap()
+                .join("JailbirdNamedWitness.dll");
             assert!(assembly.is_file(), "missing exact staged SDK2 witness");
             let runtime = Runtime::start(&settings, vec![scope], &mut server)
                 .expect("exact requested SDK2 runtime");

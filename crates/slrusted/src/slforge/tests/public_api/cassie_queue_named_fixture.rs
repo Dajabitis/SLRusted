@@ -1,8 +1,8 @@
 //! Stock #53 queue reference through Named and the new passive Greenfield cohort.
 //! Real stock console dispatcher and Session enqueue, owner drain, clear generation,
 //! playback without duplicate acceptance, and the final native-only fact after retirement.
-use super::*;
 use super::cassie_radio_installed_case::{self, CassieRadioCase};
+use super::*;
 use mirror_proto::{NetworkReader, message_id, unbatch};
 use sl_game::announcements::Payload;
 use sl_game::cassie::{self, Database};
@@ -421,10 +421,17 @@ fn installed_cassie_queue_reports_only_accepted_enqueue() {
     assert!(cassie_payloads(&mut f, PLAYER).is_empty());
     trace.stage(&mut f, &[], true);
     assert!(f.server.plugin_events().unsubscribe(watch));
-    let typed = trace.expected.iter().filter(|row| row.starts_with("typed;")).count();
+    let typed = trace
+        .expected
+        .iter()
+        .filter(|row| row.starts_with("typed;"))
+        .count();
     assert_eq!(trace.native_total, 8);
     assert_eq!(typed, if case.deliver { 7 } else { 0 });
-    println!("CASSIE_QUEUE_632_PASS case={} native={} managed={typed}", case.name, trace.native_total);
+    println!(
+        "CASSIE_QUEUE_632_PASS case={} native={} managed={typed}",
+        case.name, trace.native_total
+    );
 }
 
 #[test]
@@ -437,9 +444,13 @@ fn installed_old_616_cassie_radio_gate() {
         std::env::var_os(cassie_radio_installed_case::GATE).as_deref(),
         (arm == "old-on").then_some(std::ffi::OsStr::new("1")),
     );
-    assert_eq!(std::env::var("SLFORGE_PRIVATE_STOCK_ITEM_POST").as_deref(), Ok("1"));
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_STOCK_ITEM_POST").as_deref(),
+        Ok("1")
+    );
     let root = cassie_radio_installed_case::assert_manifest(WITNESS, ASSEMBLY, ACTIVE)
-        .canonicalize().unwrap();
+        .canonicalize()
+        .unwrap();
     let path = |name| PathBuf::from(std::env::var_os(name).expect(name));
     let log = path(LOG);
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
@@ -461,7 +472,10 @@ fn installed_old_616_cassie_radio_gate() {
     let mut server = MirrorServer::new(Default::default());
     let runtime = Runtime::start(&settings, vec![scope], &mut server);
     if arm == "old-on" {
-        assert!(runtime.is_none(), "prior provider must not silently start requested 632");
+        assert!(
+            runtime.is_none(),
+            "prior provider must not silently start requested 632"
+        );
     } else {
         let mut runtime = runtime.expect("prior provider still starts with 632 off");
         assert!(runtime.greenfield.is_some());

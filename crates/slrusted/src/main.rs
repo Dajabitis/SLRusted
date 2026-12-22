@@ -2603,7 +2603,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     ) {
         Ok(installation) => {
             if let Some(error) = &installation.embedded_root_refusal {
-                log(format!("SLForge embedded scope refused: {error}; ordinary plugins unchanged"));
+                log(format!(
+                    "SLForge embedded scope refused: {error}; ordinary plugins unchanged"
+                ));
             }
             slforge::Runtime::start(
                 &installation.settings,
@@ -3136,7 +3138,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     );
                 }
             }
-            OwnerQueueAdmission::ScopeRejected(err) => log(format!("SLForge owner queue deferred: {err}")),
+            OwnerQueueAdmission::ScopeRejected(err) => {
+                log(format!("SLForge owner queue deferred: {err}"))
+            }
             OwnerQueueAdmission::Deferred => {}
         }
         // Privileged console and SLForge commands must not mutate a world that
@@ -4667,7 +4671,11 @@ fn run() -> Result<(), Box<dyn Error>> {
             physics_settled,
         ) {
             // Poll once per gameplay tick, not once per network iteration or event.
-            #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+            #[cfg(all(
+                feature = "greenfield-game-interop",
+                target_arch = "x86_64",
+                target_endian = "little"
+            ))]
             if let Some(runtime) = &mut slforge {
                 runtime.flush_event_interest();
             }

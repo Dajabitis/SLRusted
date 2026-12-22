@@ -277,7 +277,6 @@ fn escape_reclaims_the_same_coin_after_drop_once_at_commit_and_after_stop() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_ESCAPE_CASE").expect("private EscapeReclaim case");
     let witnessed = match case.as_str() {
-
         "green" => true,
         "green-empty" => false,
         _ => panic!("unexpected case: {case}"),
@@ -322,9 +321,7 @@ fn escape_reclaims_the_same_coin_after_drop_once_at_commit_and_after_stop() {
     cost(&game, 0);
 
     game.runtime.shutdown_with_bus(game.server.plugin_events());
-    assert!(
-        game.runtime.shutdown && game.runtime.greenfield.is_none()
-    );
+    assert!(game.runtime.shutdown && game.runtime.greenfield.is_none());
     assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
     TOKENS.with(|tokens| assert!(tokens.borrow().is_empty()));
     let second = perform_escape(&mut game, &actor, &trace, &earlier, false);

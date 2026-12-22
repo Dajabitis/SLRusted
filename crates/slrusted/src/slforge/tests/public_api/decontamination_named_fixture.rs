@@ -6,11 +6,16 @@ const DECON_WITNESS: &str = "witness.local.decontamination-phase";
 const DECON_OP: &str = "decontamination_phase_changed";
 type NativeTrace = Arc<Mutex<Vec<String>>>;
 
-fn path(key: &str) -> PathBuf { std::env::var_os(key).expect(key).into() }
+fn path(key: &str) -> PathBuf {
+    std::env::var_os(key).expect(key).into()
+}
 
 fn assert_trace(log: &Path, rows: &[String]) {
     let log = std::fs::read_to_string(log).expect("actual C# witness trace");
-    assert_eq!(log.lines().collect::<Vec<_>>(), rows.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(
+        log.lines().collect::<Vec<_>>(),
+        rows.iter().map(String::as_str).collect::<Vec<_>>()
+    );
 }
 
 struct DeconTrace {
@@ -23,40 +28,68 @@ struct DeconTrace {
 impl DeconTrace {
     fn check(&mut self, f: &mut Harness, phase: &str, native: &[String]) {
         // Observe what the real Session update just committed, then re-drain at the same tick.
-        assert_eq!(std::mem::take(&mut *self.native.lock().unwrap()), native, "{phase}: native");
+        assert_eq!(
+            std::mem::take(&mut *self.native.lock().unwrap()),
+            native,
+            "{phase}: native"
+        );
         if self.deliver {
             for event in native {
                 self.expected.push(format!("typed;{event}"));
             }
         }
         assert_trace(&self.log, &self.expected);
-        let costs: Vec<_> = f.runtime.take_cost_snapshot().into_iter()
-            .filter(|row| row.operation == DECON_OP).collect();
+        let costs: Vec<_> = f
+            .runtime
+            .take_cost_snapshot()
+            .into_iter()
+            .filter(|row| row.operation == DECON_OP)
+            .collect();
         if self.deliver && !native.is_empty() {
             assert_eq!(costs.len(), 1);
             let row = &costs[0];
-            assert_eq!((row.plugin_id.as_str(), row.calls, row.rejections, row.dropped_records),
-                (DECON_WITNESS, native.len() as u64, 0, 0));
+            assert_eq!(
+                (
+                    row.plugin_id.as_str(),
+                    row.calls,
+                    row.rejections,
+                    row.dropped_records
+                ),
+                (DECON_WITNESS, native.len() as u64, 0, 0)
+            );
         } else {
             assert!(costs.is_empty());
         }
         println!("DECON_NAMED_PHASE {phase}");
-        for event in native { println!("DECON_NAMED_NATIVE {event}"); }
+        for event in native {
+            println!("DECON_NAMED_NATIVE {event}");
+        }
         owner_update(f);
-        assert!(self.native.lock().unwrap().is_empty(), "{phase}: same-tick owner drain repeated a controller phase");
+        assert!(
+            self.native.lock().unwrap().is_empty(),
+            "{phase}: same-tick owner drain repeated a controller phase"
+        );
         assert_trace(&self.log, &self.expected);
-        assert!(!f.runtime.take_cost_snapshot().iter().any(|row| row.operation == DECON_OP));
+        assert!(
+            !f.runtime
+                .take_cost_snapshot()
+                .iter()
+                .any(|row| row.operation == DECON_OP)
+        );
     }
 }
 
 fn owner_update(f: &mut Harness) {
     // No connected players, targets, damage messages or effects are set up.
-    f.session.update(&f.players, &mut f.world, &mut f.server, &[], f.now);
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &[], f.now);
 }
 
 fn map_update(f: &mut Harness, simulation_delta: f32) {
     f.now += 0.05;
-    let _ = f.session.update_map_with_simulation(&mut f.world, &mut f.doors, f.now, simulation_delta);
+    let _ =
+        f.session
+            .update_map_with_simulation(&mut f.world, &mut f.doors, f.now, simulation_delta);
 }
 
 fn elapsed(f: &Harness) -> f32 {
@@ -64,7 +97,10 @@ fn elapsed(f: &Harness) -> f32 {
 }
 
 fn status(f: &mut Harness, desired: Status) {
-    assert!(f.session.set_decontamination_status(desired, &mut f.world, &mut f.doors));
+    assert!(
+        f.session
+            .set_decontamination_status(desired, &mut f.world, &mut f.doors)
+    );
     assert_eq!(f.session.decontamination().unwrap().status(), desired);
 }
 
@@ -78,26 +114,63 @@ fn installed_named_decontamination_phase_is_controller_commit() {
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
     let (mut f, _) = Harness::with_map_options(false);
     assert!(f.runtime.greenfield.is_some());
-    let mut trace = DeconTrace { native: Default::default(), log,
-        expected: vec!["enable".into()], deliver };
+    let mut trace = DeconTrace {
+        native: Default::default(),
+        log,
+        expected: vec!["enable".into()],
+        deliver,
+    };
     assert_trace(&trace.log, &trace.expected);
 
-    let assets = sl_proto::Templates::load(&f.schema, &path("SLRUSTED_TEST_DATA").join("world/identities.json")).unwrap();
-    let template = assets.scene.iter().find(|t| t.scene_id == 0x32BF_B268_7937_950B &&
-        t.behaviour_index(COMPONENT).is_some()).expect("stock PB1 decontamination scene manager");
+    let assets = sl_proto::Templates::load(
+        &f.schema,
+        &path("SLRUSTED_TEST_DATA").join("world/identities.json"),
+    )
+    .unwrap();
+    let template = assets
+        .scene
+        .iter()
+        .find(|t| t.scene_id == 0x32BF_B268_7937_950B && t.behaviour_index(COMPONENT).is_some())
+        .expect("stock PB1 decontamination scene manager");
     let behavior = &template.behaviours[template.behaviour_index(COMPONENT).unwrap()];
-    assert!(behavior.sync_var_index("RoundStartTime").is_none(), "must exercise the PB1 delta clock");
+    assert!(
+        behavior.sync_var_index("RoundStartTime").is_none(),
+        "must exercise the PB1 delta clock"
+    );
     assert_eq!(behavior.decontamination.len(), 7);
-    let thresholds = behavior.decontamination.iter().map(|p| p.time_trigger * 60.0).collect::<Vec<_>>();
-    for (got, expected) in thresholds.iter().zip([42., 240., 438., 636., 666., 675., 705.]) {
-        assert!((got - expected).abs() < 0.001, "pinned authored threshold changed");
+    let thresholds = behavior
+        .decontamination
+        .iter()
+        .map(|p| p.time_trigger * 60.0)
+        .collect::<Vec<_>>();
+    for (got, expected) in thresholds
+        .iter()
+        .zip([42., 240., 438., 636., 666., 675., 705.])
+    {
+        assert!(
+            (got - expected).abs() < 0.001,
+            "pinned authored threshold changed"
+        );
     }
-    let net = f.world.spawn(&mut f.server, sl_game::objects::instantiate(template), None, f.now);
+    let net = f.world.spawn(
+        &mut f.server,
+        sl_game::objects::instantiate(template),
+        None,
+        f.now,
+    );
     assert!(f.session.set_decontamination(net, template));
     let native = trace.native.clone();
-    let sub = f.server.plugin_events().subscribe::<sl_plugin_api::DecontaminationPhaseChanged>(move |v| {
-        native.lock().unwrap().push(format!("38;{};{:08X}", v.phase_index, v.elapsed.to_bits()));
-    }).unwrap();
+    let sub = f
+        .server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::DecontaminationPhaseChanged>(move |v| {
+            native.lock().unwrap().push(format!(
+                "38;{};{:08X}",
+                v.phase_index,
+                v.elapsed.to_bits()
+            ));
+        })
+        .unwrap();
     let row = |index, elapsed: f32| format!("38;{index};{:08X}", elapsed.to_bits());
 
     status(&mut f, Status::Disabled);
@@ -105,7 +178,9 @@ fn installed_named_decontamination_phase_is_controller_commit() {
     for _ in 0..4 {
         f.now += 1.0;
         owner_update(&mut f);
-        if f.session.round_started() { break; }
+        if f.session.round_started() {
+            break;
+        }
     }
     assert!(f.session.round_started());
     map_update(&mut f, 5.0);
@@ -122,7 +197,10 @@ fn installed_named_decontamination_phase_is_controller_commit() {
     map_update(&mut f, 0.25);
     let first = elapsed(&f);
     assert_eq!(first, thresholds[0] + 0.25);
-    assert!(trace.native.lock().unwrap().is_empty(), "map authority dispatched outside owner drain");
+    assert!(
+        trace.native.lock().unwrap().is_empty(),
+        "map authority dispatched outside owner drain"
+    );
     owner_update(&mut f);
     trace.check(&mut f, "first-actual-phase", &[row(0, first)]);
 
@@ -156,8 +234,15 @@ fn installed_named_decontamination_phase_is_controller_commit() {
     let post = elapsed(&f);
     assert!(post > thresholds[3] && post < thresholds[4]);
     owner_update(&mut f);
-    trace.check(&mut f, "post-stop-actual-phase-native-only", &[row(3, post)]);
-    assert!(!f.session.decontamination().unwrap().killing(), "fixture must never reach final hazard");
+    trace.check(
+        &mut f,
+        "post-stop-actual-phase-native-only",
+        &[row(3, post)],
+    );
+    assert!(
+        !f.session.decontamination().unwrap().killing(),
+        "fixture must never reach final hazard"
+    );
     assert!(f.server.plugin_events().unsubscribe(sub));
     println!("DECON_NAMED_INSTALLED case={case}");
 }

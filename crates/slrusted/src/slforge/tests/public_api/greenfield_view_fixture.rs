@@ -131,7 +131,15 @@ fn ready_view_real_native_owner_and_collectible_plugin() {
 fn greenfield_player_healed_real_event_bus() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut harness, _) = Harness::with_map_options(false);
-    let host = Arc::clone(&harness.runtime.game_api.as_ref().unwrap().borrow().callbacks);
+    let host = Arc::clone(
+        &harness
+            .runtime
+            .game_api
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .callbacks,
+    );
     super::super::super::greenfield::healed_probe::run(&host, issued_game_token(&harness));
     harness.runtime.shutdown();
     assert!(harness.runtime.shutdown);

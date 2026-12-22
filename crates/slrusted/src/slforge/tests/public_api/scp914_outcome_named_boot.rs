@@ -595,22 +595,9 @@ fn installed_scp914_item_outcome_controls() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_SCP914_OUTCOME_CASE").expect("explicit SCP-914 outcome case");
     let (entry, delivers, expected_gate) = match case.as_str() {
-
-        "green" => (
-                        "Scp914OutcomeWitness",
-            true,
-            Some("1"),
-        ),
-        "green-idle" => (
-                        "Scp914OutcomeIdleWitness",
-            false,
-            Some("1"),
-        ),
-        "green-off" => (
-                        "Scp914OutcomeWitness",
-            false,
-            None,
-        ),
+        "green" => ("Scp914OutcomeWitness", true, Some("1")),
+        "green-idle" => ("Scp914OutcomeIdleWitness", false, Some("1")),
+        "green-off" => ("Scp914OutcomeWitness", false, None),
         _ => panic!("unknown SCP-914 outcome case: {case}"),
     };
     let green_active = delivers;
@@ -635,7 +622,8 @@ fn installed_scp914_item_outcome_controls() {
     );
     super::cassie_radio_installed_case::assert_manifest(WITNESS, "Scp914OutcomeWitness.dll", entry);
 
-    let (mut f, unrelated) = Harness::with_game_config(false,
+    let (mut f, unrelated) = Harness::with_game_config(
+        false,
         SessionConfig {
             scp914_mode: mode::DROPPED_AND_HELD,
             late_join_time: 60.0,

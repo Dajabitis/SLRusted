@@ -1,6 +1,6 @@
 //! Installed Named baseline for the stock Mirror open producer; no sockets.
-use super::*;
 use super::connection_closed_named_boot::start_connection_state_control;
+use super::*;
 use sl_net::ServerEvent;
 use sl_plugin_api::{Cancellable, ConnectionOpened, ConnectionOpening};
 use std::io::Write;
@@ -25,26 +25,53 @@ fn installed_connection_opened_named_control() {
 
     let rows = Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded = rows.clone();
-    let opened = server.plugin_events().subscribe::<ConnectionOpened>(move |v| {
-        recorded.lock().unwrap().push(v.connection_id);
-    }).unwrap();
-    let veto = server.plugin_events().subscribe_with_priority(None, 10, |v: &mut ConnectionOpening| {
-        if v.connection_id() == 44 { v.cancel(); }
-    }).unwrap();
+    let opened = server
+        .plugin_events()
+        .subscribe::<ConnectionOpened>(move |v| {
+            recorded.lock().unwrap().push(v.connection_id);
+        })
+        .unwrap();
+    let veto = server
+        .plugin_events()
+        .subscribe_with_priority(None, 10, |v: &mut ConnectionOpening| {
+            if v.connection_id() == 44 {
+                v.cancel();
+            }
+        })
+        .unwrap();
 
-    let check = |runtime: &Runtime, phase: &str, native: Option<i32>, delivered: usize, delta: u64, stopped: bool| {
+    let check = |runtime: &Runtime,
+                 phase: &str,
+                 native: Option<i32>,
+                 delivered: usize,
+                 delta: u64,
+                 stopped: bool| {
         let got = std::mem::take(&mut *rows.lock().unwrap());
         assert_eq!(got, native.into_iter().collect::<Vec<_>>(), "{phase}");
         let mut expected = vec!["enable"];
-        for _ in 0..delivered { expected.push("typed:41"); }
-        if stopped { expected.push("disable"); }
+        for _ in 0..delivered {
+            expected.push("typed:41");
+        }
+        if stopped {
+            expected.push("disable");
+        }
         assert_eq!(read().lines().collect::<Vec<_>>(), expected, "{phase}");
-        let costs: Vec<_> = runtime.take_cost_snapshot().into_iter()
-            .filter(|row| row.operation == "connection_opened").collect();
+        let costs: Vec<_> = runtime
+            .take_cost_snapshot()
+            .into_iter()
+            .filter(|row| row.operation == "connection_opened")
+            .collect();
         assert_eq!(costs.len() as u64, delta, "{phase}");
         if let Some(row) = costs.first() {
-            assert_eq!((row.plugin_id.as_str(), row.calls, row.rejections, row.dropped_records),
-                ("witness.local.connection-opened", delta, 0, 0));
+            assert_eq!(
+                (
+                    row.plugin_id.as_str(),
+                    row.calls,
+                    row.rejections,
+                    row.dropped_records
+                ),
+                ("witness.local.connection-opened", delta, 0, 0)
+            );
         }
         let trace = native.map(|id| id.to_string()).unwrap_or_default();
         println!("CONNECTION_OPENED_PHASE {phase};{trace};{delta}");
@@ -104,7 +131,9 @@ fn installed_connection_opened_named_control() {
     admitted_before_poll(&server, 46);
     check(&runtime, "post-stop-open", Some(46), 2 * one, 0, true);
     poll_connected(&mut server, 46);
-    for id in [veto, opened] { assert!(server.plugin_events().unsubscribe(id)); }
+    for id in [veto, opened] {
+        assert!(server.plugin_events().unsubscribe(id));
+    }
     std::io::stdout().flush().unwrap();
     let case = if witness_idle { "idle" } else { "active" };
     println!("CONNECTION_OPENED_PASS backend={backend} case={case}");

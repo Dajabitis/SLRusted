@@ -244,20 +244,20 @@ fn generator_template(templates: &sl_proto::Templates) -> (&sl_proto::ObjectTemp
     (template, gap)
 }
 
-
 #[test]
 #[ignore = "requires pinned data, nethost, actual host products and neutral generator witness package"]
 fn committed_generator_group_routes_once_in_owner_order() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_GENERATOR_CASE").expect("private generator case");
     let delivers = match case.as_str() {
-
         "green" => (true),
         "green-off" => (false),
         _ => panic!("unknown generator case: {case}"),
     };
     assert_eq!(
-        std::env::var("SLFORGE_PRIVATE_GENERATOR_COHORT").as_deref().ok(),
+        std::env::var("SLFORGE_PRIVATE_GENERATOR_COHORT")
+            .as_deref()
+            .ok(),
         (case == "green").then_some("1"),
         "set the exact private cohort mode explicitly"
     );
@@ -368,7 +368,9 @@ impl Witness {
     fn start(server: &mut MirrorServer, delivers: bool) -> Self {
         let log = required_path("SLFORGE_GENERATOR_NAMED_LOG");
         assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
-        let root = required_path("SLFORGE_PUBLIC_API_FIXTURE").canonicalize().unwrap();
+        let root = required_path("SLFORGE_PUBLIC_API_FIXTURE")
+            .canonicalize()
+            .unwrap();
         let scope = ManagedScope {
             plugins: root.join("plugins"),
             dependencies: vec![],
@@ -377,16 +379,23 @@ impl Witness {
             embedded_root: None,
         };
         let settings = SlForgeSettings {
-
             enabled: true,
             mode: Default::default(),
-            host: required_path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
+            host: required_path("SLFORGE_GAMEPLAY_HOST")
+                .canonicalize()
+                .unwrap(),
             nethost: required_path("SLFORGE_NETHOST").canonicalize().unwrap(),
             plugins: scope.plugins.clone(),
         };
-        let runtime = Runtime::start(&settings, vec![scope], server).expect("actual managed runtime");
+        let runtime =
+            Runtime::start(&settings, vec![scope], server).expect("actual managed runtime");
         assert!(runtime.greenfield.is_some());
-        let mut witness = Self { runtime, delivers, log, consumed: Vec::new() };
+        let mut witness = Self {
+            runtime,
+            delivers,
+            log,
+            consumed: Vec::new(),
+        };
         witness.consume("enable", &["enable".into()]);
         let _ = witness.runtime.take_cost_snapshot();
         witness
@@ -396,22 +405,35 @@ impl Witness {
         let mut expected = Vec::new();
         let mut operations = std::collections::BTreeMap::new();
         for &(route, target, actor, detail) in events.iter().filter(|_| self.delivers) {
-            let identity = if actor == NO_ACTOR { "-".into() } else {
+            let identity = if actor == NO_ACTOR {
+                "-".into()
+            } else {
                 format!("{},{},{},{}", actor.0, actor.1, actor.2, actor.3)
             };
             let collider = if route == 35 { "1" } else { "-" };
             let flag = detail.map_or("-", |b| if b { "1" } else { "0" });
-            expected.push(format!("typed;{route};{target};{identity};{collider};{flag}"));
-            *operations.entry(operation(route).to_string()).or_insert(0_u64) += 1;
+            expected.push(format!(
+                "typed;{route};{target};{identity};{collider};{flag}"
+            ));
+            *operations
+                .entry(operation(route).to_string())
+                .or_insert(0_u64) += 1;
         }
         let observed = self.consume(step, &expected);
         let mut actual = std::collections::BTreeMap::new();
         for row in self.runtime.take_cost_snapshot() {
             assert_eq!(row.plugin_id, WITNESS_ID, "{step}: foreign generation");
-            assert_eq!((row.rejections, row.dropped_records), (0, 0), "{step}: cost loss");
+            assert_eq!(
+                (row.rejections, row.dropped_records),
+                (0, 0),
+                "{step}: cost loss"
+            );
             assert!(actual.insert(row.operation, row.calls).is_none());
         }
-        assert_eq!(actual, operations, "{step}: callback cost/generation mismatch");
+        assert_eq!(
+            actual, operations,
+            "{step}: callback cost/generation mismatch"
+        );
         println!(
             "GENERATOR_PARITY_STEP {}",
             serde_json::json!({"step": step, "callbacks": observed, "costs": actual})
@@ -421,7 +443,9 @@ impl Witness {
     fn consume(&mut self, label: &str, expected: &[String]) -> Vec<String> {
         let log = std::fs::read_to_string(&self.log).unwrap();
         let rows: Vec<_> = log.lines().map(str::to_owned).collect();
-        let tail = rows.strip_prefix(self.consumed.as_slice()).expect("witness log rewritten");
+        let tail = rows
+            .strip_prefix(self.consumed.as_slice())
+            .expect("witness log rewritten");
         assert_eq!(tail, expected, "{label}: managed callback sequence");
         let observed = tail.to_vec();
         self.consumed = rows;

@@ -425,7 +425,8 @@ impl Session {
                     return Vec::new();
                 };
                 let yaw = self.role_with_live_yaw(owner).yaw;
-                let handler = DamageHandler::scp939(attacker, damage, damage_type, hit_position, yaw);
+                let handler =
+                    DamageHandler::scp939(attacker, damage, damage_type, hit_position, yaw);
                 let (outcome, _) =
                     self.deal_damage(target, handler, Some(owner), players, world, server, now);
                 if outcome == Outcome::Death {

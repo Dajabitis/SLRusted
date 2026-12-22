@@ -24,14 +24,8 @@ impl Trace {
     fn new(id: &'static str, operation: &'static str) -> Self {
         let (case, active, installs_active, flag) =
             match std::env::var("SLFORGE_LOCAL_OBSERVATIONS_CASE").as_deref() {
-
                 Ok("green") => ("green", true, true, Some("1")),
-                Ok("green-idle") => (
-                    "green-idle",
-                                        false,
-                    false,
-                    Some("1"),
-                ),
+                Ok("green-idle") => ("green-idle", false, false, Some("1")),
                 Ok("green-off") => ("green-off", false, true, None),
                 _ => panic!("explicit local observations case required"),
             };

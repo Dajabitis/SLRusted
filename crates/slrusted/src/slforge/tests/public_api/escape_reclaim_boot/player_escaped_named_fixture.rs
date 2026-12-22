@@ -133,9 +133,7 @@ fn installed_named_escape_follows_real_role_commit() {
     check_cost(&game, false);
 
     game.runtime.shutdown_with_bus(game.server.plugin_events());
-    assert!(
-        game.runtime.shutdown && game.runtime.greenfield.is_none()
-    );
+    assert!(game.runtime.shutdown && game.runtime.greenfield.is_none());
     assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
     expected_log.push_str("disable\n");
     let previous = [Observed::Drop(first.0), Observed::Pickup(first.1)];

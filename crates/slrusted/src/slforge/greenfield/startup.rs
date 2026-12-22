@@ -1,22 +1,33 @@
 use super::interest::EventInterestOwner;
 use super::{capabilities::Capabilities, events, prefix, provider, wire};
 use core::ffi::c_void;
-use netcorehost::{hostfxr::{AssemblyDelegateLoader, GetManagedFunctionError, ManagedFunction}, pdcstr};
+use netcorehost::{
+    hostfxr::{AssemblyDelegateLoader, GetManagedFunctionError, ManagedFunction},
+    pdcstr,
+};
 use sl_config::slforge::ManagedScope;
 use sl_plugin_api::{EventBus, SubscriptionId};
-use slforge_host::cost::{self, CostRegistry, CostSnapshot};
 use slforge_host::callbacks::{OwnedCallbacks, OwnerCallbacks};
+use slforge_host::cost::{self, CostRegistry, CostSnapshot};
 use slforge_host::{cost::CostSinkFn, game::ManagedServiceCallArgs};
 use std::mem::size_of;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-type Start = unsafe extern "system" fn(isize, isize, *const c_void, usize, *const StartupInputs, usize) -> i32;
+type Start = unsafe extern "system" fn(
+    isize,
+    isize,
+    *const c_void,
+    usize,
+    *const StartupInputs,
+    usize,
+) -> i32;
 type Get = unsafe extern "system" fn(isize, *mut c_void, usize) -> i32;
 type SetCost = unsafe extern "system" fn(isize, usize, CostSinkFn) -> i32;
 type Stop = unsafe extern "system" fn(isize) -> i32;
 type ChangePlugin = unsafe extern "system" fn(isize, *const u8, usize) -> i32;
-type DescribePlugins = unsafe extern "system" fn(isize, *const u8, usize, *mut u8, usize, *mut usize) -> i32;
+type DescribePlugins =
+    unsafe extern "system" fn(isize, *const u8, usize, *mut u8, usize, *mut usize) -> i32;
 type CallService = unsafe extern "system" fn(isize, *mut ManagedServiceCallArgs) -> i32;
 type FlushInterest = unsafe extern "system" fn(isize) -> i32;
 type PollOwnerWork = unsafe extern "system" fn(isize, *mut i32) -> i32;
@@ -100,7 +111,8 @@ pub(in crate::slforge) struct ManagedRuntime {
 
 impl ManagedRuntime {
     pub(in crate::slforge) fn bind(nethost: &Path, assembly: &Path) -> Result<Self, String> {
-        if !nethost.is_absolute() || !assembly.is_absolute()
+        if !nethost.is_absolute()
+            || !assembly.is_absolute()
             || assembly.file_name().and_then(|f| f.to_str()) != Some("SLForge.Host.Game.dll")
         {
             return Err("explicit nethost and SLForge.Host.Game.dll paths are required".into());
@@ -114,51 +126,95 @@ impl ManagedRuntime {
             }
         }
         // SAFETY: this is the explicitly configured trusted assembly. No named backend is consulted.
-        let loader = unsafe {
-            slforge_host::hostfxr::load_trusted_component(nethost, assembly, &config)
-        }?;
+        let loader =
+            unsafe { slforge_host::hostfxr::load_trusted_component(nethost, assembly, &config) }?;
         let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
-        let start = loader.get_function_with_unmanaged_callers_only::<Start>(name, pdcstr!("StartGameHostV2"))
+        let start = loader
+            .get_function_with_unmanaged_callers_only::<Start>(name, pdcstr!("StartGameHostV2"))
             .map_err(|error| format!("StartGameHostV2: {error}"))?;
-        let get = loader.get_function_with_unmanaged_callers_only::<Get>(name, pdcstr!("GetGameEvents"))
+        let get = loader
+            .get_function_with_unmanaged_callers_only::<Get>(name, pdcstr!("GetGameEvents"))
             .map_err(|error| format!("GetGameEvents: {error}"))?;
-        let stop = loader.get_function_with_unmanaged_callers_only::<Stop>(name, pdcstr!("StopGameHost"))
+        let stop = loader
+            .get_function_with_unmanaged_callers_only::<Stop>(name, pdcstr!("StopGameHost"))
             .map_err(|error| format!("StopGameHost: {error}"))?;
-        let set_cost = loader.get_function_with_unmanaged_callers_only::<SetCost>(name, pdcstr!("SetGameCostSink"))
+        let set_cost = loader
+            .get_function_with_unmanaged_callers_only::<SetCost>(name, pdcstr!("SetGameCostSink"))
             .map_err(|error| format!("SetGameCostSink: {error}"))?;
         let owner_work = match (
-            loader.get_function_with_unmanaged_callers_only::<PollOwnerWork>(name, pdcstr!("GameOwnerHasPendingWork")),
-            loader.get_function_with_unmanaged_callers_only::<DrainOwnerWork>(name, pdcstr!("DrainGameOwnerWork")),
+            loader.get_function_with_unmanaged_callers_only::<PollOwnerWork>(
+                name,
+                pdcstr!("GameOwnerHasPendingWork"),
+            ),
+            loader.get_function_with_unmanaged_callers_only::<DrainOwnerWork>(
+                name,
+                pdcstr!("DrainGameOwnerWork"),
+            ),
         ) {
             (Ok(poll), Ok(drain)) => Some(OwnerWorkControl {
-                poll, drain, poll_failed: std::cell::Cell::new(false),
+                poll,
+                drain,
+                poll_failed: std::cell::Cell::new(false),
             }),
-            (Err(GetManagedFunctionError::TypeOrMethodNotFound),
-             Err(GetManagedFunctionError::TypeOrMethodNotFound)) => None,
-            (poll, drain) => return Err(format!("invalid Greenfield owner-work controls: poll={:?}, drain={:?}",
-                poll.err(), drain.err())),
+            (
+                Err(GetManagedFunctionError::TypeOrMethodNotFound),
+                Err(GetManagedFunctionError::TypeOrMethodNotFound),
+            ) => None,
+            (poll, drain) => {
+                return Err(format!(
+                    "invalid Greenfield owner-work controls: poll={:?}, drain={:?}",
+                    poll.err(),
+                    drain.err()
+                ));
+            }
         };
         let bind_change = |method| {
-            loader.get_function_with_unmanaged_callers_only::<ChangePlugin>(name, method)
+            loader
+                .get_function_with_unmanaged_callers_only::<ChangePlugin>(name, method)
                 .map_err(|error| format!("invalid Greenfield lifecycle method: {error}"))
         };
         let unload_plugin = bind_change(pdcstr!("UnloadGamePlugin"))?;
         let reload_plugin = bind_change(pdcstr!("ReloadGamePlugin"))?;
         let load_plugin = bind_change(pdcstr!("LoadGamePlugin"))?;
-        let describe_plugins = loader.get_function_with_unmanaged_callers_only::<DescribePlugins>(
-            name, pdcstr!("DescribeGamePlugins"),
-        ).map_err(|error| format!("DescribeGamePlugins: {error}"))?;
-        let call_service = loader.get_function_with_unmanaged_callers_only::<CallService>(name, pdcstr!("CallGameService"))
+        let describe_plugins = loader
+            .get_function_with_unmanaged_callers_only::<DescribePlugins>(
+                name,
+                pdcstr!("DescribeGamePlugins"),
+            )
+            .map_err(|error| format!("DescribeGamePlugins: {error}"))?;
+        let call_service = loader
+            .get_function_with_unmanaged_callers_only::<CallService>(
+                name,
+                pdcstr!("CallGameService"),
+            )
             .map_err(|error| format!("CallGameService: {error}"))?;
         let events = EventInterestOwner::new()?;
         let costs = Arc::new(CostRegistry::default());
         let cost_token = cost::issue_sink(Arc::clone(&costs))?;
         Ok(Self {
-            callbacks: OwnedCallbacks::on_current_thread(), events, costs, cost_token, set_cost,
-            start, get, stop, unload_plugin, reload_plugin, load_plugin, describe_plugins, call_service,
-            bound: None, lifetime: None, routes: Vec::new(),
-            loader, flush_interest: None, last_flush_error: None, sealed_empty_roster: false,
-            owner_work, state: ManagedState::NotStarted, command_endpoint: None,
+            callbacks: OwnedCallbacks::on_current_thread(),
+            events,
+            costs,
+            cost_token,
+            set_cost,
+            start,
+            get,
+            stop,
+            unload_plugin,
+            reload_plugin,
+            load_plugin,
+            describe_plugins,
+            call_service,
+            bound: None,
+            lifetime: None,
+            routes: Vec::new(),
+            loader,
+            flush_interest: None,
+            last_flush_error: None,
+            sealed_empty_roster: false,
+            owner_work,
+            state: ManagedState::NotStarted,
+            command_endpoint: None,
         })
     }
 
@@ -188,7 +244,10 @@ impl ManagedRuntime {
         mut scopes: Vec<ManagedScope>,
         bus: &mut EventBus,
     ) -> Result<(), String> {
-        if self.state != ManagedState::NotStarted || game.is_null() || game.addr() == self.events.token().addr() {
+        if self.state != ManagedState::NotStarted
+            || game.is_null()
+            || game.addr() == self.events.token().addr()
+        {
             return Err("greenfield start requires two fresh, distinct owners".into());
         }
         for scope in &mut scopes {
@@ -198,19 +257,25 @@ impl ManagedRuntime {
             for dependency in &mut scope.dependencies {
                 *dependency = absolute_scope(dependency)?;
             }
-            scope.embedded_root = scope.embedded_root.as_deref().map(absolute_scope).transpose()?;
+            scope.embedded_root = scope
+                .embedded_root
+                .as_deref()
+                .map(absolute_scope)
+                .transpose()?;
         }
         // Fixture processes can exercise individual absent and partial offers.
         let full_routes = !cfg!(test)
             || std::env::var_os("SLFORGE_TEST_FULL_GREENFIELD").is_some_and(|value| value == "1");
-        let route_enabled = |flag| full_routes || std::env::var_os(flag).is_some_and(|value| value == "1");
+        let route_enabled =
+            |flag| full_routes || std::env::var_os(flag).is_some_and(|value| value == "1");
         let generator_requested = route_enabled("SLFORGE_PRIVATE_GENERATOR_COHORT");
         let facility_requested = route_enabled("SLFORGE_PRIVATE_FACILITY_COHORT");
         let damage_requested = route_enabled("SLFORGE_PRIVATE_BEFORE_DAMAGE");
         let round_requested = route_enabled("SLFORGE_PRIVATE_ROUND_COHORT");
         let arrival_requested = route_enabled("SLFORGE_PRIVATE_PLAYER_ARRIVAL");
         let facility_props_post_requested = route_enabled("SLFORGE_PRIVATE_FACILITY_PROPS_POST");
-        let scp049_resurrection_post_requested = route_enabled("SLFORGE_PRIVATE_SCP049_RESURRECTION_POST");
+        let scp049_resurrection_post_requested =
+            route_enabled("SLFORGE_PRIVATE_SCP049_RESURRECTION_POST");
         let scp914_item_outcome_requested = route_enabled("SLFORGE_PRIVATE_SCP914_ITEM_OUTCOME");
         let scp914_requested = route_enabled("SLFORGE_PRIVATE_SCP914_POST");
         let voice_observations_requested = route_enabled("SLFORGE_PRIVATE_VOICE_OBSERVATIONS");
@@ -221,7 +286,8 @@ impl ManagedRuntime {
         let player_transitions_requested = route_enabled("SLFORGE_PRIVATE_PLAYER_TRANSITIONS");
         let session_observations_requested = route_enabled("SLFORGE_PRIVATE_SESSION_OBSERVATIONS");
         let player_leaving_requested = route_enabled("SLFORGE_PRIVATE_PLAYER_LEAVING");
-        let connection_state_post_requested = route_enabled("SLFORGE_PRIVATE_CONNECTION_STATE_POST");
+        let connection_state_post_requested =
+            route_enabled("SLFORGE_PRIVATE_CONNECTION_STATE_POST");
         let stock_effect_state_requested = route_enabled("SLFORGE_PRIVATE_STOCK_EFFECT_STATE");
         let handcuff_post_requested = route_enabled("SLFORGE_PRIVATE_HANDCUFF_POST");
         let intercom_post_requested = route_enabled("SLFORGE_PRIVATE_INTERCOM_POST");
@@ -253,8 +319,16 @@ impl ManagedRuntime {
             full_routes: u64::from(full_routes),
         };
         // SAFETY: the managed entry copies the bounded tables/scopes; opaque IDs are never dereferenced.
-        let status = unsafe { (self.start)(id, game.addr() as isize, (&raw const services).cast(),
-            size_of::<wire::Services>(), &inputs, size_of::<StartupInputs>()) };
+        let status = unsafe {
+            (self.start)(
+                id,
+                game.addr() as isize,
+                (&raw const services).cast(),
+                size_of::<wire::Services>(),
+                &inputs,
+                size_of::<StartupInputs>(),
+            )
+        };
         self.state = match status {
             0 => ManagedState::Started,
             2 | 5 => ManagedState::NotStarted,
@@ -277,8 +351,10 @@ impl ManagedRuntime {
         if result != 0 {
             return Err(format!("GetGameEvents refused: {result}"));
         }
-        let events = Arc::new(unsafe { prefix::bind_events((&raw const table).cast(), capacity) }
-            .map_err(|why| format!("invalid managed event prefix: {why:?}"))?);
+        let events = Arc::new(
+            unsafe { prefix::bind_events((&raw const table).cast(), capacity) }
+                .map_err(|why| format!("invalid managed event prefix: {why:?}"))?,
+        );
         if events.firearm_ads_changed.is_none() {
             return Err("this greenfield configuration requires committed firearm ADS".into());
         }
@@ -369,9 +445,11 @@ impl ManagedRuntime {
         if round_requested && !events.has_round_offer() {
             return Err("private Greenfield round cohort requested but its full event prefix is unsupported".into());
         }
-        let custom_effect_admitted = super::before_custom_effect::admit(custom_effect_requested, &events)?;
+        let custom_effect_admitted =
+            super::before_custom_effect::admit(custom_effect_requested, &events)?;
         let opening_admitted = super::connection_opening::admit(opening_requested, &events)?;
-        let role_change_admitted = super::before_role_change::admit(role_change_requested, &events)?;
+        let role_change_admitted =
+            super::before_role_change::admit(role_change_requested, &events)?;
         if cassie_radio_post_requested && !events.has_cassie_radio_post_offer() {
             return Err("private Greenfield CASSIE/radio post requested but its full 632-byte event prefix is unsupported".into());
         }
@@ -380,9 +458,14 @@ impl ManagedRuntime {
         }
         if events.player_healed.is_some() {
             let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
-            self.flush_interest = Some(self.loader
-                .get_function_with_unmanaged_callers_only::<FlushInterest>(name, pdcstr!("FlushEventInterest"))
-                .map_err(|why| format!("PlayerHealed requires FlushEventInterest: {why}"))?);
+            self.flush_interest = Some(
+                self.loader
+                    .get_function_with_unmanaged_callers_only::<FlushInterest>(
+                        name,
+                        pdcstr!("FlushEventInterest"),
+                    )
+                    .map_err(|why| format!("PlayerHealed requires FlushEventInterest: {why}"))?,
+            );
         }
         let lifetime = Arc::new(());
         let scope = Arc::downgrade(&lifetime);
@@ -390,16 +473,29 @@ impl ManagedRuntime {
         if route_enabled("SLFORGE_PRIVATE_GREENFIELD_COMMANDS") {
             type GetCommands = unsafe extern "system" fn(isize, *mut c_void, usize) -> i32;
             let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
-            let get = self.loader.get_function_with_unmanaged_callers_only::<GetCommands>(
-                name, pdcstr!("GetGameCommands"))
+            let get = self
+                .loader
+                .get_function_with_unmanaged_callers_only::<GetCommands>(
+                    name,
+                    pdcstr!("GetGameCommands"),
+                )
                 .map_err(|why| format!("explicit Greenfield Commands unsupported: {why}"))?;
             let mut table = super::command_wire::Commands::default();
             // SAFETY: this exact owner successfully started and uses caller-owned table storage.
             let status = unsafe { get(id, (&raw mut table).cast(), size_of_val(&table)) };
-            if status != 0 { return Err(format!("GetGameCommands refused: {status}")); }
+            if status != 0 {
+                return Err(format!("GetGameCommands refused: {status}"));
+            }
             let endpoint = Arc::new(super::commands::WireCommandEndpoint::bind(id, table)?);
-            self.routes.push(super::commands::subscribe_command_endpoint(
-                bus, self.callbacks.view(), &endpoint, scope.clone()).map_err(|why| why.to_string())?);
+            self.routes.push(
+                super::commands::subscribe_command_endpoint(
+                    bus,
+                    self.callbacks.view(),
+                    &endpoint,
+                    scope.clone(),
+                )
+                .map_err(|why| why.to_string())?,
+            );
             self.command_endpoint = Some(endpoint);
         }
         // The exact managed owner has started and acknowledged its cost sink. Only a
@@ -408,40 +504,87 @@ impl ManagedRuntime {
         self.sealed_empty_roster = unsafe { seal_empty_roster(&events, self.events.token()) };
         // Keep each successful subscription immediately, including when a later registration fails.
         if !self.sealed_empty_roster {
-            self.routes.push(unsafe { subscribe_ads(bus, self.callbacks.view(), &events,
-                self.events.token(), scope.clone()) }?);
             self.routes.push(unsafe {
-                events::subscribe_notification(bus, self.callbacks.view(), &events,
-                    self.events.token(), scope.clone(), "item pickup", events::publish_item_pickup)
+                subscribe_ads(
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    scope.clone(),
+                )
+            }?);
+            self.routes.push(unsafe {
+                events::subscribe_notification(
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    scope.clone(),
+                    "item pickup",
+                    events::publish_item_pickup,
+                )
             }?);
             if events.item_dropped.is_some() {
                 self.routes.push(unsafe {
-                    events::subscribe_notification(bus, self.callbacks.view(), &events,
-                        self.events.token(), scope.clone(), "item drop", events::publish_item_drop)
+                    events::subscribe_notification(
+                        bus,
+                        self.callbacks.view(),
+                        &events,
+                        self.events.token(),
+                        scope.clone(),
+                        "item drop",
+                        events::publish_item_drop,
+                    )
                 }?);
             }
         }
         #[cfg(test)]
         let damage_probe_scope = scope.clone();
         if let Some(id) = unsafe {
-            events::subscribe_healed(bus, self.callbacks.view(), &events, &self.events, scope.clone())
+            events::subscribe_healed(
+                bus,
+                self.callbacks.view(),
+                &events,
+                &self.events,
+                scope.clone(),
+            )
         }? {
             self.routes.push(id);
         }
         if generator_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_generator_cohort(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_generator_cohort(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if facility_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_facility_cohort(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_facility_cohort(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if damage_requested && !self.sealed_empty_roster {
             let route = unsafe {
                 super::before_damage_probe::subscribe(
-                    bus, self.callbacks.view(), &events, self.events.token(), scope.clone(),
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    scope.clone(),
                     #[cfg(test)]
                     super::before_damage_probe::requested_fault().unwrap_or(false),
                 )
@@ -453,152 +596,378 @@ impl ManagedRuntime {
             && let Some(inject_fault) = super::before_damage_probe::requested_fault()
             && let Some(id) = unsafe {
                 super::before_damage_probe::subscribe(
-                    bus, self.callbacks.view(), &events, self.events.token(), damage_probe_scope, inject_fault)
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    damage_probe_scope,
+                    inject_fault,
+                )
             }?
         {
             self.routes.push(id);
         }
         if round_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_round_cohort(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_round_cohort(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if arrival_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_player_arrival(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_player_arrival(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if facility_props_post_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_facility_props_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_facility_props_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if scp049_resurrection_post_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_scp049_resurrection_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_scp049_resurrection_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if scp914_item_outcome_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_scp914_item_outcome(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_scp914_item_outcome(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if scp914_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_scp914_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_scp914_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if voice_observations_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_voice_observations(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_voice_observations(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if firearm_fire_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_firearm_fire_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_firearm_fire_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if thrown_grenade_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_thrown_grenade_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_thrown_grenade_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if local_observations_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_local_observations_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_local_observations_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if cassie_radio_post_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_cassie_radio_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_cassie_radio_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if stock_item_post_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_stock_item_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_stock_item_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if round_observations_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_round_observations(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_round_observations(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if player_transitions_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_player_transitions(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_player_transitions(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if session_observations_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_session_observations(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_session_observations(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if player_leaving_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_player_leaving(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_player_leaving(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if connection_state_post_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_connection_state_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_connection_state_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if stock_effect_state_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_stock_effect_state(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_stock_effect_state(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if handcuff_post_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_handcuff_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_handcuff_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if intercom_post_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_intercom_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_intercom_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if warhead_post_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_warhead_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_warhead_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if item_use_completed_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_item_use_completed(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_item_use_completed(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if custom_effect_tick_requested && !self.sealed_empty_roster {
             // SAFETY: verified complete table, exact owner and live route scope.
             // Do not suppress a live owner based on an earlier cached zero:
             // PlayerHealed can synchronously add or dispose #77 before dispatch.
-            unsafe { events::subscribe_custom_effect_tick(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_custom_effect_tick(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if custom_effect_post_requested {
             // SAFETY: verified full table and the exact installed owner scope.
-            unsafe { events::subscribe_custom_effect_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_custom_effect_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if inventory_state_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_inventory_state_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_inventory_state_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if item_lifecycle_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_item_lifecycle_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_item_lifecycle_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if pocket_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
-            unsafe { events::subscribe_pocket_post(&mut self.routes, bus, self.callbacks.view(),
-                &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_pocket_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if opening_admitted && !self.sealed_empty_roster {
             let route = unsafe {
                 super::connection_opening::subscribe(
-                    bus, self.callbacks.view(), &events, self.events.token(), scope.clone(),
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    scope.clone(),
                 )
             }?;
             self.routes.push(route);
@@ -606,20 +975,36 @@ impl ManagedRuntime {
         if custom_effect_admitted && !self.sealed_empty_roster {
             let route = unsafe {
                 super::before_custom_effect::subscribe(
-                    bus, self.callbacks.view(), &events, self.events.token(), scope.clone(),
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    scope.clone(),
                 )
             }?;
             self.routes.push(route);
         }
         if player_outcome_requested {
             // SAFETY: complete validated offer and same live owner.
-            unsafe { events::subscribe_player_outcome_post(&mut self.routes, bus,
-                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+            unsafe {
+                events::subscribe_player_outcome_post(
+                    &mut self.routes,
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    &scope,
+                )
+            }?;
         }
         if role_change_admitted && !self.sealed_empty_roster {
             let route = unsafe {
                 super::before_role_change::subscribe(
-                    bus, self.callbacks.view(), &events, self.events.token(), scope.clone(),
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    scope.clone(),
                 )
             }?;
             self.routes.push(route);
@@ -627,7 +1012,9 @@ impl ManagedRuntime {
         if full_routes && !self.sealed_empty_roster {
             let count = self.routes.len() - usize::from(self.command_endpoint.is_some());
             if count != 82 {
-                return Err(format!("expected 82 Greenfield event routes, registered {count}"));
+                return Err(format!(
+                    "expected 82 Greenfield event routes, registered {count}"
+                ));
             }
         }
         self.bound = Some(events);
@@ -636,25 +1023,44 @@ impl ManagedRuntime {
 
     #[cfg(test)]
     pub(in crate::slforge) fn before_damage_probe_offer(&self) -> Option<(u32, bool, bool)> {
-        self.bound.as_ref().map(|table| (table.bytes, table.before_damage.is_some(), table.item_dropped.is_some()))
+        self.bound.as_ref().map(|table| {
+            (
+                table.bytes,
+                table.before_damage.is_some(),
+                table.item_dropped.is_some(),
+            )
+        })
     }
 
     #[cfg(test)]
     pub(in crate::slforge) fn connection_opening_test_offer(&self) -> Option<(u32, bool, bool)> {
-        self.bound.as_ref().map(|table| (table.bytes,
-            table.connection_opening.is_some(),
-            table.pocket_dimension_captured.is_some() && table.pocket_dimension_escaped.is_some()
-                && table.pocket_dimension_failed.is_some()))
+        self.bound.as_ref().map(|table| {
+            (
+                table.bytes,
+                table.connection_opening.is_some(),
+                table.pocket_dimension_captured.is_some()
+                    && table.pocket_dimension_escaped.is_some()
+                    && table.pocket_dimension_failed.is_some(),
+            )
+        })
     }
 
     #[cfg(test)]
     pub(in crate::slforge) fn before_custom_effect_test_offer(&self) -> Option<(u32, bool, bool)> {
-        self.bound.as_ref().map(|t| (t.bytes, t.before_custom_effect_applied.is_some(), t.item_use_completed.is_some()))
+        self.bound.as_ref().map(|t| {
+            (
+                t.bytes,
+                t.before_custom_effect_applied.is_some(),
+                t.item_use_completed.is_some(),
+            )
+        })
     }
 
     #[cfg(test)]
     pub(in crate::slforge) fn before_role_change_test_offer(&self) -> Option<(u32, bool)> {
-        self.bound.as_ref().map(|table| (table.bytes, table.before_role_change.is_some()))
+        self.bound
+            .as_ref()
+            .map(|table| (table.bytes, table.before_role_change.is_some()))
     }
 
     pub(in crate::slforge) fn routes_label(&self) -> String {
@@ -668,14 +1074,18 @@ impl ManagedRuntime {
 
     /// A worker may change its subscriptions; only the owner thread can publish that new mask.
     pub(in crate::slforge) fn flush_event_interest(&mut self) {
-        let Some(flush) = &self.flush_interest else { return };
+        let Some(flush) = &self.flush_interest else {
+            return;
+        };
         // SAFETY: token and delegate belong to this started owner. No game-state borrow is exposed.
         let status = unsafe { flush(self.events.token().addr() as isize) };
         let error = (status != 0).then_some(status);
         if self.last_flush_error != error {
             self.events.set_poll_failed(error.is_some());
             if let Some(code) = error {
-                crate::log(format!("SLForge: event interest refresh failed ({code}); retrying next gameplay tick"));
+                crate::log(format!(
+                    "SLForge: event interest refresh failed ({code}); retrying next gameplay tick"
+                ));
             }
             self.last_flush_error = error;
         }
@@ -683,35 +1093,52 @@ impl ManagedRuntime {
 
     fn active_owner_work(&self) -> Option<&OwnerWorkControl> {
         (self.state == ManagedState::Started && self.bound.is_some() && !self.sealed_empty_roster)
-            .then(|| self.owner_work.as_ref()).flatten()
+            .then(|| self.owner_work.as_ref())
+            .flatten()
     }
 
     pub(in crate::slforge) fn has_pending_work(&self) -> bool {
-        let Some(control) = self.active_owner_work() else { return false; };
+        let Some(control) = self.active_owner_work() else {
+            return false;
+        };
         let mut pending = -1;
         let token = self.events.token().addr() as isize;
         // SAFETY: this delegate and token belong to the started owner; the output is a local i32.
-        let result = self.callbacks.view().with_call(|| unsafe { (control.poll)(token, &mut pending) });
+        let result = self
+            .callbacks
+            .view()
+            .with_call(|| unsafe { (control.poll)(token, &mut pending) });
         let failed = !matches!(&result, Ok(0)) || !matches!(pending, 0 | 1);
         let previous_failure = control.poll_failed.replace(failed);
         if failed && !previous_failure {
-            crate::log(format!("SLForge: Greenfield owner-work poll refused: {result:?}"));
+            crate::log(format!(
+                "SLForge: Greenfield owner-work poll refused: {result:?}"
+            ));
         }
         !failed && pending == 1
     }
 
     pub(in crate::slforge) fn drain_owner_work(&self) -> Result<(), String> {
-        let Some(control) = self.active_owner_work() else { return Ok(()); };
+        let Some(control) = self.active_owner_work() else {
+            return Ok(());
+        };
         let token = self.events.token().addr() as isize;
         // SAFETY: this delegate belongs to the started owner; the caller holds the command-phase scope with scoped game state published.
-        let status = self.callbacks.view().with_call(|| unsafe { (control.drain)(token) })?;
+        let status = self
+            .callbacks
+            .view()
+            .with_call(|| unsafe { (control.drain)(token) })?;
         if status != 0 {
             return Err(format!("Greenfield owner-work drain refused: {status}"));
         }
         Ok(())
     }
 
-    pub(in crate::slforge) fn change_local_plugin(&self, op: super::super::LocalPluginChange, id: &str) -> Result<(), String> {
+    pub(in crate::slforge) fn change_local_plugin(
+        &self,
+        op: super::super::LocalPluginChange,
+        id: &str,
+    ) -> Result<(), String> {
         use super::super::LocalPluginChange::{Load, Reload, Unload};
         use LifecycleStatus as Status;
 
@@ -719,20 +1146,39 @@ impl ManagedRuntime {
         if self.state != ManagedState::Started || self.bound.is_none() {
             return Err(format!("{verb} refused: Greenfield owner is not ready"));
         }
-        let change = match op { Load => &self.load_plugin, Unload => &self.unload_plugin, Reload => &self.reload_plugin };
+        let change = match op {
+            Load => &self.load_plugin,
+            Unload => &self.unload_plugin,
+            Reload => &self.reload_plugin,
+        };
         let token = self.events.token().addr() as isize;
         // SAFETY: this delegate belongs to the started owner; the borrowed ID remains live for the call.
-        let status = self.callbacks.view().with_call(|| unsafe { change(token, id.as_ptr(), id.len()) })?;
+        let status = self
+            .callbacks
+            .view()
+            .with_call(|| unsafe { change(token, id.as_ptr(), id.len()) })?;
         let detail = match status {
             n if n == Status::Ok as i32 => return Ok(()),
             n if n == Status::UnknownOwner as i32 => "refused: unknown Greenfield owner",
             n if n == Status::InvalidPluginId as i32 => "refused: invalid plugin ID",
             n if n == Status::Busy as i32 => "refused: Greenfield lifecycle owner is busy",
-            n if n == Status::FailedOrIncomplete as i32 => "failed or retirement is incomplete; the plugin may already be inactive",
-            n if n == Status::NotActive as i32 => "refused: plugin is not active (no retirement acknowledgment)",
-            n if op == Reload && n == Status::Unchanged as i32 => "refused: original generation is still active",
-            n if op == Reload && n == Status::Restored as i32 => "failed: previous code reactivated as a fresh generation; internal state is not restored",
-            _ => return Err(format!("{verb} refused: unknown Greenfield lifecycle status {status}")),
+            n if n == Status::FailedOrIncomplete as i32 => {
+                "failed or retirement is incomplete; the plugin may already be inactive"
+            }
+            n if n == Status::NotActive as i32 => {
+                "refused: plugin is not active (no retirement acknowledgment)"
+            }
+            n if op == Reload && n == Status::Unchanged as i32 => {
+                "refused: original generation is still active"
+            }
+            n if op == Reload && n == Status::Restored as i32 => {
+                "failed: previous code reactivated as a fresh generation; internal state is not restored"
+            }
+            _ => {
+                return Err(format!(
+                    "{verb} refused: unknown Greenfield lifecycle status {status}"
+                ));
+            }
         };
         Err(format!("{verb} {detail}"))
     }
@@ -743,8 +1189,14 @@ impl ManagedRuntime {
         let mut written = 0;
         // SAFETY: this synchronous query only receives the live owner and bounded buffers.
         let status = self.callbacks.view().with_call(|| unsafe {
-            (self.describe_plugins)(self.event_owner_id(), query.as_ptr(), query.len(),
-                output.as_mut_ptr(), output.len(), &mut written)
+            (self.describe_plugins)(
+                self.event_owner_id(),
+                query.as_ptr(),
+                query.len(),
+                output.as_mut_ptr(),
+                output.len(),
+                &mut written,
+            )
         })?;
         if status != 0 || written > output.len() {
             return Err(format!("plugin roster query refused: {status}"));
@@ -757,7 +1209,9 @@ impl ManagedRuntime {
         self.lifetime = None;
         self.flush_interest = None;
         if let Some(bus) = bus {
-            for id in self.routes.drain(..).rev() { bus.unsubscribe(id); }
+            for id in self.routes.drain(..).rev() {
+                bus.unsubscribe(id);
+            }
         } else {
             // The expired scope makes each handler inert; the event bus prunes it on dispatch.
             self.routes.clear();
@@ -774,19 +1228,26 @@ impl ManagedRuntime {
                 self.callbacks.retire_if_idle()?;
                 return Ok(false);
             }
-            ManagedState::Unrecognized(code) => return Err(format!("unrecognized startup code {code}; ownership uncertain")),
+            ManagedState::Unrecognized(code) => {
+                return Err(format!(
+                    "unrecognized startup code {code}; ownership uncertain"
+                ));
+            }
             ManagedState::Partial | ManagedState::Started => {}
         }
         // SAFETY: admission is closed, no callback is live, and this ID belongs to this startup attempt.
-        let result = self.callbacks.view().with_call(|| unsafe {
-            (self.stop)(self.events.token().addr() as isize)
-        })?;
+        let result = self
+            .callbacks
+            .view()
+            .with_call(|| unsafe { (self.stop)(self.events.token().addr() as isize) })?;
         if result == 0 || (result == 1 && self.state == ManagedState::Partial) {
             self.callbacks.retire_if_idle()?;
             self.state = ManagedState::NotStarted;
             Ok(result == 0)
         } else {
-            Err(format!("StopGameHost not acknowledged: {result}; owner retained"))
+            Err(format!(
+                "StopGameHost not acknowledged: {result}; owner retained"
+            ))
         }
     }
 }
@@ -799,8 +1260,12 @@ impl Drop for ManagedRuntime {
 
 /// Only a positive seal can omit committed notifications for an empty managed owner.
 unsafe fn seal_empty_roster(table: &wire::Events, owner: *mut c_void) -> bool {
-    if owner.is_null() { return false; }
-    let Some(seal) = table.try_seal_empty_roster else { return false; };
+    if owner.is_null() {
+        return false;
+    }
+    let Some(seal) = table.try_seal_empty_roster else {
+        return false;
+    };
     // SAFETY: the caller holds this started producer's exact table and owner ID.
     unsafe { seal(owner) == wire::SEALED_EMPTY_ROSTER_PROOF }
 }
@@ -816,13 +1281,25 @@ pub(super) unsafe fn subscribe_ads(
 ) -> Result<SubscriptionId, String> {
     // SAFETY: identical scoped-owner contract; shared committed notification admission.
     unsafe {
-        events::subscribe_notification(bus, callbacks, table, owner, lifetime, "ADS",
-            events::publish_firearm_ads)
+        events::subscribe_notification(
+            bus,
+            callbacks,
+            table,
+            owner,
+            lifetime,
+            "ADS",
+            events::publish_firearm_ads,
+        )
     }
 }
 
 fn absolute_scope(path: &Path) -> Result<PathBuf, String> {
-    let invalid = || format!("expected an explicit local absolute scope without traversal: {}", path.display());
+    let invalid = || {
+        format!(
+            "expected an explicit local absolute scope without traversal: {}",
+            path.display()
+        )
+    };
     if !path.is_absolute() || path.parent().is_none() {
         return Err(invalid());
     }
@@ -830,15 +1307,23 @@ fn absolute_scope(path: &Path) -> Result<PathBuf, String> {
     #[cfg(windows)]
     let mut clean = {
         use std::path::Prefix;
-        let Some(Component::Prefix(prefix)) = parts.next() else { return Err(invalid()) };
-        let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else { return Err(invalid()) };
+        let Some(Component::Prefix(prefix)) = parts.next() else {
+            return Err(invalid());
+        };
+        let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else {
+            return Err(invalid());
+        };
         PathBuf::from(format!("{}:\\", char::from(drive)))
     };
     #[cfg(not(windows))]
     let mut clean = PathBuf::from("/");
-    if parts.next() != Some(Component::RootDir) { return Err(invalid()); }
+    if parts.next() != Some(Component::RootDir) {
+        return Err(invalid());
+    }
     for part in parts {
-        let Component::Normal(name) = part else { return Err(invalid()) };
+        let Component::Normal(name) = part else {
+            return Err(invalid());
+        };
         clean.push(name);
     }
     Ok(clean)
@@ -865,7 +1350,14 @@ mod tests {
             try_seal_empty_roster: Some(proof_or_status),
             ..Default::default()
         };
-        for (key, sealed) in [(0, false), (1, false), (2, false), (3, false), (4, false), (5, true)] {
+        for (key, sealed) in [
+            (0, false),
+            (1, false),
+            (2, false),
+            (3, false),
+            (4, false),
+            (5, true),
+        ] {
             let id = std::ptr::without_provenance_mut(key);
             assert_eq!(unsafe { seal_empty_roster(&table, id) }, sealed);
         }
@@ -876,14 +1368,25 @@ mod tests {
         assert!(absolute_scope(Path::new("relative/Plugins")).is_err());
         #[cfg(windows)]
         {
-            assert_eq!(absolute_scope(Path::new(r"\\?\D:\Scope\Plugins")).unwrap(), Path::new(r"D:\Scope\Plugins"));
-            for invalid in [r"D:\", r"D:\scope\..\other", r"\\server\share\Plugins", r"\\.\Pipe\Plugins"] {
+            assert_eq!(
+                absolute_scope(Path::new(r"\\?\D:\Scope\Plugins")).unwrap(),
+                Path::new(r"D:\Scope\Plugins")
+            );
+            for invalid in [
+                r"D:\",
+                r"D:\scope\..\other",
+                r"\\server\share\Plugins",
+                r"\\.\Pipe\Plugins",
+            ] {
                 assert!(absolute_scope(Path::new(invalid)).is_err(), "{invalid}");
             }
         }
         #[cfg(unix)]
         {
-            assert_ne!(absolute_scope(Path::new("/work/Plugins")).unwrap(), absolute_scope(Path::new("/work/plugins")).unwrap());
+            assert_ne!(
+                absolute_scope(Path::new("/work/Plugins")).unwrap(),
+                absolute_scope(Path::new("/work/plugins")).unwrap()
+            );
             assert!(absolute_scope(Path::new("/work/a/../b")).is_err());
         }
     }
@@ -892,14 +1395,22 @@ mod tests {
 #[cfg(test)]
 mod generator_cohort_tests {
     use super::*;
-    unsafe extern "C" fn unused<T>(_: *mut c_void, _: *const T) -> i32 { unreachable!() }
+    unsafe extern "C" fn unused<T>(_: *mut c_void, _: *const T) -> i32 {
+        unreachable!()
+    }
 
     #[test]
     fn round_cohort_requires_whole_prefix_and_every_callback() {
-        unsafe extern "C" fn owner_only(_: *mut c_void) -> i32 { unreachable!() }
+        unsafe extern "C" fn owner_only(_: *mut c_void) -> i32 {
+            unreachable!()
+        }
         let mut table = wire::Events {
-            bytes: 144, major: wire::MAJOR, item_picked_up: Some(unused),
-            round_started: Some(unused), round_ended: Some(unused), round_restarted: Some(owner_only),
+            bytes: 144,
+            major: wire::MAJOR,
+            item_picked_up: Some(unused),
+            round_started: Some(unused),
+            round_ended: Some(unused),
+            round_restarted: Some(owner_only),
             ..Default::default()
         };
         let extent = size_of::<wire::Events>();
@@ -923,8 +1434,12 @@ mod generator_cohort_tests {
     #[test]
     fn facility_cohort_requires_whole_prefix_and_every_typed_callback() {
         let mut table = wire::Events {
-            bytes: 120, major: wire::MAJOR, item_picked_up: Some(unused),
-            door_interacted: Some(unused), elevator_used: Some(unused), locker_toggled: Some(unused),
+            bytes: 120,
+            major: wire::MAJOR,
+            item_picked_up: Some(unused),
+            door_interacted: Some(unused),
+            elevator_used: Some(unused),
+            locker_toggled: Some(unused),
             ..Default::default()
         };
         let extent = size_of::<wire::Events>();

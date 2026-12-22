@@ -241,7 +241,9 @@ mod data_tests {
     fn pb2_scp953_group_is_appended_without_renumbering() {
         assert_eq!(
             group::ALL,
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+            [
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
+            ]
         );
         assert_eq!(group_name(group::SCP_953), "Scp953");
         assert_eq!(parse_group("scp953"), Some(group::SCP_953));

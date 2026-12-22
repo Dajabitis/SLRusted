@@ -1,7 +1,7 @@
 //! Named and Greenfield installed witnesses for #55 RadioToggled through the stock radio and
 //! ClientRadioCommandMessage / battery-drain producers. Test-only; no production changes.
-use super::*;
 use super::cassie_radio_installed_case::CassieRadioCase;
+use super::*;
 use mirror_proto::message_id;
 use sl_game::waypoints::Waypoints;
 
@@ -163,18 +163,15 @@ impl RadioFixture {
         assert_eq!(schema.game_version.as_deref(), Some("15.0.0"));
         let templates =
             sl_proto::Templates::load(&schema, &data.join("world/identities.json")).unwrap();
-        let facility = MapGenerator::new(
-            &MapGenData::load(data.join("world/mapgen.json")).unwrap(),
-        )
-        .unwrap()
-        .generate(12345);
+        let facility =
+            MapGenerator::new(&MapGenData::load(data.join("world/mapgen.json")).unwrap())
+                .unwrap()
+                .generate(12345);
         let roles: Vec<HumanRoleData> =
-            serde_json::from_slice(&std::fs::read(data.join("world/roles.json")).unwrap())
+            serde_json::from_slice(&std::fs::read(data.join("world/roles.json")).unwrap()).unwrap();
+        let mut items =
+            ItemData::parse(&std::fs::read_to_string(data.join("world/items.json")).unwrap())
                 .unwrap();
-        let mut items = ItemData::parse(
-            &std::fs::read_to_string(data.join("world/items.json")).unwrap(),
-        )
-        .unwrap();
         assert_eq!(
             items.radio_idle_costs.len(),
             2,
@@ -375,8 +372,13 @@ impl RadioFixture {
 #[ignore = "one process for exact pinned SDK2 radio witness and stock PB1 game data"]
 fn installed_radio_is_stock_state_change() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
-    let case = CassieRadioCase::read("SLFORGE_RADIO_CASE", WITNESS, "RadioToggledNamedWitness.dll",
-        "RadioToggledNamedWitness", "RadioToggledNamedIdleWitness");
+    let case = CassieRadioCase::read(
+        "SLFORGE_RADIO_CASE",
+        WITNESS,
+        "RadioToggledNamedWitness.dll",
+        "RadioToggledNamedWitness",
+        "RadioToggledNamedIdleWitness",
+    );
     let log = path("SLFORGE_RADIO_TOGGLED_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
     let mut f = RadioFixture::new();
@@ -478,16 +480,25 @@ fn installed_radio_is_stock_state_change() {
     );
 
     assert!(f.command(2, &[1]));
-    assert!(!f
-        .session
-        .inventory_items(2)
-        .iter()
-        .any(|(_, item_type)| *item_type == item::RADIO));
+    assert!(
+        !f.session
+            .inventory_items(2)
+            .iter()
+            .any(|(_, item_type)| *item_type == item::RADIO)
+    );
     let serial3 = f
         .session
         .inventories_mut()
         .unwrap()
-        .give(3, item::RADIO, 1, &f.players, &mut f.world, &mut f.server, f.now)
+        .give(
+            3,
+            item::RADIO,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            f.now,
+        )
         .expect("non-human inventory radio setup");
     assert_eq!(f.state(serial3), (true, 1, 100));
     assert!(f.command(3, &[1]));
@@ -514,8 +525,20 @@ fn installed_radio_is_stock_state_change() {
         &mut f.server,
         f.now
     ));
-    assert!(f.session.inventories().unwrap().radio_state(serial2).is_none());
-    assert!(f.session.inventories().unwrap().radio_state(serial3).is_none());
+    assert!(
+        f.session
+            .inventories()
+            .unwrap()
+            .radio_state(serial2)
+            .is_none()
+    );
+    assert!(
+        f.session
+            .inventories()
+            .unwrap()
+            .radio_state(serial3)
+            .is_none()
+    );
     trace.check(&mut f, "auxiliary-radios-removed-silent", 0.0, &[]);
 
     let before_drain = f
@@ -524,7 +547,14 @@ fn installed_radio_is_stock_state_change() {
         .unwrap()
         .radio_state(serial1)
         .unwrap();
-    assert_eq!((before_drain.enabled, before_drain.range, before_drain.battery), (true, 0, 1.0));
+    assert_eq!(
+        (
+            before_drain.enabled,
+            before_drain.range,
+            before_drain.battery
+        ),
+        (true, 0, 1.0)
+    );
     trace.check(
         &mut f,
         "battery-depletion-reports-off",
@@ -564,10 +594,17 @@ fn installed_radio_is_stock_state_change() {
     // fresh NetId and incarnation BEFORE any frame drain. If the pending fact survived,
     // the drain would resolve the live replacement handle and misattribute it.
     f.session.on_disconnected(1, Some(old_net));
-    f.players.on_disconnected(&mut f.world, &mut f.server, 1, f.now);
+    f.players
+        .on_disconnected(&mut f.world, &mut f.server, 1, f.now);
     f.server.on_disconnected(1);
     f.runtime.note_player_removed(1);
-    assert!(f.session.inventories().unwrap().radio_state(serial1).is_none());
+    assert!(
+        f.session
+            .inventories()
+            .unwrap()
+            .radio_state(serial1)
+            .is_none()
+    );
     let rejoined = f.connect_at(1);
     assert!(
         rejoined.net_id > 0 && rejoined.net_id != old_net,
@@ -637,8 +674,15 @@ fn installed_radio_is_stock_state_change() {
         &[radio_row(&new_actor, new_serial, false, 0)],
     );
     assert!(f.server.plugin_events().unsubscribe(watch));
-    let typed = trace.expected.iter().filter(|row| row.starts_with("typed;")).count();
+    let typed = trace
+        .expected
+        .iter()
+        .filter(|row| row.starts_with("typed;"))
+        .count();
     assert_eq!(trace.native_total, 9);
     assert_eq!(typed, if case.deliver { 8 } else { 0 });
-    println!("RADIO_TOGGLED_632_PASS case={} native={} managed={typed}", case.name, trace.native_total);
+    println!(
+        "RADIO_TOGGLED_632_PASS case={} native={} managed={typed}",
+        case.name, trace.native_total
+    );
 }

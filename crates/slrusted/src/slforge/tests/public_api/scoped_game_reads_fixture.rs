@@ -4,8 +4,7 @@ use super::*;
 #[ignore = "requires exact private Greenfield Services Host, SDK, fixture package and strict pinned offline game data"]
 fn greenfield_scoped_game_reads_real_owner_work() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
-    let (mut game, pickup_net_id) =
-        Harness::with_map_options(false);
+    let (mut game, pickup_net_id) = Harness::with_map_options(false);
     assert!(game.runtime.greenfield.is_some());
     let joined = game.connect();
     let host = game.players.get(0).expect("real host");

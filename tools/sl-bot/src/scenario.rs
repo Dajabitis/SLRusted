@@ -454,9 +454,7 @@ impl Runner {
                 // and waits for TargetState = open in the door's EntityState.
                 self.open_door(step)
             }
-            "ordinary_door_witness" => {
-                self.ordinary_door_witness(step)
-            }
+            "ordinary_door_witness" => self.ordinary_door_witness(step),
             "tp_to_door_point" => self.tp_to_door_point(step),
             "tp_to_bot_facing" => {
                 // Teleport to `dist` metres from the target bot along the door
@@ -876,8 +874,13 @@ impl Runner {
                 return Err("duplicate AddPlayer changed or disconnected the live bot".into());
             }
             let log = self.server.log_text();
-            let delta = log.strip_prefix(old_log.as_str()).ok_or("server log was replaced")?;
-            if delta.lines().any(|line| line.contains(" asked for a second player")) {
+            let delta = log
+                .strip_prefix(old_log.as_str())
+                .ok_or("server log was replaced")?;
+            if delta
+                .lines()
+                .any(|line| line.contains(" asked for a second player"))
+            {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -904,9 +907,12 @@ impl Runner {
         let deadline = Instant::now() + timeout;
         loop {
             let log = self.server.log_text();
-            let delta = log.strip_prefix(old_log.as_str()).ok_or("server log was replaced")?;
-            if delta.lines().any(|line| line.contains("connection ") &&
-                line.contains(": door interaction Ignored")) {
+            let delta = log
+                .strip_prefix(old_log.as_str())
+                .ok_or("server log was replaced")?;
+            if delta.lines().any(|line| {
+                line.contains("connection ") && line.contains(": door interaction Ignored")
+            }) {
                 break;
             }
             if Instant::now() >= deadline {
@@ -915,19 +921,34 @@ impl Runner {
             self.poll_bots()?;
             std::thread::sleep(Duration::from_millis(20));
         }
-        let old_event = self.bot(step.bot)?.events.back().map_or(-1.0, |(time, _)| *time);
-        self.server.console(&format!("tp {player_id} {} {} {}", point[0], point[1], point[2]))?;
+        let old_event = self
+            .bot(step.bot)?
+            .events
+            .back()
+            .map_or(-1.0, |(time, _)| *time);
+        self.server.console(&format!(
+            "tp {player_id} {} {} {}",
+            point[0], point[1], point[2]
+        ))?;
         if !self.wait_for_bot(step.bot, timeout, |b| {
-            b.events.iter().any(|(time, event)| *time > old_event &&
-                matches!(event, NetEvent::PositionOverride(_)))
-        })? || door_target_state(self.bot(step.bot)?, target) != Some(false) {
+            b.events.iter().any(|(time, event)| {
+                *time > old_event && matches!(event, NetEvent::PositionOverride(_))
+            })
+        })? || door_target_state(self.bot(step.bot)?, target) != Some(false)
+        {
             return Err("no fresh teleport acknowledgement, or door did not stay closed".into());
         }
         self.bot(step.bot)?.interact(target, collider)?;
-        if !self.wait_for_bot(step.bot, timeout, |b| door_target_state(b, target) == Some(true))? {
-            return Err(format!("ordinary door {target} did not transition closed to open"));
+        if !self.wait_for_bot(step.bot, timeout, |b| {
+            door_target_state(b, target) == Some(true)
+        })? {
+            return Err(format!(
+                "ordinary door {target} did not transition closed to open"
+            ));
         }
-        eprintln!("DOOR_ROUTE_CLIENT target={target} collider={collider} actor_net={player_net} actor_id={player_id} before=0 after=1");
+        eprintln!(
+            "DOOR_ROUTE_CLIENT target={target} collider={collider} actor_net={player_net} actor_id={player_id} before=0 after=1"
+        );
         Ok(())
     }
 
@@ -1636,7 +1657,9 @@ fn metrics_report(
 fn door_target_state(bot: &Bot, target: u32) -> Option<bool> {
     let object = bot.world.objects.get(&target)?;
     let template = object.template.as_ref()?;
-    let door = template.behaviours.iter()
+    let door = template
+        .behaviours
+        .iter()
         .find(|behaviour| behaviour.door.is_some() && !behaviour.path.contains('/'))?;
     object.var(&door.script, "TargetState")?.as_bool()
 }
@@ -1656,10 +1679,14 @@ fn door_point(bot: &Bot, position: [f32; 3], witness: bool) -> Option<(u32, u8, 
         };
         if witness {
             let door = template.behaviours[door_index].door.as_ref().unwrap();
-            if template.behaviours.iter()
+            if template
+                .behaviours
+                .iter()
                 .any(|b| b.elevator.is_some() || b.airlock.is_some() || b.blast.is_some())
-                || door.permissions != 0 || !door.sub_doors.is_empty()
-                || !door.damageable || door_target_state(bot, object.spawn.net_id) != Some(false)
+                || door.permissions != 0
+                || !door.sub_doors.is_empty()
+                || !door.damageable
+                || door_target_state(bot, object.spawn.net_id) != Some(false)
             {
                 continue;
             }
@@ -1685,7 +1712,10 @@ fn door_point(bot: &Bot, position: [f32; 3], witness: bool) -> Option<(u32, u8, 
                 continue;
             }
             if best.is_none_or(|(id, idx, _, bd)| {
-                d < bd || (witness && d == bd && (object.spawn.net_id, collider.collider_id) < (id, idx))
+                d < bd
+                    || (witness
+                        && d == bd
+                        && (object.spawn.net_id, collider.collider_id) < (id, idx))
             }) {
                 best = Some((object.spawn.net_id, collider.collider_id, world, d));
             }

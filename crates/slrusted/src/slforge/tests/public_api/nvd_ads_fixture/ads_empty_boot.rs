@@ -32,8 +32,7 @@ fn committed_ads_respects_only_a_proven_sealed_empty_roster() {
         "live-subscribed" => (true, true),
         _ => panic!("unexpected case: {case}"),
     };
-    let (mut game, _) =
-        Harness::with_map_options(false);
+    let (mut game, _) = Harness::with_map_options(false);
     assert!(game.runtime.greenfield.is_some());
     assert_eq!(
         game.server

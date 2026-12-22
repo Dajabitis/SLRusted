@@ -422,8 +422,14 @@ impl Firearms {
             return None;
         }
         let (ArchetypeTemplate::Automatic(module), ArchetypeState::Automatic(state)) =
-            (&template.archetype, &mut gun.state) else { return None; };
-        Some((gun.item_type, state.set_plugin_magazine(module, serial, rounds)?))
+            (&template.archetype, &mut gun.state)
+        else {
+            return None;
+        };
+        Some((
+            gun.item_type,
+            state.set_plugin_magazine(module, serial, rounds)?,
+        ))
     }
 
     pub fn serials(&self) -> Vec<u16> {

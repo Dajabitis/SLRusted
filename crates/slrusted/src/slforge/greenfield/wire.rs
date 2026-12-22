@@ -1331,9 +1331,13 @@ const _: () = {
     assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, new_target_connection_id) == 32);
     assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, new_target_player_id) == 36);
     assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, new_target_incarnation) == 40);
-    assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, previous_target_connection_id) == 48);
+    assert!(
+        core::mem::offset_of!(SpectatingTargetChangedPostV1, previous_target_connection_id) == 48
+    );
     assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, previous_target_player_id) == 52);
-    assert!(core::mem::offset_of!(SpectatingTargetChangedPostV1, previous_target_incarnation) == 56);
+    assert!(
+        core::mem::offset_of!(SpectatingTargetChangedPostV1, previous_target_incarnation) == 56
+    );
 };
 
 #[repr(C)]
@@ -1503,89 +1507,192 @@ pub(crate) enum EventSlot {
 pub(crate) struct Events {
     pub(crate) bytes: u32,
     pub(crate) major: u32,
-    pub(crate) item_picked_up: Option<unsafe extern "C" fn(*mut c_void, *const ItemPickedUp) -> i32>,
-    pub(crate) firearm_ads_changed: Option<unsafe extern "C" fn(*mut c_void, *const FirearmAdsChanged) -> i32>,
+    pub(crate) item_picked_up:
+        Option<unsafe extern "C" fn(*mut c_void, *const ItemPickedUp) -> i32>,
+    pub(crate) firearm_ads_changed:
+        Option<unsafe extern "C" fn(*mut c_void, *const FirearmAdsChanged) -> i32>,
     pub(crate) player_healed: Option<unsafe extern "C" fn(*mut c_void, *const PlayerHealed) -> i32>,
     pub(crate) try_seal_empty_roster: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
-    pub(crate) before_damage: Option<unsafe extern "C" fn(*mut c_void, *const BeforeDamageInput, *mut BeforeDamageProposal) -> i32>,
+    pub(crate) before_damage: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *const BeforeDamageInput,
+            *mut BeforeDamageProposal,
+        ) -> i32,
+    >,
     pub(crate) item_dropped: Option<unsafe extern "C" fn(*mut c_void, *const ItemDropped) -> i32>,
-    pub(crate) generator_started: Option<unsafe extern "C" fn(*mut c_void, *const GeneratorStarted) -> i32>,
-    pub(crate) generator_engaged: Option<unsafe extern "C" fn(*mut c_void, *const GeneratorEngaged) -> i32>,
-    pub(crate) generator_unlocked: Option<unsafe extern "C" fn(*mut c_void, *const GeneratorUnlocked) -> i32>,
-    pub(crate) generator_door_toggled: Option<unsafe extern "C" fn(*mut c_void, *const GeneratorDoorToggled) -> i32>,
-    pub(crate) generator_activation_stopped: Option<unsafe extern "C" fn(*mut c_void, *const GeneratorActivationStopped) -> i32>,
-    pub(crate) door_interacted: Option<unsafe extern "C" fn(*mut c_void, *const DoorInteracted) -> i32>,
+    pub(crate) generator_started:
+        Option<unsafe extern "C" fn(*mut c_void, *const GeneratorStarted) -> i32>,
+    pub(crate) generator_engaged:
+        Option<unsafe extern "C" fn(*mut c_void, *const GeneratorEngaged) -> i32>,
+    pub(crate) generator_unlocked:
+        Option<unsafe extern "C" fn(*mut c_void, *const GeneratorUnlocked) -> i32>,
+    pub(crate) generator_door_toggled:
+        Option<unsafe extern "C" fn(*mut c_void, *const GeneratorDoorToggled) -> i32>,
+    pub(crate) generator_activation_stopped:
+        Option<unsafe extern "C" fn(*mut c_void, *const GeneratorActivationStopped) -> i32>,
+    pub(crate) door_interacted:
+        Option<unsafe extern "C" fn(*mut c_void, *const DoorInteracted) -> i32>,
     pub(crate) elevator_used: Option<unsafe extern "C" fn(*mut c_void, *const ElevatorUsed) -> i32>,
-    pub(crate) locker_toggled: Option<unsafe extern "C" fn(*mut c_void, *const LockerToggled) -> i32>,
+    pub(crate) locker_toggled:
+        Option<unsafe extern "C" fn(*mut c_void, *const LockerToggled) -> i32>,
     pub(crate) round_started: Option<unsafe extern "C" fn(*mut c_void, *const RoundStarted) -> i32>,
     pub(crate) round_ended: Option<unsafe extern "C" fn(*mut c_void, *const RoundEnded) -> i32>,
     pub(crate) round_restarted: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
-    pub(crate) player_added: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
-    pub(crate) player_joined: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
-    pub(crate) scp914_activated: Option<unsafe extern "C" fn(*mut c_void, *const Scp914Activated) -> i32>,
-    pub(crate) scp914_knob_changed: Option<unsafe extern "C" fn(*mut c_void, *const Scp914KnobChanged) -> i32>,
-    pub(crate) scp914_cycle_completed: Option<unsafe extern "C" fn(*mut c_void, *const Scp914CycleCompleted) -> i32>,
-    pub(crate) item_use_started: Option<unsafe extern "C" fn(*mut c_void, *const ItemUsePostV1) -> i32>,
-    pub(crate) item_use_activated: Option<unsafe extern "C" fn(*mut c_void, *const ItemUsePostV1) -> i32>,
-    pub(crate) item_use_cancelled: Option<unsafe extern "C" fn(*mut c_void, *const ItemUsePostV1) -> i32>,
-    pub(crate) reload_started: Option<unsafe extern "C" fn(*mut c_void, *const ReloadPostV1) -> i32>,
-    pub(crate) reload_completed: Option<unsafe extern "C" fn(*mut c_void, *const ReloadPostV1) -> i32>,
-    pub(crate) reload_cancelled: Option<unsafe extern "C" fn(*mut c_void, *const ReloadPostV1) -> i32>,
-    pub(crate) pocket_dimension_captured: Option<unsafe extern "C" fn(*mut c_void, *const PocketCapturePostV1) -> i32>,
-    pub(crate) pocket_dimension_escaped: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
-    pub(crate) pocket_dimension_failed: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
-    pub(crate) connection_opening: Option<unsafe extern "C" fn(*mut c_void, *const ConnectionOpeningInput, *mut ConnectionOpeningProposal) -> i32>,
-    pub(crate) item_selected: Option<unsafe extern "C" fn(*mut c_void, *const ItemSelectedPostV1) -> i32>,
-    pub(crate) item_removed: Option<unsafe extern "C" fn(*mut c_void, *const ItemRemovedPostV1) -> i32>,
-    pub(crate) attachment_changed: Option<unsafe extern "C" fn(*mut c_void, *const AttachmentChangedPostV1) -> i32>,
-    pub(crate) item_use_completed: Option<unsafe extern "C" fn(*mut c_void, *const ItemUseCompletedV1, *const u8, *const u8) -> i32>,
-    pub(crate) before_custom_effect_applied: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1, *const u8, i32, *mut CustomEffectProposal) -> i32>,
-    pub(crate) warhead_started: Option<unsafe extern "C" fn(*mut c_void, *const WarheadStartedPostV1) -> i32>,
+    pub(crate) player_added:
+        Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) player_joined:
+        Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) scp914_activated:
+        Option<unsafe extern "C" fn(*mut c_void, *const Scp914Activated) -> i32>,
+    pub(crate) scp914_knob_changed:
+        Option<unsafe extern "C" fn(*mut c_void, *const Scp914KnobChanged) -> i32>,
+    pub(crate) scp914_cycle_completed:
+        Option<unsafe extern "C" fn(*mut c_void, *const Scp914CycleCompleted) -> i32>,
+    pub(crate) item_use_started:
+        Option<unsafe extern "C" fn(*mut c_void, *const ItemUsePostV1) -> i32>,
+    pub(crate) item_use_activated:
+        Option<unsafe extern "C" fn(*mut c_void, *const ItemUsePostV1) -> i32>,
+    pub(crate) item_use_cancelled:
+        Option<unsafe extern "C" fn(*mut c_void, *const ItemUsePostV1) -> i32>,
+    pub(crate) reload_started:
+        Option<unsafe extern "C" fn(*mut c_void, *const ReloadPostV1) -> i32>,
+    pub(crate) reload_completed:
+        Option<unsafe extern "C" fn(*mut c_void, *const ReloadPostV1) -> i32>,
+    pub(crate) reload_cancelled:
+        Option<unsafe extern "C" fn(*mut c_void, *const ReloadPostV1) -> i32>,
+    pub(crate) pocket_dimension_captured:
+        Option<unsafe extern "C" fn(*mut c_void, *const PocketCapturePostV1) -> i32>,
+    pub(crate) pocket_dimension_escaped:
+        Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) pocket_dimension_failed:
+        Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) connection_opening: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *const ConnectionOpeningInput,
+            *mut ConnectionOpeningProposal,
+        ) -> i32,
+    >,
+    pub(crate) item_selected:
+        Option<unsafe extern "C" fn(*mut c_void, *const ItemSelectedPostV1) -> i32>,
+    pub(crate) item_removed:
+        Option<unsafe extern "C" fn(*mut c_void, *const ItemRemovedPostV1) -> i32>,
+    pub(crate) attachment_changed:
+        Option<unsafe extern "C" fn(*mut c_void, *const AttachmentChangedPostV1) -> i32>,
+    pub(crate) item_use_completed: Option<
+        unsafe extern "C" fn(*mut c_void, *const ItemUseCompletedV1, *const u8, *const u8) -> i32,
+    >,
+    pub(crate) before_custom_effect_applied: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *const PlayerIdentityV1,
+            *const u8,
+            i32,
+            *mut CustomEffectProposal,
+        ) -> i32,
+    >,
+    pub(crate) warhead_started:
+        Option<unsafe extern "C" fn(*mut c_void, *const WarheadStartedPostV1) -> i32>,
     pub(crate) warhead_detonated: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
-    pub(crate) warhead_cancelled: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
-    pub(crate) warhead_lever_toggled: Option<unsafe extern "C" fn(*mut c_void, *const WarheadLeverPostV1) -> i32>,
-    pub(crate) warhead_panel_unlocked: Option<unsafe extern "C" fn(*mut c_void, *const WarheadUnlockPostV1) -> i32>,
-    pub(crate) intercom_usage_started: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) warhead_cancelled:
+        Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) warhead_lever_toggled:
+        Option<unsafe extern "C" fn(*mut c_void, *const WarheadLeverPostV1) -> i32>,
+    pub(crate) warhead_panel_unlocked:
+        Option<unsafe extern "C" fn(*mut c_void, *const WarheadUnlockPostV1) -> i32>,
+    pub(crate) intercom_usage_started:
+        Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
     pub(crate) intercom_usage_ended: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
-    pub(crate) custom_effect_applied: Option<unsafe extern "C" fn(*mut c_void, *const CustomEffectPostV1, *const u8) -> i32>,
-    pub(crate) custom_effect_removed: Option<unsafe extern "C" fn(*mut c_void, *const CustomEffectPostV1, *const u8) -> i32>,
-    pub(crate) role_change_completed: Option<unsafe extern "C" fn(*mut c_void, *const RoleChangedV1, *const u8) -> i32>,
+    pub(crate) custom_effect_applied:
+        Option<unsafe extern "C" fn(*mut c_void, *const CustomEffectPostV1, *const u8) -> i32>,
+    pub(crate) custom_effect_removed:
+        Option<unsafe extern "C" fn(*mut c_void, *const CustomEffectPostV1, *const u8) -> i32>,
+    pub(crate) role_change_completed:
+        Option<unsafe extern "C" fn(*mut c_void, *const RoleChangedV1, *const u8) -> i32>,
     pub(crate) player_died: Option<unsafe extern "C" fn(*mut c_void, *const PlayerDiedV1) -> i32>,
-    pub(crate) player_handcuffed: Option<unsafe extern "C" fn(*mut c_void, *const HandcuffedPostV1) -> i32>,
-    pub(crate) player_handcuffs_removed: Option<unsafe extern "C" fn(*mut c_void, *const HandcuffsRemovedPostV1) -> i32>,
-    pub(crate) effect_state_changed: Option<unsafe extern "C" fn(*mut c_void, *const StockEffectStateV1, *const u8) -> i32>,
-    pub(crate) connection_opened: Option<unsafe extern "C" fn(*mut c_void, *const ConnectionStateV1) -> i32>,
-    pub(crate) connection_closed: Option<unsafe extern "C" fn(*mut c_void, *const ConnectionStateV1) -> i32>,
-    pub(crate) player_leaving: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
-    pub(crate) ability_used: Option<unsafe extern "C" fn(*mut c_void, *const SessionAbilityUsedV1) -> i32>,
-    pub(crate) tesla_shocked: Option<unsafe extern "C" fn(*mut c_void, *const SessionTeslaShockedV1) -> i32>,
-    pub(crate) decontamination_phase_changed: Option<unsafe extern "C" fn(*mut c_void, *const SessionDecontaminationPhaseV1) -> i32>,
-    pub(crate) player_escaped: Option<unsafe extern "C" fn(*mut c_void, *const PlayerEscapedPostV1) -> i32>,
-    pub(crate) player_teleported: Option<unsafe extern "C" fn(*mut c_void, *const PlayerTeleportedPostV1) -> i32>,
-    pub(crate) wave_spawned: Option<unsafe extern "C" fn(*mut c_void, *const WaveSpawnedPostV1) -> i32>,
-    pub(crate) round_restart_requested: Option<unsafe extern "C" fn(*mut c_void, *const RoundRestartRequestedPostV1) -> i32>,
-    pub(crate) waiting_for_players_entered: Option<unsafe extern "C" fn(*mut c_void, *const WaitingForPlayersEnteredV1) -> i32>,
-    pub(crate) voice_channel_changed: Option<unsafe extern "C" fn(*mut c_void, *const VoiceChannelChangedPostV1) -> i32>,
-    pub(crate) mute_flags_changed: Option<unsafe extern "C" fn(*mut c_void, *const MuteFlagsChangedPostV1) -> i32>,
-    pub(crate) voice_started_transmitting: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) player_handcuffed:
+        Option<unsafe extern "C" fn(*mut c_void, *const HandcuffedPostV1) -> i32>,
+    pub(crate) player_handcuffs_removed:
+        Option<unsafe extern "C" fn(*mut c_void, *const HandcuffsRemovedPostV1) -> i32>,
+    pub(crate) effect_state_changed:
+        Option<unsafe extern "C" fn(*mut c_void, *const StockEffectStateV1, *const u8) -> i32>,
+    pub(crate) connection_opened:
+        Option<unsafe extern "C" fn(*mut c_void, *const ConnectionStateV1) -> i32>,
+    pub(crate) connection_closed:
+        Option<unsafe extern "C" fn(*mut c_void, *const ConnectionStateV1) -> i32>,
+    pub(crate) player_leaving:
+        Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) ability_used:
+        Option<unsafe extern "C" fn(*mut c_void, *const SessionAbilityUsedV1) -> i32>,
+    pub(crate) tesla_shocked:
+        Option<unsafe extern "C" fn(*mut c_void, *const SessionTeslaShockedV1) -> i32>,
+    pub(crate) decontamination_phase_changed:
+        Option<unsafe extern "C" fn(*mut c_void, *const SessionDecontaminationPhaseV1) -> i32>,
+    pub(crate) player_escaped:
+        Option<unsafe extern "C" fn(*mut c_void, *const PlayerEscapedPostV1) -> i32>,
+    pub(crate) player_teleported:
+        Option<unsafe extern "C" fn(*mut c_void, *const PlayerTeleportedPostV1) -> i32>,
+    pub(crate) wave_spawned:
+        Option<unsafe extern "C" fn(*mut c_void, *const WaveSpawnedPostV1) -> i32>,
+    pub(crate) round_restart_requested:
+        Option<unsafe extern "C" fn(*mut c_void, *const RoundRestartRequestedPostV1) -> i32>,
+    pub(crate) waiting_for_players_entered:
+        Option<unsafe extern "C" fn(*mut c_void, *const WaitingForPlayersEnteredV1) -> i32>,
+    pub(crate) voice_channel_changed:
+        Option<unsafe extern "C" fn(*mut c_void, *const VoiceChannelChangedPostV1) -> i32>,
+    pub(crate) mute_flags_changed:
+        Option<unsafe extern "C" fn(*mut c_void, *const MuteFlagsChangedPostV1) -> i32>,
+    pub(crate) voice_started_transmitting:
+        Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
     pub(crate) shot_fired: Option<unsafe extern "C" fn(*mut c_void, *const ShotFiredPostV1) -> i32>,
     pub(crate) dry_fired: Option<unsafe extern "C" fn(*mut c_void, *const DryFiredPostV1) -> i32>,
-    pub(crate) throwable_thrown: Option<unsafe extern "C" fn(*mut c_void, *const ThrowableThrownPostV1) -> i32>,
-    pub(crate) grenade_exploded: Option<unsafe extern "C" fn(*mut c_void, *const GrenadeExplodedPostV1) -> i32>,
-    pub(crate) landline_used: Option<unsafe extern "C" fn(*mut c_void, *const LandlineUsedPostV1) -> i32>,
-    pub(crate) spectating_target_changed: Option<unsafe extern "C" fn(*mut c_void, *const SpectatingTargetChangedPostV1) -> i32>,
-    pub(crate) before_role_change: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1, i32, *const u8, i32, *mut BeforeRoleChangeProposal) -> i32>,
-    pub(crate) jailbird_attacked: Option<unsafe extern "C" fn(*mut c_void, *const JailbirdAttackedPostV1) -> i32>,
-    pub(crate) jailbird_exploded: Option<unsafe extern "C" fn(*mut c_void, *const JailbirdExplodedPostV1) -> i32>,
-    pub(crate) micro_hid_exploded: Option<unsafe extern "C" fn(*mut c_void, *const MicroHidExplodedPostV1) -> i32>,
-    pub(crate) micro_hid_wind_down: Option<unsafe extern "C" fn(*mut c_void, *const MicroHidWindDownPostV1) -> i32>,
-    pub(crate) cassie_announcement_queued: Option<unsafe extern "C" fn(*mut c_void, *const CassieAnnouncementQueuedPostV1, *const u8) -> i32>,
-    pub(crate) radio_toggled: Option<unsafe extern "C" fn(*mut c_void, *const RadioToggledPostV1) -> i32>,
-    pub(crate) scp049_resurrection_completed: Option<unsafe extern "C" fn(*mut c_void, *const Scp049ResurrectionPostV1) -> i32>,
-    pub(crate) scp914_item_outcome: Option<unsafe extern "C" fn(*mut c_void, *const Scp914ItemOutcomePostV1, *const Scp914ItemOutcomeRowV1) -> i32>,
-    pub(crate) admin_toy_interacted: Option<unsafe extern "C" fn(*mut c_void, *const AdminToyInteractedPostV1) -> i32>,
-    pub(crate) audio_log_playback_started: Option<unsafe extern "C" fn(*mut c_void, *const AudioLogPlaybackStartedPostV1) -> i32>,
-    pub(crate) custom_effect_ticked: Option<unsafe extern "C" fn(*mut c_void, *const CustomEffectPostV1, *const u8) -> i32>,
+    pub(crate) throwable_thrown:
+        Option<unsafe extern "C" fn(*mut c_void, *const ThrowableThrownPostV1) -> i32>,
+    pub(crate) grenade_exploded:
+        Option<unsafe extern "C" fn(*mut c_void, *const GrenadeExplodedPostV1) -> i32>,
+    pub(crate) landline_used:
+        Option<unsafe extern "C" fn(*mut c_void, *const LandlineUsedPostV1) -> i32>,
+    pub(crate) spectating_target_changed:
+        Option<unsafe extern "C" fn(*mut c_void, *const SpectatingTargetChangedPostV1) -> i32>,
+    pub(crate) before_role_change: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *const PlayerIdentityV1,
+            i32,
+            *const u8,
+            i32,
+            *mut BeforeRoleChangeProposal,
+        ) -> i32,
+    >,
+    pub(crate) jailbird_attacked:
+        Option<unsafe extern "C" fn(*mut c_void, *const JailbirdAttackedPostV1) -> i32>,
+    pub(crate) jailbird_exploded:
+        Option<unsafe extern "C" fn(*mut c_void, *const JailbirdExplodedPostV1) -> i32>,
+    pub(crate) micro_hid_exploded:
+        Option<unsafe extern "C" fn(*mut c_void, *const MicroHidExplodedPostV1) -> i32>,
+    pub(crate) micro_hid_wind_down:
+        Option<unsafe extern "C" fn(*mut c_void, *const MicroHidWindDownPostV1) -> i32>,
+    pub(crate) cassie_announcement_queued: Option<
+        unsafe extern "C" fn(*mut c_void, *const CassieAnnouncementQueuedPostV1, *const u8) -> i32,
+    >,
+    pub(crate) radio_toggled:
+        Option<unsafe extern "C" fn(*mut c_void, *const RadioToggledPostV1) -> i32>,
+    pub(crate) scp049_resurrection_completed:
+        Option<unsafe extern "C" fn(*mut c_void, *const Scp049ResurrectionPostV1) -> i32>,
+    pub(crate) scp914_item_outcome: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *const Scp914ItemOutcomePostV1,
+            *const Scp914ItemOutcomeRowV1,
+        ) -> i32,
+    >,
+    pub(crate) admin_toy_interacted:
+        Option<unsafe extern "C" fn(*mut c_void, *const AdminToyInteractedPostV1) -> i32>,
+    pub(crate) audio_log_playback_started:
+        Option<unsafe extern "C" fn(*mut c_void, *const AudioLogPlaybackStartedPostV1) -> i32>,
+    pub(crate) custom_effect_ticked:
+        Option<unsafe extern "C" fn(*mut c_void, *const CustomEffectPostV1, *const u8) -> i32>,
 }
 const _: () = {
     assert!(core::mem::size_of::<Events>() == 672);
@@ -1684,13 +1791,19 @@ impl Events {
 pub(crate) struct Services {
     pub(crate) bytes: u32,
     pub(crate) major: u32,
-    pub(crate) try_get_effective_view_position: Option<unsafe extern "C" fn(*mut c_void, EntityHandle, *mut Vec3f) -> i32>,
+    pub(crate) try_get_effective_view_position:
+        Option<unsafe extern "C" fn(*mut c_void, EntityHandle, *mut Vec3f) -> i32>,
     pub(crate) set_event_interest_word: Option<unsafe extern "C" fn(*mut c_void, u32, u64) -> i32>,
-    pub(crate) list_player_roster: Option<unsafe extern "C" fn(*mut c_void, *mut RosterRow, i32, *mut i32) -> i32>,
-    pub(crate) list_rooms: Option<unsafe extern "C" fn(*mut c_void, *mut RoomRow, i32, *mut i32) -> i32>,
-    pub(crate) list_doors: Option<unsafe extern "C" fn(*mut c_void, *mut DoorRow, i32, *mut i32) -> i32>,
-    pub(crate) list_pickups: Option<unsafe extern "C" fn(*mut c_void, *mut PickupRow, i32, *mut i32) -> i32>,
-    pub(crate) resolve_command_sender: Option<unsafe extern "C" fn(*mut c_void, i32, u64, *mut CommandSenderRow) -> i32>,
+    pub(crate) list_player_roster:
+        Option<unsafe extern "C" fn(*mut c_void, *mut RosterRow, i32, *mut i32) -> i32>,
+    pub(crate) list_rooms:
+        Option<unsafe extern "C" fn(*mut c_void, *mut RoomRow, i32, *mut i32) -> i32>,
+    pub(crate) list_doors:
+        Option<unsafe extern "C" fn(*mut c_void, *mut DoorRow, i32, *mut i32) -> i32>,
+    pub(crate) list_pickups:
+        Option<unsafe extern "C" fn(*mut c_void, *mut PickupRow, i32, *mut i32) -> i32>,
+    pub(crate) resolve_command_sender:
+        Option<unsafe extern "C" fn(*mut c_void, i32, u64, *mut CommandSenderRow) -> i32>,
 }
 const _: () = {
     assert!(core::mem::size_of::<Services>() == 64);
@@ -1710,8 +1823,7 @@ impl Services {
 
 impl Events {
     pub(crate) fn has_custom_effect_tick_offer(&self) -> bool {
-        self.bytes >= 672
-            && self.custom_effect_ticked.is_some()
+        self.bytes >= 672 && self.custom_effect_ticked.is_some()
     }
     pub(crate) fn has_facility_props_post_offer(&self) -> bool {
         self.bytes >= 664
@@ -1719,12 +1831,10 @@ impl Events {
             && self.audio_log_playback_started.is_some()
     }
     pub(crate) fn has_scp049_resurrection_post_offer(&self) -> bool {
-        self.bytes >= 640
-            && self.scp049_resurrection_completed.is_some()
+        self.bytes >= 640 && self.scp049_resurrection_completed.is_some()
     }
     pub(crate) fn has_scp914_item_outcome_offer(&self) -> bool {
-        self.bytes >= 648
-            && self.scp914_item_outcome.is_some()
+        self.bytes >= 648 && self.scp914_item_outcome.is_some()
     }
     pub(crate) fn has_cassie_radio_post_offer(&self) -> bool {
         self.bytes >= 632
@@ -1739,14 +1849,10 @@ impl Events {
             && self.micro_hid_wind_down.is_some()
     }
     pub(crate) fn has_firearm_fire_post_offer(&self) -> bool {
-        self.bytes >= 544
-            && self.shot_fired.is_some()
-            && self.dry_fired.is_some()
+        self.bytes >= 544 && self.shot_fired.is_some() && self.dry_fired.is_some()
     }
     pub(crate) fn has_thrown_grenade_post_offer(&self) -> bool {
-        self.bytes >= 560
-            && self.throwable_thrown.is_some()
-            && self.grenade_exploded.is_some()
+        self.bytes >= 560 && self.throwable_thrown.is_some() && self.grenade_exploded.is_some()
     }
     pub(crate) fn has_local_observations_post_offer(&self) -> bool {
         self.bytes >= 576
@@ -1766,9 +1872,7 @@ impl Events {
             && self.waiting_for_players_entered.is_some()
     }
     pub(crate) fn has_player_transitions_offer(&self) -> bool {
-        self.bytes >= 480
-            && self.player_escaped.is_some()
-            && self.player_teleported.is_some()
+        self.bytes >= 480 && self.player_escaped.is_some() && self.player_teleported.is_some()
     }
     pub(crate) fn has_session_observations_offer(&self) -> bool {
         self.bytes >= 464
@@ -1777,17 +1881,13 @@ impl Events {
             && self.decontamination_phase_changed.is_some()
     }
     pub(crate) fn has_player_leaving_offer(&self) -> bool {
-        self.bytes >= 440
-            && self.player_leaving.is_some()
+        self.bytes >= 440 && self.player_leaving.is_some()
     }
     pub(crate) fn has_connection_state_post_offer(&self) -> bool {
-        self.bytes >= 432
-            && self.connection_opened.is_some()
-            && self.connection_closed.is_some()
+        self.bytes >= 432 && self.connection_opened.is_some() && self.connection_closed.is_some()
     }
     pub(crate) fn has_stock_effect_state_offer(&self) -> bool {
-        self.bytes >= 416
-            && self.effect_state_changed.is_some()
+        self.bytes >= 416 && self.effect_state_changed.is_some()
     }
     pub(crate) fn has_handcuff_post_offer(&self) -> bool {
         self.bytes >= 408
@@ -1795,9 +1895,7 @@ impl Events {
             && self.player_handcuffs_removed.is_some()
     }
     pub(crate) fn has_player_outcome_post_offer(&self) -> bool {
-        self.bytes >= 392
-            && self.role_change_completed.is_some()
-            && self.player_died.is_some()
+        self.bytes >= 392 && self.role_change_completed.is_some() && self.player_died.is_some()
     }
     pub(crate) fn has_custom_effect_post_offer(&self) -> bool {
         self.bytes >= 376
@@ -1825,9 +1923,7 @@ impl Events {
             && self.round_restarted.is_some()
     }
     pub(crate) fn has_arrival_offer(&self) -> bool {
-        self.bytes >= 160
-            && self.player_added.is_some()
-            && self.player_joined.is_some()
+        self.bytes >= 160 && self.player_added.is_some() && self.player_joined.is_some()
     }
     pub(crate) fn has_intercom_post_offer(&self) -> bool {
         self.bytes >= 360
@@ -1843,8 +1939,7 @@ impl Events {
             && self.warhead_panel_unlocked.is_some()
     }
     pub(crate) fn has_item_use_completed_offer(&self) -> bool {
-        self.bytes >= 296
-            && self.item_use_completed.is_some()
+        self.bytes >= 296 && self.item_use_completed.is_some()
     }
     pub(crate) fn has_inventory_state_post_offer(&self) -> bool {
         self.bytes >= 288
