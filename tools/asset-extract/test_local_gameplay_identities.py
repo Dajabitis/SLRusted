@@ -8,7 +8,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from identities import (LOCAL_LIGHT, SCRIPT_IDENTITY, LOCAL_CHECKPOINT, LOCAL_DRIVER_PREFIX,
                         LOCAL_ELEVATORS, LOCAL_SUPPLEMENT, LOCAL_NEXT_SUPPLEMENT, _local_door_motion, _local_composite_gaps,
-                        _local_supplement_settings, local_supplement_cohort, extract_local_gameplay)
+                        _local_supplement_settings, local_supplement_cohort, local_residual_cohort, extract_local_gameplay)
 
 
 def component(script, tree=None):
@@ -127,6 +127,41 @@ class LocalProjectionTests(unittest.TestCase):
                          [{"collider_index": 1, "path": "Room/Other/bowl", "shape": "box"}])
 
 
+    def test_residual_reuses_locker_and_dispatches_snowpile_without_unknown_reads(self):
+        self.mapgen["rooms"]["roomfixture"]["lockers"] = [{"path": "Room/Light"}]
+        self.other.script = "Snowpile"
+        self.other.tree = {"_remainingUses": 2, "_regenerate": 0, "_regenerationDuration": 3.5,
+                           "unrelated": "not exported"}
+        def read(reader, script):
+            self.reads.append(script)
+            self.assertIn(script, ("Snowpile", SCRIPT_IDENTITY))
+            return reader.tree
+        self.ex.typetree = read
+        cohort = [{"source_key": f"sharedassets2.assets:{i}", "room_key": "roomfixture",
+                   "path": f"Room/{name}"} for i, name in ((1, "Light"), (2, "Other"))]
+        with patch("identities._path_from_root", side_effect=lambda go: ("Room", f"Room/{go.m_Name}")):
+            result = extract_local_gameplay(self.ex, self.mapgen, self.colliders, {"custom": []},
+                                            residual=cohort)
+        self.assertEqual(self.reads, ["Snowpile", SCRIPT_IDENTITY])
+        self.assertEqual(result["coverage"]["reused"], 1)
+        self.assertEqual(result["coverage"]["examined"], 1)
+        self.assertEqual(result["coverage"]["selected"], 1)
+        self.assertEqual(result["reused_mapgen_lockers"][0]["source_key"], "sharedassets2.assets:1")
+        self.assertEqual(result["nested"][0]["components"][0]["settings"],
+                         {"_remainingUses": 2, "_regenerate": False, "_regenerationDuration": 3.5})
+
+    def test_residual_duplicate_reviewed_header_excluded_without_typetree(self):
+        self.mapgen["rooms"]["roomfixture"]["lockers"] = []
+        self.other.script = "Snowpile"
+        self.refs[2].go.m_Component.append(self.refs[2].go.m_Component[0])
+        cohort = [{"source_key": "sharedassets2.assets:2", "room_key": "roomfixture", "path": "Room/Other"}]
+        with patch("identities._path_from_root", side_effect=lambda go: ("Room", f"Room/{go.m_Name}")):
+            result = extract_local_gameplay(self.ex, self.mapgen, self.colliders, {"custom": []},
+                                            residual=cohort)
+        self.assertEqual(self.reads, [])
+        self.assertEqual(result["excluded"][0]["reason"], "duplicate reviewed direct class")
+
+
 class LocalSupplementTests(unittest.TestCase):
     def test_exact_cohort_pin_and_duplicate_rejection(self):
         import hashlib
@@ -162,6 +197,30 @@ class LocalSupplementTests(unittest.TestCase):
         accepted["nested"] = [{**old, "room_key": "wrong"}]
         with self.assertRaisesRegex(ValueError, "accepted supplement source/owner mismatch"):
             local_supplement_cohort(previous, digest, accepted)
+
+    def test_residual_exact_disjoint_cohort_and_owner_mismatch(self):
+        import hashlib
+        import json
+        rows = [{"source_key": f"fixture:{i}", "room_key": "room", "path": f"Room/{i}"} for i in range(3)]
+        previous = {"complete_runtime": False, "coverage": {"selected": 0, "excluded": 3,
+                    "room_identity_sources": 3}, "excluded": rows}
+        def accepted(row):
+            return {"complete_runtime": False, "coverage": {"selected": 1, "excluded": 0,
+                     "eligible": 1, "room_identity_sources": 3}, "excluded": [], "missing_fields": [],
+                    "typetree_failures": {}, "nested": [row]}
+        digest = hashlib.sha256(json.dumps([rows[2]], sort_keys=True, separators=(",", ":"),
+                                           ensure_ascii=True).encode()).hexdigest()
+        self.assertEqual(local_residual_cohort(previous, accepted(rows[0]), accepted(rows[1]), digest), [rows[2]])
+        with self.assertRaisesRegex(ValueError, "accepted residual source/owner mismatch"):
+            local_residual_cohort(previous, accepted(rows[0]), accepted(rows[0]), digest)
+        with self.assertRaisesRegex(ValueError, "residual cohort digest mismatch"):
+            local_residual_cohort(previous, accepted(rows[0]), accepted(rows[1]), "0" * 64)
+
+    def test_snowpile_missing_fields_not_defaulted(self):
+        ex = SimpleNamespace(typetree=lambda *_: {"_remainingUses": -1, "_regenerate": 2,
+                                                 "_regenerationDuration": float("nan")})
+        self.assertEqual(_local_supplement_settings(ex, None, "Snowpile", None),
+                         ({}, ["_remainingUses", "_regenerate", "_regenerationDuration"]))
 
     def test_tesla_only_authored_local_dimensions_and_timing(self):
         from types import SimpleNamespace

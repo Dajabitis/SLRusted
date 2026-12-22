@@ -837,6 +837,7 @@ LOCAL_NEXT_SUPPLEMENT = {
     "scp330": ("^SCP-330$", "Interactables.Interobjects.Scp330Interobject"),
 }
 LOCAL_ALL_SUPPLEMENT = {**LOCAL_SUPPLEMENT, **LOCAL_NEXT_SUPPLEMENT}
+LOCAL_RESIDUAL_SCRIPTS = LOCAL_GAMEPLAY | {script for _, script in LOCAL_ALL_SUPPLEMENT.values()} | {"Snowpile"}
 
 
 def local_supplement_cohort(previous, expected_digest, accepted=None):
@@ -966,6 +967,18 @@ def _local_supplement_settings(ex, reader, script, go):
     elif script == LOCAL_SUPPLEMENT["audio_log"][1]:
         number("_clipSkipSeconds", "_clipSkipSeconds")
         number("_audioDuration", "_audioDuration")
+    elif script == "Snowpile":
+        uses = tree.get("_remainingUses")
+        if type(uses) is not int or uses < 0:
+            missing.append("_remainingUses")
+        else:
+            settings["_remainingUses"] = uses
+        regenerate = tree.get("_regenerate")
+        if type(regenerate) not in (bool, int) or regenerate not in (0, 1):
+            missing.append("_regenerate")
+        else:
+            settings["_regenerate"] = bool(regenerate)
+        number("_regenerationDuration", "_regenerationDuration")
     elif script in {LOCAL_NEXT_SUPPLEMENT["tesla"][1], LOCAL_NEXT_SUPPLEMENT["scp914"][1]}:
         is_tesla = script == LOCAL_NEXT_SUPPLEMENT["tesla"][1]
         numbers = (("sizeOfTrigger", "distanceToIdle", "windupTime", "cooldownTime", "InactiveTime")
@@ -1020,22 +1033,74 @@ def _local_supplement_settings(ex, reader, script, go):
     return settings, missing
 
 
-def extract_local_gameplay(ex, mapgen, colliders, elevators, supplement=None):
+def local_residual_cohort(previous, accepted, accepted_next, expected_digest):
+    import hashlib
+    coverage = previous["coverage"]
+    prior = {row["source_key"]: row for row in previous["excluded"]}
+    if (previous.get("complete_runtime") is not False or len(prior) != len(previous["excluded"])
+            or len(prior) != coverage["excluded"]
+            or coverage["selected"] + coverage["excluded"] != coverage["room_identity_sources"]):
+        raise ValueError("invalid prior residual coverage")
+    covered = set()
+    for supplement in (accepted, accepted_next):
+        counts = supplement["coverage"]
+        if (supplement.get("complete_runtime") is not False
+                or counts["room_identity_sources"] != coverage["room_identity_sources"]
+                or counts["selected"] != len(supplement["nested"]) or counts["eligible"] != counts["selected"]
+                or counts["excluded"] or supplement["excluded"]
+                or supplement["missing_fields"] or supplement["typetree_failures"]):
+            raise ValueError("invalid accepted residual coverage")
+        for row in supplement["nested"]:
+            source = row["source_key"]
+            if (source in covered or source not in prior
+                    or any(prior[source][key] != row[key] for key in ("room_key", "path"))):
+                raise ValueError(f"accepted residual source/owner mismatch: {source}")
+            covered.add(source)
+    rows = sorted((row for source, row in prior.items() if source not in covered),
+                  key=lambda row: row["source_key"])
+    digest = hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":"),
+                                       ensure_ascii=True).encode("utf-8")).hexdigest()
+    if not rows or digest != expected_digest.lower():
+        raise ValueError(f"residual cohort digest mismatch: {digest}")
+    return rows
+
+
+def extract_local_gameplay(ex, mapgen, colliders, elevators, supplement=None, residual=None):
     """Project known room-local objects only; never produce a runtime template bundle."""
     from integrity_report import audit
     sources = _local_sources(mapgen)
+    if supplement is not None and residual is not None:
+        raise ValueError("cannot combine supplement and residual cohorts")
     cohort = None
-    if supplement is not None:
-        cohort = {row["source_key"]: row for row in supplement}
-        if len(cohort) != len(supplement):
+    rows = supplement if residual is None else residual
+    if rows is not None:
+        cohort = {row["source_key"]: row for row in rows}
+        if len(cohort) != len(rows):
             raise ValueError("duplicate supplement source")
         for source, row in cohort.items():
-            if source not in sources or row["category"] not in LOCAL_ALL_SUPPLEMENT:
+            if source not in sources or (supplement is not None and row["category"] not in LOCAL_ALL_SUPPLEMENT):
                 raise ValueError(f"unknown supplement source: {source}")
             room_key, _, entry = sources[source]
             if room_key != row["room_key"] or entry["path"] != row["path"]:
                 raise ValueError(f"supplement owner/path mismatch: {source}")
     eligible = sources if cohort is None else {key: sources[key] for key in cohort}
+    reused = []
+    if residual is not None:
+        lockers = {}
+        for room_key, room in mapgen["rooms"].items():
+            for index, locker in enumerate(room["lockers"]):
+                key = (room_key, locker["path"])
+                if key in lockers:
+                    raise ValueError(f"duplicate embedded locker owner/path: {key}")
+                lockers[key] = index
+        eligible = dict(eligible)
+        for source, (room_key, _, entry) in sorted(eligible.items()):
+            key = (room_key, entry["path"])
+            if key in lockers:
+                reused.append({"source_key": source, "room_key": room_key, "path": entry["path"],
+                               "mapgen_locker_index": lockers[key]})
+        for row in reused:
+            del eligible[row["source_key"]]
     chambers = {}
     for row in elevators["custom"]:
         group = row["group"]
@@ -1043,9 +1108,8 @@ def extract_local_gameplay(ex, mapgen, colliders, elevators, supplement=None):
             raise ValueError(f"invalid or duplicate local elevator group: {group}")
         chambers[group] = row["chamber"]
     files = sorted({source.rsplit(":", 1)[0] for source in eligible})
-    env = ex.load(*files)
     asset_files = {}
-    for file in env.files.values():
+    for file in ex.load(*files).files.values() if files else ():
         if file.name not in files:
             continue
         if file.name in asset_files:
@@ -1065,19 +1129,30 @@ def extract_local_gameplay(ex, mapgen, colliders, elevators, supplement=None):
         if go is None or _path_from_root(go) != (root, entry["path"]) or go.m_Name != entry["object"]:
             raise ValueError(f"room-local owner/path mismatch: {source}")
         components = []
-        expected_script = None if cohort is None else LOCAL_ALL_SUPPLEMENT[cohort[source]["category"]][1]
+        expected_script = None if supplement is None else LOCAL_ALL_SUPPLEMENT[cohort[source]["category"]][1]
+        candidates = []
         for comp in go.m_Component:
             candidate = comp.component.deref()
             if candidate.type.name != "MonoBehaviour":
                 continue
             script = ex.script_name(candidate)
-            if expected_script is None:
-                if script not in LOCAL_GAMEPLAY:
-                    continue
+            allowed = (script in LOCAL_RESIDUAL_SCRIPTS if residual is not None else
+                       script in LOCAL_GAMEPLAY if expected_script is None else script == expected_script)
+            if allowed:
+                candidates.append((candidate, script))
+        if residual is not None and len({script for _, script in candidates}) != len(candidates):
+            excluded.append({"source_key": source, "room_key": room_key, "path": entry["path"],
+                             "reason": "duplicate reviewed direct class"})
+            continue
+        for candidate, script in candidates:
+            if residual is not None:
+                if script in LOCAL_GAMEPLAY:
+                    settings, missing = _local_settings(ex, candidate, script, go, chambers)
+                else:
+                    settings, missing = _local_supplement_settings(ex, candidate, script, go)
+            elif expected_script is None:
                 settings, missing = _local_settings(ex, candidate, script, go, chambers)
             else:
-                if script != expected_script:
-                    continue
                 if components:
                     raise ValueError(f"ambiguous direct supplement component: {source}")
                 settings, missing = _local_supplement_settings(ex, candidate, script, go)
@@ -1088,6 +1163,8 @@ def extract_local_gameplay(ex, mapgen, colliders, elevators, supplement=None):
             exclusion = {"source_key": source, "room_key": room_key, "path": entry["path"]}
             if expected_script is not None:
                 exclusion.update(category=cohort[source]["category"], reason="direct class absent")
+            elif residual is not None:
+                exclusion["reason"] = "no reviewed direct ordinary component"
             excluded.append(exclusion)
             continue
         tree = ex.typetree(reader, SCRIPT_IDENTITY)
@@ -1147,12 +1224,18 @@ def extract_local_gameplay(ex, mapgen, colliders, elevators, supplement=None):
                 "excluded": len(excluded), "room_colliders": collider_count,
                 "selected_collider_sources": selected_collider_count}
     if cohort is not None:
-        coverage.update(eligible=len(eligible), outside_scope=len(sources) - len(eligible))
-    return {
+        coverage.update(eligible=len(cohort), outside_scope=len(sources) - len(cohort))
+    if residual is not None:
+        coverage.update(examined=len(eligible), reused=len(reused))
+    result = {
         "complete_runtime": False,
         "scope": ("direct authored room-local gameplay components only" if cohort is None
+                  else "exact residual ordinary direct-header selection" if residual is not None
                   else "explicit ordinary supplement cohort only"),
         "coverage": coverage,
         "nested": nested, "excluded": excluded, "missing_fields": field_gaps,
         "integrity": report, "typetree_failures": dict(ex.failures),
     }
+    if residual is not None:
+        result["reused_mapgen_lockers"] = reused
+    return result
