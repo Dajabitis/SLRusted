@@ -1,4 +1,4 @@
-// Copied ABI values only. Inventory serials are not durable handles.
+// Copied ABI values only. A carried serial is paired with its insertion generation.
 // Private visuals use a round-local monotonic net ID, independent of the object epoch.
 game_records! {
     PlayerStateV1 {
@@ -16,6 +16,7 @@ game_records! {
     InventoryEntryV1 {
         pub serial: u32,
         pub item_type: i32,
+        pub generation: u64,
     }
     AmmoEntryV1 {
         pub item_type: i32,

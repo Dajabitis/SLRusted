@@ -1,21 +1,22 @@
 namespace SLForge.SDK.Features.Items;
 
 /// <summary>
-/// A player-generation-scoped inventory serial, not a durable item instance handle.
-/// A serial may be reused even for the same owner generation; do not retain this view across callbacks.
+/// A carried item identity. Removing and reinserting a serial creates a new generation.
 /// </summary>
 public readonly struct Item : IEquatable<Item>
 {
     public Player Owner { get; }
     public ushort Serial { get; }
+    public ulong Generation { get; }
 
-    internal Item(Player owner, ushort serial)
+    internal Item(Player owner, InventoryEntry entry)
     {
         Owner = owner;
-        Serial = serial;
+        Serial = checked((ushort)entry.Serial);
+        Generation = entry.Generation;
     }
 
-    private bool IsAssigned => Serial != 0 && Owner.Handle.IsAssigned;
+    internal bool IsAssigned => Serial != 0 && Generation != 0 && Owner.Handle.IsAssigned;
 
     /// <summary>Captures the current copied entry for this serial, if the owner still holds it.
     /// False when the owner is gone or this view is unassigned; context/thread errors still throw for assigned views.</summary>
@@ -30,7 +31,7 @@ public readonly struct Item : IEquatable<Item>
         {
             foreach (var candidate in SlForgeGame.ReadInventory(Owner.Handle))
             {
-                if (candidate.Serial == Serial)
+                if (candidate.Serial == Serial && candidate.Generation == Generation)
                 {
                     entry = candidate;
                     return true;
@@ -53,13 +54,13 @@ public readonly struct Item : IEquatable<Item>
         get
         {
             if (!IsAssigned) return false;
-            try { return Owner.Inventory.CurrentSerial == Serial; }
+            try { return Owner.Inventory.CurrentSerial == Serial && Exists; }
             catch (GameEntityUnavailableException) { return false; }
         }
     }
 
     /// <summary>Views this item as a firearm. Validity is checked by the firearm reads themselves.</summary>
-    public Firearm AsFirearm() => new(Owner, Serial);
+    public Firearm AsFirearm() => new(this);
 
     public bool TryAsFirearm(out Firearm firearm)
         => TryAsFirearm(out firearm, out _);
@@ -78,7 +79,7 @@ public readonly struct Item : IEquatable<Item>
     }
 
     /// <summary>Selects this exact serial. Serial zero in the low-level API means holster; an Item never has serial zero.</summary>
-    public bool TrySelect() => IsAssigned && Owner.Inventory.TrySelect(Serial);
+    public bool TrySelect() => IsAssigned && SlForgeGame.SelectItem(Owner.Handle, Serial, Generation);
 
     public void Select()
     {
@@ -87,7 +88,7 @@ public readonly struct Item : IEquatable<Item>
     }
 
     /// <summary>Drops this serial from its current owner through normal gameplay. This is not deletion.</summary>
-    public bool TryDrop() => IsAssigned && Owner.Inventory.TryDrop(Serial);
+    public bool TryDrop() => IsAssigned && SlForgeGame.PlayerDropItem(Owner.Handle, Serial, Generation);
 
     /// <summary>Drops the item, or throws if the game rejects the operation.</summary>
     public void Drop()
@@ -96,9 +97,10 @@ public readonly struct Item : IEquatable<Item>
             throw new GameEntityUnavailableException($"Item serial {Serial} cannot be dropped for this player");
     }
 
-    public bool Equals(Item other) => Owner.Handle.Equals(other.Owner.Handle) && Serial == other.Serial;
+    public bool Equals(Item other) => Owner.Handle.Equals(other.Owner.Handle) && Serial == other.Serial &&
+        Generation == other.Generation;
     public override bool Equals(object? obj) => obj is Item other && Equals(other);
-    public override int GetHashCode() => HashCode.Combine(Owner.Handle, Serial);
+    public override int GetHashCode() => HashCode.Combine(Owner.Handle, Serial, Generation);
     public static bool operator ==(Item left, Item right) => left.Equals(right);
     public static bool operator !=(Item left, Item right) => !left.Equals(right);
     public override string ToString() => $"Item serial {Serial} of player {Owner.PlayerId}";

@@ -2,10 +2,11 @@ using System.Runtime.InteropServices;
 
 namespace SLForge.SDK.Features.Items;
 
-/// <summary>Copied inventory entry. Serial numbers are not durable item handles.</summary>
+/// <summary>Copied inventory entry identified by the serial and its insertion generation.</summary>
 public readonly partial struct InventoryEntry
 {
-    internal InventoryEntry(uint serial, int itemTypeId) => (Serial, ItemTypeId) = (serial, itemTypeId);
+    internal InventoryEntry(uint serial, int itemTypeId, ulong generation) =>
+        (Serial, ItemTypeId, Generation) = (serial, itemTypeId, generation);
     public ItemTypeId Type => (ItemTypeId)ItemTypeId;
 }
 
@@ -40,7 +41,7 @@ public readonly partial struct Inventory : IEquatable<Inventory>
             var entries = SlForgeGame.ReadInventory(Handle);
             var items = new Item[entries.Length];
             for (int i = 0; i < entries.Length; i++)
-                items[i] = new Item(owner, checked((ushort)entries[i].Serial));
+                items[i] = new Item(owner, entries[i]);
             return Array.AsReadOnly(items);
         }
     }
@@ -55,7 +56,7 @@ public readonly partial struct Inventory : IEquatable<Inventory>
         var entries = SlForgeGame.ReadInventory(Handle);
         var slots = new InventorySlot[entries.Length];
         for (int i = 0; i < entries.Length; i++)
-            slots[i] = new InventorySlot(new Item(owner, checked((ushort)entries[i].Serial)), entries[i].Type);
+            slots[i] = new InventorySlot(new Item(owner, entries[i]), entries[i].Type);
         return new InventorySnapshot(slots);
     }
 
@@ -94,11 +95,8 @@ public readonly partial struct Inventory : IEquatable<Inventory>
         if (!Handle.IsAssigned) return false;
         try
         {
-            if (CurrentSerial is not ushort serial) return false;
-            var candidate = new Firearm(Owner, serial);
-            if (!candidate.TryRead(out state)) return false;
-            firearm = candidate;
-            return true;
+            return CurrentSerial is ushort serial && TryGetItem(serial, out var item) &&
+                item.TryAsFirearm(out firearm, out state);
         }
         catch (GameEntityUnavailableException) { return false; }
     }
@@ -123,7 +121,7 @@ public readonly partial struct Inventory : IEquatable<Inventory>
             {
                 if (entry.Serial == serial)
                 {
-                    item = new Item(owner, serial);
+                    item = new Item(owner, entry);
                     return true;
                 }
             }
@@ -145,7 +143,7 @@ public readonly partial struct Inventory : IEquatable<Inventory>
             {
                 if (entry.Type == type)
                 {
-                    item = new Item(owner, checked((ushort)entry.Serial));
+                    item = new Item(owner, entry);
                     return true;
                 }
             }
@@ -166,7 +164,7 @@ public readonly partial struct Inventory : IEquatable<Inventory>
     {
         if (!TryGive(type, out var serial))
             throw new GameEntityUnavailableException($"Item {(int)type} cannot be given to this player");
-        return new Item(Owner, serial);
+        return GetItem(serial);
     }
 
     /// <summary>Grants reserve ammo, not magazine rounds.</summary>
@@ -202,6 +200,15 @@ public readonly partial struct Inventory : IEquatable<Inventory>
     }
 
     public uint GetAmmo(ItemTypeId type) => TryGetAmmo(type, out var amount) ? amount : 0;
+
+    /// <summary>Sets the exact reserve amount, including zero. Increasing it above the applicable limit fails.</summary>
+    public bool TrySetAmmo(ItemTypeId type, ushort amount) => SlForgeGame.SetReserveAmmo(Handle, type, amount);
+
+    public void SetAmmo(ItemTypeId type, ushort amount)
+    {
+        if (!TrySetAmmo(type, amount))
+            throw new GameEntityUnavailableException($"Reserve ammo {(int)type} cannot be set to {amount}");
+    }
 
     /// <summary>Serial zero requests holstering. Native selection restrictions still apply.</summary>
     public bool TrySelect(ushort serial) => SlForgeGame.SelectItem(Handle, serial);
@@ -245,12 +252,7 @@ public readonly partial struct Inventory : IEquatable<Inventory>
         if (serial == 0 || !Handle.IsAssigned) return false;
         try
         {
-            var candidate = new Firearm(Owner, serial);
-            if (candidate.TryRead(out _))
-            {
-                firearm = candidate;
-                return true;
-            }
+            return TryGetItem(serial, out var item) && item.TryAsFirearm(out firearm);
         }
         catch (GameEntityUnavailableException) { }
         return false;

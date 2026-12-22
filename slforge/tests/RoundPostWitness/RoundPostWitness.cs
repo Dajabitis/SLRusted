@@ -4,6 +4,7 @@ using System.IO;
 using System.Numerics;
 using SLForge.SDK.Events;
 using SLForge.SDK.Features.Items;
+using SLForge.SDK.Features.Players;
 using SLForge.SDK.Plugin;
 using Component = SLForge.SDK.World.Component;
 using SceneObject = SLForge.SDK.World.SceneObject;
@@ -49,6 +50,37 @@ public sealed class RoundRequestWitness : RoundPostWitness
     {
         base.OnEnabled();
         Events.Server.RoundRestartRequested(v => Append($"typed;62;{(v.Automatic ? 1 : 0)}"));
+    }
+}
+
+public sealed class CarriedItemsWitness : RoundPostWitness
+{
+    public override void OnEnabled()
+    {
+        base.OnEnabled();
+        OnServerReady(() =>
+        {
+            Player player = Player.GetByConnectionId(1);
+            Inventory inventory = player.Inventory;
+            Item medkit = inventory.Give(ItemTypeId.Medkit);
+            if (medkit.Generation == 0 || !medkit.Exists || medkit != inventory.GetItem(medkit.Serial))
+                throw new InvalidOperationException("The carried identity did not round-trip.");
+            inventory.SetAmmo(ItemTypeId.Ammo9, 23);
+            if (inventory.GetAmmo(ItemTypeId.Ammo9) != 23 ||
+                inventory.TrySetAmmo(ItemTypeId.Ammo9, ushort.MaxValue) ||
+                inventory.GetAmmo(ItemTypeId.Ammo9) != 23)
+                throw new InvalidOperationException("The authoritative reserve did not preserve the agreed bounds.");
+            Firearm firearm = inventory.Give(ItemTypeId.GunCom15).AsFirearm();
+            int chamber = firearm.ChamberedAmmo;
+            if (!firearm.TrySetAmmo(5) || firearm.TrySetAmmo(int.MaxValue) ||
+                firearm.MagazineAmmo != 5 || firearm.ChamberedAmmo != chamber)
+                throw new InvalidOperationException("The magazine write did not preserve the chamber.");
+            inventory.SetAmmo(ItemTypeId.Ammo9, 0);
+            if (inventory.GetAmmo(ItemTypeId.Ammo9) != 0 ||
+                !medkit.TryDrop() || medkit.Exists || medkit.TrySelect() || medkit.TryDrop())
+                throw new InvalidOperationException("The reserve or retired carried handle did not clear.");
+            Append("inventory-verified");
+        });
     }
 }
 

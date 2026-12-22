@@ -65,11 +65,11 @@ public static unsafe partial class SlForgeGame
         }
     }
 
-    internal static bool SetAttachments(EntityHandle player, ushort serial, uint code, out uint actual)
+    internal static bool SetAttachments(EntityHandle player, ushort serial, ulong generation, uint code, out uint actual)
     {
         EnsureWorldApi();
         uint value = 0;
-        bool ok = Accepted(worldApi.Attachments(Api.Ctx, player, serial, code, &value));
+        bool ok = Accepted(worldApi.Attachments(Api.Ctx, player, serial, generation, code, &value));
         actual = value;
         return ok;
     }

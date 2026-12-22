@@ -48,6 +48,7 @@ unsafe extern "C" fn attachments(
     ctx: *mut (),
     handle: Handle,
     serial: u32,
+    generation: u64,
     code: u32,
     out: *mut u32,
 ) -> i32 {
@@ -61,7 +62,11 @@ unsafe extern "C" fn attachments(
         let Some(conn) = resolve_player_v1(api, handle) else {
             return 2;
         };
-        let Some(actual) = (&mut *api.session).plugin_set_attachments(conn, serial, code) else {
+        let session = &mut *api.session;
+        if !session.inventories().is_some_and(|inv| inv.carries_generation(conn, serial, generation)) {
+            return 2;
+        }
+        let Some(actual) = session.plugin_set_attachments(conn, serial, code) else {
             return 2;
         };
         *out = actual;

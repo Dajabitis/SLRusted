@@ -152,7 +152,7 @@ unsafe extern "C" fn give_item(
     })
 }
 
-unsafe extern "C" fn select_item(ctx: *mut (), handle: Handle, serial: u32) -> i32 {
+unsafe extern "C" fn select_item(ctx: *mut (), handle: Handle, serial: u32, generation: u64) -> i32 {
     with_player_api(ctx, true, |api| unsafe {
         let Ok(serial) = u16::try_from(serial) else {
             return 3;
@@ -161,6 +161,9 @@ unsafe extern "C" fn select_item(ctx: *mut (), handle: Handle, serial: u32) -> i
             return 2;
         };
         let session = &mut *api.session;
+        if generation != 0 && !session.inventories().is_some_and(|inv| inv.carries_generation(conn, serial, generation)) {
+            return 2;
+        }
         if session.inventories().is_none() || !session.role(conn).is_some_and(|r| r.is_alive()) {
             return 2;
         }
@@ -300,6 +303,7 @@ unsafe extern "C" fn firearm(
     ctx: *mut (),
     handle: Handle,
     serial: u32,
+    generation: u64,
     out: *mut FirearmStateV1,
 ) -> i32 {
     with_player_api(ctx, false, |api| unsafe {
@@ -315,8 +319,7 @@ unsafe extern "C" fn firearm(
         let Some(inv) = (&*api.session).inventories() else {
             return 2;
         };
-        // Serial alone is not identity. Require current ownership on every read.
-        if inv.owner_of(serial) != Some(conn) {
+        if !inv.carries_generation(conn, serial, generation) {
             return 2;
         }
         let Some(gun) = inv.firearms.get(serial) else {
@@ -1154,7 +1157,7 @@ unsafe extern "C" fn player_release(ctx: *mut (), handle: Handle) -> i32 {
     })
 }
 
-unsafe extern "C" fn drop_item(ctx: *mut (), handle: Handle, serial: u32) -> i32 {
+unsafe extern "C" fn drop_item(ctx: *mut (), handle: Handle, serial: u32, generation: u64) -> i32 {
     with_player_api(ctx, true, |api| unsafe {
         let Ok(serial) = u16::try_from(serial) else {
             return 3;
@@ -1162,7 +1165,11 @@ unsafe extern "C" fn drop_item(ctx: *mut (), handle: Handle, serial: u32) -> i32
         let Some(conn) = resolve_player_v1(api, handle) else {
             return 2;
         };
-        accepted((&mut *api.session).plugin_drop_item(
+        let session = &mut *api.session;
+        if generation != 0 && !session.inventories().is_some_and(|inv| inv.carries_generation(conn, serial, generation)) {
+            return 2;
+        }
+        accepted(session.plugin_drop_item(
             conn,
             serial,
             &*api.players,

@@ -10,7 +10,7 @@ internal static unsafe partial class Program
 {
     static void NativeContractTests()
     {
-        CheckMissingSlots(PlayerTable(), SlForgeGame.SetPlayerApi, "player", 7);
+        CheckMissingSlots(PlayerTable(), SlForgeGame.SetPlayerApi, "player", 9);
         CheckMissingSlots(GameplayTable(), SlForgeGame.SetGameplayApi, "gameplay", 75);
         CheckMissingSlots(WorldTable(), SlForgeGame.SetWorldApi, "world", 15);
         Check(!SlForgeGame.HasPlayerApiV1 && !SlForgeGame.HasGameplayApiV1 && !SlForgeGame.HasWorldApiV1,

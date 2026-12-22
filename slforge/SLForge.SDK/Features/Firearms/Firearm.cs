@@ -1,6 +1,6 @@
 namespace SLForge.SDK.Features.Items;
 
-/// <summary>A copied firearm state. Serial is not a permanent item identity. No magazine writes or invented firing commands.</summary>
+/// <summary>A copied firearm state.</summary>
 public readonly record struct FirearmSnapshot(ushort Serial, ItemTypeId Type, int MagazineAmmo,
     int ChamberedAmmo, bool IsCocked, bool IsBusy, bool IsEquipped, bool IsPersonal, uint AttachmentCode)
 {
@@ -14,26 +14,21 @@ public readonly record struct FirearmSnapshot(ushort Serial, ItemTypeId Type, in
 }
 
 /// <summary>
-/// A player-generation-scoped firearm serial, not a durable firearm instance handle.
-/// The same owner can acquire a different firearm with a reused serial; do not retain this view across callbacks.
+/// A firearm view of one carried item insertion.
 /// </summary>
 public readonly struct Firearm : IEquatable<Firearm>
 {
-    public Player Owner { get; }
-    public ushort Serial { get; }
+    public Player Owner => Item.Owner;
+    public ushort Serial => Item.Serial;
+    public ulong Generation => Item.Generation;
+    public Item Item { get; }
 
-    internal Firearm(Player owner, ushort serial)
-    {
-        Owner = owner;
-        Serial = serial;
-    }
-
-    private bool IsAssigned => Serial != 0 && Owner.Handle.IsAssigned;
+    internal Firearm(Item item) => Item = item;
 
     /// <summary>Captures the firearm state in one host read; unassigned views return false without a host call.</summary>
     public bool TryRead(out FirearmSnapshot snapshot)
     {
-        if (IsAssigned) return SlForgeGame.TryFirearm(Owner.Handle, Serial, out snapshot);
+        if (Item.IsAssigned) return SlForgeGame.TryFirearm(Owner.Handle, Serial, Generation, out snapshot);
         snapshot = default;
         return false;
     }
@@ -41,9 +36,6 @@ public readonly struct Firearm : IEquatable<Firearm>
     /// <summary>Captures the firearm state; throws when this serial is not a held firearm.</summary>
     public FirearmSnapshot Read() => TryRead(out var snapshot) ? snapshot
         : throw new GameEntityUnavailableException($"Item serial {Serial} is not a firearm held by this player");
-
-    /// <summary>This firearm as the parent-concept <see cref="Item"/> (no host read).</summary>
-    public Item Item => new(Owner, Serial);
 
     public bool TrySelect() => Item.TrySelect();
 
@@ -64,10 +56,14 @@ public readonly struct Firearm : IEquatable<Firearm>
     public bool IsPersonal => Read().IsPersonal;
     public uint AttachmentCode => Read().AttachmentCode;
 
+    /// <summary>Sets rounds in the installed magazine of an idle stock automatic firearm.</summary>
+    public bool TrySetAmmo(int rounds) => Item.IsAssigned &&
+        SlForgeGame.SetMagazine(Owner.Handle, Serial, Generation, rounds);
+
     /// <summary>For the currently held, non-busy weapon. Returns validated code, not necessarily the requested code.</summary>
     public bool TrySetAttachments(uint requested, out uint actual)
     {
-        if (IsAssigned) return SlForgeGame.SetAttachments(Owner.Handle, Serial, requested, out actual);
+        if (Item.IsAssigned) return SlForgeGame.SetAttachments(Owner.Handle, Serial, Generation, requested, out actual);
         actual = 0;
         return false;
     }
@@ -80,9 +76,9 @@ public readonly struct Firearm : IEquatable<Firearm>
         return actual;
     }
 
-    public bool Equals(Firearm other) => Owner.Handle.Equals(other.Owner.Handle) && Serial == other.Serial;
+    public bool Equals(Firearm other) => Item.Equals(other.Item);
     public override bool Equals(object? obj) => obj is Firearm other && Equals(other);
-    public override int GetHashCode() => HashCode.Combine(Owner.Handle, Serial);
+    public override int GetHashCode() => Item.GetHashCode();
     public static bool operator ==(Firearm left, Firearm right) => left.Equals(right);
     public static bool operator !=(Firearm left, Firearm right) => !left.Equals(right);
     public override string ToString() => $"Firearm serial {Serial} of player {Owner.PlayerId}";

@@ -415,6 +415,17 @@ impl Firearms {
         self.instances.get_mut(&serial)
     }
 
+    pub(crate) fn set_magazine(&mut self, serial: u16, rounds: i32) -> Option<(i32, Effect)> {
+        let gun = self.instances.get_mut(&serial)?;
+        let template = self.templates.get(gun.item_type)?;
+        if gun.busy() || !(0..=template.ammo_max(gun.code)).contains(&rounds) {
+            return None;
+        }
+        let (ArchetypeTemplate::Automatic(module), ArchetypeState::Automatic(state)) =
+            (&template.archetype, &mut gun.state) else { return None; };
+        Some((gun.item_type, state.set_plugin_magazine(module, serial, rounds)?))
+    }
+
     pub fn serials(&self) -> Vec<u16> {
         let mut s: Vec<u16> = self.instances.keys().copied().collect();
         s.sort_unstable();

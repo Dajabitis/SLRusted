@@ -16,6 +16,7 @@ type Get = unsafe extern "system" fn(isize, *mut c_void, usize) -> i32;
 type SetCost = unsafe extern "system" fn(isize, usize, CostSinkFn) -> i32;
 type Stop = unsafe extern "system" fn(isize) -> i32;
 type ChangePlugin = unsafe extern "system" fn(isize, *const u8, usize) -> i32;
+type DescribePlugins = unsafe extern "system" fn(isize, *const u8, usize, *mut u8, usize, *mut usize) -> i32;
 type CallService = unsafe extern "system" fn(isize, *mut ManagedServiceCallArgs) -> i32;
 type FlushInterest = unsafe extern "system" fn(isize) -> i32;
 type PollOwnerWork = unsafe extern "system" fn(isize, *mut i32) -> i32;
@@ -79,6 +80,8 @@ pub(in crate::slforge) struct ManagedRuntime {
     stop: ManagedFunction<Stop>,
     unload_plugin: ManagedFunction<ChangePlugin>,
     reload_plugin: ManagedFunction<ChangePlugin>,
+    load_plugin: ManagedFunction<ChangePlugin>,
+    describe_plugins: ManagedFunction<DescribePlugins>,
     call_service: ManagedFunction<CallService>,
     set_cost: ManagedFunction<SetCost>,
     costs: Arc<CostRegistry>,
@@ -141,6 +144,10 @@ impl ManagedRuntime {
         };
         let unload_plugin = bind_change(pdcstr!("UnloadGamePlugin"))?;
         let reload_plugin = bind_change(pdcstr!("ReloadGamePlugin"))?;
+        let load_plugin = bind_change(pdcstr!("LoadGamePlugin"))?;
+        let describe_plugins = loader.get_function_with_unmanaged_callers_only::<DescribePlugins>(
+            name, pdcstr!("DescribeGamePlugins"),
+        ).map_err(|error| format!("DescribeGamePlugins: {error}"))?;
         let call_service = loader.get_function_with_unmanaged_callers_only::<CallService>(name, pdcstr!("CallGameService"))
             .map_err(|error| format!("CallGameService: {error}"))?;
         let events = EventInterestOwner::new()?;
@@ -148,7 +155,8 @@ impl ManagedRuntime {
         let cost_token = cost::issue_sink(Arc::clone(&costs))?;
         Ok(Self {
             callbacks: OwnedCallbacks::on_current_thread(), events, costs, cost_token, set_cost,
-            start, get, stop, unload_plugin, reload_plugin, call_service, bound: None, lifetime: None, routes: Vec::new(),
+            start, get, stop, unload_plugin, reload_plugin, load_plugin, describe_plugins, call_service,
+            bound: None, lifetime: None, routes: Vec::new(),
             loader, flush_interest: None, last_flush_error: None, sealed_empty_roster: false,
             owner_work, state: ManagedState::NotStarted, command_endpoint: None,
         })
@@ -704,14 +712,14 @@ impl ManagedRuntime {
     }
 
     pub(in crate::slforge) fn change_local_plugin(&self, op: super::super::LocalPluginChange, id: &str) -> Result<(), String> {
-        use super::super::LocalPluginChange::{Reload, Unload};
+        use super::super::LocalPluginChange::{Load, Reload, Unload};
         use LifecycleStatus as Status;
 
         let verb = op.verb();
         if self.state != ManagedState::Started || self.bound.is_none() {
             return Err(format!("{verb} refused: Greenfield owner is not ready"));
         }
-        let change = match op { Unload => &self.unload_plugin, Reload => &self.reload_plugin };
+        let change = match op { Load => &self.load_plugin, Unload => &self.unload_plugin, Reload => &self.reload_plugin };
         let token = self.events.token().addr() as isize;
         // SAFETY: this delegate belongs to the started owner; the borrowed ID remains live for the call.
         let status = self.callbacks.view().with_call(|| unsafe { change(token, id.as_ptr(), id.len()) })?;
@@ -727,6 +735,22 @@ impl ManagedRuntime {
             _ => return Err(format!("{verb} refused: unknown Greenfield lifecycle status {status}")),
         };
         Err(format!("{verb} {detail}"))
+    }
+
+    pub(in crate::slforge) fn plugin_roster(&self, id: Option<&str>) -> Result<String, String> {
+        let query = id.unwrap_or("").as_bytes();
+        let mut output = vec![0; 65536];
+        let mut written = 0;
+        // SAFETY: this synchronous query only receives the live owner and bounded buffers.
+        let status = self.callbacks.view().with_call(|| unsafe {
+            (self.describe_plugins)(self.event_owner_id(), query.as_ptr(), query.len(),
+                output.as_mut_ptr(), output.len(), &mut written)
+        })?;
+        if status != 0 || written > output.len() {
+            return Err(format!("plugin roster query refused: {status}"));
+        }
+        output.truncate(written);
+        String::from_utf8(output).map_err(|error| error.to_string())
     }
 
     pub(in crate::slforge) fn close_event_admission(&mut self, bus: Option<&mut EventBus>) {

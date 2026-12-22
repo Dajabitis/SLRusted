@@ -44,6 +44,7 @@ internal static unsafe partial class Program
         Check(nativeCalls == beforeCaptureWithoutCapability, "map capture fails closed before any host call without GameplayApiV1");
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
         SetGameplayTable();
+        SlForgeGame.SetPlayerApi(PlayerTable());
         CheckGameplayApi();
     }
 
@@ -111,7 +112,7 @@ internal static unsafe partial class Program
         Check(!p.Inventory.TryGive(ItemTypeId.Ammo9, out _), "ammo cannot masquerade as item");
         Check(p.Inventory.TrySelect(99) && !p.Inventory.TrySelect(100), "selection outcome");
         var selectCalls = inventorySelectCalls;
-        var emptyItem = new Item(p, 0);
+        Item emptyItem = default;
         Check(!emptyItem.TrySelect() && !emptyItem.AsFirearm().TrySelect() && inventorySelectCalls == selectCalls,
             "zero-serial views cannot accidentally holster");
         Check(p.Inventory.TrySelect(0) && inventorySelectCalls == selectCalls + 1, "explicit inventory holster still delegates");
@@ -130,7 +131,7 @@ internal static unsafe partial class Program
             sameGun == gun && gunState.LoadedRounds == 15 && !gunState.IsEmpty, "single firearm snapshot includes chamber rounds");
         Check(gun.Exists && gun.Read().AttachmentCode == 0, "firearm read");
         Check(!p.Inventory.TryGetFirearm(18, out var wrongGun) && wrongGun == default &&
-            !new Item(p, 18).TryAsFirearm(out wrongGun) && wrongGun == default, "no fabricated firearm");
+            !p.Inventory.GetItem(18).TryAsFirearm(out wrongGun) && wrongGun == default, "no fabricated firearm");
         Check(Pickups.List.Single().SavedAmmo == null, "nullable pickup ammo");
         var room = Facility.Rooms.Single();
         Check(p.TryGetRoom(out var current) && current == room && room.Position.X == 7, "room snapshot");
@@ -171,10 +172,16 @@ internal static unsafe partial class Program
         Expect<ArgumentOutOfRangeException>(() => p.TrySetAdminFlag(AdminFlag.GodMode | AdminFlag.BypassMode, true));
         Check(p.TrySetMuteFlags(VoiceMuteFlags.GlobalRegular) && p.TryGetMuteFlags(out var muteFlags) && muteFlags == VoiceMuteFlags.GlobalRegular, "mute flags round trip");
         Check(p.TryDisarm() && p.TryRelease(), "disarm/release delegate");
-        // This fixture binds GameplayApi only; inventory lookup is tested separately.
-        Check(new Item(p, 17).TryDrop() && lastDropSerial == 17u, "item facade forwards exact serial");
-        new Item(p, 18).Drop();
+        // Carried item actions preserve both the serial and its insertion identity.
+        Check(p.Inventory.GetItem(17).TryDrop() && lastDropSerial == 17u, "item facade forwards exact serial");
+        p.Inventory.GetItem(18).Drop();
         Check(lastDropSerial == 18u, "item Drop cannot select the first item instead");
+        inventoryGeneration++;
+        Check(gun != p.Inventory.GetFirearm(17) && !gun.Exists && !gun.Item.TryDrop(), "stale serial does not revive after reinsertion");
+        Check(p.Inventory.TrySetAmmo(ItemTypeId.Ammo9, 31) && p.Inventory.GetAmmo(ItemTypeId.Ammo9) == 31, "reserve is an exact amount");
+        Check(p.Inventory.TrySetAmmo(ItemTypeId.Ammo9, 0) && p.Inventory.GetAmmo(ItemTypeId.Ammo9) == 0, "reserve can be set to zero");
+        Check(!p.Inventory.TrySetAmmo(ItemTypeId.Ammo9, 100), "above-limit reserve refused");
+        inventoryGeneration--;
         Check(p.Inventory.TryDrop(42) && lastDropSerial == 42u, "drop item delegates");
         Check(p.Movement.TryGetScale(out var readScale) && readScale == new System.Numerics.Vector3(2, 3, 4), "scale read delegates");
         Check(p.Movement.TryGetGravity(out var readGravity) && readGravity == new System.Numerics.Vector3(0, -9.8f, 0), "gravity read delegates");
@@ -199,8 +206,6 @@ internal static unsafe partial class Program
         Expect<InvalidOperationException>(() => customProbe.CustomItems.Register("fixture:tonic", ItemTypeId.Medkit));
         // (duplicate registration by the same plugin is rejected locally before the host call)
         registration.Dispose();
-        // ExtensionTests reset the player table; effect handles must capture a live incarnation.
-        SlForgeGame.SetPlayerApi(PlayerTable());
         var regen = customProbe.CustomEffects.Register("fx:regen", 0.5f);
         Check(regen.Generation == 8, "custom effect registration generation");
         Expect<InvalidOperationException>(() => customProbe.CustomEffects.Register("fx:regen", 0.5f));
@@ -274,7 +279,7 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GGive(IntPtr c, EntityHandle h, int item, uint amount, uint* serial) { int s = GPlayer(h); if (s != 0) return s; if (item == 29 && amount > 0) { *serial = 0; return 0; } if (item == 14 && amount == 0) { medkitsGiven++; *serial = 99; return 0; } return 2; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GSelect(IntPtr c, EntityHandle h, uint serial)
+    static int GSelect(IntPtr c, EntityHandle h, uint serial, ulong generation)
     {
         inventorySelectCalls++;
         int status = GPlayer(h);
@@ -296,7 +301,7 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GClear(IntPtr c, EntityHandle h) { int s = GPlayer(h); if (s == 0) effectValue = 0; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GFirearm(IntPtr c, EntityHandle h, uint serial, FirearmStateNative* o) { int s = GPlayer(h); if (s != 0) return s; if (serial != 17) return 2; *o = new() { ItemType = 41, Magazine = 14, Chambered = 1, Busy = 1 }; return 0; }
+    static int GFirearm(IntPtr c, EntityHandle h, uint serial, ulong generation, FirearmStateNative* o) { int s = GPlayer(h); if (s != 0) return s; if (serial != 17 || generation != inventoryGeneration) return 2; *o = new() { ItemType = 41, Magazine = 14, Chambered = 1, Busy = 1 }; return 0; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GPickups(IntPtr c, PickupStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new PickupStateNative { Handle = new(70, 8), ItemType = 14, Serial = 1, SavedAmmo = -1 } }, o, cap, n); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -374,7 +379,7 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GMuteWrite(IntPtr c, EntityHandle h, int flags) { int s = GPlayer(h); if (s == 0) muteValue = flags; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GDrop(IntPtr c, EntityHandle h, uint serial) { int s = GPlayer(h); if (s == 0) lastDropSerial = serial; return s; }
+    static int GDrop(IntPtr c, EntityHandle h, uint serial, ulong generation) { int s = GPlayer(h); if (serial == 17 && generation != 0 && generation != inventoryGeneration) return 2; if (s == 0) lastDropSerial = serial; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GScaleRead(IntPtr c, EntityHandle h, float* x, float* y, float* z) { int s = GPlayer(h); if (s == 0) { *x = scaleX; *y = scaleY; *z = scaleZ; } return s; }
     static float scaleX, scaleY, scaleZ, gravityX, gravityY, gravityZ;

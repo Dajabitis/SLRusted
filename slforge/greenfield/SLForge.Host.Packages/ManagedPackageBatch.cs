@@ -68,6 +68,7 @@ public sealed class ManagedPackageBatch
         private ManagedPackageBatch? captured;
         private readonly ReadOnlyMemory<byte> scopes;
         private readonly Type pluginContract;
+        private readonly Dictionary<string, (string Origin, PluginDiscoveryPlan.Layout Layout)> installed = new(StringComparer.Ordinal);
 
         private ConfiguredStartup(ManagedPackageBatch captured, ReadOnlyMemory<byte> scopes, Type pluginContract)
         {
@@ -90,9 +91,36 @@ public sealed class ManagedPackageBatch
         {
             var batch = Interlocked.Exchange(ref captured, null) ??
                 throw new InvalidOperationException("The startup package inventory was already used.");
-            var installed = new Dictionary<string, (string Origin, PluginDiscoveryPlan.Layout Layout)>(StringComparer.Ordinal);
             var refusals = batch.LoadAvailable(host, installed);
             return (refusals, BindRecapture(scopes, pluginContract, installed));
+        }
+
+        internal void Load<T>(PluginManager<T> host, string request) where T : class
+        {
+            var batch = CaptureConfigured(scopes, pluginContract, retainRefusedEmbeddedIds: true);
+            var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            var matches = batch.sources.Where(source => source.Claim.Manifest.Id == request ||
+                (source.Claim.Format == PluginDiscoveryPlan.Layout.SidecarDirectory &&
+                    comparer.Equals(Path.GetFileName(source.Claim.Origin), request))).Take(2).ToArray();
+            if (matches.Length != 1)
+                throw new InvalidDataException($"Expected one package for '{request}' in the configured scopes.");
+            Source selected = matches[0];
+            string id = selected.Claim.Manifest.Id;
+            if (batch.sources.Count(source => source.Claim.Manifest.Id == id) != 1 ||
+                batch.refusedEmbeddedIds?.Contains(id) == true)
+                throw new InvalidDataException($"Plugin ID '{id}' is ambiguous in the configured scopes.");
+            if (installed.TryGetValue(id, out var previous))
+            {
+                if (previous.Layout != selected.Claim.Format || !comparer.Equals(previous.Origin, selected.Claim.Origin))
+                    throw new InvalidDataException($"Plugin '{id}' was relocated or changed its package layout.");
+            }
+            else if (installed.Count >= PluginDiscoveryPlan.MaxCandidates)
+            {
+                throw new InvalidOperationException("The configured package origin inventory is full.");
+            }
+            host.LoadDiscovered(id,
+                ImmutableArray.CreateRange(selected.Claim.Manifest.Dependencies ?? []), selected.Open);
+            installed[id] = (selected.Claim.Origin, selected.Claim.Format);
         }
     }
 

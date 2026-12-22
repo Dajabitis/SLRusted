@@ -393,6 +393,23 @@ impl Session {
         inv.give(conn, item, ammo, players, world, server, now)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_set_reserve_ammo(
+        &mut self, conn: ConnectionId, item: i32, amount: u16,
+        players: &Players, world: &World, server: &mut MirrorServer, now: f64,
+    ) -> bool {
+        if !self.role(conn).is_some_and(|role| role.is_alive()) {
+            return false;
+        }
+        let changed = self.inventories.as_mut().is_some_and(|inventory| {
+            inventory.set_reserve_ammo(conn, item, amount, players, world, server, now)
+        });
+        if changed {
+            self.sync_reserve_ammo(players, server, now);
+        }
+        changed
+    }
+
     /// Registers a custom item type owned by `owner` (a plugin/module id).
     /// `appearance` is a vanilla `ItemType` value clients see; ammo types and
     /// SCP-330 (whose world pickups require a candy set) are refused.

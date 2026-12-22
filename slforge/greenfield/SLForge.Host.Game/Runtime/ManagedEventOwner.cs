@@ -24,6 +24,7 @@ internal sealed class ManagedEventOwner
     private readonly GameRouteOptions routes;
     private InstalledCapabilities? capabilities;
     private Func<string, PluginImageSource>? configuredPackageRecapture;
+    private Action<string>? configuredPackageLoad;
     private bool starting;
     private bool startedEmpty;
     private bool stopping;
@@ -155,7 +156,8 @@ internal sealed class ManagedEventOwner
     }
 
     internal bool TrySealEmptyRoster() =>
-        startedEmpty && depth == 0 && installedHost is not null && ReadyForEvents && installedHost.Plugins.TrySealEmptyRoster();
+        configuredPackageLoad is null && startedEmpty && depth == 0 && installedHost is not null &&
+        ReadyForEvents && installedHost.Plugins.TrySealEmptyRoster();
 
     internal unsafe GameOwnerStatus BindCosts(nuint costToken, delegate* unmanaged[Cdecl]<nuint, byte*, int, byte*, int, ulong, void> sink)
     {
@@ -170,7 +172,11 @@ internal sealed class ManagedEventOwner
         return configuredPackageRecapture(id);
     }
 
-    internal int CompleteStart(Func<string, PluginImageSource>? recaptureConfiguredPackage = null)
+    internal void LoadConfiguredPackage(string request) =>
+        (configuredPackageLoad ?? throw new InvalidOperationException("Hot loading is unavailable for this owner."))(request);
+
+    internal int CompleteStart(Func<string, PluginImageSource>? recaptureConfiguredPackage = null,
+        Action<string>? loadConfiguredPackage = null)
     {
         if (!starting || closing || installedHost is null) throw new InvalidOperationException("Host startup was interrupted.");
         if (installedHost.Plugins.HasPendingRetirements)
@@ -178,7 +184,8 @@ internal sealed class ManagedEventOwner
         using var active = installedHost.Plugins.EnterCallbacks();
         int count = active.Count;
         startedEmpty = count == 0;
-        configuredPackageRecapture = startedEmpty ? null : recaptureConfiguredPackage;
+        configuredPackageLoad = loadConfiguredPackage;
+        configuredPackageRecapture = startedEmpty && loadConfiguredPackage is null ? null : recaptureConfiguredPackage;
         starting = false;
         return count;
     }
@@ -186,6 +193,7 @@ internal sealed class ManagedEventOwner
     internal void AbortStart()
     {
         configuredPackageRecapture = null;
+        configuredPackageLoad = null;
         starting = false;
         closing = true;
     }
@@ -235,6 +243,7 @@ internal sealed class ManagedEventOwner
             owner.capabilities?.Revoke();
             owner.costs!.Revoke();
             owner.configuredPackageRecapture = null;
+            owner.configuredPackageLoad = null;
             Remove(token);
             return GameOwnerStatus.Ok;
         }

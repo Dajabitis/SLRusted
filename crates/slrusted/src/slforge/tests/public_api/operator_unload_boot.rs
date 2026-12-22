@@ -7,6 +7,31 @@ const WITNESS: &str = "witness.local.round-post";
 const REQUEST: &str = "slforge unload witness.local.round-post";
 
 #[test]
+#[ignore = "requires installed full Greenfield, CarriedItemsWitness and PB1 fixtures"]
+fn installed_greenfield_carried_inventory_and_operator_load() {
+    let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+    let trace = round_witness_trace("CarriedItemsWitness");
+    let (mut game, _) = Harness::with_managed_backend(false, ManagedBackend::Greenfield);
+    let roster = |game: &Harness, id| game.runtime.greenfield.as_ref().unwrap().plugin_roster(id);
+    assert!(roster(&game, None).unwrap().contains(WITNESS));
+    game.host(REQUEST);
+    assert!(!roster(&game, None).unwrap().contains(WITNESS));
+    assert!(roster(&game, Some(WITNESS)).is_err());
+    assert!(game.runtime.command("slforge load witness.local.round-post"));
+    assert!(!roster(&game, None).unwrap().contains(WITNESS));
+    game.host("slforge load witness.local.round-post");
+    assert!(roster(&game, Some(WITNESS)).unwrap().contains("generation=2"));
+    game.connect();
+    game.session.set_role(
+        PLAYER, role::CLASS_D, &game.players, &mut game.world, &mut game.server,
+        game.now, &mut rand::thread_rng(),
+    );
+    game.drain();
+    assert_eq!(std::fs::read_to_string(&trace).unwrap(), "enable\ndisable\nenable\ninventory-verified\n");
+    game.host(REQUEST);
+}
+
+#[test]
 #[ignore = "requires installed Greenfield, RoundPostWitness and PB1 fixtures"]
 fn installed_greenfield_local_unload_needs_publication_and_retires_once() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();

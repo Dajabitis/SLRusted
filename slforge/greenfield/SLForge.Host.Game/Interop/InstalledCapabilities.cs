@@ -36,7 +36,7 @@ internal sealed unsafe class InstalledCapabilities
         if (address == null || bytes != (nuint)sizeof(Table))
             throw new InvalidDataException("Invalid Greenfield capability extent.");
         var table = *(Table*)address;
-        if (table.Bytes != bytes || table.Version != 2 || table.Game.Ctx != gameToken ||
+        if (table.Bytes != bytes || table.Version != 3 || table.Game.Ctx != gameToken ||
             table.ServiceToken == 0 || table.ServiceToken == gameToken ||
             table.Call == 0 || table.Drain == 0 || table.Negotiated == 0 || table.RegisterPolicy == 0)
             throw new InvalidDataException("Invalid Greenfield capability owner or version.");

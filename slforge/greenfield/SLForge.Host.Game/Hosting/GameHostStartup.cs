@@ -58,7 +58,8 @@ public static unsafe partial class GameIngress
             var (refused, recapture) = batch.Activate(host.Plugins);
             foreach (var item in refused)
                 Log($"refused '{item.Id ?? "<unknown>"}' in '{item.Origin}': {item.Reason}");
-            int activeCount = reservation.CompleteStart(recapture);
+            int activeCount = reservation.CompleteStart(recapture,
+                inputs.FullRoutes == 1 ? request => batch.Load(host.Plugins, request) : null);
             Log($"started: {activeCount} active, {refused.Count} refused.", information: true);
             return (int)GameOwnerStatus.Ok;
         }

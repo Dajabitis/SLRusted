@@ -893,17 +893,18 @@ internal static unsafe partial class Program
     {
         List = &ListHandles, State = &State, Nickname = &Nickname,
         Inventory = &Inventory, Ammo = &Ammo, SetMaxHealth = &SetMaxHealth, Teleport = &Teleport,
+        SetReserveAmmo = &SetReserveAmmo, SetMagazine = &SetMagazine,
     };
 
     static void ExtensionTests()
     {
-        Check(sizeof(PlayerApiNative) == 7 * IntPtr.Size, "extension table layout");
+        Check(sizeof(PlayerApiNative) == 9 * IntPtr.Size, "extension table layout");
         Check(sizeof(PlayerStateNative) == 56, "player state layout");
-        Check(SlForgeGame.AbiRecordCount == 19 && SlForgeGame.AbiFieldCount == 97,
+        Check(SlForgeGame.AbiRecordCount == 19 && SlForgeGame.AbiFieldCount == 98,
             "generated ABI contract counts");
         Check(SlForgeGame.AbiFingerprint.StartsWith("fnv1a64:") && SlForgeGame.AbiManifest.Contains("table GameplayApiV1"),
             "generated ABI fingerprint and manifest");
-        Check(sizeof(InventoryEntry) == 8 && sizeof(AmmoEntry) == 8, "entry layout");
+        Check(sizeof(InventoryEntry) == 16 && sizeof(AmmoEntry) == 8, "entry layout");
         Check(!SlForgeGame.HasPlayerApiV1, "old host has no extension");
         Expect<NotSupportedException>(() => _ = Players.List);
         Expect<ArgumentException>(() => SlForgeGame.SetPlayerApi(default));
@@ -1046,7 +1047,10 @@ internal static unsafe partial class Program
     {
         int status = Status(); if (status != 0) return status;
         if (!ValidPlayer(handle)) return 2;
-        return Copy(new[] { new InventoryEntry(17, 6), new InventoryEntry(18, 7) }, output, capacity, count);
+        InventoryEntry[] entries = medkitsGiven > 0
+            ? [new(17, 6, inventoryGeneration), new(18, 7, 9), new(99, 14, 10)]
+            : [new(17, 6, inventoryGeneration), new(18, 7, 9)];
+        return Copy(entries, output, capacity, count);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -1054,8 +1058,23 @@ internal static unsafe partial class Program
     {
         int status = Status(); if (status != 0) return status;
         if (!ValidPlayer(handle)) return 2;
-        return Copy(new[] { new AmmoEntry(20, 45) }, output, capacity, count);
+        AmmoEntry[] entries = reserveAmount > 0 ? [new(20, 45), new(29, reserveAmount)] : [new(20, 45)];
+        return Copy(entries, output, capacity, count);
     }
+
+    private static ulong inventoryGeneration = 8;
+    private static uint reserveAmount;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int SetReserveAmmo(IntPtr ctx, EntityHandle handle, int type, uint amount)
+    {
+        if (!ValidPlayer(handle) || type != 29 || amount > 40) return 2;
+        reserveAmount = amount;
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int SetMagazine(IntPtr ctx, EntityHandle handle, uint serial, ulong generation, int rounds) => 2;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int SetMaxHealth(IntPtr ctx, EntityHandle handle, float value)

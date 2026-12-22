@@ -21,7 +21,7 @@ type NegotiatedCall = unsafe extern "C" fn(
     *mut i32,
 ) -> i32;
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 #[repr(C)]
 pub(super) struct Capabilities {

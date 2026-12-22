@@ -891,12 +891,13 @@ unsafe extern "C" fn player_inventory_v1(
         let Some(conn) = resolve_player_v1(api, handle) else {
             return 2;
         };
-        let mut entries: Vec<_> = (&*api.session)
-            .inventory_items(conn)
-            .into_iter()
-            .map(|(serial, item_type)| InventoryEntryV1 {
+        let session = &*api.session;
+        let mut entries: Vec<_> = session.inventories().into_iter()
+            .flat_map(|inv| inv.carried_items(conn))
+            .map(|(serial, item_type, generation)| InventoryEntryV1 {
                 serial: u32::from(serial),
                 item_type,
+                generation,
             })
             .collect();
         entries.sort_unstable_by_key(|entry| entry.serial);
@@ -915,10 +916,9 @@ unsafe extern "C" fn player_ammo_v1(
         let Some(conn) = resolve_player_v1(api, handle) else {
             return 2;
         };
-        let mut entries: Vec<_> = (&*api.session)
-            .reserve_ammo_of(conn)
-            .into_iter()
-            .map(|(item_type, amount)| AmmoEntryV1 {
+        let mut entries: Vec<_> = (&*api.session).inventories().into_iter()
+            .flat_map(|inv| inv.carried_ammo(conn))
+            .map(|&(item_type, amount)| AmmoEntryV1 {
                 item_type,
                 amount: u32::from(amount),
             })
@@ -967,6 +967,31 @@ unsafe extern "C" fn player_teleport_v1(
     })
 }
 
+unsafe extern "C" fn player_set_reserve_ammo(ctx: *mut (), handle: Handle, item_type: i32, amount: u32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Ok(amount) = u16::try_from(amount) else { return 3; };
+        let Some(conn) = resolve_player_v1(api, handle) else { return 2; };
+        if (&mut *api.session).plugin_set_reserve_ammo(
+            conn, item_type, amount, &*api.players, &*api.world, &mut *api.server, api.now,
+        ) { 0 } else { 2 }
+    })
+}
+
+unsafe extern "C" fn player_set_magazine(
+    ctx: *mut (), handle: Handle, serial: u32, generation: u64, rounds: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Ok(serial) = u16::try_from(serial) else { return 3; };
+        let Some(conn) = resolve_player_v1(api, handle) else { return 2; };
+        let session = &mut *api.session;
+        if session.inventories_mut().is_some_and(|inv| inv.set_carried_magazine(conn, serial, generation, rounds)) {
+            0
+        } else {
+            2
+        }
+    })
+}
+
 fn player_api_v1() -> PlayerApiV1 {
     PlayerApiV1 {
         list: player_list_v1,
@@ -976,6 +1001,8 @@ fn player_api_v1() -> PlayerApiV1 {
         ammo: player_ammo_v1,
         set_max_health: player_set_max_health_v1,
         teleport: player_teleport_v1,
+        set_reserve_ammo: player_set_reserve_ammo,
+        set_magazine: player_set_magazine,
     }
 }
 
@@ -1885,10 +1912,12 @@ impl Runtime {
         let subcommand = words.next().map(str::to_ascii_lowercase);
         #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
         if let Some(owner) = &self.greenfield {
-            match (subcommand.as_deref(), words.next()) {
-                (Some("status"), None) => crate::log(format!("SLForge: greenfield managed routes: {}", owner.routes_label())),
-                (Some("costs"), None) => self.report_costs(),
-                _ => crate::log("Usage: slforge status | costs | drain | reload <id> | unload <id>"),
+            match (subcommand.as_deref(), words.next(), words.next()) {
+                (Some("status"), None, None) => crate::log(format!("SLForge: greenfield managed routes: {}", owner.routes_label())),
+                (Some("costs"), None, None) => self.report_costs(),
+                (Some("list"), None, None) => report_plugin_roster(owner.plugin_roster(None)),
+                (Some("info"), Some(id), None) => report_plugin_roster(module_id(id).and_then(|id| owner.plugin_roster(Some(id)))),
+                _ => crate::log("Usage: slforge status | list | info <id> | costs | drain | load <package> | reload <id> | unload <id>"),
             }
             return true;
         }
@@ -2065,7 +2094,11 @@ impl Runtime {
                         return Err(format!("{} refused: scoped game state was not published", op.verb()));
                     }
                     owner.change_local_plugin(op, id)?;
-                    let action = match op { LocalPluginChange::Unload => "retired", LocalPluginChange::Reload => "reloaded" };
+                    let action = match op {
+                        LocalPluginChange::Load => "loaded",
+                        LocalPluginChange::Unload => "retired",
+                        LocalPluginChange::Reload => "reloaded",
+                    };
                     crate::log(format!("SLForge: Greenfield plugin '{id}' {action}"));
                     Ok(())
                 });
@@ -2165,12 +2198,12 @@ impl Drop for Runtime {
 // Deliberately separate from Runtime::command and the registered plugin command provider.
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LocalPluginChange { Unload, Reload }
+enum LocalPluginChange { Load, Unload, Reload }
 
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 impl LocalPluginChange {
     fn verb(self) -> &'static str {
-        match self { Self::Unload => "unload", Self::Reload => "reload" }
+        match self { Self::Load => "load", Self::Unload => "unload", Self::Reload => "reload" }
     }
 }
 
@@ -2179,7 +2212,9 @@ fn greenfield_local_change(command: &str) -> Option<Result<(LocalPluginChange, &
     let mut parts = command.split_whitespace();
     if !parts.next()?.eq_ignore_ascii_case("slforge") { return None; }
     let verb = parts.next()?;
-    let op = if verb.eq_ignore_ascii_case("unload") {
+    let op = if verb.eq_ignore_ascii_case("load") {
+        LocalPluginChange::Load
+    } else if verb.eq_ignore_ascii_case("unload") {
         LocalPluginChange::Unload
     } else if verb.eq_ignore_ascii_case("reload") {
         LocalPluginChange::Reload
@@ -2188,6 +2223,14 @@ fn greenfield_local_change(command: &str) -> Option<Result<(LocalPluginChange, &
         (Some(id), None) => module_id(id).map(|id| (op, id)),
         _ => Err(format!("usage: slforge {} <id>", op.verb())),
     })
+}
+
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+fn report_plugin_roster(result: Result<String, String>) {
+    match result {
+        Ok(roster) => roster.lines().for_each(|line| crate::log(format!("SLForge: {line}"))),
+        Err(error) => crate::log(format!("SLForge: {error}")),
+    }
 }
 
 fn module_id(id: &str) -> Result<&str, String> {
