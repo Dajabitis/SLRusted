@@ -407,14 +407,15 @@ def main() -> int:
         write_chopper(ex, out_dir, identity_files)
         return 0
     if sys.argv[3:] == ["lockers"]:
-        animations = extract_locker_animations(ex, identity_files)
+        animations = extract_locker_animations(ex, identity_files, FACILITY_SCENE)
         (out_dir / "locker_anim.json").write_text(json.dumps(animations, indent=1), encoding="utf-8")
         total = sum(len(p["chambers"]) for p in animations["prefabs"])
         print(
             f"locker_anim.json   {total} animated chambers in {len(animations['prefabs'])} prefabs"
         )
         if animations["conflicts"]:
-            print(f"conflicts          {animations['conflicts']}")
+            print(f"conflicts          {animations['conflicts']}", file=sys.stderr)
+            return 1
         return 0
     if sys.argv[3:] == ["server_roles"]:
         write_server_roles(ex, out_dir, identity_files)
