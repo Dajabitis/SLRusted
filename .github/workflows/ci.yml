@@ -13,7 +13,7 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
-  # No closed game assets are present in CI; data-dependent tests skip themselves.
+  # No closed game assets are present in CI. Missing fixtures are not a pass.
   RUST_BACKTRACE: 1
 
 jobs:
@@ -88,9 +88,33 @@ jobs:
         id: bot
         run: cargo test --locked --jobs 2 -p sl-bot --lib
 
-      - name: Test (asset-dependent tests skip without data/)
+      - name: Workspace tests (existing gate; no fixture substitution)
         id: tests
         run: cargo test --locked --workspace --jobs 2 --no-fail-fast
+
+      # Inventory only, including after a failed workspace run. This does not select
+      # tests or qualify a synthetic suite; it preserves raw Cargo/libtest listing.
+      - name: Inventory workspace test harnesses
+        id: test_inventory
+        if: ${{ always() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/ci
+          {
+            printf 'git_commit=%s\n' "$(git rev-parse HEAD)"
+            rustc --version
+            cargo --version
+            printf '%s\n' 'scope=default workspace Cargo listing; unclassified'
+            printf '%s\n' 'command=cargo test --locked --workspace --jobs 2 --no-fail-fast -- --list'
+          } > target/ci/test-inventory-metadata.txt
+          cargo metadata --locked --format-version 1 --no-deps > target/ci/test-inventory-cargo-metadata.json
+          set +e
+          cargo test --locked --workspace --jobs 2 --no-fail-fast -- --list > target/ci/test-inventory.log 2>&1
+          status=$?
+          set -e
+          printf 'listing_exit=%s\n' "$status" >> target/ci/test-inventory-metadata.txt
+          exit "$status"
 
       # Experimental feature configurations are not in the default build; a bit-rotted
       # feature (the network-thread transport once failed to compile unnoticed) must
@@ -142,6 +166,7 @@ jobs:
           FUZZ_TRANSPORT: ${{ steps.fuzz_transport.outcome }}
           BOT: ${{ steps.bot.outcome }}
           TESTS: ${{ steps.tests.outcome }}
+          TEST_INVENTORY: ${{ steps.test_inventory.outcome }}
           EXPERIMENTAL: ${{ steps.experimental.outcome }}
           AUDIT_TESTS: ${{ steps.audit_tests.outcome }}
           DIFF_TESTS: ${{ steps.diff_tests.outcome }}
@@ -150,7 +175,7 @@ jobs:
           COVERAGE_SCAN: ${{ steps.coverage_scan.outcome }}
           COVERAGE_REPORT: ${{ steps.coverage_report.outcome }}
           COVERAGE_GATE: ${{ steps.coverage_gate.outcome }}
-        run: python -I -c "import json,os,pathlib; p=pathlib.Path('target/ci'); p.mkdir(parents=True,exist_ok=True); (p/'checks.json').write_text(json.dumps({k:os.environ.get(k,'') for k in ('FMT','CLIPPY','BUILD','SMOKE','FUZZ','FUZZ_TRANSPORT','BOT','TESTS','EXPERIMENTAL','AUDIT_TESTS','DIFF_TESTS','CLI_TESTS','RELEASE_TESTS','COVERAGE_SCAN','COVERAGE_REPORT','COVERAGE_GATE')},indent=2),encoding='utf-8')"
+        run: python -I -c "import json,os,pathlib; p=pathlib.Path('target/ci'); p.mkdir(parents=True,exist_ok=True); (p/'checks.json').write_text(json.dumps({k:os.environ.get(k,'') for k in ('FMT','CLIPPY','BUILD','SMOKE','FUZZ','FUZZ_TRANSPORT','BOT','TESTS','TEST_INVENTORY','EXPERIMENTAL','AUDIT_TESTS','DIFF_TESTS','CLI_TESTS','RELEASE_TESTS','COVERAGE_SCAN','COVERAGE_REPORT','COVERAGE_GATE')},indent=2),encoding='utf-8')"
 
       - name: Record toolchain version
         if: always()
@@ -171,5 +196,5 @@ jobs:
     steps:
       - run: |
           echo "Asset-dependent tests (oracle maps, schema hashes, item templates) require"
-          echo "data/ generated locally from your own game copy. They skip in CI by design."
-          echo "See README 'Generating local data' and docs/release-process.md."
+          echo "complete matching trusted local data. Full parity remains BLOCKED without it."
+          echo "This is an informational note, not a passed acceptance check. See docs/OPERATIONS.md."
