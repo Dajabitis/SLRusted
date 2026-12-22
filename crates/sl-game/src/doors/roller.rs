@@ -187,6 +187,91 @@ impl RestPose {
     }
 }
 
+// The measured RollerBoxCollider retains the authored size. Its ray/bounds and
+// ClosestPoint paths have distinct centres under the exterior parent shear.
+struct RollerBoxGeometry {
+    ray_bounds: Affine,
+    closest_center: Vec3,
+    rotation: [f32; 4],
+    half_extents: Vec3,
+}
+
+fn rotation_frame_scale(transform: &Affine, rotation: [f32; 4]) -> Result<Vec3, MotionError> {
+    let norm = rotation.iter().map(|x| x * x).sum::<f32>();
+    let determinant = transform.determinant();
+    // Measured quaternion norm² deviations were below 3.2e-7. Normalise
+    // only near-unit input; no inferred support for arbitrary matrices.
+    if !norm.is_finite()
+        || (norm - 1.0).abs() > 1e-5
+        || !determinant.is_finite()
+        || determinant <= 0.0
+        || transform.0.iter().flatten().any(|v| !v.is_finite())
+        || transform.inverse().is_none()
+    {
+        return Err(MotionError::InvalidInput);
+    }
+    let frame = Affine::from_pose([0.0; 3], q_conj(q_normalized(rotation)));
+    let residual = frame.then(transform);
+    let scale = std::array::from_fn(|axis| residual.0[axis][axis]);
+    // Only the measured positive-scale hierarchy is supported here.
+    if scale.iter().any(|v| !v.is_finite() || *v <= 1e-6) {
+        return Err(MotionError::InvalidInput);
+    }
+    Ok(scale)
+}
+
+impl RollerBoxGeometry {
+    fn new(
+        rest: &Affine,
+        rest_rotation: [f32; 4],
+        current: &Affine,
+        current_rotation: [f32; 4],
+        local_center: Vec3,
+        local_size: Vec3,
+    ) -> Result<Self, MotionError> {
+        if local_center.iter().any(|v| !v.is_finite())
+            || local_size.iter().any(|v| !v.is_finite() || *v <= 1e-6)
+        {
+            return Err(MotionError::InvalidInput);
+        }
+        let rest_scale = rotation_frame_scale(rest, rest_rotation)?;
+        let current_scale = rotation_frame_scale(current, current_rotation)?;
+        let size = std::array::from_fn(|axis| rest_scale[axis] * local_size[axis]);
+        let rotation = q_normalized(current_rotation);
+        let ray_center = current.point(local_center);
+        let scaled_center = std::array::from_fn(|axis| current_scale[axis] * local_center[axis]);
+        let closest_center = add(current.point([0.0; 3]), q_rotate(rotation, scaled_center));
+        let ray_bounds = Affine::from_pose(ray_center, rotation).then(&Affine::scaling(size));
+        if ray_bounds.0.iter().flatten().any(|v| !v.is_finite())
+            || ray_bounds.inverse().is_none()
+            || closest_center.iter().any(|v| !v.is_finite())
+        {
+            return Err(MotionError::InvalidInput);
+        }
+        Ok(Self {
+            ray_bounds,
+            closest_center,
+            rotation,
+            half_extents: scale(size, 0.5),
+        })
+    }
+
+    fn closest_point(&self, point: Vec3) -> Result<Vec3, MotionError> {
+        if point.iter().any(|v| !v.is_finite()) {
+            return Err(MotionError::InvalidInput);
+        }
+        let local = q_rotate(q_conj(self.rotation), sub(point, self.closest_center));
+        let clamped = std::array::from_fn(|axis| {
+            local[axis].clamp(-self.half_extents[axis], self.half_extents[axis])
+        });
+        let result = add(self.closest_center, q_rotate(self.rotation, clamped));
+        if result.iter().any(|v| !v.is_finite()) {
+            return Err(MotionError::InvalidInput);
+        }
+        Ok(result)
+    }
+}
+
 struct Geometry {
     bottom: Vec3,
     start: Vec3,
@@ -854,6 +939,241 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pb2_roller_box_rejects_unmeasured_or_invalid_scale() {
+        let rotation = [0.0, 0.0, 0.0, 1.0];
+        let rest = Affine::IDENTITY;
+        let make = |current: &Affine, q, size| {
+            RollerBoxGeometry::new(&rest, rotation, current, q, [0.0; 3], size)
+        };
+        for invalid in [
+            Affine::scaling([0.0, 1.0, 1.0]),
+            Affine::scaling([-1.0, 1.0, 1.0]),
+            Affine::scaling([-1.0, -1.0, 1.0]),
+            Affine::scaling([f32::NAN, 1.0, 1.0]),
+            // Positive diagonal entries alone do not rule out a mirror.
+            Affine([
+                [1.0, 2.0, 0.0, 0.0],
+                [2.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ]),
+        ] {
+            assert!(matches!(
+                make(&invalid, rotation, [1.0; 3]),
+                Err(MotionError::InvalidInput)
+            ));
+        }
+        assert!(matches!(
+            make(&rest, [0.0; 4], [1.0; 3]),
+            Err(MotionError::InvalidInput)
+        ));
+        assert!(matches!(
+            make(&rest, rotation, [1.0, 0.0, 1.0]),
+            Err(MotionError::InvalidInput)
+        ));
+        assert!(matches!(
+            make(&rest, [0.0, 0.0, 0.0, 2.0], [1.0; 3]),
+            Err(MotionError::InvalidInput)
+        ));
+        // A positive determinant and a small shear in the measured cohort
+        // must not collapse the two query-specific centres into one.
+        let shear = Affine([
+            [1.0, 0.01, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ]);
+        let sheared =
+            RollerBoxGeometry::new(&rest, rotation, &shear, rotation, [0.0, 0.5, 0.0], [1.0; 3])
+                .unwrap();
+        coordinate(sheared.ray_bounds.point([0.0; 3]), [0.005, 0.5, 0.0]);
+        coordinate(sheared.closest_center, [0.0, 0.5, 0.0]);
+        let valid = make(&rest, rotation, [1.0; 3]).unwrap();
+        coordinate(
+            valid.closest_point([0.1, 0.2, 0.3]).unwrap(),
+            [0.1, 0.2, 0.3],
+        );
+        assert!(matches!(
+            valid.closest_point([f32::NAN, 0.0, 0.0]),
+            Err(MotionError::InvalidInput)
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires pinned Unity 6000.4.11f1 editor primitive measurement"]
+    fn pb2_roller_box_editor_query_differential() {
+        use sl_physics::math::Aabb;
+        use sl_physics::{Layers, PhysicsWorld, Shape};
+        use std::collections::BTreeMap;
+        #[derive(Deserialize)]
+        struct Record {
+            kind: String,
+            row: String,
+            phase: String,
+            index: i32,
+            version: String,
+            bits: Vec<String>,
+            finite: bool,
+        }
+        impl Record {
+            fn numbers(&self) -> Vec<f32> {
+                self.bits
+                    .iter()
+                    .map(|bits| f32::from_bits(u32::from_str_radix(bits, 16).unwrap()))
+                    .collect()
+            }
+        }
+        let path = std::env::var_os("SLRUSTED_PB2_ROLLER_EDITOR_MEASUREMENT")
+            .expect("explicit editor fixture required");
+        let bytes = std::fs::read(path).expect("PB2 editor measurement");
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&bytes)),
+            "648afbff3ee8846949bdc232bd492b5a593dce0099b4b1b7b83fb3e14b9418db"
+        );
+        let records: Vec<Record> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(records.len(), 5272);
+        assert_eq!(records.last().unwrap().kind, "complete");
+        assert!(
+            records
+                .iter()
+                .all(|r| r.version == "6000.4.11f1" && r.finite)
+        );
+        assert!(!records.iter().any(|r| r.kind == "box_query_miss"));
+        let mut poses = BTreeMap::new();
+        let mut queries = BTreeMap::<_, Vec<&Record>>::new();
+        for record in &records {
+            let key = (record.row.as_str(), record.phase.as_str(), record.index);
+            if record.kind == "box_pose" {
+                assert!(poses.insert(key, record.numbers()).is_none());
+            } else if record.kind == "box_query" {
+                queries.entry(key).or_default().push(record);
+            }
+        }
+        assert_eq!((poses.len(), queries.len()), (259, 259));
+        let vector =
+            |values: &[f32], start| -> Vec3 { values[start..start + 3].try_into().unwrap() };
+        let rotation = |values: &[f32]| -> [f32; 4] { values[13..17].try_into().unwrap() };
+        let matrix = |values: &[f32]| Affine::from_rows(&values[20..32].try_into().unwrap());
+        const POSITION_TOLERANCE_M: f32 = 2e-5;
+        const NORMAL_TOLERANCE: f32 = 2e-6;
+        let near_vec = |a: Vec3, b: Vec3| {
+            assert!(length(sub(a, b)) <= POSITION_TOLERANCE_M, "{a:?} != {b:?}");
+        };
+        let near_scale = |a: Vec3, b: Vec3| {
+            assert!(length(sub(a, b)) <= NORMAL_TOLERANCE, "{a:?} != {b:?}");
+        };
+        let mut compared = 0;
+        let mut distinct_exteriors = std::collections::BTreeSet::new();
+        for (&(row, phase, index), current) in &poses {
+            assert_eq!(current.len(), 47);
+            let rest = &poses[&(row, "authored", index)];
+            assert!(
+                current[32..38]
+                    .iter()
+                    .zip(&rest[32..38])
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "authored collider center/size raw bits changed"
+            );
+            let rest_matrix = matrix(rest);
+            let current_matrix = matrix(current);
+            let rest_rotation = rotation(rest);
+            let current_rotation = rotation(current);
+            near_scale(
+                rotation_frame_scale(&rest_matrix, rest_rotation).unwrap(),
+                vector(rest, 17),
+            );
+            near_scale(
+                rotation_frame_scale(&current_matrix, current_rotation).unwrap(),
+                vector(current, 17),
+            );
+            let geometry = RollerBoxGeometry::new(
+                &rest_matrix,
+                rest_rotation,
+                &current_matrix,
+                current_rotation,
+                vector(current, 32),
+                vector(current, 35),
+            )
+            .unwrap();
+            let center = geometry.ray_bounds.point([0.0; 3]);
+            let closest_center = geometry.closest_center;
+            near_vec(center, vector(current, 38));
+            near_vec(center, vector(current, 41));
+            let extents = vector(current, 44);
+            let bounds = Aabb {
+                min: [-0.5; 3],
+                max: [0.5; 3],
+            }
+            .transformed(&geometry.ray_bounds);
+            near_vec(bounds.min, sub(center, extents));
+            near_vec(bounds.max, add(center, extents));
+            if matches!(row, "405657" | "408435")
+                && phase == "sample1"
+                && length(sub(center, closest_center)) > 0.002
+            {
+                distinct_exteriors.insert(row);
+            }
+            // Single exact shape: no room/neighbor hit can satisfy a collider-specific native query.
+            let world = PhysicsWorld::new(
+                Layers {
+                    names: vec!["Default".into()],
+                    collision_matrix: vec![1],
+                },
+                vec![],
+                vec![(Shape::Box, geometry.ray_bounds, 0, false, 1, 0)],
+            );
+            let query = &queries[&(row, phase, index)];
+            assert_eq!(query.len(), 18);
+            for record in query {
+                let m = record.numbers();
+                assert_eq!(m.len(), 18);
+                assert_eq!(m[7], 1.0);
+                let origin = vector(&m, 0);
+                let direction = vector(&m, 3);
+                let hit = world
+                    .raycast(origin, direction, m[6], 1u32)
+                    .expect("native ray hit");
+                assert_eq!(hit.instance, 0);
+                assert!(
+                    (hit.distance - m[14]).abs() <= POSITION_TOLERANCE_M,
+                    "distance {} != {} for {row}/{phase}/{index}",
+                    hit.distance,
+                    m[14]
+                );
+                near_vec(hit.point, vector(&m, 8));
+                assert!(
+                    length(sub(hit.normal, vector(&m, 11))) <= NORMAL_TOLERANCE,
+                    "normal {:?} != {:?} for {row}/{phase}/{index}",
+                    hit.normal,
+                    vector(&m, 11)
+                );
+                near_vec(geometry.closest_point(origin).unwrap(), vector(&m, 15));
+                // Rust-only controls: these rays were not captured in Unity.
+                assert!(
+                    world
+                        .raycast(origin, scale(direction, -1.0), m[6], 1u32)
+                        .is_none()
+                );
+                assert!(world.raycast(origin, direction, m[6], 0u32).is_none());
+                compared += 1;
+            }
+            // Existing Rust box raycast is front-face only; inside origin is a local negative control.
+            assert!(world.raycast(center, [1.0, 0.0, 0.0], 10.0, 1u32).is_none());
+            near_vec(
+                geometry.closest_point(closest_center).unwrap(),
+                closest_center,
+            );
+        }
+        assert_eq!(compared, 4662);
+        assert_eq!(
+            distinct_exteriors,
+            ["405657", "408435"].into_iter().collect()
+        );
     }
 
     #[test]
