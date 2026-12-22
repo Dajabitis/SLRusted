@@ -5,6 +5,18 @@ import math
 from pathlib import Path
 
 
+def valid_placement(row):
+    if any(type(row.get(field)) is not bool for field in ("active", "active_self")):
+        return False
+    for field, size in (("local_position", 3), ("local_rotation", 4), ("local_scale", 3)):
+        vector = row.get(field)
+        if not isinstance(vector, list) or len(vector) != size:
+            return False
+        if not all(type(v) in (float, int) and math.isfinite(v) for v in vector):
+            return False
+    return True
+
+
 def check(mapgen, projection):
     if projection.get("complete_runtime") is not False:
         raise ValueError("expected an ordinary, incomplete-runtime projection")
@@ -25,6 +37,8 @@ def check(mapgen, projection):
             owner = owners.get(key)
             if owner is None or owner[0] != row["room_key"] or owner[1]["path"] != row["path"]:
                 raise ValueError(f"unmatched Snowpile room identity: {key}")
+            if not valid_placement(row) or not valid_placement(owner[1]):
+                raise ValueError(f"invalid room placement types: {key}")
             if any(row[field] != owner[1][field] for field in
                    ("active", "active_self", "local_position", "local_rotation", "local_scale")):
                 raise ValueError(f"room placement mismatch: {key}")

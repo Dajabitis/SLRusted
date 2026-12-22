@@ -38,3 +38,20 @@ class SnowpileProjectionTests(unittest.TestCase):
         self.projection["complete_runtime"] = True
         with self.assertRaises(ValueError):
             check(self.mapgen, self.projection)
+
+    def test_strict_projection_and_owner_types(self):
+        for field, value in [("active", 0), ("active_self", 1),
+                             ("local_rotation", [0, 0, 0, True]),
+                             ("local_scale", [1, False, 1]),
+                             ("local_position", [0, float("inf"), 0]),
+                             ("local_rotation", [0, 0, 1]),
+                             ("local_scale", [1, -1, 1]),
+                             ("local_rotation", [1, 0, 0, 0])]:
+            for side in ("owner", "projection"):
+                with self.subTest(field=field, value=value, side=side):
+                    mapping, projection = copy.deepcopy((self.mapgen, self.projection))
+                    data = (mapping["rooms"]["asset:3"]["identities"][0] if side == "owner"
+                            else projection["nested"][0])
+                    data[field] = value
+                    with self.assertRaises(ValueError):
+                        check(mapping, projection)
