@@ -1,112 +1,254 @@
-"""Offline tests; injected fake transport only, no real webhook or network."""
+"""Offline synthetic tests; no actual secrets or network."""
 import copy
 import datetime as dt
-import hashlib
 import json
 import unittest
 from unittest.mock import Mock
 import notice
 
-REF = "refs/heads/private-branch"
+REF = "refs/heads/main"
 BEFORE, HEAD = "1" * 40, "2" * 40
-PUBLIC = "Improved local stability checks. Validation remains in progress."
 FAKE_WEBHOOK = "https://discord.com/api/webhooks/1234567890123456789/fake-test-token"
-TIMESTAMP = "2026-12-22T23:59:59+00:00"
 WEBHOOK_ID = "1234567890123456789"
 MESSAGE_ID = "9876543210123456789"
+TODAY = dt.date(2026, 12, 22)
+REPO_ID, OWNER_ID = 24680, 13579
+RUN_ID = "1003"
 
 
-def inputs():
-    event = {"ref": REF, "before": BEFORE, "after": HEAD, "created": False,
+def inputs(mode="push"):
+    env = {"GITHUB_EVENT_NAME": mode, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": RUN_ID,
+           "GITHUB_REF": REF, "GITHUB_SHA": HEAD, "GITHUB_ACTOR": "private-user", "GITHUB_ACTOR_ID": str(OWNER_ID),
+           "GITHUB_REPOSITORY": "private/repository", "DISCORD_GIT_LOG_ENABLED": "true",
+           "DISCORD_GIT_LOG_WEBHOOK_ID": WEBHOOK_ID}
+    event = {"repository": {"id": REPO_ID, "private": True, "default_branch": "main",
+                            "owner": {"id": OWNER_ID, "type": "User"}},
+             "ref": REF, "before": BEFORE, "after": HEAD, "created": False,
              "deleted": False, "forced": False, "size": 2,
-             "commits": [{"id": "3" * 40, "message": "INTERNAL commit one",
+             "commits": [{"id": "3" * 40, "message": "Improve local checks\nDetailed validation notes",
                           "author": {"name": "Private Author", "email": "internal@example.invalid"}},
-                         {"id": HEAD, "message": "INTERNAL commit two"}],
-             "head_commit": {"id": HEAD, "message": "INTERNAL commit two"}}
-    approval = {"ref": REF, "before": BEFORE, "head": HEAD, "summary": PUBLIC,
-                "webhook_id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID}
-    env = {"GITHUB_EVENT_NAME": "push", "GITHUB_RUN_ATTEMPT": "1",
-           "GITHUB_REF": REF, "GITHUB_SHA": HEAD, "GITHUB_ACTOR": "private-user",
-           "GITHUB_REPOSITORY": "private/repository",
-           "DISCORD_GIT_LOG_ENABLED": "true",
-           "DISCORD_GIT_LOG_ALLOWED_REFS": json.dumps([REF]),
-           "DISCORD_GIT_LOG_APPROVAL": json.dumps(approval)}
+                         {"id": HEAD, "message": "Fix game lifecycle"}],
+             "head_commit": {"id": HEAD, "message": "Fix game lifecycle"}}
+    if mode == "workflow_dispatch":
+        env.update(DISCORD_GIT_LOG_ENABLED="false", DISCORD_GIT_LOG_TEST_ENABLED="true")
+        event["inputs"] = {"mode": "live-test"}
     return env, event
+
+
+def history_mock(mode, branch="main"):
+    current = {"repository": {"id": REPO_ID}, "workflow_id": 1234, "path": notice.WORKFLOW,
+               "head_branch": branch, "head_sha": HEAD, "run_attempt": 1, "actor": {"id": OWNER_ID},
+               "id": int(RUN_ID), "event": mode,
+               "display_title": "branch-push" if mode == "push" else notice.TEST_KEY}
+    rows = [current]
+    if mode == "workflow_dispatch":
+        rows += [{**current, "id": 1001, "display_title": "live-test", "conclusion": "failure"},
+                 {**current, "id": 1002, "display_title": "live-test-v10", "conclusion": "failure"}]
+    def get(env, key):
+        if key == "runs/" + RUN_ID:
+            return current
+        if key == "workflows/1234/runs?event=push&branch=" + notice.urllib.parse.quote_plus(branch) + "&per_page=100&head_sha=" + HEAD:
+            return {"total_count": len(rows), "workflow_runs": rows}
+        if key == "workflows/1234/runs?event=workflow_dispatch&branch=main&per_page=100&page=1":
+            return {"total_count": len(rows), "workflow_runs": rows}
+        raise ValueError("unavailable")
+    return get, rows, current
 
 
 class NoticeTests(unittest.TestCase):
     def approved(self):
-        env, event = inputs()
-        return notice.plan(env, event, TIMESTAMP)
+        return notice.push_request(*inputs(), TODAY)
 
-    def test_exact_owner_approval_public_payload_only(self):
+    def test_exact_subjects_no_body_or_metadata(self):
         payload = self.approved()["payload"]
         self.assertEqual(payload["allowed_mentions"], {"parse": []})
         embed = payload["embeds"][0]
-        self.assertEqual(len(payload["embeds"]), 1)
-        self.assertEqual((embed["title"], embed["description"], embed["color"], embed["footer"]["text"]),
-                         (notice.TITLE, PUBLIC, 0xC77B42, notice.FOOTER))
-        self.assertEqual(embed["fields"], [{"name": "Commits", "value": "2", "inline": True},
+        self.assertEqual(embed["description"], "- Improve local checks\n- Fix game lifecycle")
+        self.assertEqual(embed["fields"], [{"name": "Branch", "value": "main", "inline": True},
+                                           {"name": "Commits", "value": "2", "inline": True},
                                            {"name": "Date (UTC)", "value": "2026-12-22", "inline": True}])
-        encoded = json.dumps(payload)
-        for private in (REF, BEFORE, HEAD, "INTERNAL commit", "Private Author",
+        for private in (BEFORE, HEAD, "Detailed validation notes", "Private Author",
                         "internal@example.invalid", "private-user", "private/repository", FAKE_WEBHOOK):
-            self.assertNotIn(private, encoded)
+            self.assertNotIn(private, json.dumps(payload))
 
-    def test_missing_and_invalid_approval_never_release(self):
-        for value in ("", "{}", "{bad json}", "null", '{"ref":"x","ref":"y"}'):
+    def test_sensitive_subject_and_body_omitted(self):
+        for message in ("Notify @everyone", "Send me at somebody@example.invalid", "Use https://example.invalid",
+                        "Update D:\\path", "Update foo/bar", "Fix abcdef1234", "Ref refs/heads/another",
+                        "Use ghp_example", "Use aB12cD34eF56gH78iJ90", "Update 192.168.0.1",
+                        "Update private-user", "Update Private Author", "Fix item\npassword: hidden",
+                        "Fix item\n```code```", "Fix item\nhttps://example.invalid", "Fix item\tbad",
+                        "Fix item\nconst x = 1", "Use " + ("x" * 32), "X" * 181):
             env, event = inputs()
-            env["DISCORD_GIT_LOG_APPROVAL"] = value
-            self.assertIsNone(notice.plan(env, event, TIMESTAMP))
-        for key in ("ref", "head", "before"):
-            env, event = inputs()
-            approval = json.loads(env["DISCORD_GIT_LOG_APPROVAL"])
-            approval[key] = "mismatch"
-            env["DISCORD_GIT_LOG_APPROVAL"] = json.dumps(approval)
-            self.assertIsNone(notice.plan(env, event, TIMESTAMP))
+            event["commits"][0]["message"] = message
+            payload = notice.push_request(env, event, TODAY)["payload"]
+            self.assertEqual(payload["embeds"][0]["description"],
+                             "- Fix game lifecycle\n1 commit subject(s) omitted by privacy or length checks.")
+        env, event = inputs()
+        for row in event["commits"]:
+            row["message"] = "secret message"
+        event["head_commit"]["message"] = "secret message"
+        self.assertEqual(notice.push_request(env, event, TODAY)["payload"]["embeds"][0]["description"],
+                         "2 commit subject(s) omitted by privacy or length checks.")
 
-    def test_default_off_and_exact_allowlist(self):
-        for key, value in (("DISCORD_GIT_LOG_ENABLED", ""), ("DISCORD_GIT_LOG_ENABLED", "TRUE"),
-                           ("DISCORD_GIT_LOG_ALLOWED_REFS", "[]"),
-                           ("DISCORD_GIT_LOG_ALLOWED_REFS", '["refs/heads/*"]'),
-                           ("DISCORD_GIT_LOG_ALLOWED_REFS", '["refs/heads/another"]'),
-                           ("DISCORD_GIT_LOG_ALLOWED_REFS", '"refs/heads/private-branch"')):
-            env, event = inputs()
-            env[key] = value
-            self.assertIsNone(notice.plan(env, event, TIMESTAMP))
+    def test_long_push_bounded_one_embed_exact_count(self):
+        env, event = inputs()
+        event["commits"] = [{"id": f"{i:040x}", "message": "Improve behavior " + "word " * 28 + "done"}
+                            for i in range(1, 201)]
+        event["commits"][-1]["id"] = HEAD
+        event["head_commit"] = {**event["commits"][-1]}
+        event["size"] = 200
+        payload = notice.push_request(env, event, TODAY)["payload"]
+        self.assertEqual(len(payload["embeds"]), 1)
+        embed = payload["embeds"][0]
+        self.assertEqual(embed["fields"][1]["value"], "200")
+        self.assertLessEqual(len(embed["description"]), notice.MAX_DESCRIPTION)
+        self.assertIn("omitted by privacy or length checks", embed["description"])
 
-    def test_dispatch_rerun_and_nonmatching_event_context(self):
-        for key, value in (("GITHUB_EVENT_NAME", "workflow_dispatch"), ("GITHUB_RUN_ATTEMPT", "2"),
-                           ("GITHUB_REF", "refs/heads/other"), ("GITHUB_SHA", BEFORE)):
-            env, event = inputs()
-            env[key] = value
-            self.assertIsNone(notice.plan(env, event, TIMESTAMP))
+    def test_style_variables_and_invalid_values(self):
+        env, event = inputs()
+        env.update(DISCORD_GIT_LOG_COLOR="#112233", DISCORD_GIT_LOG_TITLE="Project Update",
+                   DISCORD_GIT_LOG_FOOTER="Build. Extend. Evolve.")
+        embed = notice.push_request(env, event, TODAY)["payload"]["embeds"][0]
+        self.assertEqual((embed["title"], embed["color"], embed["footer"]["text"]),
+                         ("Project Update", 0x112233, "Build. Extend. Evolve."))
+        for key, value in (("DISCORD_GIT_LOG_COLOR", "oops"), ("DISCORD_GIT_LOG_TITLE", "@everyone"),
+                           ("DISCORD_GIT_LOG_TITLE", "private-user"), ("DISCORD_GIT_LOG_FOOTER", "password"),
+                           ("DISCORD_GIT_LOG_FOOTER", "x" * 101)):
+            env, event = inputs(); env[key] = value
+            self.assertIsNone(notice.push_request(env, event, TODAY))
 
-    def test_created_deleted_forced_and_truncated_pushes(self):
+    def test_default_off_strict_normal_push_and_malformed(self):
+        for key, value in (("GITHUB_REF", "refs/heads/other"), ("GITHUB_RUN_ATTEMPT", "2"),
+                           ("DISCORD_GIT_LOG_ENABLED", ""), ("DISCORD_GIT_LOG_ENABLED", "TRUE"),
+                           ("DISCORD_GIT_LOG_TEST_ENABLED", "true"), ("DISCORD_GIT_LOG_WEBHOOK_ID", "")):
+            env, event = inputs(); env[key] = value
+            self.assertIsNone(notice.push_request(env, event, TODAY))
         for key in ("created", "deleted", "forced"):
+            env, event = inputs(); event[key] = True
+            self.assertIsNone(notice.push_request(env, event, TODAY))
+        for changes in ({"size": 3}, {"head_commit": None}, {"head_commit": {"id": HEAD, "message": "wrong"}},
+                        {"commits": [{"id": HEAD, "message": "x"}, {"id": HEAD, "message": "x"}]},
+                        {"commits": [{"id": HEAD, "message": None}]}):
+            env, event = inputs(); event.update(changes)
+            self.assertIsNone(notice.push_request(env, event, TODAY))
+
+    def test_safe_nonmain_branch_and_exact_branch_history(self):
+        env, event = inputs()
+        branch = "feature/physics-fix"
+        env["GITHUB_REF"] = event["ref"] = "refs/heads/" + branch
+        request = notice.push_request(env, event, TODAY)
+        self.assertEqual(request["payload"]["embeds"][0]["fields"][0]["value"], branch)
+        get, rows, current = history_mock("push", branch)
+        current["path"] = notice.WORKFLOW + "@" + branch
+        self.assertTrue(notice.history_admits(env, event, request, get))
+        current["head_branch"] = "main"
+        self.assertFalse(notice.history_admits(env, event, request, get))
+        for ref in ("refs/tags/v1", "refs/heads/private-data", "refs/heads/user@example",
+                    "refs/heads/feature/../secret", "refs/heads/feature/abc123def",
+                    "refs/heads/private-user", "refs/heads/feature/https://example.invalid",
+                    "refs/heads/feature/" + "x"*32, "refs/heads/feature/x\n"):
             env, event = inputs()
-            event[key] = True
-            self.assertIsNone(notice.plan(env, event, TIMESTAMP))
-        for changes in ({"size": 3}, {"commits": []}, {"commits": [{}] * 2048}):
+            env["GITHUB_REF"] = event["ref"] = ref
+            self.assertIsNone(notice.push_request(env, event, TODAY))
+
+    def test_new_branch_creation_requires_explicit_complete_count(self):
+        env, event = inputs()
+        env["GITHUB_REF"] = event["ref"] = "refs/heads/feature/new"
+        event["created"] = True
+        event["before"] = "0"*40
+        self.assertIsNotNone(notice.push_request(env, event, TODAY))
+        del event["size"]
+        self.assertIsNone(notice.push_request(env, event, TODAY))
+        event["size"] = 1
+        self.assertIsNone(notice.push_request(env, event, TODAY))
+        event["size"] = 2
+        event["forced"] = True
+        self.assertIsNone(notice.push_request(env, event, TODAY))
+
+    def test_new_branch_creation_rejects_empty_truncated_and_malformed(self):
+        for changes in ({"commits": [], "size": 0}, {"size": True}, {"size": 2048},
+                        {"created": "true"}, {"after": "0"*40}, {"deleted": True}):
             env, event = inputs()
+            env["GITHUB_REF"] = event["ref"] = "refs/heads/feature/new"
+            event.update(created=True, before="0"*40)
             event.update(changes)
-            self.assertIsNone(notice.plan(env, event, TIMESTAMP))
+            self.assertIsNone(notice.push_request(env, event, TODAY))
 
-    def test_mentions_metadata_urls_and_raw_commit_text_rejected(self):
-        for text in ("@everyone", "<@1234>", "See https://example.invalid",
-                     "Private Author worked.", "INTERNAL commit one", "private-user",
-                     "private-branch", "private/repository", "abcdef1234567890", "line\nbreak"):
-            env, event = inputs()
-            approval = json.loads(env["DISCORD_GIT_LOG_APPROVAL"])
-            approval["summary"] = text
-            env["DISCORD_GIT_LOG_APPROVAL"] = json.dumps(approval)
-            self.assertIsNone(notice.plan(env, event, TIMESTAMP))
+    def test_branch_history_refuses_wrong_path_or_same_head_other_branch(self):
+        env, event = inputs()
+        branch = "release/1.0"
+        env["GITHUB_REF"] = event["ref"] = "refs/heads/" + branch
+        request = notice.push_request(env, event, TODAY)
+        self.assertIsNotNone(request)
+        get, rows, current = history_mock("push", branch)
+        current["path"] = notice.WORKFLOW + "@" + branch
+        self.assertTrue(notice.history_admits(env, event, request, get))
+        current["path"] = notice.WORKFLOW + "@main"
+        self.assertFalse(notice.history_admits(env, event, request, get))
+        current["path"] = notice.WORKFLOW + "@" + branch
+        rows[0] = {**current, "head_branch": "another"}
+        self.assertFalse(notice.history_admits(env, event, request, get))
 
-    def test_dry_run_is_synthetic_not_release(self):
-        payload = notice.synthetic()
-        self.assertEqual(payload["allowed_mentions"], {"parse": []})
-        self.assertEqual(payload["embeds"][0]["fields"][0]["value"], "0")
-        self.assertIn("Dry-run example only", payload["embeds"][0]["description"])
+    def test_fixed_manual_owner_only_and_exact_style(self):
+        env, event = inputs("workflow_dispatch")
+        request = notice.manual_request(env, event, TODAY)
+        self.assertEqual(request["payload"], notice.synthetic())
+        self.assertEqual(request["payload"]["embeds"][0]["fields"][1]["value"], "0")
+        self.assertEqual(request["payload"]["embeds"][0]["fields"][0]["value"], "main")
+        env.update(DISCORD_GIT_LOG_COLOR="#C77B42", DISCORD_GIT_LOG_TITLE=notice.TITLE,
+                   DISCORD_GIT_LOG_FOOTER=notice.FOOTER)
+        self.assertIsNotNone(notice.manual_request(env, event, TODAY))
+        for key, value in (("GITHUB_ACTOR_ID", "999"), ("GITHUB_REF", "refs/heads/another"),
+                           ("DISCORD_GIT_LOG_ENABLED", "true"), ("DISCORD_GIT_LOG_TEST_ENABLED", ""),
+                           ("DISCORD_GIT_LOG_COLOR", "#112233"), ("GITHUB_RUN_ATTEMPT", "2")):
+            env, event = inputs("workflow_dispatch"); env[key] = value
+            self.assertIsNone(notice.manual_request(env, event, TODAY))
+        env, event = inputs("workflow_dispatch")
+        self.assertIsNone(notice.manual_request(env, event, TODAY+dt.timedelta(days=1)))
+        event["inputs"]["message"] = "unapproved"
+        self.assertIsNone(notice.manual_request(env, event, TODAY))
+
+
+
+
+    def test_unique_push_history_and_prior_attempt(self):
+        env, event = inputs(); request = self.approved()
+        get, rows, current = history_mock("push")
+        self.assertTrue(notice.history_admits(env, event, request, get))
+        current["path"] = notice.WORKFLOW + "@main"
+        self.assertTrue(notice.history_admits(env, event, request, get))
+        rows.append({**current, "id": 1001, "conclusion": "failure"})
+        self.assertFalse(notice.history_admits(env, event, request, get))
+        rows.pop()
+        current["run_attempt"] = 2
+        self.assertFalse(notice.history_admits(env, event, request, get))
+        self.assertFalse(notice.history_admits(env, event, request, Mock(side_effect=OSError())))
+
+    def test_separate_test_key_historical_failed_original_and_duplicate(self):
+        env, event = inputs("workflow_dispatch"); request = notice.manual_request(env, event, TODAY)
+        get, rows, current = history_mock("workflow_dispatch")
+        self.assertTrue(notice.history_admits(env, event, request, get))
+        rows.append({**current, "id": 1004, "conclusion": "failure"})
+        self.assertFalse(notice.history_admits(env, event, request, get))
+        rows.pop()
+        def incomplete(env, key):
+            result = get(env, key)
+            if "workflows/" in key:
+                result["total_count"] += 1
+            return result
+        self.assertFalse(notice.history_admits(env, event, request, incomplete))
+        current["path"] = notice.WORKFLOW + "@other"
+        self.assertFalse(notice.history_admits(env, event, request, get))
+
+    def test_preflight_webhook_target_mismatch_denied(self):
+        request = self.approved()
+        target = {"id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID, "guild_id": "1584946664811008014", "name": "SLRusted GitHub"}
+        get = Mock(return_value=target)
+        self.assertTrue(notice.target_matches(request, FAKE_WEBHOOK, get))
+        get.assert_called_once_with(FAKE_WEBHOOK)
+        for key, value in (("id", MESSAGE_ID), ("channel_id", MESSAGE_ID), ("guild_id", MESSAGE_ID), ("name", "other")):
+            self.assertFalse(notice.target_matches(request, FAKE_WEBHOOK, Mock(return_value={**target, key:value})))
+        self.assertFalse(notice.target_matches(request, FAKE_WEBHOOK, Mock(side_effect=OSError())))
 
     def reply(self):
         return {"id": MESSAGE_ID, "channel_id": notice.CHANNEL_ID, "webhook_id": WEBHOOK_ID,
@@ -147,35 +289,6 @@ class NoticeTests(unittest.TestCase):
         self.assertFalse(notice.deliver(self.approved(), FAKE_WEBHOOK, post=post, sleep=Mock()))
         post.assert_called_once()
 
-    def test_gate_digest_binds_text_date_target_and_environment(self):
-        env, event = inputs()
-        envelope = notice.plan(env, event, TIMESTAMP)
-        env.update(DISCORD_GIT_LOG_ENV_READY="true",
-                   DISCORD_GIT_LOG_GATE_TIMESTAMP=TIMESTAMP,
-                   DISCORD_GIT_LOG_GATE_DIGEST=notice.approval_digest(envelope))
-        self.assertEqual(notice.admitted_envelope(env, event), envelope)
-        for key, value in (("summary", "A different approved draft."), ("webhook_id", MESSAGE_ID),
-                           ("channel_id", MESSAGE_ID)):
-            changed = env.copy()
-            approval = json.loads(changed["DISCORD_GIT_LOG_APPROVAL"])
-            approval[key] = value
-            changed["DISCORD_GIT_LOG_APPROVAL"] = json.dumps(approval)
-            self.assertIsNone(notice.admitted_envelope(changed, event))
-        for key, value in (("DISCORD_GIT_LOG_GATE_TIMESTAMP", "2026-12-23T00:00:00+00:00"),
-                           ("DISCORD_GIT_LOG_GATE_DIGEST", "0" * 64),
-                           ("DISCORD_GIT_LOG_ENV_READY", "false")):
-            changed = env.copy(); changed[key] = value
-            self.assertIsNone(notice.admitted_envelope(changed, event))
-
-    def test_malformed_duplicate_and_missing_head_records(self):
-        for changes in ({"head_commit": None}, {"head_commit": {"id": HEAD, "message": "wrong"}},
-                        {"commits": [{"id": HEAD, "message": "x"}, {"id": HEAD, "message": "x"}]},
-                        {"commits": [{"id": "bad", "message": "x"}, {"id": HEAD, "message": "x"}]},
-                        {"commits": [{"id": "3"*40, "message": "x"}, {"id": "4"*40, "message": "x"}]}):
-            env, event = inputs()
-            event.update(changes)
-            self.assertIsNone(notice.plan(env, event, TIMESTAMP))
-
     def test_unconfirmed_reply_no_retry_and_no_success(self):
         variants = [b"", b"not-json", b"x" * (notice.MAX_REPLY + 1)]
         for field, value in (("id", "invalid"), ("channel_id", MESSAGE_ID), ("webhook_id", MESSAGE_ID),
@@ -195,74 +308,27 @@ class NoticeTests(unittest.TestCase):
             post.assert_called_once()
             sleep.assert_not_called()
 
-    def manual_inputs(self):
-        env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1",
-               "GITHUB_RUN_ID": "314159265", "GITHUB_REF": "refs/heads/verified-default",
-               "DISCORD_GIT_LOG_TEST_ENABLED": "true", "DISCORD_GIT_LOG_ENV_READY": "true"}
-        approval = {"run_id": env["GITHUB_RUN_ID"], "ref": env["GITHUB_REF"],
-                    "webhook_id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID,
-                    "payload_sha256": hashlib.sha256(notice.canonical(notice.synthetic())).hexdigest()}
-        env["DISCORD_GIT_LOG_TEST_APPROVAL"] = json.dumps(approval)
-        return env, {"inputs": {"mode": "live-test"}}
-
-    def test_manual_live_test_fixed_exact_owner_demo(self):
-        env, event = self.manual_inputs()
-        envelope = notice.approved_test_envelope(env, event)
-        self.assertEqual(envelope, {"webhook_id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID,
-                                    "payload": notice.synthetic()})
-        self.assertEqual(envelope["payload"]["allowed_mentions"], {"parse": []})
-        self.assertEqual(envelope["payload"]["embeds"][0]["fields"][0]["value"], "0")
-        self.assertEqual(envelope["payload"]["embeds"][0]["fields"][1]["value"], "2026-12-22")
-        self.assertEqual(envelope["payload"]["embeds"][0]["description"],
-                         "Dry-run example only. Internal validation is in progress; this is not a release announcement.")
-
-    def test_manual_test_mode_and_one_time_run_gate(self):
-        for key, value in (("GITHUB_EVENT_NAME", "push"), ("GITHUB_RUN_ATTEMPT", "2"),
-                           ("GITHUB_RUN_ID", "314159266"), ("GITHUB_REF", "refs/heads/other"),
-                           ("DISCORD_GIT_LOG_TEST_ENABLED", ""), ("DISCORD_GIT_LOG_ENV_READY", "false"),
-                           ("DISCORD_GIT_LOG_TEST_APPROVAL", "{}")):
-            env, event = self.manual_inputs()
-            env[key] = value
-            self.assertIsNone(notice.approved_test_envelope(env, event))
-        for mode in ("dry-run", "", "send-anything"):
-            env, event = self.manual_inputs()
-            event["inputs"]["mode"] = mode
-            self.assertIsNone(notice.approved_test_envelope(env, event))
-        env, event = self.manual_inputs()
-        event["inputs"]["message"] = "unapproved payload"
-        self.assertIsNone(notice.approved_test_envelope(env, event))
-
-    def test_manual_test_denies_automatic_gate_enabled(self):
-        for value in ("true", "TRUE", "True"):
-            env, event = self.manual_inputs()
-            env["DISCORD_GIT_LOG_ENABLED"] = value
-            self.assertIsNone(notice.approved_test_envelope(env, event))
-        env, event = self.manual_inputs()
-        env["DISCORD_GIT_LOG_ENABLED"] = "false"
-        self.assertIsNotNone(notice.approved_test_envelope(env, event))
-
-    def test_manual_test_approval_target_payload_and_no_arbitrary_text(self):
-        for key, value in (("payload_sha256", "0" * 64), ("channel_id", MESSAGE_ID),
-                           ("webhook_id", "not-an-id"), ("summary", "unapproved message")):
-            env, event = self.manual_inputs()
-            approval = json.loads(env["DISCORD_GIT_LOG_TEST_APPROVAL"])
-            approval[key] = value
-            env["DISCORD_GIT_LOG_TEST_APPROVAL"] = json.dumps(approval)
-            self.assertIsNone(notice.approved_test_envelope(env, event))
-
-    def test_manual_confirmed_response_mock_only(self):
-        env, event = self.manual_inputs()
-        envelope = notice.approved_test_envelope(env, event)
-        reply = {"id": MESSAGE_ID, "channel_id": notice.CHANNEL_ID, "content": "",
-                 "embeds": envelope["payload"]["embeds"]}
+    def test_discord_response_metadata_does_not_invalidate_exact_embed(self):
+        reply = self.reply()
+        reply["embeds"][0]["server_metadata"] = 1
+        reply.update(mentions=[], mention_roles=[], mention_everyone=False, attachments=[], components=[])
         post = Mock(return_value=(200, None, json.dumps(reply).encode()))
-        self.assertTrue(notice.deliver(envelope, FAKE_WEBHOOK, post=post, sleep=Mock()))
+        self.assertTrue(notice.deliver(self.approved(), FAKE_WEBHOOK, post=post))
         post.assert_called_once()
-        self.assertEqual(json.loads(post.call_args.args[1]), notice.synthetic())
-        reply["channel_id"] = MESSAGE_ID
-        post = Mock(return_value=(200, None, json.dumps(reply).encode()))
-        self.assertFalse(notice.deliver(envelope, FAKE_WEBHOOK, post=post, sleep=Mock()))
-        post.assert_called_once()
+        for field, value in (("mentions", [{"id": MESSAGE_ID}]), ("mention_roles", [MESSAGE_ID]),
+                             ("mention_everyone", True), ("mention_channels", [MESSAGE_ID]),
+                             ("attachments", [{"id": MESSAGE_ID}]), ("components", [{}])):
+            bad = copy.deepcopy(reply)
+            bad[field] = value
+            post = Mock(return_value=(200, None, json.dumps(bad).encode()))
+            self.assertFalse(notice.deliver(self.approved(), FAKE_WEBHOOK, post=post))
+            post.assert_called_once()
+        for field in ("url", "timestamp", "image", "thumbnail", "video", "audio", "provider", "author", "components"):
+            bad = copy.deepcopy(reply)
+            bad["embeds"][0][field] = "unexpected"
+            post = Mock(return_value=(200, None, json.dumps(bad).encode()))
+            self.assertFalse(notice.deliver(self.approved(), FAKE_WEBHOOK, post=post))
+            post.assert_called_once()
 
     def test_bad_webhook_or_exact_secret_text_never_sent(self):
         for url in ("", "http://discord.com/api/webhooks/123/a", "https://example.invalid/api/webhooks/123/a",

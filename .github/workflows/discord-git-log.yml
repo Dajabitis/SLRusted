@@ -1,23 +1,23 @@
 name: Discord development log
+run-name: ${{ github.event_name == 'push' && 'branch-push' || inputs.mode == 'live-test' && 'live-test-v13' || 'dry-run' }}
 
 on:
+  push:
+    branches: ["**"]
   workflow_dispatch:
     inputs:
       mode:
-        description: "Dry run or explicitly approved one-time live test"
+        description: "Dry run or separately authorized fixed live test"
         required: true
         default: dry-run
         type: choice
-        options:
-          - dry-run
-          - live-test
-  push:
+        options: [dry-run, live-test]
 
 permissions: {}
 
 jobs:
   dry-run:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'dry-run' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'dry-run' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -28,64 +28,50 @@ jobs:
       - run: python3 -B tools/discord_git_log/test_notice.py
       - run: python3 -B tools/discord_git_log/notice.py dry-run
 
-  gate:
-    if: ${{ github.event_name == 'push' && github.ref_type == 'branch' && github.run_attempt == 1 && vars.DISCORD_GIT_LOG_ENABLED == 'true' }}
+  push-notice:
+    if: ${{ github.event_name == 'push' && github.ref_type == 'branch' && github.event.deleted == false && github.run_attempt == 1 && vars.DISCORD_GIT_LOG_ENABLED == 'true' && vars.DISCORD_GIT_LOG_TEST_ENABLED != 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    outputs:
-      approved: ${{ steps.validate.outputs.approved }}
-      digest: ${{ steps.validate.outputs.digest }}
-      timestamp: ${{ steps.validate.outputs.timestamp }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - id: validate
-        env:
-          DISCORD_GIT_LOG_ENABLED: ${{ vars.DISCORD_GIT_LOG_ENABLED }}
-          DISCORD_GIT_LOG_ALLOWED_REFS: ${{ vars.DISCORD_GIT_LOG_ALLOWED_REFS }}
-          DISCORD_GIT_LOG_APPROVAL: ${{ vars.DISCORD_GIT_LOG_APPROVAL }}
-        run: python3 -B tools/discord_git_log/notice.py check
-
-  delivery:
-    needs: gate
-    if: ${{ needs.gate.outputs.approved == 'true' && github.run_attempt == 1 && vars.DISCORD_GIT_LOG_ENV_READY == 'true' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    environment: discord-public-log
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - env:
-          DISCORD_GIT_LOG_ENABLED: ${{ vars.DISCORD_GIT_LOG_ENABLED }}
-          DISCORD_GIT_LOG_ALLOWED_REFS: ${{ vars.DISCORD_GIT_LOG_ALLOWED_REFS }}
-          DISCORD_GIT_LOG_APPROVAL: ${{ vars.DISCORD_GIT_LOG_APPROVAL }}
-          DISCORD_GIT_LOG_ENV_READY: ${{ vars.DISCORD_GIT_LOG_ENV_READY }}
-          DISCORD_GIT_LOG_GATE_DIGEST: ${{ needs.gate.outputs.digest }}
-          DISCORD_GIT_LOG_GATE_TIMESTAMP: ${{ needs.gate.outputs.timestamp }}
-          DISCORD_GIT_LOG_WEBHOOK: ${{ secrets.DISCORD_GIT_LOG_WEBHOOK }}
-        run: python3 -B tools/discord_git_log/notice.py send
-
-  manual-live-test:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'live-test' && github.run_attempt == 1 && vars.DISCORD_GIT_LOG_ENABLED != 'true' && vars.DISCORD_GIT_LOG_TEST_ENABLED == 'true' && vars.DISCORD_GIT_LOG_ENV_READY == 'true' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    environment: discord-public-log
+      actions: read
     concurrency:
-      group: discord-git-log-live-test
+      group: discord-git-log-push-${{ github.ref }}-${{ github.sha }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - env:
+          GH_TOKEN: ${{ github.token }}
           DISCORD_GIT_LOG_ENABLED: ${{ vars.DISCORD_GIT_LOG_ENABLED }}
           DISCORD_GIT_LOG_TEST_ENABLED: ${{ vars.DISCORD_GIT_LOG_TEST_ENABLED }}
-          DISCORD_GIT_LOG_ENV_READY: ${{ vars.DISCORD_GIT_LOG_ENV_READY }}
-          DISCORD_GIT_LOG_TEST_APPROVAL: ${{ vars.DISCORD_GIT_LOG_TEST_APPROVAL }}
+          DISCORD_GIT_LOG_COLOR: ${{ vars.DISCORD_GIT_LOG_COLOR }}
+          DISCORD_GIT_LOG_TITLE: ${{ vars.DISCORD_GIT_LOG_TITLE }}
+          DISCORD_GIT_LOG_FOOTER: ${{ vars.DISCORD_GIT_LOG_FOOTER }}
+          DISCORD_GIT_LOG_WEBHOOK_ID: ${{ vars.DISCORD_GIT_LOG_WEBHOOK_ID }}
+          DISCORD_GIT_LOG_WEBHOOK: ${{ secrets.DISCORD_GIT_LOG_WEBHOOK }}
+        run: python3 -B tools/discord_git_log/notice.py push-notice
+
+  manual-live-test:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.mode == 'live-test' && github.event.repository.owner.type == 'User' && github.actor_id == format('{0}', github.event.repository.owner.id) && vars.DISCORD_GIT_LOG_TEST_ENABLED == 'true' && vars.DISCORD_GIT_LOG_ENABLED != 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: discord-git-log-live-test-v13
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_GIT_LOG_ENABLED: ${{ vars.DISCORD_GIT_LOG_ENABLED }}
+          DISCORD_GIT_LOG_TEST_ENABLED: ${{ vars.DISCORD_GIT_LOG_TEST_ENABLED }}
+          DISCORD_GIT_LOG_COLOR: ${{ vars.DISCORD_GIT_LOG_COLOR }}
+          DISCORD_GIT_LOG_TITLE: ${{ vars.DISCORD_GIT_LOG_TITLE }}
+          DISCORD_GIT_LOG_FOOTER: ${{ vars.DISCORD_GIT_LOG_FOOTER }}
+          DISCORD_GIT_LOG_WEBHOOK_ID: ${{ vars.DISCORD_GIT_LOG_WEBHOOK_ID }}
           DISCORD_GIT_LOG_WEBHOOK: ${{ secrets.DISCORD_GIT_LOG_WEBHOOK }}
         run: python3 -B tools/discord_git_log/notice.py manual-test
