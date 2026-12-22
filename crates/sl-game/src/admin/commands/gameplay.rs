@@ -3261,6 +3261,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pb2_roomtp_parser_uses_current_schema_ordinals() {
+        let schema = serde_json::from_value(serde_json::json!({
+            "messages": [],
+            "behaviours": [],
+            "writers": {},
+            "generated_writers": {},
+            "enums": [{
+                "name": "MapGeneration.RoomName",
+                "values": [
+                    {"name":"Hcz953","value":45},
+                    {"name":"SzGateA","value":46},
+                    {"name":"SzGateB","value":47},
+                    {"name":"SzCassie","value":48},
+                    {"name":"SzGarage","value":49}
+                ]
+            }]
+        }))
+        .unwrap();
+        for (name, id) in [
+            ("hcz953", 45),
+            ("SzGateA", 46),
+            ("sZgAtEb", 47),
+            ("SzCassie", 48),
+            ("SzGarage", 49),
+        ] {
+            assert_eq!(parse_room_name(&schema, name), Some(id));
+            assert_eq!(parse_room_name(&schema, &id.to_string()), Some(id));
+        }
+        assert_eq!(parse_room_name(&schema, "other"), None);
+    }
+
+    #[test]
     fn pb1_roomtp_parser_uses_schema_names_and_keeps_legacy_tokens() {
         let schema = serde_json::from_value(serde_json::json!({
             "messages": [],
