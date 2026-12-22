@@ -404,7 +404,7 @@ fn game_tables_paths() -> (PathBuf, PathBuf) {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     (
         manifest_dir.join("../../slforge/SLForge.SDK/GameTables.g.cs"),
-        manifest_dir.join("../slforge-inprocess/src/abi_fingerprint.rs"),
+        manifest_dir.join("../slforge-host/src/abi_fingerprint.rs"),
     )
 }
 

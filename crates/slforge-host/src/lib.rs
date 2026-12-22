@@ -1,5 +1,6 @@
 //! Native support for the SLForge managed host.
 
+pub mod abi_fingerprint;
 pub mod callbacks;
 pub mod cost;
 pub mod game;

@@ -212,7 +212,7 @@ impl Runtime {
     }
 }
 
-pub mod abi_fingerprint;
+pub use slforge_host::abi_fingerprint;
 pub use slforge_host::{cost, resources};
 pub use slforge_host::hostfxr::load_trusted_component;
 use slforge_host::hostfxr::managed_loader;
