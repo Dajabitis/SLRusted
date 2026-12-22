@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SLForge.SDK">
+      <HintPath>$(BeforeCustomEffectSdkAssembly)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequirePinnedBeforeCustomEffectSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(BeforeCustomEffectSdkAssembly)' == '' or !Exists('$(BeforeCustomEffectSdkAssembly)')"
+           Text="BeforeCustomEffectSdkAssembly must be the exact private BeforeCustomEffect candidate SDK." />
+  </Target>
+</Project>

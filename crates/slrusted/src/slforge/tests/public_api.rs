@@ -28,17 +28,109 @@ struct Harness {
     now: f64,
 }
 
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod greenfield_healed_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod before_damage_optin;
+
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod owner_work_phase;
+mod command_queue_fixture;
 mod cosmetic_fixture;
 mod light_fixture;
 mod marker_fixture;
 mod medical_pulse_fixture;
 mod medkit_refill_fixture;
 mod nvd_ads_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod jailbird_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod microhid_named_fixture;
 mod outcome_event_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod pickup_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod drop_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod escape_reclaim_boot;
 mod player_view_fixture;
+mod spectating_named_fixture;
+#[cfg(feature = "greenfield-game-interop")]
+mod greenfield_view_fixture;
+mod landline_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod facility_prop_installed_case;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod admin_toy_interacted_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod audio_log_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod cassie_radio_installed_case;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod cassie_queue_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod radio_toggled_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod map_reads_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod scoped_game_reads_fixture;
+mod connection_closed_named_boot;
+mod connection_opened_named_boot;
 mod scene_fixture;
 mod scp914_outcome_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod scp049_resurrection_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod scp914_outcome_named_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod scp914_post_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod item_lifecycle_post_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod connection_opening_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod before_custom_effect_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod before_role_change_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod stock_effect_named_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod custom_effect_post_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod custom_effect_tick_named_oracle;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod pocket_post_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod inventory_state_post_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod warhead_post_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod intercom_post_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod handcuff_post_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod tesla_shocked_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod decontamination_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod session_observations_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod round_observations_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod player_transitions_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod item_use_completed_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod voice_observations_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod firearm_fire_named_fixture;
 mod waiting_for_players_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod wave_spawned_named_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod throw_grenade_named_fixture;
+
+mod player_outcome_post_boot;
 
 impl Harness {
     fn new() -> Self {
@@ -57,6 +149,11 @@ impl Harness {
     }
 
     fn with_map_options(toys: bool) -> (Self, u32) {
+        Self::with_game_config(toys, Default::default())
+    }
+
+    fn with_game_config(toys: bool, mut session_config: sl_game::session::SessionConfig) -> (Self, u32) {
+        session_config.late_join_time = 60.0;
         let data = std::env::var_os("SLRUSTED_TEST_DATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
@@ -89,10 +186,7 @@ impl Harness {
         let mut players = Players::new(factory, "offline".into());
         players.spawn_host(&mut world, &mut server, 0.0).unwrap();
         let mut session = Session::new(
-            sl_game::session::SessionConfig {
-                late_join_time: 60.0,
-                ..Default::default()
-            },
+            session_config,
             schema.clone(),
             RoleSpawnpoints::new(&roles, &facility, &mut rand::thread_rng()),
             Default::default(),
@@ -154,8 +248,10 @@ impl Harness {
             dependencies: vec![],
             configs: root.join("configs"),
             data: root.join("data"),
+            embedded_root: None,
         };
         let settings = SlForgeSettings {
+
             enabled: true,
             mode: Default::default(),
             host: std::env::var_os("SLFORGE_GAMEPLAY_HOST")
@@ -374,11 +470,15 @@ impl Harness {
     }
 
     fn command(&mut self, sender: Sender, query: &str) -> String {
+        self.command_with_permissions(sender, query, 0)
+    }
+
+    fn command_with_permissions(&mut self, sender: Sender, query: &str, permissions: u64) -> String {
         // Deliberately use the real two-phase permission check, not an execute-only bus event.
         let mut roles = ServerRoles::default();
         roles.on_player_added(PLAYER);
         let player = roles.get_mut(PLAYER).unwrap();
-        player.permissions = 0;
+        player.permissions = permissions;
         player.remote_admin = true;
         let mut ctx = Ctx {
             handlers: &Handlers::new(),
@@ -710,3 +810,6 @@ fn managed_public_api_round_trip() {
     f.runtime.shutdown();
     println!("SLFORGE_DX_MANAGED_VERIFIED=6");
 }
+
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod operator_unload_boot;

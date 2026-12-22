@@ -1,7 +1,7 @@
 //! A typed light leaf over the existing owner-command and private world paths.
 use super::{GameApiContext, resolve_player_v1, with_player_api};
 use sl_game::admin_toys::PointLightSpec;
-use slforge_inprocess::production::{
+use slforge_host::game::{
     Handle, PointLightHandleV1, PointLightStateV1, PrivatePointLightApiV1,
 };
 

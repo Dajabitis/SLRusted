@@ -1511,3 +1511,90 @@ fn scp914_fine_turns_a_dropped_flashlight_into_a_radio() {
     );
     assert_output_position(views[0].position, f.station().output_position);
 }
+
+/// Positive native ground truth for the private scalar transport: genuine Session
+/// interaction, synchronous observation at the FIFO drain, no simulated bus dispatch.
+#[test]
+#[ignore = "requires pinned extracted SCP-914 assets"]
+fn scp914_post_stock_trajectory_matches_phase_and_actor() {
+    fn drain(f: &mut Fixture, observed: &Arc<std::sync::Mutex<Vec<String>>>, phase: &str,
+             expected: &[String]) {
+        f.session.drain_world_events(&mut f.server, &f.players);
+        let rows = std::mem::take(&mut *observed.lock().unwrap());
+        assert_eq!(rows.as_slice(), expected, "{phase}");
+        println!("SCALAR_NATIVE_PHASE {phase}");
+        for row in rows {
+            println!("SCALAR_NATIVE {row}");
+        }
+    }
+
+    let mut f = Fixture::new(false).expect("pinned stock SCP-914 assets");
+    f.register_doors();
+    let doors = f.station().doors.clone();
+    let actor = f.players.get(OWNER).expect("actual owner");
+    let actor = format!("{OWNER};{};{};{}", actor.net_id, actor.player_id,
+        f.session.plugin_player_incarnation(OWNER));
+    let observed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    macro_rules! watch {
+        ($event:ident, $id:literal, $($field:ident),+) => {{
+            let observed = observed.clone();
+            f.server.plugin_events().subscribe(move |row: &mut sl_plugin_api::$event| {
+                let mut value = format!("{};{};{};{};{}", $id, row.connection_id, row.net_id,
+                    row.player_id, row.player_incarnation);
+                $( value.push_str(&format!(";{}", row.$field)); )+
+                observed.lock().unwrap().push(value);
+            }).unwrap()
+        }};
+    }
+    let subscriptions = [
+        watch!(Scp914KnobChanged, 64, previous, current),
+        watch!(Scp914Activated, 48, setting),
+        watch!(Scp914CycleCompleted, 68, setting, mode),
+    ];
+    let config = Config { mode: mode::DROPPED, ..f.config };
+    f.session.scp914.as_mut().unwrap().controller =
+        crate::scp914::Controller::new(config, knob::ROUGH, true).unwrap();
+    let intake = f.station().intake_position;
+    let input = f.pickup(item::MEDKIT, intake, false);
+    f.stand_at(interact::CHANGE_MODE);
+    assert!(f.interact(interact::CHANGE_MODE));
+    assert!(f.interact(interact::CHANGE_MODE)); // cooldown: wire interaction accepted, no second fact
+    assert_eq!(f.station().controller.setting(), knob::COARSE);
+    drain(&mut f, &observed, "knob", &[format!("64;{actor};0;1")]);
+    let cooldown = f.config.knob_change_cooldown + 0.05;
+    f.session.update_scp914(&f.players, &mut f.world, &mut f.server, &mut f.doors, cooldown, cooldown);
+    f.stand_at(interact::ACTIVATE);
+    assert!(f.interact(interact::ACTIVATE));
+    assert!(f.interact(interact::ACTIVATE));
+    drain(&mut f, &observed, "accepted-key", &[format!("48;{actor};1")]);
+    let close = f.config.door_close_time;
+    let upgrade = f.config.item_upgrade_time;
+    let reopen = f.config.door_open_time;
+    let end = f.config.total_sequence_time;
+    assert!(close < upgrade && upgrade < reopen && reopen < end);
+    f.run_cycle(upgrade - 0.05);
+    assert!(f.world.get(input).is_some());
+    drain(&mut f, &observed, "before-upgrade", &[]);
+    f.run_cycle(upgrade + 0.05);
+    assert!(f.world.get(input).is_none());
+    let views = f.session.searches.pickup_views(&f.world);
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].item_type, item::PAINKILLERS);
+    assert_output_position(views[0].position, f.station().output_position);
+    assert!(doors.iter().all(|id| f.doors.target_states(&f.world, *id).iter().all(|open| !open)));
+    drain(&mut f, &observed, "upgrade-before-reopen", &[format!("68;{actor};1;1")]);
+    f.run_cycle(end + 0.2);
+    drain(&mut f, &observed, "reopen-no-repeat", &[]);
+    assert!(f.interact(interact::ACTIVATE));
+    drain(&mut f, &observed, "second-key", &[format!("48;{actor};1")]);
+    let net = f.players.get(OWNER).unwrap().net_id;
+    f.session.on_disconnected(OWNER, Some(net));
+    f.players.on_disconnected(&mut f.world, &mut f.server, OWNER, 2.0);
+    f.run_cycle(upgrade + 0.05);
+    drain(&mut f, &observed, "departed-before-upgrade", &["68;-1;0;0;0;1;1".to_string()]);
+    f.run_cycle(end + 0.2);
+    drain(&mut f, &observed, "final-no-repeat", &[]);
+    for id in subscriptions {
+        f.server.plugin_events().unsubscribe(id);
+    }
+}

@@ -3,3 +3,11 @@ tools/release/assets/*.service text eol=lf
 tools/release/assets/*.cmd text eol=crlf
 tools/cargo-proof.py text eol=lf
 tools/test_cargo_proof.py text eol=lf
+crates/slrusted/src/slforge/greenfield/wire.rs text eol=lf
+crates/slrusted/src/slforge/greenfield/provider.rs text eol=lf
+crates/slrusted/src/slforge/greenfield/notification_routes.rs text eol=lf
+slforge/greenfield/SLForge.Host.Game/Interop/Wire.g.cs text eol=lf
+slforge/greenfield/SLForge.Host.Game/Interop/EventProvider.g.cs text eol=lf
+crates/slrusted/src/slforge/greenfield/command_wire.rs text eol=lf
+slforge/greenfield/SLForge.Host.Game/Interop/Commands.g.cs text eol=lf
+docs/proposals/*.patch text eol=lf whitespace=-blank-at-eol

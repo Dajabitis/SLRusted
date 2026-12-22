@@ -1,0 +1,16 @@
+diff --git a/experiments/greenfield-wire/wire.json b/experiments/greenfield-wire/wire.json
+--- a/experiments/greenfield-wire/wire.json
++++ b/experiments/greenfield-wire/wire.json
+@@ -1,3 +1,3 @@
+ {
+-  "major": 1,
++  "major": 2,
+   "statuses": {
+@@ -29,5 +29,6 @@
+       ["u16", "serial"],
+       ["u8", "aimed"],
+-      ["u8", "reserved"]
++      ["u8", "reserved"],
++      ["u32", "transition_sequence"]
+     ],
+     "EntityHandle": [

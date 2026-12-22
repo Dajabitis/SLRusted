@@ -1,0 +1,7 @@
+{
+  "schema/schema.json": "07f8d82b084e9a84fae4d08c60473715ff00b0fb885cefa1880ba0b0bff92eff",
+  "world/identities.json": "2ce6546ace20bca2e183f24ecd4fae0130ae9563d050dcd136e99bfd672db9c5",
+  "world/mapgen.json": "0e71cb2351fca1732bc044b50f1699fec59e8452468b519f7e6c2589b7a43cc7",
+  "world/roles.json": "b84eff64ef8cb479c256ed6bf9a0cf16e24e720860108653585d9b783f82add2",
+  "world/items.json": "184c24d380aca04adec15a1860c9de0e9899bdf4d21f3963850e9d4a977f8218"
+}

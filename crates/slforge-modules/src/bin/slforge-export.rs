@@ -37,7 +37,7 @@ macro_rules! game_records {
         ];
     };
 }
-include!("../../../slforge-inprocess/src/abi_records.rs");
+include!("../../../slforge-host/src/abi_records.rs");
 
 macro_rules! game_tables {
     ($($name:ident { $(pub $field:ident: $ty:ty,)* })*) => {
@@ -56,7 +56,7 @@ macro_rules! game_tables {
         ];
     };
 }
-include!("../../../slforge-inprocess/src/abi_tables.rs");
+include!("../../../slforge-host/src/abi_tables.rs");
 
 /// C# member names for one Rust field, mirroring emit_field's array
 /// expansion. Returns (member name, byte delta from the field offset).
@@ -255,7 +255,7 @@ fn game_bindings() -> String {
             )*
         }};
     }
-    include!("../../../slforge-inprocess/src/abi_records.rs");
+    include!("../../../slforge-host/src/abi_records.rs");
     code.push_str("}\n\nnamespace SLForge.SDK.Native\n{\n");
     macro_rules! game_records {
         ($($name:ident { $(pub $field:ident: $ty:ty,)* })*) => {{
@@ -269,7 +269,7 @@ fn game_bindings() -> String {
             )*
         }};
     }
-    include!("../../../slforge-inprocess/src/abi_records.rs");
+    include!("../../../slforge-host/src/abi_records.rs");
     macro_rules! game_tables {
         ($($name:ident { $(pub $field:ident: unsafe extern "C" fn($($arg:ty),*) -> $ret:ty,)* })*) => {{
             $(
@@ -283,7 +283,7 @@ fn game_bindings() -> String {
             )*
         }};
     }
-    include!("../../../slforge-inprocess/src/abi_tables.rs");
+    include!("../../../slforge-host/src/abi_tables.rs");
     code.push_str("}\n");
 
     // Generated layout verification + contract identity. Sizes, alignments
@@ -394,7 +394,7 @@ fn managed_game_tables_match_host() {
         "regenerate with slforge-export --game-tables"
     );
     assert_eq!(
-        include_str!("../../../slforge-inprocess/src/abi_fingerprint.rs").replace("\r\n", "\n"),
+        include_str!("../../../slforge-host/src/abi_fingerprint.rs").replace("\r\n", "\n"),
         fingerprint_file(),
         "regenerate with slforge-export --game-tables"
     );
@@ -404,7 +404,7 @@ fn game_tables_paths() -> (PathBuf, PathBuf) {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     (
         manifest_dir.join("../../slforge/SLForge.SDK/GameTables.g.cs"),
-        manifest_dir.join("../slforge-inprocess/src/abi_fingerprint.rs"),
+        manifest_dir.join("../slforge-host/src/abi_fingerprint.rs"),
     )
 }
 

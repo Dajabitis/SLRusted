@@ -565,6 +565,14 @@ impl State {
         }
     }
 
+    pub(super) fn set_plugin_magazine(&mut self, template: &Template, serial: u16, ammo: i32) -> Option<Effect> {
+        if !self.magazine_inserted() {
+            return None;
+        }
+        self.set_magazine_ammo(ammo);
+        Some(template.magazine_sync(serial, self))
+    }
+
     pub fn resync(&self, tmpl: &Template, serial: u16, out: &mut Vec<Effect>) {
         out.push(tmpl.magazine_sync(serial, self));
         out.push(tmpl.action_sync(self));

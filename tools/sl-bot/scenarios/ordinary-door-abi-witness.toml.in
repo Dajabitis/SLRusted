@@ -1,0 +1,34 @@
+name = "ordinary-door-abi-witness"
+seed = 12345
+timeout = 80
+
+[server]
+slots = 4
+settings = """
+[slforge]
+enabled = true
+mode = "managed-only"
+host = "@HOST@"
+nethost = "@NETHOST@"
+plugins = "@PLUGINS@"
+"""
+
+[[steps]]
+do = "join"
+bot = 0
+nick = "DoorWitness"
+
+[[steps]]
+do = "console"
+line = "forcestart"
+
+[[steps]]
+do = "wait_role"
+bot = 0
+role = "ClassD"
+timeout = 30
+
+[[steps]]
+do = "ordinary_door_witness"
+bot = 0
+timeout = 15

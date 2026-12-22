@@ -9,7 +9,7 @@ public sealed class Scp914OutcomeProbe : Plugin
 
     public override void OnEnabled()
     {
-        subscription = Events.Scp914ItemOutcome(value =>
+        subscription = Events.Scp.Scp914ItemOutcome(value =>
         {
             // Intentionally format after the unmanaged callback has returned.
             if (!TryPostToOwner(() => Record(value)))

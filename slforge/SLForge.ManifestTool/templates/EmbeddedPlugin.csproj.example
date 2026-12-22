@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <SLForgeEmbedPluginManifest>true</SLForgeEmbedPluginManifest>
+    <SLForgePluginId>example.hello</SLForgePluginId>
+    <SLForgePluginEntryType>Example.HelloPlugin</SLForgePluginEntryType>
+  </PropertyGroup>
+  <!-- Reference the admitted SDK as usual. Import separately installed embedded tooling. -->
+  <Import Project="$(SLForgeInstalledTargets)/SLForge.EmbeddedManifest.targets" />
+</Project>

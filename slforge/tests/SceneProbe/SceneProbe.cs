@@ -95,6 +95,13 @@ public sealed class SceneProbe : Plugin
     public override void OnEnabled()
     {
         Patches.Damage.Prefix("scene-probe:damage", static args => DamagePrefix.Continue(args.Amount + 2.0f));
+        Events.Server.RoundRestarted(args =>
+        {
+            Reject(() => _ = retained!.Position, "stale_epoch");
+            Require(Trace.Count(s => s == "retired") == 1, "Previous round not retired exactly once");
+            retained = SceneObject.Create("Fresh round").Transform;
+            File.AppendAllText(LogPath, "restart\n");
+        });
         OnServerReady(Run);
         Commands.Register("scene-probe-queue-timer", _ =>
         {
@@ -180,14 +187,6 @@ public sealed class SceneProbe : Plugin
         retained = root.Transform;
         if (first) retainedEmber = StationaryStickyEmber.Place(anchor + 2f * Vector3.UnitY).Transform;
         File.AppendAllText(LogPath, "verified\n");
-    }
-
-    public override void OnRoundRestarted(RoundRestartedEvent args)
-    {
-        Reject(() => _ = retained!.Position, "stale_epoch");
-        Require(Trace.Count(s => s == "retired") == 1, "Previous round not retired exactly once");
-        retained = SceneObject.Create("Fresh round").Transform;
-        File.AppendAllText(LogPath, "restart\n");
     }
 
     public override void OnDisabled()

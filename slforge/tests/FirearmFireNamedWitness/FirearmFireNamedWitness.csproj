@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SLForge.SDK" HintPath="$(SLForgeSdkPath)" Private="false" />
+  </ItemGroup>
+  <Target Name="RequirePinnedSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(SLForgeSdkPath)' == '' Or !Exists('$(SLForgeSdkPath)')"
+           Text="Supply the pinned SDK DLL through SLForgeSdkPath." />
+  </Target>
+</Project>

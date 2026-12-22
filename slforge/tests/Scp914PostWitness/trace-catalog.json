@@ -1,0 +1,84 @@
+{
+  "routes": {
+    "48": "scp914_activated",
+    "64": "scp914_knob_changed",
+    "68": "scp914_cycle_completed"
+  },
+  "phases": [
+    [
+      "knob",
+      [
+        [
+          64,
+          "owner",
+          [
+            0,
+            1
+          ]
+        ]
+      ]
+    ],
+    [
+      "accepted-key",
+      [
+        [
+          48,
+          "owner",
+          [
+            1
+          ]
+        ]
+      ]
+    ],
+    [
+      "before-upgrade",
+      []
+    ],
+    [
+      "upgrade-before-reopen",
+      [
+        [
+          68,
+          "owner",
+          [
+            1,
+            1
+          ]
+        ]
+      ]
+    ],
+    [
+      "reopen-no-repeat",
+      []
+    ],
+    [
+      "second-key",
+      [
+        [
+          48,
+          "owner",
+          [
+            1
+          ]
+        ]
+      ]
+    ],
+    [
+      "departed-before-upgrade",
+      [
+        [
+          68,
+          "none",
+          [
+            1,
+            1
+          ]
+        ]
+      ]
+    ],
+    [
+      "final-no-repeat",
+      []
+    ]
+  ]
+}

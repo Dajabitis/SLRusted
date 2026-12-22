@@ -1,0 +1,1 @@
+{"id": "witness.local.cassie-queue-named", "apiVersion": 2, "dependencies": [], "entryAssembly": "CassieQueueNamedWitness.dll", "entryType": "CassieQueueIdleProbe"}

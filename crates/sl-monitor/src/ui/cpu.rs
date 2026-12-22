@@ -9,8 +9,7 @@ use ratatui::widgets::Paragraph;
 use crate::app::App;
 use crate::model::{NA, block_bar, fmt_bytes, fmt_count, fmt_ns, fmt_percent};
 use crate::ui::widgets::{
-    CYAN, DIM, GREEN, MAGENTA, TEXT, YELLOW, core_line, kv, kv_colored, memory_color, panel,
-    usage_color,
+    CYAN, DIM, GREEN, MAGENTA, TEXT, YELLOW, core_line, kv, kv_colored, panel, usage_color,
 };
 
 pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -161,20 +160,14 @@ fn render_cores(frame: &mut Frame, area: Rect, app: &mut App) {
 fn render_process(frame: &mut Frame, area: Rect, app: &App) {
     let snapshot = app.snapshot();
     let cpu = snapshot.overview.cpu.as_ref();
-    let process = cpu.and_then(|cpu| cpu.process_percent).or_else(|| {
-        app.local
-            .process
-            .as_ref()
-            .map(|process| process.cpu_percent)
-            .filter(|value| value.is_finite())
-    });
+    let process = cpu.and_then(|cpu| cpu.process_percent);
     let owner = cpu.and_then(|cpu| cpu.owner_percent);
     let wait = cpu.and_then(|cpu| cpu.owner_wait_percent);
     let rss = snapshot
         .memory
         .as_ref()
         .and_then(|memory| memory.rss_bytes.or(memory.working_set_bytes))
-        .or_else(|| app.local.process.as_ref().map(|process| process.rss_bytes));
+        .or_else(|| snapshot.overview.memory.as_ref().and_then(|memory| memory.rss_bytes));
     let mut lines = vec![
         kv("network CPU", fmt_percent(app.derived.network_cpu_percent)),
         kv(
@@ -225,7 +218,7 @@ fn render_process(frame: &mut Frame, area: Rect, app: &App) {
         kv_colored(
             "RSS",
             fmt_bytes(rss),
-            memory_color(rss.unwrap_or(0), app.local.total_memory_bytes),
+            rss.map_or(DIM, |_| TEXT),
         ),
         kv(
             "owner CPU total",

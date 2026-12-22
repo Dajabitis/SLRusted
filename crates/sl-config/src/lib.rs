@@ -597,7 +597,7 @@ impl Default for SlForgeSettings {
         Self {
             enabled: false,
             mode: slforge::Mode::default(),
-            host: "slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll".into(),
+            host: "slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll".into(),
             nethost: if cfg!(windows) {
                 "nethost.dll"
             } else {
@@ -1119,7 +1119,7 @@ impl Config {
             text.push_str(line);
             text.push('\n');
         }
-        text.push_str("\n# [slforge]\n# enabled = false\n# mode = \"hybrid\" # core-only, rust-only, managed-only, hybrid\n# host = \"slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll\"\n# nethost = \"nethost.dll\"\n# plugins = \"plugins\"\n");
+        text.push_str("\n# [slforge]\n# enabled = false\n# mode = \"hybrid\" # core-only, rust-only, managed-only, hybrid\n# host = \"slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll\"\n# nethost = \"nethost.dll\"\n# plugins = \"plugins\"\n");
         text
     }
 

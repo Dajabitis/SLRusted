@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>$(FixtureAssemblyName)</AssemblyName>
+    <SLForgePluginId>$(FixturePluginId)</SLForgePluginId>
+    <SLForgePluginEntryType>SLForge.TestFixtures.MixedProbe</SLForgePluginEntryType>
+    <SLForgeEmbedPluginManifest Condition="'$(FixtureLegacy)' != 'true'">true</SLForgeEmbedPluginManifest>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(FixtureContractPath)' != ''">
+    <DefineConstants>$(DefineConstants);FIXTURE_PRIVATE_CONTRACT</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="MixedProbe.cs" />
+    <Reference Include="SLForge.SDK" HintPath="$(FixtureSdkPath)" Private="false" />
+    <SLForgePluginDependency Include="$(FixtureDependsOn)" Condition="'$(FixtureDependsOn)' != ''" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(FixtureContractPath)' != ''">
+    <Reference Include="MixedDependencyFacade" HintPath="$(FixtureContractPath)" Private="false" />
+  </ItemGroup>
+  <Target Name="RequirePinnedFixtureInputs" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(FixtureAssemblyName)' == '' or '$(FixturePluginId)' == '' or !Exists('$(FixtureSdkPath)')"
+           Text="Supply the isolated fixture package inputs, including the admitted SDK file." />
+    <Error Condition="'$(FixtureContractPath)' != '' and !Exists('$(FixtureContractPath)')"
+           Text="Admit the exact private reference assembly before generating the fixture." />
+  </Target>
+  <Import Project="$(FixtureEmbeddedTargets)" Condition="'$(FixtureLegacy)' != 'true'" />
+</Project>

@@ -1,0 +1,1054 @@
+{
+  "major": 1,
+  "statuses": {
+    "NotificationStatus": {
+      "Ok": 0,
+      "InvalidInput": 1,
+      "HostError": 2
+    },
+    "DecisionStatus": {
+      "Ok": 0,
+      "InvalidInput": 1,
+      "HostError": 2
+    },
+    "ReadStatus": {
+      "Ok": 0,
+      "ContextRejected": 1,
+      "Unavailable": 2,
+      "InvalidArgument": 3,
+      "BufferTooSmall": 4,
+      "HostError": 5
+    },
+    "InterestStatus": {
+      "Ok": 0,
+      "UnknownOwner": 1,
+      "InvalidArgument": 3
+    }
+  },
+  "records": {
+    "BeforeRoleChangeProposal": [["i32","new_role"],["u32","spawn_flags"],["i32","cancelled"]],
+    "CustomEffectProposal": [["f32","intensity"],["f32","duration"],["f32","heal_per_sec"],["i32","cancelled"]],
+    "ConnectionOpeningInput": [["i32", "connection_id"]],
+    "ConnectionOpeningProposal": [["i32", "cancelled"]],
+    "ItemPickedUp": [
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "serial"
+      ],
+      [
+        "i32",
+        "item_type"
+      ],
+      [
+        "u32",
+        "pickup_net_id"
+      ],
+      [
+        "u32",
+        "previous_serial"
+      ],
+      [
+        "i32",
+        "previous_type"
+      ],
+      [
+        "i32",
+        "source"
+      ],
+      [
+        "i32",
+        "from_locker"
+      ],
+      [
+        "i32",
+        "reason"
+      ],
+      [
+        "i32",
+        "cause"
+      ]
+    ],
+    "FirearmAdsChanged": [
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "i32",
+        "connection"
+      ],
+      [
+        "u32",
+        "net"
+      ],
+      [
+        "i32",
+        "player"
+      ],
+      [
+        "i32",
+        "item_type"
+      ],
+      [
+        "u16",
+        "serial"
+      ],
+      [
+        "u8",
+        "aimed"
+      ],
+      [
+        "u8",
+        "reserved"
+      ]
+    ],
+    "PlayerHealed": [
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "f32",
+        "amount"
+      ],
+      [
+        "f32",
+        "health_after"
+      ]
+    ],
+    "BeforeDamageInput": [
+      [
+        "u64",
+        "victim_incarnation"
+      ],
+      [
+        "u64",
+        "attacker_incarnation"
+      ],
+      [
+        "i32",
+        "victim"
+      ],
+      [
+        "u32",
+        "victim_net_id"
+      ],
+      [
+        "i32",
+        "victim_player_id"
+      ],
+      [
+        "i32",
+        "attacker"
+      ],
+      [
+        "u32",
+        "attacker_net_id"
+      ],
+      [
+        "i32",
+        "attacker_player_id"
+      ],
+      [
+        "i32",
+        "has_attacker"
+      ],
+      [
+        "i32",
+        "kind_tag"
+      ],
+      [
+        "i32",
+        "translation"
+      ],
+      [
+        "i32",
+        "victim_role"
+      ],
+      [
+        "i32",
+        "victim_is_scp"
+      ],
+      [
+        "i32",
+        "victim_god_mode"
+      ]
+    ],
+    "BeforeDamageProposal": [
+      [
+        "f64",
+        "damage"
+      ],
+      [
+        "i32",
+        "cancelled"
+      ]
+    ],
+    "ItemDropped": [
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "serial"
+      ],
+      [
+        "i32",
+        "item_type"
+      ],
+      [
+        "u32",
+        "pickup_net_id"
+      ],
+      [
+        "i32",
+        "reason"
+      ]
+    ],
+    "GeneratorStarted": [
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "generator_net_id"
+      ]
+    ],
+    "GeneratorEngaged": [
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "generator_net_id"
+      ]
+    ],
+    "GeneratorUnlocked": [
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "generator_net_id"
+      ]
+    ],
+    "GeneratorDoorToggled": [
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "generator_net_id"
+      ],
+      [
+        "i32",
+        "opened"
+      ]
+    ],
+    "GeneratorActivationStopped": [
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "generator_net_id"
+      ],
+      [
+        "i32",
+        "via_cancel_button"
+      ]
+    ],
+    "DoorInteracted": [
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "door_net_id"
+      ],
+      [
+        "i32",
+        "collider_id"
+      ],
+      [
+        "i32",
+        "opened"
+      ]
+    ],
+    "ElevatorUsed": [
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "elevator_net_id"
+      ],
+      [
+        "i32",
+        "collider_id"
+      ]
+    ],
+    "LockerToggled": [
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "locker_net_id"
+      ],
+      [
+        "u32",
+        "chamber"
+      ],
+      [
+        "i32",
+        "collider_id"
+      ],
+      [
+        "i32",
+        "opened"
+      ]
+    ],
+    "Scp914Activated": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["i32","setting"]],
+    "Scp914KnobChanged": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["i32","previous"],["i32","current"]],
+    "Scp914CycleCompleted": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["i32","setting"],["i32","mode"]],
+    "ItemSelectedPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["u32","previous_serial"],["i32","previous_type"]],
+    "ItemRemovedPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["i32","cause"],["u32","reserved_tail"]],
+    "AttachmentChangedPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["u32","old_code"],["u32","new_code"]],
+    "CustomEffectPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u64","instance_generation"],["f32","intensity"],["f32","remaining"],["i32","cause"],["u32","type_bytes"]],
+    "ItemUseCompletedV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["u64","instance_generation"],["u64","type_generation"],["u32","type_bytes"],["u32","state_bytes"]],
+    "ItemUsePostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"]],
+    "ReloadPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["i32","unloading"],["u32","reserved_tail"]],
+    "PlayerIdentityV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"]],
+    "VoiceChannelChangedPostV1": [["PlayerIdentityV1","actor"],["i32","channel"],["u32","reserved_tail"]],
+    "MuteFlagsChangedPostV1": [["PlayerIdentityV1","actor"],["i32","flags"],["u32","reserved_tail"]],
+    "ShotFiredPostV1": [["PlayerIdentityV1","actor"],["u32","serial"],["i32","item_type"],["i32","ammo_type"],["i32","bullets"]],
+    "DryFiredPostV1": [["PlayerIdentityV1","actor"],["u32","serial"],["i32","item_type"],["u32","reserved_tail"]],
+    "ThrowableThrownPostV1": [["PlayerIdentityV1","actor"],["u32","serial"],["i32","item_type"],["u32","projectile_net_id"],["i32","full"],["i32","cooked"],["u32","reserved_tail"]],
+    "GrenadeExplodedPostV1": [["PlayerIdentityV1","attacker"],["f32","position_x"],["f32","position_y"],["f32","position_z"],["u32","reserved_tail"]],
+    "LandlineUsedPostV1": [["PlayerIdentityV1","actor"],["u32","phone_net_id"],["i32","state"]],
+    "SpectatingTargetChangedPostV1": [["PlayerIdentityV1","observer"],["u32","previous_target_net_id"],["u32","new_target_net_id"],["i32","new_target_connection_id"],["i32","new_target_player_id"],["u64","new_target_incarnation"],["i32","previous_target_connection_id"],["i32","previous_target_player_id"],["u64","previous_target_incarnation"]],
+    "CassieAnnouncementQueuedPostV1": [["u32","content_bytes"],["i32","background"],["i32","subtitles_mode"],["f32","priority"]],
+    "AdminToyInteractedPostV1": [["PlayerIdentityV1","actor"],["u32","toy_net_id"],["i32","collider_id"],["i32","permitted"],["i32","destroyed"]],
+    "AudioLogPlaybackStartedPostV1": [["u32","audio_log_net_id"]],
+    "Scp049ResurrectionPostV1": [["PlayerIdentityV1","doctor"],["PlayerIdentityV1","revived"]],
+    "Scp914ItemOutcomePostV1": [["u64","scene"],["u32","count"],["u32","row_size"],["i32","source_item_type"],["u32","source_net_id"],["u16","source_serial"],["u8","source_kind"],["u8","source_was_held"],["u8","setting"],["u8","reserved0"],["u8","reserved1"],["u8","reserved2"]],
+    "Scp914ItemOutcomeRowV1": [["u8","kind"],["u8","flags"],["u16","serial"],["i32","item_type"],["u32","net_id"],["f32","x"],["f32","y"],["f32","z"],["u16","rounds"],["u16","reserved"]],
+    "RadioToggledPostV1": [["PlayerIdentityV1","actor"],["u16","serial"],["u8","enabled"],["u8","range"],["u32","reserved_tail"]],
+    "JailbirdAttackedPostV1": [["PlayerIdentityV1","actor"],["u32","serial"],["i32","charged"],["i32","hit_player"],["f32","damage"]],
+    "JailbirdExplodedPostV1": [["PlayerIdentityV1","actor"],["u32","serial"],["u32","reserved_tail"]],
+    "MicroHidExplodedPostV1": [["PlayerIdentityV1","actor"],["u32","serial"],["u32","reserved_tail"]],
+    "MicroHidWindDownPostV1": [["PlayerIdentityV1","actor"],["u32","serial"],["f32","readiness"]],
+    "WaveSpawnedPostV1": [["i32","wave"],["i32","spawned"]],
+    "RoundRestartRequestedPostV1": [["i32","automatic"],["u32","reserved"]],
+    "WaitingForPlayersEnteredV1": [["u64","scene_id"]],
+    "PlayerEscapedPostV1": [["PlayerIdentityV1","actor"],["i32","scenario"],["i32","new_role"]],
+    "PlayerTeleportedPostV1": [["PlayerIdentityV1","actor"],["f32","from_x"],["f32","from_y"],["f32","from_z"],["f32","to_x"],["f32","to_y"],["f32","to_z"]],
+    "SessionAbilityUsedV1": [["PlayerIdentityV1","actor"],["i32","role"],["i32","ability_index"]],
+    "SessionTeslaShockedV1": [["PlayerIdentityV1","actor"],["u32","gate_net_id"],["u32","reserved"]],
+    "SessionDecontaminationPhaseV1": [["i32","phase_index"],["f32","elapsed"]],
+    "ConnectionStateV1": [["i32","connection_id"],["u32","reserved"]],
+    "StockEffectStateV1": [["PlayerIdentityV1","actor"],["i32","intensity"],["i32","enabled"],["i32","name_bytes"],["u32","reserved"]],
+    "HandcuffedPostV1": [["PlayerIdentityV1","victim"],["PlayerIdentityV1","attacker"]],
+    "HandcuffsRemovedPostV1": [["PlayerIdentityV1","victim"],["i32","cause"],["u32","reserved_tail"]],
+    "WarheadStartedPostV1": [["i32","automatic"]],
+    "WarheadLeverPostV1": [["PlayerIdentityV1","actor"],["u32","panel"],["i32","enabled"]],
+    "WarheadUnlockPostV1": [["PlayerIdentityV1","actor"],["u32","panel"],["u32","reserved_tail"]],
+    "PocketCapturePostV1": [["PlayerIdentityV1","victim"],["PlayerIdentityV1","attacker"]],
+    "RoundStarted": [
+      ["i32", "players_spawned"]
+    ],
+    "RoundEnded": [
+      ["i32", "winner"]
+    ],
+    "EntityHandle": [
+      [
+        "u32",
+        "id"
+      ],
+      [
+        "u32",
+        "generation"
+      ]
+    ],
+    "Vec3f": [
+      [
+        "f32",
+        "x"
+      ],
+      [
+        "f32",
+        "y"
+      ],
+      [
+        "f32",
+        "z"
+      ]
+    ],
+    "Vec4f": [
+      [
+        "f32",
+        "x"
+      ],
+      [
+        "f32",
+        "y"
+      ],
+      [
+        "f32",
+        "z"
+      ],
+      [
+        "f32",
+        "w"
+      ]
+    ],
+    "RosterRow": [
+      [
+        "EntityHandle",
+        "handle"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ]
+    ],
+    "RoomRow": [
+      [
+        "u64",
+        "world_id"
+      ],
+      [
+        "u32",
+        "index"
+      ],
+      [
+        "i32",
+        "name"
+      ],
+      [
+        "i32",
+        "zone"
+      ],
+      [
+        "i32",
+        "has_light"
+      ],
+      [
+        "Vec3f",
+        "position"
+      ],
+      [
+        "u32",
+        "reserved"
+      ]
+    ],
+    "DoorRow": [
+      [
+        "EntityHandle",
+        "handle"
+      ],
+      [
+        "u32",
+        "component"
+      ],
+      [
+        "i32",
+        "room"
+      ],
+      [
+        "i32",
+        "target_open"
+      ],
+      [
+        "u32",
+        "locks"
+      ],
+      [
+        "i32",
+        "card_required"
+      ],
+      [
+        "i32",
+        "damageable"
+      ],
+      [
+        "Vec3f",
+        "position"
+      ]
+    ],
+    "PickupRow": [
+      [
+        "EntityHandle",
+        "handle"
+      ],
+      [
+        "i32",
+        "item_type"
+      ],
+      [
+        "u32",
+        "serial"
+      ],
+      [
+        "Vec3f",
+        "position"
+      ],
+      [
+        "Vec4f",
+        "rotation"
+      ],
+      [
+        "i32",
+        "locked"
+      ],
+      [
+        "i32",
+        "saved_ammo"
+      ]
+    ],
+    "CommandSenderRow": [
+      [
+        "EntityHandle",
+        "handle"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ]
+    ],
+    "RoleChangedV1": [["PlayerIdentityV1","actor"],["i32","previous_role"],["i32","new_role"],["u32","flags"],["i32","reason_bytes"]],
+    "PlayerDiedV1": [["PlayerIdentityV1","victim"],["PlayerIdentityV1","attacker"],["i32","has_attacker"],["i32","kind"],["i32","translation"],["u32","reserved"],["f64","damage"]]
+  },
+  "notifications": [
+    {
+      "name": "ItemPickedUp",
+      "payload": "ItemPickedUp",
+      "required": true
+    },
+    {
+      "name": "FirearmAdsChanged",
+      "payload": "FirearmAdsChanged",
+      "required": false
+    },
+    {
+      "name": "PlayerHealed",
+      "payload": "PlayerHealed",
+      "required": false
+    },
+    {
+      "name": "TrySealEmptyRoster",
+      "shape": "owner_proof",
+      "proof": "SealedEmptyRoster",
+      "marker": "0x53454D50",
+      "required": false
+    },
+    {
+      "name": "BeforeDamage",
+      "shape": "staged_decision",
+      "input": "BeforeDamageInput",
+      "proposal": "BeforeDamageProposal",
+      "required": false
+    },
+    {
+      "name": "ItemDropped",
+      "payload": "ItemDropped",
+      "required": false
+    },
+    {
+      "name": "GeneratorStarted",
+      "payload": "GeneratorStarted",
+      "required": false,
+      "publishes_interest": false
+    },
+    {
+      "name": "GeneratorEngaged",
+      "payload": "GeneratorEngaged",
+      "required": false,
+      "publishes_interest": false
+    },
+    {
+      "name": "GeneratorUnlocked",
+      "payload": "GeneratorUnlocked",
+      "required": false,
+      "publishes_interest": false
+    },
+    {
+      "name": "GeneratorDoorToggled",
+      "payload": "GeneratorDoorToggled",
+      "required": false,
+      "publishes_interest": false
+    },
+    {
+      "name": "GeneratorActivationStopped",
+      "payload": "GeneratorActivationStopped",
+      "required": false,
+      "publishes_interest": false
+    },
+    {
+      "name": "DoorInteracted",
+      "payload": "DoorInteracted",
+      "required": false,
+      "publishes_interest": false
+    },
+    {
+      "name": "ElevatorUsed",
+      "payload": "ElevatorUsed",
+      "required": false,
+      "publishes_interest": false
+    },
+    {
+      "name": "LockerToggled",
+      "payload": "LockerToggled",
+      "required": false,
+      "publishes_interest": false
+    }
+,
+    {"name": "RoundStarted", "payload": "RoundStarted", "required": false, "publishes_interest": false},
+    {"name": "RoundEnded", "payload": "RoundEnded", "required": false, "publishes_interest": false},
+    {"name": "RoundRestarted", "shape": "owner_notification", "required": false},
+    {"name":"PlayerAdded","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"PlayerJoined","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"Scp914Activated","payload":"Scp914Activated","required":false,"publishes_interest":false},
+    {"name":"Scp914KnobChanged","payload":"Scp914KnobChanged","required":false,"publishes_interest":false},
+    {"name":"Scp914CycleCompleted","payload":"Scp914CycleCompleted","required":false,"publishes_interest":false},
+    {"name":"ItemUseStarted","payload":"ItemUsePostV1","required":false,"publishes_interest":false},
+    {"name":"ItemUseActivated","payload":"ItemUsePostV1","required":false,"publishes_interest":false},
+    {"name":"ItemUseCancelled","payload":"ItemUsePostV1","required":false,"publishes_interest":false},
+    {"name":"ReloadStarted","payload":"ReloadPostV1","required":false,"publishes_interest":false},
+    {"name":"ReloadCompleted","payload":"ReloadPostV1","required":false,"publishes_interest":false},
+    {"name":"ReloadCancelled","payload":"ReloadPostV1","required":false,"publishes_interest":false},
+    {"name":"PocketDimensionCaptured","payload":"PocketCapturePostV1","required":false,"publishes_interest":false},
+    {"name":"PocketDimensionEscaped","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"PocketDimensionFailed","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"ConnectionOpening","shape":"staged_decision","input":"ConnectionOpeningInput","proposal":"ConnectionOpeningProposal","required":false},
+    {"name":"ItemSelected","payload":"ItemSelectedPostV1","required":false,"publishes_interest":false},
+    {"name":"ItemRemoved","payload":"ItemRemovedPostV1","required":false,"publishes_interest":false},
+    {"name":"AttachmentChanged","payload":"AttachmentChangedPostV1","required":false,"publishes_interest":false},
+    {"name":"ItemUseCompleted","shape":"borrowed_utf8_pair","payload":"ItemUseCompletedV1","required":false,"publishes_interest":false},
+    {"name":"BeforeCustomEffectApplied","shape":"staged_decision_utf8","input":"PlayerIdentityV1","proposal":"CustomEffectProposal","required":false},
+    {"name":"WarheadStarted","payload":"WarheadStartedPostV1","required":false,"publishes_interest":false},
+    {"name":"WarheadDetonated","shape":"owner_notification","required":false},
+    {"name":"WarheadCancelled","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"WarheadLeverToggled","payload":"WarheadLeverPostV1","required":false,"publishes_interest":false},
+    {"name":"WarheadPanelUnlocked","payload":"WarheadUnlockPostV1","required":false,"publishes_interest":false},
+    {"name":"IntercomUsageStarted","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"IntercomUsageEnded","shape":"owner_notification","required":false},
+    {"name":"CustomEffectApplied","shape":"borrowed_utf8","payload":"CustomEffectPostV1","required":false,"publishes_interest":false},
+    {"name":"CustomEffectRemoved","shape":"borrowed_utf8","payload":"CustomEffectPostV1","required":false,"publishes_interest":false},
+    {"name":"RoleChangeCompleted","shape":"borrowed_utf8","payload":"RoleChangedV1","required":false,"publishes_interest":false},
+    {"name":"PlayerDied","payload":"PlayerDiedV1","required":false,"publishes_interest":false},
+    {"name":"PlayerHandcuffed","payload":"HandcuffedPostV1","required":false,"publishes_interest":false},
+    {"name":"PlayerHandcuffsRemoved","payload":"HandcuffsRemovedPostV1","required":false,"publishes_interest":false},
+    {"name":"EffectStateChanged","shape":"borrowed_utf8","payload":"StockEffectStateV1","required":false,"publishes_interest":false},
+    {"name":"ConnectionOpened","payload":"ConnectionStateV1","required":false,"publishes_interest":false},
+    {"name":"ConnectionClosed","payload":"ConnectionStateV1","required":false,"publishes_interest":false},
+    {"name":"PlayerLeaving","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"AbilityUsed","payload":"SessionAbilityUsedV1","required":false,"publishes_interest":false},
+    {"name":"TeslaShocked","payload":"SessionTeslaShockedV1","required":false,"publishes_interest":false},
+    {"name":"DecontaminationPhaseChanged","payload":"SessionDecontaminationPhaseV1","required":false,"publishes_interest":false},
+    {"name":"PlayerEscaped","payload":"PlayerEscapedPostV1","required":false,"publishes_interest":false},
+    {"name":"PlayerTeleported","payload":"PlayerTeleportedPostV1","required":false,"publishes_interest":false},
+    {"name":"WaveSpawned","payload":"WaveSpawnedPostV1","required":false,"publishes_interest":false},
+    {"name":"RoundRestartRequested","payload":"RoundRestartRequestedPostV1","required":false,"publishes_interest":false},
+    {"name":"WaitingForPlayersEntered","payload":"WaitingForPlayersEnteredV1","required":false,"publishes_interest":false},
+    {"name":"VoiceChannelChanged","payload":"VoiceChannelChangedPostV1","required":false,"publishes_interest":false},
+    {"name":"MuteFlagsChanged","payload":"MuteFlagsChangedPostV1","required":false,"publishes_interest":false},
+    {"name":"VoiceStartedTransmitting","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"ShotFired","payload":"ShotFiredPostV1","required":false,"publishes_interest":false},
+    {"name":"DryFired","payload":"DryFiredPostV1","required":false,"publishes_interest":false},
+    {"name":"ThrowableThrown","shape":"filtered_notification","payload":"ThrowableThrownPostV1","required":false,"publishes_interest":false},
+    {"name":"GrenadeExploded","shape":"filtered_notification","payload":"GrenadeExplodedPostV1","required":false,"publishes_interest":false},
+    {"name":"LandlineUsed","shape":"filtered_notification","payload":"LandlineUsedPostV1","required":false,"publishes_interest":false},
+    {"name":"SpectatingTargetChanged","shape":"filtered_notification","payload":"SpectatingTargetChangedPostV1","required":false,"publishes_interest":false},
+    {"name":"BeforeRoleChange","shape":"staged_decision_i32_utf8","input":"PlayerIdentityV1","proposal":"BeforeRoleChangeProposal","required":false},
+    {"name":"JailbirdAttacked","shape":"filtered_notification","payload":"JailbirdAttackedPostV1","required":false,"publishes_interest":false},
+    {"name":"JailbirdExploded","shape":"filtered_notification","payload":"JailbirdExplodedPostV1","required":false,"publishes_interest":false},
+    {"name":"MicroHidExploded","shape":"filtered_notification","payload":"MicroHidExplodedPostV1","required":false,"publishes_interest":false},
+    {"name":"MicroHidWindDown","shape":"filtered_notification","payload":"MicroHidWindDownPostV1","required":false,"publishes_interest":false},
+    {"name":"CassieAnnouncementQueued","shape":"filtered_borrowed_utf8","payload":"CassieAnnouncementQueuedPostV1","required":false,"publishes_interest":false},
+    {"name":"RadioToggled","shape":"filtered_notification","payload":"RadioToggledPostV1","required":false,"publishes_interest":false},
+    {"name":"Scp049ResurrectionCompleted","shape":"filtered_notification","payload":"Scp049ResurrectionPostV1","required":false,"publishes_interest":false},
+    {"name":"Scp914ItemOutcome","shape":"filtered_borrowed_rows","payload":"Scp914ItemOutcomePostV1","row_payload":"Scp914ItemOutcomeRowV1","required":false,"publishes_interest":false},
+    {"name":"AdminToyInteracted","shape":"filtered_notification","payload":"AdminToyInteractedPostV1","required":false,"publishes_interest":false},
+    {"name":"AudioLogPlaybackStarted","shape":"filtered_notification","payload":"AudioLogPlaybackStartedPostV1","required":false,"publishes_interest":false},
+    {"name":"CustomEffectTicked","shape":"filtered_borrowed_utf8","payload":"CustomEffectPostV1","required":false,"publishes_interest":false}
+  ],
+  "owner_notification_groups": {
+    "custom_effect_tick": ["CustomEffectTicked"],
+    "facility_props_post": ["AdminToyInteracted","AudioLogPlaybackStarted"],
+    "scp049_resurrection_post": ["Scp049ResurrectionCompleted"],
+    "scp914_item_outcome": ["Scp914ItemOutcome"],
+    "cassie_radio_post": ["CassieAnnouncementQueued","RadioToggled"],
+    "stock_item_post": ["JailbirdAttacked","JailbirdExploded","MicroHidExploded","MicroHidWindDown"],
+    "firearm_fire_post": ["ShotFired","DryFired"],
+    "thrown_grenade_post": ["ThrowableThrown","GrenadeExploded"],
+    "local_observations_post": ["LandlineUsed","SpectatingTargetChanged"],
+    "voice_observations": ["VoiceChannelChanged","MuteFlagsChanged","VoiceStartedTransmitting"],
+    "round_observations": ["WaveSpawned","RoundRestartRequested","WaitingForPlayersEntered"],
+    "player_transitions": ["PlayerEscaped","PlayerTeleported"],
+    "session_observations": ["AbilityUsed","TeslaShocked","DecontaminationPhaseChanged"],
+    "player_leaving": ["PlayerLeaving"],
+    "connection_state_post": ["ConnectionOpened","ConnectionClosed"],
+    "stock_effect_state": ["EffectStateChanged"],
+    "handcuff_post": ["PlayerHandcuffed","PlayerHandcuffsRemoved"],
+    "player_outcome_post": ["RoleChangeCompleted", "PlayerDied"],
+    "custom_effect_post": ["CustomEffectApplied","CustomEffectRemoved"],
+    "intercom_post": ["IntercomUsageStarted","IntercomUsageEnded"],
+    "warhead_post": ["WarheadStarted","WarheadDetonated","WarheadCancelled","WarheadLeverToggled","WarheadPanelUnlocked"],
+    "item_use_completed": ["ItemUseCompleted"],
+    "inventory_state_post": ["ItemSelected","ItemRemoved","AttachmentChanged"],
+    "pocket_post": ["PocketDimensionCaptured","PocketDimensionEscaped","PocketDimensionFailed"],
+    "item_lifecycle_post": ["ItemUseStarted","ItemUseActivated","ItemUseCancelled","ReloadStarted","ReloadCompleted","ReloadCancelled"],
+    "scp914_post": ["Scp914Activated","Scp914KnobChanged","Scp914CycleCompleted"],
+    "player_arrival": ["PlayerAdded","PlayerJoined"],
+    "round_cohort": ["RoundStarted", "RoundEnded", "RoundRestarted"],
+    "facility_cohort": [
+      "DoorInteracted",
+      "ElevatorUsed",
+      "LockerToggled"
+    ],
+    "generator_cohort": [
+      "GeneratorStarted",
+      "GeneratorEngaged",
+      "GeneratorUnlocked",
+      "GeneratorDoorToggled",
+      "GeneratorActivationStopped"
+    ]
+  },
+  "event_offers": {
+    "CustomEffectTick": ["CustomEffectTicked"],
+    "FacilityPropsPost": ["AdminToyInteracted","AudioLogPlaybackStarted"],
+    "Scp049ResurrectionPost": ["Scp049ResurrectionCompleted"],
+    "Scp914ItemOutcome": ["Scp914ItemOutcome"],
+    "CassieRadioPost": ["CassieAnnouncementQueued","RadioToggled"],
+    "StockItemPost": ["JailbirdAttacked","JailbirdExploded","MicroHidExploded","MicroHidWindDown"],
+    "FirearmFirePost": ["ShotFired","DryFired"],
+    "ThrownGrenadePost": ["ThrowableThrown","GrenadeExploded"],
+    "LocalObservationsPost": ["LandlineUsed","SpectatingTargetChanged"],
+    "VoiceObservations": ["VoiceChannelChanged","MuteFlagsChanged","VoiceStartedTransmitting"],
+    "RoundObservations": ["WaveSpawned","RoundRestartRequested","WaitingForPlayersEntered"],
+    "PlayerTransitions": ["PlayerEscaped","PlayerTeleported"],
+    "SessionObservations": ["AbilityUsed","TeslaShocked","DecontaminationPhaseChanged"],
+    "PlayerLeaving": ["PlayerLeaving"],
+    "ConnectionStatePost": ["ConnectionOpened","ConnectionClosed"],
+    "StockEffectState": ["EffectStateChanged"],
+    "HandcuffPost": ["PlayerHandcuffed","PlayerHandcuffsRemoved"],
+    "PlayerOutcomePost": ["RoleChangeCompleted", "PlayerDied"],
+    "CustomEffectPost": ["CustomEffectApplied","CustomEffectRemoved"],
+    "Generator": [
+      "GeneratorStarted",
+      "GeneratorEngaged",
+      "GeneratorUnlocked",
+      "GeneratorDoorToggled",
+      "GeneratorActivationStopped"
+    ],
+    "Facility": [
+      "DoorInteracted",
+      "ElevatorUsed",
+      "LockerToggled"
+    ],
+    "Round": [
+      "RoundStarted",
+      "RoundEnded",
+      "RoundRestarted"
+    ],
+    "Arrival": [
+      "PlayerAdded",
+      "PlayerJoined"
+    ],
+    "IntercomPost": ["IntercomUsageStarted","IntercomUsageEnded"],
+    "WarheadPost": ["WarheadStarted","WarheadDetonated","WarheadCancelled","WarheadLeverToggled","WarheadPanelUnlocked"],
+    "ItemUseCompleted": ["ItemUseCompleted"],
+    "InventoryStatePost": ["ItemSelected","ItemRemoved","AttachmentChanged"],
+    "PocketPost": ["PocketDimensionCaptured","PocketDimensionEscaped","PocketDimensionFailed"],
+    "ItemLifecyclePost": ["ItemUseStarted", "ItemUseActivated", "ItemUseCancelled", "ReloadStarted", "ReloadCompleted", "ReloadCancelled"],
+    "Scp914Post": [
+      "Scp914Activated",
+      "Scp914KnobChanged",
+      "Scp914CycleCompleted"
+    ]
+  },
+  "services": [
+    {
+      "name": "TryGetEffectiveViewPosition",
+      "shape": "read",
+      "handle": "EntityHandle",
+      "result": "Vec3f",
+      "required": false
+    },
+    {
+      "name": "SetEventInterestWord",
+      "shape": "interest_word",
+      "required": false
+    },
+    {
+      "name": "ListPlayerRoster",
+      "shape": "list_read",
+      "result": "RosterRow",
+      "required": false
+    },
+    {
+      "name": "ListRooms",
+      "shape": "list_read",
+      "result": "RoomRow",
+      "required": false
+    },
+    {
+      "name": "ListDoors",
+      "shape": "list_read",
+      "result": "DoorRow",
+      "required": false
+    },
+    {
+      "name": "ListPickups",
+      "shape": "list_read",
+      "result": "PickupRow",
+      "required": false
+    },
+    {
+      "name": "ResolveCommandSender",
+      "shape": "identity_read",
+      "result": "CommandSenderRow",
+      "required": false
+    }
+  ],
+  "commands": {
+    "major": 1,
+    "records": {
+      "CommandRequest": [
+        [
+          "bytes",
+          "name"
+        ],
+        [
+          "bytes",
+          "argv"
+        ],
+        [
+          "u64",
+          "incarnation"
+        ],
+        [
+          "u64",
+          "permissions"
+        ],
+        [
+          "u32",
+          "name_bytes"
+        ],
+        [
+          "u32",
+          "argv_bytes"
+        ],
+        [
+          "i32",
+          "sender_kind"
+        ],
+        [
+          "i32",
+          "connection"
+        ]
+      ],
+      "CommandClaim": [
+        [
+          "u64",
+          "ticket"
+        ],
+        [
+          "u32",
+          "permission_bytes"
+        ],
+        [
+          "u32",
+          "policy"
+        ]
+      ]
+    },
+    "offsets": {
+      "CommandRequest": [
+        0,
+        8,
+        16,
+        24,
+        32,
+        36,
+        40,
+        44
+      ],
+      "CommandClaim": [
+        0,
+        8,
+        12
+      ]
+    },
+    "statuses": {
+      "Ok": 0,
+      "Unclaimed": 1,
+      "Unavailable": 2,
+      "Invalid": 3,
+      "Busy": 4,
+      "Denied": 5,
+      "Stale": 6,
+      "ReplyTooLarge": 7,
+      "Internal": 8
+    }
+  }
+}

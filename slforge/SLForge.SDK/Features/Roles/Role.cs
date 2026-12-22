@@ -62,6 +62,7 @@ public readonly record struct RoleSnapshot(RoleTypeId Type, TeamId Team, bool Is
 {
     public bool IsScp => Team == TeamId.Scps;
     public bool IsDead => !IsAlive;
+    public bool IsSpectator => Type == RoleTypeId.Spectator;
 }
 
 /// <summary>
@@ -88,6 +89,7 @@ public readonly struct Role : IEquatable<Role>
     public bool IsAlive => Read().IsAlive;
     public bool IsDead => !IsAlive;
     public bool IsScp => Team == TeamId.Scps;
+    public bool IsSpectator => Type == RoleTypeId.Spectator;
 
     /// <summary>Assigns through the native role lifecycle; rejects unsupported or unavailable roles.</summary>
     public bool TrySet(RoleTypeId role, RoleSpawnFlags flags = RoleSpawnFlags.All) =>

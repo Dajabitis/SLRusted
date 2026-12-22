@@ -1,4 +1,185 @@
 # SLRusted — актуальное состояние
+## SLForge SDK v10 · Greenfield cutover checkpoint
+
+Source checkpoint `c063a25add7a73a2658b28452aa7e6ba83fe42e1` on
+`integration/slforge-1.0-complete`, before removal of the old runtime. Greenfield
+is the sole target architecture. The frozen Rust Wire, FFI exports, specification,
+generator and managed generated tables are byte-identical to `4803b322`.
+
+- The SDK exposes typed subscriptions through eight domains. The flat API,
+  duplicate damage subscription and public item-use/reload wrappers were removed.
+  SDK consumers, host and route fixtures use the same scoped typed channels. The
+  per-route dispatch and interest forwarders on `Plugin` were removed. Priorities,
+  stable tie order, exception isolation and staged decisions remain in the common
+  channel implementation.
+- Event retirement now drains an in-flight handler even after it has disposed its
+  own token. Diagnostics raised during removal cannot bypass the drain. The
+  regression covers a self-disposing callback finishing on a different thread
+  while another thread clears the generation. The original `Thread.Yield` wait
+  remains after the lease-tracking fix.
+- Greenfield Packages consumes the neutral `PackageModel` sources. Ordinary
+  sidecars may share explicitly declared, bounded and pinned contract assemblies.
+  The contract accepts one exact CLR identity and byte image for the host component
+  lifetime. The shared-service fixture covers separate collectible plugin ALCs,
+  declared dependency order, retirement and refusal of changed bytes.
+- Managed Greenfield operator lifecycle now implements owner admission, same-origin
+  reload, unload and result classification. The native entry points are isolated
+  in the [unapplied operator diff](docs/proposals/greenfield-operator-lifecycle.patch),
+  which passes `git apply --check`.
+
+### Evidence on the source checkpoint
+
+| Check | Windows x64 | Linux x64 |
+| --- | --- | --- |
+| .NET SDK 8.0.419, Release net8.0 builds for Greenfield/SDK/Loader/Packages and sample plugins | Passed | Passed in Jammy WSL |
+| SDK managed assertions | 1018 passed | 1018 passed |
+| Loader default contracts | 18 groups passed | 18 groups passed |
+| Managed Greenfield selectors, including typed delivery, staged role decisions, owner lifecycle, startup, shared sidecar contracts and managed reload/unload | Passed | Passed |
+| Native `slforge::greenfield::` tests | 44 passed, 155 filtered | 44 passed, 155 filtered |
+| Installed Rust-to-CLR ADS fixture | 1 passed, 198 filtered | 1 passed, 198 filtered |
+
+The installed fixture uses the private PB1 dataset from the stock operator
+control and produces two attributed ADS callbacks, an acknowledged shutdown and
+one subsequent native-only edge. It does not exercise installed operator
+reload/unload or all 82 routes. The first Ubuntu installed run failed because
+ICU was absent. The passing run supplied ICU 70 from the existing Jammy runtime
+through the test process's library path. No new distro or system package was
+installed. Logs are under `D:/SLRusted-Coordination/SDK-v10-c063a25a-linux`,
+`SDK-v10-c063a25a-linux-native`, `SDK-v10-c063a25a-windows-native` and
+`SDK-v10-final-5356a7312aeb410cbee7b725b5a9bf51`.
+
+All 13 repository example projects compiled on Windows after generating the
+required Counter SDK for `Weather.Module` and `UnifiedPlugin`. The native
+integration of those two examples was not executed. The 52 Python source and
+generated-contract checks passed. The full strict release and performance
+matrices were not run.
+
+The [SDK v10 kit](docs/SLFORGE-SDK-V10.md) lives at
+`C:/Users/Finor/Downloads/SLForge-SDK-v10`. It ships the compiled SDK,
+Greenfield managed host, loader, packages, manifest tool and two example projects
+and binaries. Both examples rebuilt from the exported kit. The 15 binaries,
+targets and manifests are pinned in `version.json`. SDK DLL SHA-256
+`efdeac0716bacda597075ae31b9f8713d57ab66de001e207cbfda8e122a32288`.
+
+### Remaining cutover boundary
+
+Greenfield still needs the operator FFI connection, negotiated native services
+and live gameplay/resource capabilities before removing the old runtime. The
+[cutover document](docs/SLFORGE-GREENFIELD-CUTOVER.md) lists the minimum boundary
+changes, including generation-qualified v8 inventory operations. Inventory pre-
+actions would add routes beyond the agreed 82. The former runtime remains in the
+repository at this pre-removal checkpoint. It is absent from the SDK kit.
+
+## SLForge 1.0 · SDK v9 and managed integration · 22 December 2026
+
+Source candidate `f397c3bdb6f037def20699525200143d927c5ba4` on
+`integration/slforge-1.0-complete` integrates the managed package-origin
+recapture from the Sem lifecycle branch, owner-bound startup custody, a scoped
+CLR-only service registry, the Host.Game domain layout and SDK v9 source.
+The 82 game routes (83 specification entries including `TrySealEmptyRoster`)
+remain on the frozen event/table contract. The current source diff changes
+neither native Rust Wire/FFI nor `Wire.g.cs`, `GameTables.g.cs`, generator input
+or generator output. Named remains normal; the proposed operator lifecycle
+diff is [documented separately](docs/SLFORGE-GREENFIELD-CUTOVER.md) and passed
+`git apply --check` without application.
+
+SDK v9 selectively integrates the v8 inventory/loadout snapshots and stock
+category helpers, single-read role filtering, firearm snapshot access, chamber
+and magazine totals, and the common four-event `ICancellableEvent` contract.
+The SDK payloads/subscriptions, inventory/firearms/pickups and world areas are
+organized by domain. The [developer guide](docs/SLFORGE-SDK-V9.md) records the
+public API and capability boundary. Features V1 insertion generations, inventory
+pre-actions and reserve-ammo writes from the separate v8 lineage require native
+contract changes and are still open. Greenfield's managed services are owner,
+dependency and generation scoped; shared contract package admission and
+programmable native services remain open. The installed Rust operator path is
+still blocked by the Wire/FFI freeze.
+
+Windows x64, .NET SDK 8.0.419, Release net8.0: SDK, Named InProcess, Greenfield
+Game/Loader/Packages, ManifestTool, SDK/Host.Game/Host.Loader contract projects,
+FixturePlugin and the AimCounter and InventoryLoadout examples compiled with
+zero warnings and errors. The earlier ManifestTool attempt with MSBuild from
+.NET SDK 10 failed on the .NET 8 runtime references; `slforge/global.json` now
+selects an installed .NET 8 SDK. Managed SDK harness: **1015 assertions passed**
+(simulated native table). Loader default: **18 PASS groups**; configured reload
+provenance with pinned sidecar/embedded and same-ID negative controls passed on
+the rebuilt Windows Loader/Packages and current SDK. Its first Windows attempt
+failed on an unnormalized test root; the corrected run used
+`D:/SLRusted-Coordination/SLForge-1.0-Provenance-Windows-3a78dde811ed443a8bc845fb2605744a`.
+Managed GameContracts default, managed services, UTF-8 ingress, feature-read
+prefixes, scoped native list/read, healed interest, commands, role decision,
+pickup and installed managed startup selectors passed. The former pickup check
+expected the removed legacy host diagnostic; the updated regression checks the
+actual typed subscriber diagnostic, ordered neighboring delivery and per-owner
+costs. The startup fixture also exercised scoped origin access before delivery,
+reentrant lifecycle refusal, two collectible plugin contexts and four ADS calls.
+The 52 Python generated-contract/source checks passed. NamedAdmission rebuilt
+with zero warnings and errors; **15 cost-duration vectors** passed, and the
+admission fixture rejected the old manifest and old SDK reference before
+activation and successfully activated the current SDK plugin.
+
+Native Windows x64: `cargo check --locked --workspace --features
+slrusted/greenfield-game-interop --jobs 2` completed on the candidate with the
+configured shared target and cooperative build mutex (2m52s, seven warnings
+from existing SLForge Rust source). `cargo fmt --all -- --check` failed with
+pre-existing Rust formatting differences; the generated and unrelated gameplay
+sources were left frozen. Compile checking is not a native release build or an
+end-to-end route acceptance run.
+Selected native test run on the same source, `cargo test --locked -p slrusted
+--features greenfield-game-interop --bin slrusted --jobs 2
+slforge::greenfield::`, passed **44**, failed 0, ignored 0, with 155 tests
+filtered out. These are native Greenfield component tests covering offer
+prefixes, projections, ownership and related internal contracts.
+The Windows x64 development-profile server also linked via `cargo build
+--locked -p slrusted --features greenfield-game-interop --jobs 2` (seven
+warnings). The private, unexecuted copy is
+`D:/SLRusted-Coordination/SLForge-1.0-f397c3bd-Windows-dev/slrusted.exe`, SHA-256
+`97b279ce3640c537b60d9cfde398c2db28df52c1512c778ee1b7ffe206435b65`,
+48,181,760 bytes. This is a development build, with no server/client QA or
+release-profile performance evidence.
+
+SDK export `C:/Users/Finor/Downloads/SLForge-SDK-v9` contains the committed
+managed source, developer documents, compiled SDK and managed hosts, manifest
+tool, two built examples and a version/hash manifest. SDK DLL SHA-256
+`0133f61f9735cc7018f8ea99d72269657f82b1805aba62b634297f435c3116eb`.
+The original v8 directory was read only. The evidence above covers managed
+and selected native component contracts. Full native Windows/Linux release acceptance,
+client QA, benchmarks and actual installed per-plugin Greenfield operator
+execution remain pending.
+
+Export verification rebuilt `InventoryLoadoutPlugin` against the exported SDK
+source and `AimCounterPlugin` using the exported SDK DLL and manifest tool
+from the Downloads directory, .NET SDK 8.0.419, with zero warnings and errors.
+Build output was isolated under
+`D:/SLRusted-Coordination/SLForge-SDK-v9-export-verify-dc37f02c8e304bfa9f85587f56dd5408`.
+All 19 exported binary/tool/example artifact SHA-256 values matched the
+version manifest.
+
+## SLForge 1.0 · integration checkpoint · 22 December 2026
+
+The isolated branch `integration/slforge-1.0-complete` at
+`D:/SLRusted-1.0-SLForge-Integration` retains the full-82 source at
+`9ec8233a05702b31c5bb3352ac3ad406776438d5` and its Host.Game refactor
+`137b1cd007e997cb7a44b8968262daf933fd617d`. It also integrates the separate
+Named duration regression and overflow fix (`13d35703`, `fd0fe2d7`).
+
+Managed compilation on Windows x64, .NET 8 target: the Greenfield
+`Host.GameContracts` project and SDK/Loader/Packages/Game dependencies built
+in Release with zero warnings and errors on `137b1cd0`. The NamedAdmission
+project and SDK/InProcess dependencies built with zero warnings and errors
+on `fd0fe2d7`; `--cost-duration` passed all 15 vectors. Native builds,
+full Windows/Linux acceptance, benchmark and original-client QA remain open.
+The current candidate is a source integration checkpoint, not a release.
+
+The freeze is preserved: Wire and Wire.g.cs are unchanged from `9ec8233a`;
+Named remains the normal host. The separately retained lifecycle branch
+`4f5968aa13f245cd387e1fb2164788c0c3ba5098` changes the native and managed FFI
+surface and both Wire files to connect per-plugin operator reload/unload.
+The existing Greenfield managed Loader lifecycle alone does not provide this
+installed operator path. Shared-contract and service-provider parity also
+remain open. See the external coordination report
+`D:/SLRusted-Coordination/Sem-SDK2-Cutover-Freeze-Dec22.md` for scoped historical
+evidence. BatchA is deferred to comprehensive acceptance.
 
 ## Data from the 20 December 2026 Public Beta build (Unity 6000.4.11f1) · 22 December 2026
 

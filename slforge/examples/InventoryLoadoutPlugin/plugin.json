@@ -1,0 +1,8 @@
+{
+  "id": "example.inventory-loadout",
+  "apiVersion": 2,
+  "entryAssembly": "InventoryLoadoutPlugin.dll",
+  "entryType": "Example.InventoryLoadoutPlugin",
+  "dependencies": [],
+  "sharedAssemblies": []
+}

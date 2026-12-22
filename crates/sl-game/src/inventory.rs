@@ -855,6 +855,24 @@ impl ItemData {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CarriedEntry {
+    serial: u16,
+    item_type: i32,
+    generation: u64,
+}
+
+impl CarriedEntry {
+    fn new(serial: u16, item_type: i32) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let generation = NEXT
+            .try_update(Relaxed, Relaxed, |value| value.checked_add(1))
+            .expect("inventory generation space exhausted");
+        Self { serial, item_type, generation }
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 struct PlayerInventory {
     /// (serial, item type), in `UserInventory.Items` dictionary slot order.
@@ -862,7 +880,7 @@ struct PlayerInventory {
     /// The dictionary's entry array: `None` marks a slot on the free list. Keeping the backing
     /// array separate from `items` lets a removed slot be reused before a new one is appended,
     /// exactly as .NET `Dictionary` does, without invalidating the compact view's indices.
-    slots: Vec<Option<(u16, i32)>>,
+    slots: Vec<Option<CarriedEntry>>,
     /// Free dictionary slots, in the LIFO order of .NET `Dictionary`'s free list.
     free_slots: Vec<usize>,
     ammo: Vec<(i32, u16)>,
@@ -874,13 +892,13 @@ impl PlayerInventory {
     /// Test fixtures may build `items` directly; derive the backing array from it once.
     fn sync_slots(&mut self) {
         if self.slots.len() < self.items.len() {
-            self.slots = self.items.iter().copied().map(Some).collect();
+            self.slots = self.items.iter().map(|&(s, t)| Some(CarriedEntry::new(s, t))).collect();
             self.free_slots.clear();
         }
     }
 
     fn refresh_items(&mut self) {
-        self.items = self.slots.iter().flatten().copied().collect();
+        self.items = self.slots.iter().flatten().map(|entry| (entry.serial, entry.item_type)).collect();
     }
 
     /// `UserInventory.Items[serial] = item`: a removed slot is reused before a new one is
@@ -892,7 +910,7 @@ impl PlayerInventory {
         if slot >= self.slots.len() {
             self.slots.resize(slot + 1, None);
         }
-        self.slots[slot] = Some((serial, item_type));
+        self.slots[slot] = Some(CarriedEntry::new(serial, item_type));
         self.refresh_items();
     }
 
@@ -902,7 +920,7 @@ impl PlayerInventory {
         let Some(slot) = self
             .slots
             .iter()
-            .position(|entry| entry.is_some_and(|(s, _)| s == serial))
+            .position(|entry| entry.is_some_and(|item| item.serial == serial))
         else {
             return false;
         };
@@ -3292,6 +3310,54 @@ impl Inventories {
             .unwrap_or_default()
     }
 
+    /// Identity of a particular insertion, including when a serial is later reused.
+    pub fn carried_items(&self, conn: ConnectionId) -> impl Iterator<Item = (u16, i32, u64)> + '_ {
+        self.players.get(&conn).into_iter().flat_map(|inventory| {
+            inventory.slots.iter().flatten().map(|entry| (entry.serial, entry.item_type, entry.generation))
+        })
+    }
+
+    pub fn carries_generation(&self, conn: ConnectionId, serial: u16, generation: u64) -> bool {
+        generation != 0 && self.carried_items(conn).any(|(s, _, g)| s == serial && g == generation)
+    }
+
+    pub fn carried_ammo(&self, conn: ConnectionId) -> &[(i32, u16)] {
+        self.players.get(&conn).map_or(&[], |inventory| &inventory.ammo)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_reserve_ammo(
+        &mut self, conn: ConnectionId, item_type: i32, amount: u16,
+        players: &Players, world: &World, server: &mut MirrorServer, now: f64,
+    ) -> bool {
+        if !self.is_ammo(item_type) || players.get(conn).is_none() {
+            return false;
+        }
+        let current = self.reserve_ammo(conn, item_type);
+        if amount > current && amount > self.ammo_limit(conn, item_type) {
+            return false;
+        }
+        let Some(inventory) = self.players.get_mut(&conn) else { return false; };
+        if amount != current {
+            inventory.add_ammo(item_type, i32::from(amount) - i32::from(current));
+            self.send(conn, players, world, server, now);
+        }
+        true
+    }
+
+    pub fn set_carried_magazine(
+        &mut self, conn: ConnectionId, serial: u16, generation: u64, rounds: i32,
+    ) -> bool {
+        if !self.carries_generation(conn, serial, generation) {
+            return false;
+        }
+        let Some((kind, effect)) = self.firearms.set_magazine(serial, rounds) else {
+            return false;
+        };
+        self.push_effects_iter(conn, serial, kind, [effect]);
+        true
+    }
+
     /// The connection holding a serial, if any.
     pub fn owner_of(&self, serial: u16) -> Option<ConnectionId> {
         self.players
@@ -3977,6 +4043,19 @@ mod tests {
         inventory.clear_items();
         inventory.insert_item(9, item::COIN);
         assert_eq!(inventory.items, [(9, item::COIN)]);
+    }
+
+    #[test]
+    fn carried_serial_gets_a_new_generation_on_reinsertion_and_reset() {
+        let mut inventory = PlayerInventory::default();
+        inventory.insert_item(25, item::MEDKIT);
+        let first = inventory.slots[0].unwrap().generation;
+        assert!(inventory.remove_item(25));
+        inventory.insert_item(25, item::MEDKIT);
+        let second = inventory.slots[0].unwrap().generation;
+        inventory.clear_items();
+        inventory.insert_item(25, item::MEDKIT);
+        assert!(first != 0 && first < second && second < inventory.slots[0].unwrap().generation);
     }
 
     #[test]

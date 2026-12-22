@@ -18,16 +18,15 @@ public sealed class RoundTrip : Plugin
 
     public override void OnEnabled()
     {
+        Events.Player.RoleChanged(change =>
+        {
+            if (change.ConnectionId == 1 && change.NewRole == RoleTypeId.Scientist)
+                roleChanges++;
+        });
         Commands.Register("roundtrip-hello", ctx => $"hello {string.Join(" ", ctx.Args)}");
         _ = RunOnServerAsync(Verify);
     }
     public override void OnDisabled() { }
-
-    public override void OnRoleChanged(RoleChangedEvent change)
-    {
-        if (change.ConnectionId == 1 && change.NewRole == RoleTypeId.Scientist)
-            roleChanges++;
-    }
 
     private void Verify()
     {

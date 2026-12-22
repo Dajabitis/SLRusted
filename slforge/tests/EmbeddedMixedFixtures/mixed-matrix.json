@@ -1,0 +1,40 @@
+{
+  "scope": "source-only test fixture producer contract; not executed",
+  "positiveLayout": {"embeddedEntries":"Plugins", "privateManagedDlls":"Dependencies", "legacyDirectories":"Plugins/<existing-directory>/plugin.json"},
+  "tenEntries": [
+    {"id":"mixed.alpha","layout":"embedded","leaf":"MixedAlpha.dll","depends":[]},
+    {"id":"mixed.beta","layout":"embedded","leaf":"MixedBeta.dll","depends":["mixed.alpha"],"privateReference":"MixedDependencyFacade, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null","transitiveReference":"MixedDependency, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null"},
+    {"id":"mixed.delta","layout":"embedded","leaf":"MixedDelta.dll","depends":[]},
+    {"id":"mixed.epsilon","layout":"embedded","leaf":"MixedEpsilon.dll","depends":["mixed.delta"]},
+    {"id":"mixed.fail","layout":"embedded","leaf":"MixedFail.dll","depends":[],"expected":"intentional OnEnabled failure after pending work is registered"},
+    {"id":"mixed.gamma","layout":"embedded","leaf":"MixedGamma.dll","depends":["mixed.beta"]},
+    {"id":"mixed.legacy-a","layout":"legacy","directory":"existing-a","leaf":"SameLegacyAssembly.dll","depends":[]},
+    {"id":"mixed.legacy-b","layout":"legacy","directory":"existing-b","leaf":"SameLegacyAssembly.dll","depends":[]},
+    {"id":"mixed.omega","layout":"embedded","leaf":"MixedOmega.dll","depends":[]},
+    {"id":"mixed.zeta","layout":"embedded","leaf":"MixedZeta.dll","depends":[]}
+  ],
+  "control": {
+    "activeIds":9,
+    "reloadId":"mixed.omega",
+    "unloadId":"mixed.zeta",
+    "failedId":"mixed.fail",
+    "signals":["exact ID and ordinal generation per witness",
+               "enable then queued owner work then real EventBus/CoreCLR bridge callback (not Session)",
+               "failed owner work never executes",
+               "unloaded generation sees no later events",
+               "unrelated IDs continue",
+               "legacy A and B have separate collectible ALCs even with the same leaf"]
+  },
+  "freshProfileNegatives":[
+    {"case":"missing-plugin-dependency","change":"mixed.beta requires absent ID; downstream gamma never activates; unrelated active"},
+    {"case":"cycle","change":"mixed.alpha requires mixed.gamma; alpha/beta/gamma classified cycle; unrelated active"},
+    {"case":"duplicate-id","change":"two flat entry DLLs declare mixed.alpha; both refused before activation, beta/gamma blocked"},
+    {"case":"private-exact","change":"replace Dependencies/MixedDependency.dll with Version=2.0.0.0; beta fails demanded/found validation and gamma is blocked"},
+    {"case":"pathless-dependency","change":"stage only matching managed Dependency snapshot; never discover as a plugin or fall back to another plugin/default context"},
+    {"case":"same-name-private-conflict","change":"two distinct leaves carry same simple assembly identity in one Dependencies folder; reject, do not claim both can coexist"},
+    {"case":"mixed-discovery-isolation","change":"malformed embedded and missing resource beside valid legacy/embedded; valid unrelated survive"},
+    {"case":"sidecar-conflict","change":"legacy staged DLL contains an embedded manifest disagreeing with sidecar under mixed mode; reject before activation"},
+    {"case":"staging-race","change":"mutate staged copy via a harness-controlled barrier before final hash/manifest revalidation; candidate refuses before creating ALC, existing instance unchanged"},
+    {"case":"reload-failure","change":"introduce invalid or throwing replacement for mixed.omega; old immutable snapshot reactivates when needed; no claim to restore arbitrary side effects"}
+  ]
+}

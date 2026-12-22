@@ -125,31 +125,8 @@ fn poll_loop(
         let fetched_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let mut local_stats = local.sample();
         match fetched {
-            Ok((mut snapshot, source, log_tail)) => {
-                local.set_pid(snapshot.server.pid);
-                if snapshot.server.pid.is_none()
-                    && let Some(process) = &local_stats.process
-                {
-                    snapshot.server.pid = Some(process.pid);
-                    snapshot.server.started_unix_ms =
-                        Some(process.start_unix_secs.saturating_mul(1_000));
-                }
-                if snapshot.server.started_unix_ms.is_none() {
-                    snapshot.server.started_unix_ms = local_stats
-                        .process
-                        .as_ref()
-                        .filter(|process| Some(process.pid) == snapshot.server.pid)
-                        .map(|process| process.start_unix_secs.saturating_mul(1_000));
-                }
-                fill_local_fallbacks(&mut snapshot, &local_stats);
-                let data = PollData {
-                    snapshot,
-                    source,
-                    at: Instant::now(),
-                    fetch_ms: fetched_ms,
-                    local: local_stats,
-                    log_tail,
-                };
+            Ok((snapshot, source, log_tail)) => {
+                let data = poll_data(snapshot, source, fetched_ms, local_stats, log_tail);
                 failures = 0;
                 if send(&sender, PollResult::Data(Box::new(data))).is_err() {
                     break;
@@ -181,85 +158,38 @@ fn poll_loop(
     }
 }
 
-fn fill_local_fallbacks(snapshot: &mut Snapshot, local: &LocalStats) {
-    // The server's own CPU counters are authoritative when present. Only fill the blanks the
-    // Prometheus fallback cannot measure, and never overwrite a server measurement.
-    if snapshot.server.pid.is_none()
-        && let Some(process) = &local.process
-    {
-        snapshot.server.pid = Some(process.pid);
-        if snapshot.server.started_unix_ms.is_none() {
-            snapshot.server.started_unix_ms = Some(process.start_unix_secs.saturating_mul(1_000));
-        }
-    }
-    let matched_process = local
-        .process
-        .as_ref()
-        .filter(|process| Some(process.pid) == snapshot.server.pid);
-    let process_cpu = matched_process
-        .map(|process| process.cpu_percent)
-        .filter(|value| value.is_finite());
-    let process_rss = matched_process
-        .map(|process| process.rss_bytes)
-        .filter(|bytes| *bytes > 0);
-    if snapshot.overview.cpu.is_none()
-        && let Some(percent) = process_cpu
-    {
-        snapshot.overview.cpu = Some(sl_telemetry::ProcessCpuSection {
-            process_percent: Some(percent),
-            ..Default::default()
-        });
-    }
-    if snapshot.overview.memory.is_none()
-        && let Some(rss) = process_rss
-    {
-        snapshot.overview.memory = Some(sl_telemetry::MemorySummary {
-            rss_bytes: Some(rss),
-            working_set_bytes: None,
-        });
-    }
-    let memory = snapshot.memory.get_or_insert_with(Default::default);
-    if memory.rss_bytes.is_none()
-        && memory.working_set_bytes.is_none()
-        && let Some(rss) = process_rss
-    {
-        memory.rss_bytes = Some(rss);
-    }
-    if snapshot.server.uptime_secs.is_none() {
-        snapshot.server.uptime_secs = matched_process
-            .map(|process| process.start_unix_secs as f64)
-            .and_then(|started| {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()?
-                    .as_secs_f64();
-                Some((now - started).max(0.0))
-            });
-    }
-    if snapshot.server.actual_tps.is_none()
-        && let Some(rate) = snapshot.overview.tick.samples
-    {
-        let _ = rate;
+fn poll_data(
+    snapshot: Snapshot,
+    source: SourceKind,
+    fetch_ms: u64,
+    local: LocalStats,
+    log_tail: Vec<LogEntry>,
+) -> PollData {
+    // Neither server source binds this frame to the sampled local process.
+    // Keep host observations separate even when numeric PIDs coincide.
+    PollData {
+        snapshot,
+        source,
+        at: Instant::now(),
+        fetch_ms,
+        local,
+        log_tail,
     }
 }
 
 /// Fetches one snapshot without starting the UI. Used by `--check` and tests.
 pub fn probe_once(options: &Options) -> Result<PollData, String> {
     let started = Instant::now();
-    let (mut snapshot, source, log_tail) = fetch(options)?;
+    let (snapshot, source, log_tail) = fetch(options)?;
     let fetch_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut local = LocalSampler::new(options.pid);
-    let local_stats = local.sample();
-    local.set_pid(snapshot.server.pid);
-    fill_local_fallbacks(&mut snapshot, &local_stats);
-    Ok(PollData {
+    Ok(poll_data(
         snapshot,
         source,
-        at: Instant::now(),
         fetch_ms,
-        local: local_stats,
+        local.sample(),
         log_tail,
-    })
+    ))
 }
 
 fn fetch(options: &Options) -> Result<(Snapshot, SourceKind, Vec<LogEntry>), String> {
@@ -396,6 +326,136 @@ fn truncate(text: &str, limit: usize) -> String {
 mod tests {
     use super::*;
 
+    // PIDs are inert M2b reference labels. Frame times and OS samples are synthetic.
+    fn synthetic_process(pid: u32, start_unix_secs: u64, cpu: f64, rss: u64) -> LocalStats {
+        LocalStats {
+            process: Some(crate::local::LocalProcess {
+                pid,
+                start_unix_secs,
+                cpu_percent: cpu,
+                rss_bytes: rss,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn historical_pid_attribution_reports_all_unverified_metric_locations() {
+        let mut snapshot = Snapshot::empty();
+        snapshot.server.pid = Some(381);
+        snapshot.server.started_unix_ms = Some(100_123);
+        snapshot.generated_unix_ms = Some(200_124);
+        let data = poll_data(
+            snapshot,
+            SourceKind::Telemetry,
+            1,
+            synthetic_process(381, 201, 87.5, 8192),
+            Vec::new(),
+        );
+        let snapshot = data.snapshot;
+
+        let actual = (
+            snapshot.overview.cpu.as_ref().and_then(|v| v.process_percent),
+            snapshot.overview.memory.as_ref().and_then(|v| v.rss_bytes),
+            snapshot.memory.as_ref().and_then(|v| v.rss_bytes),
+            snapshot.server.uptime_secs,
+        );
+        // One assertion prints all four locations. Do not ignore a location when another fails.
+        assert_eq!(
+            actual,
+            (None, None, None, None),
+            "unverified CPU, overview RSS, detailed RSS, uptime (in order)",
+        );
+    }
+
+    #[test]
+    fn historical_pid_sample_leaves_neighbor_server_measurements_unchanged() {
+        let mut b = Snapshot::empty();
+        b.server.pid = Some(386);
+        b.server.started_unix_ms = Some(101_500);
+        b.generated_unix_ms = Some(201_500);
+        b.server.uptime_secs = Some(100.0);
+        b.overview.cpu = Some(sl_telemetry::ProcessCpuSection {
+            process_percent: Some(12.5),
+            ..Default::default()
+        });
+        b.overview.memory = Some(sl_telemetry::MemorySummary {
+            rss_bytes: Some(4096),
+            working_set_bytes: None,
+        });
+        b.memory.get_or_insert_with(Default::default).rss_bytes = Some(4096);
+        let unchanged = b.clone();
+
+        // Neighbor CPU/RSS/uptime are genuine frame values in this fixture, not an
+        // assumption that numeric PID 386 authorizes attaching local observations.
+        let data = poll_data(
+            b,
+            SourceKind::Telemetry,
+            1,
+            synthetic_process(381, 201, 87.5, 8192),
+            Vec::new(),
+        );
+        assert_eq!(data.snapshot, unchanged);
+    }
+
+    #[test]
+    fn replayed_same_pid_frame_keeps_finite_local_cpu_separate_and_preserves_measured_zeroes() {
+        let mut frame = Snapshot::empty();
+        frame.server.pid = Some(381);
+        frame.server.started_unix_ms = Some(100_123);
+        frame.generated_unix_ms = Some(200_124);
+
+        let assert_local = |data: &PollData, start, cpu: f64, rss| {
+            let process = data.local.process.as_ref().expect("local sample survives");
+            assert_eq!(process.pid, 381);
+            assert_eq!(process.start_unix_secs, start);
+            assert!(process.cpu_percent.is_finite());
+            assert_eq!(process.cpu_percent, cpu);
+            assert_eq!(process.rss_bytes, rss);
+        };
+        let first = poll_data(
+            frame.clone(),
+            SourceKind::Telemetry,
+            1,
+            synthetic_process(381, 100, 12.5, 4096),
+            Vec::new(),
+        );
+        assert_local(&first, 100, 12.5, 4096);
+        assert_eq!(first.snapshot, frame);
+
+        // A replay of the same encoded fields meets a reused PID and a second finite
+        // injected CPU sample. It cannot inherit CPU, either RSS field, or uptime.
+        let replay = poll_data(
+            frame.clone(),
+            SourceKind::Telemetry,
+            1,
+            synthetic_process(381, 201, 87.5, 8192),
+            Vec::new(),
+        );
+        assert_local(&replay, 201, 87.5, 8192);
+        assert_eq!(replay.snapshot, frame);
+
+        frame.server.uptime_secs = Some(0.0);
+        frame.overview.cpu = Some(sl_telemetry::ProcessCpuSection {
+            process_percent: Some(0.0),
+            ..Default::default()
+        });
+        frame.overview.memory = Some(sl_telemetry::MemorySummary {
+            rss_bytes: Some(0),
+            working_set_bytes: None,
+        });
+        frame.memory.get_or_insert_with(Default::default).rss_bytes = Some(0);
+        let measured = poll_data(
+            frame.clone(),
+            SourceKind::Telemetry,
+            1,
+            synthetic_process(381, 201, 87.5, 8192),
+            Vec::new(),
+        );
+        assert_local(&measured, 201, 87.5, 8192);
+        assert_eq!(measured.snapshot, frame);
+    }
+
     #[test]
     fn local_process_fallback_never_uses_another_pid() {
         let mut snapshot = Snapshot::empty();
@@ -409,10 +469,31 @@ mod tests {
             }),
             ..Default::default()
         };
-        fill_local_fallbacks(&mut snapshot, &local);
+        let snapshot = poll_data(snapshot, SourceKind::Telemetry, 1, local, Vec::new()).snapshot;
         assert!(snapshot.overview.cpu.is_none());
         assert!(snapshot.overview.memory.is_none());
         assert!(snapshot.server.uptime_secs.is_none());
+    }
+
+    #[test]
+    fn prometheus_without_frame_identity_keeps_explicit_local_sample_separate() {
+        let snapshot = Snapshot::empty();
+        let data = poll_data(
+            snapshot.clone(),
+            SourceKind::Prometheus,
+            1,
+            synthetic_process(381, 201, 87.5, 8192),
+            Vec::new(),
+        );
+
+        assert_eq!(data.snapshot, snapshot);
+        assert!(data.snapshot.server.pid.is_none());
+        assert!(data.snapshot.server.started_unix_ms.is_none());
+        assert!(data.snapshot.memory.is_none());
+        assert_eq!(
+            data.local.process.as_ref().map(|process| process.pid),
+            Some(381),
+        );
     }
 
     #[test]
@@ -432,7 +513,9 @@ mod tests {
         use sl_telemetry::{Snapshot, TelemetryServer};
         let server = TelemetryServer::start("127.0.0.1:0".parse().unwrap()).unwrap();
         let mut published = Snapshot::empty();
-        published.server.pid = Some(4242);
+        let local_pid = std::process::id();
+        published.server.pid = Some(local_pid);
+        published.server.started_unix_ms = Some(100_123);
         published.server.name = Some("test server".into());
         server.publish(published);
         let options = Options {
@@ -442,18 +525,155 @@ mod tests {
             config_path: None,
             interval: Duration::from_millis(1000),
             export_dir: std::env::temp_dir(),
-            pid: None,
+            pid: Some(local_pid),
             log_path: None,
             server_config: ServerConfigView::default(),
             check: true,
             json: false,
         };
         let data = probe_once(&options).unwrap();
-        assert_eq!(data.snapshot.server.pid, Some(4242));
-        assert_eq!(data.source, SourceKind::Telemetry);
+        assert_unenriched_server_frame(&data, local_pid);
+
+        let (sender, receiver) = std::sync::mpsc::sync_channel(2);
+        let mut poller = Poller::spawn(options.clone(), sender);
+        match receiver.recv_timeout(Duration::from_secs(5)).unwrap() {
+            PollResult::Data(data) => assert_unenriched_server_frame(&data, local_pid),
+            PollResult::Failure { error, .. } => panic!("unexpected fetch failure: {error}"),
+        }
+        poller.stop();
         drop(server);
         let error = probe_once(&options).unwrap_err();
         assert!(error.contains("telemetry"), "{error}");
+    }
+
+    #[test]
+    fn loopback_poller_and_app_recover_fresh_telemetry_at_same_endpoint() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        use crate::app::App;
+        use crate::config::ServerConfigView;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let options = Options {
+            language: crate::locale::Language::English,
+            telemetry_url: Some(format!("http://{address}/v1/snapshot")),
+            metrics_url: None,
+            config_path: None,
+            interval: Duration::from_secs(60),
+            export_dir: std::env::temp_dir(),
+            pid: Some(std::process::id()),
+            log_path: None,
+            server_config: ServerConfigView::default(),
+            check: false,
+            json: false,
+        };
+        let mut app = App::new(options.clone());
+        let (sender, receiver) = std::sync::mpsc::sync_channel(2);
+        let mut poller = Poller::spawn(options, sender);
+        let respond = |snapshot: Option<&Snapshot>| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, peer)) => {
+                        assert!(peer.ip().is_loopback());
+                        assert_eq!(socket.local_addr().unwrap(), address);
+                        break socket;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "Monitor did not connect");
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("unexpected local accept failure: {error}"),
+                }
+            };
+            let timeout = Some(Duration::from_secs(2));
+            socket.set_nonblocking(false).unwrap();
+            socket.set_read_timeout(timeout).unwrap();
+            socket.set_write_timeout(timeout).unwrap();
+            let mut request = BufReader::new((&mut socket).take(1024));
+            let mut line = Vec::new();
+            request.read_until(b'\n', &mut line).unwrap();
+            assert_eq!(line, b"GET /v1/snapshot HTTP/1.1\r\n");
+            let mut matched_host = false;
+            loop {
+                line.clear();
+                assert_ne!(request.read_until(b'\n', &mut line).unwrap(), 0);
+                if line == b"\r\n" {
+                    break;
+                }
+                matched_host |= line == format!("Host: {address}\r\n").as_bytes();
+            }
+            assert!(matched_host);
+            drop(request);
+            if let Some(snapshot) = snapshot {
+                let body = serde_json::to_vec(snapshot).unwrap();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                socket.write_all(&body).unwrap();
+            }
+            // None closes a real accepted connection without a response. The
+            // listener stays owned so the next connection uses the same address.
+        };
+        let mut older = Snapshot::empty();
+        older.server.pid = Some(std::process::id());
+        older.server.started_unix_ms = Some(100_123);
+        older.generated_unix_ms = Some(101_000);
+        older.server.actual_tps = Some(40.0);
+        respond(Some(&older));
+        let result = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(&result, PollResult::Data(data) if data.source == SourceKind::Telemetry
+            && data.snapshot == older));
+        app.apply(result);
+        assert_eq!(app.snapshot().server.actual_tps, Some(40.0));
+        let first = app.telemetry.received_at.expect("first poll receipt");
+        assert!(app.last_error.is_none());
+
+        poller.request_refresh();
+        respond(None);
+        let result = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(&result, PollResult::Failure { error, failures: 1, .. }
+            if error.contains("telemetry:")));
+        app.apply(result);
+        assert_eq!(app.telemetry.received_at, Some(first));
+        assert_eq!(app.snapshot().server.actual_tps, Some(40.0));
+        assert!(app.last_error.is_some());
+        assert_eq!(app.snapshot().server.uptime_secs, None);
+
+        let mut newer = older;
+        newer.server.started_unix_ms = Some(200_123);
+        newer.generated_unix_ms = Some(201_000);
+        newer.server.actual_tps = Some(55.0);
+        poller.request_refresh();
+        respond(Some(&newer));
+        let result = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(&result, PollResult::Data(data) if data.source == SourceKind::Telemetry
+            && data.snapshot == newer));
+        app.apply(result);
+        assert!(app.telemetry.received_at.is_some_and(|at| at > first));
+        assert_eq!(app.identity, Some((std::process::id(), 200_123)));
+        assert_eq!(app.restarts, 1);
+        assert_eq!(app.snapshot().server.actual_tps, Some(55.0));
+        assert_eq!(app.snapshot().server.uptime_secs, None);
+        assert!(app.last_error.is_none());
+        poller.stop();
+    }
+
+    fn assert_unenriched_server_frame(data: &PollData, pid: u32) {
+        assert_eq!(data.source, SourceKind::Telemetry);
+        assert_eq!(data.snapshot.server.pid, Some(pid));
+        assert_eq!(data.local.process.as_ref().map(|process| process.pid), Some(pid));
+        assert_eq!(data.snapshot.server.started_unix_ms, Some(100_123));
+        assert!(data.snapshot.server.uptime_secs.is_none());
+        assert!(data.snapshot.overview.cpu.is_none());
+        assert!(data.snapshot.overview.memory.is_none());
+        assert!(data.snapshot.memory.is_none());
     }
 
     #[test]

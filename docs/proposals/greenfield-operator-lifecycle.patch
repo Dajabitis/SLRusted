@@ -1,0 +1,268 @@
+diff --git a/crates/slrusted/src/slforge.rs b/crates/slrusted/src/slforge.rs
+index 6f00cfbb7c2b356aacf5e5b6389877df0acc4a49..d94bff073ca30061e97adc89ea235c684582ca82 100644
+--- a/crates/slrusted/src/slforge.rs
++++ b/crates/slrusted/src/slforge.rs
+@@ -1950,6 +1950,25 @@ impl Runtime {
+         now: f64,
+     ) -> bool {
+         self.with_published_command_api(session, world, doors, server, players, now, |published| {
++            #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
++            if let Some(owner) = &self.greenfield
++                && let Some(request) = greenfield_local_change(command)
++            {
++                let result = request.and_then(|(op, id)| {
++                    if !published {
++                        return Err(format!("{} refused: scoped game state was not published", op.verb()));
++                    }
++                    owner.change_local_plugin(op, id)?;
++                    let action = match op { LocalPluginChange::Unload => "retired", LocalPluginChange::Reload => "reloaded" };
++                    crate::log(format!("SLForge: Greenfield plugin '{id}' {action}"));
++                    Ok(())
++                });
++                if let Err(error) = result {
++                    crate::log(format!("SLForge: {error}"));
++                }
++                // This flag means consumed by the trusted local console, not success.
++                return true;
++            }
+             let is_drain = {
+                 let mut parts = command.split_whitespace();
+                 parts
+@@ -2026,6 +2045,34 @@ impl Drop for Runtime {
+     }
+ }
+ 
++// Deliberately separate from Runtime::command and the registered plugin command provider.
++#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum LocalPluginChange { Unload, Reload }
++
++#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
++impl LocalPluginChange {
++    fn verb(self) -> &'static str {
++        match self { Self::Unload => "unload", Self::Reload => "reload" }
++    }
++}
++
++#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
++fn greenfield_local_change(command: &str) -> Option<Result<(LocalPluginChange, &str), String>> {
++    let mut parts = command.split_whitespace();
++    if !parts.next()?.eq_ignore_ascii_case("slforge") { return None; }
++    let verb = parts.next()?;
++    let op = if verb.eq_ignore_ascii_case("unload") {
++        LocalPluginChange::Unload
++    } else if verb.eq_ignore_ascii_case("reload") {
++        LocalPluginChange::Reload
++    } else { return None; };
++    Some(match (parts.next(), parts.next()) {
++        (Some(id), None) => module_id(id).map(|id| (op, id)),
++        _ => Err(format!("usage: slforge {} <id>", op.verb())),
++    })
++}
++
+ fn module_id(id: &str) -> Result<&str, String> {
+     if !is_valid_plugin_id(id) {
+         return Err("module ID must be a non-empty single token".into());
+@@ -2266,6 +2313,8 @@ mod tests {
+     #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+     mod facility_paired;
+     mod glow_palette;
++    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
++    mod greenfield_operator_unload;
+     mod managed_terminal_stop;
+     mod native_runtime;
+     mod public_api;
+diff --git a/crates/slrusted/src/slforge/greenfield/startup.rs b/crates/slrusted/src/slforge/greenfield/startup.rs
+index cd094eef23747cc54f8a24e8d4b4176deb0e1f7f..b028334f3e206e6f4f84f55346bc2ad00b3beaa4 100644
+--- a/crates/slrusted/src/slforge/greenfield/startup.rs
++++ b/crates/slrusted/src/slforge/greenfield/startup.rs
+@@ -14,6 +14,7 @@ type Start = unsafe extern "system" fn(isize, isize, *const c_void, usize, *cons
+ type Get = unsafe extern "system" fn(isize, *mut c_void, usize) -> i32;
+ type SetCost = unsafe extern "system" fn(isize, usize, CostSinkFn) -> i32;
+ type Stop = unsafe extern "system" fn(isize) -> i32;
++type ChangePlugin = unsafe extern "system" fn(isize, *const u8, usize) -> i32;
+ type FlushInterest = unsafe extern "system" fn(isize) -> i32;
+ type PollOwnerWork = unsafe extern "system" fn(isize, *mut i32) -> i32;
+ type DrainOwnerWork = unsafe extern "system" fn(isize) -> i32;
+@@ -39,6 +40,8 @@ pub(in crate::slforge) struct ManagedRuntime {
+     start: ManagedFunction<Start>,
+     get: ManagedFunction<Get>,
+     stop: ManagedFunction<Stop>,
++    unload_plugin: Option<ManagedFunction<ChangePlugin>>,
++    reload_plugin: Option<ManagedFunction<ChangePlugin>>,
+     set_cost: ManagedFunction<SetCost>,
+     costs: Arc<CostRegistry>,
+     cost_token: usize,
+@@ -94,12 +97,21 @@ impl ManagedRuntime {
+             (poll, drain) => return Err(format!("invalid Greenfield owner-work controls: poll={:?}, drain={:?}",
+                 poll.err(), drain.err())),
+         };
++        let bind_change = |method| {
++            match loader.get_function_with_unmanaged_callers_only::<ChangePlugin>(name, method) {
++                Ok(change) => Ok(Some(change)),
++                Err(GetManagedFunctionError::TypeOrMethodNotFound) => Ok(None),
++                Err(error) => Err(format!("invalid Greenfield lifecycle method: {error}")),
++            }
++        };
++        let unload_plugin = bind_change(pdcstr!("UnloadGamePlugin"))?;
++        let reload_plugin = bind_change(pdcstr!("ReloadGamePlugin"))?;
+         let events = EventInterestOwner::new()?;
+         let costs = Arc::new(CostRegistry::default());
+         let cost_token = cost::issue_sink(Arc::clone(&costs))?;
+         Ok(Self {
+             callbacks: OwnedCallbacks::on_current_thread(), events, costs, cost_token, set_cost,
+-            start, get, stop, bound: None, lifetime: None, routes: Vec::new(),
++            start, get, stop, unload_plugin, reload_plugin, bound: None, lifetime: None, routes: Vec::new(),
+             loader, flush_interest: None, last_flush_error: None, sealed_empty_roster: false,
+             owner_work, state: ManagedState::NotStarted, command_endpoint: None,
+         })
+@@ -662,6 +674,33 @@ impl ManagedRuntime {
+         Ok(())
+     }
+ 
++    pub(in crate::slforge) fn change_local_plugin(&self, op: super::super::LocalPluginChange, id: &str) -> Result<(), String> {
++        use super::super::LocalPluginChange::{Reload, Unload};
++        use wire::LifecycleStatus as Status;
++
++        let verb = op.verb();
++        if self.state != ManagedState::Started || self.bound.is_none() {
++            return Err(format!("{verb} refused: Greenfield owner is not ready"));
++        }
++        let change = match op { Unload => &self.unload_plugin, Reload => &self.reload_plugin }.as_ref()
++            .ok_or_else(|| format!("{verb} unsupported by this Greenfield host"))?;
++        let token = self.events.token().addr() as isize;
++        // SAFETY: this delegate belongs to the started owner; the borrowed ID remains live for the call.
++        let status = self.callbacks.view().with_call(|| unsafe { change(token, id.as_ptr(), id.len()) })?;
++        let detail = match status {
++            n if n == Status::Ok as i32 => return Ok(()),
++            n if n == Status::UnknownOwner as i32 => "refused: unknown Greenfield owner",
++            n if n == Status::InvalidPluginId as i32 => "refused: invalid plugin ID",
++            n if n == Status::Busy as i32 => "refused: Greenfield lifecycle owner is busy",
++            n if n == Status::FailedOrIncomplete as i32 => "failed or retirement is incomplete; the plugin may already be inactive",
++            n if n == Status::NotActive as i32 => "refused: plugin is not active (no retirement acknowledgment)",
++            n if op == Reload && n == Status::Unchanged as i32 => "refused: original generation is still active",
++            n if op == Reload && n == Status::Restored as i32 => "failed: previous code reactivated as a fresh generation; internal state is not restored",
++            _ => return Err(format!("{verb} refused: unknown Greenfield lifecycle status {status}")),
++        };
++        Err(format!("{verb} {detail}"))
++    }
++
+     pub(in crate::slforge) fn stop(&mut self, bus: Option<&mut EventBus>) -> Result<bool, String> {
+         self.callbacks.retire_if_idle()?;
+         self.lifetime = None;
+diff --git a/crates/slrusted/src/slforge/greenfield/wire.rs b/crates/slrusted/src/slforge/greenfield/wire.rs
+index 34ee1c80b6650b3ce5ec41830547de539b911ca2..eb769e2f7923f80be8df11ea0d27b99123725fd7 100644
+--- a/crates/slrusted/src/slforge/greenfield/wire.rs
++++ b/crates/slrusted/src/slforge/greenfield/wire.rs
+@@ -19,6 +19,18 @@ pub(crate) enum InterestStatus {
+     InvalidArgument = 3,
+ }
+ 
++#[repr(i32)]
++pub(crate) enum LifecycleStatus {
++    Ok = 0,
++    UnknownOwner = 1,
++    InvalidPluginId = 2,
++    Busy = 3,
++    FailedOrIncomplete = 4,
++    NotActive = 5,
++    Unchanged = 6,
++    Restored = 7,
++}
++
+ #[repr(i32)]
+ pub(crate) enum NotificationStatus {
+     Ok = 0,
+diff --git a/experiments/greenfield-wire/emit.py b/experiments/greenfield-wire/emit.py
+index aaab4f94d14293242becac87f3c3ddac2681a3f2..2c233b4f72fe668b622752dab2cf23fcb445dee1 100644
+--- a/experiments/greenfield-wire/emit.py
++++ b/experiments/greenfield-wire/emit.py
+@@ -28,7 +28,7 @@ RUST_RESERVED = set("""abstract as async await become box break const continue c
+ extern false final fn for gen if impl in let loop macro match mod move mut override priv pub ref
+ return self static struct super trait true try type typeof unsafe unsized use virtual where while
+ yield""".split())
+-TYPE_NAMES = {"Events", "Services", "ReadStatus", "NotificationStatus", "DecisionStatus", "Self", "Option", "LayoutKind", "InterestStatus", "EventSlot", "WireProof"}
++TYPE_NAMES = {"Events", "Services", "ReadStatus", "NotificationStatus", "DecisionStatus", "Self", "Option", "LayoutKind", "InterestStatus", "LifecycleStatus", "EventSlot", "WireProof"}
+ MEMBER_NAMES = {"Bytes", "Major", "ContractMajor", "HasRequired", "Events", "Services", "GameIngress"}
+ 
+ 
+@@ -73,7 +73,7 @@ def validate(spec):
+     require(type(spec["major"]) is int and 0 < spec["major"] <= 0xffffffff, "major")
+     statuses = spec["statuses"]
+     required_families = {"NotificationStatus", "ReadStatus"}
+-    require(required_families <= set(statuses) <= required_families | {"InterestStatus", "DecisionStatus"}, "status families")
++    require(required_families <= set(statuses) <= required_families | {"InterestStatus", "DecisionStatus", "LifecycleStatus"}, "status families")
+     for family, members in statuses.items():
+         require(isinstance(members, dict) and members.get("Ok") == 0, f"{family}: missing Ok=0")
+         require(all(re.fullmatch(r"[A-Z][A-Za-z0-9]*", name) and name not in {family, "Self"}
+diff --git a/experiments/greenfield-wire/wire.json b/experiments/greenfield-wire/wire.json
+index 86a90692639f9c38ffc8b674768104557f50b40e..1623191dcc87d245714a82f39d87dce4b2875f46 100644
+--- a/experiments/greenfield-wire/wire.json
++++ b/experiments/greenfield-wire/wire.json
+@@ -1,6 +1,16 @@
+ {
+   "major": 1,
+   "statuses": {
++    "LifecycleStatus": {
++      "Ok": 0,
++      "UnknownOwner": 1,
++      "InvalidPluginId": 2,
++      "Busy": 3,
++      "FailedOrIncomplete": 4,
++      "NotActive": 5,
++      "Unchanged": 6,
++      "Restored": 7
++    },
+     "NotificationStatus": {
+       "Ok": 0,
+       "InvalidInput": 1,
+diff --git a/slforge/greenfield/SLForge.Host.Game/Interop/Wire.g.cs b/slforge/greenfield/SLForge.Host.Game/Interop/Wire.g.cs
+index 4c119d833b6052db2924512c56c589b3d56bbbe0..9fce64d742b9c52cc007399a4a4c8bcfadf186f9 100644
+--- a/slforge/greenfield/SLForge.Host.Game/Interop/Wire.g.cs
++++ b/slforge/greenfield/SLForge.Host.Game/Interop/Wire.g.cs
+@@ -22,6 +22,18 @@ internal enum InterestStatus : int
+     InvalidArgument = 3,
+ }
+ 
++internal enum LifecycleStatus : int
++{
++    Ok = 0,
++    UnknownOwner = 1,
++    InvalidPluginId = 2,
++    Busy = 3,
++    FailedOrIncomplete = 4,
++    NotActive = 5,
++    Unchanged = 6,
++    Restored = 7,
++}
++
+ internal enum NotificationStatus : int
+ {
+     Ok = 0,
+diff --git a/slforge/greenfield/SLForge.Host.Game/Runtime/PluginLifecycleIngress.cs b/slforge/greenfield/SLForge.Host.Game/Runtime/PluginLifecycleIngress.cs
+new file mode 100644
+--- /dev/null
++++ b/slforge/greenfield/SLForge.Host.Game/Runtime/PluginLifecycleIngress.cs
+@@ -0,0 +1,22 @@
++using System.Runtime.CompilerServices;
++using System.Runtime.InteropServices;
++using SLForge.Greenfield.Wire;
++
++namespace SLForge.Greenfield.Game;
++
++public static unsafe partial class GameIngress
++{
++    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
++    public static int UnloadGamePlugin(nint token, byte* idUtf8, nuint idBytes) =>
++        ChangeGamePlugin(token, idUtf8, idBytes, reload: false);
++
++    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
++    public static int ReloadGamePlugin(nint token, byte* idUtf8, nuint idBytes) =>
++        ChangeGamePlugin(token, idUtf8, idBytes, reload: true);
++
++    private static int ChangeGamePlugin(nint token, byte* idUtf8, nuint idBytes, bool reload)
++    {
++        if (idUtf8 == null || idBytes is 0 or > 128) return (int)LifecycleStatus.InvalidPluginId;
++        return (int)PluginLifecycle.ChangeActivePlugin(token, new ReadOnlySpan<byte>(idUtf8, (int)idBytes), reload);
++    }
++}

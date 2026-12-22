@@ -20,7 +20,7 @@ in `<AppData>/SLForge/plugins/<port>/OwnedScenePropPlugin/`. Follow the
 [installation guide](../../../docs/SLFORGE.md#102-current-installation-exists)
 for host setup. On the local server, use `slforge load OwnedScenePropPlugin`
 if it isn't already loaded. Reload with `slforge reload example.owned-scene-prop`.
-The manifest `apiVersion` is 1, not the native ABI number.
+The manifest `apiVersion` is 2, not the native ABI number.
 
 From a living player with the existing `FacilityManagement` permission, use
 `owned-scene-prop place` and `owned-scene-prop remove` in Remote Admin. The

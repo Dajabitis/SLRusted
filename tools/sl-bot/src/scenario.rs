@@ -454,6 +454,9 @@ impl Runner {
                 // and waits for TargetState = open in the door's EntityState.
                 self.open_door(step)
             }
+            "ordinary_door_witness" => {
+                self.ordinary_door_witness(step)
+            }
             "tp_to_door_point" => self.tp_to_door_point(step),
             "tp_to_bot_facing" => {
                 // Teleport to `dist` metres from the target bot along the door
@@ -609,6 +612,7 @@ impl Runner {
                     Err("round restart did not complete".into())
                 }
             }
+            "arrival_repeat_add_player" => self.arrival_repeat_add_player(step),
             "reconnect" => {
                 let nick = step
                     .opt_str("nick")
@@ -818,7 +822,7 @@ impl Runner {
         let bot = self.bot(step.bot)?;
         let position = bot.position().ok_or("bot has no position (no role yet)")?;
         let (net_id, collider, point) =
-            nearest_door_point(bot, position).ok_or("no door with a button in the map")?;
+            door_point(bot, position, false).ok_or("no door with a button in the map")?;
         let id = self.player_id(step.bot)?;
         self.server
             .console(&format!("tp {id} {} {} {}", point[0], point[1], point[2]))?;
@@ -853,6 +857,78 @@ impl Runner {
                 "door {net_id} did not open (permissions or distance?)"
             ))
         }
+    }
+
+    // Arrival regression only: resend the stock handshake request on the same live peer.
+    fn arrival_repeat_add_player(&mut self, step: &Step) -> Result<(), String> {
+        let deadline = Instant::now() + self.capped(step.step_timeout(10.0));
+        let old_log = self.server.log_text();
+        let bot = self.bot(step.bot)?;
+        let net = bot.net_id;
+        if net == 0 || !bot.world.spawn_finished || bot.disconnected.is_some() {
+            return Err("duplicate AddPlayer needs a fully joined live bot".into());
+        }
+        bot.send_messages(&[mirror_proto::Message::AddPlayer.encode()]);
+        loop {
+            self.poll_bots()?;
+            let bot = self.bot(step.bot)?;
+            if bot.net_id != net || bot.disconnected.is_some() {
+                return Err("duplicate AddPlayer changed or disconnected the live bot".into());
+            }
+            let log = self.server.log_text();
+            let delta = log.strip_prefix(old_log.as_str()).ok_or("server log was replaced")?;
+            if delta.lines().any(|line| line.contains(" asked for a second player")) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err("server did not reject the repeated AddPlayer".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    // Installed offline CLI fixture: use the same Bot::interact protocol command and
+    // require a new state edge, unlike a generic scenario which accepts already open.
+    fn ordinary_door_witness(&mut self, step: &Step) -> Result<(), String> {
+        let timeout = self.capped(step.step_timeout(15.0));
+        let bot = self.bot(step.bot)?;
+        let position = bot.position().ok_or("bot has no role position")?;
+        let (target, collider, point) =
+            door_point(bot, position, true).ok_or("no closed, authored ordinary door 12m away")?;
+        let player_net = bot.net_id;
+        let player_id = self.player_id(step.bot)?;
+        let old_log = self.server.log_text();
+        self.bot(step.bot)?.interact(target, collider)?;
+        // Require the real ordinary command handler to report the negative request
+        // before teleporting; do not make a local NoOp or hide a missing command.
+        let deadline = Instant::now() + timeout;
+        loop {
+            let log = self.server.log_text();
+            let delta = log.strip_prefix(old_log.as_str()).ok_or("server log was replaced")?;
+            if delta.lines().any(|line| line.contains("connection ") &&
+                line.contains(": door interaction Ignored")) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("server did not ignore the distant interaction".into());
+            }
+            self.poll_bots()?;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let old_event = self.bot(step.bot)?.events.back().map_or(-1.0, |(time, _)| *time);
+        self.server.console(&format!("tp {player_id} {} {} {}", point[0], point[1], point[2]))?;
+        if !self.wait_for_bot(step.bot, timeout, |b| {
+            b.events.iter().any(|(time, event)| *time > old_event &&
+                matches!(event, NetEvent::PositionOverride(_)))
+        })? || door_target_state(self.bot(step.bot)?, target) != Some(false) {
+            return Err("no fresh teleport acknowledgement, or door did not stay closed".into());
+        }
+        self.bot(step.bot)?.interact(target, collider)?;
+        if !self.wait_for_bot(step.bot, timeout, |b| door_target_state(b, target) == Some(true))? {
+            return Err(format!("ordinary door {target} did not transition closed to open"));
+        }
+        eprintln!("DOOR_ROUTE_CLIENT target={target} collider={collider} actor_net={player_net} actor_id={player_id} before=0 after=1");
+        Ok(())
     }
 
     fn pickup_nearest(&mut self, step: &Step) -> Result<(), String> {
@@ -1557,7 +1633,15 @@ fn metrics_report(
 
 /// The nearest door with an interactable collider whose target is a door component,
 /// as `(net id, collider id, button world point)` from the bot's spawn broadcasts.
-fn nearest_door_point(bot: &Bot, position: [f32; 3]) -> Option<(u32, u8, [f32; 3])> {
+fn door_target_state(bot: &Bot, target: u32) -> Option<bool> {
+    let object = bot.world.objects.get(&target)?;
+    let template = object.template.as_ref()?;
+    let door = template.behaviours.iter()
+        .find(|behaviour| behaviour.door.is_some() && !behaviour.path.contains('/'))?;
+    object.var(&door.script, "TargetState")?.as_bool()
+}
+
+fn door_point(bot: &Bot, position: [f32; 3], witness: bool) -> Option<(u32, u8, [f32; 3])> {
     let mut best: Option<(u32, u8, [f32; 3], f32)> = None;
     for object in bot.world.objects.values() {
         let Some(template) = &object.template else {
@@ -1570,6 +1654,16 @@ fn nearest_door_point(bot: &Bot, position: [f32; 3]) -> Option<(u32, u8, [f32; 3
         else {
             continue;
         };
+        if witness {
+            let door = template.behaviours[door_index].door.as_ref().unwrap();
+            if template.behaviours.iter()
+                .any(|b| b.elevator.is_some() || b.airlock.is_some() || b.blast.is_some())
+                || door.permissions != 0 || !door.sub_doors.is_empty()
+                || !door.damageable || door_target_state(bot, object.spawn.net_id) != Some(false)
+            {
+                continue;
+            }
+        }
         let door_script = &template.behaviours[door_index].script;
         let door_object = template.behaviours[door_index]
             .path
@@ -1587,7 +1681,12 @@ fn nearest_door_point(bot: &Bot, position: [f32; 3]) -> Option<(u32, u8, [f32; 3
             let world =
                 local_to_world(object.spawn.position, object.spawn.rotation, collider.point);
             let d: f32 = (0..3).map(|i| (position[i] - world[i]).powi(2)).sum();
-            if best.is_none_or(|(_, _, _, bd)| d < bd) {
+            if witness && (!d.is_finite() || d < 12.0_f32.powi(2)) {
+                continue;
+            }
+            if best.is_none_or(|(id, idx, _, bd)| {
+                d < bd || (witness && d == bd && (object.spawn.net_id, collider.collider_id) < (id, idx))
+            }) {
                 best = Some((object.spawn.net_id, collider.collider_id, world, d));
             }
         }
@@ -2030,7 +2129,7 @@ mod tests {
     /// The local multiplayer acceptance loop against a real private server process
     /// (offline loopback, 120 TPS): deterministic roles, pickup, shooting with an
     /// in-game reload and real damage, death drop collected by another player, late
-    /// observer, reconnect and a round restart — then the core loop again in the
+    /// observer, reconnect and a round restart РІР‚вЂќ then the core loop again in the
     /// same process. Bots are not original-client acceptance.
     #[test]
     fn multiplayer_acceptance_scenario_passes() {

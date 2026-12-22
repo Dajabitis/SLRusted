@@ -87,13 +87,37 @@ fn read(f: &mut Harness, phase: &str, conn: ConnectionId, expected: Option<[f32;
 fn ready_preselected_view_position_round_trip() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, non_player) = Harness::with_map_options(false);
+    exercise_preselected_view(
+        &mut f,
+        non_player,
+        |f| {
+            let plugin = f.root.join("plugins/player-view-probe");
+            let active = plugin.join("plugin.json");
+            assert!(!active.exists());
+            assert!(!f.root.join("data").join(LOG).exists());
+            std::fs::copy(plugin.join("plugin.pending.json"), active).unwrap();
+            f.host("slforge load player-view-probe");
+        },
+        read,
+    );
+    f.runtime.shutdown();
+    assert!(f.runtime.shutdown);
+    println!("SLFORGE_READY_PLAYER_VIEW_VERIFIED=1");
+}
+
+pub(super) fn exercise_preselected_view(
+    f: &mut Harness,
+    non_player: u32,
+    activate: impl FnOnce(&mut Harness),
+    mut read: impl FnMut(&mut Harness, &str, ConnectionId, Option<[f32; 3]>),
+) {
     let target = f.connect_at(TARGET);
     let viewer = f.connect_at(VIEWER);
-    set_test_role(&mut f, TARGET, role::CLASS_D);
-    set_test_role(&mut f, VIEWER, role::CLASS_D);
-    move_player(&mut f, TARGET, START);
-    move_player(&mut f, VIEWER, OWN);
-    set_test_role(&mut f, VIEWER, role::SPECTATOR);
+    set_test_role(f, TARGET, role::CLASS_D);
+    set_test_role(f, VIEWER, role::CLASS_D);
+    move_player(f, TARGET, START);
+    move_player(f, VIEWER, OWN);
+    set_test_role(f, VIEWER, role::SPECTATOR);
     assert_eq!(f.session.role(VIEWER).unwrap().position, OWN);
 
     let changes = Arc::new(AtomicUsize::new(0));
@@ -106,30 +130,25 @@ fn ready_preselected_view_position_round_trip() {
             }
         })
         .unwrap();
-    select(&mut f, target.net_id);
+    select(f, target.net_id);
     assert_eq!(changes.load(Ordering::Relaxed), 1);
 
     // The target was selected and its event delivered before activating this probe.
     // The probe never subscribes to target events or caches a target.
-    let plugin = f.root.join("plugins/player-view-probe");
-    let active = plugin.join("plugin.json");
-    assert!(!active.exists());
-    assert!(!f.root.join("data").join(LOG).exists());
-    std::fs::copy(plugin.join("plugin.pending.json"), active).unwrap();
-    f.host("slforge load player-view-probe");
-    read(&mut f, "current", TARGET, Some(START));
-    read(&mut f, "capture", VIEWER, Some(START));
+    activate(f);
+    read(f, "current", TARGET, Some(START));
+    read(f, "capture", VIEWER, Some(START));
 
-    move_player(&mut f, TARGET, MOVED);
+    move_player(f, TARGET, MOVED);
     f.tick(0.0);
     assert_eq!(changes.load(Ordering::Relaxed), 1);
-    read(&mut f, "retained", VIEWER, Some(MOVED));
+    read(f, "retained", VIEWER, Some(MOVED));
 
     // The target loses its spectatable role. No new selection event is sent.
-    set_test_role(&mut f, TARGET, role::SPECTATOR);
+    set_test_role(f, TARGET, role::SPECTATOR);
     f.tick(0.0);
     assert_eq!(changes.load(Ordering::Relaxed), 1);
-    read(&mut f, "retained", VIEWER, Some(OWN));
+    read(f, "retained", VIEWER, Some(OWN));
 
     // The native selection handler can record a live non-player object net id.
     // This player-only API must never return that object's position.
@@ -138,35 +157,34 @@ fn ready_preselected_view_position_round_trip() {
         .get_mut(non_player)
         .expect("existing fixture pickup");
     object.position = [900.0, 901.0, 902.0];
-    select(&mut f, non_player);
+    select(f, non_player);
     assert_eq!(changes.load(Ordering::Relaxed), 2);
-    read(&mut f, "retained", VIEWER, Some(OWN));
+    read(f, "retained", VIEWER, Some(OWN));
 
-    set_test_role(&mut f, VIEWER, role::OVERWATCH);
-    set_test_role(&mut f, TARGET, role::CLASS_D);
-    move_player(&mut f, TARGET, MOVED);
-    select(&mut f, target.net_id);
+    set_test_role(f, VIEWER, role::OVERWATCH);
+    set_test_role(f, TARGET, role::CLASS_D);
+    move_player(f, TARGET, MOVED);
+    select(f, target.net_id);
     assert_eq!(changes.load(Ordering::Relaxed), 3);
-    read(&mut f, "retained", VIEWER, Some(MOVED));
-    disconnect(&mut f, TARGET);
+    read(f, "retained", VIEWER, Some(MOVED));
+    disconnect(f, TARGET);
     assert_eq!(changes.load(Ordering::Relaxed), 3);
-    read(&mut f, "retained", VIEWER, Some(OWN));
+    read(f, "retained", VIEWER, Some(OWN));
 
     f.server.set_not_ready(VIEWER, f.now);
-    read(&mut f, "retained", VIEWER, None);
+    read(f, "retained", VIEWER, None);
     f.server.set_ready(VIEWER);
-    read(&mut f, "retained", VIEWER, Some(OWN));
+    read(f, "retained", VIEWER, Some(OWN));
 
-    disconnect(&mut f, VIEWER);
+    disconnect(f, VIEWER);
     let new_viewer = f.connect_at(VIEWER);
     assert_ne!(new_viewer.player_incarnation, viewer.player_incarnation);
     assert_ne!(new_viewer.net_id, viewer.net_id);
-    set_test_role(&mut f, VIEWER, role::CLASS_D);
-    move_player(&mut f, VIEWER, FRESH);
-    read(&mut f, "retained", VIEWER, None);
-    read(&mut f, "current", VIEWER, Some(FRESH));
-
-    f.runtime.shutdown();
-    assert!(f.runtime.shutdown);
-    println!("SLFORGE_READY_PLAYER_VIEW_VERIFIED=1");
+    set_test_role(f, VIEWER, role::CLASS_D);
+    move_player(f, VIEWER, FRESH);
+    read(f, "retained", VIEWER, None);
+    read(f, "current", VIEWER, Some(FRESH));
 }
+
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod player_teleported_named_fixture;

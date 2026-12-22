@@ -17,7 +17,7 @@ internal static unsafe partial class Program
     static EntityHandle lastPrivPlayer;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int WStubAttachments(IntPtr c, EntityHandle h, uint a, uint b, uint* o) => 2;
+    static int WStubAttachments(IntPtr c, EntityHandle h, uint a, ulong generation, uint b, uint* o) => 2;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int WStubDoorLock(IntPtr c, EntityHandle h, uint comp, uint reason, int on) => 2;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

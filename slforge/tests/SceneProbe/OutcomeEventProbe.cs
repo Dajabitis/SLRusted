@@ -9,8 +9,8 @@ public sealed class Scp049OutcomeProbe : Plugin
     public override void OnEnabled()
     {
         // Only copied event data crosses dispatch. Resolve players and write receipts in owner context.
-        subscriptions.Add(Events.Scp049ResurrectionCompleted(outcome => Post(() => Record(outcome))));
-        subscriptions.Add(Events.AudioLogPlaybackStarted(outcome => Post(() =>
+        subscriptions.Add(Events.Scp.Scp049ResurrectionCompleted(outcome => Post(() => Record(outcome))));
+        subscriptions.Add(Events.Facility.AudioLogPlaybackStarted(outcome => Post(() =>
             Write("audio-log.tsv", FormattableString.Invariant($"audio-log\t{outcome.AudioLogNetId}\n")))));
     }
 

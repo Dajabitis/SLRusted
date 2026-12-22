@@ -1,0 +1,142 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
+using SLForge.Host.Packages;
+using SLForge.SDK.Plugin;
+
+namespace SLForge.Greenfield.Game;
+
+public static unsafe partial class GameIngress
+{
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct StartupInputs
+    {
+        public byte* Scopes;
+        public nuint ScopeBytes;
+        public void* Capabilities;
+        public nuint CapabilityBytes;
+        public ulong FullRoutes;
+    }
+
+    /// <summary>Start a distinct managed host from the native installation's bounded UTF-8 scope inventory.</summary>
+    /// <remarks>Both tokens are non-reused identities, not addresses. AlreadyBound does not transfer ownership:
+    /// the rejected caller must not stop that token. After a failed fresh start check StopGameHost before releasing
+    /// native resources. Invalid arguments acquire nothing. Busy or InternalError during Stop requires retaining
+    /// the owner; an unacknowledged retirement is never converted into success by simply calling Stop again.</remarks>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int StartGameHostV2(nint eventToken, nint gameToken, void* services, nuint serviceBytes,
+        void* inputAddress, nuint inputBytes)
+    {
+        if (eventToken == 0 || gameToken == 0 || eventToken == gameToken || services == null ||
+            inputAddress == null || inputBytes != (nuint)sizeof(StartupInputs))
+            return (int)GameOwnerStatus.InvalidOutput;
+        var inputs = *(StartupInputs*)inputAddress;
+        if (inputs.Scopes == null || inputs.ScopeBytes is 0 or > ManagedPackageBatch.MaxScopeBytes || inputs.FullRoutes > 1)
+            return (int)GameOwnerStatus.InvalidOutput;
+        // A replay of Start must never clean up the already-live owner with that token.
+        if (ManagedEventOwner.Lookup(eventToken, out _) != GameOwnerStatus.UnknownOwner)
+            return (int)GameOwnerStatus.AlreadyBound;
+
+        GameHost? host = null;
+        ManagedEventOwner? reservation = null;
+        InstalledCapabilities? lease = null;
+        try
+        {
+            byte[] scopes = new ReadOnlySpan<byte>(inputs.Scopes, (int)inputs.ScopeBytes).ToArray();
+            var batch = ManagedPackageBatch.CaptureConfiguredForReload(scopes, typeof(Plugin));
+            var costs = new NativePluginCost();
+            host = GameHost.WithNativeReads(gameToken, services, serviceBytes, costs.Record,
+                static (id, operation, error) => LogError($"plugin '{id}', {operation}", error),
+                inputs.FullRoutes == 1);
+            if (inputs.Capabilities != null || inputs.CapabilityBytes != 0)
+            {
+                lease = InstalledCapabilities.Bind(gameToken, inputs.Capabilities, inputs.CapabilityBytes);
+                host.Policies = lease.Policies;
+            }
+            reservation = ManagedEventOwner.BeginStart(eventToken, host, costs, lease);
+            var (refused, recapture) = batch.Activate(host.Plugins);
+            foreach (var item in refused)
+                Log($"refused '{item.Id ?? "<unknown>"}' in '{item.Origin}': {item.Reason}");
+            int activeCount = reservation.CompleteStart(recapture,
+                inputs.FullRoutes == 1 ? request => batch.Load(host.Plugins, request) : null);
+            Log($"started: {activeCount} active, {refused.Count} refused.", information: true);
+            return (int)GameOwnerStatus.Ok;
+        }
+        catch (Exception failure)
+        {
+            try
+            {
+                if (reservation is null)
+                {
+                    lease?.Revoke();
+                    host?.RevokeNativeReads();
+                }
+                else
+                {
+                    reservation.AbortStart();
+                    GameOwnerStatus cleanup = ManagedEventOwner.StopHost(eventToken);
+                    if (cleanup != GameOwnerStatus.Ok) Log($"startup cleanup requires a retry: {cleanup}.");
+                }
+            }
+            catch (Exception cleanup) { LogError("startup cleanup requires a retry", cleanup); }
+            LogError("start failed", failure);
+            return (int)GameOwnerStatus.InternalError;
+        }
+    }
+
+    /// <summary>Bind the native owner's bounded cost registry before admitting the first event.</summary>
+    /// <remarks>The callback and its separate cost token must remain valid until a successful StopGameHost.</remarks>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int SetGameCostSink(nint eventToken, nuint costToken,
+        delegate* unmanaged[Cdecl]<nuint, byte*, int, byte*, int, ulong, void> sink)
+    {
+        try
+        {
+            GameOwnerStatus status = ManagedEventOwner.Lookup(eventToken, out var owner);
+            return (int)(status == GameOwnerStatus.Ok ? owner!.BindCosts(costToken, sink) : status);
+        }
+        catch (Exception failure)
+        {
+            LogError("cost binding failed", failure);
+            return (int)GameOwnerStatus.InternalError;
+        }
+    }
+
+    /// <summary>Prove once at startup that no plugin can become active on this installed host.</summary>
+    /// <remarks>Any unrecognized result means that the caller must keep its normal event route.</remarks>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    internal static int TrySealEmptyRoster(nint eventToken)
+    {
+        try
+        {
+            return ManagedEventOwner.Lookup(eventToken, out var owner) == GameOwnerStatus.Ok && owner!.TrySealEmptyRoster()
+                ? WireProof.SealedEmptyRoster : 0;
+        }
+        catch (Exception) { return 0; }
+    }
+
+    /// <summary>Close admission, retire this host's actual generations, revoke native services, then release its token.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int StopGameHost(nint eventToken)
+    {
+        try { return (int)ManagedEventOwner.StopHost(eventToken); }
+        catch (Exception failure)
+        {
+            LogError("shutdown incomplete", failure);
+            return (int)GameOwnerStatus.InternalError;
+        }
+    }
+
+    internal static void LogError(string operation, Exception error)
+    {
+        try { Console.Error.WriteLine($"SLForge: {operation}: {error}"); }
+        catch (Exception) { Log(operation + ": exception details unavailable."); }
+    }
+
+    private static void Log(string message, bool information = false)
+    {
+        try { (information ? Console.Out : Console.Error).WriteLine("SLForge: " + message); }
+        catch (Exception) { /* Diagnostic transport cannot own or extend a plugin lifetime. */ }
+    }
+}

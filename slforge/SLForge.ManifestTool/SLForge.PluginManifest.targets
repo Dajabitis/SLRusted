@@ -1,0 +1,37 @@
+<Project>
+  <PropertyGroup>
+    <!-- Install this targets file and the task DLL side by side. -->
+    <SLForgeManifestTaskAssembly Condition="'$(SLForgeManifestTaskAssembly)' == ''">$(MSBuildThisFileDirectory)SLForge.ManifestTool.dll</SLForgeManifestTaskAssembly>
+  </PropertyGroup>
+  <UsingTask TaskName="SLForge.ManifestTool.GeneratePluginManifest"
+             AssemblyFile="$(SLForgeManifestTaskAssembly)"
+             Condition="'$(SLForgeGeneratePluginManifest)' == 'true' and '$(MSBuildRuntimeType)' == 'Core'" />
+  <Target Name="_SLForgeManifestPrerequisites">
+    <Error Condition="'$(MSBuildRuntimeType)' != 'Core'"
+           Text="SLForge manifest tooling requires dotnet MSBuild (.NET 8 SDK or newer)." />
+    <Error Condition="!Exists('$(SLForgeManifestTaskAssembly)')"
+           Text="SLForge manifest tooling is not installed. Use the SDK tooling's SLForge.PluginManifest.targets adjacent to SLForge.ManifestTool.dll." />
+  </Target>
+  <Target Name="_SLForgeBuildPluginManifest" AfterTargets="Build"
+          DependsOnTargets="_SLForgeManifestPrerequisites;FindReferenceAssembliesForReferences"
+          Condition="'$(SLForgeGeneratePluginManifest)' == 'true' and '$(IsCrossTargetingBuild)' != 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'">
+    <SLForge.ManifestTool.GeneratePluginManifest ProjectFile="$(MSBuildProjectFullPath)"
+                            ArtifactDirectory="$(TargetDir)" TargetFileName="$(TargetFileName)"
+                            IntermediateOutputPath="$(IntermediateOutputPath)"
+                            PluginId="$(SLForgePluginId)" EntryTypeOverride="$(SLForgePluginEntryType)"
+                            CompilerReferences="@(ReferencePathWithRefAssemblies)"
+                            Dependencies="@(SLForgePluginDependency)"
+                            SharedAssemblies="@(SLForgePluginSharedAssembly)" />
+  </Target>
+  <Target Name="_SLForgePublishPluginManifest" AfterTargets="Publish"
+          DependsOnTargets="_SLForgeManifestPrerequisites;FindReferenceAssembliesForReferences"
+          Condition="'$(SLForgeGeneratePluginManifest)' == 'true' and '$(IsCrossTargetingBuild)' != 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'">
+    <SLForge.ManifestTool.GeneratePluginManifest ProjectFile="$(MSBuildProjectFullPath)"
+                            ArtifactDirectory="$(PublishDir)" TargetFileName="$(TargetFileName)"
+                            IntermediateOutputPath="$(IntermediateOutputPath)"
+                            PluginId="$(SLForgePluginId)" EntryTypeOverride="$(SLForgePluginEntryType)"
+                            CompilerReferences="@(ReferencePathWithRefAssemblies)"
+                            Dependencies="@(SLForgePluginDependency)"
+                            SharedAssemblies="@(SLForgePluginSharedAssembly)" />
+  </Target>
+</Project>

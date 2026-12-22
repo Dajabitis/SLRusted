@@ -7,7 +7,7 @@ use std::time::Instant;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::Serialize;
 use sl_telemetry::schema::{
-    GameplaySection, MemorySection, PhysicsSection, ProfilerRow, ProfilerSection, RuntimeSection,
+    GameplaySection, PhysicsSection, ProfilerRow, ProfilerSection, RuntimeSection,
     Snapshot, WorkersSection,
 };
 
@@ -125,7 +125,7 @@ pub struct App {
     pub last_error: Option<String>,
     pub identity: Option<(u32, u64)>,
     source_identities: [Option<(u32, u64)>; 3],
-    local_identity: Option<(u32, u64)>,
+    last_poll_at: Option<Instant>,
     previous: Previous,
 }
 
@@ -158,7 +158,7 @@ impl App {
             last_error: None,
             identity: None,
             source_identities: [None; 3],
-            local_identity: None,
+            last_poll_at: None,
             previous: Previous::default(),
         };
         app.notice = Some((
@@ -191,8 +191,18 @@ impl App {
         self.telemetry.source.map_or("none", SourceKind::title)
     }
 
-    /// Applies one poll result. Never clears the last good snapshot on failure.
+    /// Applies a newer poll result. Never clears the last good snapshot on failure.
     pub fn apply(&mut self, result: PollResult) {
+        // Use the monitor's monotonic clock, not the server's wall-clock timestamp.
+        let at = match &result {
+            PollResult::Data(data) => data.at,
+            PollResult::Failure { at, .. } => *at,
+        };
+        if self.last_poll_at.is_some_and(|last| at <= last) {
+            return;
+        }
+        self.last_poll_at = Some(at);
+
         match result {
             PollResult::Data(data) => self.apply_data(*data),
             PollResult::Failure {
@@ -223,23 +233,9 @@ impl App {
         let same_source_changed = self.source_identities[source_index]
             .zip(new_identity)
             .is_some_and(|(previous, current)| previous != current);
-        let local_identity = data
-            .local
-            .process
-            .as_ref()
-            .filter(|process| Some(process.pid) == data.snapshot.server.pid)
-            .map(|process| (process.pid, process.start_unix_secs));
-        let local_changed = self
-            .local_identity
-            .zip(local_identity)
-            .is_some_and(|(previous, current)| previous != current);
-        if different_pid || same_source_changed || local_changed {
+        if different_pid || same_source_changed {
             self.reset_after_restart();
             self.source_identities = [None; 3];
-            self.local_identity = None;
-        }
-        if local_identity.is_some() {
-            self.local_identity = local_identity;
         }
         if let Some(identity) = new_identity {
             self.identity = Some(identity);
@@ -345,7 +341,7 @@ impl App {
         }
         fill_derived_fields(&mut snapshot, &derived, dt);
         ensure_profiler(&mut snapshot, dt);
-        ensure_budget(&mut snapshot, &self.options, &data.local);
+        ensure_budget(&mut snapshot, &self.options);
 
         if !snapshot.logs.is_empty() {
             self.logs.append_server(&snapshot.logs);
@@ -428,14 +424,7 @@ impl App {
             .overview
             .cpu
             .as_ref()
-            .and_then(|cpu| cpu.process_percent)
-            .or_else(|| {
-                self.local
-                    .process
-                    .as_ref()
-                    .map(|process| process.cpu_percent)
-                    .filter(|value| value.is_finite())
-            });
+            .and_then(|cpu| cpu.process_percent);
         let owner_cpu = snapshot
             .workers
             .as_ref()
@@ -462,14 +451,7 @@ impl App {
             .memory
             .as_ref()
             .and_then(|memory| memory.rss_bytes.or(memory.working_set_bytes))
-            .or_else(|| snapshot.overview.memory.as_ref().and_then(|m| m.rss_bytes))
-            .or_else(|| {
-                self.local
-                    .process
-                    .as_ref()
-                    .map(|process| process.rss_bytes)
-                    .filter(|bytes| *bytes > 0)
-            });
+            .or_else(|| snapshot.overview.memory.as_ref().and_then(|m| m.rss_bytes));
         let net_in = snapshot
             .network
             .as_ref()
@@ -878,7 +860,7 @@ fn ensure_profiler(snapshot: &mut Snapshot, dt: Option<f64>) {
     }
 }
 
-fn ensure_budget(snapshot: &mut Snapshot, options: &Options, local: &LocalStats) {
+fn ensure_budget(snapshot: &mut Snapshot, options: &Options) {
     let config = &options.server_config;
     let target_period = config
         .tickrate
@@ -912,23 +894,7 @@ fn ensure_budget(snapshot: &mut Snapshot, options: &Options, local: &LocalStats)
             .budget
             .rapier_workers_requested
             .or(config.rapier_workers);
-        workers.budget.logical_cpus = workers
-            .budget
-            .logical_cpus
-            .or_else(|| u32::try_from(local.cores.len()).ok());
         workers.budget.tick_budget_ns = workers.budget.tick_budget_ns.or(target_period);
-    }
-    if snapshot.memory.is_none()
-        && let Some(rss) = local
-            .process
-            .as_ref()
-            .map(|process| process.rss_bytes)
-            .filter(|bytes| *bytes > 0)
-    {
-        snapshot.memory = Some(MemorySection {
-            rss_bytes: Some(rss),
-            ..MemorySection::default()
-        });
     }
     if snapshot.physics.is_none() {
         snapshot.physics = Some(PhysicsSection {
@@ -1145,11 +1111,99 @@ mod tests {
     }
 
     #[test]
+    fn stale_results_cannot_replace_newer_snapshot_or_epoch() {
+        let start = Instant::now();
+        let later = start + std::time::Duration::from_secs(2);
+        let mut app = App::new(options());
+        let mut snapshot = Snapshot::empty();
+        snapshot.server.pid = Some(42);
+        snapshot.server.started_unix_ms = Some(100);
+        app.apply(PollResult::Data(Box::new(data(snapshot.clone(), start))));
+        snapshot.server.started_unix_ms = Some(200);
+        app.apply(PollResult::Data(Box::new(data(snapshot.clone(), later))));
+
+        let mut stale = snapshot;
+        stale.server.started_unix_ms = Some(100);
+        app.apply(PollResult::Data(Box::new(data(stale, start))));
+        app.apply(PollResult::Failure {
+            error: "duplicate timestamp".into(),
+            at: later,
+            local: LocalStats::default(),
+            failures: 1,
+        });
+
+        assert_eq!(app.identity, Some((42, 200)));
+        assert_eq!(app.restarts, 1);
+        assert_eq!(app.history.tps.len(), 1);
+        assert_eq!(app.telemetry.received_at, Some(later));
+        assert!(app.last_error.is_none());
+    }
+
+    #[test]
+    fn stale_success_cannot_clear_newer_failure_or_fill_process_history_gap() {
+        let start = Instant::now();
+        let failure = start + std::time::Duration::from_secs(2);
+        let mut app = App::new(options());
+        let mut snapshot = Snapshot::empty();
+        snapshot.server.pid = Some(42);
+        snapshot.server.started_unix_ms = Some(100_123);
+        snapshot.overview.cpu = Some(sl_telemetry::ProcessCpuSection {
+            process_percent: Some(12.5),
+            ..Default::default()
+        });
+        snapshot.overview.memory = Some(sl_telemetry::MemorySummary {
+            rss_bytes: Some(4096),
+            working_set_bytes: None,
+        });
+        app.apply(PollResult::Data(Box::new(data(snapshot.clone(), start))));
+        app.apply(PollResult::Failure {
+            error: "unavailable".into(),
+            at: failure,
+            local: LocalStats {
+                process: Some(crate::local::LocalProcess {
+                    pid: 42,
+                    start_unix_secs: 201,
+                    cpu_percent: 87.5,
+                    rss_bytes: 8192,
+                }),
+                ..Default::default()
+            },
+            failures: 1,
+        });
+        let old_cpu = app.snapshot().overview.cpu.clone();
+        let old_memory = app.snapshot().overview.memory.clone();
+        assert_eq!(old_cpu, snapshot.overview.cpu);
+        assert_eq!(old_memory, snapshot.overview.memory);
+        assert_eq!(app.local.process.as_ref().map(|sample| sample.cpu_percent), Some(87.5));
+        assert_eq!(app.snapshot().server.uptime_secs, None);
+
+        app.apply(PollResult::Data(Box::new(data(snapshot.clone(), failure))));
+        assert_eq!(app.last_error.as_deref(), Some("unavailable"));
+        assert_eq!(app.telemetry.received_at, Some(start));
+        assert_eq!(series_values(&app.history.cpu_process), [Some(12.5), None]);
+        assert_eq!(series_values(&app.history.rss), [Some(4096.0), None]);
+
+        let recovered = failure + std::time::Duration::from_secs(1);
+        snapshot.overview.cpu.as_mut().unwrap().process_percent = Some(25.0);
+        snapshot.overview.memory.as_mut().unwrap().rss_bytes = Some(2048);
+        app.apply(PollResult::Data(Box::new(data(snapshot.clone(), recovered))));
+        assert!(app.last_error.is_none());
+        assert_eq!(app.telemetry.received_at, Some(recovered));
+        assert_eq!(app.snapshot().overview.cpu, snapshot.overview.cpu);
+        assert_eq!(app.snapshot().overview.memory, snapshot.overview.memory);
+        assert_eq!(app.snapshot().server.uptime_secs, None);
+        assert!(app.snapshot().memory.is_none());
+        assert_eq!(app.restarts, 0);
+        assert_eq!(series_values(&app.history.cpu_process), [Some(12.5), None, Some(25.0)]);
+        assert_eq!(series_values(&app.history.rss), [Some(4096.0), None, Some(2048.0)]);
+    }
+
+    #[test]
     fn local_settings_do_not_look_like_a_live_worker_runtime() {
         let mut snapshot = Snapshot::empty();
         let opts = options();
         apply_config_labels(&mut snapshot, &opts.server_config);
-        ensure_budget(&mut snapshot, &opts, &LocalStats::default());
+        ensure_budget(&mut snapshot, &opts);
         let runtime = snapshot.runtime.unwrap();
         assert_eq!(runtime.mode, None);
         assert_eq!(runtime.mode_requested.as_deref(), Some("auto"));
@@ -1161,13 +1215,13 @@ mod tests {
         let mut snapshot = Snapshot::empty();
         let mut opts = options();
         opts.server_config.rapier_workers = Some(3);
-        ensure_budget(&mut snapshot, &opts, &LocalStats::default());
+        ensure_budget(&mut snapshot, &opts);
         let budget = &mut snapshot.workers.as_mut().unwrap().budget;
         assert_eq!(budget.rapier_workers, None);
         assert_eq!(budget.rapier_workers_requested, Some(3));
         budget.rapier_workers_requested = None;
         budget.rapier_workers = Some(4);
-        ensure_budget(&mut snapshot, &opts, &LocalStats::default());
+        ensure_budget(&mut snapshot, &opts);
         let budget = &snapshot.workers.as_ref().unwrap().budget;
         assert_eq!(budget.rapier_workers, None);
         assert_eq!(budget.rapier_workers_requested, Some(4));
@@ -1295,7 +1349,7 @@ mod tests {
     }
 
     #[test]
-    fn local_process_creation_time_detects_pid_reuse_across_sources() {
+    fn local_pid_reuse_does_not_reset_remote_history_across_sources() {
         let start = Instant::now();
         let mut app = App::new(options());
         let mut snapshot = Snapshot::empty();
@@ -1314,11 +1368,63 @@ mod tests {
         second.local.process = Some(crate::local::LocalProcess {
             pid: 42,
             start_unix_secs: 20,
-            ..Default::default()
+            cpu_percent: 87.5,
+            rss_bytes: 8192,
         });
         app.apply(PollResult::Data(Box::new(second)));
-        assert_eq!(app.restarts, 1);
-        assert_eq!(app.history.tps.len(), 1);
+        assert_eq!(app.restarts, 0);
+        assert_eq!(app.history.tps.len(), 2);
+        assert_eq!(
+            app.history.cpu_process.values().collect::<Vec<_>>(),
+            [None, None],
+        );
+        assert_eq!(app.history.rss.values().collect::<Vec<_>>(), [None, None]);
+        assert!(app.snapshot().memory.is_none());
+        assert_eq!(
+            app.local.process.as_ref().map(|process| process.pid),
+            Some(42),
+        );
+    }
+
+    #[test]
+    fn partial_identityless_frame_keeps_measured_fields_and_history_separate_from_local_process() {
+        let mut app = App::new(options());
+        let mut snapshot = Snapshot::empty();
+        snapshot.overview.cpu = Some(sl_telemetry::ProcessCpuSection {
+            process_percent: Some(12.5),
+            ..Default::default()
+        });
+        snapshot.overview.memory = Some(sl_telemetry::MemorySummary {
+            rss_bytes: Some(4096),
+            working_set_bytes: None,
+        });
+        let mut packet = data(snapshot, Instant::now());
+        packet.local.process = Some(crate::local::LocalProcess {
+            pid: 381,
+            start_unix_secs: 201,
+            cpu_percent: 87.5,
+            rss_bytes: 8192,
+        });
+        app.apply(PollResult::Data(Box::new(packet)));
+
+        let frame = app.snapshot();
+        assert_eq!(frame.server.pid, None);
+        assert_eq!(frame.server.started_unix_ms, None);
+        assert_eq!(frame.server.uptime_secs, None);
+        assert!(frame.memory.is_none(), "must not fabricate detailed RSS");
+        assert_eq!(
+            frame.overview.cpu.as_ref().and_then(|cpu| cpu.process_percent),
+            Some(12.5),
+        );
+        assert_eq!(
+            frame.overview.memory.as_ref().and_then(|memory| memory.rss_bytes),
+            Some(4096),
+        );
+        assert_eq!(series_values(&app.history.cpu_process), [Some(12.5)]);
+        assert_eq!(series_values(&app.history.rss), [Some(4096.0)]);
+        let local = app.local.process.as_ref().expect("local sample survives");
+        assert_eq!((local.pid, local.start_unix_secs), (381, 201));
+        assert_eq!((local.cpu_percent, local.rss_bytes), (87.5, 8192));
     }
 
     #[test]

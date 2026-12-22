@@ -9,7 +9,7 @@ use ratatui::widgets::{Paragraph, Row, Table};
 use crate::app::App;
 use crate::model::{NA, fmt_bytes, fmt_count, na_line};
 use crate::ui::widgets::{
-    CYAN, DIM, TEXT, YELLOW, kv, kv_colored, memory_color, panel, render_graph,
+    CYAN, DIM, TEXT, YELLOW, kv, kv_colored, panel, render_graph,
 };
 
 pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -35,11 +35,11 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
 fn render_summary(frame: &mut Frame, area: Rect, app: &App) {
     let memory = app.snapshot().memory.as_ref();
     let rss = memory.and_then(|memory| memory.rss_bytes).or_else(|| {
-        app.local
-            .process
+        app.snapshot()
+            .overview
+            .memory
             .as_ref()
-            .map(|process| process.rss_bytes)
-            .filter(|bytes| *bytes > 0)
+            .and_then(|memory| memory.rss_bytes)
     });
     let working_set = memory.and_then(|memory| memory.working_set_bytes);
     let allocator_active = memory.and_then(|memory| memory.allocator_active);
@@ -47,7 +47,7 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &App) {
         kv_colored(
             "RSS",
             fmt_bytes(rss),
-            memory_color(rss.unwrap_or(0), app.local.total_memory_bytes),
+            rss.map_or(DIM, |_| TEXT),
         ),
         kv("working set", fmt_bytes(working_set)),
         kv_colored(
@@ -79,7 +79,7 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &App) {
                 .unwrap_or_else(|| NA.to_owned()),
         ),
         kv(
-            "system used / total",
+            "local used / total",
             format!(
                 "{} / {}",
                 fmt_bytes(Some(app.local.used_memory_bytes)),

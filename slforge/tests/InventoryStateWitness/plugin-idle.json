@@ -1,0 +1,1 @@
+{"id": "witness.local.inventory-state-post", "apiVersion": 2, "dependencies": [], "entryAssembly": "InventoryStateWitness.dll", "entryType": "InventoryStateIdleWitness"}

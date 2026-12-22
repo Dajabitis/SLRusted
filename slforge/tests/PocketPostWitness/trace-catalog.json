@@ -1,0 +1,72 @@
+{
+  "routes": {
+    "43": "pocket_dimension_captured",
+    "44": "pocket_dimension_escaped",
+    "45": "pocket_dimension_failed"
+  },
+  "phases": [
+    [
+      "young-role-trigger-denied",
+      []
+    ],
+    [
+      "first-hit-not-capture",
+      []
+    ],
+    [
+      "stock-capture",
+      [
+        [
+          43,
+          "owner",
+          [
+            "attacker"
+          ]
+        ]
+      ]
+    ],
+    [
+      "unknown-trigger",
+      []
+    ],
+    [
+      "authored-escape",
+      [
+        [
+          44,
+          "owner",
+          []
+        ]
+      ]
+    ],
+    [
+      "actorless-admin-capture",
+      [
+        [
+          43,
+          "owner",
+          [
+            -1,
+            0,
+            0,
+            0
+          ]
+        ]
+      ]
+    ],
+    [
+      "decay-not-yet-failed",
+      []
+    ],
+    [
+      "committed-decay-death",
+      [
+        [
+          45,
+          "owner",
+          []
+        ]
+      ]
+    ]
+  ]
+}

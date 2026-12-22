@@ -101,6 +101,33 @@ fn restart_delay_byte(delay: f32) -> u8 {
     delay.clamp(0.0, 255.0).ceil() as u8
 }
 
+enum OwnerQueueAdmission<'a> {
+    Deferred,
+    Eligible(Option<sl_dependencies::OwnerScope<'a>>),
+    ScopeRejected(sl_dependencies::AccessViolation),
+}
+
+/// Keep the pending-work poll behind the world gate and any owner scope alive
+/// until the caller has finished the automatic drain.
+fn owner_queue_admission<'a>(
+    restart_at: Option<f64>,
+    physics_settled: bool,
+    runtime: Option<&'a tick_runtime::TickRuntime>,
+    owner: &'a sl_dependencies::OwnerToken,
+    has_pending_work: impl FnOnce() -> bool,
+) -> OwnerQueueAdmission<'a> {
+    if restart_at.is_some() || !physics_settled || !has_pending_work() {
+        return OwnerQueueAdmission::Deferred;
+    }
+    match runtime
+        .map(|runtime| runtime.plugin_command_scope(owner))
+        .transpose()
+    {
+        Ok(scope) => OwnerQueueAdmission::Eligible(scope),
+        Err(err) => OwnerQueueAdmission::ScopeRejected(err),
+    }
+}
+
 /// Admit an administrative round transition once. An in-process restart can wait in the
 /// existing single request flag, letting the owner poll the outstanding collision build
 /// with its original deadline. Whole-process restart and shutdown do not need that world.
@@ -2591,11 +2618,16 @@ fn run() -> Result<(), Box<dyn Error>> {
         &config.slforge,
         &game_settings.toml_keys,
     ) {
-        Ok(installation) => slforge::Runtime::start(
-            &installation.settings,
-            installation.scopes,
-            &mut driver.mirror,
-        ),
+        Ok(installation) => {
+            if let Some(error) = &installation.embedded_root_refusal {
+                log(format!("SLForge embedded scope refused: {error}; ordinary plugins unchanged"));
+            }
+            slforge::Runtime::start(
+                &installation.settings,
+                installation.scopes,
+                &mut driver.mirror,
+            )
+        }
         Err(error) => {
             log(format!("SLForge initialization failed: {error}"));
             None
@@ -3099,32 +3131,34 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             deferred_commands.extend(polled.into_iter().take(room));
         }
-        // Deferred until the physics build settles as well: privileged console and
-        // SLForge commands must not mutate a world that is not installed yet.
-        if restart_at.is_none() && physics_settled {
-            if let Some(sf) = slforge.as_mut()
-                && sf.has_pending_work()
-            {
-                match tick_runtime
-                    .as_ref()
-                    .map(|runtime| runtime.plugin_command_scope(&runtime_owner))
-                    .transpose()
-                {
-                    Ok(_owner_scope) => {
-                        let now = driver.now();
-                        sf.command_with_game_api(
-                            "slforge drain",
-                            &mut session,
-                            &mut world,
-                            &mut doors,
-                            &mut driver.mirror,
-                            &players,
-                            now,
-                        );
-                    }
-                    Err(err) => log(format!("SLForge owner queue deferred: {err}")),
+        // Automatic owner work remains before manual commands, both gated on a
+        // fully installed world with no restart pending.
+        match owner_queue_admission(
+            restart_at,
+            physics_settled,
+            tick_runtime.as_ref(),
+            &runtime_owner,
+            || slforge.as_ref().is_some_and(|sf| sf.has_pending_work()),
+        ) {
+            OwnerQueueAdmission::Eligible(_owner_scope) => {
+                if let Some(sf) = slforge.as_mut() {
+                    let now = driver.now();
+                    sf.drain_owner_work_in_command_phase(
+                        &mut session,
+                        &mut world,
+                        &mut doors,
+                        &mut driver.mirror,
+                        &players,
+                        now,
+                    );
                 }
             }
+            OwnerQueueAdmission::ScopeRejected(err) => log(format!("SLForge owner queue deferred: {err}")),
+            OwnerQueueAdmission::Deferred => {}
+        }
+        // Privileged console and SLForge commands must not mutate a world that
+        // is not installed yet.
+        if restart_at.is_none() && physics_settled {
             for line in std::mem::take(&mut deferred_commands) {
                 let trimmed = line.trim();
                 let is_slforge = trimmed
@@ -3218,7 +3252,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                 query.stop();
             }
             if let Some(sf) = slforge.as_mut() {
-                sf.shutdown_with_bus(driver.mirror.plugin_events());
+                let now = driver.now();
+                sf.shutdown_with_game_api(
+                    &mut session,
+                    &mut world,
+                    &mut doors,
+                    &mut driver.mirror,
+                    &players,
+                    now,
+                );
             }
             return Ok(());
         }
@@ -4641,6 +4683,11 @@ fn run() -> Result<(), Box<dyn Error>> {
             physics_was_settled,
             physics_settled,
         ) {
+            // Poll once per gameplay tick, not once per network iteration or event.
+            #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+            if let Some(runtime) = &mut slforge {
+                runtime.flush_event_interest();
+            }
             if adaptive_physics {
                 let period = Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate));
                 session.set_pickup_physics_deadline(frame_start + period);
@@ -4921,7 +4968,15 @@ fn run() -> Result<(), Box<dyn Error>> {
             log("Shutting down the server...");
             session.note_shutdown();
             if let Some(sf) = slforge.as_mut() {
-                sf.shutdown_with_bus(driver.mirror.plugin_events());
+                let now = driver.now();
+                sf.shutdown_with_game_api(
+                    &mut session,
+                    &mut world,
+                    &mut doors,
+                    &mut driver.mirror,
+                    &players,
+                    now,
+                );
             }
             return Ok(());
         }
@@ -4995,7 +5050,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                     query.stop();
                 }
                 if let Some(sf) = slforge.as_mut() {
-                    sf.shutdown_with_bus(driver.mirror.plugin_events());
+                    let now = driver.now();
+                    sf.shutdown_with_game_api(
+                        &mut session,
+                        &mut world,
+                        &mut doors,
+                        &mut driver.mirror,
+                        &players,
+                        now,
+                    );
                 }
                 return Ok(());
             }

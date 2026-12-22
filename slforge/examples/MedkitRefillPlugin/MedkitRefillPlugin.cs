@@ -25,22 +25,22 @@ public sealed class MedkitRefillPlugin : Plugin
 
     public override void OnEnabled()
     {
-        Events.ItemRemoved(Removed);
-        Events.ItemUseCompleted(Completed);
-        Events.ItemDropped(e =>
+        Events.Inventory.ItemRemoved(Removed);
+        Events.Inventory.ItemUseCompleted(Completed);
+        Events.Inventory.ItemDropped(e =>
         {
             if (Matches(e.IncarnationIdentity, e.Serial, e.ItemType)) enrolled = null;
         });
-        Events.PlayerLeaving(e =>
+        Events.Player.Leaving(e =>
         {
             if (enrolled?.Patient == e.IncarnationIdentity) enrolled = null;
         });
-        Events.RoleChanged(e =>
+        Events.Player.RoleChanged(e =>
         {
             if (enrolled is { } current && current.Patient.ConnectionId == e.ConnectionId &&
                 current.Patient.Incarnation != e.PlayerIncarnation) enrolled = null;
         });
-        Events.RoundRestarted(_ => Clear());
+        Events.Server.RoundRestarted(_ => Clear());
         Commands.Register("medkit-refill", invocation =>
         {
             if (invocation.Args.Count != 0) return "Usage: medkit-refill";

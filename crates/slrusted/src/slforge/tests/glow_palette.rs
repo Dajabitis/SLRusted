@@ -103,6 +103,7 @@ fn embedded_glow_palette_reaches_rust_from_negotiated_csharp() {
     let evidence = data.join("GlowPaletteProbe/glow-palette.tsv");
     assert!(!evidence.exists(), "use a fresh evidence directory");
     let settings = SlForgeSettings {
+
         enabled: true,
         mode: Mode::Hybrid,
         host: path("SLFORGE_GLOW_PALETTE_HOST"),
@@ -114,6 +115,7 @@ fn embedded_glow_palette_reaches_rust_from_negotiated_csharp() {
         dependencies: Vec::new(),
         configs: root.join("configs"),
         data,
+        embedded_root: None,
     };
     // This constructs only an in-memory server/event bus, not a driver or socket.
     let mut server = MirrorServer::new(Default::default());
@@ -124,7 +126,7 @@ fn embedded_glow_palette_reaches_rust_from_negotiated_csharp() {
         &[&CounterModule, &GlowPalette],
     )
     .expect("embedded local CoreCLR runtime must start");
-    assert!(runtime.host.as_ref().is_some_and(|host| host.is_active()));
+    assert!(runtime.greenfield.is_some());
 
     let evidence =
         std::fs::read_to_string(evidence).expect("the real plugin did not write its receipt");

@@ -1,5 +1,11 @@
 # SLForge — единая спецификация API, событий и расширений SLRusted
 
+> **Current alpha contract (2026-12-21):** this long-form reference predates the typed-only
+> cleanup and still describes legacy virtual hooks, `PluginNotifications` and manifest
+> `apiVersion: 1`. For the current contract start with
+> [SLFORGE-CURRENT.md](SLFORGE-CURRENT.md) and
+> [SLFORGE-BREAKING-CLEANUP.md](SLFORGE-BREAKING-CLEANUP.md).
+
 ABI 22: [раздельные замеры Rust, C# и полного моста](SLFORGE-DAMAGE-MEASUREMENTS.md).
 [Обёртки нативных модулей](SLFORGE-NATIVE-WRAPPER-PLAN.md) пока только в плане.
 
@@ -39,7 +45,7 @@ ABI 22: [раздельные замеры Rust, C# и полного моста
 Для очистки ресурсов в работающем мире явно выгрузите плагин в безопасной фазе,
 пока игровая сессия существует. Завершение процесса не равно вызову обработчиков
 очистки, а после выгрузки отложенные действия плагина не выполняются.
-Старые подписки `Events.PlayerJoined` и `Events.BeforeDamage` доступны, но это
+Старые подписки `Events.Player.JoinedSnapshot` и `Events.Player.Hurting` доступны, но это
 не повод регистрировать один эффект дважды. Таблицы, указатели и проверка поколений
 остаются на стороне хоста (§10). Доверенный код плагина не изолирован песочницей.
 
@@ -260,7 +266,7 @@ Generic и Fixes не автоматически нужны как событи�
 | Lifecycle | `Plugin`, `PluginContext`, `Subscriptions`, `Lifetime`, `Logger`, `Services` | существующий Plugin/Context расширить, не ломать текущий host ABI 2 и plugin manifest API 1 |
 | Query | `Players.Get/TryGet/All`, `Player.ReadSnapshot`, `World.Query`, `Rooms.All` | cheap scalar допустим на owner context, коллекции snapshot/батч, не выдавать live dictionaries |
 | Commands | `Player.Teleport`, `SetRole`, `GiveItem`, `ApplyEffect`, `Damage`, `Door.SetOpen`, `Pickup.Destroy` | authoritative command через владельца подсистемы, с reason/result, без ручной записи сырых таблиц |
-| Events | `Events.Player.Joined` (отложенная доставка), `Events.Player.Hurting` (синхронно), низкоуровневые `Events.RoleChanged/PlayerAdded/PlayerJoined/PlayerLeaving` (явный переход через `RunOnServerAsync` для живого мира) | одна canonical source, привязка к plugin generation; typed идут перед legacy virtual |
+| Events | `Events.Player.Joined` (отложенная доставка), `Events.Player.Hurting` (синхронно), низкоуровневые `Events.Player.RoleChanged/PlayerAdded/PlayerJoined/PlayerLeaving` (явный переход через `RunOnServerAsync` для живого мира) | одна canonical source, привязка к plugin generation; typed идут перед legacy virtual |
 | Rules | `Context.Rules.Register<T>(rule, priority)` | явная композиция или exclusive provider; deterministic fallback |
 | Visual | `Player.ClientWorld`, `Visuals.For(audience)`, `SyncOverrides`, `Rpc.Send` | schema-driven safe allowlist, адресная репликация, не авторитетное изменение |
 | Workers | Managed-эквивалент: `Plugin.RunOnServerAsync/TryPostToOwner/RunEvery/RunOnce` + `LifetimeToken` (очередь 64, drain ≤8/0.5ms); Rust `CommandQueue` bridge не подключён | immutable snapshots, bounded resources, owner-thread application |

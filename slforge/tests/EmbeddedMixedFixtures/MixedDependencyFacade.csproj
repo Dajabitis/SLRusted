@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>MixedDependencyFacade</AssemblyName>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="MixedDependencyFacade.cs" />
+    <Reference Include="MixedDependency" HintPath="$(FixtureInnerContractPath)" Private="false" />
+  </ItemGroup>
+  <Target Name="RequirePinnedInnerContract" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(FixtureInnerContractPath)')" Text="Supply the previously admitted private V1 dependency." />
+  </Target>
+</Project>

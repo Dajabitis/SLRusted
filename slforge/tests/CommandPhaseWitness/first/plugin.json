@@ -1,0 +1,7 @@
+{
+  "apiVersion": 2,
+  "dependencies": [],
+  "entryAssembly": "CommandPhaseWitness.dll",
+  "entryType": "CommandPhaseFirst",
+  "id": "witness.z.queue-first"
+}

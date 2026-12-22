@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Host.LoaderContracts" />
+    <InternalsVisibleTo Include="Host.GameContracts" />
+    <InternalsVisibleTo Include="SLForge.Host.Game" />
+    <ProjectReference Include="../SLForge.Host.Loader/SLForge.Host.Loader.csproj" />
+    <Compile Include="../../ManifestFormat/BoundedManifestResource.cs" Link="Manifest/BoundedManifestResource.cs" />
+    <Compile Include="../../PackageModel/PluginDiscoveryPlan.cs" Link="Manifest/PluginDiscoveryPlan.cs" />
+    <Compile Include="../../PackageModel/PackageManifest.cs" Link="Manifest/PackageManifest.cs" />
+    <Compile Include="../../PackageModel/EmbeddedManifestReader.cs" Link="Manifest/EmbeddedManifestReader.cs" />
+    <Compile Include="../../PackageModel/EmbeddedScopeSnapshot.cs" Link="EmbeddedScopeSnapshot.cs" />
+    <Compile Include="../../PackageModel/EmbeddedDependencyCatalog.cs" Link="EmbeddedDependencyCatalog.cs" />
+    <Compile Include="../../PackageModel/EmbeddedAssemblyPlan.cs" Link="EmbeddedAssemblyPlan.cs" />
+  </ItemGroup>
+</Project>

@@ -86,13 +86,28 @@ public static unsafe partial class SlForgeGame
     internal static InventoryEntry[] ReadInventory(EntityHandle handle)
     {
         EnsurePlayerApi();
-        return ReadBuffer<InventoryEntry>((p, n, c) => playerApi.Inventory(Api.Ctx, handle, p, n, c), MaxPlayerEntries);
+        var entries = ReadBuffer<InventoryEntry>((p, n, c) => playerApi.Inventory(Api.Ctx, handle, p, n, c), MaxPlayerEntries);
+        foreach (var entry in entries)
+            if (entry.Generation == 0 || entry.Serial is 0 or > ushort.MaxValue) throw InvalidResult();
+        return entries;
     }
 
     internal static AmmoEntry[] ReadAmmo(EntityHandle handle)
     {
         EnsurePlayerApi();
         return ReadBuffer<AmmoEntry>((p, n, c) => playerApi.Ammo(Api.Ctx, handle, p, n, c), MaxPlayerEntries);
+    }
+
+    internal static bool SetReserveAmmo(EntityHandle handle, ItemTypeId type, ushort amount)
+    {
+        EnsurePlayerApi();
+        return Accepted(playerApi.SetReserveAmmo(Api.Ctx, handle, (int)type, amount));
+    }
+
+    internal static bool SetMagazine(EntityHandle handle, ushort serial, ulong generation, int rounds)
+    {
+        EnsurePlayerApi();
+        return Accepted(playerApi.SetMagazine(Api.Ctx, handle, serial, generation, rounds));
     }
 
     internal static void SetPlayerMaxHealth(EntityHandle handle, float value)

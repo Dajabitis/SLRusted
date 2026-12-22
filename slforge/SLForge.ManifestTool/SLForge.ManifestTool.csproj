@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Microsoft.Build.Framework" HintPath="$(MSBuildBinPath)/Microsoft.Build.Framework.dll" Private="false" />
+    <Reference Include="Microsoft.Build.Utilities.Core" HintPath="$(MSBuildBinPath)/Microsoft.Build.Utilities.Core.dll" Private="false" />
+    <None Update="SLForge.PluginManifest.targets" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup><Compile Include="../ManifestFormat/BoundedManifestResource.cs" Link="ManifestFormat/BoundedManifestResource.cs" /></ItemGroup>
+  <ItemGroup><None Update="SLForge.EmbeddedManifest.targets" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
+</Project>

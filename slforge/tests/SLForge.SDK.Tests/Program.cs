@@ -48,6 +48,59 @@ internal static unsafe partial class Program
         }
         try
         {
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_EVENT_KIND_CONTRACT_ONLY") == "1")
+            {
+                EventKindSubscriptionContractTests();
+                Console.WriteLine($"PASS: {assertions} event-kind contract assertions");
+                return 0;
+            }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_SUBSCRIBER_DIAGNOSTICS_ONLY") == "1")
+            {
+                SubscriberDiagnosticsTests();
+                Console.WriteLine($"PASS: {assertions} subscriber diagnostics assertions");
+                return 0;
+            }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_INTEREST_WIRING_ONLY") == "1")
+            {
+                InterestWiringTests();
+                Console.WriteLine($"PASS: {assertions} interest wiring assertions");
+                return 0;
+            }
+            switch (System.Environment.GetEnvironmentVariable("SLFORGE_EVENT_CHANNEL_IDENTITY_ONLY"))
+            {
+                case "nesting":
+                    EventChannelIdentityNestingTest();
+                    Console.WriteLine($"PASS: {assertions} event channel nesting assertions");
+                    return 0;
+                case "drain":
+                    EventChannelIdentityDrainTest();
+                    Console.WriteLine($"PASS: {assertions} event channel drain assertions");
+                    return 0;
+            }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_EVENT_CLEANUP_ONLY") == "1")
+            {
+                EventChannelCleanupTests();
+                Console.WriteLine($"PASS: {assertions} event cleanup assertions");
+                return 0;
+            }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_GROUPED_RELOAD_ONLY") == "1")
+            {
+                GroupedReloadSubscriptionTests();
+                Console.WriteLine($"PASS: {assertions} grouped reload assertions");
+                return 0;
+            }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_GROUPED_ITEM_USE_ONLY") == "1")
+            {
+                GroupedItemUseSubscriptionTests();
+                Console.WriteLine($"PASS: {assertions} grouped item-use assertions");
+                return 0;
+            }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_CAPTURE_INFLIGHT_ONLY") == "1")
+            {
+                StagedCaptureInFlightTests();
+                Console.WriteLine($"PASS: {assertions} staged capture in-flight assertions");
+                return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_ROOM_ZONE_AND_FOG_ONLY") == "1")
             {
                 RoomKnownZoneTests();
@@ -105,6 +158,9 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} SCP-914 outcome assertions");
                 return 0;
             }
+            TypedOnlyEventContractTests();
+            EventChannelCleanupTests();
+            SubscriberDiagnosticsTests();
             RoomKnownZoneTests();
             Scp049EventTests();
             FirearmAdsEventTests();
@@ -126,6 +182,7 @@ internal static unsafe partial class Program
             WrongThread();
             GenerationReuse();
             PluginTests();
+            CommandsV2Tests();
             AudioLogPlaybackTests();
             OwnerScheduleTests();
             PrivatePointLightCapabilityTests();
@@ -159,8 +216,8 @@ internal static unsafe partial class Program
             long sink = 0;
             var tokens = new List<IDisposable>();
             for (int i = 0; i < subscribers; i++)
-                tokens.Add(plugin.Events.RoleChanged(e => { sink += (int)e.NewRole; }, priority: i % 7));
-            BenchLoop("BENCH", subscribers, () => plugin.DispatchRoleChangedTyped(evt));
+                tokens.Add(plugin.Events.Player.RoleChanged(e => { sink += (int)e.NewRole; }, priority: i % 7));
+            BenchLoop("BENCH", subscribers, () => plugin.EventChannels.RoleChangedChannel.Publish(evt));
             Console.WriteLine($"BENCH-SINK subscribers={subscribers} sink={sink}");
             foreach (var token in tokens) token.Dispose();
             plugin.ClearEventSubscriptions();
@@ -173,7 +230,7 @@ internal static unsafe partial class Program
             long sink = 0;
             var tokens = new List<IDisposable>();
             for (int i = 0; i < subscribers; i++)
-                tokens.Add(plugin.Events.BeforeDamage(e => { sink += (long)e.Damage; }, priority: i % 7));
+                tokens.Add(plugin.Events.Player.Hurting(e => { sink += (long)e.Damage; }, priority: i % 7));
             var args = BeforeDamageEvent.FromHost(ConnectionId, NetId, PlayerId, 7, null, 0, 0, 0, 10, false,
                 DamageKind.Universal, DamageTranslation.Unknown);
             BenchLoop("BENCH-STAGED", subscribers, () => plugin.DispatchDamageTyped(args));
@@ -228,35 +285,35 @@ internal static unsafe partial class Program
     static void PluginTests()
     {
         var counting = new CountingPlugin();
-        Check(!counting.HasRoleChangedSubscribers, "no role subscribers initially");
+        Check(!counting.EventChannels.RoleChangedChannel.HasSubscribers, "no role subscribers initially");
         var order = new List<string>();
-        var low = counting.Events.RoleChanged(_ => order.Add("low"), 0);
-        var high = counting.Events.RoleChanged(_ => order.Add("high"), 10);
-        var mid = counting.Events.RoleChanged(_ => order.Add("mid"), 10);
-        Check(counting.HasRoleChangedSubscribers, "role subscribers registered");
+        var low = counting.Events.Player.RoleChanged(_ => order.Add("low"), 0);
+        var high = counting.Events.Player.RoleChanged(_ => order.Add("high"), 10);
+        var mid = counting.Events.Player.RoleChanged(_ => order.Add("mid"), 10);
+        Check(counting.EventChannels.RoleChangedChannel.HasSubscribers, "role subscribers registered");
         var evt = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD, RoleTypeId.Scientist, RoleSpawnFlags.None, 7);
-        counting.DispatchRoleChangedTyped(evt);
+        counting.EventChannels.RoleChangedChannel.Publish(evt);
         Check(string.Join(",", order) == "high,mid,low", "typed subscribers run by priority then registration order");
         high.Dispose();
         order.Clear();
-        counting.DispatchRoleChangedTyped(evt);
+        counting.EventChannels.RoleChangedChannel.Publish(evt);
         Check(string.Join(",", order) == "mid,low", "disposed subscription no longer runs");
         counting.ClearEventSubscriptions();
-        Check(!counting.HasRoleChangedSubscribers, "subscriptions cleared on unload");
+        Check(!counting.EventChannels.RoleChangedChannel.HasSubscribers, "subscriptions cleared on unload");
         order.Clear();
-        counting.DispatchRoleChangedTyped(evt);
+        counting.EventChannels.RoleChangedChannel.Publish(evt);
         Check(order.Count == 0, "cleared subscriptions are not invoked");
         low.Dispose(); mid.Dispose();
 
         var startPlugin = new CountingPlugin();
-        Check(!startPlugin.HasRoundStartedSubscribers, "no round-started subscribers initially");
+        Check(!startPlugin.EventChannels.RoundStartedChannel.HasSubscribers, "no round-started subscribers initially");
         var spawnCount = 0;
-        var roundSub = startPlugin.Events.RoundStarted(e => spawnCount = e.PlayersSpawned);
-        Check(startPlugin.HasRoundStartedSubscribers, "round-started subscription registered");
-        startPlugin.DispatchRoundStartedTyped(new RoundStartedEvent(42));
+        var roundSub = startPlugin.Events.Server.RoundStarted(e => spawnCount = e.PlayersSpawned);
+        Check(startPlugin.EventChannels.RoundStartedChannel.HasSubscribers, "round-started subscription registered");
+        startPlugin.EventChannels.RoundStartedChannel.Publish(new RoundStartedEvent(42));
         Check(spawnCount == 42, "round-started typed dispatch carries the spawn count");
         roundSub.Dispose();
-        Check(!startPlugin.HasRoundStartedSubscribers, "round-started subscription disposed");
+        Check(!startPlugin.EventChannels.RoundStartedChannel.HasSubscribers, "round-started subscription disposed");
 
         var commandPlugin = new CountingPlugin();
         var registration = commandPlugin.Commands.Register("hello", ["hi"], ctx =>
@@ -274,28 +331,28 @@ internal static unsafe partial class Program
         Check(!commandPlugin.TryDispatchCommand(commandContext, out _), "disposed command registration removed");
         var roleOrder = new List<string>();
         var rolePlugin = new CountingPlugin();
-        rolePlugin.Events.BeforeRoleChange(e => { roleOrder.Add("low"); e.NewRole = RoleTypeId.ClassD; });
-        rolePlugin.Events.BeforeRoleChange(e => roleOrder.Add("high"), priority: 10);
+        rolePlugin.Events.Player.ChangingRole(e => { roleOrder.Add("low"); e.NewRole = RoleTypeId.ClassD; });
+        rolePlugin.Events.Player.ChangingRole(e => roleOrder.Add("high"), priority: 10);
         var roleArgs = new BeforeRoleChangeEvent(0, NetId, PlayerId, 7, RoleTypeId.Spectator, RoleTypeId.Scientist, RoleSpawnFlags.None, "test");
         rolePlugin.DispatchBeforeRoleChangeTyped(roleArgs);
         Check(string.Join(",", roleOrder) == "high,low" && roleArgs.NewRole == RoleTypeId.ClassD, "BeforeRoleChange typed priority and mutation");
-        Check(rolePlugin.HasBeforeRoleSubscribers, "BeforeRoleChange interest visible");
+        Check(rolePlugin.EventChannels.HasBeforeRoleSubscribers, "BeforeRoleChange interest visible");
         rolePlugin.ClearEventSubscriptions();
-        Check(!rolePlugin.HasBeforeRoleSubscribers, "BeforeRoleChange cleared with generation");
+        Check(!rolePlugin.EventChannels.HasBeforeRoleSubscribers, "BeforeRoleChange cleared with generation");
 
         // Staged semantics: a throwing handler's partial mutations (and Cancel)
         // roll back; earlier valid mutations from the same plugin stand.
         var stagedPlugin = new CountingPlugin();
         var stagedSeen = new List<double>();
-        stagedPlugin.Events.BeforeDamage(e => e.SetDamage(50));
-        stagedPlugin.Events.BeforeDamage(e => { e.SetDamage(999); e.Cancel(); throw new InvalidOperationException("boom"); });
-        stagedPlugin.Events.BeforeDamage(e => stagedSeen.Add(e.Damage));
+        stagedPlugin.Events.Player.Hurting(e => e.SetDamage(50));
+        stagedPlugin.Events.Player.Hurting(e => { e.SetDamage(999); e.Cancel(); throw new InvalidOperationException("boom"); });
+        stagedPlugin.Events.Player.Hurting(e => stagedSeen.Add(e.Damage));
         var stagedArgs = new BeforeDamageEvent(1, 2, 10);
         stagedPlugin.DispatchDamageTyped(stagedArgs);
         Check(stagedSeen.Count == 1 && stagedSeen[0] == 50 && stagedArgs.Damage == 50 && !stagedArgs.IsCancelled,
             "throwing handler mutations and cancel roll back, earlier mutations stand");
-        stagedPlugin.Events.BeforeCustomEffectApplied(e => e.SetDurationSeconds(3), 5);
-        stagedPlugin.Events.BeforeCustomEffectApplied(e =>
+        stagedPlugin.Events.Effect.BeforeCustomEffectApplied(e => e.SetDurationSeconds(3), 5);
+        stagedPlugin.Events.Effect.BeforeCustomEffectApplied(e =>
         {
             e.SetIntensity(10);
             e.Cancel();
@@ -305,10 +362,23 @@ internal static unsafe partial class Program
         stagedPlugin.DispatchBeforeCustomEffectAppliedTyped(proposed);
         Check(proposed.DurationSeconds == 3 && proposed.Intensity == 1 && !proposed.IsCancelled,
             "custom effect throwing handler rolls back its changes and cancellation only");
+        foreach (ICancellableEvent decision in new ICancellableEvent[]
+        {
+            new BeforeDamageEvent(1, null, 10),
+            new BeforeRoleChangeEvent(0, NetId, PlayerId, 7, RoleTypeId.Spectator, RoleTypeId.Scientist, RoleSpawnFlags.None, "test"),
+            new ConnectionOpeningEvent(5),
+            new BeforeCustomEffectAppliedEvent(1, NetId, PlayerId, 7, "fx:regen", 1, 2, 4),
+        })
+        {
+            Check(decision.IsAllowed && !decision.IsCancelled, "common decision starts allowed");
+            decision.IsAllowed = false;
+            decision.IsAllowed = true;
+            Check(!decision.IsAllowed && decision.IsCancelled, "accepted common decision veto is sticky");
+        }
         Expect<ArgumentOutOfRangeException>(() => proposed.SetHealPerSecond(float.NaN));
         Expect<ArgumentOutOfRangeException>(() => proposed.SetDurationSeconds(0));
         stagedPlugin.ClearEventSubscriptions();
-        Check(!stagedPlugin.HasBeforeCustomEffectAppliedSubscribers, "effect interest cleared");
+        Check(!stagedPlugin.EventChannels.HasBeforeCustomEffectAppliedSubscribers, "effect interest cleared");
 
         // BeforeDamage validation is identical in the constructor and SetDamage.
         Expect<ArgumentOutOfRangeException>(() => new BeforeDamageEvent(1, null, double.NaN));
@@ -323,7 +393,7 @@ internal static unsafe partial class Program
         Check(sentinel.Damage == -1 && sentinel.VictimIdentity.Incarnation == 7
             && sentinel.VictimConnectionId == 1, "host sentinel damage preserved with victim identity");
         var sentinelPlugin = new CountingPlugin();
-        sentinelPlugin.Events.BeforeDamage(e => e.Cancel());
+        sentinelPlugin.Events.Player.Hurting(e => e.Cancel());
         sentinelPlugin.DispatchDamageTyped(sentinel);
         Check(sentinel.IsCancelled && sentinel.Damage == -1, "sentinel damage cancellable");
         sentinelPlugin.ClearEventSubscriptions();
@@ -331,8 +401,8 @@ internal static unsafe partial class Program
         // Invalid intermediate staged role mutation rolls back at that handler.
         var rollbackPlugin = new CountingPlugin();
         var seenRole = RoleTypeId.Spectator;
-        rollbackPlugin.Events.BeforeRoleChange(e => e.NewRole = (RoleTypeId)500);
-        rollbackPlugin.Events.BeforeRoleChange(e => seenRole = e.NewRole, priority: -1);
+        rollbackPlugin.Events.Player.ChangingRole(e => e.NewRole = (RoleTypeId)500);
+        rollbackPlugin.Events.Player.ChangingRole(e => seenRole = e.NewRole, priority: -1);
         var rollbackArgs = new BeforeRoleChangeEvent(0, NetId, PlayerId, 7, RoleTypeId.Spectator, RoleTypeId.Scientist, RoleSpawnFlags.None, "test");
         rollbackPlugin.DispatchBeforeRoleChangeTyped(rollbackArgs);
         Check(seenRole == RoleTypeId.Scientist && rollbackArgs.NewRole == RoleTypeId.Scientist,
@@ -343,61 +413,65 @@ internal static unsafe partial class Program
         // priority order, informational dispatch.
         var connPlugin = new CountingPlugin();
         var connOrder = new List<string>();
-        connPlugin.Events.ConnectionOpening(e => { connOrder.Add("low"); e.Cancel(); throw new InvalidOperationException("boom"); });
-        connPlugin.Events.ConnectionOpening(e => connOrder.Add($"high:{e.IsCancelled}"), priority: 10);
+        connPlugin.Events.Server.ConnectionOpening(e => { connOrder.Add("low"); e.Cancel(); throw new InvalidOperationException("boom"); });
+        connPlugin.Events.Server.ConnectionOpening(e => connOrder.Add($"high:{e.IsCancelled}"), priority: 10);
         var opening = new ConnectionOpeningEvent(5);
         connPlugin.DispatchConnectionOpeningTyped(opening);
         Check(string.Join(",", connOrder) == "high:False,low" && !opening.IsCancelled,
             "connection opening: priority order and cancel-then-throw rollback");
-        connPlugin.Events.ConnectionOpened(e => connOrder.Add($"opened:{e.ConnectionId}"));
-        connPlugin.Events.ConnectionClosed(e => connOrder.Add($"closed:{e.ConnectionId}"));
-        connPlugin.DispatchConnectionOpenedTyped(new ConnectionEvent(5));
-        connPlugin.DispatchConnectionClosedTyped(new ConnectionEvent(5));
-        Check(connOrder.Contains("opened:5") && connOrder.Contains("closed:5"),
-            "connection opened/closed typed dispatch");
-        Check(connPlugin.HasConnectionOpeningSubscribers && connPlugin.HasConnectionOpenedSubscribers,
-            "connection interest visible");
+        using var openedToken = connPlugin.Events.Server.ConnectionOpened(e => connOrder.Add($"opened:{e.ConnectionId}"));
+        using var closedToken = connPlugin.Events.Server.ConnectionClosed(e => connOrder.Add($"closed:{e.ConnectionId}"));
+        connPlugin.EventChannels.ConnectionOpenedChannel.Publish(new ConnectionEvent(5));
+        Check(connOrder.SequenceEqual(new[] { "high:False", "low", "opened:5" }) &&
+            connPlugin.EventChannels.ConnectionOpenedChannel.HasSubscribers && connPlugin.EventChannels.ConnectionClosedChannel.HasSubscribers,
+            "the opened event does not reach closed subscribers");
+        openedToken.Dispose();
+        connPlugin.EventChannels.ConnectionClosedChannel.Publish(new ConnectionEvent(7));
+        Check(connOrder.SequenceEqual(new[] { "high:False", "low", "opened:5", "closed:7" }) &&
+            !connPlugin.EventChannels.ConnectionOpenedChannel.HasSubscribers && connPlugin.EventChannels.ConnectionClosedChannel.HasSubscribers &&
+            connPlugin.EventChannels.HasConnectionOpeningSubscribers, "channels with the same payload keep independent interest and delivery");
         connPlugin.ClearEventSubscriptions();
-        Check(!connPlugin.HasConnectionOpeningSubscribers, "connection subscriptions cleared with generation");
-        Expect<ObjectDisposedException>(() => connPlugin.Events.ConnectionOpened(_ => { }));
+        Check(!connPlugin.EventChannels.HasConnectionOpeningSubscribers && !connPlugin.EventChannels.ConnectionOpenedChannel.HasSubscribers &&
+            !connPlugin.EventChannels.ConnectionClosedChannel.HasSubscribers, "all connection subscriptions retire with the generation");
+        Expect<ObjectDisposedException>(() => connPlugin.Events.Server.ConnectionOpened(_ => { }));
 
         // Item events: typed dispatch reaches subscribers in priority order.
         var itemPlugin = new CountingPlugin();
         var itemLog = new List<string>();
-        itemPlugin.Events.ItemPickedUp(e => itemLog.Add($"pickup:{e.Serial}:{e.Source}"));
-        itemPlugin.Events.ItemDropped(e => itemLog.Add($"dropped:{e.Reason}"), priority: 5);
-        itemPlugin.Events.ItemSelected(e => itemLog.Add($"selected:{e.PreviousSerial}->{e.Serial}"));
-        itemPlugin.Events.ItemRemoved(e => itemLog.Add($"removed:{e.Cause}"));
-        itemPlugin.Events.ItemUseStarted(e => itemLog.Add("use-started"));
-        itemPlugin.Events.ItemUseCompleted(e => itemLog.Add("use-completed"));
-        itemPlugin.DispatchItemPickedUpTyped(new ItemPickedUpEvent(1, NetId, PlayerId, 7, 42,
+        itemPlugin.Events.Inventory.ItemPickedUp(e => itemLog.Add($"pickup:{e.Serial}:{e.Source}"));
+        itemPlugin.Events.Inventory.ItemDropped(e => itemLog.Add($"dropped:{e.Reason}"), priority: 5);
+        itemPlugin.Events.Inventory.ItemSelected(e => itemLog.Add($"selected:{e.PreviousSerial}->{e.Serial}"));
+        itemPlugin.Events.Inventory.ItemRemoved(e => itemLog.Add($"removed:{e.Cause}"));
+        itemPlugin.Events.Inventory.ItemUseStarted(e => itemLog.Add("use-started"));
+        itemPlugin.Events.Inventory.ItemUseCompleted(e => itemLog.Add("use-completed"));
+        itemPlugin.EventChannels.ItemPickedUpChannel.Publish(new ItemPickedUpEvent(1, NetId, PlayerId, 7, 42,
             ItemTypeId.Medkit, 99, false, ItemPickupSource.Search));
-        itemPlugin.DispatchItemDroppedTyped(new ItemDroppedEvent(1, NetId, PlayerId, 7, 42,
+        itemPlugin.EventChannels.ItemDroppedChannel.Publish(new ItemDroppedEvent(1, NetId, PlayerId, 7, 42,
             ItemTypeId.Medkit, 100, ItemDropReason.Thrown));
-        itemPlugin.DispatchItemSelectedTyped(new ItemSelectedEvent(1, NetId, PlayerId, 7, 0,
+        itemPlugin.EventChannels.ItemSelectedChannel.Publish(new ItemSelectedEvent(1, NetId, PlayerId, 7, 0,
             (ItemTypeId)(-1), 42, ItemTypeId.Medkit));
-        itemPlugin.DispatchItemRemovedTyped(new ItemRemovedEvent(1, NetId, PlayerId, 7, 42,
+        itemPlugin.EventChannels.ItemRemovedChannel.Publish(new ItemRemovedEvent(1, NetId, PlayerId, 7, 42,
             ItemTypeId.Medkit, ItemRemovalCause.Consumed));
-        itemPlugin.DispatchItemUseStartedTyped(new ItemUseStartedEvent(1, NetId, PlayerId, 7, 42, ItemTypeId.Medkit));
-        itemPlugin.DispatchItemUseCompletedTyped(new ItemUseCompletedEvent(1, NetId, PlayerId, 7, 42, ItemTypeId.Medkit));
+        itemPlugin.EventChannels.ItemUse.StartedChannel.Publish(new ItemUseStartedEvent(1, NetId, PlayerId, 7, 42, ItemTypeId.Medkit));
+        itemPlugin.EventChannels.ItemUse.CompletedChannel.Publish(new ItemUseCompletedEvent(1, NetId, PlayerId, 7, 42, ItemTypeId.Medkit));
         Check(string.Join(",", itemLog) == "pickup:42:Search,dropped:Thrown,selected:0->42,removed:Consumed,use-started,use-completed",
             "item events typed dispatch");
-        Check(itemPlugin.HasItemPickedUpSubscribers && itemPlugin.HasItemUseSubscribers,
+        Check(itemPlugin.EventChannels.ItemPickedUpChannel.HasSubscribers && itemPlugin.EventChannels.ItemUse.HasSubscribers,
             "item interest visible");
         itemPlugin.ClearEventSubscriptions();
-        Check(!itemPlugin.HasItemPickedUpSubscribers, "item subscriptions cleared with generation");
+        Check(!itemPlugin.EventChannels.ItemPickedUpChannel.HasSubscribers, "item subscriptions cleared with generation");
 
         // Firearm events: typed dispatch for shot and attachment changes.
         var gunPlugin = new CountingPlugin();
         var gunLog = new List<string>();
-        gunPlugin.Events.ShotFired(e => gunLog.Add($"shot:{e.Serial}:{e.AmmoType}:{e.Bullets}"));
-        gunPlugin.Events.AttachmentChanged(e => gunLog.Add($"attach:{e.OldCode}->{e.NewCode}"));
-        gunPlugin.Events.ReloadStarted(e => gunLog.Add($"reload:{e.Unloading}"));
-        gunPlugin.DispatchShotFiredTyped(new ShotFiredEvent(1, NetId, PlayerId, 7, 42,
+        gunPlugin.Events.Firearm.ShotFired(e => gunLog.Add($"shot:{e.Serial}:{e.AmmoType}:{e.Bullets}"));
+        gunPlugin.Events.Firearm.AttachmentChanged(e => gunLog.Add($"attach:{e.OldCode}->{e.NewCode}"));
+        gunPlugin.Events.Firearm.ReloadStarted(e => gunLog.Add($"reload:{e.Unloading}"));
+        gunPlugin.EventChannels.ShotFiredChannel.Publish(new ShotFiredEvent(1, NetId, PlayerId, 7, 42,
             ItemTypeId.GunFsp9, ItemTypeId.Ammo9, 1));
-        gunPlugin.DispatchAttachmentChangedTyped(new AttachmentChangedEvent(1, NetId, PlayerId, 7, 42,
+        gunPlugin.EventChannels.AttachmentChangedChannel.Publish(new AttachmentChangedEvent(1, NetId, PlayerId, 7, 42,
             ItemTypeId.GunFsp9, 1, 3));
-        gunPlugin.DispatchReloadStartedTyped(new ReloadStartedEvent(1, NetId, PlayerId, 7, 42,
+        gunPlugin.EventChannels.Reload.StartedChannel.Publish(new ReloadStartedEvent(1, NetId, PlayerId, 7, 42,
             ItemTypeId.GunFsp9, false));
         Check(string.Join(",", gunLog) == "shot:42:Ammo9:1,attach:1->3,reload:False",
             "firearm events typed dispatch");
@@ -406,30 +480,30 @@ internal static unsafe partial class Program
         // World events: typed dispatch for door/elevator/locker.
         var worldPlugin = new CountingPlugin();
         var worldLog = new List<string>();
-        worldPlugin.Events.DoorInteracted(e => worldLog.Add($"door:{e.DoorNetId}:{e.Opened}"));
-        worldPlugin.Events.ElevatorUsed(e => worldLog.Add($"elevator:{e.ElevatorNetId}"));
-        worldPlugin.Events.LockerToggled(e => worldLog.Add($"locker:{e.Chamber}:{e.Opened}"));
-        worldPlugin.DispatchDoorInteractedTyped(new DoorInteractedEvent(1, NetId, PlayerId, 7, 77, 2, true));
-        worldPlugin.DispatchElevatorUsedTyped(new ElevatorUsedEvent(1, NetId, PlayerId, 7, 88, 0));
-        worldPlugin.DispatchLockerToggledTyped(new LockerToggledEvent(1, NetId, PlayerId, 7, 99, 1, 3, false));
+        worldPlugin.Events.Facility.DoorInteracted(e => worldLog.Add($"door:{e.DoorNetId}:{e.Opened}"));
+        worldPlugin.Events.Facility.ElevatorUsed(e => worldLog.Add($"elevator:{e.ElevatorNetId}"));
+        worldPlugin.Events.Facility.LockerToggled(e => worldLog.Add($"locker:{e.Chamber}:{e.Opened}"));
+        worldPlugin.EventChannels.DoorInteractedChannel.Publish(new DoorInteractedEvent(1, NetId, PlayerId, 7, 77, 2, true));
+        worldPlugin.EventChannels.ElevatorUsedChannel.Publish(new ElevatorUsedEvent(1, NetId, PlayerId, 7, 88, 0));
+        worldPlugin.EventChannels.LockerToggledChannel.Publish(new LockerToggledEvent(1, NetId, PlayerId, 7, 99, 1, 3, false));
         Check(string.Join(",", worldLog) == "door:77:True,elevator:88,locker:1:False",
             "world events typed dispatch");
-        worldPlugin.Events.GeneratorStarted(e => worldLog.Add($"genstarted:{e.GeneratorNetId}"));
-        worldPlugin.Events.GeneratorEngaged(e => worldLog.Add($"genengaged:{e.GeneratorNetId}:{e.ActorConnectionId}"));
-        worldPlugin.Events.TeslaShocked(e => worldLog.Add($"tesla:{e.TeslaGateNetId}"));
-        worldPlugin.DispatchGeneratorStartedTyped(new GeneratorStartedEvent(1, NetId, PlayerId, 7, 55, 1));
-        worldPlugin.DispatchGeneratorEngagedTyped(new GeneratorEngagedEvent(55, new PlayerIncarnationIdentity(1, NetId, PlayerId, 7)));
-        worldPlugin.DispatchGeneratorEngagedTyped(new GeneratorEngagedEvent(56, null));
-        worldPlugin.DispatchTeslaShockedTyped(new TeslaShockedEvent(1, NetId, PlayerId, 7, 66));
+        worldPlugin.Events.Facility.GeneratorStarted(e => worldLog.Add($"genstarted:{e.GeneratorNetId}"));
+        worldPlugin.Events.Facility.GeneratorEngaged(e => worldLog.Add($"genengaged:{e.GeneratorNetId}:{e.ActorConnectionId}"));
+        worldPlugin.Events.Facility.TeslaShocked(e => worldLog.Add($"tesla:{e.TeslaGateNetId}"));
+        worldPlugin.EventChannels.GeneratorStartedChannel.Publish(new GeneratorStartedEvent(1, NetId, PlayerId, 7, 55, 1));
+        worldPlugin.EventChannels.GeneratorEngagedChannel.Publish(new GeneratorEngagedEvent(55, new PlayerIncarnationIdentity(1, NetId, PlayerId, 7)));
+        worldPlugin.EventChannels.GeneratorEngagedChannel.Publish(new GeneratorEngagedEvent(56, null));
+        worldPlugin.EventChannels.TeslaShockedChannel.Publish(new TeslaShockedEvent(1, NetId, PlayerId, 7, 66));
         Check(string.Join(",", worldLog) == "door:77:True,elevator:88,locker:1:False,genstarted:55,genengaged:55:1,genengaged:56:,tesla:66",
             "generator and tesla events typed dispatch");
         worldPlugin.ClearEventSubscriptions();
-        Check(!worldPlugin.HasGeneratorStartedSubscribers && !worldPlugin.HasGeneratorEngagedSubscribers
-            && !worldPlugin.HasTeslaShockedSubscribers, "generator/tesla subscriptions cleared with generation");
-        Check(!worldPlugin.HasDoorInteractedSubscribers, "world subscriptions cleared with generation");
+        Check(!worldPlugin.EventChannels.GeneratorStartedChannel.HasSubscribers && !worldPlugin.EventChannels.GeneratorEngagedChannel.HasSubscribers
+            && !worldPlugin.EventChannels.TeslaShockedChannel.HasSubscribers, "generator/tesla subscriptions cleared with generation");
+        Check(!worldPlugin.EventChannels.DoorInteractedChannel.HasSubscribers, "world subscriptions cleared with generation");
         int worldLogCount = worldLog.Count;
-        worldPlugin.DispatchGeneratorStartedTyped(new GeneratorStartedEvent(1, NetId, PlayerId, 7, 55, 1));
-        worldPlugin.DispatchTeslaShockedTyped(new TeslaShockedEvent(1, NetId, PlayerId, 7, 66));
+        worldPlugin.EventChannels.GeneratorStartedChannel.Publish(new GeneratorStartedEvent(1, NetId, PlayerId, 7, 55, 1));
+        worldPlugin.EventChannels.TeslaShockedChannel.Publish(new TeslaShockedEvent(1, NetId, PlayerId, 7, 66));
         Check(worldLog.Count == worldLogCount, "dispatch after clear invokes no new-event handlers");
         Expect<ArgumentOutOfRangeException>(() => new GeneratorStartedEvent(-1, NetId, PlayerId, 7, 55, 1));
         Expect<ArgumentOutOfRangeException>(() => new TeslaShockedEvent(-1, NetId, PlayerId, 7, 66));
@@ -439,63 +513,63 @@ internal static unsafe partial class Program
         // Round + SCP events: typed dispatch.
         var roundPlugin = new CountingPlugin();
         var roundLog = new List<string>();
-        roundPlugin.Events.RoundStarted(e => roundLog.Add($"started:{e.PlayersSpawned}"));
-        roundPlugin.Events.RoundEnded(e => roundLog.Add($"ended:{e.Winner}"));
-        roundPlugin.Events.WaveSpawned(e => roundLog.Add($"wave:{e.Wave}:{e.Spawned}"));
-        roundPlugin.Events.WarheadStarted(e => roundLog.Add($"warhead:{e.Automatic}"));
-        roundPlugin.Events.AbilityUsed(e => roundLog.Add($"ability:{e.Role}:{e.AbilityIndex}"));
-        roundPlugin.DispatchRoundStartedTyped(new RoundStartedEvent(7));
-        roundPlugin.DispatchRoundEndedTyped(new RoundEndedEvent(RoundWinner.ChaosInsurgency));
-        roundPlugin.DispatchWaveSpawnedTyped(new WaveSpawnedEvent(WaveKind.Ntf, 5));
-        roundPlugin.DispatchWarheadStartedTyped(new WarheadStartedEvent(false));
-        roundPlugin.DispatchAbilityUsedTyped(new AbilityUsedEvent(1, NetId, PlayerId, 7, RoleTypeId.Scp106, 3));
+        roundPlugin.Events.Server.RoundStarted(e => roundLog.Add($"started:{e.PlayersSpawned}"));
+        roundPlugin.Events.Server.RoundEnded(e => roundLog.Add($"ended:{e.Winner}"));
+        roundPlugin.Events.Server.WaveSpawned(e => roundLog.Add($"wave:{e.Wave}:{e.Spawned}"));
+        roundPlugin.Events.Facility.WarheadStarted(e => roundLog.Add($"warhead:{e.Automatic}"));
+        roundPlugin.Events.Scp.AbilityUsed(e => roundLog.Add($"ability:{e.Role}:{e.AbilityIndex}"));
+        roundPlugin.EventChannels.RoundStartedChannel.Publish(new RoundStartedEvent(7));
+        roundPlugin.EventChannels.RoundEndedChannel.Publish(new RoundEndedEvent(RoundWinner.ChaosInsurgency));
+        roundPlugin.EventChannels.WaveSpawnedChannel.Publish(new WaveSpawnedEvent(WaveKind.Ntf, 5));
+        roundPlugin.EventChannels.WarheadStartedChannel.Publish(new WarheadStartedEvent(false));
+        roundPlugin.EventChannels.AbilityUsedChannel.Publish(new AbilityUsedEvent(1, NetId, PlayerId, 7, RoleTypeId.Scp106, 3));
         Check(string.Join(",", roundLog) == "started:7,ended:ChaosInsurgency,wave:Ntf:5,warhead:False,ability:Scp106:3",
             "round and ability events typed dispatch");
         float deconElapsed = -1;
-        roundPlugin.Events.DecontaminationPhaseChanged(e => { roundLog.Add($"decon:{e.PhaseIndex}"); deconElapsed = e.Elapsed; });
-        roundPlugin.DispatchDecontaminationPhaseChangedTyped(new DecontaminationPhaseChangedEvent(2, 61.5f));
+        roundPlugin.Events.Facility.DecontaminationPhaseChanged(e => { roundLog.Add($"decon:{e.PhaseIndex}"); deconElapsed = e.Elapsed; });
+        roundPlugin.EventChannels.DecontaminationPhaseChangedChannel.Publish(new DecontaminationPhaseChangedEvent(2, 61.5f));
         Check(roundLog[^1] == "decon:2" && Math.Abs(deconElapsed - 61.5f) < 0.001f, "decontamination phase event typed dispatch");
         roundPlugin.ClearEventSubscriptions();
-        Check(!roundPlugin.HasDecontaminationPhaseChangedSubscribers, "decontamination subscriptions cleared with generation");
+        Check(!roundPlugin.EventChannels.DecontaminationPhaseChangedChannel.HasSubscribers, "decontamination subscriptions cleared with generation");
 
         // Group B events: typed dispatch for escape/teleport/toy/landline/pocket/intercom/914/throwable/warhead-cancel.
         var groupBPlugin = new CountingPlugin();
         var groupBLog = new List<string>();
-        groupBPlugin.Events.PlayerEscaped(e => groupBLog.Add($"escaped:{e.Scenario}:{e.NewRole}"));
-        groupBPlugin.Events.PlayerTeleported(e => groupBLog.Add($"teleported:{e.From.X}->{e.To.Z}"));
-        groupBPlugin.Events.AdminToyInteracted(e => groupBLog.Add($"toy:{e.ToyNetId}:{e.Destroyed}:{e.Permitted}"));
-        groupBPlugin.Events.LandlineUsed(e => groupBLog.Add($"landline:{e.PhoneNetId}:{e.State}"));
-        groupBPlugin.Events.PocketDimensionCaptured(e => groupBLog.Add($"pocketcap:{e.AttackerConnectionId}"));
-        groupBPlugin.Events.PocketDimensionEscaped(_ => groupBLog.Add("pocketesc"));
-        groupBPlugin.Events.PocketDimensionFailed(_ => groupBLog.Add("pocketfail"));
-        groupBPlugin.Events.IntercomUsageStarted(_ => groupBLog.Add("icomstart"));
-        groupBPlugin.Events.IntercomUsageEnded(_ => groupBLog.Add("icomend"));
-        groupBPlugin.Events.Scp914Activated(e => groupBLog.Add($"s914:{e.Setting}"));
-        groupBPlugin.Events.ThrowableThrown(e => groupBLog.Add($"throw:{e.Serial}:{e.ItemType}:{e.ProjectileNetId}:{e.Full}:{e.Cooked}"));
-        groupBPlugin.Events.WarheadCancelled(e => groupBLog.Add($"whcancel:{e.ActorConnectionId}"));
-        groupBPlugin.DispatchPlayerEscapedTyped(new PlayerEscapedEvent(1, NetId, PlayerId, 7, EscapeScenario.CuffedScientist, RoleTypeId.ChaosConscript));
-        groupBPlugin.DispatchPlayerTeleportedTyped(new PlayerTeleportedEvent(1, NetId, PlayerId, 7, new System.Numerics.Vector3(1, 2, 3), new System.Numerics.Vector3(4, 5, 6)));
-        groupBPlugin.DispatchAdminToyInteractedTyped(new AdminToyInteractedEvent(1, NetId, PlayerId, 7, 77, 2, true, false));
-        groupBPlugin.DispatchLandlineUsedTyped(new LandlineUsedEvent(1, NetId, PlayerId, 7, 88, LandlinePhoneState.InCall));
-        groupBPlugin.DispatchPocketDimensionCapturedTyped(new PocketDimensionCapturedEvent(1, NetId, PlayerId, 7, 9, NetId + 1, PlayerId + 1, 8));
-        groupBPlugin.DispatchPocketDimensionCapturedTyped(new PocketDimensionCapturedEvent(1, NetId, PlayerId, 7, null));
-        groupBPlugin.DispatchPocketDimensionEscapedTyped(new PocketDimensionEscapedEvent(1, NetId, PlayerId, 7));
-        groupBPlugin.DispatchPocketDimensionFailedTyped(new PocketDimensionFailedEvent(1, NetId, PlayerId, 7));
-        groupBPlugin.DispatchIntercomUsageStartedTyped(new IntercomUsageStartedEvent(1, NetId, PlayerId, 7));
-        groupBPlugin.DispatchIntercomUsageEndedTyped(new IntercomUsageEndedEvent());
-        groupBPlugin.DispatchScp914ActivatedTyped(new Scp914ActivatedEvent(1, NetId, PlayerId, 7, Scp914Setting.Fine));
-        groupBPlugin.DispatchThrowableThrownTyped(new ThrowableThrownEvent(1, NetId, PlayerId, 7, 42, ItemTypeId.GrenadeHe, 99, true, false));
-        groupBPlugin.DispatchWarheadCancelledTyped(new WarheadCancelledEvent(new PlayerIncarnationIdentity(1, NetId, PlayerId, 7)));
-        groupBPlugin.DispatchWarheadCancelledTyped(new WarheadCancelledEvent(null));
+        groupBPlugin.Events.Player.Escaped(e => groupBLog.Add($"escaped:{e.Scenario}:{e.NewRole}"));
+        groupBPlugin.Events.Player.Teleported(e => groupBLog.Add($"teleported:{e.From.X}->{e.To.Z}"));
+        groupBPlugin.Events.Facility.AdminToyInteracted(e => groupBLog.Add($"toy:{e.ToyNetId}:{e.Destroyed}:{e.Permitted}"));
+        groupBPlugin.Events.Communication.LandlineUsed(e => groupBLog.Add($"landline:{e.PhoneNetId}:{e.State}"));
+        groupBPlugin.Events.Scp.PocketDimensionCaptured(e => groupBLog.Add($"pocketcap:{e.AttackerConnectionId}"));
+        groupBPlugin.Events.Scp.PocketDimensionEscaped(_ => groupBLog.Add("pocketesc"));
+        groupBPlugin.Events.Scp.PocketDimensionFailed(_ => groupBLog.Add("pocketfail"));
+        groupBPlugin.Events.Communication.IntercomUsageStarted(_ => groupBLog.Add("icomstart"));
+        groupBPlugin.Events.Communication.IntercomUsageEnded(_ => groupBLog.Add("icomend"));
+        groupBPlugin.Events.Scp.Scp914Activated(e => groupBLog.Add($"s914:{e.Setting}"));
+        groupBPlugin.Events.Inventory.ThrowableThrown(e => groupBLog.Add($"throw:{e.Serial}:{e.ItemType}:{e.ProjectileNetId}:{e.Full}:{e.Cooked}"));
+        groupBPlugin.Events.Facility.WarheadCancelled(e => groupBLog.Add($"whcancel:{e.ActorConnectionId}"));
+        groupBPlugin.EventChannels.PlayerEscapedChannel.Publish(new PlayerEscapedEvent(1, NetId, PlayerId, 7, EscapeScenario.CuffedScientist, RoleTypeId.ChaosConscript));
+        groupBPlugin.EventChannels.PlayerTeleportedChannel.Publish(new PlayerTeleportedEvent(1, NetId, PlayerId, 7, new System.Numerics.Vector3(1, 2, 3), new System.Numerics.Vector3(4, 5, 6)));
+        groupBPlugin.EventChannels.AdminToyInteractedChannel.Publish(new AdminToyInteractedEvent(1, NetId, PlayerId, 7, 77, 2, true, false));
+        groupBPlugin.EventChannels.LandlineUsedChannel.Publish(new LandlineUsedEvent(1, NetId, PlayerId, 7, 88, LandlinePhoneState.InCall));
+        groupBPlugin.EventChannels.PocketDimensionCapturedChannel.Publish(new PocketDimensionCapturedEvent(1, NetId, PlayerId, 7, 9, NetId + 1, PlayerId + 1, 8));
+        groupBPlugin.EventChannels.PocketDimensionCapturedChannel.Publish(new PocketDimensionCapturedEvent(1, NetId, PlayerId, 7, null));
+        groupBPlugin.EventChannels.PocketDimensionEscapedChannel.Publish(new PocketDimensionEscapedEvent(1, NetId, PlayerId, 7));
+        groupBPlugin.EventChannels.PocketDimensionFailedChannel.Publish(new PocketDimensionFailedEvent(1, NetId, PlayerId, 7));
+        groupBPlugin.EventChannels.IntercomUsageStartedChannel.Publish(new IntercomUsageStartedEvent(1, NetId, PlayerId, 7));
+        groupBPlugin.EventChannels.IntercomUsageEndedChannel.Publish(new IntercomUsageEndedEvent());
+        groupBPlugin.EventChannels.Scp914ActivatedChannel.Publish(new Scp914ActivatedEvent(1, NetId, PlayerId, 7, Scp914Setting.Fine));
+        groupBPlugin.EventChannels.ThrowableThrownChannel.Publish(new ThrowableThrownEvent(1, NetId, PlayerId, 7, 42, ItemTypeId.GrenadeHe, 99, true, false));
+        groupBPlugin.EventChannels.WarheadCancelledChannel.Publish(new WarheadCancelledEvent(new PlayerIncarnationIdentity(1, NetId, PlayerId, 7)));
+        groupBPlugin.EventChannels.WarheadCancelledChannel.Publish(new WarheadCancelledEvent(null));
         Check(string.Join(",", groupBLog) == "escaped:CuffedScientist:ChaosConscript,teleported:1->6,toy:77:False:True,landline:88:InCall,pocketcap:9,pocketcap:,pocketesc,pocketfail,icomstart,icomend,s914:Fine,throw:42:GrenadeHe:99:True:False,whcancel:1,whcancel:",
             "group B events typed dispatch");
         groupBPlugin.ClearEventSubscriptions();
-        Check(!groupBPlugin.HasPlayerEscapedSubscribers && !groupBPlugin.HasPlayerTeleportedSubscribers
-            && !groupBPlugin.HasAdminToyInteractedSubscribers && !groupBPlugin.HasLandlineUsedSubscribers
-            && !groupBPlugin.HasPocketDimensionCapturedSubscribers && !groupBPlugin.HasPocketDimensionEscapedSubscribers
-            && !groupBPlugin.HasPocketDimensionFailedSubscribers && !groupBPlugin.HasIntercomUsageStartedSubscribers
-            && !groupBPlugin.HasIntercomUsageEndedSubscribers && !groupBPlugin.HasScp914ActivatedSubscribers
-            && !groupBPlugin.HasThrowableThrownSubscribers && !groupBPlugin.HasWarheadCancelledSubscribers,
+        Check(!groupBPlugin.EventChannels.PlayerEscapedChannel.HasSubscribers && !groupBPlugin.EventChannels.PlayerTeleportedChannel.HasSubscribers
+            && !groupBPlugin.EventChannels.AdminToyInteractedChannel.HasSubscribers && !groupBPlugin.EventChannels.LandlineUsedChannel.HasSubscribers
+            && !groupBPlugin.EventChannels.PocketDimensionCapturedChannel.HasSubscribers && !groupBPlugin.EventChannels.PocketDimensionEscapedChannel.HasSubscribers
+            && !groupBPlugin.EventChannels.PocketDimensionFailedChannel.HasSubscribers && !groupBPlugin.EventChannels.IntercomUsageStartedChannel.HasSubscribers
+            && !groupBPlugin.EventChannels.IntercomUsageEndedChannel.HasSubscribers && !groupBPlugin.EventChannels.Scp914ActivatedChannel.HasSubscribers
+            && !groupBPlugin.EventChannels.ThrowableThrownChannel.HasSubscribers && !groupBPlugin.EventChannels.WarheadCancelledChannel.HasSubscribers,
             "group B subscriptions cleared with generation");
         Expect<ArgumentOutOfRangeException>(() => new PlayerTeleportedEvent(1, NetId, PlayerId, 7, new System.Numerics.Vector3(float.NaN, 0, 0), new System.Numerics.Vector3(0, 0, 0)));
         Expect<ArgumentOutOfRangeException>(() => new PocketDimensionEscapedEvent(-1, NetId, PlayerId, 7));
@@ -513,61 +587,57 @@ internal static unsafe partial class Program
         // Group C events: typed dispatch for handcuffs/cassie/spectating/radio/lever/generator transitions.
         var groupCPlugin = new CountingPlugin();
         var groupCLog = new List<string>();
-        groupCPlugin.Events.PlayerHandcuffed(e => groupCLog.Add($"cuffed:{e.AttackerConnectionId}"));
-        groupCPlugin.Events.PlayerHandcuffsRemoved(_ => groupCLog.Add("uncuffed"));
-        groupCPlugin.Events.CassieAnnouncementQueued(e => groupCLog.Add($"cassie:{e.Content}:{e.SubtitleMode}:{e.Background}"));
-        groupCPlugin.Events.SpectatingTargetChanged(e => groupCLog.Add($"spec:{e.PreviousTargetNetId}->{e.NewTargetNetId}"));
-        groupCPlugin.Events.RadioToggled(e => groupCLog.Add($"radio:{e.Serial}:{e.Enabled}:{e.Range}"));
-        groupCPlugin.Events.WarheadLeverToggled(e => groupCLog.Add($"lever:{e.PanelNetId}:{e.Enabled}"));
-        groupCPlugin.Events.GeneratorUnlocked(e => groupCLog.Add($"genunlock:{e.GeneratorNetId}"));
-        groupCPlugin.Events.GeneratorDoorToggled(e => groupCLog.Add($"gendoor:{e.Opened}"));
-        groupCPlugin.Events.GeneratorActivationStopped(e => groupCLog.Add($"genstop:{e.ViaCancelButton}"));
-        groupCPlugin.DispatchPlayerHandcuffedTyped(new PlayerHandcuffedEvent(2, NetId + 5, PlayerId + 2, 7, 1, NetId, PlayerId, 7));
-        groupCPlugin.DispatchPlayerHandcuffsRemovedTyped(new PlayerHandcuffsRemovedEvent(2, NetId + 5, PlayerId + 2, 7, HandcuffsRemovedCause.CustodyLapsed));
-        groupCPlugin.DispatchCassieAnnouncementQueuedTyped(new CassieAnnouncementQueuedEvent("HELLO", true, CassieSubtitleMode.Automatic, -1.0f));
-        groupCPlugin.DispatchSpectatingTargetChangedTyped(new SpectatingTargetChangedEvent(1, NetId, PlayerId, 7, 0, NetId + 9, new PlayerIncarnationIdentity(3, NetId + 9, PlayerId + 3, 7), null));
-        groupCPlugin.DispatchRadioToggledTyped(new RadioToggledEvent(1, NetId, PlayerId, 7, 42, false, RadioRange.Long));
-        groupCPlugin.DispatchWarheadLeverToggledTyped(new WarheadLeverToggledEvent(1, NetId, PlayerId, 7, 55, true));
-        groupCPlugin.DispatchGeneratorUnlockedTyped(new GeneratorUnlockedEvent(1, NetId, PlayerId, 7, 66));
-        groupCPlugin.DispatchGeneratorDoorToggledTyped(new GeneratorDoorToggledEvent(1, NetId, PlayerId, 7, 66, true));
-        groupCPlugin.DispatchGeneratorActivationStoppedTyped(new GeneratorActivationStoppedEvent(1, NetId, PlayerId, 7, 66, true));
+        groupCPlugin.Events.Player.Handcuffed(e => groupCLog.Add($"cuffed:{e.AttackerConnectionId}"));
+        groupCPlugin.Events.Player.HandcuffsRemoved(_ => groupCLog.Add("uncuffed"));
+        groupCPlugin.Events.Communication.CassieAnnouncementQueued(e => groupCLog.Add($"cassie:{e.Content}:{e.SubtitleMode}:{e.Background}"));
+        groupCPlugin.Events.Player.SpectatingTargetChanged(e => groupCLog.Add($"spec:{e.PreviousTargetNetId}->{e.NewTargetNetId}"));
+        groupCPlugin.Events.Inventory.RadioToggled(e => groupCLog.Add($"radio:{e.Serial}:{e.Enabled}:{e.Range}"));
+        groupCPlugin.Events.Facility.WarheadLeverToggled(e => groupCLog.Add($"lever:{e.PanelNetId}:{e.Enabled}"));
+        groupCPlugin.Events.Facility.GeneratorUnlocked(e => groupCLog.Add($"genunlock:{e.GeneratorNetId}"));
+        groupCPlugin.Events.Facility.GeneratorDoorToggled(e => groupCLog.Add($"gendoor:{e.Opened}"));
+        groupCPlugin.Events.Facility.GeneratorActivationStopped(e => groupCLog.Add($"genstop:{e.ViaCancelButton}"));
+        groupCPlugin.EventChannels.PlayerHandcuffedChannel.Publish(new PlayerHandcuffedEvent(2, NetId + 5, PlayerId + 2, 7, 1, NetId, PlayerId, 7));
+        groupCPlugin.EventChannels.PlayerHandcuffsRemovedChannel.Publish(new PlayerHandcuffsRemovedEvent(2, NetId + 5, PlayerId + 2, 7, HandcuffsRemovedCause.CustodyLapsed));
+        groupCPlugin.EventChannels.CassieAnnouncementQueuedChannel.Publish(new CassieAnnouncementQueuedEvent("HELLO", true, CassieSubtitleMode.Automatic, -1.0f));
+        groupCPlugin.EventChannels.SpectatingTargetChangedChannel.Publish(new SpectatingTargetChangedEvent(1, NetId, PlayerId, 7, 0, NetId + 9, new PlayerIncarnationIdentity(3, NetId + 9, PlayerId + 3, 7), null));
+        groupCPlugin.EventChannels.RadioToggledChannel.Publish(new RadioToggledEvent(1, NetId, PlayerId, 7, 42, false, RadioRange.Long));
+        groupCPlugin.EventChannels.WarheadLeverToggledChannel.Publish(new WarheadLeverToggledEvent(1, NetId, PlayerId, 7, 55, true));
+        groupCPlugin.EventChannels.GeneratorUnlockedChannel.Publish(new GeneratorUnlockedEvent(1, NetId, PlayerId, 7, 66));
+        groupCPlugin.EventChannels.GeneratorDoorToggledChannel.Publish(new GeneratorDoorToggledEvent(1, NetId, PlayerId, 7, 66, true));
+        groupCPlugin.EventChannels.GeneratorActivationStoppedChannel.Publish(new GeneratorActivationStoppedEvent(1, NetId, PlayerId, 7, 66, true));
         Check(string.Join(",", groupCLog) == "cuffed:1,uncuffed,cassie:HELLO:Automatic:True,spec:0->26,radio:42:False:Long,lever:55:True,genunlock:66,gendoor:True,genstop:True",
             "group C events typed dispatch");
         groupCPlugin.ClearEventSubscriptions();
-        Check(!groupCPlugin.HasPlayerHandcuffedSubscribers && !groupCPlugin.HasPlayerHandcuffsRemovedSubscribers
-            && !groupCPlugin.HasCassieAnnouncementQueuedSubscribers && !groupCPlugin.HasSpectatingTargetChangedSubscribers
-            && !groupCPlugin.HasRadioToggledSubscribers && !groupCPlugin.HasWarheadLeverToggledSubscribers
-            && !groupCPlugin.HasGeneratorUnlockedSubscribers && !groupCPlugin.HasGeneratorDoorToggledSubscribers
-            && !groupCPlugin.HasGeneratorActivationStoppedSubscribers,
+        Check(!groupCPlugin.EventChannels.PlayerHandcuffedChannel.HasSubscribers && !groupCPlugin.EventChannels.PlayerHandcuffsRemovedChannel.HasSubscribers
+            && !groupCPlugin.EventChannels.CassieAnnouncementQueuedChannel.HasSubscribers && !groupCPlugin.EventChannels.SpectatingTargetChangedChannel.HasSubscribers
+            && !groupCPlugin.EventChannels.RadioToggledChannel.HasSubscribers && !groupCPlugin.EventChannels.WarheadLeverToggledChannel.HasSubscribers
+            && !groupCPlugin.EventChannels.GeneratorUnlockedChannel.HasSubscribers && !groupCPlugin.EventChannels.GeneratorDoorToggledChannel.HasSubscribers
+            && !groupCPlugin.EventChannels.GeneratorActivationStoppedChannel.HasSubscribers,
             "group C subscriptions cleared with generation");
-        var eventKindValues = Enum.GetValues<EventKind>();
-        Check(eventKindValues.Length == 77
-            && eventKindValues.Select((kind, index) => (int)kind == index + 1).All(static ok => ok)
-            && eventKindValues.All(kind => typeof(IPluginEvents).GetMethod(kind.ToString()) is not null),
-            "event kind registry complete and sequential");
+        EventKindSubscriptionContractTests();
 
         // Group E events: typed dispatch for voice/mute/restart/knob/grenade.
         var groupEPlugin = new CountingPlugin();
         var groupELog = new List<string>();
-        groupEPlugin.Events.VoiceChannelChanged(e => groupELog.Add($"voice:{e.Channel}"));
-        groupEPlugin.Events.MuteFlagsChanged(e => groupELog.Add($"mute:{e.Flags}"));
-        groupEPlugin.Events.RoundRestartRequested(e => groupELog.Add($"restartreq:{e.Automatic}"));
-        groupEPlugin.Events.RoundRestarted(_ => groupELog.Add("restarted"));
-        groupEPlugin.Events.Scp914KnobChanged(e => groupELog.Add($"knob:{e.Previous}->{e.Current}"));
-        groupEPlugin.Events.GrenadeExploded(e => groupELog.Add($"boom:{e.Position.X}:{e.AttackerConnectionId}"));
-        groupEPlugin.DispatchVoiceChannelChangedTyped(new VoiceChannelChangedEvent(1, NetId, PlayerId, 7, VoiceChannel.Intercom));
-        groupEPlugin.DispatchMuteFlagsChangedTyped(new MuteFlagsChangedEvent(1, NetId, PlayerId, 7, VoiceMuteFlags.GlobalRegular));
-        groupEPlugin.DispatchRoundRestartRequestedTyped(new RoundRestartRequestedEvent(true));
-        groupEPlugin.DispatchRoundRestartedTyped(new RoundRestartedEvent());
-        groupEPlugin.DispatchScp914KnobChangedTyped(new Scp914KnobChangedEvent(1, NetId, PlayerId, 7, Scp914Setting.Coarse, Scp914Setting.Fine));
-        groupEPlugin.DispatchGrenadeExplodedTyped(new GrenadeExplodedEvent(new PlayerIncarnationIdentity(1, NetId, PlayerId, 7), new System.Numerics.Vector3(1, 2, 3)));
-        groupEPlugin.DispatchGrenadeExplodedTyped(new GrenadeExplodedEvent(null, new System.Numerics.Vector3(4, 5, 6)));
+        groupEPlugin.Events.Communication.VoiceChannelChanged(e => groupELog.Add($"voice:{e.Channel}"));
+        groupEPlugin.Events.Communication.MuteFlagsChanged(e => groupELog.Add($"mute:{e.Flags}"));
+        groupEPlugin.Events.Server.RoundRestartRequested(e => groupELog.Add($"restartreq:{e.Automatic}"));
+        groupEPlugin.Events.Server.RoundRestarted(_ => groupELog.Add("restarted"));
+        groupEPlugin.Events.Scp.Scp914KnobChanged(e => groupELog.Add($"knob:{e.Previous}->{e.Current}"));
+        groupEPlugin.Events.Inventory.GrenadeExploded(e => groupELog.Add($"boom:{e.Position.X}:{e.AttackerConnectionId}"));
+        groupEPlugin.EventChannels.VoiceChannelChangedChannel.Publish(new VoiceChannelChangedEvent(1, NetId, PlayerId, 7, VoiceChannel.Intercom));
+        groupEPlugin.EventChannels.MuteFlagsChangedChannel.Publish(new MuteFlagsChangedEvent(1, NetId, PlayerId, 7, VoiceMuteFlags.GlobalRegular));
+        groupEPlugin.EventChannels.RoundRestartRequestedChannel.Publish(new RoundRestartRequestedEvent(true));
+        groupEPlugin.EventChannels.RoundRestartedChannel.Publish(new RoundRestartedEvent());
+        groupEPlugin.EventChannels.Scp914KnobChangedChannel.Publish(new Scp914KnobChangedEvent(1, NetId, PlayerId, 7, Scp914Setting.Coarse, Scp914Setting.Fine));
+        groupEPlugin.EventChannels.GrenadeExplodedChannel.Publish(new GrenadeExplodedEvent(new PlayerIncarnationIdentity(1, NetId, PlayerId, 7), new System.Numerics.Vector3(1, 2, 3)));
+        groupEPlugin.EventChannels.GrenadeExplodedChannel.Publish(new GrenadeExplodedEvent(null, new System.Numerics.Vector3(4, 5, 6)));
         Check(string.Join(",", groupELog) == "voice:Intercom,mute:GlobalRegular,restartreq:True,restarted,knob:Coarse->Fine,boom:1:1,boom:4:",
             "group E events typed dispatch");
         groupEPlugin.ClearEventSubscriptions();
-        Check(!groupEPlugin.HasVoiceChannelChangedSubscribers && !groupEPlugin.HasMuteFlagsChangedSubscribers
-            && !groupEPlugin.HasRoundRestartRequestedSubscribers && !groupEPlugin.HasRoundRestartedSubscribers
-            && !groupEPlugin.HasScp914KnobChangedSubscribers && !groupEPlugin.HasGrenadeExplodedSubscribers,
+        Check(!groupEPlugin.EventChannels.VoiceChannelChangedChannel.HasSubscribers && !groupEPlugin.EventChannels.MuteFlagsChangedChannel.HasSubscribers
+            && !groupEPlugin.EventChannels.RoundRestartRequestedChannel.HasSubscribers && !groupEPlugin.EventChannels.RoundRestartedChannel.HasSubscribers
+            && !groupEPlugin.EventChannels.Scp914KnobChangedChannel.HasSubscribers && !groupEPlugin.EventChannels.GrenadeExplodedChannel.HasSubscribers,
             "group E subscriptions cleared with generation");
         Expect<ArgumentOutOfRangeException>(() => new GrenadeExplodedEvent(null, new System.Numerics.Vector3(float.NaN, 0, 0)));
         Expect<ArgumentOutOfRangeException>(() => new GrenadeExplodedEvent(null, new System.Numerics.Vector3(0, float.PositiveInfinity, 0)));
@@ -579,23 +649,23 @@ internal static unsafe partial class Program
         // Group G events: typed dispatch for jailbird/914-cycle/warhead-unlock/voice-start.
         var groupGPlugin = new CountingPlugin();
         var groupGLog = new List<string>();
-        groupGPlugin.Events.JailbirdAttacked(e => groupGLog.Add($"jbhit:{e.Serial}:{e.Charged}:{e.HitPlayer}:{e.Damage}"));
-        groupGPlugin.Events.JailbirdExploded(e => groupGLog.Add($"jbboom:{e.Serial}"));
-        groupGPlugin.Events.Scp914CycleCompleted(e => groupGLog.Add($"914done:{e.Setting}:{e.Mode}:{e.ActorConnectionId}"));
-        groupGPlugin.Events.WarheadPanelUnlocked(e => groupGLog.Add($"whunlock:{e.PanelNetId}"));
-        groupGPlugin.Events.VoiceStartedTransmitting(_ => groupGLog.Add("voicestart"));
-        groupGPlugin.DispatchJailbirdAttackedTyped(new JailbirdAttackedEvent(1, NetId, PlayerId, 7, 42, true, true, 35f));
-        groupGPlugin.DispatchJailbirdExplodedTyped(new JailbirdExplodedEvent(1, NetId, PlayerId, 7, 43));
-        groupGPlugin.DispatchScp914CycleCompletedTyped(new Scp914CycleCompletedEvent(new PlayerIncarnationIdentity(1, NetId, PlayerId, 7), Scp914Setting.Fine, 2));
-        groupGPlugin.DispatchScp914CycleCompletedTyped(new Scp914CycleCompletedEvent(null, Scp914Setting.Rough, 1));
-        groupGPlugin.DispatchWarheadPanelUnlockedTyped(new WarheadPanelUnlockedEvent(1, NetId, PlayerId, 7, 55));
-        groupGPlugin.DispatchVoiceStartedTransmittingTyped(new VoiceStartedTransmittingEvent(1, NetId, PlayerId, 7));
+        groupGPlugin.Events.Inventory.JailbirdAttacked(e => groupGLog.Add($"jbhit:{e.Serial}:{e.Charged}:{e.HitPlayer}:{e.Damage}"));
+        groupGPlugin.Events.Inventory.JailbirdExploded(e => groupGLog.Add($"jbboom:{e.Serial}"));
+        groupGPlugin.Events.Scp.Scp914CycleCompleted(e => groupGLog.Add($"914done:{e.Setting}:{e.Mode}:{e.ActorConnectionId}"));
+        groupGPlugin.Events.Facility.WarheadPanelUnlocked(e => groupGLog.Add($"whunlock:{e.PanelNetId}"));
+        groupGPlugin.Events.Communication.VoiceStartedTransmitting(_ => groupGLog.Add("voicestart"));
+        groupGPlugin.EventChannels.JailbirdAttackedChannel.Publish(new JailbirdAttackedEvent(1, NetId, PlayerId, 7, 42, true, true, 35f));
+        groupGPlugin.EventChannels.JailbirdExplodedChannel.Publish(new JailbirdExplodedEvent(1, NetId, PlayerId, 7, 43));
+        groupGPlugin.EventChannels.Scp914CycleCompletedChannel.Publish(new Scp914CycleCompletedEvent(new PlayerIncarnationIdentity(1, NetId, PlayerId, 7), Scp914Setting.Fine, 2));
+        groupGPlugin.EventChannels.Scp914CycleCompletedChannel.Publish(new Scp914CycleCompletedEvent(null, Scp914Setting.Rough, 1));
+        groupGPlugin.EventChannels.WarheadPanelUnlockedChannel.Publish(new WarheadPanelUnlockedEvent(1, NetId, PlayerId, 7, 55));
+        groupGPlugin.EventChannels.VoiceStartedTransmittingChannel.Publish(new VoiceStartedTransmittingEvent(1, NetId, PlayerId, 7));
         Check(string.Join(",", groupGLog) == "jbhit:42:True:True:35,jbboom:43,914done:Fine:2:1,914done:Rough:1:,whunlock:55,voicestart",
             "group G events typed dispatch");
         groupGPlugin.ClearEventSubscriptions();
-        Check(!groupGPlugin.HasJailbirdAttackedSubscribers && !groupGPlugin.HasJailbirdExplodedSubscribers
-            && !groupGPlugin.HasScp914CycleCompletedSubscribers && !groupGPlugin.HasWarheadPanelUnlockedSubscribers
-            && !groupGPlugin.HasVoiceStartedTransmittingSubscribers,
+        Check(!groupGPlugin.EventChannels.JailbirdAttackedChannel.HasSubscribers && !groupGPlugin.EventChannels.JailbirdExplodedChannel.HasSubscribers
+            && !groupGPlugin.EventChannels.Scp914CycleCompletedChannel.HasSubscribers && !groupGPlugin.EventChannels.WarheadPanelUnlockedChannel.HasSubscribers
+            && !groupGPlugin.EventChannels.VoiceStartedTransmittingChannel.HasSubscribers,
             "group G subscriptions cleared with generation");
         Expect<ArgumentOutOfRangeException>(() => new JailbirdAttackedEvent(1, NetId, PlayerId, 7, 42, false, false, -1f));
         Expect<ArgumentOutOfRangeException>(() => new JailbirdAttackedEvent(-1, NetId, PlayerId, 7, 42, false, false, 0f));
@@ -611,17 +681,17 @@ internal static unsafe partial class Program
         // Group H events: typed dispatch for dry-fire and Micro-HID lifecycle.
         var groupHPlugin = new CountingPlugin();
         var groupHLog = new List<string>();
-        groupHPlugin.Events.DryFired(e => groupHLog.Add($"dry:{e.Serial}:{e.ItemType}"));
-        groupHPlugin.Events.MicroHidExploded(e => groupHLog.Add($"hidboom:{e.Serial}"));
-        groupHPlugin.Events.MicroHidWindDown(e => groupHLog.Add($"hidwind:{e.Readiness.ToString(System.Globalization.CultureInfo.InvariantCulture)}"));
-        groupHPlugin.DispatchDryFiredTyped(new DryFiredEvent(1, NetId, PlayerId, 7, 42, ItemTypeId.GunFsp9));
-        groupHPlugin.DispatchMicroHidExplodedTyped(new MicroHidExplodedEvent(1, NetId, PlayerId, 7, 43));
-        groupHPlugin.DispatchMicroHidWindDownTyped(new MicroHidWindDownEvent(1, NetId, PlayerId, 7, 43, 0.5f));
+        groupHPlugin.Events.Firearm.DryFired(e => groupHLog.Add($"dry:{e.Serial}:{e.ItemType}"));
+        groupHPlugin.Events.Inventory.MicroHidExploded(e => groupHLog.Add($"hidboom:{e.Serial}"));
+        groupHPlugin.Events.Inventory.MicroHidWindDown(e => groupHLog.Add($"hidwind:{e.Readiness.ToString(System.Globalization.CultureInfo.InvariantCulture)}"));
+        groupHPlugin.EventChannels.DryFiredChannel.Publish(new DryFiredEvent(1, NetId, PlayerId, 7, 42, ItemTypeId.GunFsp9));
+        groupHPlugin.EventChannels.MicroHidExplodedChannel.Publish(new MicroHidExplodedEvent(1, NetId, PlayerId, 7, 43));
+        groupHPlugin.EventChannels.MicroHidWindDownChannel.Publish(new MicroHidWindDownEvent(1, NetId, PlayerId, 7, 43, 0.5f));
         Check(string.Join(",", groupHLog) == "dry:42:GunFsp9,hidboom:43,hidwind:0.5",
             "group H events typed dispatch");
         groupHPlugin.ClearEventSubscriptions();
-        Check(!groupHPlugin.HasDryFiredSubscribers && !groupHPlugin.HasMicroHidExplodedSubscribers
-            && !groupHPlugin.HasMicroHidWindDownSubscribers,
+        Check(!groupHPlugin.EventChannels.DryFiredChannel.HasSubscribers && !groupHPlugin.EventChannels.MicroHidExplodedChannel.HasSubscribers
+            && !groupHPlugin.EventChannels.MicroHidWindDownChannel.HasSubscribers,
             "group H subscriptions cleared with generation");
         Expect<ArgumentOutOfRangeException>(() => new DryFiredEvent(-1, NetId, PlayerId, 7, 42, ItemTypeId.GunFsp9));
         Expect<ArgumentOutOfRangeException>(() => new MicroHidExplodedEvent(-1, NetId, PlayerId, 7, 43));
@@ -641,44 +711,44 @@ internal static unsafe partial class Program
         var disposePlugin = new CountingPlugin();
         var disposeLog = new List<string>();
         IDisposable? secondToken = null;
-        disposePlugin.Events.RoleChanged(_ => { disposeLog.Add("first"); secondToken!.Dispose(); });
-        secondToken = disposePlugin.Events.RoleChanged(_ => disposeLog.Add("second"));
+        disposePlugin.Events.Player.RoleChanged(_ => { disposeLog.Add("first"); secondToken!.Dispose(); });
+        secondToken = disposePlugin.Events.Player.RoleChanged(_ => disposeLog.Add("second"));
         var disposeEvent = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD, RoleTypeId.Scientist, RoleSpawnFlags.None, 7);
-        disposePlugin.DispatchRoleChangedTyped(disposeEvent);
+        disposePlugin.EventChannels.RoleChangedChannel.Publish(disposeEvent);
         Check(string.Join(",", disposeLog) == "first", "dispose during dispatch suppresses later handler");
 
         // Clear during dispatch (generation unload): remaining handlers never run.
         var clearPlugin = new CountingPlugin();
         var clearLog = new List<string>();
-        clearPlugin.Events.RoleChanged(_ => { clearLog.Add("first"); clearPlugin.ClearEventSubscriptions(); });
-        clearPlugin.Events.RoleChanged(_ => clearLog.Add("second"), priority: -1);
-        clearPlugin.DispatchRoleChangedTyped(disposeEvent);
+        clearPlugin.Events.Player.RoleChanged(_ => { clearLog.Add("first"); clearPlugin.ClearEventSubscriptions(); });
+        clearPlugin.Events.Player.RoleChanged(_ => clearLog.Add("second"), priority: -1);
+        clearPlugin.EventChannels.RoleChangedChannel.Publish(disposeEvent);
         Check(string.Join(",", clearLog) == "first", "clear during dispatch suppresses later handlers");
-        Expect<ObjectDisposedException>(() => clearPlugin.Events.RoleChanged(_ => { }));
+        Expect<ObjectDisposedException>(() => clearPlugin.Events.Player.RoleChanged(_ => { }));
 
         // Subscribe during dispatch takes effect from the next dispatch only.
         var latePlugin = new CountingPlugin();
         var lateLog = new List<string>();
-        latePlugin.Events.RoleChanged(_ =>
+        latePlugin.Events.Player.RoleChanged(_ =>
         {
             lateLog.Add("first");
-            latePlugin.Events.RoleChanged(_2 => lateLog.Add("late"), priority: 100);
+            latePlugin.Events.Player.RoleChanged(_2 => lateLog.Add("late"), priority: 100);
         });
-        latePlugin.DispatchRoleChangedTyped(disposeEvent);
+        latePlugin.EventChannels.RoleChangedChannel.Publish(disposeEvent);
         Check(string.Join(",", lateLog) == "first", "late subscription not called in current dispatch");
-        latePlugin.DispatchRoleChangedTyped(disposeEvent);
+        latePlugin.EventChannels.RoleChangedChannel.Publish(disposeEvent);
         Check(lateLog.Contains("late"), "late subscription called in next dispatch");
         latePlugin.ClearEventSubscriptions();
 
         // Concurrent subscribe/dispose while dispatching on another thread.
         var concurrentPlugin = new CountingPlugin();
-        concurrentPlugin.Events.PlayerAdded(_ => { });
+        concurrentPlugin.Events.Player.Added(_ => { });
         using var stop = new CancellationTokenSource();
         var workers = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
         {
             while (!stop.IsCancellationRequested)
             {
-                var token = concurrentPlugin.Events.PlayerAdded(_ => { });
+                var token = concurrentPlugin.Events.Player.Added(_ => { });
                 token.Dispose();
             }
         })).ToArray();
@@ -823,17 +893,18 @@ internal static unsafe partial class Program
     {
         List = &ListHandles, State = &State, Nickname = &Nickname,
         Inventory = &Inventory, Ammo = &Ammo, SetMaxHealth = &SetMaxHealth, Teleport = &Teleport,
+        SetReserveAmmo = &SetReserveAmmo, SetMagazine = &SetMagazine,
     };
 
     static void ExtensionTests()
     {
-        Check(sizeof(PlayerApiNative) == 7 * IntPtr.Size, "extension table layout");
+        Check(sizeof(PlayerApiNative) == 9 * IntPtr.Size, "extension table layout");
         Check(sizeof(PlayerStateNative) == 56, "player state layout");
-        Check(SlForgeGame.AbiRecordCount == 19 && SlForgeGame.AbiFieldCount == 97,
+        Check(SlForgeGame.AbiRecordCount == 19 && SlForgeGame.AbiFieldCount == 98,
             "generated ABI contract counts");
         Check(SlForgeGame.AbiFingerprint.StartsWith("fnv1a64:") && SlForgeGame.AbiManifest.Contains("table GameplayApiV1"),
             "generated ABI fingerprint and manifest");
-        Check(sizeof(InventoryEntry) == 8 && sizeof(AmmoEntry) == 8, "entry layout");
+        Check(sizeof(InventoryEntry) == 16 && sizeof(AmmoEntry) == 8, "entry layout");
         Check(!SlForgeGame.HasPlayerApiV1, "old host has no extension");
         Expect<NotSupportedException>(() => _ = Players.List);
         Expect<ArgumentException>(() => SlForgeGame.SetPlayerApi(default));
@@ -849,6 +920,8 @@ internal static unsafe partial class Program
         var old = player.ReadState();
         Check(old.Role.Type == RoleTypeId.Scp953 && old.Role.Team == TeamId.Scps && old.Role.IsAlive,
             "15.0 role and team");
+        Check(!old.Role.IsSpectator && Players.WhereRole(role => role.IsAlive && role.IsScp).Single() == player,
+            "role snapshot filter");
         Check(old.Health == health && old.MaxHealth == maxHealth && old.CurrentItemSerial == 17 && old.Incarnation == 7, "state fields");
         Check(player.Incarnation == 7 && player.TryReadIncarnation(out var incarnation) && incarnation == 7, "player incarnation");
         var roleEvent = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD, RoleTypeId.Scientist, RoleSpawnFlags.All, 7);
@@ -867,6 +940,9 @@ internal static unsafe partial class Program
             && attackerPlayer == player && diedEvent.TryGetAttacker(out var attackerAgain) && attackerAgain == player,
             "death event attacker identity resolves");
         Check(player.Inventory.TryGetItem(17, out var item) && item.Type == (ItemTypeId)6 && item.Serial == 17 && item.Owner == player, "serial lookup");
+        Check(player.TryReadLoadout(out var loadout) && loadout.Inventory.Count == 2 &&
+            loadout.CurrentItem is { Serial: 17 } && loadout.Inventory.TryGetByCategory(ItemCategory.Keycard, out var slot) &&
+            slot.Item == item && loadout.Inventory.CountOf(item.Type) == 1, "copied loadout and stock categories");
         Check(item.Exists && item.IsCurrent && item.ReadSnapshot().ItemTypeId == 6, "item facade reads");
         Check(player.Inventory.GetItem(18).Type == (ItemTypeId)7, "item by serial");
         Check(player.Inventory.Items[0] == item, "inventory items are item facades");
@@ -971,7 +1047,10 @@ internal static unsafe partial class Program
     {
         int status = Status(); if (status != 0) return status;
         if (!ValidPlayer(handle)) return 2;
-        return Copy(new[] { new InventoryEntry(17, 6), new InventoryEntry(18, 7) }, output, capacity, count);
+        InventoryEntry[] entries = medkitsGiven > 0
+            ? [new(17, 6, inventoryGeneration), new(18, 7, 9), new(99, 14, 10)]
+            : [new(17, 6, inventoryGeneration), new(18, 7, 9)];
+        return Copy(entries, output, capacity, count);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -979,8 +1058,23 @@ internal static unsafe partial class Program
     {
         int status = Status(); if (status != 0) return status;
         if (!ValidPlayer(handle)) return 2;
-        return Copy(new[] { new AmmoEntry(20, 45) }, output, capacity, count);
+        AmmoEntry[] entries = reserveAmount > 0 ? [new(20, 45), new(29, reserveAmount)] : [new(20, 45)];
+        return Copy(entries, output, capacity, count);
     }
+
+    private static ulong inventoryGeneration = 8;
+    private static uint reserveAmount;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int SetReserveAmmo(IntPtr ctx, EntityHandle handle, int type, uint amount)
+    {
+        if (!ValidPlayer(handle) || type != 29 || amount > 40) return 2;
+        reserveAmount = amount;
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int SetMagazine(IntPtr ctx, EntityHandle handle, uint serial, ulong generation, int rounds) => 2;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int SetMaxHealth(IntPtr ctx, EntityHandle handle, float value)

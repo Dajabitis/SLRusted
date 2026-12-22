@@ -58,10 +58,10 @@ public static unsafe partial class SlForgeGame
         return ok;
     }
 
-    internal static bool SelectItem(EntityHandle h, ushort serial)
+    internal static bool SelectItem(EntityHandle h, ushort serial, ulong generation = 0)
     {
         EnsureGameplayApi();
-        return Accepted(gameplayApi.SelectItem(Api.Ctx, h, serial));
+        return Accepted(gameplayApi.SelectItem(Api.Ctx, h, serial, generation));
     }
 
     internal static bool RemoveFirstItem(EntityHandle h, ItemTypeId item)
@@ -114,7 +114,7 @@ public static unsafe partial class SlForgeGame
         return Accepted(gameplayApi.ClearEffects(Api.Ctx, h));
     }
 
-    internal static bool TryFirearm(EntityHandle h, ushort serial, out FirearmSnapshot state)
+    internal static bool TryFirearm(EntityHandle h, ushort serial, ulong generation, out FirearmSnapshot state)
     {
         EnsureGameplayApi();
         if (serial == 0)
@@ -122,7 +122,7 @@ public static unsafe partial class SlForgeGame
             throw new ArgumentOutOfRangeException(nameof(serial));
         }
         FirearmStateNative raw = default;
-        bool ok = Accepted(gameplayApi.Firearm(Api.Ctx, h, serial, &raw));
+        bool ok = Accepted(gameplayApi.Firearm(Api.Ctx, h, serial, generation, &raw));
         state = ok ? FirearmSnapshot.From(serial, raw) : default;
         return ok;
     }
@@ -409,10 +409,10 @@ public static unsafe partial class SlForgeGame
         return Accepted(gameplayApi.PlayerRelease(Api.Ctx, h));
     }
 
-    internal static bool PlayerDropItem(EntityHandle h, uint serial)
+    internal static bool PlayerDropItem(EntityHandle h, uint serial, ulong generation = 0)
     {
         EnsureGameplayApi();
-        return Accepted(gameplayApi.DropItem(Api.Ctx, h, serial));
+        return Accepted(gameplayApi.DropItem(Api.Ctx, h, serial, generation));
     }
 
     internal static bool TryPlayerScale(EntityHandle h, out Vector3 scale)

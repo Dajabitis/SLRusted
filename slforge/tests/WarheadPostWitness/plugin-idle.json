@@ -1,0 +1,1 @@
+{"id": "witness.local.warhead-post", "apiVersion": 2, "dependencies": [], "entryAssembly": "WarheadPostWitness.dll", "entryType": "WarheadPostIdleWitness"}

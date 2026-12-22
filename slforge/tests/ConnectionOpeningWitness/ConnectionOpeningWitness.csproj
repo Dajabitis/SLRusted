@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SLForge.SDK">
+      <HintPath>$(ConnectionOpeningSdkAssembly)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequirePinnedConnectionOpeningSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(ConnectionOpeningSdkAssembly)' == '' or !Exists('$(ConnectionOpeningSdkAssembly)')"
+           Text="ConnectionOpeningSdkAssembly must be the exact private ConnectionOpening candidate SDK." />
+  </Target>
+</Project>

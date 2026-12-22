@@ -41,7 +41,89 @@ public sealed class Fixture : Plugin
             thread.Join();
         }
         CheckHandlesDuringCommand();
+        SubscribeEvents();
     }
+
+    private void SubscribeEvents()
+    {
+        Events.Player.Added(OnPlayerAddedEvent);
+        Events.Player.JoinedSnapshot(player => Write("joined:" + player.ConnectionId));
+        Events.Facility.GeneratorStarted(generatorStarted => Write("generator-started:" + generatorStarted.GeneratorNetId + ":" + generatorStarted.ColliderId));
+        Events.Facility.GeneratorEngaged(generatorEngaged => Write("generator-engaged:" + generatorEngaged.GeneratorNetId + ":" + (generatorEngaged.ActorConnectionId?.ToString() ?? "none")));
+        Events.Facility.TeslaShocked(teslaShocked => Write("tesla-shocked:" + teslaShocked.TeslaGateNetId));
+        Events.Facility.DecontaminationPhaseChanged(decontaminationPhaseChanged => Write("decon-phase:" + decontaminationPhaseChanged.PhaseIndex));
+        Events.Player.Escaped(playerEscaped => Write("player-escaped:" + (int)playerEscaped.Scenario));
+        Events.Player.Teleported(playerTeleported => Write("player-teleported:" + playerTeleported.To.X));
+        Events.Facility.AdminToyInteracted(adminToyInteracted => Write("admin-toy:" + adminToyInteracted.ToyNetId + ":" + adminToyInteracted.Destroyed));
+        Events.Communication.LandlineUsed(landlineUsed => Write("landline:" + landlineUsed.PhoneNetId + ":" + (int)landlineUsed.State));
+        Events.Scp.PocketDimensionCaptured(pocketDimensionCaptured => Write("pocket-captured:" + (pocketDimensionCaptured.AttackerConnectionId?.ToString() ?? "none")));
+        Events.Scp.PocketDimensionEscaped(_ => Write("pocket-escaped"));
+        Events.Scp.PocketDimensionFailed(_ => Write("pocket-failed"));
+        Events.Communication.IntercomUsageStarted(_ => Write("intercom-started"));
+        Events.Communication.IntercomUsageEnded(_ => Write("intercom-ended"));
+        Events.Scp.Scp914Activated(scp914Activated => Write("scp914-activated:" + (int)scp914Activated.Setting));
+        Events.Inventory.ThrowableThrown(throwableThrown => Write("throwable:" + throwableThrown.ProjectileNetId));
+        Events.Facility.WarheadCancelled(warheadCancelled => Write("warhead-cancelled:" + (warheadCancelled.ActorConnectionId?.ToString() ?? "none")));
+        Events.Player.Handcuffed(playerHandcuffed => Write("handcuffed:" + (playerHandcuffed.AttackerConnectionId?.ToString() ?? "none")));
+        Events.Player.HandcuffsRemoved(_ => Write("handcuffs-removed"));
+        Events.Communication.CassieAnnouncementQueued(cassieAnnouncementQueued => Write("cassie-queued:" + cassieAnnouncementQueued.Content));
+        Events.Player.SpectatingTargetChanged(spectatingTargetChanged => Write("spectating:" + spectatingTargetChanged.PreviousTargetNetId + "->" + spectatingTargetChanged.NewTargetNetId));
+        Events.Inventory.RadioToggled(radioToggled => Write("radio:" + radioToggled.Serial + ":" + radioToggled.Enabled));
+        Events.Facility.WarheadLeverToggled(warheadLeverToggled => Write("warhead-lever:" + warheadLeverToggled.PanelNetId + ":" + warheadLeverToggled.Enabled));
+        Events.Facility.GeneratorUnlocked(generatorUnlocked => Write("generator-unlocked:" + generatorUnlocked.GeneratorNetId));
+        Events.Facility.GeneratorDoorToggled(generatorDoorToggled => Write("generator-door:" + generatorDoorToggled.Opened));
+        Events.Facility.GeneratorActivationStopped(generatorActivationStopped => Write("generator-stopped:" + generatorActivationStopped.ViaCancelButton));
+        Events.Communication.VoiceChannelChanged(voiceChannelChanged => Write("voice-channel:" + (int)voiceChannelChanged.Channel));
+        Events.Communication.MuteFlagsChanged(muteFlagsChanged => Write("mute-flags:" + (int)muteFlagsChanged.Flags));
+        Events.Server.RoundRestartRequested(roundRestartRequested => Write("round-restart-requested:" + roundRestartRequested.Automatic));
+        Events.Server.RoundRestarted(_ => Write("round-restarted"));
+        Events.Scp.Scp914KnobChanged(scp914KnobChanged => Write("scp914-knob:" + (int)scp914KnobChanged.Previous + "->" + (int)scp914KnobChanged.Current));
+        Events.Inventory.GrenadeExploded(grenadeExploded => Write("grenade-exploded:" + grenadeExploded.Position.X + ":" + (grenadeExploded.AttackerConnectionId?.ToString() ?? "none")));
+        Events.Inventory.JailbirdAttacked(jailbirdAttacked => Write("jailbird-attacked:" + jailbirdAttacked.Serial + ":" + jailbirdAttacked.Charged + ":" + jailbirdAttacked.Damage));
+        Events.Inventory.JailbirdExploded(jailbirdExploded => Write("jailbird-exploded:" + jailbirdExploded.Serial));
+        Events.Scp.Scp914CycleCompleted(scp914CycleCompleted => Write("scp914-cycle:" + (int)scp914CycleCompleted.Setting + ":" + scp914CycleCompleted.Mode + ":" + (scp914CycleCompleted.ActorConnectionId?.ToString() ?? "none")));
+        Events.Facility.WarheadPanelUnlocked(warheadPanelUnlocked => Write("warhead-unlocked:" + warheadPanelUnlocked.PanelNetId));
+        Events.Communication.VoiceStartedTransmitting(_ => Write("voice-started"));
+        Events.Firearm.DryFired(dryFired => Write("dry-fired:" + dryFired.Serial));
+        Events.Inventory.MicroHidExploded(microHidExploded => Write("microhid-exploded:" + microHidExploded.Serial));
+        Events.Inventory.MicroHidWindDown(microHidWindDown => Write("microhid-winddown:" + microHidWindDown.Readiness.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        Events.Player.Leaving(player => Write("leaving:" + player.ConnectionId));
+        Events.Player.RoleChanged(role =>
+        {
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_TEST_GAMEPLAY_API_V1") != "1") return;
+            Write($"role-changed:{role.ConnectionId}:{(int)role.PreviousRole}:{(int)role.NewRole}:{(byte)role.SpawnFlags}");
+            try { Player.GetByConnectionId(role.ConnectionId); Write("role-event-game-api-fail"); }
+            catch (System.InvalidOperationException) { Write("role-event-game-api-unavailable"); }
+        });
+        Events.Player.Hurting(ObserveDamage);
+    }
+
+    private void OnPlayerAddedEvent(PlayerEvent player)
+    {
+        Write("added:" + player.ConnectionId);
+        if (System.Environment.GetEnvironmentVariable("SLFORGE_TEST_EVENT_GAME_API") == "1")
+        {
+            try
+            {
+                SlForgeGame.TryGetPlayer(player.ConnectionId, out _);
+                Write("event-game-api-fail");
+            }
+            catch (System.InvalidOperationException) { Write("event-game-api-unavailable"); }
+        }
+        var dir = System.Environment.GetEnvironmentVariable("SLFORGE_TEST_HANDLES_DIR");
+        if (dir is not null)
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "current.txt"), $"{player.ConnectionId},{player.NetId}");
+    }
+
+    private void ObserveDamage(BeforeDamageEvent damage)
+    {
+        Write("damage:" + damage.Damage);
+        if (damage.Damage == 10) damage.SetDamage(5);
+        if (damage.Damage == 20) damage.Cancel();
+        if (damage.Damage == 30) System.Threading.Thread.Sleep(1500);
+        if (damage.Damage == 40) damage.SetDamage(double.NaN);
+    }
+
     public sealed class Settings
     {
         public string Value { get; set; } = "";
@@ -112,82 +194,6 @@ public sealed class Fixture : Plugin
         System.IO.File.WriteAllText(savedPath, $"{player.Handle.Id},{player.Handle.Generation},{obj.Handle.Id},{obj.Handle.Generation}");
         Write("handles-captured");
     }
-    public override void OnPlayerAdded(PlayerEvent player)
-    {
-        Write("added:" + player.ConnectionId);
-        if (System.Environment.GetEnvironmentVariable("SLFORGE_TEST_EVENT_GAME_API") == "1")
-        {
-            try
-            {
-                SlForgeGame.TryGetPlayer(player.ConnectionId, out _);
-                Write("event-game-api-fail");
-            }
-            catch (System.InvalidOperationException) { Write("event-game-api-unavailable"); }
-        }
-        var dir = System.Environment.GetEnvironmentVariable("SLFORGE_TEST_HANDLES_DIR");
-        if (dir is not null)
-            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "current.txt"), $"{player.ConnectionId},{player.NetId}");
-    }
-    public override void OnPlayerJoined(PlayerEvent player) => Write("joined:" + player.ConnectionId);
-    public override void OnGeneratorStarted(GeneratorStartedEvent generatorStarted) => Write("generator-started:" + generatorStarted.GeneratorNetId + ":" + generatorStarted.ColliderId);
-    public override void OnGeneratorEngaged(GeneratorEngagedEvent generatorEngaged) => Write("generator-engaged:" + generatorEngaged.GeneratorNetId + ":" + (generatorEngaged.ActorConnectionId?.ToString() ?? "none"));
-    public override void OnTeslaShocked(TeslaShockedEvent teslaShocked) => Write("tesla-shocked:" + teslaShocked.TeslaGateNetId);
-    public override void OnDecontaminationPhaseChanged(DecontaminationPhaseChangedEvent decontaminationPhaseChanged) => Write("decon-phase:" + decontaminationPhaseChanged.PhaseIndex);
-    public override void OnPlayerEscaped(PlayerEscapedEvent playerEscaped) => Write("player-escaped:" + (int)playerEscaped.Scenario);
-    public override void OnPlayerTeleported(PlayerTeleportedEvent playerTeleported) => Write("player-teleported:" + playerTeleported.To.X);
-    public override void OnAdminToyInteracted(AdminToyInteractedEvent adminToyInteracted) => Write("admin-toy:" + adminToyInteracted.ToyNetId + ":" + adminToyInteracted.Destroyed);
-    public override void OnLandlineUsed(LandlineUsedEvent landlineUsed) => Write("landline:" + landlineUsed.PhoneNetId + ":" + (int)landlineUsed.State);
-    public override void OnPocketDimensionCaptured(PocketDimensionCapturedEvent pocketDimensionCaptured) => Write("pocket-captured:" + (pocketDimensionCaptured.AttackerConnectionId?.ToString() ?? "none"));
-    public override void OnPocketDimensionEscaped(PocketDimensionEscapedEvent pocketDimensionEscaped) => Write("pocket-escaped");
-    public override void OnPocketDimensionFailed(PocketDimensionFailedEvent pocketDimensionFailed) => Write("pocket-failed");
-    public override void OnIntercomUsageStarted(IntercomUsageStartedEvent intercomUsageStarted) => Write("intercom-started");
-    public override void OnIntercomUsageEnded(IntercomUsageEndedEvent intercomUsageEnded) => Write("intercom-ended");
-    public override void OnScp914Activated(Scp914ActivatedEvent scp914Activated) => Write("scp914-activated:" + (int)scp914Activated.Setting);
-    public override void OnThrowableThrown(ThrowableThrownEvent throwableThrown) => Write("throwable:" + throwableThrown.ProjectileNetId);
-    public override void OnWarheadCancelled(WarheadCancelledEvent warheadCancelled) => Write("warhead-cancelled:" + (warheadCancelled.ActorConnectionId?.ToString() ?? "none"));
-    public override void OnPlayerHandcuffed(PlayerHandcuffedEvent playerHandcuffed) => Write("handcuffed:" + (playerHandcuffed.AttackerConnectionId?.ToString() ?? "none"));
-    public override void OnPlayerHandcuffsRemoved(PlayerHandcuffsRemovedEvent playerHandcuffsRemoved) => Write("handcuffs-removed");
-    public override void OnCassieAnnouncementQueued(CassieAnnouncementQueuedEvent cassieAnnouncementQueued) => Write("cassie-queued:" + cassieAnnouncementQueued.Content);
-    public override void OnSpectatingTargetChanged(SpectatingTargetChangedEvent spectatingTargetChanged) => Write("spectating:" + spectatingTargetChanged.PreviousTargetNetId + "->" + spectatingTargetChanged.NewTargetNetId);
-    public override void OnRadioToggled(RadioToggledEvent radioToggled) => Write("radio:" + radioToggled.Serial + ":" + radioToggled.Enabled);
-    public override void OnWarheadLeverToggled(WarheadLeverToggledEvent warheadLeverToggled) => Write("warhead-lever:" + warheadLeverToggled.PanelNetId + ":" + warheadLeverToggled.Enabled);
-    public override void OnGeneratorUnlocked(GeneratorUnlockedEvent generatorUnlocked) => Write("generator-unlocked:" + generatorUnlocked.GeneratorNetId);
-    public override void OnGeneratorDoorToggled(GeneratorDoorToggledEvent generatorDoorToggled) => Write("generator-door:" + generatorDoorToggled.Opened);
-    public override void OnGeneratorActivationStopped(GeneratorActivationStoppedEvent generatorActivationStopped) => Write("generator-stopped:" + generatorActivationStopped.ViaCancelButton);
-    public override void OnVoiceChannelChanged(VoiceChannelChangedEvent voiceChannelChanged) => Write("voice-channel:" + (int)voiceChannelChanged.Channel);
-    public override void OnMuteFlagsChanged(MuteFlagsChangedEvent muteFlagsChanged) => Write("mute-flags:" + (int)muteFlagsChanged.Flags);
-    public override void OnRoundRestartRequested(RoundRestartRequestedEvent roundRestartRequested) => Write("round-restart-requested:" + roundRestartRequested.Automatic);
-    public override void OnRoundRestarted(RoundRestartedEvent roundRestarted) => Write("round-restarted");
-    public override void OnScp914KnobChanged(Scp914KnobChangedEvent scp914KnobChanged) => Write("scp914-knob:" + (int)scp914KnobChanged.Previous + "->" + (int)scp914KnobChanged.Current);
-    public override void OnGrenadeExploded(GrenadeExplodedEvent grenadeExploded) => Write("grenade-exploded:" + grenadeExploded.Position.X + ":" + (grenadeExploded.AttackerConnectionId?.ToString() ?? "none"));
-    public override void OnJailbirdAttacked(JailbirdAttackedEvent jailbirdAttacked) => Write("jailbird-attacked:" + jailbirdAttacked.Serial + ":" + jailbirdAttacked.Charged + ":" + jailbirdAttacked.Damage);
-    public override void OnJailbirdExploded(JailbirdExplodedEvent jailbirdExploded) => Write("jailbird-exploded:" + jailbirdExploded.Serial);
-    public override void OnScp914CycleCompleted(Scp914CycleCompletedEvent scp914CycleCompleted) => Write("scp914-cycle:" + (int)scp914CycleCompleted.Setting + ":" + scp914CycleCompleted.Mode + ":" + (scp914CycleCompleted.ActorConnectionId?.ToString() ?? "none"));
-    public override void OnWarheadPanelUnlocked(WarheadPanelUnlockedEvent warheadPanelUnlocked) => Write("warhead-unlocked:" + warheadPanelUnlocked.PanelNetId);
-    public override void OnVoiceStartedTransmitting(VoiceStartedTransmittingEvent voiceStartedTransmitting) => Write("voice-started");
-    public override void OnDryFired(DryFiredEvent dryFired) => Write("dry-fired:" + dryFired.Serial);
-    public override void OnMicroHidExploded(MicroHidExplodedEvent microHidExploded) => Write("microhid-exploded:" + microHidExploded.Serial);
-    public override void OnMicroHidWindDown(MicroHidWindDownEvent microHidWindDown) => Write("microhid-winddown:" + microHidWindDown.Readiness.ToString(System.Globalization.CultureInfo.InvariantCulture));
-    public override void OnPlayerLeaving(PlayerEvent player)
-    {
-        Write("leaving:" + player.ConnectionId);
-    }
-    public override void OnRoleChanged(RoleChangedEvent role)
-    {
-        if (System.Environment.GetEnvironmentVariable("SLFORGE_TEST_GAMEPLAY_API_V1") != "1") return;
-        Write($"role-changed:{role.ConnectionId}:{(int)role.PreviousRole}:{(int)role.NewRole}:{(byte)role.SpawnFlags}");
-        try { Player.GetByConnectionId(role.ConnectionId); Write("role-event-game-api-fail"); }
-        catch (System.InvalidOperationException) { Write("role-event-game-api-unavailable"); }
-    }
-    public override void OnBeforeDamage(BeforeDamageEvent damage)
-    {
-        Write("damage:" + damage.Damage);
-        if (damage.Damage == 10) damage.SetDamage(5);
-        if (damage.Damage == 20) damage.Cancel();
-        if (damage.Damage == 30) System.Threading.Thread.Sleep(1500);
-        if (damage.Damage == 40) damage.SetDamage(double.NaN);
-    }
-
     static void Write(string text)
     {
         var path = System.Environment.GetEnvironmentVariable("SLFORGE_TEST_LOG");
@@ -205,12 +211,11 @@ public sealed class FailingFixture : Plugin
 /// only this plugin's mutation and keep mutations made by earlier plugins in the same event.
 public sealed class CorruptFixture : Plugin
 {
-    public override void OnEnabled() { }
-    public override void OnDisabled() { }
-    public override void OnBeforeDamage(BeforeDamageEvent damage)
+    public override void OnEnabled() => Events.Player.Hurting(damage =>
     {
         typeof(BeforeDamageEvent).GetProperty(nameof(BeforeDamageEvent.Damage))!
             .GetSetMethod(nonPublic: true)!
             .Invoke(damage, new object[] { double.NaN });
-    }
+    });
+    public override void OnDisabled() { }
 }

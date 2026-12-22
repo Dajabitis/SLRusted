@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SLForge.SDK">
+      <HintPath>$(ScopedReadsSdkAssembly)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequirePinnedScopedReadsSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(ScopedReadsSdkAssembly)' == '' or !Exists('$(ScopedReadsSdkAssembly)')"
+           Text="ScopedReadsSdkAssembly must be the exact private Services candidate SDK." />
+  </Target>
+</Project>

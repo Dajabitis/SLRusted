@@ -1,13 +1,16 @@
 //! Additional typed game operations. All pointers are borrowed exclusively during an
 //! owner-command call; never retain them across dispatch, ticks or round replacement.
 use super::{GameApiContext, copy_player_buffer, resolve_player_v1, with_player_api};
-use sl_game::{respawn::Wave, session::Session};
+use sl_game::respawn::Wave;
 use sl_net::server::RELIABLE;
-use slforge_inprocess::production::{
-    CenterOfMassV1, CombatStatsV1, DoorStateV1, FirearmStateV1, GameplayApiV1, Handle,
-    HitboxStateV1, PLAYER_API_MAX_ENTRIES, PickupStateV1, PlayerHitV1, RaycastHitV1, RoomStateV1,
+use slforge_host::game::{
+    CenterOfMassV1, CombatStatsV1, FirearmStateV1, GameplayApiV1, Handle,
+    HitboxStateV1, PLAYER_API_MAX_ENTRIES, PlayerHitV1, RaycastHitV1, RoomStateV1,
     RoundStateV1, ToyStateV1, WarheadStateV1, WaveStateV1,
 };
+
+pub(super) mod map_reads;
+use map_reads::{doors, pickups, room_state, rooms};
 
 fn accepted(value: bool) -> i32 {
     if value { 0 } else { 2 }
@@ -149,7 +152,7 @@ unsafe extern "C" fn give_item(
     })
 }
 
-unsafe extern "C" fn select_item(ctx: *mut (), handle: Handle, serial: u32) -> i32 {
+unsafe extern "C" fn select_item(ctx: *mut (), handle: Handle, serial: u32, generation: u64) -> i32 {
     with_player_api(ctx, true, |api| unsafe {
         let Ok(serial) = u16::try_from(serial) else {
             return 3;
@@ -158,6 +161,9 @@ unsafe extern "C" fn select_item(ctx: *mut (), handle: Handle, serial: u32) -> i
             return 2;
         };
         let session = &mut *api.session;
+        if generation != 0 && !session.inventories().is_some_and(|inv| inv.carries_generation(conn, serial, generation)) {
+            return 2;
+        }
         if session.inventories().is_none() || !session.role(conn).is_some_and(|r| r.is_alive()) {
             return 2;
         }
@@ -297,6 +303,7 @@ unsafe extern "C" fn firearm(
     ctx: *mut (),
     handle: Handle,
     serial: u32,
+    generation: u64,
     out: *mut FirearmStateV1,
 ) -> i32 {
     with_player_api(ctx, false, |api| unsafe {
@@ -312,8 +319,7 @@ unsafe extern "C" fn firearm(
         let Some(inv) = (&*api.session).inventories() else {
             return 2;
         };
-        // Serial alone is not identity. Require current ownership on every read.
-        if inv.owner_of(serial) != Some(conn) {
+        if !inv.carries_generation(conn, serial, generation) {
             return 2;
         }
         let Some(gun) = inv.firearms.get(serial) else {
@@ -330,66 +336,6 @@ unsafe extern "C" fn firearm(
             attachment_code: gun.code,
         };
         0
-    })
-}
-
-unsafe extern "C" fn pickups(
-    ctx: *mut (),
-    out: *mut PickupStateV1,
-    cap: i32,
-    count: *mut i32,
-) -> i32 {
-    with_player_api(ctx, false, |api| unsafe {
-        api.observe_world();
-        let mut views = (&*api.session).pickup_views(&*api.world);
-        if views.len() > PLAYER_API_MAX_ENTRIES as usize {
-            return 3;
-        }
-        views.sort_unstable_by_key(|v| v.net_id);
-        let mut result = Vec::with_capacity(views.len());
-        for p in views {
-            let Some(handle) = object_handle(api, p.net_id) else {
-                return 2;
-            };
-            result.push(PickupStateV1 {
-                handle,
-                item_type: p.item_type,
-                serial: u32::from(p.serial),
-                position: p.position,
-                rotation: p.rotation,
-                locked: i32::from(p.locked),
-                saved_ammo: p.saved_ammo.map_or(-1, i32::from),
-            });
-        }
-        copy_player_buffer(&result, out, cap, count, PLAYER_API_MAX_ENTRIES)
-    })
-}
-
-fn room_state(session: &Session, room: usize) -> Option<RoomStateV1> {
-    Some(RoomStateV1 {
-        world_id: session.world_id(),
-        index: u32::try_from(room).ok()?,
-        name: session.room_name(room)?,
-        zone: session.room_zone(room),
-        has_light: i32::from(session.room_has_light(room)),
-        position: session.room_position(room)?,
-        reserved: 0,
-    })
-}
-
-unsafe extern "C" fn rooms(ctx: *mut (), out: *mut RoomStateV1, cap: i32, count: *mut i32) -> i32 {
-    with_player_api(ctx, false, |api| unsafe {
-        let session = &*api.session;
-        if session.room_count() > PLAYER_API_MAX_ENTRIES as usize {
-            return 3;
-        }
-        let Some(result) = (0..session.room_count())
-            .map(|i| room_state(session, i))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return 2;
-        };
-        copy_player_buffer(&result, out, cap, count, PLAYER_API_MAX_ENTRIES)
     })
 }
 
@@ -434,46 +380,6 @@ unsafe extern "C" fn room_blackout(
         };
         *out = count;
         0
-    })
-}
-
-unsafe extern "C" fn doors(ctx: *mut (), out: *mut DoorStateV1, cap: i32, count: *mut i32) -> i32 {
-    with_player_api(ctx, false, |api| unsafe {
-        if api.doors.is_null() {
-            return 1;
-        }
-        api.observe_world();
-        let views = (&*api.doors).ra_doors(&*api.world);
-        if views.len() > PLAYER_API_MAX_ENTRIES as usize {
-            return 3;
-        }
-        let mut result = Vec::with_capacity(views.len());
-        for d in views {
-            let Some(handle) = object_handle(api, d.net_id) else {
-                return 2;
-            };
-            let Ok(component) = u32::try_from(d.component) else {
-                return 3;
-            };
-            let room = match d.room {
-                Some(index) => match i32::try_from(index) {
-                    Ok(i) => i,
-                    Err(_) => return 3,
-                },
-                None => -1,
-            };
-            result.push(DoorStateV1 {
-                handle,
-                component,
-                room,
-                open: i32::from(d.open),
-                locks: u32::from(d.locks),
-                card_required: i32::from(d.card_required),
-                damageable: i32::from(d.damageable),
-                position: d.position,
-            });
-        }
-        copy_player_buffer(&result, out, cap, count, PLAYER_API_MAX_ENTRIES)
     })
 }
 
@@ -1251,7 +1157,7 @@ unsafe extern "C" fn player_release(ctx: *mut (), handle: Handle) -> i32 {
     })
 }
 
-unsafe extern "C" fn drop_item(ctx: *mut (), handle: Handle, serial: u32) -> i32 {
+unsafe extern "C" fn drop_item(ctx: *mut (), handle: Handle, serial: u32, generation: u64) -> i32 {
     with_player_api(ctx, true, |api| unsafe {
         let Ok(serial) = u16::try_from(serial) else {
             return 3;
@@ -1259,7 +1165,11 @@ unsafe extern "C" fn drop_item(ctx: *mut (), handle: Handle, serial: u32) -> i32
         let Some(conn) = resolve_player_v1(api, handle) else {
             return 2;
         };
-        accepted((&mut *api.session).plugin_drop_item(
+        let session = &mut *api.session;
+        if generation != 0 && !session.inventories().is_some_and(|inv| inv.carries_generation(conn, serial, generation)) {
+            return 2;
+        }
+        accepted(session.plugin_drop_item(
             conn,
             serial,
             &*api.players,
@@ -1946,6 +1856,7 @@ pub(super) fn table() -> GameplayApiV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slforge_host::game::{DoorStateV1, PickupStateV1};
 
     #[test]
     fn gameplay_layouts_and_null_context() {

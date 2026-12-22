@@ -36,7 +36,7 @@ public abstract partial class Plugin
             this.plugin = plugin;
             this.callback = callback;
             _ = ItemKind<T>.Id; // initialize metadata outside a borrowed native event
-            token = plugin.Events.ItemUseCompleted(Completed);
+            token = plugin.Events.Inventory.ItemUseCompleted(Completed);
         }
 
         void Completed(ItemUseCompletedEvent ev)
@@ -78,7 +78,7 @@ internal sealed partial class PluginCustomItemRegistry
         var registration = Register(definition.Id, definition.Appearance);
         try
         {
-            used ??= owner.Events.ItemUseCompleted(Completed);
+            used ??= owner.Events.Inventory.ItemUseCompleted(Completed);
             (definitions ??= new(StringComparer.Ordinal)).Add(registration.Id, new(registration, definition));
             return registration;
         }
@@ -159,9 +159,9 @@ internal sealed partial class PluginCustomEffectRegistry
         var registration = Register(EffectKind<T>.Id, EffectKind<T>.Interval);
         try
         {
-            applied ??= owner.Events.CustomEffectApplied(Applied);
-            ticked ??= owner.Events.CustomEffectTicked(Ticked);
-            removed ??= owner.Events.CustomEffectRemoved(Removed);
+            applied ??= owner.Events.Effect.CustomEffectApplied(Applied);
+            ticked ??= owner.Events.Effect.CustomEffectTicked(Ticked);
+            removed ??= owner.Events.Effect.CustomEffectRemoved(Removed);
             (definitions ??= new(StringComparer.Ordinal)).Add(registration.Id, new(registration, static () => new T()));
             return registration;
         }

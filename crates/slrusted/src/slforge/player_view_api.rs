@@ -1,6 +1,6 @@
 //! A copied Ready player view anchor through the existing owner read permit.
 use super::{resolve_player_v1, with_player_api};
-use slforge_inprocess::production::{Handle, PlayerViewApiV1, PlayerViewPositionV1};
+use slforge_host::game::{Handle, PlayerViewApiV1, PlayerViewPositionV1};
 
 unsafe extern "C" fn effective_position(
     ctx: *mut (),

@@ -660,39 +660,37 @@ fn plugin_command(
         handled: false,
         response: None,
     };
-    // Phase 1 (query): who claims this name, and which permission do they require?
-    // Builtin names resolve statically; custom names allocate a handler bit on
-    // first sight (persisting across permission reloads, by design). Both phases
-    // stop at the first claimant, so the permission verdict binds the executor
-    // that the query phase saw (registry mutations between phases are the
-    // claimant's own doing and re-run the same first-claim scan).
+    // Phase 1: a host can explicitly opt into a sticky claim. Legacy handlers
+    // still use the original query and execute scans. Native owns all grants.
+    use sl_plugin_api::PluginCommandQuery;
     let mut query = make_attempt(true);
-    ctx.server
-        .plugin_events()
-        .dispatch_first(&mut query, |e| e.handled);
-    if !query.handled {
-        return None;
-    }
-    let required = query.response.unwrap_or_default();
-    if !required.is_empty() {
-        let valid_name = required.len() <= 64
-            && !required
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control());
+    let route = ctx.server.plugin_events().query_plugin_command(&mut query);
+    let required = match &route {
+        PluginCommandQuery::NoClaim => return None,
+        PluginCommandQuery::Refused(_) => return Some("Plugin command is unavailable.".to_owned()),
+        PluginCommandQuery::Legacy => query.response.as_deref().filter(|name| !name.is_empty()),
+        PluginCommandQuery::Sticky(claim) => claim.permission(),
+    };
+    if let Some(required) = required {
+        let valid_name = !required.is_empty() && required.len() <= 64
+            && !required.chars().any(|c| c.is_whitespace() || c.is_control());
         let bit = if valid_name {
-            sl_admin::permissions::permission_value_ci(&required).unwrap_or_else(|| {
-                ctx.data
-                    .permissions
-                    .register_permission(&required, false, false)
+            sl_admin::permissions::permission_value_ci(required).unwrap_or_else(|| {
+                ctx.data.permissions.register_permission(required, false, false)
             })
         } else {
             0
         };
         if bit == 0 || !sl_admin::PermissionsHandler::is_permitted(permissions, bit) {
+            // Dropping a sticky claim consumes its nonce without executing it.
             return Some("You do not have permission to execute this command.".to_owned());
         }
     }
-    // Phase 2 (execute): the claiming handler runs exactly once, here.
+    if let PluginCommandQuery::Sticky(claim) = route {
+        // Never reselect another claimant after a stale or rejected completion.
+        return Some(claim.execute().unwrap_or_else(|_| "Plugin command is unavailable.".into()));
+    }
+    // Phase 2 for the unchanged legacy event route.
     let mut attempt = make_attempt(false);
     ctx.server
         .plugin_events()

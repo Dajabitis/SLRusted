@@ -1,0 +1,30 @@
+# Greenfield interop: the authored boundary
+
+Read [wire.json](wire.json) for the wire contract. The generic DLL loader has no game events, tables or routing list. Ordinary notifications observe a committed event; policy callbacks can return a staged decision. The game adapters own both, not the loader.
+
+- For wire shape, edit `wire.json` only. Ordinary notifications borrow a read-only payload for the synchronous call; a read writes the caller-owned result only on success. Never retain a payload, result pointer or game context past its permitted lifetime.
+- Full generated layouts on little-endian x64 (not necessarily the advertised prefix):
+
+  | Table | Bytes | Provider |
+  | --- | ---: | --- |
+  | `Events` | 672 | C# |
+  | `Services` | 64 | Rust |
+  | `Commands` | 24 | C# |
+
+  ADS-only (24/16) and Healed (32/24) were historical `Events`/`Services` prefixes, not today's full tables; see the [paired fixture](paired/) for compatibility probes. An optional capability needs a complete, non-null slot. An owner without negotiated interest publication must omit Healed.
+- ADS is not authorized by the Healed interest bit: a missing ADS bit in an older Healed-only publication does not show zero ADS subscribers. A future fast path needs explicit per-owner negotiation and must preserve delivery for unnegotiated owners.
+- [emit.py](emit.py) writes seven checked-in files: Rust `wire.rs`, `provider.rs`, `notification_routes.rs`, `command_wire.rs`; C# `Wire.g.cs`, `EventProvider.g.cs`, `Commands.g.cs`. They are compiled as ordinary typed code. Do not edit the outputs or add a runtime registry. Generated provider addresses resolve to named `GameIngress` and Rust `reads` methods at compile time.
+- The [Rust game adapter](../../crates/slrusted/src/slforge/greenfield) owns its four generated files. The [managed game adapter](../../slforge/greenfield/SLForge.Host.Game/Interop) owns its three generated files and the **handwritten** `NativeServicesBinding.cs`. Projects compile these sources in place. The SDK exposes game values and handles, not borrowed pointers.
+- From the repository root, `python experiments/greenfield-wire/emit.py experiments/greenfield-wire/wire.json . --check` compares all seven checked-in sources byte-for-byte. Replace `--check` with `--write` after an intentional contract change. Normal plugin/Host builds do not run Python. `--flat --write` can emit into a scratch directory.
+- An instance owner admits calls, retains the actual Host/runtime and instance context, stops further ingress, drains callbacks, then releases the instance. [the Rust game prefix binder](../../crates/slrusted/src/slforge/greenfield/prefix.rs) and [the managed game service binder](../../slforge/greenfield/SLForge.Host.Game/Interop/NativeServicesBinding.cs) only check/copy a trusted byte prefix at startup; a table is not a lifetime handle or security boundary. The owner exposes it only under its existing guard. A cold explicit per-instance bootstrap provides address + actual allocation extent. This casebook does not add a default loader or implement that bootstrap.
+- Header: byte length, then major version (u32, u32). Each following complete slot is eight bytes; no global capability registry. A present non-null optional slot is that capability. Never retry a dispatched event on a different route. Short optional tails are absent; a claimed length beyond the verified allocation, a wrong major, or missing required slots fail binding. Older known prefixes can ignore complete tail slots of a newer provider. Keep header length distinct from the caller-verified allocation bound. Scope: trusted, little-endian Windows/Linux x86-64.
+- `test_contract.py` covers source fixtures; `emit.py --previous <published.json>` checks a proposed extension. Same-major extensions append optional slots without altering existing payload layouts. Use a distinct payload and optional slot, or negotiate a new major. The emitter describes command packets, borrowed spans and staged proposals; their validation, ownership and gameplay semantics stay handwritten.
+
+## Follow or add a route
+
+In the [managed Host](../../slforge/greenfield/SLForge.Host.Game), start in `Hosting/` for negotiation, `Events/` for ingress, `Commands/` for command handling, `Runtime/OwnerWork/` for explicit owner work, and `Services/` for native services. Physical folders do not change the `SLForge.Greenfield.Game.GameIngress` entry point.
+
+- **Ordinary post-event: `DoorInteracted`.** Follow the committed event from [the Rust producer](../../crates/sl-game/src/session/admin.rs) through [the projection](../../crates/slrusted/src/slforge/greenfield/events.rs) and [the generated facility route](../../crates/slrusted/src/slforge/greenfield/notification_routes.rs) to [FacilityIngress.cs](../../slforge/greenfield/SLForge.Host.Game/Events/Facility/FacilityIngress.cs), [typed delivery](../../slforge/greenfield/SLForge.Host.Game/Events/Facility/FacilityNotifications.cs) and the [SDK subscription](../../slforge/SLForge.SDK/Events/IPluginEvents.cs). For a new post-event, add the optional wire shape if needed, a bounded projection, typed delivery and enabled/disabled tests. Do not change the plugin loader or start a second route.
+- **Ref/veto policy: `BeforeRoleChange`.** Follow [the Rust decision adapter](../../crates/slrusted/src/slforge/greenfield/before_role_change.rs) through [the guarded Cdecl entry](../../slforge/greenfield/SLForge.Host.Game/Events/Player/BeforeRoleChangeIngress.cs) to [staged delivery](../../slforge/greenfield/SLForge.Host.Game/Events/Player/BeforeRoleChangeDecision.cs). Keep its explicit offer in [GetGameEvents.cs](../../slforge/greenfield/SLForge.Host.Game/Hosting/GetGameEvents.cs). The actor and reason are read-only; only the separate proposal is written on success. Test cancellation, invalid/throwing changes and no partial writeback. Do not implement policy through ordinary notification delivery.
+
+See [DECISION.md](DECISION.md) for historical wire-fixture evidence. This route map does not replace functional or performance acceptance.

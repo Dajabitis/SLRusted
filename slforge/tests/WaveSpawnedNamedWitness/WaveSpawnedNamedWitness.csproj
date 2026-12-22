@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SLForge.SDK">
+      <HintPath>$(WaveSpawnedNamedSdkAssembly)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequirePinnedWaveSpawnedNamedSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(WaveSpawnedNamedSdkAssembly)' == '' or !Exists('$(WaveSpawnedNamedSdkAssembly)')"
+           Text="WaveSpawnedNamedSdkAssembly must be the exact Named SDK assembly." />
+  </Target>
+</Project>

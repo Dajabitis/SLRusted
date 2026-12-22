@@ -2519,7 +2519,6 @@ dependencies = [
  "sl-profiling",
  "sl-proto",
  "sl-world",
- "slforge-inprocess",
  "slforge-modules",
  "thiserror",
  "unicode-general-category",
@@ -2645,7 +2644,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
-name = "slforge-inprocess"
+name = "slforge-host"
 version = "0.1.0-alpha.5"
 dependencies = [
  "libloading",
@@ -2670,6 +2669,7 @@ dependencies = [
  "chrono",
  "litenet",
  "mirror-proto",
+ "netcorehost",
  "rand 0.8.8",
  "serde_json",
  "signal-hook",
@@ -2692,7 +2692,7 @@ dependencies = [
  "sl-telemetry",
  "sl-worker-pool",
  "sl-world",
- "slforge-inprocess",
+ "slforge-host",
  "slforge-modules",
 ]
 

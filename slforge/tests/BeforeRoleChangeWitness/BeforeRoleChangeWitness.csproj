@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SLForge.SDK">
+      <HintPath>$(BeforeRoleChangeSdkAssembly)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequirePinnedBeforeRoleChangeSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(BeforeRoleChangeSdkAssembly)' == '' or !Exists('$(BeforeRoleChangeSdkAssembly)')"
+           Text="BeforeRoleChangeSdkAssembly must be the exact private role-decision SDK." />
+  </Target>
+</Project>
