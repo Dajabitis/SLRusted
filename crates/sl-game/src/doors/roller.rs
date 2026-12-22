@@ -1476,4 +1476,467 @@ mod tests {
         }
         assert_eq!((query_rows, position_only_rows), (3, 4));
     }
+
+    #[test]
+    #[ignore = "requires pinned private PB2 roller, geometry, auxiliary and role fixtures"]
+    fn pb2_roller_dynamic_contact_and_cct_controls() {
+        use crate::motor::{Capsule, sweep};
+        use sl_physics::data::{ColliderFile, ShapeData, WorldBuilder, box_transform};
+        use sl_physics::dynamics::Motion;
+        use sl_physics::math::q_from_affine;
+        use sl_physics::{Filter, PanelMotion, PhysicsWorld};
+
+        let read = |key, digest| {
+            let path = std::env::var_os(key).expect("explicit private PB2 fixture required");
+            let bytes = std::fs::read(path).expect("PB2 fixture");
+            assert_eq!(format!("{:x}", Sha256::digest(&bytes)), digest);
+            bytes
+        };
+        let authored: Artifact = serde_json::from_slice(&read(
+            "SLRUSTED_PB2_ROLLER_FIXTURE",
+            "aca61e66049250770e9f3ac3aaa5541978ea3d2d94446dd0ff77d7bd0f85396d",
+        ))
+        .unwrap();
+        let colliders: ColliderFile = serde_json::from_slice(&read(
+            "SLRUSTED_PB2_COLLIDERS_FIXTURE",
+            "eec0c81657dafe40b1b9aad9f2ca93badf0f2894a26bb1190f6c62d13862ab8a",
+        ))
+        .unwrap();
+        let auxiliary: serde_json::Value = serde_json::from_slice(&read(
+            "SLRUSTED_PB2_ROLLER_AUX_FIXTURE",
+            "20514862c44a8d75636149af78bf7bf077fa4a2067481f3d39198ab9034b8628",
+        ))
+        .unwrap();
+        assert_eq!(auxiliary["rows"].as_array().unwrap().len(), 14);
+        let roles: Vec<serde_json::Value> = serde_json::from_slice(&read(
+            "SLRUSTED_PB2_ROLES_FIXTURE",
+            "99c56d6cecf7a888056937663ba627be7a42fbdc40ef0fb7159166ff64ffeb3c",
+        ))
+        .unwrap();
+        let role = roles.iter().find(|r| r["object"] == "ClassDRole").unwrap();
+        let m = &role["movement"];
+        let f = |key: &str| m[key].as_f64().unwrap() as f32;
+        let capsule = Capsule {
+            radius: f("radius"),
+            height: f("height"),
+            step_offset: f("step_offset"),
+            skin_width: f("skin_width"),
+        };
+        let slope = f("slope_limit");
+        assert_eq!(
+            (
+                capsule.radius,
+                capsule.height,
+                capsule.step_offset,
+                capsule.skin_width,
+                slope
+            ),
+            (0.36, 1.8, 0.22, 0.06, 45.0)
+        );
+        assert_eq!(m["controller_center"], serde_json::json!([0.0, 0.0, 0.0]));
+        let walkable = slope.to_radians().cos();
+        const MEDKIT_ASSET: u32 = 2808038258;
+        const MEDKIT_TYPE: i32 = 14;
+        assert!(colliders.dynamics.as_ref().is_some());
+        assert_eq!(
+            colliders.prefabs[&format!("pickup:{MEDKIT_ASSET}")].len(),
+            1
+        );
+        let room = "room:sharedassets2.assets:391249";
+        let room_colliders = &colliders.prefabs[room];
+        let near = |a: Vec3, b: Vec3| length(sub(a, b)) < 2e-4;
+        let mut checked = 0;
+        let mut rotation_controls = 0;
+        for row in &authored.rows {
+            let first = match row.source_key.as_str() {
+                "sharedassets2.assets:391583" => 3241,
+                "sharedassets2.assets:396696" => 3248,
+                "sharedassets2.assets:420988" => 3255,
+                _ => continue, // Nonuniform moving shapes need a separate native shape oracle.
+            };
+            checked += 1;
+            assert!(row.segments.iter().all(Transform::uniform_chain));
+            let owns = |c: &sl_physics::data::ColliderData| {
+                c.identity_source.as_deref() == Some(row.source_key.as_str())
+                    && c.identity.as_deref() == Some(row.identity_path.as_str())
+            };
+            let moving = |path: &str| row.segments[1..].iter().any(|segment| segment.path == path);
+            let owner: Vec<_> = room_colliders
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| owns(c))
+                .collect();
+            assert_eq!(
+                owner.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+                (first..first + 7).collect::<Vec<_>>()
+            );
+            let mut builder = WorldBuilder::new(&colliders);
+            assert!(
+                builder
+                    .add_prefab_with_panels_filtered(
+                        room,
+                        [0.0; 3],
+                        [0.0, 0.0, 0.0, 1.0],
+                        1,
+                        |c| if moving(&c.path) { 1 } else { 2 },
+                        |c| (
+                            if moving(&c.path) {
+                                vec![PanelMotion::sliding([0.0; 3], [0.0; 3])]
+                            } else {
+                                vec![]
+                            },
+                            [0.0; 3]
+                        ),
+                        owns,
+                    )
+                    .unwrap()
+            );
+            let mut world = builder.build_with_dynamics().expect("PB2 rigid-body world");
+            world.register_group_panels(1);
+            assert_eq!(world.group_panel_count(1), 5);
+            assert_eq!(world.instances().len(), 7);
+            assert!(world.dynamics().is_some());
+            let mask = world.layers().mask(&["Door"]);
+            assert_ne!(mask, 0);
+            let solid = Filter::solid(mask);
+            let rest: Vec<_> = owner
+                .iter()
+                .map(|(_, c)| {
+                    let ShapeData::Box { center, size } = &c.shape else {
+                        panic!("expected box")
+                    };
+                    let expected = box_transform(&Affine::from_rows(&c.matrix), *center, *size);
+                    let index = world
+                        .instances()
+                        .iter()
+                        .position(|i| i.path == c.path)
+                        .unwrap();
+                    (index, c.path.clone(), expected)
+                })
+                .collect();
+            let check_pose = |world: &PhysicsWorld, motions: &[(String, Affine)]| {
+                let actual = world.group_panel_poses(1);
+                let centers = world.dynamics().unwrap().group_panel_positions(1);
+                assert_eq!((actual.len(), centers.len()), (5, 5));
+                let mut unmatched = centers.clone();
+                for (index, path, initial) in &rest {
+                    let expected = motions
+                        .iter()
+                        .find(|(p, _)| p.as_str() == path.as_str())
+                        .map_or(*initial, |(_, delta)| delta.then(initial));
+                    let current = &world.instances()[*index].transform;
+                    for i in 0..3 {
+                        for j in 0..4 {
+                            assert!((current.0[i][j] - expected.0[i][j]).abs() < 2e-4);
+                        }
+                    }
+                    if moving(path) {
+                        let (_, p, q, _) = actual.iter().find(|(i, _, _, _)| i == index).unwrap();
+                        let expected_q = q_from_affine(&expected);
+                        assert!(
+                            q.iter()
+                                .zip(expected_q)
+                                .map(|(a, b)| *a * b)
+                                .sum::<f32>()
+                                .abs()
+                                > 0.99999
+                        );
+                        let center = expected.point([0.0; 3]);
+                        assert!(near(*p, center));
+                        let hit = unmatched
+                            .iter()
+                            .position(|&x| near(x, center))
+                            .expect("Rapier panel center");
+                        unmatched.swap_remove(hit);
+                    }
+                }
+                assert!(unmatched.is_empty());
+            };
+            let p = &row.points;
+            let geometry = Geometry::new(
+                [
+                    p.bottom.placed_pose().position,
+                    p.start.placed_pose().position,
+                    p.finish.placed_pose().position,
+                    p.end.placed_pose().position,
+                ],
+                q_rotate(p.start.placed_pose().rotation, [0.0, 0.0, 1.0]),
+                std::array::from_fn(|i| row.segments[i].placed_pose()),
+                p.holder.placed_pose(),
+                p.holder_final.placed_pose().rotation,
+            )
+            .unwrap();
+            let c = &row.curves;
+            let curves = Curves::new(&c.open, &c.close, &c.pry, &c.authority, &c.holder).unwrap();
+            let evaluate = |pose: f32| {
+                let state = Sample {
+                    exact: pose,
+                    pose,
+                    holder: curves.holder.evaluate(pose).clamp(0.0, 1.0),
+                };
+                let p = geometry.evaluate(&state).unwrap();
+                (1..6)
+                    .map(|i| {
+                        (
+                            row.segments[i].path.clone(),
+                            p.segments[i].then(&geometry.rest[i].inverse().unwrap()),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let identity: Vec<_> = row.segments[1..]
+                .iter()
+                .map(|s| (s.path.clone(), Affine::IDENTITY))
+                .collect();
+
+            // Test the actual closed passage around the first owner slat, not a guessed room floor.
+            let initial = rest[0].2;
+            let center = initial.point([0.0; 3]);
+            let axis = initial.vector([1.0, 0.0, 0.0]);
+            assert!(axis[1].abs() < 1e-3);
+            let normal = unit([axis[0], 0.0, axis[2]]).unwrap();
+            let from = sub(center, scale(normal, 1.2));
+            let to = add(center, scale(normal, 1.2));
+            let cct_move = |world: &PhysicsWorld, from, to| {
+                // Same horizontal cast/overlap semantics as session/movement.rs; no Session/socket.
+                sweep(
+                    from,
+                    to,
+                    &capsule,
+                    capsule.step_offset,
+                    slope,
+                    |o, dir, max| {
+                        if let Some(n) =
+                            world.sphere_overlap_normal_matching(o, capsule.radius, solid, |n| {
+                                n[1] < walkable && dot(dir, n) < -1e-6
+                            })
+                        {
+                            return Some((0.0, n));
+                        }
+                        world
+                            .sphere_cast_with_normal(o, capsule.radius, dir, max, solid, |n| {
+                                n[1] < walkable
+                            })
+                            .map(|h| (h.distance, h.normal))
+                    },
+                )
+            };
+            let closed = cct_move(&world, from, to);
+            assert!(
+                dot(sub(closed, center), normal) < -0.2,
+                "{} closed CCT {closed:?}",
+                row.source_key
+            );
+            let overlapping = add(center, scale(normal, 0.1));
+            let into = cct_move(&world, overlapping, center);
+            let retreat = cct_move(&world, overlapping, to);
+            assert!(
+                near(into, overlapping),
+                "{} opposing overlap",
+                row.source_key
+            );
+            assert!(near(retreat, to), "{} retreat", row.source_key);
+            check_pose(&world, &identity);
+
+            // Put an actual PB2 medkit into the closed slab's contact surface; keep it alive as
+            // the door moves. Gravity/fixed step/materials come from the pinned ColliderFile.
+            let id = 100;
+            let start_contact = sub(center, scale(normal, 0.07));
+            let sim = world.dynamics_mut().unwrap();
+            assert!(sim.spawn_item(
+                id,
+                MEDKIT_ASSET,
+                Motion::at(start_contact, [0.0, 0.0, 0.0, 1.0]),
+                None,
+                false,
+                Some((MEDKIT_TYPE, 0))
+            ));
+            let dt = sim.fixed_step();
+            let mut updates = Vec::new();
+            let mut contact = false;
+            for _ in 0..3 {
+                sim.advance(dt, &mut updates);
+                contact |= sim
+                    .item_contacts(id)
+                    .iter()
+                    .any(|(p, sensor, _)| !sensor && near(*p, center));
+            }
+            assert!(
+                contact,
+                "{} closed Rapier contact not observed",
+                row.source_key
+            );
+            let middle = evaluate(0.5);
+            assert!(world.set_group_panel_affines(1, &middle));
+            check_pose(&world, &middle);
+            {
+                let sim = world.dynamics_mut().unwrap();
+                sim.advance(dt, &mut updates);
+                assert!(
+                    !sim.item_contacts(id)
+                        .iter()
+                        .any(|(p, sensor, _)| !sensor && near(*p, center)),
+                    "{} stale closed contact after move",
+                    row.source_key
+                );
+                assert!(
+                    sim.motion(id)
+                        .unwrap()
+                        .position
+                        .iter()
+                        .all(|v| v.is_finite())
+                );
+                assert!(sim.remove(id));
+            }
+
+            // Same passage, real open box placements. A free sweep is required, not just no ray.
+            let open = evaluate(1.0);
+            assert!(world.set_group_panel_affines(1, &open));
+            check_pose(&world, &open);
+            assert!(
+                near(cct_move(&world, from, to), to),
+                "{} open CCT",
+                row.source_key
+            );
+
+            // Compare closed and opened dynamic traversal with the same actual pickup and
+            // deliberately short test impulse. CCD is explicit here, not a claim about stock settings.
+            let dynamic_pass = |world: &mut PhysicsWorld, id, expected_centers: &[Vec3]| {
+                let sim = world.dynamics_mut().unwrap();
+                let start = sub(center, scale(normal, 0.55));
+                assert!(sim.spawn_item(
+                    id,
+                    MEDKIT_ASSET,
+                    Motion::at(start, [0.0, 0.0, 0.0, 1.0]),
+                    None,
+                    true,
+                    Some((MEDKIT_TYPE, 0))
+                ));
+                assert!(sim.apply_impulse(id, scale(normal, 6.0)));
+                let mut contact = false;
+                let mut updates = Vec::new();
+                for _ in 0..12 {
+                    sim.advance(dt, &mut updates);
+                    contact |= sim.item_contacts(id).iter().any(|(p, sensor, _)| {
+                        !sensor && expected_centers.iter().any(|&c| near(*p, c))
+                    });
+                }
+                let pos = sim.motion(id).unwrap().position;
+                assert!(pos.iter().all(|v| v.is_finite()));
+                assert!(sim.remove(id));
+                (dot(sub(pos, center), normal), contact)
+            };
+            let open_centers = world.dynamics().unwrap().group_panel_positions(1);
+            let (along, contact) = dynamic_pass(&mut world, 101, &open_centers);
+            assert!(
+                along > 0.25 && !contact,
+                "{} open pickup {along} contact={contact}",
+                row.source_key
+            );
+
+            // The two regular rigid rows turn the final slat; Tall is a pure translation endpoint.
+            // A same-center, unrotated control discriminates rotation by actual Rapier contact.
+            if first != 3255 {
+                let (_, path, last) = &rest[4];
+                let (_, delta) = open
+                    .iter()
+                    .find(|(p, _)| p.as_str() == path.as_str())
+                    .unwrap();
+                let moved = delta.then(last);
+                let moved_center = moved.point([0.0; 3]);
+                let previous_center = {
+                    let (_, p, t) = &rest[3];
+                    open.iter()
+                        .find(|(path, _)| path == p)
+                        .unwrap()
+                        .1
+                        .then(t)
+                        .point([0.0; 3])
+                };
+                let v = unit(moved.vector([0.0, 0.0, 1.0])).unwrap();
+                let away = if dot(v, sub(moved_center, previous_center)) >= 0.0 {
+                    v
+                } else {
+                    scale(v, -1.0)
+                };
+                let witness = add(moved_center, scale(away, 0.30));
+                assert!(
+                    world.check_sphere(witness, 0.05, solid),
+                    "rotated witness must be inside panel"
+                );
+                let rotated_trial = |world: &mut PhysicsWorld, id| {
+                    let sim = world.dynamics_mut().unwrap();
+                    assert!(sim.spawn_item(
+                        id,
+                        MEDKIT_ASSET,
+                        Motion::at(witness, [0.0, 0.0, 0.0, 1.0]),
+                        None,
+                        false,
+                        Some((MEDKIT_TYPE, 0))
+                    ));
+                    let mut contact = false;
+                    let mut updates = Vec::new();
+                    for _ in 0..3 {
+                        sim.advance(dt, &mut updates);
+                        contact |= sim
+                            .item_contacts(id)
+                            .iter()
+                            .any(|(p, sensor, _)| !sensor && near(*p, moved_center));
+                    }
+                    assert!(sim.remove(id));
+                    contact
+                };
+                assert!(
+                    rotated_trial(&mut world, 102),
+                    "{} rotated Rapier contact",
+                    row.source_key
+                );
+                let translation_only: Vec<_> = open
+                    .iter()
+                    .map(|(p, d)| {
+                        (
+                            p.clone(),
+                            if p.as_str() == path.as_str() {
+                                Affine::translation(sub(moved_center, last.point([0.0; 3])))
+                            } else {
+                                *d
+                            },
+                        )
+                    })
+                    .collect();
+                assert!(world.set_group_panel_affines(1, &translation_only));
+                check_pose(&world, &translation_only);
+                assert!(
+                    !world.check_sphere(witness, 0.18, solid),
+                    "{} same-center comparison witness must be clear",
+                    row.source_key
+                );
+                assert!(
+                    !rotated_trial(&mut world, 103),
+                    "{} unrotated control contact",
+                    row.source_key
+                );
+                rotation_controls += 1;
+            }
+            // Closing passes back through the same intermediate poses, restoring the original
+            // unanimated buttons and collider registry, then the closed traversal is blocked.
+            assert!(world.set_group_panel_affines(1, &middle));
+            check_pose(&world, &middle);
+            assert!(world.set_group_panel_affines(1, &identity));
+            check_pose(&world, &identity);
+            assert!(dot(sub(cct_move(&world, from, to), center), normal) < -0.2);
+            let closed_centers = world.dynamics().unwrap().group_panel_positions(1);
+            let (along, contact) = dynamic_pass(&mut world, 104, &closed_centers);
+            assert!(
+                along < 0.2 && contact,
+                "{} closed pickup {along} contact={contact}",
+                row.source_key
+            );
+            eprintln!(
+                "PB2 uniform rolling fixture {}: CCT/contact/pose controls complete",
+                row.source_key
+            );
+        }
+        assert_eq!((checked, rotation_controls), (3, 2));
+    }
 }
