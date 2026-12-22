@@ -40,6 +40,7 @@ PLATFORMS = {
     "Linux": ("linux", "x86_64-unknown-linux-gnu", ".tar.gz"),
 }
 EXECUTABLES = {"slrusted", "slrusted.exe", "start-server.sh"}
+RELEASE_DOCS = ("INSTALLATION.md",)
 
 # Files that must never enter a release archive (closed assets, secrets, local config).
 FORBIDDEN_PARTS = ("data", "AppData", "slrusted.toml")
@@ -273,11 +274,8 @@ def main() -> None:
         for filename in (*launchers, "slrusted.example.toml", "LICENSE-NOTICE.txt"):
             copy_file(DIST_FILES / filename, stage / filename)
         copy_file(ROOT / "CHANGELOG.md", stage / "CHANGELOG.md")
-        for doc in (
-            "alpha-install.md", "alpha-known-issues.md", "alpha-qa.md", "alpha-release-notes.md",
-            "vanilla-configuration.md", "slforge-installation.md",
-        ):
-            copy_file(ROOT / "docs" / doc, stage / doc)
+        for doc in RELEASE_DOCS:
+            copy_file(DIST_FILES / doc, stage / doc)
         stage_dependency_notices(stage, metadata, server["id"])
         manifest = {
             "version": pkg_version,
@@ -291,7 +289,7 @@ def main() -> None:
         }
         write_json(stage / "release-manifest.json", manifest)
         (stage / "REQUIRED-LOCAL-FILES.txt").write_text(
-            "Generate these locally from your own game copy (see alpha-install.md).\n"
+            "Supply the matching trusted local files (see INSTALLATION.md).\n"
             "Keep them private:\n\n"
             + "\n".join(REQUIRED_LOCAL_FILES)
             + "\n", encoding="utf-8", newline="\n"
