@@ -1998,7 +1998,7 @@ fn elevator_description(ctx: &Ctx, group: i32, detailed: bool) -> String {
         {
             out.push_str(&format!(
                 " (room: \"{}\")",
-                super::gameplay::room_name_text(name)
+                super::gameplay::room_name_label(ctx.schema, name)
             ));
         }
         let door_locks = ctx.doors.locks(ctx.world, net_id);
