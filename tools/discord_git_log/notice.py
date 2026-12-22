@@ -346,100 +346,6 @@ def target_matches(request, secret, get=_get_webhook):
         return False
 
 
-# Exact already-observed existing message. No arbitrary message ID input.
-DIAGNOSTIC_MESSAGE_ID = "1585003962350833737"
-# Official Embed Structure and footer/field structures; unknown names are never emitted.
-EMBED_KNOWN_EXTRAS = {"type", "flags", "url", "timestamp", "image", "thumbnail", "video",
-                      "audio", "provider", "author", "components"}
-FOOTER_KNOWN_EXTRAS = {"icon_url", "proxy_icon_url"}
-
-
-def _extra_shape(actual, expected, known):
-    extras = set(actual) - set(expected)
-    return {"known_extra_names": sorted(extras & known),
-            "unknown_extra_count": len(extras - known)}
-
-
-def message_report(message, request):
-    """Report only exact-match booleans and allowlisted shape metadata."""
-    report = {"message_object": isinstance(message, dict)}
-    if not isinstance(message, dict):
-        return report
-    report.update(id_exact=message.get("id") == DIAGNOSTIC_MESSAGE_ID,
-                  channel_exact=message.get("channel_id") == request["channel_id"],
-                  content_empty=message.get("content") == "",
-                  webhook_id_present="webhook_id" in message,
-                  webhook_id_match=message.get("webhook_id") == request["webhook_id"],
-                  mentions_empty=message.get("mentions") == [],
-                  mention_roles_empty=message.get("mention_roles") == [],
-                  mention_everyone_false=message.get("mention_everyone") is False,
-                  mention_channels_absent_or_empty=message.get("mention_channels", []) == [],
-                  confirmed_by_current_guard=_confirmed_reply(canonical(message), request))
-    expected = request["payload"]["embeds"][0]
-    embeds = message.get("embeds")
-    report["one_embed_object"] = isinstance(embeds, list) and len(embeds) == 1 and isinstance(embeds[0], dict)
-    if not report["one_embed_object"]:
-        return report
-    actual = embeds[0]
-    report["embed_extra_shape"] = _extra_shape(actual, expected, EMBED_KNOWN_EXTRAS)
-    report.update(type_rich_or_absent=actual.get("type", "rich") == "rich",
-                  flags_zero_or_absent=actual.get("flags", 0) == 0,
-                  title_exact=actual.get("title") == expected["title"],
-                  description_exact=actual.get("description") == expected["description"],
-                  color_exact=actual.get("color") == expected["color"])
-    footer = actual.get("footer")
-    report["footer_object"] = isinstance(footer, dict)
-    if report["footer_object"]:
-        report["footer_exact"] = footer == expected["footer"]
-        report["footer_text_exact"] = footer.get("text") == expected["footer"]["text"]
-        report["footer_extra_shape"] = _extra_shape(footer, expected["footer"], FOOTER_KNOWN_EXTRAS)
-    fields = actual.get("fields")
-    report["three_fields"] = isinstance(fields, list) and len(fields) == len(expected["fields"])
-    if report["three_fields"]:
-        report["fields"] = []
-        for got, want in zip(fields, expected["fields"]):
-            item = {"object": isinstance(got, dict)}
-            if item["object"]:
-                item.update(name_exact=got.get("name") == want["name"],
-                            value_exact=got.get("value") == want["value"],
-                            inline_exact=got.get("inline") is want["inline"],
-                            keys_exact=set(got) == set(want),
-                            unknown_extra_count=len(set(got) - set(want)))
-            report["fields"].append(item)
-    return report
-
-
-def message_diagnostic(secret, webhook_id, get=_get_webhook):
-    """Two bounded GETs at most; no POST, no alternate message or destination."""
-    request = {"webhook_id": webhook_id, "channel_id": CHANNEL_ID, "payload": synthetic()}
-    try:
-        if not target_matches(request, secret, get=get):
-            return {"target_verified": False, "message_get_attempted": False}
-        base = _webhook_url(secret, webhook_id).removesuffix("?wait=true")
-        report = {"target_verified": True, "message_get_attempted": True}
-        try:
-            message = get(base + "/messages/" + DIAGNOSTIC_MESSAGE_ID)
-            report.update(message_report(message, request))
-        except Exception:
-            report["message_object"] = False
-        return report
-    except Exception:
-        return {"target_verified": False, "message_get_attempted": False}
-
-
-def message_diagnostic_admitted(env, event):
-    try:
-        owner = event["repository"]["owner"]
-        return (_main_context(env, event, "workflow_dispatch") and owner.get("type") == "User"
-                and str(owner["id"]) == env.get("GITHUB_ACTOR_ID")
-                and event["inputs"] == {"mode": "message-diagnostic"}
-                and env.get("DISCORD_GIT_LOG_DIAGNOSTIC_ENABLED") == "true"
-                and env.get("DISCORD_GIT_LOG_ENABLED", "").casefold() != "true"
-                and env.get("DISCORD_GIT_LOG_TEST_ENABLED", "").casefold() != "true")
-    except (AttributeError, KeyError, TypeError, ValueError):
-        return False
-
-
 def _post(url, body):
     """Read bounded success response only for validation; never log it or a URL."""
     try:
@@ -466,13 +372,19 @@ def _confirmed_reply(reply, envelope):
                 or not SNOWFLAKE.fullmatch(message["id"])
                 or message.get("channel_id") != envelope["channel_id"]
                 or message.get("content") != ""
-                or ("webhook_id" in message and message["webhook_id"] != envelope["webhook_id"])):
+                or ("webhook_id" in message and message["webhook_id"] != envelope["webhook_id"])
+                or message.get("mention_everyone", False) is not False
+                or any(message.get(field, []) != [] for field in
+                       ("mentions", "mention_roles", "mention_channels", "attachments", "components"))):
             return False
         expected, embeds = envelope["payload"]["embeds"][0], message.get("embeds")
         if not isinstance(embeds, list) or len(embeds) != 1 or not isinstance(embeds[0], dict):
             return False
         actual = embeds[0]
-        if (set(actual) - set(expected) - {"type", "flags"}
+        # Discord can add response-only metadata; verify all display fields instead.
+        unexpected_display = {"url", "timestamp", "image", "thumbnail", "video", "audio",
+                              "provider", "author", "components"}
+        if (unexpected_display.intersection(actual)
                 or ("type" in actual and actual["type"] != "rich")
                 or ("flags" in actual and actual["flags"] != 0)
                 or any(actual.get(key) != expected[key] for key in ("title", "description", "color"))):
@@ -527,7 +439,7 @@ def synthetic():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("push-notice", "manual-test", "dry-run", "message-diagnostic"))
+    parser.add_argument("mode", choices=("push-notice", "manual-test", "dry-run"))
     args = parser.parse_args()
     if args.mode == "dry-run":
         print(json.dumps(synthetic(), ensure_ascii=True))
@@ -535,14 +447,6 @@ def main():
     try:
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
             event = _parse(file.read())
-        if args.mode == "message-diagnostic":
-            if not message_diagnostic_admitted(os.environ, event):
-                print("Message diagnostic not admitted.")
-                return 1
-            report = message_diagnostic(os.environ.get("DISCORD_GIT_LOG_WEBHOOK", ""),
-                                        os.environ.get("DISCORD_GIT_LOG_WEBHOOK_ID", ""))
-            print(json.dumps(report, sort_keys=True))
-            return 0 if report.get("message_object") else 1
         today = dt.datetime.now(dt.timezone.utc).date()
         request = (push_request(os.environ, event, today) if args.mode == "push-notice"
                    else manual_request(os.environ, event, today))
