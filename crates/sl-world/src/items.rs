@@ -98,24 +98,39 @@ impl ItemDatabase {
     ) -> Result<Self, ItemDataError> {
         let items: ItemsFile = read_json(items_json.as_ref())?;
         let schema: SchemaSubset = read_json(schema_json.as_ref())?;
-        let type_names: HashMap<i64, String> = schema
+        Self::from_data(items, schema)
+    }
+
+    fn from_data(items: ItemsFile, schema: SchemaSubset) -> Result<Self, ItemDataError> {
+        let mut item_enums = schema
             .enums
             .iter()
-            .find(|e| e.name == "ItemType" || e.name.ends_with(".ItemType"))
-            .map(|e| e.values.iter().map(|v| (v.value, v.name.clone())).collect())
-            .unwrap_or_default();
+            .filter(|e| e.name == "ItemType" || e.name.ends_with(".ItemType"));
+        let item_enum = item_enums
+            .next()
+            .ok_or_else(|| ItemDataError::Invalid("missing ItemType enum".into()))?;
+        if item_enums.next().is_some() {
+            return Err(ItemDataError::Invalid("ambiguous ItemType enum".into()));
+        }
+        let type_names: HashMap<i64, String> = item_enum
+            .values
+            .iter()
+            .map(|v| (v.value, v.name.clone()))
+            .collect();
 
         let templates = items
             .items
             .into_iter()
             .map(|raw| {
+                let name = type_names
+                    .get(&(raw.item_type as i64))
+                    .filter(|name| !name.trim().is_empty())
+                    .cloned()
+                    .ok_or_else(|| invalid(&raw, "missing or empty ItemType name"))?;
                 let weight = weight(&raw, &schema)?;
                 let holidays = holidays(&raw, &schema)?;
                 Ok(ItemTemplate {
-                    name: type_names
-                        .get(&(raw.item_type as i64))
-                        .cloned()
-                        .unwrap_or_default(),
+                    name,
                     item_type: raw.item_type,
                     weight,
                     holidays,
@@ -366,4 +381,81 @@ struct HolidayRule {
     source: String,
     field: Option<String>,
     holidays: Option<Vec<i64>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn load_test_item(enums: Value) -> Result<ItemDatabase, ItemDataError> {
+        let items: ItemsFile = serde_json::from_value(json!({
+            "items": [{
+                "item_type": 7,
+                "script": "Example.Item",
+                "prefab": "Example",
+                "category": 0,
+                "tier_flags": 0,
+                "fields": {},
+            }]
+        }))
+        .unwrap();
+        let schema: SchemaSubset = serde_json::from_value(json!({
+            "enums": enums,
+            "item_weights": {
+                "Example.Item": {
+                    "kind": "constant",
+                    "declared_in": "Example.Item",
+                    "value": 1.0,
+                }
+            },
+            "holiday_items": {},
+        }))
+        .unwrap();
+        ItemDatabase::from_data(items, schema)
+    }
+
+    #[test]
+    fn rejects_missing_or_ambiguous_item_type_enum() {
+        let missing = load_test_item(json!([])).unwrap_err();
+        assert!(missing.to_string().contains("missing ItemType enum"));
+
+        let ambiguous = load_test_item(json!([
+            {"name": "ItemType", "values": [{"name": "Example", "value": 7}]},
+            {"name": "Other.ItemType", "values": [{"name": "Example", "value": 7}]},
+        ]))
+        .unwrap_err();
+        assert!(ambiguous.to_string().contains("ambiguous ItemType enum"));
+    }
+
+    #[test]
+    fn rejects_unknown_or_empty_item_type_name() {
+        for values in [
+            json!([{"name": "Other", "value": 8}]),
+            json!([{"name": "", "value": 7}]),
+            json!([{"name": "  ", "value": 7}]),
+        ] {
+            let error =
+                load_test_item(json!([{"name": "ItemType", "values": values}])).unwrap_err();
+            assert!(error.to_string().contains("missing or empty ItemType name"));
+        }
+    }
+
+    #[test]
+    fn preserves_valid_item_type_name_and_existing_ordinal_alias_order() {
+        let data = load_test_item(json!([{
+            "name": "InventorySystem.Items.ItemType",
+            "values": [{"name": "Example", "value": 7}],
+        }]))
+        .unwrap();
+        assert_eq!(data.templates[0].name, "Example");
+        assert_eq!(data.templates[0].weight, ItemWeight::Known(1.0));
+
+        let alias = load_test_item(json!([{
+            "name": "InventorySystem.Items.ItemType",
+            "values": [{"name": "Example", "value": 7}, {"name": "ExampleAlias", "value": 7}],
+        }]))
+        .unwrap();
+        assert_eq!(alias.templates[0].name, "ExampleAlias");
+    }
 }
