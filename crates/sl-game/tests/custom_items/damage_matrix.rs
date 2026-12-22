@@ -2,7 +2,7 @@
 use super::bench::COUNTS;
 use super::{Fixture, fixture};
 use sl_game::damage::{DamageHandler, Outcome, translation};
-use sl_plugin_api::{BeforeDamage, Cancellable, EventBus, PlayerAdded};
+use sl_plugin_api::{BeforeDamage, Cancellable, EventBus};
 use slforge_modules::{GameApp, GameModule, ModuleContext};
 use std::hint::black_box;
 use std::panic::{AssertUnwindSafe, catch_unwind};
