@@ -764,7 +764,7 @@ mod tests {
             let c = &row.curves;
             let curves = Curves::new(&c.open, &c.close, &c.pry, &c.authority, &c.holder).unwrap();
             approx(curves.pry_duration, 5.0);
-            approx(curves.close.evaluate(0.5), 0.69971973);
+            approx(curves.close.evaluate(0.5), 0.69971973_f64 as f32);
             approx(curves.open.evaluate(0.5), 0.33865562);
             approx(curves.holder.evaluate(1.0), 0.87402785);
             let mut playback = Playback::new(false, row.timing.on, row.timing.off).unwrap();
@@ -811,13 +811,13 @@ mod tests {
                 approx(geometry.finish_threshold, 1.0);
                 approx(geometry.offsets[0], -0.14085302);
                 approx(half.segments[1].point([0.0; 3])[1], 2.491558);
-                approx(half.segments[5].point([0.0; 3])[1], 5.814980);
+                approx(half.segments[5].point([0.0; 3])[1], 5.814980_f64 as f32);
                 coordinate(
                     geometry.evaluate(&sample(1.0)).unwrap().segments[5].point([0.0; 3]),
                     p.end.pose().position,
                 );
             } else {
-                approx(geometry.start_threshold, 0.41243239);
+                approx(geometry.start_threshold, 0.41243239_f64 as f32);
                 approx(geometry.finish_threshold, 0.57445083);
                 approx(geometry.offsets[0], -0.12235741);
                 coordinate(half.segments[1].point([0.0; 3]), [0.0, 2.968058, 0.006131]);
@@ -1231,7 +1231,7 @@ mod tests {
                     "sharedassets2.assets:391583" => (
                         3241,
                         true,
-                        [0.41243239, 0.57445083],
+                        [0.41243239_f64 as f32, 0.57445083],
                         [-5.28, 3.857058, -15.804869],
                         [-5.28, 5.583, -17.68448],
                         [-5.28, 5.582999, -19.696],
@@ -1239,7 +1239,7 @@ mod tests {
                     "sharedassets2.assets:396696" => (
                         3248,
                         true,
-                        [0.41243239, 0.57445083],
+                        [0.41243239_f64 as f32, 0.57445083],
                         [-10.51, 3.857058, -15.804869],
                         [-10.51, 5.583, -17.68448],
                         [-10.51, 5.582999, -19.696],
@@ -1247,15 +1247,15 @@ mod tests {
                     "sharedassets2.assets:402302" => (
                         391,
                         false,
-                        [0.41243239, 0.57445083],
+                        [0.41243239_f64 as f32, 0.57445083],
                         [-18.424001, 4.750614, 10.720918],
                         [-18.424, 6.041618, 12.126867],
-                        [-18.423999, 6.041618, 13.631484],
+                        [-18.423999_f64 as f32, 6.041618, 13.631484],
                     ),
                     "sharedassets2.assets:405657" => (
                         828,
                         false,
-                        [0.40826929, 0.57143567],
+                        [0.40826929_f64 as f32, 0.57143567_f64 as f32],
                         [-28.549197, 3.245593, -3.968015],
                         [-27.166851, 4.467838, -3.968014],
                         [-25.683965, 4.467838, -3.968014],
@@ -1264,9 +1264,9 @@ mod tests {
                         835,
                         false,
                         [0.40826926, 0.57143566],
-                        [-35.190682, 3.245592, 2.565472],
-                        [-35.190682, 4.467837, 3.947818],
-                        [-35.190681, 4.467837, 5.430704],
+                        [-35.190682_f64 as f32, 3.245592, 2.565472],
+                        [-35.190682_f64 as f32, 4.467837, 3.947818],
+                        [-35.190681_f64 as f32, 4.467837, 5.430704],
                     ),
                     "sharedassets2.assets:418584" => (
                         821,
@@ -1280,9 +1280,9 @@ mod tests {
                         3255,
                         true,
                         [1.0, 1.0],
-                        [-4.864, -0.052442, -26.974131],
-                        [-4.864, 3.27098, -26.974131],
-                        [-4.864, 4.80599976, -26.97413],
+                        [-4.864, -0.052442, -26.974131_f64 as f32],
+                        [-4.864, 3.27098, -26.974131_f64 as f32],
+                        [-4.864, 4.80599976_f64 as f32, -26.97413],
                     ),
                     other => panic!("unexpected PB2 garage door {other}"),
                 };
@@ -2139,12 +2139,12 @@ mod tests {
             let depths = centerline.map(|o| clearance(o, capsule.radius));
             let skin_clearances = centerline.map(|o| clearance(o, thick));
             let expected_depths = match id {
-                "391583" | "396696" => [0.318662115, 0.312026950],
-                "420988" => [0.318662456, 0.312027325],
-                "402302" => [0.303879894, 0.298916728],
-                "405657" => [0.303196353, 0.298310626],
-                "408435" => [0.303195814, 0.298309985],
-                "418584" => [0.303196103, 0.298310378],
+                "391583" | "396696" => [0.318662115_f64 as f32, 0.312026950_f64 as f32],
+                "420988" => [0.318662456_f64 as f32, 0.312027325_f64 as f32],
+                "402302" => [0.303879894_f64 as f32, 0.298916728_f64 as f32],
+                "405657" => [0.303196353_f64 as f32, 0.298310626_f64 as f32],
+                "408435" => [0.303195814_f64 as f32, 0.298309985_f64 as f32],
+                "418584" => [0.303196103_f64 as f32, 0.298310378_f64 as f32],
                 _ => unreachable!(),
             };
             // Independently calculated frozen-box plane distances for lower and upper samples.
@@ -2233,6 +2233,12 @@ mod tests {
 
     // Restricted diagnostic only: a tiny frozen query world, explicitly identified boxes and one
     // previously measured horizontal recovery direction. This is not a general CCT solver.
+    struct RecoveryMotion {
+        normal: Vec3,
+        from: Vec3,
+        to: Vec3,
+    }
+
     fn frozen_collinear_recovery_probe(
         world: &sl_physics::PhysicsWorld,
         solid: sl_physics::Filter,
@@ -2240,10 +2246,13 @@ mod tests {
         seams: &[(usize, usize, f32)],
         capsule: &crate::motor::Capsule,
         slope: f32,
-        n: Vec3,
-        from: Vec3,
-        to: Vec3,
+        motion: RecoveryMotion,
     ) -> Option<(Vec3, f32)> {
+        let RecoveryMotion {
+            normal: n,
+            from,
+            to,
+        } = motion;
         use crate::motor::sweep;
         use sl_physics::Shape;
         const EPS: f32 = 2e-4;
@@ -2587,7 +2596,19 @@ mod tests {
         };
         let isolated = world(vec![main()]);
         let probe = |w: &PhysicsWorld, allowed: &[usize], p, t| {
-            frozen_collinear_recovery_probe(w, solid, allowed, &[], &capsule, 45.0, n, p, t)
+            frozen_collinear_recovery_probe(
+                w,
+                solid,
+                allowed,
+                &[],
+                &capsule,
+                45.0,
+                RecoveryMotion {
+                    normal: n,
+                    from: p,
+                    to: t,
+                },
+            )
         };
         let (into, correction) = probe(&isolated, &[0], from, [0.0; 3]).unwrap();
         let (retreat, away_correction) = probe(&isolated, &[0], from, [1.2, 0.0, 0.0]).unwrap();
@@ -2606,9 +2627,11 @@ mod tests {
                 &[(0, 1, 0.0)],
                 &capsule,
                 45.0,
-                n,
-                from,
-                target,
+                RecoveryMotion {
+                    normal: n,
+                    from,
+                    to: target,
+                },
             )
         };
         let (seam_into, seam_correction) =
@@ -2917,9 +2940,11 @@ mod tests {
                     &seams,
                     &capsule,
                     slope,
-                    n,
-                    p,
-                    target,
+                    RecoveryMotion {
+                        normal: n,
+                        from: p,
+                        to: target,
+                    },
                 )
                 .unwrap_or_else(|| panic!("{id} {phase} prototype eligibility HOLD"));
                 eprintln!(
@@ -2956,9 +2981,11 @@ mod tests {
                             &seams,
                             &capsule,
                             slope,
-                            n,
-                            actual,
-                            repeat_target,
+                            RecoveryMotion {
+                                normal: n,
+                                from: actual,
+                                to: repeat_target
+                            },
                         )
                         .is_none(),
                     "{id} {phase} clear endpoint must not need another recovery"
