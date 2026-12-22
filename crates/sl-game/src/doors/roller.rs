@@ -529,7 +529,15 @@ mod tests {
         local_rotation: [f32; 4],
     }
     #[derive(Deserialize)]
+    struct LocalTrs {
+        position: Vec3,
+        rotation: [f32; 4],
+        scale: Vec3,
+    }
+    #[derive(Deserialize)]
     struct Transform {
+        path: String,
+        hierarchy_local_trs: Vec<LocalTrs>,
         identity_root_relative: Relative,
     }
     impl Transform {
@@ -538,6 +546,28 @@ mod tests {
                 position: self.identity_root_relative.local_position,
                 rotation: self.identity_root_relative.local_rotation,
             }
+        }
+        fn placed_pose(&self) -> RestPose {
+            let mut transform = Affine::IDENTITY;
+            let mut rotation = [0.0, 0.0, 0.0, 1.0];
+            for node in &self.hierarchy_local_trs {
+                transform = transform
+                    .then(&Affine::from_pose(
+                        node.position,
+                        q_normalized(node.rotation),
+                    ))
+                    .then(&Affine::scaling(node.scale));
+                rotation = q_normalized(q_mul(rotation, node.rotation));
+            }
+            RestPose {
+                position: transform.point([0.0; 3]),
+                rotation,
+            }
+        }
+        fn uniform_chain(&self) -> bool {
+            self.hierarchy_local_trs.iter().all(|n| {
+                (n.scale[0] - n.scale[1]).abs() < 1e-5 && (n.scale[0] - n.scale[2]).abs() < 1e-5
+            })
         }
     }
     #[derive(Deserialize)]
@@ -578,8 +608,16 @@ mod tests {
         default: u8,
     }
     #[derive(Deserialize)]
+    struct Join {
+        collider_index: usize,
+        path: String,
+        exact_owner: bool,
+    }
+    #[derive(Deserialize)]
     struct Row {
         source_key: String,
+        identity_path: String,
+        collider_descendant_joins: Vec<Join>,
         timing: Timing,
         door_pry_duration: f32,
         segments: [Transform; 6],
@@ -680,5 +718,318 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires explicitly pinned private PB2 roller, geometry and auxiliary fixtures"]
+    fn pb2_roller_placed_geometry_and_static_queries() {
+        use sl_physics::data::{ColliderFile, ShapeData, WorldBuilder, box_transform};
+        use sl_physics::{Filter, PanelMotion};
+
+        let read = |key, digest| {
+            let path = std::env::var_os(key).expect("explicit private PB2 fixture required");
+            let bytes = std::fs::read(path).expect("PB2 fixture");
+            assert_eq!(format!("{:x}", Sha256::digest(&bytes)), digest);
+            bytes
+        };
+        let authored = read(
+            "SLRUSTED_PB2_ROLLER_FIXTURE",
+            "aca61e66049250770e9f3ac3aaa5541978ea3d2d94446dd0ff77d7bd0f85396d",
+        );
+        let colliders = read(
+            "SLRUSTED_PB2_COLLIDERS_FIXTURE",
+            "eec0c81657dafe40b1b9aad9f2ca93badf0f2894a26bb1190f6c62d13862ab8a",
+        );
+        let auxiliary = read(
+            "SLRUSTED_PB2_ROLLER_AUX_FIXTURE",
+            "20514862c44a8d75636149af78bf7bf077fa4a2067481f3d39198ab9034b8628",
+        );
+        let authored: Artifact = serde_json::from_slice(&authored).unwrap();
+        let colliders: ColliderFile = serde_json::from_slice(&colliders).unwrap();
+        let auxiliary: serde_json::Value = serde_json::from_slice(&auxiliary).unwrap();
+        let auxiliary = auxiliary["rows"].as_array().unwrap();
+        assert_eq!(auxiliary.len(), 14);
+        assert_eq!(authored.rows.len(), 7);
+        let room = "room:sharedassets2.assets:391249";
+        let room_colliders = &colliders.prefabs[room];
+        assert_eq!(room_colliders.len(), 3506);
+        let mut query_rows = 0;
+        let mut position_only_rows = 0;
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 2e-4, "{a} != {b}");
+        let near_point = |a: Vec3, b: Vec3| {
+            for i in 0..3 {
+                near(a[i], b[i]);
+            }
+        };
+        let near_affine = |a: &Affine, b: &Affine| {
+            for i in 0..3 {
+                for j in 0..4 {
+                    near(a.0[i][j], b.0[i][j]);
+                }
+            }
+        };
+        for row in &authored.rows {
+            // Expectations are independent local arithmetic on the authenticated full authored TRS chain.
+            let (first, uniform, thresholds, half_first, half_last, open_last) =
+                match row.source_key.as_str() {
+                    "sharedassets2.assets:391583" => (
+                        3241,
+                        true,
+                        [0.41243239, 0.57445083],
+                        [-5.28, 3.857058, -15.804869],
+                        [-5.28, 5.583, -17.68448],
+                        Some([-5.28, 5.582999, -19.696]),
+                    ),
+                    "sharedassets2.assets:396696" => (
+                        3248,
+                        true,
+                        [0.41243239, 0.57445083],
+                        [-10.51, 3.857058, -15.804869],
+                        [-10.51, 5.583, -17.68448],
+                        Some([-10.51, 5.582999, -19.696]),
+                    ),
+                    "sharedassets2.assets:402302" => (
+                        391,
+                        false,
+                        [0.41243239, 0.57445083],
+                        [-18.424001, 4.750614, 10.720918],
+                        [-18.424, 6.041618, 12.126867],
+                        Some([-18.423999, 6.041618, 13.631484]),
+                    ),
+                    "sharedassets2.assets:405657" => (
+                        828,
+                        false,
+                        [0.40826929, 0.57143567],
+                        [-28.549197, 3.245593, -3.968015],
+                        [-27.166851, 4.467838, -3.968014],
+                        Some([-25.683965, 4.467838, -3.968014]),
+                    ),
+                    "sharedassets2.assets:408435" => (
+                        835,
+                        false,
+                        [0.40826926, 0.57143566],
+                        [-35.190682, 3.245592, 2.565472],
+                        [-35.190682, 4.467837, 3.947818],
+                        Some([-35.190681, 4.467837, 5.430704]),
+                    ),
+                    "sharedassets2.assets:418584" => (
+                        821,
+                        false,
+                        [0.41243242, 0.57445084],
+                        [-6.772197, 4.767899, 5.536976],
+                        [-5.388146, 6.038796, 5.536977],
+                        Some([-3.906965, 6.038795, 5.536977]),
+                    ),
+                    "sharedassets2.assets:420988" => (
+                        3255,
+                        true,
+                        [1.0, 1.0],
+                        [-4.864, -0.052442, -26.974131],
+                        [-4.864, 3.27098, -26.974131],
+                        None,
+                    ),
+                    other => panic!("unexpected PB2 garage door {other}"),
+                };
+            assert_eq!(row.segments.iter().all(Transform::uniform_chain), uniform);
+            let owns = |c: &sl_physics::data::ColliderData| {
+                c.identity_source.as_deref() == Some(row.source_key.as_str())
+                    && c.identity.as_deref() == Some(row.identity_path.as_str())
+            };
+            let owner: Vec<_> = room_colliders
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| owns(c))
+                .collect();
+            assert_eq!(
+                owner.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+                (first..first + 7).collect::<Vec<_>>()
+            );
+            assert_eq!(row.collider_descendant_joins.len(), 5);
+            let moving = |path: &str| row.segments[1..].iter().any(|segment| segment.path == path);
+            for (i, c) in &owner {
+                assert!(!c.trigger && matches!(c.shape, ShapeData::Box { .. }));
+                let expected_moving = *i < first + 5;
+                assert_eq!(moving(&c.path), expected_moving);
+                assert_eq!(
+                    colliders.layers[usize::from(c.layer)],
+                    if expected_moving {
+                        "Door"
+                    } else {
+                        "InteractableNoPlayerCollision"
+                    }
+                );
+                if expected_moving {
+                    let join = row
+                        .collider_descendant_joins
+                        .iter()
+                        .find(|j| j.collider_index == *i)
+                        .expect("moving path join");
+                    assert!(join.exact_owner);
+                    assert_eq!(join.path, c.path);
+                }
+            }
+            for path in [&row.segments[0].path, &row.points.holder.path] {
+                let rows: Vec<_> = auxiliary
+                    .iter()
+                    .filter(|a| {
+                        a["door_source"].as_str() == Some(row.source_key.as_str())
+                            && a["root_path"].as_str() == Some(path.as_str())
+                    })
+                    .collect();
+                assert_eq!(rows.len(), 1);
+                assert!(rows[0]["colliders"].as_array().unwrap().is_empty());
+            }
+            let p = &row.points;
+            let geometry = Geometry::new(
+                [
+                    p.bottom.placed_pose().position,
+                    p.start.placed_pose().position,
+                    p.finish.placed_pose().position,
+                    p.end.placed_pose().position,
+                ],
+                q_rotate(p.start.placed_pose().rotation, [0.0, 0.0, 1.0]),
+                std::array::from_fn(|i| row.segments[i].placed_pose()),
+                p.holder.placed_pose(),
+                p.holder_final.placed_pose().rotation,
+            )
+            .unwrap();
+            near(geometry.start_threshold, thresholds[0]);
+            near(geometry.finish_threshold, thresholds[1]);
+            let at = |state: f32, i: usize| {
+                geometry.point(state * (1.0 - geometry.offsets[5]) + geometry.offsets[i])
+            };
+            near_point(at(0.5, 1).unwrap(), half_first);
+            near_point(at(0.5, 5).unwrap(), half_last);
+            if let Some(end) = open_last {
+                near_point(at(1.0, 5).unwrap(), end);
+            } else {
+                assert!(matches!(
+                    at(1.0, 5),
+                    Err(MotionError::DegenerateArcBoundary)
+                ));
+            }
+            if !uniform {
+                // Nonuniform parent scale changes collider geometry as rotations change. The existing
+                // dynamic collider API only reposes, so this row earns placed positions only.
+                position_only_rows += 1;
+                continue;
+            }
+            query_rows += 1;
+            let mut builder = WorldBuilder::new(&colliders);
+            assert!(
+                builder
+                    .add_prefab_with_panels_filtered(
+                        room,
+                        [0.0; 3],
+                        [0.0, 0.0, 0.0, 1.0],
+                        1,
+                        |c| if moving(&c.path) { 1 } else { 2 },
+                        |c| (
+                            if moving(&c.path) {
+                                vec![PanelMotion::sliding([0.0; 3], [0.0; 3])]
+                            } else {
+                                vec![]
+                            },
+                            [0.0; 3]
+                        ),
+                        owns
+                    )
+                    .unwrap()
+            );
+            let mut world = builder.build();
+            world.register_group_panels(1);
+            assert_eq!(world.group_panel_count(1), 5);
+            assert_eq!(world.instances().len(), 7);
+            let rest: Vec<_> = owner
+                .iter()
+                .map(|(_, c)| {
+                    let ShapeData::Box { center, size } = &c.shape else {
+                        unreachable!()
+                    };
+                    let transform = box_transform(&Affine::from_rows(&c.matrix), *center, *size);
+                    let index = world
+                        .instances()
+                        .iter()
+                        .position(|i| i.path == c.path)
+                        .expect("actual instance path");
+                    near_affine(&world.instances()[index].transform, &transform);
+                    (index, c.path.as_str(), transform)
+                })
+                .collect();
+            let probe = |world: &sl_physics::PhysicsWorld, index: usize, expected: &Affine| {
+                near_affine(&world.instances()[index].transform, expected);
+                let center = expected.point([0.0; 3]);
+                let edge = expected.vector([0.0, 0.0, 1.0]);
+                let dir = unit(edge).unwrap();
+                let origin = sub(center, scale(dir, length(edge) + 0.1));
+                let hits = world.raycast_all(
+                    origin,
+                    dir,
+                    length(edge) * 2.0 + 0.2,
+                    Filter::solid(1u32 << world.instances()[index].layer),
+                );
+                assert!(
+                    hits.iter().any(|hit| hit.instance == index),
+                    "missing actual moved box query"
+                );
+            };
+            let c = &row.curves;
+            let curves = Curves::new(&c.open, &c.close, &c.pry, &c.authority, &c.holder).unwrap();
+            let sample = |pose| Sample {
+                exact: pose,
+                pose,
+                holder: curves.holder.evaluate(pose).clamp(0.0, 1.0),
+            };
+            for (index, _, transform) in &rest {
+                probe(&world, *index, transform);
+            }
+            let mut stages = vec![sample(0.5)];
+            // Apply genuine evaluated pry/open/close samples as well as a geometric midpoint.
+            let mut playback = Playback::new(false, row.timing.on, row.timing.off).unwrap();
+            playback.set_target(true);
+            playback.trigger_pry(&curves, true);
+            for dt in [1.0, 0.0, 1.0, 0.0] {
+                stages.push(playback.advance(&curves, dt).unwrap().unwrap());
+            }
+            if open_last.is_some() {
+                stages.push(playback.advance(&curves, 3.0).unwrap().unwrap());
+                stages.push(playback.advance(&curves, 0.0).unwrap().unwrap());
+                playback.set_target(false);
+                for dt in [2.5, 2.5] {
+                    stages.push(playback.advance(&curves, dt).unwrap().unwrap());
+                }
+            } else {
+                // The tall endpoint is excluded explicitly, not approximated by a different curve.
+                stages.push(sample(0.0));
+            }
+            for state in stages {
+                let poses = geometry.evaluate(&state).unwrap();
+                let motions: Vec<_> = (1..6)
+                    .map(|i| {
+                        (
+                            row.segments[i].path.clone(),
+                            poses.segments[i].then(&geometry.rest[i].inverse().unwrap()),
+                        )
+                    })
+                    .collect();
+                assert!(world.set_group_panel_affines(1, &motions));
+                for (index, path, transform) in &rest {
+                    let expected = motions
+                        .iter()
+                        .find(|(p, _)| p.as_str() == *path)
+                        .map_or(*transform, |(_, delta)| delta.then(transform));
+                    probe(&world, *index, &expected);
+                }
+            }
+            let identity: Vec<_> = row.segments[1..]
+                .iter()
+                .map(|s| (s.path.clone(), Affine::IDENTITY))
+                .collect();
+            assert!(world.set_group_panel_affines(1, &identity));
+            for (index, _, transform) in &rest {
+                probe(&world, *index, transform);
+            }
+        }
+        assert_eq!((query_rows, position_only_rows), (3, 4));
     }
 }
