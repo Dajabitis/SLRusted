@@ -1,6 +1,7 @@
 """Offline tests; injected fake transport only, no real webhook or network."""
 import copy
 import datetime as dt
+import hashlib
 import json
 import unittest
 from unittest.mock import Mock
@@ -193,6 +194,75 @@ class NoticeTests(unittest.TestCase):
             self.assertFalse(notice.deliver(self.approved(), FAKE_WEBHOOK, post=post, sleep=sleep))
             post.assert_called_once()
             sleep.assert_not_called()
+
+    def manual_inputs(self):
+        env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1",
+               "GITHUB_RUN_ID": "314159265", "GITHUB_REF": "refs/heads/verified-default",
+               "DISCORD_GIT_LOG_TEST_ENABLED": "true", "DISCORD_GIT_LOG_ENV_READY": "true"}
+        approval = {"run_id": env["GITHUB_RUN_ID"], "ref": env["GITHUB_REF"],
+                    "webhook_id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID,
+                    "payload_sha256": hashlib.sha256(notice.canonical(notice.synthetic())).hexdigest()}
+        env["DISCORD_GIT_LOG_TEST_APPROVAL"] = json.dumps(approval)
+        return env, {"inputs": {"mode": "live-test"}}
+
+    def test_manual_live_test_fixed_exact_owner_demo(self):
+        env, event = self.manual_inputs()
+        envelope = notice.approved_test_envelope(env, event)
+        self.assertEqual(envelope, {"webhook_id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID,
+                                    "payload": notice.synthetic()})
+        self.assertEqual(envelope["payload"]["allowed_mentions"], {"parse": []})
+        self.assertEqual(envelope["payload"]["embeds"][0]["fields"][0]["value"], "0")
+        self.assertEqual(envelope["payload"]["embeds"][0]["fields"][1]["value"], "2026-12-22")
+        self.assertEqual(envelope["payload"]["embeds"][0]["description"],
+                         "Dry-run example only. Internal validation is in progress; this is not a release announcement.")
+
+    def test_manual_test_mode_and_one_time_run_gate(self):
+        for key, value in (("GITHUB_EVENT_NAME", "push"), ("GITHUB_RUN_ATTEMPT", "2"),
+                           ("GITHUB_RUN_ID", "314159266"), ("GITHUB_REF", "refs/heads/other"),
+                           ("DISCORD_GIT_LOG_TEST_ENABLED", ""), ("DISCORD_GIT_LOG_ENV_READY", "false"),
+                           ("DISCORD_GIT_LOG_TEST_APPROVAL", "{}")):
+            env, event = self.manual_inputs()
+            env[key] = value
+            self.assertIsNone(notice.approved_test_envelope(env, event))
+        for mode in ("dry-run", "", "send-anything"):
+            env, event = self.manual_inputs()
+            event["inputs"]["mode"] = mode
+            self.assertIsNone(notice.approved_test_envelope(env, event))
+        env, event = self.manual_inputs()
+        event["inputs"]["message"] = "unapproved payload"
+        self.assertIsNone(notice.approved_test_envelope(env, event))
+
+    def test_manual_test_denies_automatic_gate_enabled(self):
+        for value in ("true", "TRUE", "True"):
+            env, event = self.manual_inputs()
+            env["DISCORD_GIT_LOG_ENABLED"] = value
+            self.assertIsNone(notice.approved_test_envelope(env, event))
+        env, event = self.manual_inputs()
+        env["DISCORD_GIT_LOG_ENABLED"] = "false"
+        self.assertIsNotNone(notice.approved_test_envelope(env, event))
+
+    def test_manual_test_approval_target_payload_and_no_arbitrary_text(self):
+        for key, value in (("payload_sha256", "0" * 64), ("channel_id", MESSAGE_ID),
+                           ("webhook_id", "not-an-id"), ("summary", "unapproved message")):
+            env, event = self.manual_inputs()
+            approval = json.loads(env["DISCORD_GIT_LOG_TEST_APPROVAL"])
+            approval[key] = value
+            env["DISCORD_GIT_LOG_TEST_APPROVAL"] = json.dumps(approval)
+            self.assertIsNone(notice.approved_test_envelope(env, event))
+
+    def test_manual_confirmed_response_mock_only(self):
+        env, event = self.manual_inputs()
+        envelope = notice.approved_test_envelope(env, event)
+        reply = {"id": MESSAGE_ID, "channel_id": notice.CHANNEL_ID, "content": "",
+                 "embeds": envelope["payload"]["embeds"]}
+        post = Mock(return_value=(200, None, json.dumps(reply).encode()))
+        self.assertTrue(notice.deliver(envelope, FAKE_WEBHOOK, post=post, sleep=Mock()))
+        post.assert_called_once()
+        self.assertEqual(json.loads(post.call_args.args[1]), notice.synthetic())
+        reply["channel_id"] = MESSAGE_ID
+        post = Mock(return_value=(200, None, json.dumps(reply).encode()))
+        self.assertFalse(notice.deliver(envelope, FAKE_WEBHOOK, post=post, sleep=Mock()))
+        post.assert_called_once()
 
     def test_bad_webhook_or_exact_secret_text_never_sent(self):
         for url in ("", "http://discord.com/api/webhooks/123/a", "https://example.invalid/api/webhooks/123/a",

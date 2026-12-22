@@ -251,9 +251,38 @@ def admitted_envelope(env, event):
     return envelope
 
 
+def approved_test_envelope(env, event):
+    """Fixed owner-approved demonstration bound to one explicit Actions run."""
+    try:
+        if (env.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+                or env.get("GITHUB_RUN_ATTEMPT") != "1"
+                or env.get("DISCORD_GIT_LOG_ENABLED", "").casefold() == "true"
+                or env.get("DISCORD_GIT_LOG_TEST_ENABLED") != "true"
+                or env.get("DISCORD_GIT_LOG_ENV_READY") != "true"
+                or not isinstance(event, dict) or event.get("inputs") != {"mode": "live-test"}):
+            return None
+        run_id, ref = env.get("GITHUB_RUN_ID", ""), env.get("GITHUB_REF", "")
+        if not re.fullmatch(r"[1-9][0-9]{0,19}", run_id) or not ref.startswith("refs/heads/"):
+            return None
+        approval = _parse(env.get("DISCORD_GIT_LOG_TEST_APPROVAL", "{}"))
+        if (not isinstance(approval, dict)
+                or set(approval) != {"run_id", "ref", "webhook_id", "channel_id", "payload_sha256"}
+                or (approval["run_id"], approval["ref"], approval["channel_id"]) != (run_id, ref, CHANNEL_ID)
+                or not isinstance(approval["webhook_id"], str)
+                or not SNOWFLAKE.fullmatch(approval["webhook_id"])):
+            return None
+        payload = synthetic()
+        if not isinstance(approval["payload_sha256"], str) or not hmac.compare_digest(
+                hashlib.sha256(canonical(payload)).hexdigest(), approval["payload_sha256"]):
+            return None
+        return {"webhook_id": approval["webhook_id"], "channel_id": CHANNEL_ID, "payload": payload}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("check", "send", "dry-run"))
+    parser.add_argument("mode", choices=("check", "send", "dry-run", "manual-test"))
     args = parser.parse_args()
     if args.mode == "dry-run":
         print(json.dumps(synthetic(), ensure_ascii=True))
@@ -261,6 +290,15 @@ def main():
     try:
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
             event = json.load(file)
+        if args.mode == "manual-test":
+            envelope = approved_test_envelope(os.environ, event)
+            if not envelope:
+                print("Manual test not admitted.")
+                return 1
+            success = deliver(envelope, os.environ.get("DISCORD_GIT_LOG_WEBHOOK", ""))
+            print("Manual test delivery confirmed." if success
+                  else "Manual test delivery not confirmed; no ambiguous retry.")
+            return 0 if success else 1
         if args.mode == "check":
             timestamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
             envelope = plan(os.environ, event, timestamp)
