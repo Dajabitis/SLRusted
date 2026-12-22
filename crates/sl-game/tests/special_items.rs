@@ -1371,12 +1371,49 @@ fn pb2_white_candy_flickers_live_room_once_per_activation() {
         &s.players,
         &mut s.world,
     ));
+    assert!(s.session.teleport(1, [0.0; 3], &mut s.server, 14.625));
+    assert!(
+        s.session
+            .enable_effect(1, "WhiteCandy", 25.0, &s.players, &mut s.world)
+    );
+    assert!(!s.session.room_lights_enabled(normal, &s.world));
+    assert!(s.session.room_lights_enabled(neighbor, &s.world));
+
+    let old_net_id = s.players.get(1).unwrap().net_id;
+    s.session.on_disconnected(1, Some(old_net_id));
+    s.players
+        .on_disconnected(&mut s.world, &mut s.server, 1, 14.626);
+    s.session.on_player_added(1);
+    s.players
+        .on_add_player(&mut s.world, &mut s.server, 1, 14.627)
+        .unwrap()
+        .unwrap();
+    assert_ne!(s.players.get(1).unwrap().net_id, old_net_id);
+    s.session.set_role(
+        1,
+        role::CLASS_D,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        14.627,
+        &mut rand::thread_rng(),
+    );
+    assert!(s.session.teleport(1, [15.0, 0.0, 0.0], &mut s.server, 14.627));
+    assert_eq!(s.session.current_room(1), Some(1));
+    assert_eq!(s.session.effect_intensity(1, "WhiteCandy"), 0);
+    assert!(!s.session.room_lights_enabled(normal, &s.world));
+    assert!(s.session.room_lights_enabled(neighbor, &s.world));
+    s.step(14.66);
+    assert!(s.session.room_lights_enabled(normal, &s.world));
+    assert!(s.session.room_lights_enabled(neighbor, &s.world));
+    assert!(s.session.room_lights_enabled(protected, &s.world));
+
     assert_eq!(s.session.blackout(Some(1), 5.0, &mut s.world), 1);
     assert!(
         s.session
             .enable_effect(1, "WhiteCandy", 25.0, &s.players, &mut s.world)
     );
-    s.step(14.66);
+    s.step(14.7);
     assert!(!s.session.room_lights_enabled(neighbor, &s.world));
 }
 
