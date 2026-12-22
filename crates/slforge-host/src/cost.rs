@@ -230,6 +230,8 @@ unsafe fn read_name<'a>(ptr: *const u8, len: i32) -> Option<&'a str> {
     std::str::from_utf8(bytes).ok()
 }
 
+pub type CostSinkFn = unsafe extern "C" fn(usize, *const u8, i32, *const u8, i32, u64);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,5 +404,3 @@ mod tests {
         );
     }
 }
-
-pub type CostSinkFn = unsafe extern "C" fn(usize, *const u8, i32, *const u8, i32, u64);
