@@ -1,5 +1,10 @@
 # Changelog
 
+## Editor HUD position and Remote Admin members · unpublished, 2026-12-22
+
+- The map editor HUD fills the screen again: its card sits below the noclip hints and its status line at the bottom, instead of everything at the top edge. Not yet confirmed in the original client.
+- A member line in `config_remoteadmin.txt` that is commented out, badly indented or outside `Members` is reported in the console instead of silently giving no role, and the default file explains how to write one.
+
 ## Large schematics no longer slow the server · unpublished, 2026-12-22
 
 - Physics queries skip distant toys in groups instead of testing each one. With 12,204 primitives and one bot a tick took 23–33 ms at worst percentiles and now takes about 4 ms, close to an empty map's 3.5 ms.

@@ -314,15 +314,20 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> PermissionsError + '_ {
     }
 }
 
+/// The commented examples of earlier versions of the default file; nobody meant them.
+const OLD_EXAMPLES: [&str; 2] = ["76561198000000000@steam", "100000000000000000@discord"];
+
 /// Written when `config_remoteadmin.txt` does not exist (the official server copies its
 /// `ConfigTemplates` file instead; this is SLRusted's own default in the same format).
 pub const DEFAULT_REMOTE_ADMIN_CONFIG: &str = "\
 # Remote Admin configuration (SLRusted default). The format is the same as the official
 # server's config_remoteadmin.txt, so the file works with either.
 
-# Who belongs to which group, one entry per line:
-#  - 76561198000000000@steam: owner
-#  - 100000000000000000@discord: moderator
+# Who belongs to which group, one entry per line below Members. A line that starts with #
+# is only a comment and gives nobody a role. An entry looks like this, with the space before
+# the dash and without the #:
+#  - YOUR_STEAMID64@steam: owner
+#  - YOUR_DISCORD_ID@discord: moderator
 Members:
 
 # Remote Admin access for Northwood staff, managers and the global banning team.
@@ -679,6 +684,14 @@ impl PermissionsHandler {
         }
         members.retain(|(_, group)| self.groups.iter().any(|g| &g.name == group));
         self.members = members;
+        for line in config.raw_data_unfiltered() {
+            if let Some(user) = self.unread_member(line) {
+                self.warnings.push(format!(
+                    "{user} has no role: its line in config_remoteadmin.txt is not read. Put it \
+                     right below \"Members:\", with one space before the dash and no \"#\"."
+                ));
+            }
+        }
 
         self.full_perm = 0;
         self.ra_permissions = self.registered_ra;
@@ -800,6 +813,22 @@ impl PermissionsHandler {
             .path()
             .map(Path::to_path_buf)
             .unwrap_or_default()
+    }
+
+    /// The user of a line that is written like a member of an existing group but is a comment, is
+    /// indented differently or stands outside `Members`. The game ignores those silently.
+    fn unread_member<'a>(&self, line: &'a str) -> Option<&'a str> {
+        let entry = line.trim_start_matches(|c: char| c == '#' || c == '-' || c.is_whitespace());
+        let (user, group) = entry.split_once(':')?;
+        let (id, kind) = user.split_once('@')?;
+        let known = self.members.iter().any(|(member, _)| member == user);
+        (!known
+            && !OLD_EXAMPLES.contains(&user)
+            && !id.is_empty()
+            && id.bytes().all(|b| b.is_ascii_digit())
+            && matches!(kind, "steam" | "discord")
+            && self.group(group.trim()).is_some())
+        .then_some(user)
     }
 
     /// What the C# logs while loading (duplicate groups, missing permission entries, ...).
@@ -1237,6 +1266,38 @@ override_password_role: boss
         let path = dir.join("config_remoteadmin.txt");
         fileio::write_string(&path, CUSTOM).unwrap();
         path
+    }
+
+    /// A member left in a comment, badly indented or outside the list gets no role, and the
+    /// owner is told so; the template's own examples are not reported.
+    #[test]
+    fn members_that_are_not_read_are_reported() {
+        let dir = TestDir::new("perm-unread");
+        let path = dir.join("config_remoteadmin.txt");
+        for (written, read) in [
+            (" - 76561190000000001@steam: owner\nMembers:", false),
+            ("Members:\n - 76561190000000001@steam: owner", true),
+            ("#  - 76561190000000001@steam: owner\nMembers:", false),
+            ("Members:\n- 76561190000000001@steam: owner", false),
+            ("Members:\n  - 76561190000000001@steam: owner", false),
+        ] {
+            let text = DEFAULT_REMOTE_ADMIN_CONFIG.replacen("Members:", written, 1);
+            fileio::write_string(&path, &text).unwrap();
+            let handler = PermissionsHandler::load(&path).unwrap();
+            let role = handler.user_group("76561190000000001@steam");
+            assert_eq!(role.is_some(), read, "{written}");
+            let reported = handler
+                .warnings()
+                .iter()
+                .any(|w| w.starts_with("76561190000000001@"));
+            assert_eq!(reported, !read, "{written}");
+        }
+        for example in OLD_EXAMPLES {
+            let text = format!("#  - {example}: owner\n{DEFAULT_REMOTE_ADMIN_CONFIG}");
+            fileio::write_string(&path, &text).unwrap();
+            let handler = PermissionsHandler::load(&path).unwrap();
+            assert!(handler.warnings().is_empty(), "{:?}", handler.warnings());
+        }
     }
 
     #[test]

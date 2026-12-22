@@ -241,6 +241,13 @@ fn the_tool_gun_edits_the_map_and_never_fires() {
         .expect("the HUD's canvas");
     let canvas = &construct.1[..];
     assert!(contains(canvas, "SELECT") && contains(canvas, "DELETE"));
+    // Vertical percentages on the HUD need a canvas as tall as the screen.
+    let canvas = (-8..8)
+        .find(|&id| game.session.display_canvas_element_mut(id, id).is_some())
+        .expect("the canvas");
+    let root = game.session.display_canvas_element_mut(canvas, canvas);
+    let height = root.unwrap().size.height.value;
+    assert_eq!((height.value, height.unit), (100.0, 1));
 
     // Reload goes back from schematics to the last object; drop goes forward again.
     game.send(serial, &[reloader, 0]);

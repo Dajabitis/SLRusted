@@ -358,6 +358,14 @@ impl Session {
     /// `ToolGunHud`'s layout.
     fn build_screen(&mut self, server: &mut MirrorServer, now: f64) -> Option<Screen> {
         let canvas = self.display_canvas_create();
+        // The canvas itself has to fill the screen: without a height of its own, every vertical
+        // percentage below is a percentage of nothing.
+        let root = self.display_canvas_element_mut(canvas, canvas)?;
+        root.set_position_position(StyleEnum::value(1));
+        root.set_position_top(percent(0.0));
+        root.set_position_left(percent(0.0));
+        root.set_size_width(percent(100.0));
+        root.set_size_height(percent(100.0));
         let mut add = |parent: i32, text: bool, style: &dyn Fn(&mut Element)| {
             let id = if text {
                 self.display_canvas_add_text(server, now, canvas, parent, "")
@@ -372,14 +380,7 @@ impl Session {
         let (column, row) = (StyleEnum::value(0), StyleEnum::value(2));
         let (align_center, justify_center) = (StyleEnum::value(2), StyleEnum::value(1));
 
-        let screen = add(canvas, false, &|e| {
-            e.set_position_position(absolute);
-            e.set_position_top(percent(0.0));
-            e.set_position_left(percent(0.0));
-            e.set_size_width(percent(100.0));
-            e.set_size_height(percent(100.0));
-        })?;
-        let top = add(screen, false, &|e| {
+        let top = add(canvas, false, &|e| {
             e.set_position_position(absolute);
             e.set_position_top(percent(2.4));
             e.set_position_left(percent(0.0));
@@ -412,12 +413,13 @@ impl Session {
             e.set_border_left_width(StyleFloat::value(1.0));
             e.set_border_left_color(StyleColor::value([1.0, 1.0, 1.0, 0.09]));
         })?;
-        let card = add(screen, false, &|e| {
+        let card = add(canvas, false, &|e| {
             panel(e, [0.02, 0.03, 0.04, 0.93]);
             padding(e, 9.0, 13.0);
             e.set_position_position(absolute);
             e.set_position_left(percent(1.5));
-            e.set_position_top(percent(18.0));
+            // Below the client's noclip hints, which end at a fifth of the screen.
+            e.set_position_top(percent(22.0));
             e.set_size_min_width(pixels(220.0));
             e.set_size_max_width(percent(26.0));
         })?;
@@ -426,7 +428,7 @@ impl Session {
             label(e, 15.0, TEXT);
             e.set_spacing_margin_top(pixels(9.0));
         })?;
-        let bottom = add(screen, false, &|e| {
+        let bottom = add(canvas, false, &|e| {
             e.set_position_position(absolute);
             e.set_position_bottom(percent(1.2));
             e.set_position_left(percent(0.0));
