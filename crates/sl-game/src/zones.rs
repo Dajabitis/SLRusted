@@ -50,6 +50,8 @@ pub struct Rooms {
     cullable: Vec<bool>,
     /// `RoomIdentifier.Name` of every room by index.
     names: Vec<i32>,
+    /// `RoomIdentifier.Shape` of every room by index.
+    shapes: Vec<i32>,
     /// The spawned prefab key of every room by index (`SpawnedRoom::prefab`).
     prefabs: Vec<String>,
     /// The mapgen room key (`SpawnedRoom::room`): the key of the room's collider prefab.
@@ -92,6 +94,7 @@ impl Rooms {
             rotations: facility.rooms.iter().map(|r| r.rotation).collect(),
             cullable: facility.rooms.iter().map(|r| r.cullable).collect(),
             names: facility.rooms.iter().map(|r| r.name).collect(),
+            shapes: facility.rooms.iter().map(|r| r.shape).collect(),
             prefabs: facility.rooms.iter().map(|r| r.prefab.clone()).collect(),
             room_keys: facility.rooms.iter().map(|r| r.room.clone()).collect(),
             bounds: facility
@@ -157,6 +160,11 @@ impl Rooms {
     /// one on each linked room).
     pub fn room_cullable(&self, index: usize) -> bool {
         self.cullable.get(index).copied().unwrap_or(false)
+    }
+
+    /// `RoomIdentifier.Shape` of a room.
+    pub fn room_shape(&self, index: usize) -> Option<i32> {
+        self.shapes.get(index).copied()
     }
 
     /// The room root's world rotation (`Scp3114InitialRagdollSpawner` transforms its local

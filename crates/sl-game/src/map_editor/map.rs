@@ -1,0 +1,243 @@
+//! ProjectMER maps: `<name>.yml`, sections of named objects anchored to rooms.
+
+use super::values;
+use super::yaml::Yaml;
+use super::{Content, TEXT_SIZE, target};
+use crate::admin_toys::PlacedKind;
+use crate::geometry::Vec3;
+
+/// The sections this server spawns, in ProjectMER's spawn order.
+pub const SECTIONS: [&str; 9] = [
+    "primitives",
+    "lights",
+    "item_spawnpoints",
+    "capybaras",
+    "texts",
+    "interactables",
+    "shooting_targets",
+    "waypoints",
+    "schematics",
+];
+
+/// The section and default properties of an object type `mp create` accepts.
+pub const CREATABLE: [(&str, &str); 8] = [
+    ("Primitive", "primitives"),
+    ("Light", "lights"),
+    ("ItemSpawnpoint", "item_spawnpoints"),
+    ("Capybara", "capybaras"),
+    ("Text", "texts"),
+    ("Interactable", "interactables"),
+    ("ShootingTarget", "shooting_targets"),
+    ("Waypoint", "waypoints"),
+];
+
+/// Where an object goes in every room it matches.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Anchor {
+    /// `Zone_Shape_Name`.
+    pub room: String,
+    /// Which of the matching rooms, or negative for all of them.
+    pub index: i32,
+    pub position: Vec3,
+    pub rotation: Vec3,
+    pub scale: Vec3,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Body {
+    Object(Content),
+    /// Each of `count` pickups rolls `chance` and picks one of the weighted `items`.
+    Items {
+        items: Vec<(String, f32)>,
+        count: u32,
+        chance: f32,
+        radius: f32,
+        locked: bool,
+    },
+    Schematic(String),
+}
+
+/// More pickups than this from one spawnpoint is a typo, not a map.
+const MAX_ITEMS: u32 = 200;
+
+/// Reads one object of a section in [`SECTIONS`]. Missing properties take ProjectMER's
+/// defaults; unreadable ones are errors.
+pub fn object(section: &str, entry: &Yaml) -> Result<(Anchor, Body), String> {
+    let text = |key: &str| {
+        entry
+            .get(key)
+            .and_then(Yaml::text)
+            .filter(|text| !text.is_empty())
+    };
+    macro_rules! read {
+        ($key:expr, $parse:expr, $default:expr) => {
+            match text($key) {
+                Some(value) => $parse(value).ok_or_else(|| format!("bad {} \"{value}\"", $key))?,
+                None => $default,
+            }
+        };
+    }
+    let choice =
+        |names: &'static [(&'static str, i32)]| move |value: &str| values::enum_value(value, names);
+    let anchor = Anchor {
+        room: text("room").unwrap_or("Unknown").to_owned(),
+        index: read!("index", |v: &str| v.parse().ok(), -1),
+        position: read!("position", values::vector, [0.0; 3]),
+        rotation: read!("rotation", values::vector, [0.0; 3]),
+        scale: read!("scale", values::vector, [1.0; 3]),
+    };
+    let kind = match section {
+        "primitives" => PlacedKind::Primitive {
+            shape: read!("primitive_type", choice(values::PRIMITIVE_TYPES), 3),
+            color: read!("color", values::color, [1.0, 0.0, 0.0, 1.0]),
+            flags: read!("primitive_flags", values::primitive_flags, 3),
+        },
+        "lights" => PlacedKind::Light {
+            color: read!("color", values::color, [1.0; 4]),
+            intensity: read!("intensity", values::number, 1.0),
+            range: read!("range", values::number, 1.0),
+            shadow_type: read!("shadows", choice(values::LIGHT_SHADOWS), 1),
+            shadow_strength: read!("strength", values::number, 0.0),
+            light_type: read!("light_type", choice(values::LIGHT_TYPES), 2),
+            shape: read!("shape", choice(values::LIGHT_SHAPES), 0),
+            spot_angle: read!("spot_angle", values::number, 30.0),
+            inner_spot_angle: read!("inner_spot_angle", values::number, 0.0),
+        },
+        "texts" => {
+            let size = read!(
+                "display_size",
+                values::vector,
+                [TEXT_SIZE[0], TEXT_SIZE[1], 0.0]
+            );
+            PlacedKind::Text {
+                format: text("text").unwrap_or("Custom Text").to_owned(),
+                display_size: [size[0], size[1]],
+            }
+        }
+        "interactables" => PlacedKind::Interactable {
+            shape: read!("collider_shape", choice(values::COLLIDER_SHAPES), 0),
+            duration: read!("interaction_duration", values::number, 0.0),
+            locked: read!("is_locked", values::boolean, false),
+        },
+        "capybaras" => PlacedKind::Capybara { collisions: true },
+        "shooting_targets" => target(read!("target_type", choice(values::TARGET_TYPES), 1)),
+        "waypoints" => PlacedKind::Waypoint {
+            priority: 0.0,
+            visualize: true,
+        },
+        "item_spawnpoints" => {
+            let mut items = Vec::new();
+            for (item, weight) in entry.get("items").map(Yaml::entries).unwrap_or_default() {
+                let weight = weight
+                    .text()
+                    .and_then(values::number)
+                    .ok_or_else(|| format!("bad weight of {item}"))?;
+                if weight > 0.0 {
+                    items.push((item.clone(), weight));
+                }
+            }
+            if items.is_empty() {
+                items.push((text("item_type").unwrap_or("Lantern").to_owned(), 1.0));
+            }
+            let body = Body::Items {
+                items,
+                count: read!("number_of_items", |v: &str| v.parse().ok(), 1u32).min(MAX_ITEMS),
+                chance: read!("chance", values::number, 100.0),
+                radius: read!("spawn_radius", values::number, 0.0),
+                locked: !read!("can_be_picked_up", values::boolean, true),
+            };
+            return Ok((anchor, body));
+        }
+        "schematics" => {
+            let name = text("schematic_name").ok_or("no schematic_name")?;
+            return Ok((anchor, Body::Schematic(name.to_owned())));
+        }
+        other => return Err(format!("unsupported section {other}")),
+    };
+    Ok((anchor, Body::Object(Content::Toy(kind))))
+}
+
+/// The entry `mp create` adds to a map.
+pub fn new_entry(anchor: &Anchor, schematic: Option<&str>) -> Yaml {
+    let vector = |[x, y, z]: Vec3| {
+        let text = format!("({x:.3}, {y:.3}, {z:.3})");
+        Yaml::plain(text.replace("-0.000", "0.000"))
+    };
+    let mut entry = vec![
+        ("position".to_owned(), vector(anchor.position)),
+        ("rotation".to_owned(), vector(anchor.rotation)),
+        ("scale".to_owned(), vector(anchor.scale)),
+        ("room".to_owned(), Yaml::plain(&anchor.room)),
+        ("index".to_owned(), Yaml::plain(anchor.index.to_string())),
+    ];
+    if let Some(name) = schematic {
+        entry.insert(0, ("schematic_name".to_owned(), Yaml::string(name)));
+    }
+    Yaml::Map(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn objects_read_their_properties_and_defaults() {
+        let entry = Yaml::parse(
+            "primitive_type: Sphere\ncolor: '#00FF00'\nprimitive_flags: Visible\n\
+             position: (1.0, 2.0, 3.0)\nroom: LightContainment_Curve_Unnamed\nindex: 2\n",
+        )
+        .unwrap();
+        let (anchor, body) = object("primitives", &entry).unwrap();
+        assert_eq!(anchor.position, [1.0, 2.0, 3.0]);
+        assert_eq!((anchor.scale, anchor.index), ([1.0; 3], 2));
+        assert_eq!(
+            body,
+            Body::Object(Content::Toy(PlacedKind::Primitive {
+                shape: 0,
+                color: [0.0, 1.0, 0.0, 1.0],
+                flags: 2
+            }))
+        );
+        for (_, section) in CREATABLE {
+            assert!(SECTIONS.contains(&section));
+            object(section, &Yaml::default()).unwrap();
+        }
+        assert!(object("schematics", &Yaml::default()).is_err());
+        let bad = Yaml::parse("position: (1, x, 2)\n").unwrap();
+        assert!(object("texts", &bad).unwrap_err().contains("position"));
+    }
+
+    #[test]
+    fn item_spawnpoints_read_weights_and_locks() {
+        let entry = Yaml::parse(
+            "items:\n  Medkit: 3\n  Radio: 0\nnumber_of_items: 99999\ncan_be_picked_up: false\n",
+        )
+        .unwrap();
+        let (_, body) = object("item_spawnpoints", &entry).unwrap();
+        let Body::Items {
+            items,
+            count,
+            locked,
+            ..
+        } = body
+        else {
+            panic!("items")
+        };
+        assert_eq!(items, [("Medkit".to_owned(), 3.0)]);
+        assert_eq!((count, locked), (MAX_ITEMS, true));
+    }
+
+    #[test]
+    fn a_created_entry_reads_back() {
+        let anchor = Anchor {
+            room: "Surface_Undefined_Outside".into(),
+            index: 0,
+            position: [1.25, 0.0, -3.5],
+            rotation: [0.0, 90.0, 0.0],
+            scale: [1.0; 3],
+        };
+        let entry = new_entry(&anchor, Some("123"));
+        let read = object("schematics", &Yaml::parse(&entry.emit()).unwrap()).unwrap();
+        assert_eq!(read, (anchor, Body::Schematic("123".into())));
+    }
+}

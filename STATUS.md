@@ -210,6 +210,15 @@ or unported, none hidden:
   position, rotation and scale; 16 airlock door states differ, which the original randomises).
   Not yet confirmed in the original client.
 
+## Built-in map editor · 22 December 2026
+
+ProjectMER's formats and basic commands are ported ([guide](docs/MAP-EDITOR.md)). Checked with unit
+tests, real toy prefabs with collision, and a local release server with a protocol bot: a demo map
+and a 20,000-block schematic reached the client. Placing the 20,000 blocks took under 4 s with
+gameplay ticks averaging 5.6 ms; sending them took longer than 10 s to the debug-build bot. A
+raycast past 20,000 collidable blocks costs about 0.08 ms (nanoseconds without them), so very large
+collidable schematics will load the simulation. Not yet seen in the original client.
+
 ## Central Server auth against the installed 15.0 build · 22 December 2026
 
 Offline only: no request to the official Central Server was made. Source review of the

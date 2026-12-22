@@ -1,0 +1,351 @@
+//! ProjectMER schematics: `<name>.json`, a block hierarchy exported from Unity.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::transform::Transform;
+use super::values::{self, BAD_COLOR};
+use super::{Content, Placement};
+use crate::admin_toys::PlacedKind;
+use crate::geometry::Vec3;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+struct Vector {
+    #[serde(default)]
+    x: f32,
+    #[serde(default)]
+    y: f32,
+    #[serde(default)]
+    z: f32,
+}
+
+impl From<Vector> for Vec3 {
+    fn from(v: Vector) -> Self {
+        [v.x, v.y, v.z]
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Block {
+    object_id: i64,
+    #[serde(default)]
+    parent_id: i64,
+    #[serde(default)]
+    animator_name: Option<String>,
+    #[serde(default)]
+    position: Vector,
+    #[serde(default)]
+    rotation: Vector,
+    #[serde(default)]
+    scale: Vector,
+    block_type: i32,
+    #[serde(default)]
+    properties: Option<HashMap<String, Value>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Schematic {
+    root_object_id: i64,
+    blocks: Vec<Block>,
+}
+
+/// `BlockType`.
+mod block {
+    pub const EMPTY: i32 = 0;
+    pub const PRIMITIVE: i32 = 1;
+    pub const LIGHT: i32 = 2;
+    pub const PICKUP: i32 = 3;
+    pub const SCHEMATIC: i32 = 5;
+    pub const TEXT: i32 = 8;
+    pub const INTERACTABLE: i32 = 9;
+    pub const WAYPOINT: i32 = 10;
+    pub const SHOOTING_TARGET: i32 = 32;
+    pub const CAPYBARA: i32 = 34;
+
+    pub fn name(kind: i32) -> &'static str {
+        match kind {
+            4 => "Workstation",
+            5 => "Schematic",
+            6 => "Teleport",
+            7 => "Locker",
+            30 => "Door",
+            31 => "Camera",
+            33 => "PlayerSpawnPoint",
+            35 => "PlayerBlocker",
+            36 => "CullingParent",
+            37 => "MirrorPrefab",
+            38 => "Clutter",
+            39 => "Trigger",
+            40 => "AudioPlayer",
+            41 => "CullingZone",
+            42 => "Generator",
+            43 => "CameraTransfer",
+            44 => "TeslaGate",
+            _ => "unknown block",
+        }
+    }
+}
+
+/// A block's properties, whatever JSON type the exporter gave them.
+struct Properties<'a>(Option<&'a HashMap<String, Value>>);
+
+impl Properties<'_> {
+    fn text(&self, key: &str) -> Option<String> {
+        match self.0?.get(key)? {
+            Value::String(text) => Some(text.clone()),
+            Value::Null | Value::Array(_) | Value::Object(_) => None,
+            other => Some(other.to_string()),
+        }
+    }
+
+    fn number(&self, key: &str) -> Option<f32> {
+        values::number(&self.text(key)?)
+    }
+
+    fn boolean(&self, key: &str) -> Option<bool> {
+        values::boolean(&self.text(key)?)
+    }
+
+    fn choice(&self, key: &str, names: &[(&str, i32)]) -> Option<i32> {
+        values::enum_value(&self.text(key)?, names)
+    }
+
+    fn color(&self) -> [f32; 4] {
+        self.text("Color")
+            .and_then(|text| values::color(&text))
+            .unwrap_or(BAD_COLOR)
+    }
+}
+
+impl Schematic {
+    pub fn parse(json: &str) -> Result<Self, String> {
+        serde_json::from_str(json.strip_prefix('\u{feff}').unwrap_or(json))
+            .map_err(|e| e.to_string())
+    }
+
+    /// The blocks in world space under `root`. Blocks this server cannot make are counted in
+    /// `skipped`; their children still appear where they belong.
+    pub fn place(
+        &self,
+        root: Transform,
+        out: &mut Vec<Placement>,
+        skipped: &mut BTreeMap<&'static str, usize>,
+    ) {
+        let mut children: HashMap<i64, Vec<&Block>> = HashMap::new();
+        for block in &self.blocks {
+            children.entry(block.parent_id).or_default().push(block);
+        }
+        let mut placed = HashSet::from([self.root_object_id]);
+        let mut open = vec![(self.root_object_id, root)];
+        while let Some((id, parent)) = open.pop() {
+            for block in children.get(&id).into_iter().flatten() {
+                // A malformed file can repeat an id or loop back to an ancestor.
+                if !placed.insert(block.object_id) {
+                    continue;
+                }
+                let mut scale = Vec3::from(block.scale);
+                if block.block_type == block::EMPTY && scale == [0.0; 3] {
+                    scale = [1.0; 3];
+                }
+                let transform = parent.child(block.position.into(), block.rotation.into(), scale);
+                if block
+                    .animator_name
+                    .as_deref()
+                    .is_some_and(|n| !n.is_empty())
+                {
+                    *skipped.entry("animation").or_default() += 1;
+                }
+                match block.content() {
+                    Some(Some(content)) => {
+                        let properties = Properties(block.properties.as_ref());
+                        let is_static = properties.boolean("Static").unwrap_or(false);
+                        let smoothing = properties
+                            .number("MovementSmoothing")
+                            .map_or(super::SMOOTHING, |v| v.clamp(0.0, 255.0) as u8);
+                        out.push(Placement {
+                            content,
+                            position: transform.position,
+                            rotation: transform.rotation,
+                            // `WaypointToy.BoundsSize` is the block's own scale.
+                            scale: if block.block_type == block::WAYPOINT {
+                                scale
+                            } else {
+                                transform.lossy_scale()
+                            },
+                            smoothing: if is_static { 0 } else { smoothing },
+                            is_static,
+                        });
+                    }
+                    Some(None) => {}
+                    None => *skipped.entry(block::name(block.block_type)).or_default() += 1,
+                }
+                // A nested schematic's blocks are not spawned twice.
+                if block.block_type != block::SCHEMATIC {
+                    open.push((block.object_id, transform));
+                }
+            }
+        }
+    }
+}
+
+impl Block {
+    /// The object to spawn, `Some(None)` for a block that is only a transform, or `None` for a
+    /// block this server does not support.
+    fn content(&self) -> Option<Option<Content>> {
+        let p = Properties(self.properties.as_ref());
+        let kind = match self.block_type {
+            block::EMPTY => return Some(None),
+            block::PRIMITIVE => {
+                let flags = p
+                    .text("PrimitiveFlags")
+                    .and_then(|text| values::primitive_flags(&text))
+                    // Older exports mark a primitive without collision by a negative scale.
+                    .unwrap_or(if self.scale.x >= 0.0 { 3 } else { 2 });
+                if flags == 0 {
+                    return Some(None);
+                }
+                PlacedKind::Primitive {
+                    shape: p.choice("PrimitiveType", values::PRIMITIVE_TYPES)?,
+                    color: p.color(),
+                    flags,
+                }
+            }
+            block::LIGHT => {
+                let shadow_type = match p.boolean("Shadows") {
+                    Some(soft) => i32::from(soft) * 2,
+                    None => p.choice("ShadowType", values::LIGHT_SHADOWS).unwrap_or(0),
+                };
+                PlacedKind::Light {
+                    color: p.color(),
+                    intensity: p.number("Intensity").unwrap_or(1.0),
+                    range: p.number("Range").unwrap_or(1.0),
+                    shadow_type,
+                    shadow_strength: p.number("ShadowStrength").unwrap_or(0.0),
+                    light_type: p.choice("LightType", values::LIGHT_TYPES).unwrap_or(2),
+                    shape: p.choice("Shape", values::LIGHT_SHAPES).unwrap_or(0),
+                    spot_angle: p.number("SpotAngle").unwrap_or(30.0),
+                    inner_spot_angle: p.number("InnerSpotAngle").unwrap_or(0.0),
+                }
+            }
+            block::PICKUP => {
+                return Some(Some(Content::Pickup {
+                    item: p.text("ItemType")?,
+                    chance: p.number("Chance").unwrap_or(100.0),
+                    locked: p.0.is_some_and(|p| p.contains_key("Locked")),
+                }));
+            }
+            block::TEXT => {
+                let size = p.0.and_then(|p| p.get("DisplaySize"));
+                let axis = |key: &str| {
+                    size.and_then(|v| v.get(key)?.as_f64())
+                        .map(|v| v as f32 * 20.0)
+                };
+                let [x, y] = super::TEXT_SIZE;
+                PlacedKind::Text {
+                    format: p.text("Text").unwrap_or_default(),
+                    display_size: [axis("x").unwrap_or(x), axis("y").unwrap_or(y)],
+                }
+            }
+            block::INTERACTABLE => PlacedKind::Interactable {
+                shape: p.choice("Shape", values::COLLIDER_SHAPES).unwrap_or(0),
+                duration: p.number("InteractionDuration").unwrap_or(0.0),
+                locked: p.boolean("IsLocked").unwrap_or(false),
+            },
+            block::WAYPOINT => PlacedKind::Waypoint {
+                priority: p.number("Priority").unwrap_or(0.0),
+                visualize: false,
+            },
+            block::SHOOTING_TARGET => super::target(p.choice("TargetType", values::TARGET_TYPES)?),
+            block::CAPYBARA => PlacedKind::Capybara {
+                collisions: p.boolean("Collidable").unwrap_or(true),
+            },
+            _ => return None,
+        };
+        Some(Some(Content::Toy(kind)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const JSON: &str = r##"{
+        "RootObjectId": 100,
+        "Blocks": [
+            {"Name":"g","ObjectId":1,"ParentId":100,"Position":{"x":0,"y":1,"z":0},
+             "Rotation":{"x":0,"y":90,"z":0},"Scale":{"x":2,"y":2,"z":2},"BlockType":0},
+            {"Name":"cube","ObjectId":2,"ParentId":1,"Position":{"x":0,"y":0,"z":1},
+             "Rotation":{"x":0,"y":0,"z":0},"Scale":{"x":1,"y":1,"z":1},"BlockType":1,
+             "Properties":{"PrimitiveType":3,"Color":"510:0:0:1","PrimitiveFlags":2,"Static":true}},
+            {"Name":"old","ObjectId":3,"ParentId":100,"Scale":{"x":-1,"y":1,"z":1},"BlockType":1,
+             "Properties":{"PrimitiveType":"Quad","Color":"00FF00FF"}},
+            {"Name":"door","ObjectId":4,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":30,
+             "Properties":{}},
+            {"Name":"text","ObjectId":5,"ParentId":4,"Scale":{"x":1,"y":1,"z":1},"BlockType":8,
+             "Properties":{"Text":"hi","DisplaySize":{"x":10,"y":2.5}}},
+            {"Name":"item","ObjectId":6,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":3,
+             "Properties":{"ItemType":5,"Chance":50}},
+            {"Name":"loop","ObjectId":100,"ParentId":6,"BlockType":0}
+        ]
+    }"##;
+
+    #[test]
+    fn blocks_land_in_world_space_and_unsupported_ones_are_counted() {
+        let schematic = Schematic::parse(JSON).unwrap();
+        let root = Transform::new([10.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
+        let (mut out, mut skipped) = (Vec::new(), BTreeMap::new());
+        schematic.place(root, &mut out, &mut skipped);
+        assert_eq!(skipped, BTreeMap::from([("Door", 1)]));
+        assert_eq!(out.len(), 4);
+        let toy = |pick: fn(&PlacedKind) -> bool| {
+            out.iter()
+                .find(|p| matches!(&p.content, Content::Toy(k) if pick(k)))
+                .unwrap()
+        };
+        let cube = toy(|k| matches!(k, PlacedKind::Primitive { shape: 3, .. }));
+        // One unit along the turned parent's local Z, doubled by its scale.
+        for (a, b) in cube.position.iter().zip([12.0, 1.0, 0.0]) {
+            assert!((a - b).abs() < 1e-4, "{:?}", cube.position);
+        }
+        assert!(cube.is_static);
+        assert_eq!(
+            cube.content,
+            Content::Toy(PlacedKind::Primitive {
+                shape: 3,
+                color: [2.0, 0.0, 0.0, 1.0],
+                flags: 2
+            })
+        );
+        let quad = toy(|k| matches!(k, PlacedKind::Primitive { shape: 5, .. }));
+        assert_eq!(quad.scale, [-1.0, 1.0, 1.0]);
+        assert!(matches!(
+            quad.content,
+            Content::Toy(PlacedKind::Primitive { flags: 2, .. })
+        ));
+        assert_eq!(quad.smoothing, crate::map_editor::SMOOTHING);
+        let text = toy(|k| matches!(k, PlacedKind::Text { .. }));
+        assert_eq!(
+            text.content,
+            Content::Toy(PlacedKind::Text {
+                format: "hi".into(),
+                display_size: [200.0, 50.0]
+            })
+        );
+        assert!(out.iter().any(|p| p.content
+            == Content::Pickup {
+                item: "5".into(),
+                chance: 50.0,
+                locked: false
+            }));
+    }
+
+    #[test]
+    fn broken_json_is_an_error() {
+        assert!(Schematic::parse("{").is_err());
+        assert!(Schematic::parse("{\"Blocks\": 3}").is_err());
+    }
+}

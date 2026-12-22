@@ -288,6 +288,7 @@ mod hitreg;
 pub mod intercom;
 mod jailbird;
 pub mod landline;
+mod map_editor;
 mod marshmallow;
 mod microhid;
 mod movement;
@@ -901,6 +902,7 @@ pub struct Session {
     warhead_events: Vec<crate::warhead::Event>,
     /// The facility's rooms by grid cell, and each player's last known zone.
     pub(crate) rooms: crate::zones::Rooms,
+    map_editor: crate::map_editor::MapEditor,
     /// Per-player `MovementTracer` rings for backtracker bounds.
     backtrack_tracers: HashMap<ConnectionId, MovementTracerRing>,
     /// `AntiWallclipSubcontroller.Offset` per player (eased in the motor commit).
@@ -1160,6 +1162,7 @@ impl Session {
             warhead_panels: Default::default(),
             warhead_events: Vec::new(),
             rooms: crate::zones::Rooms::default(),
+            map_editor: Default::default(),
             backtrack_tracers: HashMap::new(),
             antiwallclip_offsets: HashMap::new(),
             connector_poses: Vec::new(),
@@ -1978,13 +1981,30 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Option<u32> {
+        self.plugin_spawn_pickup_with_lock(
+            item_type, position, rotation, false, world, server, now,
+        )
+    }
+
+    /// `plugin_spawn_pickup`, optionally with `PickupSyncInfo.Locked` set: nobody can take it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_spawn_pickup_with_lock(
+        &mut self,
+        item_type: i32,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        locked: bool,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u32> {
         let (_, weight) = self.searches.template(item_type)?;
         let pickup = sl_mapgen::pickups::SpawnedPickup {
             item_type,
             position,
             rotation,
             weight: *weight,
-            locked: false,
+            locked,
             source: sl_mapgen::pickups::PickupSource::Spawnpoint("SLForge".to_owned()),
             deferred: None,
         };
@@ -3913,6 +3933,46 @@ impl Session {
         self.admin_toys.spawn_plugin_primitive(
             spec,
             recipient,
+            self.physics.as_mut(),
+            world,
+            &mut self.waypoints,
+            server,
+            now,
+        )
+    }
+
+    /// Destroys toys placed by `spawn_placed_toys`; none of them are SCP-079 cameras.
+    pub fn destroy_placed_toys(
+        &mut self,
+        ids: &[u32],
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        for _ in ids {
+            self.lifecycle
+                .record(crate::resources::LifecycleEvent::ObjectDestroyed);
+        }
+        self.admin_toys.destroy_placed(
+            ids,
+            self.physics.as_mut(),
+            world,
+            &mut self.waypoints,
+            server,
+            now,
+        );
+    }
+
+    /// Places toys with their complete state (`AdminToys::spawn_placed`).
+    pub fn spawn_placed_toys(
+        &mut self,
+        toys: &[crate::admin_toys::PlacedToy],
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<Result<u32, crate::admin_toys::ToyError>> {
+        self.admin_toys.spawn_placed(
+            toys,
             self.physics.as_mut(),
             world,
             &mut self.waypoints,

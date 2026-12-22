@@ -1,5 +1,10 @@
 # Changelog
 
+## Built-in map editor · unpublished, 2026-12-22
+
+- Port of ProjectMER as a server feature: `mp list/load/unload/create/delete/save`, its schematic and map files, and round actions in `ProjectMER/config.yml`. Primitives, lights, texts, interactables, waypoints, capybaras, shooting targets, item spawnpoints and schematics are supported; see [Map editor](docs/MAP-EDITOR.md) for what is not.
+- Spawning any admin toy no longer copies the whole game schema (0.22 ms per toy; 128 toys now take about 0.6 ms). Many toys can be removed in one collision rebuild.
+
 ## Graceful shutdown · unpublished, 2026-12-22
 
 - Nested room objects (Class-D cell doors, elevator doors, breakable glass and every other room identity) now spawn with their local pose and scale under their room, like the original 15.0 server. 15.0's `StaticBaker` no longer reparents them, so the world pose sent before placed them outside the room (invisible on the client while the server still blocked the doorway). Checked against a spawn dump of the original dedicated server (seed 4242): position, rotation and scale of all 458 nested objects match.

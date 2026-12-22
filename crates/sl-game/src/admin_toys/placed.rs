@@ -1,0 +1,347 @@
+//! Toys placed by a plugin with an explicit pose and complete initial state, instead of the
+//! `spawntoy` arguments and the spawning admin's camera.
+
+use std::collections::HashSet;
+
+use serde_json::{Value, json};
+use sl_net::MirrorServer;
+use sl_net::world::World;
+use sl_physics::PhysicsWorld;
+use sl_physics::body_batch::{BodyEdit, MAX_BODY_EDITS};
+
+use super::{
+    AdminToys, COLLIDER_SHAPES, HOST_CONNECTION, MAX_BOUNDS, PRIMITIVE_TYPES, Pose, ToyError,
+    ToyKind, color_json, vec3_json,
+};
+use crate::geometry::Vec3;
+use crate::waypoints::Waypoints;
+
+/// What to place, with the SyncVars the toy starts with.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlacedKind {
+    Primitive {
+        /// `PrimitiveType` (Unity's enum value).
+        shape: i32,
+        /// Components above 1 are allowed: the client renders them as glow.
+        color: [f32; 4],
+        flags: u8,
+    },
+    Light {
+        color: [f32; 4],
+        intensity: f32,
+        range: f32,
+        /// `LightShadows`, `LightType` and `LightShape` (Unity's enum values).
+        shadow_type: i32,
+        shadow_strength: f32,
+        light_type: i32,
+        shape: i32,
+        spot_angle: f32,
+        inner_spot_angle: f32,
+    },
+    Text {
+        format: String,
+        display_size: [f32; 2],
+    },
+    Interactable {
+        /// `InvisibleInteractableToy.ColliderShape`.
+        shape: i32,
+        duration: f32,
+        locked: bool,
+    },
+    /// The toy's `scale` is `WaypointToy.BoundsSize`.
+    Waypoint {
+        priority: f32,
+        visualize: bool,
+    },
+    Capybara {
+        collisions: bool,
+    },
+    SportTarget,
+    DboyTarget,
+    BinaryTarget,
+}
+
+impl PlacedKind {
+    fn toy(&self) -> ToyKind {
+        match self {
+            Self::Primitive { .. } => ToyKind::PrimitiveObject,
+            Self::Light { .. } => ToyKind::LightSource,
+            Self::Text { .. } => ToyKind::Text,
+            Self::Interactable { .. } => ToyKind::InvisibleInteractable,
+            Self::Waypoint { .. } => ToyKind::Waypoint,
+            Self::Capybara { .. } => ToyKind::Capybara,
+            Self::SportTarget => ToyKind::SportTarget,
+            Self::DboyTarget => ToyKind::DboyTarget,
+            Self::BinaryTarget => ToyKind::BinaryTarget,
+        }
+    }
+
+    fn valid(&self) -> bool {
+        let finite = |v: &[f32]| v.iter().all(|v| v.is_finite());
+        match self {
+            Self::Primitive {
+                shape,
+                color,
+                flags,
+            } => (0..PRIMITIVE_TYPES.len() as i32).contains(shape) && finite(color) && *flags <= 3,
+            Self::Light {
+                color,
+                intensity,
+                range,
+                shadow_strength,
+                spot_angle,
+                inner_spot_angle,
+                ..
+            } => {
+                let numbers = [
+                    *intensity,
+                    *range,
+                    *shadow_strength,
+                    *spot_angle,
+                    *inner_spot_angle,
+                ];
+                finite(color) && finite(&numbers)
+            }
+            Self::Text {
+                format,
+                display_size,
+            } => format.len() <= mirror_proto::buffer::MAX_STRING_LENGTH && finite(display_size),
+            Self::Interactable {
+                shape, duration, ..
+            } => (0..COLLIDER_SHAPES.len() as i32).contains(shape) && duration.is_finite(),
+            Self::Waypoint { priority, .. } => priority.is_finite(),
+            Self::Capybara { .. } | Self::SportTarget | Self::DboyTarget | Self::BinaryTarget => {
+                true
+            }
+        }
+    }
+
+    fn sync_vars(&self) -> Vec<(&'static str, Value)> {
+        match self {
+            Self::Primitive {
+                shape,
+                color,
+                flags,
+            } => vec![
+                ("PrimitiveType", json!(shape)),
+                ("MaterialColor", color_json(*color)),
+                ("PrimitiveFlags", json!(flags)),
+            ],
+            Self::Light {
+                color,
+                intensity,
+                range,
+                shadow_type,
+                shadow_strength,
+                light_type,
+                shape,
+                spot_angle,
+                inner_spot_angle,
+            } => vec![
+                ("LightColor", color_json(*color)),
+                ("LightIntensity", json!(intensity)),
+                ("LightRange", json!(range)),
+                ("ShadowType", json!(shadow_type)),
+                ("ShadowStrength", json!(shadow_strength)),
+                ("LightType", json!(light_type)),
+                ("LightShape", json!(shape)),
+                ("SpotAngle", json!(spot_angle)),
+                ("InnerSpotAngle", json!(inner_spot_angle)),
+            ],
+            Self::Text {
+                format,
+                display_size: [x, y],
+            } => vec![
+                ("_textFormat", json!(format)),
+                ("_displaySize", json!({"x": x, "y": y})),
+            ],
+            Self::Interactable {
+                shape,
+                duration,
+                locked,
+            } => vec![
+                ("Shape", json!(shape)),
+                ("InteractionDuration", json!(duration)),
+                ("IsLocked", json!(locked)),
+            ],
+            Self::Waypoint {
+                priority,
+                visualize,
+            } => vec![
+                ("Priority", json!(priority)),
+                ("VisualizeBounds", json!(visualize)),
+            ],
+            Self::Capybara { collisions } => vec![("CollisionsEnabled", json!(collisions))],
+            Self::SportTarget | Self::DboyTarget | Self::BinaryTarget => Vec::new(),
+        }
+    }
+}
+
+/// A toy in world space, without a parent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedToy {
+    pub kind: PlacedKind,
+    pub position: Vec3,
+    /// A unit quaternion (x, y, z, w).
+    pub rotation: [f32; 4],
+    /// May be negative (mirrored) on any axis.
+    pub scale: Vec3,
+    /// `AdminToyBase.MovementSmoothing`.
+    pub smoothing: u8,
+    /// `AdminToyBase.IsStatic`.
+    pub is_static: bool,
+}
+
+impl PlacedToy {
+    pub fn valid(&self) -> bool {
+        self.position
+            .iter()
+            .chain(&self.scale)
+            .all(|v| v.is_finite() && v.abs() <= 100_000.0)
+            && self.rotation.iter().all(|v| v.is_finite())
+            && (self.rotation.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() <= 0.001
+            && self.kind.valid()
+    }
+
+    /// A zero axis is a legal Unity scale but has no invertible collider transform.
+    pub(super) fn spawn_scale(&self) -> Vec3 {
+        match self.kind {
+            PlacedKind::Waypoint { .. } => [1.0; 3],
+            _ => self.scale.map(|v| {
+                if v.abs() < 1e-4 {
+                    1e-4f32.copysign(v)
+                } else {
+                    v
+                }
+            }),
+        }
+    }
+
+    /// `WaypointToy.BoundsSize`, clamped as the vanilla command does.
+    pub(super) fn bounds(&self) -> Vec3 {
+        self.scale.map(|v| v.abs().min(MAX_BOUNDS))
+    }
+
+    /// Every SyncVar beyond the transform. They go out in the first spawn message, not as
+    /// later deltas.
+    pub(super) fn sync_vars(&self) -> Vec<(&'static str, Value)> {
+        let mut vars = self.kind.sync_vars();
+        vars.push(("MovementSmoothing", json!(self.smoothing)));
+        vars.push(("IsStatic", json!(self.is_static)));
+        if matches!(self.kind, PlacedKind::Waypoint { .. }) {
+            vars.push(("BoundsSize", vec3_json(self.bounds())));
+        }
+        vars
+    }
+}
+
+impl AdminToys {
+    /// Spawns toys in order; each result is the net id or why that toy was refused. Collision
+    /// bodies are attached together afterwards, so a large batch rebuilds the world once.
+    pub fn spawn_placed(
+        &mut self,
+        toys: &[PlacedToy],
+        physics: Option<&mut PhysicsWorld>,
+        world: &mut World,
+        waypoints: &mut Waypoints,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<Result<u32, ToyError>> {
+        let results: Vec<_> = toys
+            .iter()
+            .map(|toy| {
+                if !toy.valid() {
+                    return Err(ToyError::InvalidPlacement);
+                }
+                let pose = Pose {
+                    camera: toy.position,
+                    camera_rotation: toy.rotation,
+                    feet: toy.position,
+                    yaw: 0.0,
+                    fpc: false,
+                    room: [0; 3],
+                };
+                self.spawn_inner(
+                    toy.kind.toy(),
+                    HOST_CONNECTION,
+                    &[],
+                    pose,
+                    None,
+                    world,
+                    waypoints,
+                    server,
+                    now,
+                    None,
+                    Some(toy),
+                )
+            })
+            .collect();
+        if let Some(physics) = physics {
+            let ids: Vec<u32> = results
+                .iter()
+                .filter_map(|r| r.as_ref().ok().copied())
+                .collect();
+            self.attach_toy_bodies(&ids, physics, world);
+        }
+        results
+    }
+
+    /// Destroys many toys at once. One at a time, each removal would rebuild the collision
+    /// world and scan every other toy for children.
+    pub fn destroy_placed(
+        &mut self,
+        ids: &[u32],
+        physics: Option<&mut PhysicsWorld>,
+        world: &mut World,
+        waypoints: &mut Waypoints,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let ids: HashSet<u32> = ids
+            .iter()
+            .copied()
+            .filter(|id| self.toys.contains_key(id))
+            .collect();
+        if let Some(physics) = physics {
+            let mut bodies: Vec<u32> = ids
+                .iter()
+                .copied()
+                .filter(|id| self.toys[id].body)
+                .collect();
+            bodies.sort_unstable();
+            for chunk in bodies.chunks(MAX_BODY_EDITS) {
+                let edits = chunk.iter().copied().map(BodyEdit::Destroy).collect();
+                if physics.apply_body_batch(edits).is_err() {
+                    for &id in chunk {
+                        physics.remove_body(id);
+                    }
+                }
+            }
+        }
+        // Children outlive their parent, as in `destroy`.
+        let orphans: Vec<u32> = self
+            .toys
+            .iter()
+            .filter(|(id, toy)| ids.contains(&toy.parent) && !ids.contains(id))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in orphans {
+            self.set_parent(id, 0, world, waypoints, None, server, now);
+        }
+        let abandoned: Vec<_> = self
+            .searches
+            .iter()
+            .filter(|(_, search)| ids.contains(&search.target))
+            .map(|(&conn, _)| conn)
+            .collect();
+        for conn in abandoned {
+            self.cancel(conn, world, server, now);
+        }
+        for id in ids {
+            if let Some(waypoint) = self.toys.remove(&id).and_then(|toy| toy.waypoint) {
+                waypoints.remove_toy_waypoint(waypoint);
+            }
+            world.destroy(server, id, now);
+        }
+    }
+}

@@ -1,5 +1,14 @@
 # Original-client acceptance
 
+## Built-in map editor · pending (22 December 2026)
+
+1. `mp create Primitive` while looking at a floor, then `mp create <schematic>`: both appear there;
+   colours, lights, text and mirrored parts look as in Unity; collidable blocks are solid without
+   rubber-banding, others are walk-through.
+2. `mp save test`, restart the round, `mp load test`: everything returns to the same places,
+   including objects in turned rooms.
+3. A player who joins late sees the same map. `mp unload` clears it for everyone.
+
 ## Alpha 5 PB1 · follow-up to 604e4f70 (17 December 2026)
 
 The owner reported 26 PASS, 2 FAIL and 4 SKIP; the private archive is

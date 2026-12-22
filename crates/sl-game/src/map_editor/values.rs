@@ -1,0 +1,147 @@
+//! Property conversions shared by schematics (JSON) and maps (YAML).
+
+use crate::geometry::Vec3;
+
+pub const PRIMITIVE_TYPES: &[(&str, i32)] = &[
+    ("Sphere", 0),
+    ("Capsule", 1),
+    ("Cylinder", 2),
+    ("Cube", 3),
+    ("Plane", 4),
+    ("Quad", 5),
+];
+pub const COLLIDER_SHAPES: &[(&str, i32)] = &[("Box", 0), ("Sphere", 1), ("Capsule", 2)];
+pub const LIGHT_SHADOWS: &[(&str, i32)] = &[("None", 0), ("Hard", 1), ("Soft", 2)];
+pub const LIGHT_TYPES: &[(&str, i32)] = &[
+    ("Spot", 0),
+    ("Directional", 1),
+    ("Point", 2),
+    ("Area", 3),
+    ("Rectangle", 3),
+    ("Disc", 4),
+    ("Pyramid", 5),
+    ("Box", 6),
+    ("Tube", 7),
+];
+pub const LIGHT_SHAPES: &[(&str, i32)] = &[("Cone", 0), ("Pyramid", 1), ("Box", 2)];
+/// ProjectMER's `TargetType`.
+pub const TARGET_TYPES: &[(&str, i32)] = &[("Sport", 0), ("ClassD", 1), ("Binary", 2)];
+
+/// `Color.magenta * 3`, what ProjectMER shows for an unreadable color.
+pub const BAD_COLOR: [f32; 4] = [3.0, 0.0, 3.0, 3.0];
+
+/// `Enum.Parse` ignoring case, or the number itself.
+pub fn enum_value(text: &str, names: &[(&str, i32)]) -> Option<i32> {
+    let text = text.trim();
+    if let Ok(value) = text.parse::<i32>() {
+        return names.iter().any(|(_, v)| *v == value).then_some(value);
+    }
+    names
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(text))
+        .map(|(_, v)| *v)
+}
+
+/// `PrimitiveFlags`: a number or a comma-separated list of names.
+pub fn primitive_flags(text: &str) -> Option<u8> {
+    if let Ok(value) = text.trim().parse::<u8>() {
+        return (value <= 3).then_some(value);
+    }
+    text.split(',').try_fold(0, |flags, name| {
+        Some(flags | enum_value(name, &[("None", 0), ("Collidable", 1), ("Visible", 2)])? as u8)
+    })
+}
+
+pub fn number(text: &str) -> Option<f32> {
+    text.trim().parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+pub fn boolean(text: &str) -> Option<bool> {
+    match text.trim() {
+        t if t.eq_ignore_ascii_case("true") => Some(true),
+        t if t.eq_ignore_ascii_case("false") => Some(false),
+        t => t.parse::<f32>().ok().map(|v| v != 0.0),
+    }
+}
+
+/// `(x, y, z)`, as `Vector3.ToString` writes it.
+pub fn vector(text: &str) -> Option<Vec3> {
+    let text = text.trim().trim_start_matches('(').trim_end_matches(')');
+    let mut parts = text.split(',').map(number);
+    let v = [parts.next()??, parts.next()??, parts.next()??];
+    Some(v)
+}
+
+/// `GetColorFromString`: `r:g:b:a` with the first three out of 255 (above that glows), or hex
+/// with or without `#`.
+pub fn color(text: &str) -> Option<[f32; 4]> {
+    let text = text.trim();
+    let parts: Vec<&str> = text.split(':').collect();
+    if parts.len() >= 4 {
+        let part = |i: usize| number(&parts[i].replace(',', "."));
+        return Some([
+            part(0)? / 255.0,
+            part(1)? / 255.0,
+            part(2)? / 255.0,
+            part(3)?,
+        ]);
+    }
+    if text.starts_with('#') {
+        return crate::admin_toys::parse_html_color(text);
+    }
+    if text.len() == 8
+        && let Some(color) = crate::admin_toys::parse_html_color(&format!("#{text}"))
+    {
+        return Some(color);
+    }
+    named_color(text)
+}
+
+/// The color names `ColorUtility.TryParseHtmlString` knows.
+fn named_color(text: &str) -> Option<[f32; 4]> {
+    let hex = match text.to_ascii_lowercase().as_str() {
+        "red" => "#ff0000",
+        "cyan" | "aqua" => "#00ffff",
+        "blue" => "#0000ff",
+        "darkblue" => "#0000a0",
+        "lightblue" => "#add8e6",
+        "purple" => "#800080",
+        "yellow" => "#ffff00",
+        "lime" => "#00ff00",
+        "fuchsia" | "magenta" => "#ff00ff",
+        "white" => "#ffffff",
+        "silver" => "#c0c0c0",
+        "grey" => "#808080",
+        "black" => "#000000",
+        "orange" => "#ffa500",
+        "brown" => "#a52a2a",
+        "maroon" => "#800000",
+        "green" => "#008000",
+        "olive" => "#808000",
+        "navy" => "#000080",
+        "teal" => "#008080",
+        _ => return None,
+    };
+    crate::admin_toys::parse_html_color(hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_vectors_and_flags() {
+        assert_eq!(color("#ff000080").unwrap()[3], 128.0 / 255.0);
+        assert_eq!(color("FF0000FF"), Some([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(color("510:0:255:0.5"), Some([2.0, 0.0, 1.0, 0.5]));
+        assert_eq!(color("white"), Some([1.0; 4]));
+        assert_eq!(color("nope"), None);
+        assert_eq!(vector("(1.5, -2, 3)"), Some([1.5, -2.0, 3.0]));
+        assert_eq!(vector("(1, 2)"), None);
+        assert_eq!(vector("(1, NaN, 2)"), None);
+        assert_eq!(primitive_flags("Collidable, Visible"), Some(3));
+        assert_eq!(primitive_flags("2"), Some(2));
+        assert_eq!(primitive_flags("9"), None);
+        assert_eq!(enum_value("quad", PRIMITIVE_TYPES), Some(5));
+    }
+}

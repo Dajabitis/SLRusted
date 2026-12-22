@@ -44,6 +44,7 @@ pub mod landline;
 pub mod locker_curves;
 pub mod lockers;
 pub mod map;
+pub mod map_editor;
 pub mod marshmallow;
 pub mod medicines;
 pub mod melee;

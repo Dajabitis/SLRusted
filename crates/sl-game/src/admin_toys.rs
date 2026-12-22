@@ -28,6 +28,8 @@ use crate::roles::PlayerRole;
 use crate::waypoints::Waypoints;
 
 mod physics_batch;
+mod placed;
+pub use placed::{PlacedKind, PlacedToy};
 pub use physics_batch::{PhysicsBatchError, PhysicsColliderEdit};
 mod private_point_light;
 pub use private_point_light::PointLightSpec;
@@ -55,6 +57,8 @@ const SMOOTHING_MULTIPLIER: f32 = 0.3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToyError {
+    #[error("invalid toy placement")]
+    InvalidPlacement,
     #[error("private visual rejected by recipient or capacity policy")]
     PrivateVisualRejected,
     #[error("no extracted prefab for {0}")]
@@ -581,8 +585,8 @@ impl AdminToys {
         Some(self.templates.get(&toy.kind)?.command.as_str())
     }
 
-    fn schema(&self) -> &Schema {
-        self.schema.as_deref().expect("admin toys have a schema")
+    fn schema(&self) -> &Arc<Schema> {
+        self.schema.as_ref().expect("admin toys have a schema")
     }
 
     /// `Instantiate` + `OnSpawned`.
@@ -600,7 +604,7 @@ impl AdminToys {
         now: f64,
     ) -> Result<u32, ToyError> {
         self.spawn_inner(
-            kind, admin, args, pose, physics, world, waypoints, server, now, None,
+            kind, admin, args, pose, physics, world, waypoints, server, now, None, None,
         )
     }
 
@@ -639,6 +643,7 @@ impl AdminToys {
             server,
             now,
             Some((spec, recipient)),
+            None,
         )
         .ok()
     }
@@ -728,6 +733,7 @@ impl AdminToys {
         server: &mut MirrorServer,
         now: f64,
         plugin: Option<(PluginPrimitive, Option<ConnectionId>)>,
+        placed: Option<&PlacedToy>,
     ) -> Result<u32, ToyError> {
         let Some(template) = self.templates.get(&kind).cloned() else {
             return Err(ToyError::MissingPrefab(kind.prefab().to_owned()));
@@ -799,6 +805,9 @@ impl AdminToys {
         let (position, rotation) = if let Some((spec, _)) = plugin {
             toy_scale = spec.scale;
             (spec.position, spec.rotation)
+        } else if let Some(toy) = placed {
+            toy_scale = toy.spawn_scale();
+            (toy.position, toy.rotation)
         } else {
             (position, rotation)
         };
@@ -932,7 +941,11 @@ impl AdminToys {
                         .min(MAX_BOUNDS)
                         .abs()
                 });
-                let priority = parse_number(args.get(4).copied()).unwrap_or(0.0);
+                let size = placed.map_or(size, PlacedToy::bounds);
+                let priority = match placed.map(|toy| &toy.kind) {
+                    Some(PlacedKind::Waypoint { priority, .. }) => *priority,
+                    _ => parse_number(args.get(4).copied()).unwrap_or(0.0),
+                };
                 let visualize = args.get(5).copied().and_then(parse_bool).unwrap_or(false);
                 waypoint_priority = priority;
                 waypoint_size = size;
@@ -1055,6 +1068,33 @@ impl AdminToys {
             }
             ToyKind::LightSource | ToyKind::Speaker => {}
         }
+        if let Some(toy) = placed {
+            for (name, value) in toy.sync_vars() {
+                set_var(
+                    &schema,
+                    &template.template,
+                    &mut object,
+                    kind.script(),
+                    name,
+                    value,
+                )?;
+            }
+            match toy.kind {
+                PlacedKind::Primitive { shape, flags, .. } => {
+                    primitive = Some(Primitive { kind: shape, flags });
+                }
+                PlacedKind::Interactable {
+                    shape,
+                    duration,
+                    locked,
+                } => {
+                    searchable = Some(Searchable { duration, locked });
+                    searchable_shape = shape;
+                }
+                PlacedKind::Capybara { collisions } => capybara_collisions = collisions,
+                _ => {}
+            }
+        }
         object.components[template.component]
             .state_mut()
             .initial_tail = tail;
@@ -1075,8 +1115,8 @@ impl AdminToys {
             position,
             rotation,
             scale: toy_scale,
-            smoothing: 0,
-            is_static: false,
+            smoothing: placed.map_or(0, |toy| toy.smoothing),
+            is_static: placed.is_some_and(|toy| toy.is_static),
             parent: 0,
             waypoint,
             waypoint_priority,
@@ -2795,7 +2835,7 @@ fn parse_flags(text: &str) -> Option<u8> {
 
 /// `ColorUtility.TryParseHtmlString` for the `#RGB`, `#RGBA`, `#RRGGBB` and `#RRGGBBAA`
 /// forms; named colours are not ported.
-fn parse_html_color(text: &str) -> Option<[f32; 4]> {
+pub fn parse_html_color(text: &str) -> Option<[f32; 4]> {
     let hex = text.trim().strip_prefix('#')?;
     let digit = |c: char| c.to_digit(16).map(|d| d as f32 / 15.0);
     let byte = |a: char, b: char| {

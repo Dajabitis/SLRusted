@@ -9,6 +9,7 @@
 pub mod dummies;
 pub mod facility;
 pub mod gameplay;
+pub mod map_editor;
 pub mod players;
 pub mod shared;
 pub mod toys;
@@ -163,6 +164,8 @@ pub const REMOTE_ADMIN: &[&str] = &[
     "Console.RoundRestartCommand",
     "GiftCommand",
     "TeleportTreeCommand",
+    // SLRusted's own commands, after the game's.
+    "SLRusted.MapEditorCommand",
 ];
 
 /// `GameConsoleCommandHandler.LoadGeneratedCommands` order.
@@ -216,6 +219,7 @@ pub const GAME_CONSOLE: &[&str] = &[
     "SLRusted.TeleportCommand",
     "SLRusted.DecontaminationTimeCommand",
     "SLRusted.RoleTraceCommand",
+    "SLRusted.MapEditorCommand",
 ];
 
 /// `ClientCommandHandler.LoadGeneratedCommands` order.
@@ -251,6 +255,7 @@ pub fn all() -> Vec<Entry> {
     out.extend(gameplay::commands());
     out.extend(facility::commands());
     out.extend(toys::commands());
+    out.extend(map_editor::commands());
     out
 }
 
