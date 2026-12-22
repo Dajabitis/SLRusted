@@ -27,3 +27,4 @@ AppData/
 
 # Local release archives (tools/release/package.py).
 /dist/
+.idea/
