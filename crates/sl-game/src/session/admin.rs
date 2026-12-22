@@ -1340,8 +1340,9 @@ impl Session {
         } else if effect == crate::effects::Effect::Hypothermia {
             self.force_cold(conn, intensity, duration);
         } else {
-            self.effects
-                .set_state(conn, effect, intensity, duration, now, players, world);
+            self.set_stock_effect_with_room_visuals(
+                conn, effect, intensity, duration, false, now, players, world,
+            );
         }
         self.drain_effect_changes(server, players);
     }

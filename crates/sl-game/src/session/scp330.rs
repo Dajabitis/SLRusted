@@ -549,11 +549,12 @@ impl Session {
                 world,
             ),
             // `HauntedCandyWhite`: 25 s of `WhiteCandy`, additive duration.
-            Candy::White => self.effects.extend_state(
+            Candy::White => self.set_stock_effect_with_room_visuals(
                 conn,
                 Effect::WhiteCandy,
                 1,
                 25.0,
+                true,
                 simulation_now,
                 players,
                 world,

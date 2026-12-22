@@ -1232,6 +1232,155 @@ fn halloween_orange_white_and_gray_candies_enable_their_holiday_effects() {
 }
 
 #[test]
+#[ignore = "requires verified extracted PB2 special-items data via SLRUSTED_TEST_DATA"]
+fn pb2_white_candy_flickers_live_room_once_per_activation() {
+    use mirror_proto::component::{ComponentState, SyncVars};
+    use sl_game::zones::{Rooms, zone};
+    use sl_mapgen::{Facility, SpawnedRoom};
+    use sl_proto::{ObjectTemplate, templates::BehaviourTemplate};
+
+    let mut s = setup_with_holiday(sl_game::seasonal::holiday::HALLOWEEN)
+        .expect("verified special-items data required");
+    const ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+    let facility = Facility {
+        rooms: (0..2)
+            .map(|i| SpawnedRoom {
+                room: format!("Fixture{i}"),
+                prefab: format!("Fixture{i}"),
+                name: i,
+                shape: 0,
+                zone: zone::LIGHT_CONTAINMENT,
+                position: [15.0 * i as f32, 0.0, 0.0],
+                rotation: ROTATION,
+                world_bounds: None,
+                cullable: false,
+                not_aligned_with_grid: false,
+                additional_preculling_points: Vec::new(),
+                duplicate_id: 0,
+                coords: None,
+                identities: Vec::new(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    s.session.set_rooms(Rooms::new(&facility));
+    let mut register_light = |room: usize, protected: bool| {
+        let template = ObjectTemplate {
+            scene_id: 0,
+            asset_id: 1,
+            server_only: false,
+            object: "RoomLights".into(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: ROTATION,
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: vec![BehaviourTemplate {
+                script: "RoomLightController".into(),
+                path: "RoomLights".into(),
+                enabled: true,
+                state: ComponentState::new(SyncVars::new(vec![1], vec![vec![1]]), 0),
+                custom_serialize: None,
+                unset: Vec::new(),
+                sync_vars: vec![("LightsEnabled".into(), "System.Boolean".into())],
+                effects: Vec::new(),
+                settings: [(
+                    "<PreventBlackouts>k__BackingField".into(),
+                    serde_json::json!(protected),
+                )]
+                .into(),
+                door: None,
+                blast: None,
+                elevator: None,
+                airlock: None,
+                decontamination: Vec::new(),
+            }],
+        };
+        let id = s
+            .world
+            .spawn(&mut s.server, instantiate(&template), None, 0.0);
+        s.session.register_facility_object(
+            id,
+            &template,
+            facility.rooms[room].position,
+            ROTATION,
+            Some(room),
+            &mut s.world,
+        );
+        id
+    };
+    let normal = register_light(0, false);
+    let protected = register_light(0, true);
+    let neighbor = register_light(1, false);
+    assert!(s.session.teleport(1, [0.0; 3], &mut s.server, 0.0));
+    assert_eq!(s.session.current_room(1), Some(0));
+
+    eat_at(&mut s, Candy::White, 6.6);
+    assert_eq!(s.session.effect_intensity(1, "WhiteCandy"), 1);
+    assert!(!s.session.room_lights_enabled(normal, &s.world));
+    assert!(s.session.room_lights_enabled(protected, &s.world));
+    assert!(s.session.room_lights_enabled(neighbor, &s.world));
+    assert!(s.session.teleport(1, [15.0, 0.0, 0.0], &mut s.server, 6.61));
+    assert_eq!(s.session.current_room(1), Some(1));
+    s.step(6.65);
+    assert!(s.session.room_lights_enabled(normal, &s.world));
+    assert!(s.session.room_lights_enabled(neighbor, &s.world));
+
+    eat_at(&mut s, Candy::White, 14.6);
+    assert_eq!(s.session.effect_intensity(1, "WhiteCandy"), 1);
+    assert!(s.session.room_lights_enabled(neighbor, &s.world));
+    assert!(s.session.plugin_set_effect(
+        1,
+        "WhiteCandy",
+        0,
+        0.0,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        14.6,
+    ));
+    assert!(s.session.plugin_set_effect(
+        1,
+        "WhiteCandy",
+        1,
+        25.0,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        14.6,
+    ));
+    assert_eq!(s.session.effect_intensity(1, "WhiteCandy"), 1);
+    assert!(!s.session.room_lights_enabled(neighbor, &s.world));
+    assert!(s.session.room_lights_enabled(normal, &s.world));
+    assert!(s.session.room_lights_enabled(protected, &s.world));
+    s.step(14.61);
+    assert!(!s.session.room_lights_enabled(neighbor, &s.world));
+    assert!(
+        s.session
+            .enable_effect(1, "WhiteCandy", 25.0, &s.players, &mut s.world)
+    );
+    s.step(14.625);
+    assert!(s.session.room_lights_enabled(neighbor, &s.world));
+
+    assert!(s.session.set_effect_state_for_test(
+        1,
+        "CustomPlayerEffects.WhiteCandy",
+        0,
+        0.0,
+        14.625,
+        &s.players,
+        &mut s.world,
+    ));
+    assert_eq!(s.session.blackout(Some(1), 5.0, &mut s.world), 1);
+    assert!(
+        s.session
+            .enable_effect(1, "WhiteCandy", 25.0, &s.players, &mut s.world)
+    );
+    s.step(14.66);
+    assert!(!s.session.room_lights_enabled(neighbor, &s.world));
+}
+
+#[test]
 fn halloween_orange_candy_blinds_enemies_that_look_at_the_eater() {
     let Some(mut s) = setup_with_holiday(sl_game::seasonal::holiday::HALLOWEEN) else {
         return;

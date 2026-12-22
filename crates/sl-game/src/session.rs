@@ -2102,8 +2102,9 @@ impl Session {
         let Some(effect) = Status::from_script(script) else {
             return false;
         };
-        self.effects
-            .set_state(conn, effect, intensity, duration, now, players, world);
+        self.set_stock_effect_with_room_visuals(
+            conn, effect, intensity, duration, false, now, players, world,
+        );
         true
     }
 
@@ -2943,9 +2944,59 @@ impl Session {
         let Some(effect) = crate::effects::by_name(name) else {
             return false;
         };
-        self.effects
-            .enable(conn, effect, duration, self.simulation_now, players, world);
+        self.set_stock_effect_with_room_visuals(
+            conn,
+            effect,
+            1,
+            duration,
+            false,
+            self.simulation_now,
+            players,
+            world,
+        );
         true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_stock_effect_with_room_visuals(
+        &mut self,
+        conn: ConnectionId,
+        effect: Status,
+        intensity: u8,
+        duration: f32,
+        add_duration: bool,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) {
+        let room = if effect == Status::WhiteCandy
+            && intensity != 0
+            && self.effects.intensity(conn, effect) == 0
+            && players
+                .get(conn)
+                .is_some_and(|p| world.get(p.net_id).is_some())
+            && self
+                .roles
+                .get(&conn)
+                .is_some_and(|r| crate::roles::is_fpc(r.role))
+        {
+            self.current_room(conn)
+        } else {
+            None
+        };
+        if add_duration {
+            self.effects
+                .extend_state(conn, effect, intensity, duration, now, players, world);
+        } else {
+            self.effects
+                .set_state(conn, effect, intensity, duration, now, players, world);
+        }
+        if let Some(room) = room
+            && self.effects.intensity(conn, effect) > 0
+        {
+            self.facility
+                .flicker_room_lights(&self.schema, world, room, 0.02, None);
+        }
     }
 
     pub fn on_player_added(&mut self, conn: ConnectionId) {
