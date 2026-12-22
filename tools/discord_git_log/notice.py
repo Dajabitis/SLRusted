@@ -337,14 +337,14 @@ def _diagnostic_get(url):
 
 
 def destination_diagnostic(secret, expected_id, get=_diagnostic_get):
-    """Boolean-only URL/target observations; no URL/token or response output."""
+    """Read-only metadata check; disclose ID only for the exact authorized guild/channel/name."""
     report = {"secret_present": isinstance(secret, str) and bool(secret),
               "https": False, "hostname_discord_com": False, "hostname_legacy_discordapp_com": False,
               "authority_exact_discord_com": False, "canonical_path": False, "expected_id_valid": False,
               "path_id_matches": False, "no_query": False, "no_fragment": False,
               "no_whitespace": False, "get_attempted": False, "http_status_class": "unavailable",
               "response_object": False, "response_id_matches": False,
-              "response_channel_matches": False, "response_name_matches": False}
+              "response_channel_matches": False, "response_guild_matches": False, "response_name_matches": False}
     try:
         report["expected_id_valid"] = isinstance(expected_id, str) and bool(SNOWFLAKE.fullmatch(expected_id))
         if not report["secret_present"]:
@@ -360,8 +360,10 @@ def destination_diagnostic(secret, expected_id, get=_diagnostic_get):
         match = WEBHOOK.fullmatch(u.path)
         report["canonical_path"] = match is not None
         report["path_id_matches"] = bool(match and report["expected_id_valid"] and match.group(1) == expected_id)
+        # Read-only verification of the canonical existing secret, not the stale configured ID.
         # No legacy-domain GET, redirect, alternate target or fallback.
-        url = _webhook_url(secret, expected_id)
+        path_id = match.group(1) if match else ""
+        url = _webhook_url(secret, path_id)
         if not url or not report["no_query"] or not report["no_fragment"] or not report["no_whitespace"]:
             return report
         report["get_attempted"] = True
@@ -369,9 +371,13 @@ def destination_diagnostic(secret, expected_id, get=_diagnostic_get):
         if type(status) is int and 100 <= status <= 599:
             report["http_status_class"] = str(status // 100) + "xx"
         if status == 200 and isinstance(target, dict):
-            report.update(response_object=True, response_id_matches=target.get("id") == expected_id,
+            report.update(response_object=True, response_id_matches=target.get("id") == path_id,
                           response_channel_matches=target.get("channel_id") == CHANNEL_ID,
+                          response_guild_matches=target.get("guild_id") == "1584946664811008014",
                           response_name_matches=target.get("name") == "SLRusted GitHub")
+            if all(report[key] for key in ("response_id_matches", "response_channel_matches",
+                                           "response_guild_matches", "response_name_matches")):
+                report["verified_webhook_id"] = path_id
     except Exception:
         pass
     return report

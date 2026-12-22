@@ -34,3 +34,8 @@ Official limits and contracts: https://docs.github.com/en/rest/actions/workflow-
 ## Temporary destination diagnostic (V11)
 
 The V10 fixed test was denied before POST because the destination preflight did not confirm the expected target. This remains a consumed attempt. With both publication gates disabled, the owner may set DISCORD_GIT_LOG_DIAGNOSTIC_ENABLED=true and dispatch mode diagnostic once on main. The separate job uses the same existing secret only to inspect shape in memory, then at most one GET to the exact authorized discord.com endpoint and matching nonsecret ID (no fallback, no redirects, no legacy-domain GET). It emits only booleans and status class; no URL/token, actual target values, response or body. No POST or call to delivery. Clear the diagnostic flag immediately after observation and remove the temporary diagnostic mode. Never retry either prior fixed test.
+
+
+## Temporary exact target verification (V12)
+
+V11 observed a canonical Discord.com secret whose path ID differs from the configured nonsecret ID; no GET or POST occurred. In the separately authorized diagnostic only, V12 permits one read-only GET to the canonical endpoint represented by the existing secret, independent of the stale expected ID. It emits the nonsecret path ID only if the response confirms that exact ID, guild 1584946664811008014, channel 1584971561897828557 and name SLRusted GitHub. All mismatches/errors emit only booleans and status class, never actual ID/URL/token/body. No fallback or automatic correction; owner reviews result before changing any variable. The real delivery guard still requires configured ID and is unchanged. No live retry.

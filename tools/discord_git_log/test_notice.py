@@ -160,23 +160,25 @@ class NoticeTests(unittest.TestCase):
                            ("GITHUB_RUN_ATTEMPT", "2")):
             invalid = dict(env, **{key: value})
             self.assertFalse(notice.diagnostic_admitted(invalid, event))
-        target = {"id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID, "name": "SLRusted GitHub",
-                  "token": "fake-secret-response"}
+        target = {"id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID, "guild_id": "1584946664811008014",
+                  "name": "SLRusted GitHub", "token": "fake-secret-response"}
         get = Mock(return_value=(200, target))
         report = notice.destination_diagnostic(FAKE_WEBHOOK, WEBHOOK_ID, get)
         self.assertTrue(report["get_attempted"])
         self.assertTrue(report["response_name_matches"])
         self.assertTrue(report["response_channel_matches"])
         self.assertTrue(report["response_id_matches"])
+        self.assertTrue(report["response_guild_matches"])
+        self.assertEqual(report["verified_webhook_id"], WEBHOOK_ID)
         self.assertEqual(report["http_status_class"], "2xx")
         get.assert_called_once_with(FAKE_WEBHOOK)
         self.assertNotIn("fake-secret-response", json.dumps(report))
         self.assertNotIn(FAKE_WEBHOOK, json.dumps(report))
 
-    def test_destination_diagnostic_refuses_other_origin_or_id(self):
+    def test_destination_diagnostic_refuses_other_origin_or_noncanonical_shape(self):
         for url in ("", FAKE_WEBHOOK.replace("discord.com", "discordapp.com"),
                     FAKE_WEBHOOK.replace("discord.com", "other.invalid"),
-                    FAKE_WEBHOOK.replace(WEBHOOK_ID, MESSAGE_ID), FAKE_WEBHOOK + "?thread_id=1",
+                    FAKE_WEBHOOK + "?thread_id=1",
                     FAKE_WEBHOOK + "#", FAKE_WEBHOOK + "\n"):
             get = Mock()
             report = notice.destination_diagnostic(url, WEBHOOK_ID, get)
@@ -193,6 +195,24 @@ class NoticeTests(unittest.TestCase):
         self.assertFalse(report["response_name_matches"])
         self.assertFalse(report["response_channel_matches"])
         self.assertFalse(report["response_id_matches"])
+
+    def test_destination_diagnostic_stale_expected_id_and_exact_target_binding(self):
+        target = {"id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID,
+                  "guild_id": "1584946664811008014", "name": "SLRusted GitHub"}
+        get = Mock(return_value=(200, target))
+        report = notice.destination_diagnostic(FAKE_WEBHOOK, MESSAGE_ID, get)
+        self.assertFalse(report["path_id_matches"])
+        self.assertTrue(report["get_attempted"])
+        self.assertEqual(report["verified_webhook_id"], WEBHOOK_ID)
+        get.assert_called_once_with(FAKE_WEBHOOK)
+        for key in ("id", "channel_id", "guild_id", "name"):
+            report = notice.destination_diagnostic(FAKE_WEBHOOK, MESSAGE_ID,
+                       Mock(return_value=(200, {**target, key: "wrong"})))
+            self.assertNotIn("verified_webhook_id", report)
+            self.assertNotIn(WEBHOOK_ID, json.dumps(report))
+        report = notice.destination_diagnostic(FAKE_WEBHOOK, MESSAGE_ID, Mock(return_value=(404, None)))
+        self.assertNotIn("verified_webhook_id", report)
+        self.assertEqual(report["http_status_class"], "4xx")
 
     def test_unique_push_history_and_prior_attempt(self):
         env, event = inputs(); request = self.approved()
