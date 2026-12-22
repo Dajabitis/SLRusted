@@ -150,6 +150,50 @@ class NoticeTests(unittest.TestCase):
         event["inputs"]["message"] = "unapproved"
         self.assertIsNone(notice.manual_request(env, event, TODAY))
 
+    def test_destination_diagnostic_admission_and_get_only(self):
+        env, event = inputs("workflow_dispatch")
+        env.update(DISCORD_GIT_LOG_TEST_ENABLED="false", DISCORD_GIT_LOG_DIAGNOSTIC_ENABLED="true")
+        event["inputs"] = {"mode": "diagnostic"}
+        self.assertTrue(notice.diagnostic_admitted(env, event))
+        for key, value in (("GITHUB_ACTOR_ID", "999"), ("DISCORD_GIT_LOG_ENABLED", "true"),
+                           ("DISCORD_GIT_LOG_TEST_ENABLED", "true"), ("DISCORD_GIT_LOG_DIAGNOSTIC_ENABLED", ""),
+                           ("GITHUB_RUN_ATTEMPT", "2")):
+            invalid = dict(env, **{key: value})
+            self.assertFalse(notice.diagnostic_admitted(invalid, event))
+        target = {"id": WEBHOOK_ID, "channel_id": notice.CHANNEL_ID, "name": "SLRusted GitHub",
+                  "token": "fake-secret-response"}
+        get = Mock(return_value=(200, target))
+        report = notice.destination_diagnostic(FAKE_WEBHOOK, WEBHOOK_ID, get)
+        self.assertTrue(report["get_attempted"])
+        self.assertTrue(report["response_name_matches"])
+        self.assertTrue(report["response_channel_matches"])
+        self.assertTrue(report["response_id_matches"])
+        self.assertEqual(report["http_status_class"], "2xx")
+        get.assert_called_once_with(FAKE_WEBHOOK)
+        self.assertNotIn("fake-secret-response", json.dumps(report))
+        self.assertNotIn(FAKE_WEBHOOK, json.dumps(report))
+
+    def test_destination_diagnostic_refuses_other_origin_or_id(self):
+        for url in ("", FAKE_WEBHOOK.replace("discord.com", "discordapp.com"),
+                    FAKE_WEBHOOK.replace("discord.com", "other.invalid"),
+                    FAKE_WEBHOOK.replace(WEBHOOK_ID, MESSAGE_ID), FAKE_WEBHOOK + "?thread_id=1",
+                    FAKE_WEBHOOK + "#", FAKE_WEBHOOK + "\n"):
+            get = Mock()
+            report = notice.destination_diagnostic(url, WEBHOOK_ID, get)
+            self.assertFalse(report["get_attempted"])
+            get.assert_not_called()
+        report = notice.destination_diagnostic(FAKE_WEBHOOK.replace("discord.com", "discordapp.com"), WEBHOOK_ID)
+        self.assertTrue(report["hostname_legacy_discordapp_com"])
+        self.assertFalse(report["hostname_discord_com"])
+        report = notice.destination_diagnostic(FAKE_WEBHOOK, WEBHOOK_ID, Mock(return_value=(401, None)))
+        self.assertEqual(report["http_status_class"], "4xx")
+        self.assertFalse(report["response_object"])
+        report = notice.destination_diagnostic(FAKE_WEBHOOK, WEBHOOK_ID, Mock(return_value=(200, {"name":"wrong"})))
+        self.assertTrue(report["response_object"])
+        self.assertFalse(report["response_name_matches"])
+        self.assertFalse(report["response_channel_matches"])
+        self.assertFalse(report["response_id_matches"])
+
     def test_unique_push_history_and_prior_attempt(self):
         env, event = inputs(); request = self.approved()
         get, rows, current = history_mock("push")

@@ -1,5 +1,5 @@
 name: Discord development log
-run-name: ${{ github.event_name == 'push' && 'main-push' || inputs.mode == 'live-test' && 'live-test-v10' || 'dry-run' }}
+run-name: ${{ github.event_name == 'push' && 'main-push' || inputs.mode == 'live-test' && 'live-test-v10' || inputs.mode == 'diagnostic' && 'destination-diagnostic' || 'dry-run' }}
 
 on:
   push:
@@ -11,7 +11,7 @@ on:
         required: true
         default: dry-run
         type: choice
-        options: [dry-run, live-test]
+        options: [dry-run, live-test, diagnostic]
 
 permissions: {}
 
@@ -27,6 +27,23 @@ jobs:
           persist-credentials: false
       - run: python3 -B tools/discord_git_log/test_notice.py
       - run: python3 -B tools/discord_git_log/notice.py dry-run
+
+  destination-diagnostic:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.mode == 'diagnostic' && github.event.repository.owner.type == 'User' && github.actor_id == format('{0}', github.event.repository.owner.id) && vars.DISCORD_GIT_LOG_DIAGNOSTIC_ENABLED == 'true' && vars.DISCORD_GIT_LOG_ENABLED != 'true' && vars.DISCORD_GIT_LOG_TEST_ENABLED != 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          DISCORD_GIT_LOG_DIAGNOSTIC_ENABLED: ${{ vars.DISCORD_GIT_LOG_DIAGNOSTIC_ENABLED }}
+          DISCORD_GIT_LOG_ENABLED: ${{ vars.DISCORD_GIT_LOG_ENABLED }}
+          DISCORD_GIT_LOG_TEST_ENABLED: ${{ vars.DISCORD_GIT_LOG_TEST_ENABLED }}
+          DISCORD_GIT_LOG_WEBHOOK_ID: ${{ vars.DISCORD_GIT_LOG_WEBHOOK_ID }}
+          DISCORD_GIT_LOG_WEBHOOK: ${{ secrets.DISCORD_GIT_LOG_WEBHOOK }}
+        run: python3 -B tools/discord_git_log/notice.py destination-diagnostic
 
   push-notice:
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && vars.DISCORD_GIT_LOG_ENABLED == 'true' && vars.DISCORD_GIT_LOG_TEST_ENABLED != 'true' }}

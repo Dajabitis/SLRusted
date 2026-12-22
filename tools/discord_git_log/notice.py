@@ -316,6 +316,80 @@ def target_matches(request, secret, get=_get_webhook):
         return False
 
 
+def _diagnostic_get(url):
+    """GET-only private observation, never return or print an error body."""
+    try:
+        req = urllib.request.Request(url, method="GET", headers={"User-Agent": "SLRusted-GitLog/1"})
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=10) as response:
+            data = response.read(MAX_REPLY + 1)
+            if response.status != 200 or len(data) > MAX_REPLY:
+                return response.status, None
+            try:
+                return response.status, _parse(data.decode("utf-8"))
+            except (ValueError, UnicodeError):
+                return response.status, None
+    except urllib.error.HTTPError as error:
+        status = error.code
+        error.close()
+        return status, None
+    except (OSError, ValueError):
+        return None, None
+
+
+def destination_diagnostic(secret, expected_id, get=_diagnostic_get):
+    """Boolean-only URL/target observations; no URL/token or response output."""
+    report = {"secret_present": isinstance(secret, str) and bool(secret),
+              "https": False, "hostname_discord_com": False, "hostname_legacy_discordapp_com": False,
+              "authority_exact_discord_com": False, "canonical_path": False, "expected_id_valid": False,
+              "path_id_matches": False, "no_query": False, "no_fragment": False,
+              "no_whitespace": False, "get_attempted": False, "http_status_class": "unavailable",
+              "response_object": False, "response_id_matches": False,
+              "response_channel_matches": False, "response_name_matches": False}
+    try:
+        report["expected_id_valid"] = isinstance(expected_id, str) and bool(SNOWFLAKE.fullmatch(expected_id))
+        if not report["secret_present"]:
+            return report
+        u = urllib.parse.urlsplit(secret)
+        report.update(https=u.scheme == "https",
+                      hostname_discord_com=u.hostname == "discord.com",
+                      hostname_legacy_discordapp_com=u.hostname == "discordapp.com",
+                      authority_exact_discord_com=u.netloc == "discord.com",
+                      no_query="?" not in secret and not u.query,
+                      no_fragment="#" not in secret and not u.fragment,
+                      no_whitespace=not any(ch.isspace() or ord(ch) < 33 for ch in secret))
+        match = WEBHOOK.fullmatch(u.path)
+        report["canonical_path"] = match is not None
+        report["path_id_matches"] = bool(match and report["expected_id_valid"] and match.group(1) == expected_id)
+        # No legacy-domain GET, redirect, alternate target or fallback.
+        url = _webhook_url(secret, expected_id)
+        if not url or not report["no_query"] or not report["no_fragment"] or not report["no_whitespace"]:
+            return report
+        report["get_attempted"] = True
+        status, target = get(url.removesuffix("?wait=true"))
+        if type(status) is int and 100 <= status <= 599:
+            report["http_status_class"] = str(status // 100) + "xx"
+        if status == 200 and isinstance(target, dict):
+            report.update(response_object=True, response_id_matches=target.get("id") == expected_id,
+                          response_channel_matches=target.get("channel_id") == CHANNEL_ID,
+                          response_name_matches=target.get("name") == "SLRusted GitHub")
+    except Exception:
+        pass
+    return report
+
+
+def diagnostic_admitted(env, event):
+    try:
+        owner = event["repository"]["owner"]
+        return (_main_context(env, event, "workflow_dispatch") and owner.get("type") == "User"
+                and str(owner["id"]) == env.get("GITHUB_ACTOR_ID")
+                and event["inputs"] == {"mode": "diagnostic"}
+                and env.get("DISCORD_GIT_LOG_DIAGNOSTIC_ENABLED") == "true"
+                and env.get("DISCORD_GIT_LOG_ENABLED", "").casefold() != "true"
+                and env.get("DISCORD_GIT_LOG_TEST_ENABLED", "").casefold() != "true")
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
 def _post(url, body):
     """Read bounded success response only for validation; never log it or a URL."""
     try:
@@ -403,7 +477,7 @@ def synthetic():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("push-notice", "manual-test", "dry-run"))
+    parser.add_argument("mode", choices=("push-notice", "manual-test", "dry-run", "destination-diagnostic"))
     args = parser.parse_args()
     if args.mode == "dry-run":
         print(json.dumps(synthetic(), ensure_ascii=True))
@@ -411,6 +485,14 @@ def main():
     try:
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
             event = _parse(file.read())
+        if args.mode == "destination-diagnostic":
+            if not diagnostic_admitted(os.environ, event):
+                print("Destination diagnostic not admitted.")
+                return 1
+            report = destination_diagnostic(os.environ.get("DISCORD_GIT_LOG_WEBHOOK", ""),
+                                            os.environ.get("DISCORD_GIT_LOG_WEBHOOK_ID", ""))
+            print(json.dumps(report, sort_keys=True))
+            return 0
         today = dt.datetime.now(dt.timezone.utc).date()
         request = (push_request(os.environ, event, today) if args.mode == "push-notice"
                    else manual_request(os.environ, event, today))

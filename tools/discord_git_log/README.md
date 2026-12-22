@@ -29,3 +29,8 @@ Discord sends one embed, no mentions (allowed_mentions.parse=[]), exact expected
 python -B tools/discord_git_log/test_notice.py; python -B tools/discord_git_log/notice.py dry-run. Tests are fully synthetic and use mocked network transport; actual GitHub/Discord behavior is verified only by an authorized separate workflow run. Deploy only the four reviewed files from the verified default main; no gameplay source publication.
 
 Official limits and contracts: https://docs.github.com/en/rest/actions/workflow-runs ; https://docs.github.com/en/webhooks/webhook-events-and-payloads#push ; https://discord.com/safety/using-webhooks-and-embeds .
+
+
+## Temporary destination diagnostic (V11)
+
+The V10 fixed test was denied before POST because the destination preflight did not confirm the expected target. This remains a consumed attempt. With both publication gates disabled, the owner may set DISCORD_GIT_LOG_DIAGNOSTIC_ENABLED=true and dispatch mode diagnostic once on main. The separate job uses the same existing secret only to inspect shape in memory, then at most one GET to the exact authorized discord.com endpoint and matching nonsecret ID (no fallback, no redirects, no legacy-domain GET). It emits only booleans and status class; no URL/token, actual target values, response or body. No POST or call to delivery. Clear the diagnostic flag immediately after observation and remove the temporary diagnostic mode. Never retry either prior fixed test.
