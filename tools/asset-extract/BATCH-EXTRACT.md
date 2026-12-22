@@ -23,6 +23,19 @@ of extractor source prevents fallback to another checkout's data. Geometry/colli
 local-identity residual chain stay HOLD until their exact reviewed input bindings are registered.
 No arbitrary type discovery, full schema generation or sensitive contracts are added.
 
+The previously reviewed PB2 geometry extraction can be adopted without launching a producer:
+
+```powershell
+python tools/asset-extract/batch_extract.py adopt-geometry --reference D:\SCP-References\15.0-PB2 --geometry D:\PrivatePB2\geometry-only-retry1 --output D:\PrivatePB2\geometry-adoption.json
+```
+
+This explicit adoption hashes the full current reference closure, verifies the exact prior receipt
+and its seven named files (including the narrow schema and four world files), and writes a new
+private provenance receipt. The approved historical extractor revision remains recorded; no claim
+is made that the current producer has reproduced it. The original directory is never altered or
+copied into a runtime data root. Fresh collider extraction is still HOLD; adoption is scoped only
+and `complete_runtime` is false. Use the existing verified geometry files for ordinary fixtures.
+
 A cache key includes the complete sealed reference inventory and verified leaf hashes, exact version
 evidence, source/tool dependencies, stage policy and prerequisite digest. Because Unity asset
 references cross files, this adapter uses the entire manifest when narrower closure is not proven.

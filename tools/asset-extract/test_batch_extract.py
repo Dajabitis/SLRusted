@@ -140,6 +140,47 @@ class BatchTests(unittest.TestCase):
                 self.assertIsNone(receipt["exit_code"])
                 self.assertFalse((cache / self.stage.mode / key_for(inputs)).exists())
 
+    def test_geometry_adoption_checks_exact_receipt_members_and_bytes(self):
+        from batch_extract import GEOMETRY_FILES, verify_geometry
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            rows = []
+            for name in GEOMETRY_FILES:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(name.encode())
+                rows.append({"path": "D:/old/" + name, "size": path.stat().st_size,
+                             "sha256": digest(path)})
+            receipt = {"scope": "geometry-only; not shipping dataset", "exitcode": 0,
+                       "extractorGit": "test", "extractorSha256": "test",
+                       "schemaSha256": digest(root / "schema/schema.json"), "files": rows}
+            receipt_path = root / "receipt.json"
+            receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+            with patch("batch_extract.GEOMETRY_RECEIPT_PIN", digest(receipt_path)):
+                first = verify_geometry(root)
+                self.assertEqual(first, verify_geometry(root))
+                extra = root / "unexpected.json"
+                extra.write_bytes(b"{}")
+                with self.assertRaises(ValueError):
+                    verify_geometry(root)
+                extra.unlink()
+                member = root / "world/mapgen.json"
+                member.write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    verify_geometry(root)
+                member.write_bytes(b"world/mapgen.json")
+                receipt_path.write_text("{}", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    verify_geometry(root)
+            receipt_path.write_text(json.dumps({**receipt, "exitcode": 1}), encoding="utf-8")
+            with patch("batch_extract.GEOMETRY_RECEIPT_PIN", digest(receipt_path)):
+                with self.assertRaises(ValueError):
+                    verify_geometry(root)
+            receipt_path.write_text(json.dumps({**receipt, "files": rows[:-1]}), encoding="utf-8")
+            with patch("batch_extract.GEOMETRY_RECEIPT_PIN", digest(receipt_path)):
+                with self.assertRaises(ValueError):
+                    verify_geometry(root)
+
     def test_duplicate_keys_and_invalid_numbers(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "data.json"

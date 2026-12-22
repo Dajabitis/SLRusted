@@ -452,6 +452,58 @@ def run(args) -> int:
     return 0 if all(row["status"] in ("complete_scoped", "reused") for row in results) else 1
 
 
+GEOMETRY_RECEIPT_PIN = "59d6791bde13f66b8ccd79594ff30bc948bab9ffff37c1ca5af854ce420c7116"
+GEOMETRY_FILES = (
+    "extract.stderr.txt", "extract.stdout.txt", "schema/schema.json",
+    "world/chopper.json", "world/colliders.json", "world/elevators.json", "world/mapgen.json",
+)
+
+
+def verify_geometry(directory: Path) -> dict:
+    files = file_tree(directory)
+    if set(files) != {*GEOMETRY_FILES, "receipt.json"}:
+        raise ValueError("geometry receipt directory members differ")
+    if digest(files["receipt.json"]) != GEOMETRY_RECEIPT_PIN:
+        raise ValueError("unqualified historical geometry receipt")
+    receipt = read_json(files["receipt.json"])
+    if receipt["scope"] != "geometry-only; not shipping dataset" or receipt["exitcode"] != 0:
+        raise ValueError("historical geometry extraction was not successful")
+    approved = {}
+    for row in receipt["files"]:
+        original = row["path"].replace("\\", "/")
+        matches = [name for name in GEOMETRY_FILES if original.endswith("/" + name)]
+        if len(matches) != 1 or matches[0] in approved:
+            raise ValueError("unexpected or duplicate historical geometry member")
+        name = matches[0]
+        actual = files[name]
+        pin = row["sha256"].lower()
+        if actual.stat().st_size != row["size"] or digest(actual) != pin:
+            raise ValueError(f"historical geometry member mismatch: {name}")
+        approved[name] = pin
+    if set(approved) != set(GEOMETRY_FILES) or approved["schema/schema.json"] != receipt["schemaSha256"].lower():
+        raise ValueError("incomplete historical geometry input binding")
+    return {"receipt_sha256": GEOMETRY_RECEIPT_PIN, "extractor_git": receipt["extractorGit"],
+            "extractor_sha256": receipt["extractorSha256"].lower(),
+            "schema_sha256": receipt["schemaSha256"].lower(), "files": approved}
+
+
+def adopt_geometry(args) -> int:
+    reference, geometry, output = map(full_path, (args.reference, args.geometry, args.output))
+    checkout = Path(__file__).resolve().parents[2]
+    plain(output.parent)
+    if any(output == root or root in output.parents for root in (reference, geometry, checkout)):
+        raise ValueError("write adoption receipt outside reference, geometry and source checkout")
+    closure = verify_reference(reference)
+    binding = verify_geometry(geometry)
+    inputs = {"policy": POLICY, "reference": closure, "geometry": binding}
+    # This is an adoption of independently reviewed bytes, not a new extractor invocation.
+    # Keep the original data path explicit; never copy it into a stock runtime tree.
+    write_receipt(output, {"stage": "colliders", "status": "adopted_scoped",
+                           "complete_runtime": False, "key": key_for(inputs),
+                           "inputs": inputs, "geometry_root": str(geometry)})
+    return 0
+
+
 def compare_records(stage: Stage, before, after) -> dict:
     left, right = indexed(stage, before), indexed(stage, after)
     result = {"added": [], "removed": [], "changed": [], "unchanged": [], "ambiguous": []}
@@ -503,6 +555,9 @@ def main() -> int:
     run_parser.add_argument("--ordinary-metadata", type=Path)
     run_parser.add_argument("--stage", choices=(*STAGES, *HOLD), action="append", required=True)
     run_parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
+    adopt_parser = commands.add_parser("adopt-geometry")
+    for name in ("reference", "geometry", "output"):
+        adopt_parser.add_argument("--" + name, type=Path, required=True)
     compare_parser = commands.add_parser("compare")
     compare_parser.add_argument("--stage", choices=STAGES, required=True)
     compare_parser.add_argument("--reference", type=Path, required=True)
@@ -511,7 +566,11 @@ def main() -> int:
         compare_parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     try:
-        return run(args) if args.command == "run" else compare(args)
+        if args.command == "run":
+            return run(args)
+        if args.command == "adopt-geometry":
+            return adopt_geometry(args)
+        return compare(args)
     except (ValueError, OSError, KeyError, TypeError, ImportError) as error:
         print(f"extraction held: {error}", file=sys.stderr)
         return 1
