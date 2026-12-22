@@ -1,5 +1,6 @@
 //! Installed SDK gameplay and custom-item regressions against Greenfield.
 use super::*;
+use sl_plugin_api::PluginCommandQuery;
 
 #[test]
 #[ignore = "run slforge/tests/run-gameplay.ps1 with the .NET 8 nethost"]
@@ -121,16 +122,14 @@ fn managed_gameplay_round_trip() {
         connection_id: None,
         player_incarnation: 0,
         permissions: u64::MAX,
-        permission_query: false,
+        permission_query: true,
         handled: false,
         response: None,
     };
-    server.plugin_events().dispatch(&mut attempt);
-    assert!(
-        attempt.handled,
-        "managed plugin command did not claim the attempt"
-    );
-    assert_eq!(attempt.response.as_deref(), Some("hello world"));
+    let PluginCommandQuery::Sticky(claim) = server.plugin_events().query_plugin_command(&mut attempt) else {
+        panic!("managed plugin command did not claim the attempt");
+    };
+    assert_eq!(claim.execute().unwrap(), "hello world");
     // After unload the generation's registrations are gone: same attempt is unclaimed.
     operator!("slforge unload roundtrip");
     let mut after_unload = sl_plugin_api::PluginCommandAttempt {
@@ -140,15 +139,11 @@ fn managed_gameplay_round_trip() {
         connection_id: None,
         player_incarnation: 0,
         permissions: u64::MAX,
-        permission_query: false,
+        permission_query: true,
         handled: false,
         response: None,
     };
-    server.plugin_events().dispatch(&mut after_unload);
-    assert!(
-        !after_unload.handled,
-        "unloaded plugin still claimed a command"
-    );
+    assert!(matches!(server.plugin_events().query_plugin_command(&mut after_unload), PluginCommandQuery::NoClaim));
     runtime.shutdown();
 }
 
@@ -409,12 +404,14 @@ fn managed_custom_items_round_trip() {
             connection_id: None,
             player_incarnation: 0,
             permissions: u64::MAX,
-            permission_query: false,
+            permission_query: true,
             handled: false,
             response: None,
         };
-        server.plugin_events().dispatch(&mut attempt);
-        assert!(attempt.handled, "ci-step command claimed");
+        let PluginCommandQuery::Sticky(claim) = server.plugin_events().query_plugin_command(&mut attempt) else {
+            panic!("ci-step command not claimed");
+        };
+        claim.execute().unwrap();
     };
     // Phase 1 (plugin): transfer verified, player 2 killed (B drops).
     let p2_pos = session.role(2).unwrap().position;

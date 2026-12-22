@@ -8,7 +8,6 @@ settings = """
 [slforge]
 enabled = true
 mode = "managed-only"
-managed_backend = "@BACKEND@"
 host = "@HOST@"
 nethost = "@NETHOST@"
 plugins = "@PLUGINS@"

@@ -123,8 +123,8 @@ fn installed_before_role_change_preserves_real_veto_flags_and_death() {
             expected.push(format!("before;{PLAYER};{};{};{before_incarnation};{before_role};{target};255;direct;{native_veto}",
                 actor.net_id, actor.player_id));
             if target == role::SCIENTIST {
-                expected.push("resolve;try;HostNotConfigured".into());
-                expected.push("resolve;get;HostNotConfigured".into());
+                expected.push("resolve;try;ContextRejected".into());
+                expected.push("resolve;get;ContextRejected".into());
             }
             expected.push(format!("after;{role};{flags};{cancelled}"));
         }

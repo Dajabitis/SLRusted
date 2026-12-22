@@ -9,8 +9,7 @@ import subprocess
 import sys
 
 CASE = "slforge::tests::public_api::greenfield_healed_boot::committed_heal_reaches_only_interested_generations_until_stop"
-PROBE = "ManagedArchitectureTrace.HealedProbes.dll"
-PROBE_SHA = "e047914358c8c733a3f0a71da48d533a23af18689b3eb3ac7f53f9c838d2bbf3"
+PROBE = "FixturePlugin.dll"
 
 
 def run_case(args, image, count, subscriptions):
@@ -24,7 +23,7 @@ def run_case(args, image, count, subscriptions):
         folder.mkdir()
         (folder / PROBE).write_bytes(image)
         manifest = {"id": plugin_id, "apiVersion": 2, "entryAssembly": PROBE,
-                    "entryType": "TraceProbe" if i < subscriptions else "IdleProbe"}
+                    "entryType": "HealedOwnerWitness" if i < subscriptions else "IdleHealedOwnerWitness"}
         (folder / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
     env = dict(os.environ, SLFORGE_PUBLIC_API_FIXTURE=str(run), SLRUSTED_TEST_DATA=str(args.data),
                SLFORGE_NETHOST=str(args.nethost), SLFORGE_GAMEPLAY_HOST=str(args.host),
@@ -53,10 +52,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ["test-bin", "host", "nethost", "data", "probe", "output"]:
         parser.add_argument("--" + key, type=lambda s: Path(s).resolve(), required=True)
+    parser.add_argument("--probe-sha256", required=True)
     args = parser.parse_args()
     image = args.probe.read_bytes()
-    if args.probe.name != PROBE or hashlib.sha256(image).hexdigest() != PROBE_SHA:
-        raise ValueError("Expected the pinned, unchanged shared Healed probe DLL")
+    if args.probe.name != PROBE or hashlib.sha256(image).hexdigest() != args.probe_sha256.lower():
+        raise ValueError("Expected the pinned Healed witness DLL from the current SDK build")
     for path in [args.test_bin, args.host, args.nethost, args.data / "schema" / "schema.json"]:
         if not path.is_file():
             raise FileNotFoundError(path)

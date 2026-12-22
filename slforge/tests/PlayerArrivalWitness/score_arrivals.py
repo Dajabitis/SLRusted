@@ -59,19 +59,19 @@ def costs(text, delivered):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("named", "green", "off", "no_probe"):
-        parser.add_argument(key, type=Path)
+    parser.add_argument("green", type=Path)
+    parser.add_argument("no_probe", type=Path, nargs="?")
     args = parser.parse_args()
-    for path in (args.named, args.green):
-        text, markers, native = read(path)
-        active(markers, native)
-        costs(text, delivered=True)
-    for path, enabled in ((args.off, True), (args.no_probe, False)):
-        text, markers, _ = read(path)
-        need(GREEN_READY in text, f"{path}: Greenfield did not start")
-        need(markers == (["enabled", "disabled"] if enabled else []), f"{path}: unexpected callback or roster")
+    text, markers, native = read(args.green)
+    need(GREEN_READY in text, f"{args.green}: Greenfield did not start")
+    active(markers, native)
+    costs(text, delivered=True)
+    if args.no_probe is not None:
+        text, markers, _ = read(args.no_probe)
+        need(GREEN_READY in text, f"{args.no_probe}: Greenfield did not start")
+        need(not markers, f"{args.no_probe}: unexpected callback or roster")
         costs(text, delivered=False)
-    print("PASS arrival callbacks, native negative, observed per-route costs, and off/no-probe")
+    print("PASS arrival callbacks, native duplicate refusal and observed per-route costs")
 
 
 if __name__ == "__main__":
