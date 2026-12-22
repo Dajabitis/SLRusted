@@ -390,27 +390,36 @@ def write_server_roles(ex, out_dir: Path, prefab_files: list[str]) -> None:
 
 
 def main() -> int:
-    if len(sys.argv) == 7 and sys.argv[3] == "local-identities":
+    local_full = len(sys.argv) == 7 and sys.argv[3] == "local-identities"
+    local_supplement = len(sys.argv) == 9 and sys.argv[3] == "local-identities-supplement"
+    if local_full or local_supplement:
         import hashlib
-        from identities import extract_local_gameplay
+        from identities import extract_local_gameplay, local_supplement_cohort
 
         data_dir, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
-        map_path, collider_path, elevator_path = map(Path, sys.argv[4:])
+        map_path, collider_path, elevator_path = map(Path, sys.argv[4:7])
         if out_dir.exists():
             raise ValueError("local-identities needs a fresh private output directory")
         map_bytes, collider_bytes = map_path.read_bytes(), collider_path.read_bytes()
         elevator_bytes = elevator_path.read_bytes()
+        prior_bytes = Path(sys.argv[7]).read_bytes() if local_supplement else None
+        cohort = local_supplement_cohort(json.loads(prior_bytes), sys.argv[8]) if local_supplement else None
         result = extract_local_gameplay(Extractor(data_dir), json.loads(map_bytes),
-                                        json.loads(collider_bytes), json.loads(elevator_bytes))
+                                        json.loads(collider_bytes), json.loads(elevator_bytes), cohort)
         result["input_sha256"] = {"mapgen": hashlib.sha256(map_bytes).hexdigest(),
                                   "colliders": hashlib.sha256(collider_bytes).hexdigest(),
                                   "elevators": hashlib.sha256(elevator_bytes).hexdigest()}
+        if local_supplement:
+            result["input_sha256"]["prior_projection"] = hashlib.sha256(prior_bytes).hexdigest()
+            result["cohort_sha256"] = sys.argv[8].lower()
         out_dir.mkdir(parents=True)
-        (out_dir / "local_gameplay_identities.json").write_text(
+        name = "local_gameplay_supplement.json" if local_supplement else "local_gameplay_identities.json"
+        (out_dir / name).write_text(
             json.dumps(result, indent=1, allow_nan=False) + "\n", encoding="utf-8")
         print(result["coverage"])
         print(f"missing fields: {len(result['missing_fields'])}, typetree failures: {result['typetree_failures']}")
-        return 1 if result["missing_fields"] or result["typetree_failures"] else 0
+        return 1 if (result["missing_fields"] or result["typetree_failures"]
+                     or (local_supplement and result["excluded"])) else 0
     targets = ([], ["identities"], ["colliders"], ["chopper"], ["items"], ["server_roles"], ["roles"], ["seasonal"], ["cassie"], ["lockers"], ["disguises"])
     if len(sys.argv) not in (3, 4) or sys.argv[3:] not in targets:
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)

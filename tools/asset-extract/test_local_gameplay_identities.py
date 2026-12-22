@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from identities import (LOCAL_LIGHT, SCRIPT_IDENTITY, LOCAL_CHECKPOINT, LOCAL_DRIVER_PREFIX,
-                        LOCAL_ELEVATORS, _local_door_motion, _local_composite_gaps, extract_local_gameplay)
+                        LOCAL_ELEVATORS, LOCAL_SUPPLEMENT, _local_door_motion, _local_composite_gaps,
+                        _local_supplement_settings, local_supplement_cohort, extract_local_gameplay)
 
 
 def component(script, tree=None):
@@ -94,6 +95,51 @@ class LocalProjectionTests(unittest.TestCase):
         self.light.tree = {"<PreventBlackouts>k__BackingField": 2}
         with self.assertRaisesRegex(ValueError, "invalid room light flag"):
             self.project()
+
+
+    def test_supplement_class_mismatch_is_excluded_without_typetree(self):
+        cohort = [{"category": "audio_log", "source_key": "sharedassets2.assets:2",
+                   "room_key": "roomfixture", "path": "Room/Other"}]
+        with patch("identities._path_from_root", side_effect=lambda go: ("Room", f"Room/{go.m_Name}")):
+            result = extract_local_gameplay(self.ex, self.mapgen, self.colliders, {"custom": []}, cohort)
+        self.assertEqual(self.reads, [])
+        self.assertEqual(result["coverage"]["eligible"], 1)
+        self.assertEqual(result["coverage"]["outside_scope"], 1)
+        self.assertEqual(result["coverage"]["selected"], 0)
+        self.assertEqual(result["excluded"][0]["reason"], "direct class absent")
+        cohort[0]["room_key"] = "wrong"
+        with self.assertRaisesRegex(ValueError, "supplement owner/path mismatch"):
+            extract_local_gameplay(self.ex, self.mapgen, self.colliders, {"custom": []}, cohort)
+
+
+class LocalSupplementTests(unittest.TestCase):
+    def test_exact_cohort_pin_and_duplicate_rejection(self):
+        import hashlib
+        import json
+        entry = {"room_key": "room", "source_key": "fixture:1", "path": "Room/Audio Log"}
+        previous = {"complete_runtime": False, "coverage": {"selected": 0, "excluded": 1,
+                     "room_identity_sources": 1}, "excluded": [entry]}
+        expected = [{**entry, "category": "audio_log"}]
+        digest = hashlib.sha256(json.dumps(expected, sort_keys=True, separators=(",", ":"),
+                                           ensure_ascii=True).encode()).hexdigest()
+        self.assertEqual(local_supplement_cohort(previous, digest), expected)
+        with self.assertRaisesRegex(ValueError, "cohort digest mismatch"):
+            local_supplement_cohort(previous, "0" * 64)
+        previous["excluded"].append(entry)
+        previous["coverage"].update(excluded=2, room_identity_sources=2)
+        with self.assertRaisesRegex(ValueError, "duplicate prior excluded source"):
+            local_supplement_cohort(previous, digest)
+
+    def test_only_reviewed_glass_fields_and_missing_values(self):
+        glass = LOCAL_SUPPLEMENT["breakable_glass"][1]
+        ex = SimpleNamespace(typetree=lambda *_: {"<Health>k__BackingField": 12,
+                                                 "_preventScpDamage": 0, "unrelated": "not exported"})
+        settings, gaps = _local_supplement_settings(ex, None, glass, None)
+        self.assertEqual(settings, {"Health": 12, "_preventScpDamage": False})
+        self.assertEqual(gaps, [])
+        ex.typetree = lambda *_: {"<Health>k__BackingField": float("nan")}
+        self.assertEqual(_local_supplement_settings(ex, None, glass, None),
+                         ({}, ["Health", "_preventScpDamage"]))
 
 
 class LocalDriverTests(unittest.TestCase):
