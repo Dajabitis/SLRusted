@@ -358,8 +358,8 @@ class Extractor:
         return value
 
 
-def write_colliders(ex, out_dir: Path, asset_files: list[str]) -> None:
-    colliders = extract_colliders(ex)
+def write_colliders(ex, out_dir: Path, asset_files: list[str], schema: dict) -> None:
+    colliders = extract_colliders(ex, schema)
     (out_dir / "colliders.json").write_text(json.dumps(colliders), encoding="utf-8")
     count = sum(len(c) for c in colliders["prefabs"].values())
     print(f"colliders.json     {count} colliders in {len(colliders['prefabs'])} prefabs, "
@@ -447,13 +447,14 @@ def main() -> int:
         print(f"cassie.json        {len(cassie['lines'])} lines from {cassie['database']}")
         return 0
     schema_path = out_dir.parent / "schema" / "schema.json"
-    ex.static_blockers |= set(json.loads(schema_path.read_text(encoding="utf-8")).get("static_batching_blockers", []))
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    ex.static_blockers |= set(schema.get("static_batching_blockers", []))
     if sys.argv[3:] == ["colliders"]:
         # Room keys are path ids as resolved in this run: mapgen.json is rewritten with them.
         mapgen = extract_mapgen(ex, facility_level)
         (out_dir / "mapgen.json").write_text(json.dumps(mapgen, indent=1), encoding="utf-8")
         write_elevators(ex, facility_level, out_dir)
-        write_colliders(ex, out_dir, identity_files)
+        write_colliders(ex, out_dir, identity_files, schema)
         return 0
     identities = extract_identities(ex, facility_level, identity_files, schema_path)
     (out_dir / "identities.json").write_text(json.dumps(identities, indent=1), encoding="utf-8")
@@ -473,7 +474,7 @@ def main() -> int:
     mapgen = extract_mapgen(ex, facility_level)
     (out_dir / "mapgen.json").write_text(json.dumps(mapgen, indent=1), encoding="utf-8")
     write_elevators(ex, facility_level, out_dir)
-    write_colliders(ex, out_dir, identity_files)
+    write_colliders(ex, out_dir, identity_files, schema)
     cassie = extract_cassie(ex, facility_level)
     (out_dir / "cassie.json").write_text(json.dumps(cassie, indent=1), encoding="utf-8")
     print(f"cassie.json        {len(cassie['lines'])} lines from {cassie['database']}")
