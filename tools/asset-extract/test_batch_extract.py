@@ -3,10 +3,12 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+import subprocess
 
 from batch_extract import (
     POLICY, Stage, compare_records, key_for, open_cache, output_hashes, read_json, validate, write_receipt,
-    digest,
+    digest, run_stage,
 )
 
 
@@ -38,7 +40,7 @@ class BatchTests(unittest.TestCase):
 
     def test_cache_integrity_and_partial_rejection(self):
         with tempfile.TemporaryDirectory() as temporary:
-            inputs = {"stage": "example"}
+            inputs = {"stage": "example", "output": self.stage.output, "approved_output_sha256": None}
             directory = Path(temporary) / key_for(inputs)
             directory.mkdir()
             output = directory / "output"
@@ -64,6 +66,33 @@ class BatchTests(unittest.TestCase):
             (directory / "receipt.json").write_text(json.dumps(receipt))
             with self.assertRaises(ValueError):
                 open_cache(directory, self.stage)
+
+    def test_exact_approved_bytes_required(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            path = output / self.stage.output
+            path.write_text(json.dumps(self.rows))
+            stage = Stage("example", self.stage.output, "rows", 2, ("name",), ("value",), digest(path))
+            output_hashes(output, stage)
+            path.write_text(json.dumps({"rows": [{"name": "a", "value": {}}, {"name": "b", "value": 2}]}))
+            with self.assertRaises(ValueError):
+                output_hashes(output, stage)
+
+    def test_launch_failure_and_timeout_receipts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary)
+            invocation = cache / "invocation"
+            invocation.mkdir()
+            for error in (OSError("could not launch"), subprocess.TimeoutExpired("synthetic", 180)):
+                with patch("batch_extract.resource_check"), patch("batch_extract.subprocess.run", side_effect=error):
+                    inputs = {"stage": self.stage.mode, "output": self.stage.output,
+                              "approved_output_sha256": None}
+                    result = run_stage(self.stage, inputs, cache, None, cache, invocation, 1)
+                self.assertEqual(result["status"], "failed")
+                receipt = read_json(Path(result["path"]) / "receipt.json")
+                self.assertEqual(receipt["status"], "failed")
+                self.assertIsNone(receipt["exit_code"])
+                self.assertFalse((cache / self.stage.mode / key_for(inputs)).exists())
 
     def test_duplicate_keys_and_invalid_numbers(self):
         with tempfile.TemporaryDirectory() as temporary:

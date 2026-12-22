@@ -16,7 +16,8 @@ import sys
 import tempfile
 from collections import defaultdict
 
-POLICY = 1
+POLICY = 2
+STAGE_TIMEOUT_SECONDS = 180
 INVENTORY_PIN = "806784f116f23433e70e079418ac9c6216af2b4dbf5f7b1cf153b91d052ebd2e"
 VERSION_PIN = "455cd12d4d53b10cf619a8ec1b5c3de724248ebfcc2a2658cce619ca4adea340"
 METADATA_PIN = "e49ba988ffaa392d473b5e7b02056edc9c1f5f8a632867b84ce1dd3fe461f580"
@@ -33,17 +34,18 @@ class Stage:
     count: int
     keys: tuple[str, ...]
     required: tuple[str, ...]
+    approved_sha256: str | None = None
 
 
 STAGES = {
     stage.mode: stage for stage in (
-        Stage("items", "items.json", "items", 70, ("item_type",), ("script", "prefab", "category", "fields")),
-        Stage("roles", "roles.json", None, 45, ("role", "script", "object"), ("team", "movement", "spawnpoint_handler")),
-        Stage("lockers", "locker_anim.json", "prefabs", 25, ("object",), ("chambers",)),
-        Stage("chopper", "chopper.json", "clips", 3, ("name",), ("value",)),
-        Stage("cassie", "cassie.json", "lines", 974, ("api_name", "type"), ("duration",)),
-        Stage("disguises", "disguises.json", "disguises", 16, ("name", "target_role"), ("script", "essence_cost")),
-        Stage("seasonal", "world/seasonal.json", "spawnables", 4, ("object", "script"), ("holidays", "base_chance")),
+        Stage("items", "items.json", "items", 70, ("item_type",), ("script", "prefab", "category", "fields"), "9f10fa091c5b152bd5b765977602d8afe64509bbe3b38fc62c1c7e97e89279e8"),
+        Stage("roles", "roles.json", None, 45, ("role", "script", "object"), ("team", "movement", "spawnpoint_handler"), "99c56d6cecf7a888056937663ba627be7a42fbdc40ef0fb7159166ff64ffeb3c"),
+        Stage("lockers", "locker_anim.json", "prefabs", 25, ("object",), ("chambers",), "41ca8dc2af7a1c412e0ceedf61222b4f99052d9ed1628d0a9ecd9e32fb4ddf67"),
+        Stage("chopper", "chopper.json", "clips", 3, ("name",), ("value",), "3c45ac1a9fb80cf073d20097b765bc9c121d56451e5f1169f81cb17febb3d987"),
+        Stage("cassie", "cassie.json", "lines", 974, ("api_name", "type"), ("duration",), "4494a32126b11e51c3a4ffefebd177a20dc43a4ab486feb443d14b94f6b0ffb1"),
+        Stage("disguises", "disguises.json", "disguises", 16, ("name", "target_role"), ("script", "essence_cost"), "a41c1090c3855d0aa4499628a9ecc2ae96e1ba99fa428ed6e114c8ed5fab7d05"),
+        Stage("seasonal", "world/seasonal.json", "spawnables", 4, ("object", "script"), ("holidays", "base_chance"), "01e1db2477f51a6d47634968e907da67ae145f1f470692f18166501bb6d9c583"),
     )
 }
 HOLD = {
@@ -191,16 +193,23 @@ def tool_pins() -> dict:
     return {"python": sys.version, "executable_sha256": digest(Path(sys.executable)), "packages": packages}
 
 
+def source_code_pins() -> dict:
+    hashes = {}
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        plain(path)
+        hashes[path.name] = digest(path)
+    return hashes
+
+
 def snapshot_code(root: Path) -> dict:
     source = Path(__file__).parent
     target = root / "code" / "tools" / "asset-extract"
     target.mkdir(parents=True)
-    hashes = {}
+    hashes = source_code_pins()
     for path in sorted(source.glob("*.py")):
         plain(path)
         destination = target / path.name
         shutil.copyfile(path, destination)
-        hashes[path.name] = digest(path)
         if digest(destination) != hashes[path.name]:
             raise ValueError(f"extractor source changed: {path.name}")
     return hashes
@@ -250,7 +259,10 @@ def output_hashes(root: Path, stage: Stage) -> dict[str, str]:
         raise ValueError("unexpected or missing stage output")
     value = read_json(files[stage.output])
     validate(stage, value)
-    return {stage.output: digest(files[stage.output])}
+    actual = digest(files[stage.output])
+    if stage.approved_sha256 is not None and actual != stage.approved_sha256:
+        raise ValueError(f"{stage.mode} output differs from approved PB2 bytes; independent review required")
+    return {stage.output: actual}
 
 
 def open_cache(directory: Path, stage: Stage, expected_key: str | None = None) -> tuple[dict, object]:
@@ -261,8 +273,13 @@ def open_cache(directory: Path, stage: Stage, expected_key: str | None = None) -
         "complete_scoped", stage.mode, POLICY, 0
     ):
         raise ValueError("cache entry not complete for this scope")
-    if (receipt["key"] != key_for(receipt["inputs"]) or directory.name != receipt["key"]
-            or (expected_key and receipt["key"] != expected_key)):
+    inputs = receipt["inputs"]
+    if (inputs.get("stage"), inputs.get("output"), inputs.get("approved_output_sha256")) != (
+        stage.mode, stage.output, stage.approved_sha256
+    ):
+        raise ValueError("cache stage policy mismatch")
+    if (receipt["key"] != key_for(inputs) or directory.name != receipt["key"]
+            or expected_key is not None and receipt["key"] != expected_key):
         raise ValueError("cache provenance mismatch")
     if receipt["outputs"] != output_hashes(directory / "output", stage):
         raise ValueError("cache output hash mismatch")
@@ -317,14 +334,24 @@ def run_stage(stage: Stage, inputs: dict, reference: Path, metadata_path: Path |
     if stage.mode == "roles":
         env["SL_SCHEMA"] = str(metadata_path)
     command = [sys.executable, "-I", "-B", str(code), str(reference / "SCPSL_Data"), str(output), stage.mode]
+    exit_code, launch_error = None, None
     with (attempt / "stdout.log").open("xb") as stdout, (attempt / "stderr.log").open("xb") as stderr:
-        result = subprocess.run(command, cwd=invocation / "code", env=env, stdout=stdout, stderr=stderr)
+        try:
+            result = subprocess.run(command, cwd=invocation / "code", env=env, stdout=stdout, stderr=stderr,
+                                    timeout=STAGE_TIMEOUT_SECONDS)
+            exit_code = result.returncode
+        except subprocess.TimeoutExpired:
+            launch_error = f"extractor exceeded {STAGE_TIMEOUT_SECONDS} seconds"
+        except OSError as error:
+            launch_error = f"extractor launch failed: {error}"
     receipt = {"stage": stage.mode, "policy": POLICY, "key": key, "inputs": inputs,
-               "exit_code": result.returncode, "status": "failed",
+               "exit_code": exit_code, "status": "failed",
                "logs": {name: digest(attempt / name) for name in ("stdout.log", "stderr.log")}}
     try:
-        if result.returncode != 0:
-            raise ValueError(f"extractor exited {result.returncode}")
+        if launch_error:
+            raise ValueError(launch_error)
+        if exit_code != 0:
+            raise ValueError(f"extractor exited {exit_code}")
         receipt["outputs"] = output_hashes(output, stage)
         if (stage.mode == "roles" and verify_metadata(metadata_path) != inputs["ordinary_metadata_sha256"]):
             raise ValueError("metadata prerequisite changed")
@@ -347,6 +374,12 @@ def finish_candidate(candidate: dict, verified: bool) -> dict:
     write_receipt(attempt / "receipt.json", receipt)
     os.rename(attempt, final)
     return {"stage": receipt["stage"], "status": "complete_scoped", "key": receipt["key"], "path": str(final)}
+
+
+def stage_inputs(common: dict, stage: Stage, metadata_pin: str | None) -> dict:
+    return {**common, "stage": stage.mode, "output": stage.output,
+            "approved_output_sha256": stage.approved_sha256,
+            "ordinary_metadata_sha256": metadata_pin if stage.mode == "roles" else None}
 
 
 def run(args) -> int:
@@ -374,8 +407,7 @@ def run(args) -> int:
         if name in HOLD:
             return {"stage": name, "status": "hold", "error": HOLD[name]}
         stage = STAGES[name]
-        inputs = {**common, "stage": stage.mode, "output": stage.output,
-                  "ordinary_metadata_sha256": metadata_pin if name == "roles" else None}
+        inputs = stage_inputs(common, stage, metadata_pin)
         try:
             return run_stage(stage, inputs, reference, args.ordinary_metadata, cache, invocation, args.workers)
         except (OSError, ValueError, KeyError, TypeError) as error:
@@ -419,14 +451,22 @@ def compare_records(stage: Stage, before, after) -> dict:
 
 def compare(args) -> int:
     stage = STAGES[args.stage]
-    first, a = open_cache(full_path(args.before), stage)
-    second, b = open_cache(full_path(args.after), stage)
-    if first["inputs"]["stage"] != second["inputs"]["stage"]:
-        raise ValueError("different stage scope")
+    closure = verify_reference(full_path(args.reference))
+    metadata_pin = None
+    if stage.mode == "roles":
+        if args.ordinary_metadata is None:
+            raise ValueError("roles comparison requires the exact ordinary metadata report")
+        metadata_pin = verify_metadata(full_path(args.ordinary_metadata))
+    common = {"policy": POLICY, "reference": closure, "code": source_code_pins(), "tools": tool_pins()}
+    expected_key = key_for(stage_inputs(common, stage, metadata_pin))
+    first, a = open_cache(full_path(args.before), stage, expected_key)
+    second, b = open_cache(full_path(args.after), stage, expected_key)
     delta = compare_records(stage, a, b)
     report = {"scope": stage.mode, "complete_runtime": False, "policy": POLICY,
               "before": first["inputs"]["reference"]["version"],
-              "after": second["inputs"]["reference"]["version"], "records": delta}
+              "after": second["inputs"]["reference"]["version"],
+              "comparison": "literal record field changes; raw identifiers may churn",
+              "records": delta}
     write_receipt(full_path(args.output), report)
     return int(bool(delta["ambiguous"]))
 
@@ -442,6 +482,8 @@ def main() -> int:
     run_parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
     compare_parser = commands.add_parser("compare")
     compare_parser.add_argument("--stage", choices=STAGES, required=True)
+    compare_parser.add_argument("--reference", type=Path, required=True)
+    compare_parser.add_argument("--ordinary-metadata", type=Path)
     for name in ("before", "after", "output"):
         compare_parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()

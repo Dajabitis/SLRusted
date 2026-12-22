@@ -12,7 +12,9 @@ python tools/asset-extract/batch_extract.py run --reference D:\SCP-References\15
 ```
 
 Other registered modes are `chopper`, `cassie`, `disguises`, and `seasonal`. They preserve their
-existing scoped formats and are validated against the reviewed PB2 record counts and keys.
+existing scoped formats and are validated against reviewed PB2 record counts, keys and exact prior
+approved output SHA-256. A changed output remains unqualified even if its process exits zero and
+its top-level shape looks complete; legitimate changes require a new independent output approval.
 Roles require the exact verified ordinary metadata report. It is not a full schema; a private copy
 of extractor source prevents fallback to another checkout's data. Geometry/colliders and the
 local-identity residual chain stay HOLD until their exact reviewed input bindings are registered.
@@ -27,16 +29,19 @@ without compatible provenance receipts are not automatically imported.
 One worker is the default, two is the cap; the caller must reserve one aggregate build/asset slot.
 Workers are separate processes, not shared UnityPy threads. The installed `psutil` resource check
 enforces free-memory/disk floors; no package is installed. Each attempt keeps raw stdout/stderr,
-exit code, input provenance, and output hashes. Only a scoped successful, shape-validated result is
+exit code, input provenance, and output hashes. Each child has a 180-second bound; launch failures
+and timeouts retain failed receipts. Prior outputs are compared by exact bytes, not assumed complete
+from the extractor process exit alone. Only a scoped successful, shape-validated result is
 published atomically under its content-addressed key. Failed attempts remain private and are never
 accepted as complete. Reuse verifies scope, receipt, output members/hashes and logs. Existing
 artifacts are not erased or overwritten.
 
-`compare --stage roles --before <verified-stage-directory> --after <verified-stage-directory>
---output <fresh-private-report.json>` compares compatible scoped receipts by explicit gameplay keys,
-not Unity cross-build path IDs. It reports added/removed/changed fields, unchanged keys, and ambiguous
-duplicates. Runtime completeness is always false. A historical PB1 output needs its own qualified
-adapter/receipt before cross-version comparison is accepted.
+`compare --stage roles --reference <qualified-reference> --ordinary-metadata <verified-report>
+--before <verified-stage-directory> --after <verified-stage-directory> --output <fresh-private-report.json>`
+requires receipts matching the actual currently verified reference, producer, tools and stage policy.
+Keys are explicit gameplay keys, not Unity cross-build path IDs; changed fields are literal values,
+not claims of semantic changes (raw IDs may churn). Runtime completeness is always false. A historical
+PB1 output needs its own qualified adapter/receipt and comparison policy before cross-version use.
 
 Synthetic checks: `python -B tools/asset-extract/test_batch_extract.py`. They exercise key stability,
 changed dependencies, invalid JSON, missing/duplicate records, incomplete and tampered caches,
