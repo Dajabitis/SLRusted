@@ -6,9 +6,11 @@
 //! `{"key": "<PEM>", "signature": "<base64>"}`; the signature is checked against the master key
 //! embedded in the game (extracted locally by `tools/schema-extract`).
 //!
-//! Like the game, the server first picks a central server from `https://api.<domain>/servers.php`.
-//! This matters: the signature covers the PEM with CRLF line endings, which the listed servers
-//! return, while `api` itself returns LF and does not verify as is (not even with the game's code).
+//! A dedicated server of 15.0 uses the fallback `api` and never reads `servers.php`
+//! (`CentralServer.Init` -> `CentralServerSelector.SelectInitial(isDedicated)`; the directory
+//! refresh runs for clients only), so `CentralConfig::dedicated` is what the server uses. The
+//! signature covers the PEM with CRLF line endings; a copy with LF endings is accepted too. The
+//! `servers.php` discovery below is kept from 14.2.9 and is not used by the executable.
 
 use std::{io::Read, path::Path, time::Duration};
 
@@ -42,6 +44,11 @@ impl Default for CentralConfig {
 }
 
 impl CentralConfig {
+    /// The server a 15.0 dedicated server talks to: the fallback `api`, no discovery.
+    pub fn dedicated() -> Self {
+        Self::default()
+    }
+
     /// `CentralServer.StandardUrl`.
     pub fn standard_url(&self) -> String {
         format!("https://{}.{}/", self.server, self.domain)
@@ -320,6 +327,16 @@ mod tests {
                 .unwrap()
                 .pem,
             crlf
+        );
+    }
+
+    #[test]
+    fn dedicated_server_uses_the_api_fallback_without_discovery() {
+        let config = CentralConfig::dedicated();
+        assert_eq!(config.server, "api");
+        assert_eq!(
+            config.public_key_url(),
+            "https://api.scpslgame.com/v5/publickey.php?major=15"
         );
     }
 

@@ -42,11 +42,11 @@ expiry, issuance +20 min, test signature); `AuthenticationToken`/`BadgeToken` fi
 codes, force flags and `CentralAuthPreauthFlags`; key URL `v5/publickey.php?major=15` and the
 360 s refresh.
 
-Differences, not changed:
+Differences:
 - 15.0 `CentralServer.Init` selects the fallback `api` for a dedicated server and never starts
-  the directory refresh, so a dedicated server does not request `servers.php`. SLRusted still
-  picks a random listed server (kept from 14.2.9). The key is verified against the master key
-  either way, but the network behaviour differs. Switching needs a live check first.
+  the directory refresh. The key refresh now does the same (`CentralConfig::dedicated`) and no
+  longer requests `servers.php`; the discovery helpers stay in `sl-auth` unused by the binary.
+  The key is still verified against the master key. Not run against the real service.
 - `Version.PrivateBeta` is false for this `PublicBeta` build, so the Private Beta DLC
   ownership check in `ProcessAuthenticationResponse` is not ported (no effect here).
 - `-cs:`, `-csd:`, `-cstest` and `testserver.txt` (pinned or test Central Server) are not read.

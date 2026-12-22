@@ -19,9 +19,7 @@ use mirror_proto::{function_hash, message_id, pack};
 use rand::Rng;
 use sl_admin::{AdminData, AdminPaths};
 use sl_auth::auth::random_string;
-use sl_auth::central::{
-    CentralConfig, REFRESH_INTERVAL, TokenKey, select_and_fetch_cached_token_key,
-};
+use sl_auth::central::{CentralConfig, REFRESH_INTERVAL, TokenKey, fetch_token_key};
 use sl_auth::preauth::{
     BanDetails, Decision, Preauth, PreauthConfig, Preauthenticated, ServerView,
 };
@@ -1496,7 +1494,6 @@ impl NetHandler for SendFrame<'_> {
 
 /// Where the last verified `publickey.php` response is kept between runs.
 const KEY_CACHE: &str = "cache/central_token_key.json";
-const CENTRAL_SERVERS_CACHE: &str = "cache/CentralServers";
 
 /// The cached token key, verified with the master key again (a tampered cache is ignored).
 fn load_cached_key(data: &std::path::Path, master_pem: &str) -> Option<TokenKey> {
@@ -1522,12 +1519,8 @@ fn spawn_key_refresh(
             // Consecutive failures back off 30 s, 60 s, 120 s... up to REFRESH_INTERVAL.
             let mut failures: u32 = 0;
             loop {
-                let mut central = CentralConfig::default();
-                match select_and_fetch_cached_token_key(
-                    &mut central,
-                    &master_pem,
-                    &data.join(CENTRAL_SERVERS_CACHE),
-                ) {
+                let central = CentralConfig::dedicated();
+                match fetch_token_key(&central, &master_pem) {
                     Ok(key) => {
                         failures = 0;
                         log(format!(
