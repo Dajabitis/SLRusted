@@ -1,0 +1,61 @@
+name: Discord development log
+
+on:
+  workflow_dispatch:
+  push:
+
+permissions: {}
+
+jobs:
+  dry-run:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -B tools/discord_git_log/test_notice.py
+      - run: python3 -B tools/discord_git_log/notice.py dry-run
+
+  gate:
+    if: ${{ github.event_name == 'push' && github.ref_type == 'branch' && github.run_attempt == 1 && vars.DISCORD_GIT_LOG_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      approved: ${{ steps.validate.outputs.approved }}
+      digest: ${{ steps.validate.outputs.digest }}
+      timestamp: ${{ steps.validate.outputs.timestamp }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: validate
+        env:
+          DISCORD_GIT_LOG_ENABLED: ${{ vars.DISCORD_GIT_LOG_ENABLED }}
+          DISCORD_GIT_LOG_ALLOWED_REFS: ${{ vars.DISCORD_GIT_LOG_ALLOWED_REFS }}
+          DISCORD_GIT_LOG_APPROVAL: ${{ vars.DISCORD_GIT_LOG_APPROVAL }}
+        run: python3 -B tools/discord_git_log/notice.py check
+
+  delivery:
+    needs: gate
+    if: ${{ needs.gate.outputs.approved == 'true' && github.run_attempt == 1 && vars.DISCORD_GIT_LOG_ENV_READY == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    environment: discord-public-log
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          DISCORD_GIT_LOG_ENABLED: ${{ vars.DISCORD_GIT_LOG_ENABLED }}
+          DISCORD_GIT_LOG_ALLOWED_REFS: ${{ vars.DISCORD_GIT_LOG_ALLOWED_REFS }}
+          DISCORD_GIT_LOG_APPROVAL: ${{ vars.DISCORD_GIT_LOG_APPROVAL }}
+          DISCORD_GIT_LOG_ENV_READY: ${{ vars.DISCORD_GIT_LOG_ENV_READY }}
+          DISCORD_GIT_LOG_GATE_DIGEST: ${{ needs.gate.outputs.digest }}
+          DISCORD_GIT_LOG_GATE_TIMESTAMP: ${{ needs.gate.outputs.timestamp }}
+          DISCORD_GIT_LOG_WEBHOOK: ${{ secrets.DISCORD_GIT_LOG_WEBHOOK }}
+        run: python3 -B tools/discord_git_log/notice.py send
