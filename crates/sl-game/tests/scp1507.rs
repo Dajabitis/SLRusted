@@ -312,6 +312,64 @@ fn tape_starts_the_spawner_only_on_holiday() {
 }
 
 #[test]
+fn tape_use_locks_holster_and_removes_the_tape_after_the_destroy_timer() {
+    let Some(mut f) = fixture() else { return };
+    f.spawn_roles(0.5);
+    let mut rng = rand::thread_rng();
+    f.session.set_role(
+        2,
+        role::SPECTATOR,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.55,
+        &mut rng,
+    );
+    let tape = sl_game::inventory::item::SCP1507_TAPE;
+    let serial = {
+        let world = &mut f.world;
+        let server = &mut f.server;
+        let players = &f.players;
+        f.session
+            .inventories_mut()
+            .and_then(|inv| inv.give(2, tape, 1, players, world, server, 0.6))
+            .expect("tape added")
+    };
+    if let Some(inv) = f.session.inventories_mut() {
+        inv.select_serial(2, serial, &f.players, &mut f.world);
+    }
+    let mut cmd = NetworkWriter::new();
+    cmd.write_u16(serial).write_u8(tape as u8).write_u8(0);
+    assert!(f.session.on_autosync(2, cmd.as_bytes(), 1.7));
+    // `TapeItem.AllowHolster => !_using`: the tape stays in hand while it is being used.
+    if let Some(inv) = f.session.inventories_mut() {
+        assert!(
+            inv.select_serial(2, 0, &f.players, &mut f.world).is_none(),
+            "an in-use tape cannot be holstered"
+        );
+        assert_eq!(inv.current(2), Some((serial, tape)));
+    }
+    // `TapeItem.EquipUpdate`: the 7.6 s destroy timer runs while equipped and then removes it.
+    for frame in 1..=80 {
+        f.tick(1.7 + f64::from(frame) * 0.1);
+        if frame == 20 {
+            assert!(
+                f.session
+                    .inventories()
+                    .is_some_and(|inv| inv.has_item(2, tape)),
+                "the tape is still held before the destroy timer expires"
+            );
+        }
+    }
+    assert!(
+        !f.session
+            .inventories()
+            .is_some_and(|inv| inv.has_item(2, tape)),
+        "the tape is removed when the destroy timer expires"
+    );
+}
+
+#[test]
 fn cancelled_alpha_keeps_the_spectator_and_clears_the_spawner() {
     use sl_plugin_api::Cancellable;
     let Some(mut f) = fixture() else { return };

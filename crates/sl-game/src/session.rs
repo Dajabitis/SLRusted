@@ -7421,6 +7421,7 @@ impl Session {
         let contexts = &self.runtime.firearm_context_scratch;
         if let Some(inv) = &mut self.inventories {
             inv.expire_single_use_keycards(simulation_dt as f32, players, world, server, now);
+            inv.expire_tape_uses(simulation_dt as f32, players, world, server, now);
             inv.update_with_contexts(now, self.voice.radio_speakers(now), |c| {
                 contexts.get(&c).copied().unwrap_or_default()
             });

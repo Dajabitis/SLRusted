@@ -1106,6 +1106,8 @@ pub struct Inventories {
     config_limits: ConfigLimits,
     /// `TapeItem` uses pending the session's flamingo spawner decision.
     tape_requests: Vec<(ConnectionId, u16)>,
+    /// `TapeItem._using` serials and their remaining `EquipUpdate` destroy time.
+    tape_uses: HashMap<u16, f32>,
     /// `NicknameSync.DisplayName` per player, for `NametagDetail`'s `WriteNewItem`
     /// (`KeycardDetailSynchronizer.ServerProcessItem`). Mirrored from the session whenever the
     /// name changes, because a keycard's payload is baked when the item is added.
@@ -1199,6 +1201,7 @@ impl Inventories {
             update_effects: Vec::new(),
             config_limits: ConfigLimits::default(),
             tape_requests: Vec::new(),
+            tape_uses: HashMap::new(),
             card_owners: HashMap::new(),
             card_roles: HashMap::new(),
             pending_item_events: Vec::new(),
@@ -1224,6 +1227,49 @@ impl Inventories {
     /// `TapeItem` uses waiting for the session's flamingo spawner decision.
     pub fn take_tape_requests(&mut self) -> Vec<(ConnectionId, u16)> {
         std::mem::take(&mut self.tape_requests)
+    }
+
+    /// `TapeItem.ServerProcessCmd`: the first command marks the tape as being used; another
+    /// command while `_using` is ignored.
+    pub(crate) fn begin_tape_use(&mut self, serial: u16) -> bool {
+        if self.tape_uses.contains_key(&serial) {
+            return false;
+        }
+        self.tape_uses.insert(serial, 7.6);
+        true
+    }
+
+    /// `TapeItem.EquipUpdate`: the destroy timer runs while the tape is equipped; at zero the
+    /// tape leaves the inventory through `ServerRemoveItem`. A holstered tape keeps its timer.
+    pub fn expire_tape_uses(
+        &mut self,
+        dt: f32,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let held: HashSet<u16> = self
+            .players
+            .values()
+            .filter_map(|p| (p.current != 0).then_some(p.current))
+            .collect();
+        let mut remove = Vec::new();
+        for (&serial, remaining) in &mut self.tape_uses {
+            if held.contains(&serial) {
+                *remaining -= dt.max(0.0);
+                if *remaining <= 0.0 {
+                    remove.push(serial);
+                }
+            }
+        }
+        for serial in remove {
+            let Some(conn) = self.owner_of(serial) else {
+                self.tape_uses.remove(&serial);
+                continue;
+            };
+            self.consume(conn, serial, players, world, server, now);
+        }
     }
 
     /// `AmmoPickup.SavedAmmo` of an ammo type's drop model (0 when unknown).
@@ -1397,10 +1443,11 @@ impl Inventories {
         true
     }
 
-    /// `ItemBase.AllowHolster`: checks active usable/throwable lock plus firearm, Micro-HID and
-    /// Jailbird holster locks.
+    /// `ItemBase.AllowHolster`: checks active usable/throwable lock plus firearm, Micro-HID,
+    /// Jailbird and tape-use holster locks.
     pub fn allow_holster(&self, serial: u16) -> bool {
         self.use_locks.get(&serial) != Some(&false)
+            && !self.tape_uses.contains_key(&serial)
             && self.firearms.allow_holster(serial)
             && self.microhids.allow_holster(serial)
             && self.jailbirds.allow_holster(serial)
@@ -2889,6 +2936,7 @@ impl Inventories {
         self.custom_items.on_item_destroyed(serial);
         self.card_inspections.remove(&serial);
         self.single_use.remove(&serial);
+        self.tape_uses.remove(&serial);
         self.firearms.on_removed(serial);
         self.microhids.destroy_serial(serial);
         self.jailbirds.destroy_serial(serial);
@@ -3092,12 +3140,15 @@ impl Inventories {
             return Ok(());
         }
         // TapeItem.ServerProcessCmd: an empty command while the tape is held starts the
-        // flamingo spawner (the session decides success and sends the public RPC).
+        // flamingo spawner (the session decides success and sends the public RPC). The first
+        // command also enters `_using`; later commands while it is set are ignored.
         if item_type == item::SCP1507_TAPE
             && self.current(conn) == Some((serial, item_type))
             && data.is_empty()
         {
-            self.tape_requests.push((conn, serial));
+            if self.begin_tape_use(serial) {
+                self.tape_requests.push((conn, serial));
+            }
             return Ok(());
         }
         if item_type == item::COIN
