@@ -117,6 +117,45 @@ extraction. The Rust PB1 alarm fixture additionally requires
 `SLRUSTED_PB1_ALARM_TEST_DATA` and `SLRUSTED_PB1_ALARM_TEST_IDENTITIES` and is
 explicitly ignored until selected. Do not copy its game-derived JSON into Git.
 
+
+
+### PB2 27538155: reviewed ordinary export and local admission
+
+For this exact beta, the historic broad two-argument schema invocation above is not a
+qualified PB2 runtime producer. The completed ordinary PB2 procedures are deliberately
+separate. Use an existing verified private reference inventory and prior exact receipts;
+do not change the game installation, copy PB1 data, or name a partial report schema.json.
+
+1. With the verified same-build ordinary metadata and item-rule projections, run
+   [ordinary-fragment](../tools/schema-extract/ORDINARY-FRAGMENT.md). This converts the
+   12 verified enums, item rules and effect metadata into the corresponding ordinary
+   Rust DTOs, explicitly incomplete. It preserves seasonal rules. The fully qualified
+   build label is provenance, not an assumed numeric runtime version.
+2. Follow [qualified ordinary batch](../tools/asset-extract/BATCH-EXTRACT.md) for the
+   seven actual supported stages and verification/adoption of the existing geometry
+   receipt. Do not copy the resulting scoped schema or local identities to the stock
+   data directory. Exact source data stay private.
+3. [World46](../tools/asset-extract/ORDINARY-WORLD46.md) and
+   [Room.Shape](../tools/schema-extract/PUBLIC-ROOM-SHAPES.md) extend the actual
+   owner-bound ordinary authored data using reviewed ordinary component names and the
+   public LabAPI contract. Neither supplies full runtime templates or stock behavior
+   measurements. The [Weight observer](../tools/pb2-weight-observer/README.md) is a
+   separately admitted passive stock measurement, not a prerequisite for calculating
+   the existing model from real item data; its compile/test receipts are not gameplay.
+4. Run [private local data admission](../tools/private-data-admission/README.md)
+   against the exact inventory and the five existing ordinary receipt-backed files.
+   It verifies bytes and explicitly reports missing same-build runtime schema and
+   identities rather than staging a runnable-looking partial directory. Only an
+   independently reviewed authoritative complete pair can be enrolled; then all seven
+   files are staged together at a new private destination with provenance and hashes.
+   This is independent of the positive server startup and original-client QA.
+
+There is no established authorized complete PB2 source for the mandatory game message,
+behaviour and serialization families and stock scene/prefab/nested templates in these
+scoped receipts. The historic full exporter was not executed under the current ordinary
+scope, so a PB2 failure of that tool is not established by missing-file negative tests.
+Do not claim readiness based on a report, parser acceptance or source-only classification.
+
 ## 3. Local startup and configuration
 
 Create a minimal loopback profile (`slrusted.toml`):
