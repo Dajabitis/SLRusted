@@ -66,6 +66,10 @@ jobs:
         id: slforge_sdk
         run: dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests
 
+      - name: NextGen managed runtime tests
+        id: nextgen_managed
+        run: dotnet run -c Release --project slforge/nextgen/SLForge.NextGen.Tests/SLForge.NextGen.Tests.csproj
+
       - name: Build release
         id: build
         run: cargo build --locked --release -p slrusted --jobs 2
