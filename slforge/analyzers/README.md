@@ -92,7 +92,7 @@ details and upstream links are in
 | Tests | `Microsoft.NET.Test.Sdk` | 17.11.1 | MIT | test host |
 | Tests | `xunit` | 2.9.2 | Apache-2.0 | test framework |
 | Tests | `xunit.runner.visualstudio` | 2.8.2 | Apache-2.0 | test adapter; `PrivateAssets="all"` |
-| Tests (in-repo) | `SLForge.Analyzers` | 1.0.0 | repository | analyzer under test |
+| Tests (in-repo) | `SLForge.Analyzers` | 2.0.0 | repository | analyzer under test |
 | Tests (in-repo) | `SLForge.SDK` | 2.0.0 | repository | real SDK project reference; metadata reference for fixtures only |
 
 The analyzer project has **no** `SLForge.SDK` dependency. SDK names (`SLForge.SDK.*`,
@@ -100,7 +100,11 @@ The analyzer project has **no** `SLForge.SDK` dependency. SDK names (`SLForge.SD
 compilation is being analyzed. Only the test project references the local SDK project, so
 fixtures compile against the actual 2.0.0 surface.
 
-The analyzer is not packaged, signed, or published. There is no top-level repository
+The analyzer is not signed or published. It carries analyzer-package metadata (package id
+`SLForge.Analyzers`, version `2.0.0` matching the SDK, output under `analyzers/dotnet/cs`,
+no `lib/` assembly) and can be packed locally with
+`dotnet pack slforge/analyzers/SLForge.Analyzers/SLForge.Analyzers.csproj -c Release -o artifacts`.
+No package is checked in, and no feed is configured. There is no top-level repository
 `LICENSE` at this snapshot; `THIRD-PARTY-NOTICES.md` records the third-party package terms
 without changing repository licensing.
 
@@ -121,8 +125,36 @@ compilation from each fixture plus a real `SLForge.SDK` metadata reference and r
 seven analyzers via `CompilationWithAnalyzers`.
 
 The same `dotnet test` command is wired into CI as the `slforge_analyzers` step in
-`.github/workflows/ci.yml` (job matrix `ubuntu-24.04`, `windows-2022`). At the time of this
-audit that step has not run; the first Ubuntu run will be the first Linux execution.
+`.github/workflows/ci.yml` (job matrix `ubuntu-24.04`, `windows-2022`), and the static
+contract checker runs as the `slforge_analyzer_contract` step. Both outcomes are written to
+`target/ci/checks.json`. At the time of this audit these steps have not run; the first
+Ubuntu run will be the first Linux execution.
+
+## Opt-in plugin wiring — proposed, templates unchanged
+
+Generated plugin templates do **not** reference the analyzer, and adding a hard package
+dependency would break builds until a package feed exists. For a local pre-release review,
+a plugin project can opt in with an inert-by-default local project reference:
+
+```xml
+<PropertyGroup>
+  <SLForgeAnalyzersProject Condition="'$(SLForgeAnalyzersProject)' == ''"></SLForgeAnalyzersProject>
+</PropertyGroup>
+<ItemGroup Condition="'$(SLForgeAnalyzersProject)' != ''">
+  <ProjectReference Include="$(SLForgeAnalyzersProject)"
+                    ReferenceOutputAssembly="false"
+                    OutputItemType="Analyzer" />
+</ItemGroup>
+```
+
+Then build with
+`dotnet build -p:SLForgeAnalyzersProject=<path-to-SLForge.Analyzers.csproj>`.
+When the property is unset, no reference is evaluated, so offline and normal generated-plugin
+builds are unchanged. Once the analyzer package is available in a feed, the equivalent
+disabled-by-default opt-in is a `SLForge.Analyzers` `PackageReference` (version `2.0.0`,
+`PrivateAssets="all"`). This wiring was deliberately not applied to
+`templates/plugins/*/Plugin.csproj` in the static pass; the exact design and open decision
+are recorded in `ANALYZER-COVERAGE.md` under the Night-Coordination `Reports/SDK` folder.
 
 ## Static contract check — what was run
 
@@ -163,8 +195,9 @@ docs paths, not the branch URL).
 
 ## What is not covered
 
-- No code fixes, no NuGet packaging, no runtime/game integration, no analyzer installation
-  in a running server.
+- No code fixes, no published NuGet package and no runtime/game integration. Analyzer
+  package metadata exists and the package can be packed locally; it is not installed in a
+  running server.
 - **Not wired into generated plugins.** `templates/plugins/*/Plugin.csproj` and `slforge new`
   output reference only the SDK project; no `SLForge.Analyzers` package/analyzer reference,
   `AnalysisLevel` or props file is generated. SLFDEV diagnostics currently appear only in

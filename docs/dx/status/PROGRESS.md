@@ -49,7 +49,7 @@ Updated: 2026-12-23T21:54:00+03:00 (started ~21:40)
 
 ## Still queued / not claimed
 
-- `.NET` analyzer build/tests, template builds and `SLForge.Testing` builds: **NOT RUN**, queued in `BUILD-QUEUE.md` (Q-DX-03…06).
+- `.NET` analyzer tests (17/17), ready-template builds (8/8) and `SLForge.Testing` build: **PASS — RUNTIME VERIFIED** on Windows under Q-DX-03…06 (see `BUILD-QUEUE.md`); Linux DX gate (including analyzer tests) is **NOT RUN**.
 - Game/server or plugin runtime acceptance: **NOT ATTEMPTED**.
 - No push, merge or release; a single local integration commit is prepared on `feature/slforge-dx`.
 - The SDK XML comment at `slforge/SLForge.SDK/Plugin/Plugin.cs:303-304` was not changed (production source out of DX scope); the developer docs state the verified behavior.

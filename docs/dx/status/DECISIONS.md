@@ -17,4 +17,4 @@
 | D-DX-013 | Keep D: free ≥50 GiB and report it at each checkpoint. | User constraint. |
 | D-DX-014 | No commit/push/merge/release during agent edits; Lead alone prepares one local commit after review. | User constraint. No push, merge or release; **Applied.** |
 | D-DX-015 | Apply R2's documentation corrections rather than carrying known inaccuracies; keep the independent audit separate from the fix. | F1–F7 were resolved by `testing-dx`, then re-verified by R2 and Agent 6; **Applied.** |
-| D-DX-016 | Accept DX only at its declared evidence level: static for analyzers/templates/docs/helpers, Python-runtime for CLI/Inspector; keep heavy builds queued. | Avoids implying `.NET` or game-runtime acceptance; **Applied.** |
+| D-DX-016 | Accept DX at achieved evidence levels: analyzers, ready templates and `SLForge.Testing` compiled and tested on Windows under Q-DX-03…06; CLI/Inspector via Python runtime; CI and Linux still pending. | Avoids implying Linux or game-runtime acceptance; supersedes the earlier static-only limit now that the heavy gates executed. **Applied.** |

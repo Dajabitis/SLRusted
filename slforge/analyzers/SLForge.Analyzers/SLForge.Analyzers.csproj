@@ -15,9 +15,27 @@
     <IsRoslynComponent>true</IsRoslynComponent>
     <RootNamespace>SLForge.Analyzers</RootNamespace>
     <AssemblyName>SLForge.Analyzers</AssemblyName>
-    <Version>1.0.0</Version>
+    <Version>2.0.0</Version>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <!--
+    NuGet analyzer-package layout. The package is not published; this only makes
+    `dotnet pack` produce analyzers/dotnet/cs without a lib/ assembly. The package
+    version tracks the SDK version (2.0.0).
+  -->
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>SLForge.Analyzers</PackageId>
+    <Authors>SLForge</Authors>
+    <Description>Roslyn analyzers for SLForge plugin developers (SLFDEV rules).</Description>
+    <PackageTags>slforge;roslyn;analyzer;plugin</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <DevelopmentDependency>true</DevelopmentDependency>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -28,6 +46,12 @@
   <ItemGroup>
     <AdditionalFiles Include="AnalyzerReleases.Shipped.md" />
     <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="$(OutputPath)\$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <None Include="../README.md" Pack="true" PackagePath="/" />
+    <None Include="../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 
 </Project>
