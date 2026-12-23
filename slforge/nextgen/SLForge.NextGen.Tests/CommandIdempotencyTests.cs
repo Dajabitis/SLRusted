@@ -1,0 +1,160 @@
+using System.Threading;
+using SLForge.NextGen.Runtime.Commands;
+using SLForge.NextGen.Runtime.Revisions;
+using SLForge.NextGen.Runtime.Results;
+
+namespace SLForge.NextGen.Tests;
+
+/// <summary>
+/// Command-processor idempotency tests. A damage command is represented by a small
+/// payload; the handler stands in for the damage commit. These tests prove the
+/// replay contract (same generation + command id never executes twice), generation
+/// rollover, stale-round rejection, and the owner-thread check. The end-to-end
+/// processor + damage-pipeline test lives in <see cref="DamagePipelineTests"/>.
+/// </summary>
+public sealed class CommandIdempotencyTests
+{
+    private sealed record DamageCommand(long Victim, double Amount, string DamageType);
+
+    private static CommandEnvelope<DamageCommand> Command(
+        string id = "cmd-damage-1",
+        string generation = "alpha#1",
+        long round = 0,
+        DamageCommand? payload = null) =>
+        new(id, generation, round, RevisionPrecondition.None,
+            payload ?? new DamageCommand(100, 25d, "bullet"));
+
+    [Test("AC-PRE-06 CommandIdempotency_ReplayOfSameCommandId_HandlerRunsOnce_ReturnsCachedResult")]
+    public void CommandIdempotency_ReplayOfSameCommandId_HandlerRunsOnce_ReturnsCachedResult()
+    {
+        var handlerCalls = 0;
+        var processor = new CommandProcessor<DamageCommand, int>(
+            _ => OperationResult<int>.Success(++handlerCalls),
+            new CommandProcessorOptions(generationId: "alpha#1", roundEpoch: 0));
+
+        var first = processor.Process(Command());
+        var second = processor.Process(Command());
+        var third = processor.Process(Command());
+
+        Assert.Equal(OperationStatus.Applied, first.Status, "first processing applies");
+        Assert.Equal(1, first.Value, "handler result is carried");
+        Assert.Equal(OperationStatus.Applied, second.Status, "replay returns the cached applied result");
+        Assert.Equal(1, second.Value, "replay carries the original result value");
+        Assert.Same(first, second, "replay returns the cached result instance unchanged");
+        Assert.Same(first, third, "every replay returns the same cached result");
+        Assert.Equal(1, handlerCalls, "the handler executed exactly once for the command id");
+        Assert.Equal(1, processor.CachedCount, "the result is cached under its (generation, command id) key");
+    }
+
+    [Test("AC-PRE-06 CommandIdempotency_DistinctCommandIds_ApplySeparately")]
+    public void CommandIdempotency_DistinctCommandIds_ApplySeparately()
+    {
+        var handlerCalls = 0;
+        var processor = new CommandProcessor<DamageCommand, int>(
+            _ => OperationResult<int>.Success(++handlerCalls),
+            new CommandProcessorOptions(generationId: "alpha#1", roundEpoch: 0));
+
+        var first = processor.Process(Command("cmd-damage-1"));
+        var second = processor.Process(Command("cmd-damage-2", payload: new DamageCommand(100, 10d, "bullet")));
+
+        Assert.Equal(1, first.Value, "first command result");
+        Assert.Equal(2, second.Value, "second command executes its own handler call");
+        Assert.Equal(2, handlerCalls, "two distinct command ids execute twice");
+        Assert.Equal(2, processor.CachedCount, "both results are cached");
+    }
+
+    [Test("CommandIdempotency_HandlerFault_IsCached_AndNeverSilentlyReapplied")]
+    public void CommandIdempotency_HandlerFault_IsCached_AndNeverSilentlyReapplied()
+    {
+        var handlerCalls = 0;
+        var processor = new CommandProcessor<DamageCommand, int>(
+            _ =>
+            {
+                handlerCalls++;
+                throw new InvalidOperationException("commit failed");
+            },
+            new CommandProcessorOptions(generationId: "alpha#1", roundEpoch: 0));
+
+        var first = processor.Process(Command());
+        var replay = processor.Process(Command());
+
+        Assert.Equal(OperationStatus.Rejected, first.Status, "a throwing handler becomes a typed rejection");
+        Assert.Equal(ErrorCode.HandlerFault, first.Error!.Code, "the fault is typed as HandlerFault");
+        Assert.Equal(1, handlerCalls, "the first call reached the handler");
+        Assert.Same(first, replay, "the fault result is cached and returned on replay");
+        Assert.Equal(1, handlerCalls, "an uncertain failed command is not silently re-applied");
+    }
+
+    [Test("CommandIdempotency_NewGeneration_PurgesCacheAndRerunsSameCommandId")]
+    public void CommandIdempotency_NewGeneration_PurgesCacheAndRerunsSameCommandId()
+    {
+        var handlerCalls = 0;
+        var processor = new CommandProcessor<DamageCommand, int>(
+            _ => OperationResult<int>.Success(++handlerCalls),
+            new CommandProcessorOptions(generationId: "alpha#1", roundEpoch: 0));
+
+        Assert.Equal(1, processor.Process(Command(generation: "alpha#1")).Value, "first generation applies");
+
+        processor.BeginGeneration("alpha#2", 0);
+
+        var oldGeneration = processor.Process(Command(generation: "alpha#1"));
+        Assert.Equal(OperationStatus.Expired, oldGeneration.Status,
+            "a command from the retired generation is expired, not replayed");
+        Assert.Equal(ErrorCode.GenerationMismatch, oldGeneration.Error!.Code, "typed generation mismatch");
+        Assert.Equal(1, handlerCalls, "the expired-generation command never reaches the handler");
+
+        var newGeneration = processor.Process(Command(generation: "alpha#2"));
+        Assert.Equal(OperationStatus.Applied, newGeneration.Status, "the same command id in the new generation applies");
+        Assert.Equal(2, newGeneration.Value, "the cache was purged, so the handler ran again");
+        Assert.Equal(2, handlerCalls, "the new generation executes the command id exactly once");
+    }
+
+    [Test("AC-POST-05 CommandProcessor_StaleRound_IsRejectedWithoutHandlerInvocation")]
+    public void CommandProcessor_StaleRound_IsRejectedWithoutHandlerInvocation()
+    {
+        var handlerCalls = 0;
+        var processor = new CommandProcessor<DamageCommand, int>(
+            _ => OperationResult<int>.Success(++handlerCalls),
+            new CommandProcessorOptions(generationId: "alpha#1", roundEpoch: 1));
+
+        var staleRound = processor.Process(Command(round: 0));
+        Assert.Equal(OperationStatus.Expired, staleRound.Status, "a command from an ended round is expired");
+        Assert.Equal(ErrorCode.RoundMismatch, staleRound.Error!.Code, "typed round mismatch");
+        Assert.Equal(0, handlerCalls, "stale-round work never reaches the handler");
+
+        Assert.Equal(1, processor.Process(Command(round: 1)).Value, "the current round applies");
+
+        processor.AdvanceRound(2);
+        var oldAfterAdvance = processor.Process(Command(id: "cmd-damage-2", round: 1));
+        Assert.Equal(OperationStatus.Expired, oldAfterAdvance.Status, "work captured for the old round expires");
+        Assert.Equal(ErrorCode.RoundMismatch, oldAfterAdvance.Error!.Code, "typed round mismatch after advance");
+        Assert.Equal(1, handlerCalls, "the old-round command was not handled as a duplicate or as a new command");
+
+        var current = processor.Process(Command(id: "cmd-damage-3", round: 2));
+        Assert.Equal(OperationStatus.Applied, current.Status, "current-round command applies");
+        Assert.Equal(2, handlerCalls, "handler runs for the current round");
+    }
+
+    [Test("AC-PRE-01 CommandProcessor_OffOwnerThread_IsTypedRejection_HandlerNotInvoked")]
+    public void CommandProcessor_OffOwnerThread_IsTypedRejection_HandlerNotInvoked()
+    {
+        var handlerCalls = 0;
+        var processor = new CommandProcessor<DamageCommand, int>(
+            _ => OperationResult<int>.Success(++handlerCalls),
+            new CommandProcessorOptions(
+                generationId: "alpha#1",
+                roundEpoch: 0,
+                ownerThreadId: Environment.CurrentManagedThreadId));
+
+        OperationResult<int>? observed = null;
+        var thread = new Thread(() => observed = processor.Process(Command()));
+        thread.Start();
+        thread.Join();
+
+        Assert.NotNull(observed, "the foreign thread observed a result rather than a crash");
+        Assert.Equal(OperationStatus.Rejected, observed!.Status, "off-owner processing is rejected");
+        Assert.Equal(ErrorCode.OwnerThreadViolation, observed.Error!.Code, "typed owner-thread violation");
+        Assert.Equal(0, handlerCalls, "off-owner processing never invokes the handler");
+        Assert.Equal(0, processor.CachedCount, "the rejected call is not cached");
+    }
+}

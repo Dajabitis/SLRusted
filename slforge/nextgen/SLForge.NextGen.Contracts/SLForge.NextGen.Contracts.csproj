@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Generated SLForge NextGen event contracts (net8.0, nullable enabled).
+    No PackageReference: the generated code depends only on the base class library.
+    Generated sources are checked in; regenerate with:
+      python tools/slforge-nextgen/generate_contracts.py
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>SLForge.NextGen.Contracts</AssemblyName>
+    <RootNamespace>SLForge.NextGen.Contracts</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+</Project>

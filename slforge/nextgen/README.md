@@ -1,0 +1,153 @@
+# SLForge NextGen — foundation for the damage vertical slice
+
+> **Status: FOUNDATION, NOT ACCEPTED.** No build or test has been executed for
+> this tree. Tests are prepared but **UNRUN**; see
+> [TESTING.md](../../docs/nextgen/TESTING.md) and the pending entries in
+> [BUILD-QUEUE.md](../../docs/nextgen/BUILD-QUEUE.md). Nothing in this directory
+> should be quoted as passing evidence until the queue has been run and reviewed.
+
+SLForge NextGen is an **additive** layer for SLForge: one machine-readable event
+contract, generated C#/Rust views, and a small runtime that demonstrates the
+full damage pipeline end to end. It does not replace the existing Rust Core,
+Greenfield Host, or CoreCLR/SDK event ingress. Wiring the slice into game
+ingress is a follow-up integration task.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `slforge/nextgen/contracts/` | Hand-edited contract source (`events.v3.json`) plus the deterministic generator, identity validator and golden snapshot. |
+| `slforge/nextgen/SLForge.NextGen.Contracts/` | Generated C# contract types and descriptors. Do not hand-edit generated files. |
+| `slforge/nextgen/SLForge.NextGen.Runtime/` | C# runtime: event dispatch, damage slice, typed results/revisions, generation lifecycle, owner-thread guard, scheduler, round epoch. |
+| `slforge/nextgen/SLForge.NextGen.Tests/` | Zero-dependency executable test harness for the damage vertical slice. |
+| `crates/slforge-nextgen-contracts/` | Rust view of the same contract (generated). |
+| `crates/slforge-nextgen-runtime/` | Rust mirror of the damage pipeline's observable semantics. |
+| `tools/slforge-nextgen/` | Static tooling: contract identity validator and `validate.ps1`. |
+| `docs/nextgen/` | Decisions, build queue, testing guide, review and acceptance records. |
+
+## Quickstart
+
+Prerequisites: .NET 8 SDK (build/test only) and Python 3 (static validation only).
+The test harness itself has **no NuGet dependencies** — no xUnit, NUnit, MSTest,
+or mocking package.
+
+```powershell
+# Static validation only (safe while builds are frozen). Python is optional;
+# the script reports WARN if it is absent and FAIL if the contract validator is missing.
+powershell -NoProfile -File tools/slforge-nextgen/validate.ps1
+# On a machine with PowerShell 7:
+pwsh -NoProfile -File tools/slforge-nextgen/validate.ps1
+
+# Deferred build and test commands — run only when the build queue is opened:
+dotnet build slforge/nextgen/SLForge.NextGen.sln -c Release --no-restore
+dotnet run --project slforge/nextgen/SLForge.NextGen.Tests/SLForge.NextGen.Tests.csproj -c Release
+
+# Static contract identity and generation:
+python -I tools/slforge-nextgen/validate_contracts.py
+```
+
+The exact queue entries, prerequisites, and acceptance criteria live in
+[BUILD-QUEUE.md](../../docs/nextgen/BUILD-QUEUE.md). See
+[TESTING.md](../../docs/nextgen/TESTING.md) for the scenario-to-test matrix, the
+harness contract (exit codes, filters, output) and the list of unverified
+assumptions.
+
+## Architecture
+
+### One contract, two generated views
+
+`slforge/nextgen/contracts/events.v3.json` is the single hand-edited source. It
+carries the full 682-event target catalog, preserves existing SLForge `EventKind`
+values 1..77 and their routes, and allocates `AfterDamage = 78` additively. A
+deterministic generator produces the C# and Rust views; a static identity
+validator and golden snapshot are the build gate. Unallocated catalog entries
+have no runtime implementation in this increment.
+
+### Damage pipeline
+
+A damage action is a revisioned command bound to a generation-owned entity. The
+pipeline is:
+
+1. **Admission** — the action must arrive on the owner thread and the target
+   entity/revision/generation must be current.
+2. **`BeforeDamage` dispatch** — handlers run in deterministic order:
+   handler priority descending, then stable generation/plugin ID ordinal, then
+   subscription sequence. Order is independent of plugin load or subscription
+   arrival order.
+3. **Staging and veto** — each handler receives a private staged copy of the
+   pre-event proposal. It may modify the amount or set the canonical
+   `IsAllowed = false`. If a handler throws, only its own staged changes are
+   rolled back; the exception is isolated and reported, and dispatch continues.
+   A veto from a successful handler is sticky.
+4. **Validate** — the committed amount must be finite, non-negative and within
+   bounds, and entity/revision preconditions must hold. A cancelled or rejected
+   action performs no world mutation and raises no `AfterDamage`.
+5. **Commit** — compare-and-swap on entity revision; cancelled or rejected
+   operations do not advance revisions.
+6. **`AfterDamage`** — emitted only after a successful commit, as a read-only
+   snapshot. Handlers cannot mutate it.
+
+### Numeric and identity semantics
+
+The committed damage amount is the only quantity that mutates world state. A
+cancelled action leaves the world, the entity revision and all handlers'
+observed state unchanged. A stale/reused entity or a revision mismatch returns a
+typed `Stale`/`RevisionMismatch` result rather than throwing.
+
+### Commands and results
+
+Commands return a shared typed `OperationResult` with stable error codes. A
+command carries an idempotency key; replaying a completed command returns the
+original result and does not re-apply the damage. See
+[`SLForge.NextGen.Runtime/Commands`](SLForge.NextGen.Runtime) and the decisions
+in [DECISIONS.md](../../docs/nextgen/DECISIONS.md).
+
+### Lifecycle, threads and time
+
+Every subscription and timer is owned by a generation token and is revoked when
+that generation is disabled/unloaded, even if the plugin never disposes its
+handle. In-flight dispatch leases may complete, but no new handler acquisition
+may start after unload. Deferred work checks generation, `RoundEpoch` and an
+explicit token before running; only explicitly global work may outlive a round.
+The owner-thread guard rejects calls from foreign threads with a typed failure
+instead of queueing silently.
+
+### Trusted in-process limitation
+
+Plugins are trusted in-process CoreCLR code. Exception isolation and read-only
+snapshots protect consistency and availability; they are **not** a security
+sandbox. A malicious plugin can still call arbitrary .NET APIs, block the owner
+thread or corrupt shared memory. Read-only `AfterDamage` is enforced by the
+generated get-only payload; reflective write attempts are refused and covered
+by `DamageImmutabilityTests` (see [TESTING.md](../../docs/nextgen/TESTING.md)).
+Full isolation would require a separate process/ALC boundary and is out of
+scope.
+
+## Testing
+
+`SLForge.NextGen.Tests` is a console program, not a `dotnet test` project. It
+discovers `[Test]` methods by reflection, runs them in stable order, prints
+`PASS`/`FAIL` lines with a total, and exits non-zero on any failure or if no
+tests were discovered. Use `--filter <substring>` to narrow a run and `--list`
+to print the inventory.
+
+The current inventory is 72 `[Test]` methods across 13 C# files, covering the
+damage pipeline, event dispatch, revision/stale-entity checks, command
+idempotency, owner-thread admission, post-payload immutability, generation
+unload, round epochs and deterministic deferred scheduling. All of them are
+**prepared but unrun**. The scenario matrix, known gaps and exact deferred
+commands are in [TESTING.md](../../docs/nextgen/TESTING.md).
+
+## Evidence status (this increment)
+
+| Check | Status |
+|---|---|
+| Source inspection | Done by authors/reviewer as recorded in their reports |
+| Static contract identity + `validate.ps1` | **PASS (static only)** — Q-01: contract validator 327 passed / 0 failed / 1 warning; `validate.ps1` 0 failures; 72 `[Test]` methods / 13 files inventoried. Not a build or test run. |
+| C# build | PENDING (Q-02) |
+| C# tests | PENDING (Q-03) |
+| Rust build/tests | PENDING (Q-04) |
+| Independent review / acceptance | PENDING (Q-06) |
+
+No game or server was started, no network call was made, and no existing
+runtime mechanism was modified in this increment.
