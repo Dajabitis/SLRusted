@@ -92,7 +92,9 @@ fn read_stat_messages(server: &mut MirrorServer) -> Vec<(i32, u32, u8, u8, Vec<u
 
 #[test]
 fn session_sends_private_stats_to_owner_and_every_spectator() {
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let data = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     let files = [
         "schema/schema.json",
         "world/identities.json",
@@ -326,7 +328,9 @@ fn session_sends_private_stats_to_owner_and_every_spectator() {
 
 #[test]
 fn entering_spectator_refreshes_every_living_players_stats() {
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let data = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     let files = [
         "schema/schema.json",
         "world/identities.json",
@@ -587,7 +591,9 @@ struct Fixture {
 }
 
 fn fixture() -> Option<Fixture> {
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let data = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     let files = [
         "schema/schema.json",
         "world/identities.json",
