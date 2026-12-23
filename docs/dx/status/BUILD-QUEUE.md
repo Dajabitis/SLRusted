@@ -1,7 +1,9 @@
 # SLForge DX — Build and Verification Queue
 
 Updated 2026-12-23. Q-DX-03..Q-DX-06 were executed on Windows and PASS at the
-recorded evidence level. Q-DX-07 (game/host runtime behavior) is **NOT RUN**.
+recorded evidence level. Q-DX-07 (game/host runtime behavior) is **NOT RUN**
+and is carried into Stage 4 — Production Integration; the heavy slot is
+released to Sem, so Stage 4 is static-only until the next permission.
 No Linux DX gate was executed. Evidence:
 `D:\SLRusted-Coordination\SLForge-Acceptance-2026-12-23\dx\`.
 

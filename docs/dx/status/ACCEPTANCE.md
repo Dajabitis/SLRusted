@@ -29,7 +29,7 @@ NextGen's test suite, and it does not extend the NextGen acceptance.
 
 | # | Criterion | State |
 |---|---|---|
-| A1 | Separate worktree/branch; Stage 3 checkpoint unchanged; source repo untouched. | **PASS** — branch `feature/slforge-dx`; base checkpoint `27a03f93`; an ancestor chain includes the Stage 3 checkpoint. DX changes remain uncommitted; the source trees were not edited. |
+| A1 | Separate worktree/branch; Stage 3 checkpoint unchanged; source repo untouched. | **PASS** — branch `feature/slforge-dx`; base checkpoint `27a03f93`; an ancestor chain includes the Stage 3 checkpoint. The accepted DX changes are saved locally as commit `364160d1`; the source trees were not edited. |
 | A2 | CLI implements `new`, `build`, `pack`, `validate`, `doctor`, `info` with manifest/ABI/compatibility checks and honest limits. | **IMPLEMENTED + RUNTIME VERIFIED** — Python suite 58 tests: **56 passed, 2 skipped** (Windows symlink tests); real `validate`/`pack` and host-side validation ran on generated artifacts (Q-DX-06). A full real `dotnet build` of a variety of user projects is not part of this evidence. |
 | A3 | Analyzers provide documented diagnostics with PROVEN/HEURISTIC distinction; no full-detection claim. | **IMPLEMENTED + RUNTIME VERIFIED** — 7 rules; analyzer suite **17/17 passed**; 183/183 static checks. |
 | A4 | Nine templates: eight ready using real contracts; Custom Roles clearly PROPOSED/gated. | **IMPLEMENTED + RUNTIME VERIFIED (compile for ready templates)** — all **8 ready** templates generated and built with 0 warnings / 0 errors. `custom-roles` remains PROPOSED; its compilation/runtime is NOT RUN. |
@@ -38,7 +38,7 @@ NextGen's test suite, and it does not extend the NextGen acceptance.
 | A7 | `SLForge.Testing` has independent fixtures/clock/verification helpers without runtime changes. | **IMPLEMENTED + RUNTIME VERIFIED (build)** — four additive sources; build of the 8 projects (library + seven consumers) with 0 warnings / 0 errors. Its tests were not executed in this DX window. |
 | A8 | Independent review completed; findings closed or explicitly carried. | **PASS** — Agent 6 final verdict PASS, all findings CLOSED; later independent DX audit for Q-DX-03..06 returned PASS with no blocker. |
 | A9 | Lightweight tests pass and are recorded; heavy gates executed within their evidence limits. | **PASS** — CLI 56/58 (2 host symlink skips), Inspector 64/64, analyzers 17/17, DX static gate 538. Q-DX-03..06 executed on Windows; Q-DX-07 NOT RUN. |
-| A10 | D: free ≥50 GiB; no push/merge/release. | **PASS** — D: free space checked before the heavy gates; no push/merge/release performed; changes remain uncommitted. |
+| A10 | D: free ≥50 GiB; no push/merge/release. | **PASS** — D: free space checked before the heavy gates; no push/merge/release performed; the accepted work is a separate local commit `364160d1`. |
 | A11 | Independent reserve CLI/template/package-safety verification. | **PASS** — R1: 9/9 template reproducibility, 9/9 manifests valid, deterministic pack, 8/8 hostile archives refused, hardlink refused, non-PE payload accepted, no assembly-load APIs. |
 | A12 | Independent reserve docs/snippet/dependency audit. | **PASS (static, after correction)** — R2: no invented APIs, 120/120 links resolve, direct dependency/license inventory matches, `SLForge.Testing` inert. Seven findings corrected and re-verified. |
 
