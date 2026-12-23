@@ -58,3 +58,14 @@ classification. A source-only row binds the selector, Git source blob and line, 
 supported default platforms. Neither old listings nor a matching source blob enroll a test.
 Fresh per-platform unfiltered/ignored listings and exact native execution are required before
 promoting Core candidates; world/scoped cases are never included in the ordinary run.
+
+For a prebuilt local delta, verify terminal and raw evidence without rerunning anything:
+
+    python -I -B tools/core-ci/accept_run.py --nomination <plan.json> --nomination-sha256 <trusted-digest> --platform Windows --run-dir <run-directory> --out <new-result.json>
+
+The nomination enumerates newly selected and previously passed names per platform plus artifact
+digests. The acceptance tool requires a matching terminal receipt, zero exit codes, unfiltered
+and ignored listings, complete exact batch logs and individual success lines. Missing evidence
+does not promote a candidate: no terminal receipt returns NOT RUN (exit 2), an active run
+returns HOLD, and a mismatch or failed run returns FAIL. It does not execute product code or
+independently authenticate where the nomination and raw logs came from.
