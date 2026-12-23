@@ -43,7 +43,7 @@ def main():
             body = p["contracts"]
             msgs = {v["name"]: v for v in body["messages"]}
             beh = {v["name"]: v for v in body["behaviours"]}
-            must(len(msgs) == 9 and len(beh) == 74 and len(body["writers"]) == 39 and len(body["generated_writers"]) == 20, "cardinality")
+            must(len(msgs) == 9 and len(beh) == 94 and len(body["writers"]) == 45 and len(body["generated_writers"]) == 24, "cardinality")
             for name, message in msgs.items():
                 fields = [f["name"] for f in message["fields"]]
                 steps = body["generated_writers"].get(name, p["custom_writer_evidence"].get(name))
@@ -60,7 +60,7 @@ def main():
             must([(v["name"], v["dirty_bit"]) for v in door["sync_vars"]] == [("TargetState", 1), ("ActiveLocks", 2), ("DoorId", 4)], "door dirty bits")
             broken = beh["Interactables.Interobjects.BreakableDoor"]
             must([(v["name"], v["dirty_bit"]) for v in broken["sync_vars"]] == [("_destroyed", 8), ("_restrict106WhileLocked", 16)], "inherited SyncVar offsets")
-            must(len([r for b in beh.values() for r in b["remote_calls"]]) == 33, "registered ordinary RPCs")
+            must(len([r for b in beh.values() for r in b["remote_calls"]]) == 36, "registered ordinary RPCs")
             must(p["ordinary_layouts"]["UnityEngine.Color"] == [x + ":System.Single" for x in "rgba"], "room lighting layout")
             must(beh["RoomLightController"]["sync_vars"][1]["type"] == "UnityEngine.Color", "room lighting field")
             must(p["ordinary_layouts"]["UnityEngine.Vector2"] == ["x:System.Single", "y:System.Single"], "rotation shape")
@@ -83,6 +83,10 @@ def main():
             must(scene["warhead_first"] == "StartTime" and scene["warhead_when_nonzero"] == ["ScenarioId", "ScenarioType"], "warhead conditional payload")
             must(scene["nullable_position"] == "WriteVector3Nullable", "last human position")
             must(len(body["generated_writers"]["RoundSummary+SumInfo_ClassList"]) == 8, "summary fields")
+            must(beh["AdminToys.TextToy"]["sync_objects"][0]["type"] == "Mirror.SyncList`1<System.String>", "text arguments")
+            must(beh["AdminToys.InvisibleInteractableToy"]["sync_objects"][0]["type"] == "Mirror.SyncDictionary`2<System.UInt32,System.Single>", "interaction durations")
+            must(p["ordinary_layouts"]["UnityEngine.Quaternion"] == [x + ":System.Single" for x in "xyzw"], "rotation layout")
+            must(beh["Interactables.Interobjects.MiniwaveElevatorChamber"]["base"].endswith(".StandardElevatorChamber"), "elevator inheritance")
             pickups = p["pickup_writer_evidence"]
             must(pickups["fields"] == ["ItemId:SByte", "Serial:UInt16", "WeightKg:Single", "_flags:Byte"], "pickup wire order")
             base = beh["InventorySystem.Items.Pickups.ItemPickupBase"]

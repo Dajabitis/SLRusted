@@ -28,12 +28,12 @@ if __name__ == "__main__":
         resources = json.loads(Path(sys.argv[2]).read_bytes())
         assert not resources["complete_runtime"]
         rows = resources["resources"]
-        assert len(rows) == 176 and sum(bool(r["known_slots"]) for r in rows) == 101
+        assert len(rows) == 176 and sum(bool(r["known_slots"]) for r in rows) == 139
         slots = {}
         for row in rows:
             for slot in row["known_slots"]:
                 assert not slot["registry_excluded"]
                 assert slots.setdefault(slot["component"], slot["authored"]) == slot["authored"]
                 assert set(slot["authored"]).isdisjoint(slot["absent"])
-        assert len(slots) == 107 and sum(map(len, slots.values())) == 194
+        assert len(slots) == 149 and sum(map(len, slots.values())) == 263
     print("Checks passed")

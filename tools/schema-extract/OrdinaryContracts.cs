@@ -119,6 +119,7 @@ internal static partial class OrdinaryContracts
             var entry=new BehaviourInfo{Name=n,Assembly=game.Assembly.Name.Name,Base=b,IsAbstract=t.IsAbstract,
                 OverridesOnSerialize=t.Methods.Any(m=>m.IsVirtual && m.Name=="OnSerialize"), OverridesSerializeSyncVars=t.Methods.Any(m=>m.IsVirtual && m.Name=="SerializeSyncVars")};
             int off=0;for(string p=b;p!=Network;p=Bases[p])off+=Type(game,p).Fields.Count(sync);
+            var collections=Collections.GetValueOrDefault(n) ?? [];
             var defaults=initializers(t);
             foreach(var f in t.Fields.Where(sync))
             {
@@ -133,14 +134,15 @@ internal static partial class OrdinaryContracts
                     if(call.Name=="InitSyncObject")
                     {
                         int index=entry.SyncObjects.Count;
-                        Check(((n==ConfigSync && index<ConfigLists.Length) || (n==PickupBase && index==0)) && call.DeclaringType.FullName==Network &&
+                        Check(index<collections.Length && call.DeclaringType.FullName==Network &&
                             i.Previous?.OpCode==OpCodes.Ldfld && i.Previous.Operand is FieldReference,
                             "unreviewed SyncObject: "+n);
                         var field=(FieldReference)i.Previous!.Operand;
-                        string element=n==PickupBase?"System.Byte":index==0?"System.SByte":Records[index-1];
-                        Check(field.DeclaringType.FullName==n && field.Name==(n==PickupBase?"PhysicsModuleSyncData":ConfigLists[index]) &&
-                            field.FieldType.FullName=="Mirror.SyncList`1<"+element+">" && writers.ContainsKey(element),
-                            "unexpected sync list registration");
+                        var (name,args)=collections[index];
+                        var container=args.Length==1?"Mirror.SyncList`1":"Mirror.SyncDictionary`2";
+                        Check(field.DeclaringType.FullName==n && field.Name==name &&
+                            field.FieldType.FullName==container+"<"+string.Join(",",args)+">" && args.All(writers.ContainsKey),
+                            "unexpected sync collection registration: "+n);
                         entry.SyncObjects.Add(new FieldInfo(field.Name,Clr(field.FieldType.FullName)));
                         continue;
                     }
@@ -154,8 +156,7 @@ internal static partial class OrdinaryContracts
                         rpc.Parameters.All(q=>writers.ContainsKey(q.ParameterType.FullName)),"unbound ordinary RPC "+sig);
                     entry.RemoteCalls.Add(new RemoteCallInfo{Kind="ClientRpc",Signature=sig,Hash=unchecked((ushort)protocolId(sig))});
                 }
-            if(n==PickupBase)Check(entry.SyncObjects.Count==1,"missing pickup physics list");
-            if(n==ConfigSync)Check(entry.SyncObjects.Count==ConfigLists.Length,"missing config list");
+            Check(entry.SyncObjects.Count==collections.Length,"missing sync collection: "+n);
             beh.Add(entry);
         }
         Check(beh.Single(x=>x.Name==Door).SyncVars.Any(v=>v.Name=="DoorId") && beh.Single(x=>x.Name==Door).SyncVars.Any(v=>v.Name=="ActiveLocks") &&

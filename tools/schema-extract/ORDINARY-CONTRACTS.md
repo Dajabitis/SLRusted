@@ -55,3 +55,7 @@ remain separate from linear generated steps.
 Wave 9 adds pickup and projectile inheritance, the byte sync list and six RPCs.
 The pickup serializer and physics segment dispatch are checked separately from
 generated field sequences. These checks cover serialization declarations only.
+
+Wave 10 covers the elevator family, additional locker types, hazards and toys.
+Sync collections are validated in constructor order against declared generic types
+and registered element writers. Quaternion and Vector3 use the pinned Unity layouts.

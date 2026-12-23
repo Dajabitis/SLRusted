@@ -9,6 +9,7 @@ internal static partial class OrdinaryContracts
         Workstation="InventorySystem.Items.Firearms.Attachments.WorkstationController",
         Phone="PlayerRoles.Voice.LandlinePhones.LandlinePhone", Scp914="Scp914.Scp914Controller",
         Bowl="Interactables.Interobjects.Scp330Interobject";
+    const string Toy="AdminToys.", ToyBase=Toy+"AdminToyBase", Chamber=Inter+"ElevatorChamber";
     const string Items="InventorySystem.Items.", PickupBase=Items+"Pickups.ItemPickupBase",
         Collision=Items+"Pickups.CollisionDetectionPickup", Projectile=Items+"ThrowableProjectiles.",
         Thrown=Projectile+"ThrownProjectile", Timed=Projectile+"TimeGrenade", Effect=Projectile+"EffectGrenade",
@@ -16,15 +17,34 @@ internal static partial class OrdinaryContracts
         PickupInfo=Items+"Pickups.PickupSyncInfo", Segment="System.ArraySegment`1<System.Byte>";
     const string ConfigSync = "ServerConfigSynchronizer";
     static readonly string[] Records = [ConfigSync+"/AmmoLimit", ConfigSync+"/PredefinedBanTemplate", "RoundSummary/SumInfo_ClassList"];
-    static readonly string[] ConfigLists = ["CategoryLimits", "AmmoLimitsSync", "RemoteAdminPredefinedBanTemplates"];
+    static readonly Dictionary<string,(string Name,string[] Arguments)[]> Collections = new(StringComparer.Ordinal)
+    {
+        [ConfigSync]=[("CategoryLimits",["System.SByte"]),("AmmoLimitsSync",[Records[0]]),
+            ("RemoteAdminPredefinedBanTemplates",[Records[1]])],
+        [PickupBase]=[("PhysicsModuleSyncData",["System.Byte"])],
+        [Toy+"InvisibleInteractableToy"]=[("_playerInteractionDuration",["System.UInt32","System.Single"])],
+        [Toy+"TextToy"]=[("Arguments",["System.String"])]
+    };
     static readonly HashSet<string> Enums = new(StringComparer.Ordinal)
-    { Flags, Faction, Items+"Usables.Scp330.CandyKindID", Items+"Jailbird.JailbirdWearState", "RoundSummary/LeadingTeam", "InventorySystem.Items.ItemType", "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
+    { Flags, Faction, Inter+"ElevatorGroup", Toy+"PrimitiveToyType", Toy+"PrimitiveFlags", Toy+"InvisibleInteractableToy/ColliderShape", Items+"Usables.Scp330.CandyKindID", Items+"Jailbird.JailbirdWearState", "RoundSummary/LeadingTeam", "InventorySystem.Items.ItemType", "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
     static readonly Dictionary<string,(string Writer,string[] Fields)> Blittable = new(StringComparer.Ordinal)
-    { [Color]=("WriteColor",["r","g","b","a"]), [Vector2]=("WriteVector2",["x","y"]) };
+    { ["UnityEngine.Vector3"]=("WriteVector3",["x","y","z"]), ["UnityEngine.Quaternion"]=("WriteQuaternion",["x","y","z","w"]),
+      [Color]=("WriteColor",["r","g","b","a"]), [Vector2]=("WriteVector2",["x","y"]) };
     // Observed PB2 room, level2, and resource behaviour types plus
     // declared parents. These are type memberships, not proof of complete attached components.
     static readonly Dictionary<string,string> Bases = new(StringComparer.Ordinal)
     {
+        [ToyBase]=Network, [Toy+"WaypointToy"]=ToyBase, [Toy+"TextToy"]=ToyBase,
+        [Toy+"CapybaraToy"]=ToyBase, [Toy+"SpeakerToy"]=ToyBase, [Toy+"PrimitiveObjectToy"]=ToyBase,
+        [Toy+"InvisibleInteractableToy"]=ToyBase, [Toy+"SpawnableCullingParent"]=Network,
+        [Chamber]=Network, [Inter+"StandardElevatorChamber"]=Chamber, [Inter+"DiagonalCargoElevatorChamber"]=Chamber,
+        [Inter+"MiniwaveElevatorChamber"]=Inter+"StandardElevatorChamber", [Inter+"ElevatorSquish"]=Network,
+        ["MapGeneration.Distributors.ExperimentalWeaponLocker"]="MapGeneration.Distributors.Locker",
+        ["MapGeneration.Distributors.PedestalScpLocker"]="MapGeneration.Distributors.Locker",
+        ["MapGeneration.RoomConnectors.SpawnableClutterConnector"]="MapGeneration.RoomConnectors.SpawnableRoomConnector",
+        ["BlastDoor"]=Network, ["Hazards.EnvironmentalHazard"]=Network,
+        ["Hazards.SinkholeEnvironmentalHazard"]="Hazards.EnvironmentalHazard",
+        ["Hazards.TemporaryHazard"]="Hazards.EnvironmentalHazard",
         [PickupBase]=Network, [Collision]=PickupBase, [Items+"Armor.BodyArmorPickup"]=PickupBase,
         [Items+"Firearms.Ammo.AmmoPickup"]=PickupBase, [Items+"Firearms.FirearmPickup"]=Collision,
         [Items+"MicroHID.MicroHIDPickup"]=Collision, [Items+"Keycards.KeycardPickup"]=Collision,
@@ -64,6 +84,9 @@ internal static partial class OrdinaryContracts
     };
     static readonly HashSet<string> Rpcs = new(StringComparer.Ordinal)
     {
+        "System.Void "+ToyBase+"::RpcChangeParent(System.UInt32)",
+        "System.Void "+Chamber+"::ServerSetDestinationInstantly(System.Int32)",
+        "System.Void "+Inter+"ElevatorSquish::PlaySquishSound(UnityEngine.Vector3)",
         "System.Void "+PickupBase+"::SendPhysicsModuleRpc("+Segment+")",
         "System.Void "+Projectile+"Scp018Projectile::SendPhysicsModuleRpc("+Segment+")",
         "System.Void "+Projectile+"Scp018Projectile::RpcPlayBounce(System.Single)",
