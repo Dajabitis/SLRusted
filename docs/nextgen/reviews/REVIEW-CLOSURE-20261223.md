@@ -36,11 +36,61 @@ workflows or fixtures**. The only non-`docs/` path is the static tooling report
 `tools/slforge-nextgen/validation-report.txt`, which the task classifies as a
 tooling report. Runtime remains **NOT RUN** throughout.
 
+## Follow-up 2026-12-24 — CI gates at `e5fbc7ce` / `2595e8ca`
+
+**Static inspection only.** No build, test, benchmark, CI job, server or game launch
+was run for this follow-up. Heads inspected: NextGen `e5fbc7ce`, DX `bfb43b89`,
+Bench `2595e8ca`. DX and Bench were clean. NextGen also had an unrelated working-tree
+modification to `slforge/nextgen/SLForge.NextGen.Tests/MultiPluginDispatchTests.cs`;
+it is not part of this audit and was not touched.
+
+### New CI commits
+
+| Commit | Change | Static verification |
+| --- | --- | --- |
+| `e5fbc7ce` | NextGen: gate contract validators in CI. New `nextgen-contract-static` job in `.github/workflows/ci.yml:239-256`, running on `ubuntu-24.04`. | YAML parses. The job contains checkout, Python 3.12 setup, and exactly three Python-only commands: `validate_contracts.py`, `generate_contracts.py --check`, and `contract_identity_gate.py --self-test` (lines 249-256). All three entry points exist; the `--check` and `--self-test` flags exist in their sources (`generate_contracts.py:931`, `contract_identity_gate.py:759`). No `dotnet`/`cargo` restore or build, no benchmark command, and no secret expression is present in the job. **NOT RUN.** |
+| `2595e8ca` | Bench: compile the four benchmark projects in CI. New `Build benchmark projects` step at `.github/workflows/ci.yml:69-74`. | YAML parses. The step runs four `dotnet build -c Release --nologo <project>` commands only, after `setup-dotnet` (lines 61-63) and the managed SDK tests (lines 65-67), and before the release build. All four csproj paths exist; all 11 of their `ProjectReference` targets exist. No `dotnet run`/benchmark execution was added. **NOT RUN.** |
+
+### DX Linux gates — corrected reading
+
+DX CI's `build-test` job runs on **both** `ubuntu-24.04` and `windows-2022`
+(`SLForge-DX/.github/workflows/ci.yml:23-27`). On both legs it already runs the
+managed SDK (`65-67`), NextGen managed tests (`69-71`), both Greenfield contract
+harnesses (`73-79`), analyzer tests (`81-83`), analyzer contract checks (`85-87`),
+and CLI tests (`89-91`). The Linux managed SDK, NextGen, analyzer and CLI gates are
+therefore **already present**; calling the "DX Linux gate" a missing YAML step
+would be wrong.
+
+The standalone `SLForge-DX/slforge/tests/DxLinuxGate/run-linux-dx-gate.sh` is a
+separate acceptance launcher and is not referenced by any workflow. Its six stages
+map as follows:
+
+- stage 1 CLI tests (`50-51`) — already covered by CI's CLI gate (`89-91`);
+- stage 2 Inspector tests (`53-54`) — not referenced in any CI workflow;
+- stage 3 static DX contract checks (`56-57`) — not referenced in CI;
+- stage 4 analyzer tests (`59-60`) — already covered by CI's analyzer gate (`81-83`);
+- stage 5 generate and build all ready templates (`62-77`) — not in CI;
+- stage 6 Q-DX-07 generated-plugin host witness (`79-105`) — not in CI.
+
+The residual is therefore the unexecuted **DX Linux acceptance/witness run** —
+notably the template build and Q-DX-07 host-witness stages — plus the inspector and
+static-check stages if the full launcher is used. That is an acceptance-evidence
+item, not a missing Linux managed SDK/NextGen/analyzer/CLI workflow gate, and needs
+a real Linux run rather than a YAML fix.
+
+### REV-0001 status after the follow-up
+
+Static CI-coverage gaps have been addressed: NextGen's contract validators are now
+gated, Bench's benchmark projects are now compiled by CI, and DX's Linux managed
+gates were already present. REV-0001 stays **PARTIAL**: no CI execution evidence
+exists for the new steps, and the standalone DX Linux acceptance/Q-DX-07 witness run
+remains unexecuted. No new runtime claim is made.
+
 ## Closure matrix
 
 | Finding | 23:45 position | Static recheck at final snapshot | Label | Closure |
 | --- | --- | --- | --- | --- |
-| **REV-0001** — CI coverage | PARTIALLY FIXED | NextGen CI runs the managed SDK and NextGen suites (`.github/workflows/ci.yml:65-71`). DX CI runs those plus both Greenfield contract harnesses, analyzers and CLI tests (`.github/workflows/ci.yml:65-91`). Bench CI still runs only the legacy SDK managed suite (`.github/workflows/ci.yml:65-67`). The DX Linux gate script (`SLForge-DX/slforge/tests/DxLinuxGate/run-linux-dx-gate.sh`) is not referenced by a workflow, and no NextGen workflow references `tools/slforge-nextgen/validate.ps1`. DX itself records the remaining gap at `SLForge-DX/docs/dx/status/CI-MANAGED-GATES.md:5,49`. | STATIC VERIFIED (partial) | **OPEN / PARTIAL.** Bench, the DX Linux gate and ungated NextGen validators remain. CI execution: **NOT RUN**. |
+| **REV-0001** — CI coverage | PARTIALLY FIXED | Updated at `e5fbc7ce`/`2595e8ca` (see 2026-12-24 follow-up): NextGen CI runs the managed SDK/NextGen suites and the new Python-only validator/generator/identity job (`.github/workflows/ci.yml:239-256`); Bench CI runs the legacy SDK suite and compiles all four benchmark projects (`.github/workflows/ci.yml:69-74`); DX CI's Ubuntu/Windows matrix already runs managed SDK, NextGen, both Greenfield contract harnesses, analyzer tests/contract checks and CLI tests (`SLForge-DX/.github/workflows/ci.yml:23-27,65-91`). The remaining "DX Linux gate" is the standalone acceptance/Q-DX-07 launcher, not a missing Linux managed-test YAML step. | STATIC VERIFIED (config; CI **NOT RUN**) | **PARTIAL (execution only).** No CI execution evidence exists for the new gates; the standalone DX Linux acceptance/Q-DX-07 witness also remains unexecuted. |
 | **REV-0600** — release fixture preflight | OPEN, HIGH | Release workflow runs the normal workspace tests and then `tools/release/package.py` with only `PLATFORM`/`EXTENSION` supplied (`.github/workflows/release.yml:48-56`). `package.py` always calls `require_release_fixtures()` (`tools/release/package.py:248`), which forces `SLRUSTED_STRICT_FIXTURES=1` and runs the strict preflight (`tools/release/package.py:89-98`). The preflight requires `SL_MANAGED`, a matching `SLRUSTED_TEST_DATA`, `SLFORGE_NETHOST`, `SLFORGE_GAMEPLAY_HOST` and `SLFORGE_TEST_LOG` (`crates/sl-proto/tests/release_fixture_preflight.rs:124-160`), none of which the workflow supplies. | STATIC VERIFIED | **OPEN, HIGH.** A fresh tagged release run still cannot satisfy the strict-fixture preflight as written. Release workflow: **NOT RUN**. |
 | **REV-0601** — strict fixture gating | OPEN, HIGH | The shared guard remains fail-open by default: it asserts only when `SLRUSTED_STRICT_FIXTURES` is exactly `1`, otherwise it prints `skipped` and returns (`crates/sl-game/tests/fixture_guard/mod.rs:1-11`). No workflow contains `SLRUSTED_STRICT_FIXTURES`. No commit in `3fa654c4..235ab1f6` changes `crates/sl-game/tests`, so the fixture-gate arrangement reviewed at the snapshot was not changed. R2's exact 201-tests/29-files enumeration was not independently re-derived; at the final HEAD an isolated scan finds 82 `fixture_guard::missing` call sites in 35 `sl-game` test files. The fail-open behavior is directly confirmed regardless of that count. | STATIC VERIFIED | **OPEN, HIGH.** No strict-fixture CI gate exists; missing-fixture tests can still PASS. Test execution: **NOT RUN**. |
 | **REV-0602** — test-count and commit-bound evidence | OPEN | A5's reconciliation (`docs/nextgen/reviews/TEST-INVENTORY-REV-0602.md`) records scan HEAD `f0cd8f52`: **159 tests / 26 test-bearing files**, versus the accepted Stage 3 baseline **141 / 22** at `6a608dae`, a **+18** test difference with no test removals. This recheck confirms the same counts by source scan at `235ab1f6` (30 C# files) and baseline `6a608dae` (26 C# files). `docs/nextgen/TESTING.md:69-82` records the 159/26 count and scan SHA. `STAGE4-RUNTIME-QUEUE.md:215-216,523,528-529` now cites 159/26 consistently. Accepted execution evidence remains the Stage 3 **141/141** at `6a608dae`; the 18 newer tests are **NOT RUN**. | STATIC VERIFIED (reconciled) | **Static evidence issue closed; runtime acceptance NOT RUN.** No 159-test runtime evidence exists. |
@@ -80,8 +130,10 @@ tests have no runtime result.
 - **REV-0602's static inventory evidence is reconciled** at 159 tests / 26 files;
   the accepted runtime evidence remains 141/141 at the Stage 3 tree. No runtime
   acceptance is claimed for the additional 18 tests.
-- **Release remains blocked:** REV-0600 and REV-0601 are still OPEN, and REV-0001
-  remains PARTIAL.
+- **Release remains blocked:** REV-0600 and REV-0601 are still OPEN. REV-0001
+  remains PARTIAL: the static CI-coverage gaps are addressed as of the 2026-12-24
+  follow-up, but no CI execution evidence exists and the standalone DX Linux
+  acceptance/Q-DX-07 witness run has not run.
 - **New Stage 5 work is design/documentation only.** It does not close any runtime
   or release blocker, and the documents themselves label the reservation and
   command surfaces as not applied/not implemented.
