@@ -95,6 +95,23 @@ def classify(row, listing, ignored):
     return classes
 
 
+def selector_batches(names, budget=12000):
+    """Bound Windows command-line size; exact names are never truncated or repeated."""
+    batch = []
+    used = 0
+    for name in names:
+        cost = len(name) + 1  # Valid selectors contain only ASCII identifiers and ':'.
+        require(cost <= budget, "overlong selector")
+        if used + cost > budget:
+            yield batch
+            batch = []
+            used = 0
+        batch.append(name)
+        used += cost
+    if batch:
+        yield batch
+
+
 def verify_run(output, errors, expected):
     ok = re.findall(r"^test (.+?) \.\.\. ok$", output, re.M)
     summaries = re.findall(r"^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured;", output, re.M)
@@ -196,9 +213,10 @@ def root_main(argv=None):
                     result = report["targets"][key]
                     selectors = result["classes"]["core"]
                     per_target = dict(env, PROPTEST_CASES="64" if row["name"] == "loopback" else "256")
-                    tested = run([exe, "--exact", *selectors, "--test-threads=1", "--show-output"],
-                                 cwd, per_target, 600)
-                    verify_run(tested.stdout, tested.stderr, selectors)
+                    for batch in selector_batches(selectors):
+                        tested = run([exe, "--exact", *batch, "--test-threads=1", "--show-output"],
+                                     cwd, per_target, 600)
+                        verify_run(tested.stdout, tested.stderr, batch)
                     result.update(test_execution="PASS", passed=len(selectors),
                                   executable_sha256=hashlib.sha256(exe.read_bytes()).hexdigest())
         report["status"] = "CORE PASS" if args.mode == "run" else "INVENTORY VERIFIED"

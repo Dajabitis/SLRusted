@@ -146,6 +146,14 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(result["targets"][key]["test_execution"], "NOT RUN")
             self.assertEqual(result["unreviewed_declarations"], 1)
 
+    def test_batched_windows_selectors_keep_exact_membership(self):
+        names = ["a", "bc", "d", "efg"]
+        batches = list(core.selector_batches(names, budget=5))
+        self.assertEqual(batches, [["a", "bc"], ["d"], ["efg"]])
+        self.assertEqual(sum(batches, []), names)
+        with self.assertRaisesRegex(ValueError, "overlong"):
+            list(core.selector_batches(["longname"], budget=5))
+
     def test_graph_binds_package_kind_source_and_a_successful_cargo_end(self):
         with tempfile.TemporaryDirectory() as d:
             repo = Path(d).resolve()
