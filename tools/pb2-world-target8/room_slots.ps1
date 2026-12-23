@@ -7,7 +7,7 @@ function Assert-Digest($Path, $Digest) {
 Assert-Digest $Cecil 831DCA77470D85CB6FFBEA3072DAA7A3DF5B7C9FCFD9C3F43674A9BE99D4BFCF
 Assert-Digest $Order 1CAAA9FD767B5371562DD844D417BD857FBB02B8B88DFF1F0EDB2195046BC69B
 Assert-Digest $Registration 25C2054BDBF3D0E794C4CE60C77DC3D492F06FA57DE027687B0BA9E9022C85E9
-Assert-Digest $Contracts 1E4575808C08FDA6703FC50167645BFA0A5F0DBA69D4D268EE86E09B027B2EAC
+Assert-Digest $Contracts 3441E22E0F398A39AE7BEF5FBD760EAE17CB445E82D8B26745C2DBC947C0A9DC
 $data = Get-Content -Raw $Contracts | ConvertFrom-Json
 Add-Type -Path $Cecil
 $modules = @{}
@@ -20,21 +20,22 @@ $orderData = Get-Content -Raw $Order | ConvertFrom-Json -AsHashtable
 $rows = $orderData.rows
 $known = $data.contracts.behaviours.name
 $cache = @{}
-function Test-NetworkType($Name) {
-    if ($cache.ContainsKey($Name)) { return $cache[$Name] }
-    $module = $modules['Northwood.SCPSL.dll']
+function Test-NetworkType($AssemblyName, $Name) {
+    if ($cache.ContainsKey("$AssemblyName/$Name")) { return $cache["$AssemblyName/$Name"] }
+    $module = $modules["$AssemblyName.dll"]
     $type = $module.GetType($Name)
     while ($true) {
         if (!$type) { throw "Missing type $Name" }
         $base = $type.BaseType.GetElementType()
-        if ($base.Scope.Name -ne $module.Name) { break }
+        if ($base.Scope.Name -eq "Northwood.SCPSL") { $module = $modules["Northwood.SCPSL.dll"] }
+        elseif ($base.Scope.Name -ne $module.Name) { break }
         $type = $module.GetType($base.FullName)
     }
     if ($base.FullName -cnotin 'UnityEngine.MonoBehaviour','Mirror.NetworkBehaviour') {
         throw "Unknown ancestry $Name"
     }
-    $cache[$Name] = $base.FullName -ceq 'Mirror.NetworkBehaviour'
-    return $cache[$Name]
+    $cache["$AssemblyName/$Name"] = $base.FullName -ceq 'Mirror.NetworkBehaviour'
+    return $cache["$AssemblyName/$Name"]
 }
 $result = foreach ($room in (Get-Content -Raw $Registration | ConvertFrom-Json).rows) {
     $key = $room.source_key
@@ -47,12 +48,12 @@ $result = foreach ($room in (Get-Content -Raw $Registration | ConvertFrom-Json).
         $id, $assembly, $name = $entry
         if ($assembly -ceq 'Mirror' -and $name -ceq 'Mirror.NetworkIdentity') {
             if ("sharedassets2.assets:$id" -cne $key) { $issues += 'nested identity' }
-        } elseif ($assembly -ceq 'Northwood.SCPSL') {
+        } elseif ($assembly -cin 'Northwood.SCPSL','Assembly-CSharp') {
             if ($name -ceq "RelativePositioning.NetIdWaypoint") { $waypoint = $true }
-            if (Test-NetworkType $name) {
+            if (Test-NetworkType $assembly $name) {
                 if ($name -cnotin $known) { $issues += "outside contracts $name" }
                 $attached = $detail.attachments[[string]$id]
-                $slots += [ordered]@{ component = $id; type = $name; path = $attached.path; enabled = $attached.enabled }
+                $slots += [ordered]@{ component = $id; assembly = $assembly; type = $name; path = $attached.path; enabled = $attached.enabled }
             }
         } elseif ($assembly -cnotin 'UnityEngine.UI','Unity.TextMeshPro','Unity.RenderPipelines.HighDefinition.Runtime') {
             $issues += "unclassified $assembly/$name"

@@ -9,9 +9,9 @@ def check(report, previous):
     assert not report["complete_runtime"] and report["build"] == 27538155
     rows = {r["source_key"]: r for r in report["rows"]}
     assert len(rows) == len(report["rows"]) == 396
-    assert sum(not r["issues"] for r in rows.values()) == 372
+    assert sum(not r["issues"] for r in rows.values()) == 374
     assert sum("nested identity" in r["issues"] for r in rows.values()) == 16
-    assert sum(not r["issues"] and len(r["reserved_candidates"]) == 1 for r in rows.values()) == 338
+    assert sum(not r["issues"] and len(r["reserved_candidates"]) == 1 for r in rows.values()) == 340
     count = 0
     for old in previous["rows"]:
         row = rows[old["source_key"]]

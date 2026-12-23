@@ -18,24 +18,24 @@ These are authored prefab copies, not shipped Linux path IDs, runtime registered
 Run from this directory using the pinned reference and private inputs. Use fresh output names.
 
     python -I -B room_script_order.py REFERENCE nonseasonal-room-mirror.json order02.json
-    ./room_slots.ps1 MANAGED Mono.Cecil.dll order02.json room-registration-07.json WINDOWS_WAVE5_JSON slots05b.json
-    python -I -B test_room_slots.py slots05b.json known-room-contract-memberships-wave3.json
+    ./room_slots.ps1 MANAGED Mono.Cecil.dll order02.json room-registration-07.json WINDOWS_WAVE13_JSON slots13.json
+    python -I -B test_room_slots.py slots13.json known-room-contract-memberships-wave3.json
 
 The pinned Mirror NetworkIdentity.InitializeNetworkBehaviours calls
 GetComponentsInChildren<NetworkBehaviour>(true). Traverse the object's native component
 list followed by transform children in order, including disabled scripts. Paths start at
 the owner. Keep nested identities visible and flag their parents for ownership review.
 The script checks Northwood type ancestry and treats UI, TextMeshPro and HDRP as
-presentation components. Legacy scripts and unbound types are flagged. Empty lists
+presentation components. The three legacy scripts resolve via the pinned Assembly-CSharp module. Unbound types are flagged. Empty lists
 need individual review. Reserved IDs are candidates for the registration model only.
 The checks cover the authored order model and prior memberships, not runtime callbacks,
 custom payloads, SyncVar values, or parity with a live client.
 
 ## Authored synchronization fields
 
-    python -I -B room_sync.py REFERENCE slots05b.json sync05.json
-    python -I -B room_values.py REFERENCE sync05.json WINDOWS_WAVE5_JSON values05.json
-    python -I -B test_room_values.py sync05.json values05.json WINDOWS_WAVE5_JSON
+    python -I -B room_sync.py REFERENCE slots13.json sync13.json
+    python -I -B room_values.py REFERENCE sync13.json WINDOWS_WAVE13_JSON values13.json
+    python -I -B test_room_values.py sync13.json values13.json WINDOWS_WAVE13_JSON
 
 Use the same pinned environment and PowerShell 7 JSON serialization as above.
 The first pass reads the common Mirror prefix, checking owner and script pointers.

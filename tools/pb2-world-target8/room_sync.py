@@ -9,7 +9,7 @@ import authored_mirror_five as e
 from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
 from UnityPy.helpers.Tpk import get_typetree_node
 
-SLOTS = "233719655764c75fac8d48e85f739d128d344dd145db29c41044881c3aa48e4c"
+SLOTS = "6697100565053e2d9cde5d975f0f51b034358636380adfa0d0882852e23822ef"
 
 
 def settings(tree):
@@ -40,7 +40,7 @@ def export(reference, slots):
             e.guard(1 <= ptr.m_FileID <= len(source.externals)
                     and source.externals[ptr.m_FileID - 1].path == e.META, "Wrong script source")
             cls = scripts.objects[ptr.m_PathID].read()
-            e.guard(cls.m_AssemblyName.removesuffix(".dll") == "Northwood.SCPSL"
+            e.guard(cls.m_AssemblyName.removesuffix(".dll") == slot["assembly"]
                     and ".".join(filter(None, (cls.m_Namespace, cls.m_ClassName))) == slot["type"],
                     "Slot type disagreement")
             native = get_typetree_node(obj.class_id, obj.version)

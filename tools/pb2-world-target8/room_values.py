@@ -8,8 +8,8 @@ import room_sync as sync
 import authored_mirror_five as e
 from UnityPy.helpers.Tpk import get_typetree_node
 
-SYNC = "955c40a62e1f550977f7de043e8b2447acaa58d8e1869f513c119252d55ec502"
-CONTRACT = "1e4575808c08fda6703fc50167645bfa0a5f0dba69d4d268ee86e09b027b2eac"
+SYNC = "60cc625ef8ddc54092d9f79642f77f3e7ff91e61f595f97ab8a4048fd5db68f7"
+CONTRACT = "3441e22e0f398a39ae7bef5fbd760eae17cb445e82d8b26745c2dbc947c0a9dc"
 
 
 def declared(types, name):
@@ -40,7 +40,7 @@ def export(ref, prior, contracts):
     contract = json.loads(e.pinned(contracts, CONTRACT))
     types = {x["name"]: x for x in contract["contracts"]["behaviours"]}
     source, _, version, _, _ = e._open(ref)
-    gen = generator(ref, version)
+    gen = generator(ref, version, ("Assembly-CSharp.dll",))
     cache = {}
     values = {}
     for row in data["rows"]:
@@ -54,7 +54,8 @@ def export(ref, prior, contracts):
                 continue
             obj = source.objects[key]
             if name not in cache:
-                node = gen.get_nodes_up("Northwood.SCPSL.dll", name)
+                e.guard(types[name]["assembly"] == slot["assembly"], "Assembly mismatch")
+                node = gen.get_nodes_up(slot["assembly"] + ".dll", name)
                 native = get_typetree_node(obj.class_id, obj.version)
                 node.m_Children = list(native.m_Children) + list(node.m_Children[4:])
                 cache[name] = node

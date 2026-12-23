@@ -17,21 +17,23 @@ class Tests(unittest.TestCase):
 
     def test_slots(self):
         slots = [s for row in sync["rows"] for s in row["ordered_components"]]
-        self.assertEqual(len(slots), 449)
-        self.assertEqual(len({s["component"] for s in slots}), 421)
+        self.assertEqual(len(slots), 450)
+        self.assertEqual(len({s["component"] for s in slots}), 422)
         self.assertEqual(sum(s["sync_interval"] == 0 for s in slots), 104)
         self.assertFalse(sync["complete_runtime"] or values["complete_runtime"])
 
     def test_contract_coverage(self):
         types = {x["name"]: x for x in contract["contracts"]["behaviours"]}
         components = values["components"]
-        self.assertEqual(len(components), 369)
+        self.assertEqual(len(components), 370)
         self.assertEqual(sum(len(s["authored"]) for s in components.values()), 899)
         for record in components.values():
             fields = room_values.declared(types, record["type"])
             authored = record["authored"]
             self.assertTrue(set(authored).isdisjoint(record["absent"]))
             self.assertEqual(set(fields), set(authored).union(record["absent"]))
+            if record["type"] == "SqueakSpawner":
+                self.assertEqual(record["absent"], ["syncSpawn"])
             if record["type"].endswith(".BreakableDoor"):
                 self.assertIn("DoorId", authored)
                 self.assertIn("_destroyed", record["absent"])
