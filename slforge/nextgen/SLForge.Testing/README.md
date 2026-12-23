@@ -45,6 +45,34 @@ The harnesses never compute due ticks, order, staleness or cancellation
 themselves. They only move the injected clock and call production primitives, so
 harness tests exercise real policy.
 
+### DX-05 additions (static review only, no build)
+
+Added for the developer-experience work without changing the runtime, the
+existing tests or this project's references:
+
+- `IndependentDamageFixtures` — synthetic `BeforeDamage`/`AfterDamage` factories
+  with fixed ids, entities and amounts. They read no production capture and no
+  shared language-neutral fixture, and encode no game rule. Pre-event arguments
+  are a fresh mutable copy per call; post-event arguments are immutable.
+- `VirtualClockTimeline` — a named-tick observer over `VirtualGameClock`.
+  `Mark`, `AdvanceBy` and `AdvanceTo` label ticks; `TickAt`, `TryGetTick` and
+  `Elapsed` read the recorded timeline. It rejects duplicate or blank labels
+  before moving the clock and leaves scheduling policy to the runtime.
+- `HandlerRecorder<TArgs>` — captures event payload references in arrival order
+  and exposes a subscription-ready `Handler` delegate. It does not copy, order or
+  interpret payloads and is not thread-safe.
+- `PluginGenerationHarness` — a thin generation fixture over the production
+  `EventBus` and `EventOwner`. It subscribes before/after handlers through the
+  production APIs, dispatches through the production channels and `Unload()`
+  mirrors retirement by deactivating the owner and revoking its subscriptions.
+  It does not model manifest validation, the managed plugin loader, commands,
+  configuration or the game.
+
+These helpers target the NextGen event/scheduler boundary, not the managed
+`SLForge.SDK` plugin lifecycle; they are not referenced by any existing test
+yet. See `docs/dx/README.md` for the developer documentation that describes the
+managed plugin API.
+
 ## Non-goals and ownership
 
 - No production runtime code, clock, epoch, scheduler policy or event dispatch

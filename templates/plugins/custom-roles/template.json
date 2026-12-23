@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "custom-roles",
+  "title": "Custom Roles (PROPOSED)",
+  "description": "PROPOSED template. SLForge has no managed custom-role registration API, so this gated scaffold only observes real role changes and must not be presented as a working custom-role plugin.",
+  "category": "proposed",
+  "status": "proposed",
+  "prompt": "PROPOSED and gated. Scaffold only the current role-change observation point; custom role registration is not available.",
+  "placeholders": [
+    "{{PLUGIN_ID}}",
+    "{{PLUGIN_NAME}}",
+    "{{ROOT_NAMESPACE}}",
+    "{{ENTRY_TYPE}}",
+    "{{SDK_PROJECT}}"
+  ],
+  "notes": "PROPOSED WARNING: custom role creation is not an SDK extension point. Generation must be refused unless the user explicitly opts in, for example with --allow-proposed, and the generated project must keep this warning. The code uses only the real Events.Player.RoleChanged notification and contains no invented role, command, event or native ABI."
+}

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "custom-items",
+  "title": "Custom Items",
+  "description": "Ready plugin registering a custom item with a vanilla appearance, granting it from a queued admin command and healing on use.",
+  "category": "content",
+  "status": "ready",
+  "prompt": "Create a plugin that registers a custom item, gives it to a player and handles its completed use.",
+  "placeholders": [
+    "{{PLUGIN_ID}}",
+    "{{PLUGIN_NAME}}",
+    "{{ROOT_NAMESPACE}}",
+    "{{ENTRY_TYPE}}",
+    "{{SDK_PROJECT}}"
+  ],
+  "notes": "The item type is registered from OnServerReady because the plugin id and game API are published after startup. The host removes registrations and live instances on unload."
+}

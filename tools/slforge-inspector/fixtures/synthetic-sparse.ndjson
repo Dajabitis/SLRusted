@@ -1,0 +1,4 @@
+# SYNTHETIC FIXTURE — invented values, not captured from a game or server.
+# Only one plugin record: every data view that needs call/timer/queue records
+# must render as "unavailable", not as zero.
+{"schemaVersion":1,"seq":1,"record":"plugin","pluginId":"solo.plugin","state":"loaded","tick":5}

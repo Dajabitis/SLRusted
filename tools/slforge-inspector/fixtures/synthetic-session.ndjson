@@ -1,0 +1,55 @@
+# SYNTHETIC FIXTURE — invented values, not captured from a game or server.
+# Exercises every inspector view: two plugins, unload/reload, stale handles,
+# failures, command queues, timers, exceptions and missing durations.
+{"schemaVersion":1,"seq":1,"record":"plugin.registered","pluginId":"alpha.plugin","tick":10}
+{"schemaVersion":1,"seq":2,"record":"generation","generationId":"gen-a1","pluginId":"alpha.plugin","state":"loaded","tick":10}
+{"schemaVersion":1,"seq":3,"record":"subscription","subscriptionId":"sub-1","action":"register","pluginId":"alpha.plugin","eventType":"PlayerDamaged","tick":10}
+{"schemaVersion":1,"seq":4,"record":"subscription","subscriptionId":"sub-2","action":"register","pluginId":"alpha.plugin","eventType":"PlayerDied","tick":10}
+{"schemaVersion":1,"seq":5,"record":"plugin.registered","pluginId":"beta.plugin","tick":10}
+{"schemaVersion":1,"seq":6,"record":"generation","generationId":"gen-b1","pluginId":"beta.plugin","state":"loaded","tick":10}
+{"schemaVersion":1,"seq":7,"record":"subscription","subscriptionId":"sub-3","action":"register","pluginId":"beta.plugin","eventType":"PlayerDamaged","tick":10}
+{"schemaVersion":1,"seq":8,"record":"call.scheduled","pluginId":"alpha.plugin","callback":"OnPlayerDamaged","tick":11}
+{"schemaVersion":1,"seq":9,"record":"call.executed","pluginId":"alpha.plugin","callback":"OnPlayerDamaged","outcome":"executed","tick":11}
+{"schemaVersion":1,"seq":10,"record":"call.succeeded","pluginId":"alpha.plugin","callback":"OnPlayerDamaged","tick":11}
+{"schemaVersion":1,"seq":11,"record":"callback.completed","pluginId":"alpha.plugin","callback":"OnPlayerDamaged","durationMs":1.2,"tick":11}
+{"schemaVersion":1,"seq":12,"record":"call.scheduled","pluginId":"alpha.plugin","callback":"OnPlayerDamaged","tick":12}
+{"schemaVersion":1,"seq":13,"record":"call.executed","pluginId":"alpha.plugin","callback":"OnPlayerDamaged","outcome":"executed","tick":12}
+{"schemaVersion":1,"seq":14,"record":"call.succeeded","pluginId":"alpha.plugin","callback":"OnPlayerDamaged","tick":12}
+{"schemaVersion":1,"seq":15,"record":"callback.completed","pluginId":"alpha.plugin","callback":"OnPlayerDamaged","durationMs":2.4,"tick":12}
+{"schemaVersion":1,"seq":16,"record":"call.scheduled","pluginId":"alpha.plugin","callback":"OnPlayerDamaged","tick":13}
+{"schemaVersion":1,"seq":17,"record":"call.executed","pluginId":"alpha.plugin","callback":"OnPlayerDamaged","outcome":"executed","tick":13}
+{"schemaVersion":1,"seq":18,"record":"call.failed","pluginId":"alpha.plugin","callback":"OnPlayerDamaged","reason":"config missing","tick":13}
+{"schemaVersion":1,"seq":19,"record":"callback.completed","pluginId":"alpha.plugin","callback":"OnPlayerDamaged","durationMs":5.5,"tick":13}
+{"schemaVersion":1,"seq":20,"record":"callback.exception","pluginId":"alpha.plugin","callback":"OnPlayerDamaged","exceptionType":"InvalidOperationException","message":"config missing","tick":13}
+{"schemaVersion":1,"seq":21,"record":"subscription","subscriptionId":"sub-2","action":"unregister","pluginId":"alpha.plugin","eventType":"PlayerDied","reason":"plugin reload","tick":14}
+{"schemaVersion":1,"seq":22,"record":"plugin.unloaded","pluginId":"alpha.plugin","tick":14}
+{"schemaVersion":1,"seq":23,"record":"generation","generationId":"gen-a1","pluginId":"alpha.plugin","state":"unloaded","tick":14}
+{"schemaVersion":1,"seq":24,"record":"staleHandle","pluginId":"alpha.plugin","handleId":"h-cmd-1","kind":"command","reason":"staleGeneration","generationId":"gen-a1","tick":14}
+{"schemaVersion":1,"seq":25,"record":"call.executed","pluginId":"alpha.plugin","callback":"OnTick","outcome":"skippedStale","tick":15}
+{"schemaVersion":1,"seq":26,"record":"plugin.reloaded","pluginId":"alpha.plugin","tick":16}
+{"schemaVersion":1,"seq":27,"record":"generation","generationId":"gen-a2","pluginId":"alpha.plugin","state":"loaded","tick":16}
+{"schemaVersion":1,"seq":28,"record":"subscription","subscriptionId":"sub-4","action":"register","pluginId":"alpha.plugin","eventType":"PlayerDamaged","tick":16}
+{"schemaVersion":1,"seq":29,"record":"commandQueue","pluginId":"alpha.plugin","command":"/heal","action":"enqueued","queueDepth":1,"tick":17}
+{"schemaVersion":1,"seq":30,"record":"commandQueue","pluginId":"alpha.plugin","command":"/heal","action":"completed","queueDepth":0,"tick":17}
+{"schemaVersion":1,"seq":31,"record":"commandQueue","pluginId":"alpha.plugin","command":"/heal","action":"enqueued","queueDepth":1,"tick":18}
+{"schemaVersion":1,"seq":32,"record":"commandQueue","pluginId":"alpha.plugin","command":"/heal","action":"failed","queueDepth":0,"reason":"permission denied","tick":18}
+{"schemaVersion":1,"seq":33,"record":"commandQueue","pluginId":"alpha.plugin","command":"/heal","action":"enqueued","queueDepth":1,"tick":19}
+{"schemaVersion":1,"seq":34,"record":"commandQueue","pluginId":"alpha.plugin","command":"/heal","action":"skipped","queueDepth":1,"reason":"plugin unloading","tick":19}
+{"schemaVersion":1,"seq":35,"record":"plugin.operationFailed","pluginId":"alpha.plugin","operation":"config reload","target":"alpha.plugin","reason":"invalid JSON","tick":19}
+{"schemaVersion":1,"seq":36,"record":"timer.registered","pluginId":"alpha.plugin","timerId":"t-1","dueAtTick":25,"intervalTicks":10,"callback":"OnTimer","scope":"generation","token":"alpha.timer","label":"autosave","tick":19}
+{"schemaVersion":1,"seq":37,"record":"timer.registered","pluginId":"alpha.plugin","timerId":"t-2","dueAtTick":30,"intervalTicks":5,"callback":"OnPulse","tick":19}
+{"schemaVersion":1,"seq":38,"record":"timer.cancelled","pluginId":"alpha.plugin","timerId":"t-2","reason":"cancelled by plugin","tick":20}
+{"schemaVersion":1,"seq":39,"record":"timer.registered","pluginId":"beta.plugin","timerId":"t-3","dueAtTick":32,"intervalTicks":20,"callback":"BetaTick","tick":20}
+{"schemaVersion":1,"seq":40,"record":"call.scheduled","pluginId":"beta.plugin","callback":"BetaTick","tick":21}
+{"schemaVersion":1,"seq":41,"record":"call.executed","pluginId":"beta.plugin","callback":"BetaTick","outcome":"executed","tick":21}
+{"schemaVersion":1,"seq":42,"record":"call.succeeded","pluginId":"beta.plugin","callback":"BetaTick","tick":21}
+{"schemaVersion":1,"seq":43,"record":"callback.completed","pluginId":"beta.plugin","callback":"BetaTick","tick":21}
+{"schemaVersion":1,"seq":44,"record":"call.scheduled","pluginId":"beta.plugin","callback":"OnChat","tick":22}
+{"schemaVersion":1,"seq":45,"record":"call.executed","pluginId":"beta.plugin","callback":"OnChat","outcome":"skippedInvalidToken","tick":22}
+{"schemaVersion":1,"seq":46,"record":"call.executed","pluginId":"beta.plugin","callback":"OnChat","outcome":"rejected","tick":22}
+{"schemaVersion":1,"seq":47,"record":"callback.exception","pluginId":"beta.plugin","callback":"OnChat","exceptionType":"UnauthorizedAccessException","message":"stale token","tick":22}
+{"schemaVersion":1,"seq":48,"record":"staleHandle","pluginId":"beta.plugin","handleId":"h-sub-2","kind":"subscription","reason":"staleEpoch","generationId":"gen-b1","tick":22}
+{"schemaVersion":1,"seq":49,"record":"subscription","subscriptionId":"sub-3","action":"unregister","pluginId":"beta.plugin","eventType":"PlayerDamaged","reason":"plugin unloaded","tick":23}
+{"schemaVersion":1,"seq":50,"record":"timer.cancelled","pluginId":"beta.plugin","timerId":"t-3","reason":"plugin unloaded","tick":23}
+{"schemaVersion":1,"seq":51,"record":"plugin.unloaded","pluginId":"beta.plugin","tick":23}
+{"schemaVersion":1,"seq":52,"record":"generation","generationId":"gen-b1","pluginId":"beta.plugin","state":"unloaded","tick":23}

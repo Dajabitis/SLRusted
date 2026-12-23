@@ -1,0 +1,174 @@
+# SLForge Developer-Experience Analyzers (DX-02)
+
+Read-only static checks for SLForge plugin source. The analyzer is a **separate source
+project** under `slforge/analyzers/`; it is not part of
+`slforge/nextgen/SLForge.NextGen.sln` and no production project references it.
+
+- Main project: `SLForge.Analyzers/SLForge.Analyzers.csproj` (Roslyn analyzer, `netstandard2.0`)
+- Test project: `SLForge.Analyzers.Tests/SLForge.Analyzers.Tests.csproj` (`net8.0`, xUnit)
+- Rule reference: [RULE-CATALOG.md](RULE-CATALOG.md), one page per rule in
+  [docs/rules/](docs/rules/README.md)
+- Dependency notices: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)
+
+**Build status: source-only.** No restore, analyzer build or test run has been performed in
+this DX window. `Q-DX-03` in `docs/dx/status/BUILD-QUEUE.md` remains the gate for
+`dotnet build`/`dotnet test`. The static contract check was run; see "What was run".
+
+## Rules
+
+| Id | Rule | Severity | Category | Classification | Fixture |
+|----|------|----------|----------|----------------|---------|
+| `SLFDEV0001` | Blocking operation inside a game callback | Warning | Reliability | **PROVEN** | [BlockingInGameCallback.cs](SLForge.Analyzers.Tests/Fixtures/BlockingInGameCallback.cs) |
+| `SLFDEV0002` | Live SDK state access from a worker context | Warning | Threading | **HEURISTIC** | [OwnerThreadAccess.cs](SLForge.Analyzers.Tests/Fixtures/OwnerThreadAccess.cs) |
+| `SLFDEV0003` | Handle-backed SDK value stored in static state | Warning | Lifetime | **PROVEN** | [StaleHandleStorage.cs](SLForge.Analyzers.Tests/Fixtures/StaleHandleStorage.cs) |
+| `SLFDEV0004` | Event subscription registered repeatedly or inside a handler | Warning | Lifetime | **PROVEN** | [SubscriptionLifetime.cs](SLForge.Analyzers.Tests/Fixtures/SubscriptionLifetime.cs) |
+| `SLFDEV0005` | Unsupported or proposed SDK capability referenced | Warning | Compatibility | **HEURISTIC** | [UnsupportedSdkCapability.cs](SLForge.Analyzers.Tests/Fixtures/UnsupportedSdkCapability.cs) |
+| `SLFDEV0006` | Risky side-effecting operation inside an event handler | Warning | Safety | **PROVEN** | [RiskyOperationInEventHandler.cs](SLForge.Analyzers.Tests/Fixtures/RiskyOperationInEventHandler.cs) |
+| `SLFDEV0007` | Async void callback used as a game handler | Warning | Reliability | **PROVEN** | [AsyncVoidCallback.cs](SLForge.Analyzers.Tests/Fixtures/AsyncVoidCallback.cs) |
+
+Every descriptor has a stable `SLFDEV` id, title, severity, category, help-link URI and
+exactly one classification tag in `CustomTags` (`PROVEN` or `HEURISTIC`).
+
+### PROVEN vs HEURISTIC
+
+- **PROVEN** — the reported pattern itself is established from syntax and/or the semantic
+  model in the same compilation unit (an API call inside a visible callback, a `static`
+  field of a handle-backed type, an async lambda converted to `Action`). It is **not** a
+  claim that the runtime fault will occur.
+- **HEURISTIC** — the rule is name-based or relies on an execution-context assumption that
+  the compiler cannot check (threading context, missing SDK capability). Treat it as a
+  review nudge.
+
+No rule claims full detection. Per-rule limits are documented in the rule pages and
+summarized below.
+
+## Recognised callback surfaces
+
+The callback-context helper (`SdkFacts.cs`) uses the real SDK symbols, not a project-local
+list of plugin classes. It recognises:
+
+- event subscriptions declared as `IDisposable <Event>(Action<...>, int priority = 0)` on
+  `SLForge.SDK.Events.*Subscriptions` (83 methods exist in SDK 2.0.0);
+- plugin lifecycle methods `OnEnabled`, `OnDisabled`, `OnPluginEnabled`, `OnRegister`,
+  `OnUnregister` on types deriving from `SLForge.SDK.Plugin.Plugin`;
+- `RunOnServerAsync`, `RunOnce`, `RunEvery`, `OnServerReady`, `TryPostToOwner`,
+  `OnItemUsed`;
+- command handlers registered through `IPluginCommands` / `AdminCommandExtensions` and
+  damage patch handlers registered through `Patches.Damage.Prefix/Replace/Postfix`.
+
+Method-group callbacks, delegates stored in variables and helper methods called from a
+callback are not traced; this is an intraprocedural, source-level analyzer.
+
+## Layout
+
+```
+slforge/analyzers/
+  README.md, RULE-CATALOG.md, THIRD-PARTY-NOTICES.md
+  SLForge.Analyzers/            analyzer assembly (netstandard2.0)
+    DiagnosticIds.cs            stable IDs + help-link builder
+    SlfDevRules.cs              descriptor catalog (id/title/severity/category/help/classification)
+    SdkFacts.cs                 SDK-name-based callback/thread/type facts
+    Rules/                      one analyzer per SLFDEV rule
+    AnalyzerReleases.*.md       Roslyn release tracking (all rules are Unshipped)
+  SLForge.Analyzers.Tests/      xUnit tests and real-SDK fixtures (net8.0)
+  docs/rules/                   one page per rule; limits and examples
+  tools/check_analyzers.py      Python 3 stdlib static contract check
+```
+
+## Dependencies and licenses
+
+These packages are declared in the project files but **not downloaded** in this window.
+NuGet restore is a later, separately approved step (Q-DX-03). License details and upstream
+links are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+| Project | Package | Version | License | Purpose |
+|---------|---------|---------|---------|---------|
+| Analyzer | `Microsoft.CodeAnalysis.CSharp` | 4.8.0 | MIT | Roslyn APIs; `PrivateAssets="all"` |
+| Analyzer | `Microsoft.CodeAnalysis.Analyzers` | 3.3.4 | MIT | analyzer authoring/release-tracking rules; `PrivateAssets="all"` |
+| Tests | `Microsoft.CodeAnalysis.CSharp` | 4.8.0 | MIT | compile fixtures and host analyzers in-process |
+| Tests | `Microsoft.NET.Test.Sdk` | 17.11.1 | MIT | test host |
+| Tests | `xunit` | 2.9.2 | Apache-2.0 | test framework |
+| Tests | `xunit.runner.visualstudio` | 2.8.2 | Apache-2.0 | test adapter; `PrivateAssets="all"` |
+| Tests (in-repo) | `SLForge.Analyzers` | 1.0.0 | repository | analyzer under test |
+| Tests (in-repo) | `SLForge.SDK` | 2.0.0 | repository | real SDK project reference; metadata reference for fixtures only |
+
+The analyzer project has **no** `SLForge.SDK` dependency. SDK names (`SLForge.SDK.*`,
+`EntityHandle`, facade type names) are matched from symbols provided by whatever
+compilation is being analyzed. Only the test project references the local SDK project, so
+fixtures compile against the actual 2.0.0 surface.
+
+The analyzer is not packaged, signed, or published. There is no top-level repository
+`LICENSE` at this snapshot; `THIRD-PARTY-NOTICES.md` records the third-party package terms
+without changing repository licensing.
+
+## Build and test — NOT RUN
+
+Per `docs/dx/status/BUILD-QUEUE.md` (`Q-DX-03`), restore/build/test are queued for an
+approved build slot and an authorised package feed. Commands, for that later slot:
+
+```powershell
+# from the repository root
+dotnet build slforge/analyzers/SLForge.Analyzers/SLForge.Analyzers.csproj -c Release
+dotnet test slforge/analyzers/SLForge.Analyzers.Tests/SLForge.Analyzers.Tests.csproj -c Release
+```
+
+The first build requires NuGet restore of the packages listed above. The tests do not
+require the analyzer to be installed in the game: `AnalyzerTestHarness` builds an in-memory
+compilation from each fixture plus a real `SLForge.SDK` metadata reference and runs the
+seven analyzers via `CompilationWithAnalyzers`.
+
+## Static contract check — what was run
+
+`tools/check_analyzers.py` uses only the Python 3 standard library and performs no build,
+restore, network access or game access. Run from the repository root:
+
+```powershell
+python slforge/analyzers/tools/check_analyzers.py
+```
+
+It checks, among other things:
+
+- exactly the seven expected `SLFDEV` ids exist, in the catalog, release-tracking file,
+  rules docs and fixtures;
+- every descriptor has a title, message, allowed category, `Warning` severity, help link
+  built by `DiagnosticIds.HelpLink`, and one PROVEN/HEURISTIC tag matching its rule page;
+- each rule id has a fixture with at least one `// EXPECT: <id>` marker, and no fixture
+  marks an unknown id;
+- each rule page exists at the path used by its help link and links to an existing fixture;
+- the analyzer project has no `SLForge.SDK` project/package reference and no production
+  project or solution references the analyzers;
+- README and third-party notices name every declared dependency/version and license.
+
+Run in this DX window: **183 passed, 0 failed**. The static check passing is not a
+substitute for the queued `dotnet test` run.
+
+## Help links
+
+Help links use:
+
+`https://github.com/klo344343/SLRusted/blob/feature/slforge-dx/slforge/analyzers/docs/rules/<ID>.md`
+
+The target files exist in this source tree, so the links resolve once the
+`feature/slforge-dx` branch is published or the change is merged to the public repository.
+If the branch name or repository location changes before publication, update
+`DiagnosticIds.HelpLinkBase` and the rule pages together (the static check verifies the
+docs paths, not the branch URL).
+
+## What is not covered
+
+- No code fixes, no NuGet packaging, no runtime/game integration, no analyzer installation
+  in a running server.
+- No interprocedural data-flow analysis and no full threading model. Constructs in the
+  per-rule "Limits" sections are intentionally out of scope.
+- The analyzer does not add APIs to the SDK. Custom roles remain PROPOSED and are reported
+  by `SLFDEV0005`; no code in this folder invents runtime features.
+
+## Suppressing a diagnostic
+
+For a reviewed false positive use the normal C# mechanisms, scoped as narrowly as possible:
+
+```csharp
+#pragma warning disable SLFDEV0002
+// reviewed: value is a pure snapshot and the worker only reads it
+#pragma warning restore SLFDEV0002
+```

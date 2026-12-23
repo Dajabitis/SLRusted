@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "player-events",
+  "title": "Player Events",
+  "description": "Ready plugin that subscribes to player join, death and role-change notifications using the current event API.",
+  "category": "events",
+  "status": "ready",
+  "prompt": "Create a plugin that reacts to player joins, deaths and role changes with real SDK event subscriptions.",
+  "placeholders": [
+    "{{PLUGIN_ID}}",
+    "{{PLUGIN_NAME}}",
+    "{{ROOT_NAMESPACE}}",
+    "{{ENTRY_TYPE}}",
+    "{{SDK_PROJECT}}"
+  ],
+  "notes": "Subscriptions follow the plugin generation lifetime. Joined runs at a safe owner phase; Died and RoleChanged are informational and must not be treated as cancellable decisions."
+}

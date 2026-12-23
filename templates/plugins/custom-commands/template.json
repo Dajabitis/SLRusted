@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "custom-commands",
+  "title": "Custom Commands",
+  "description": "Ready plugin showing a public immediate command and an admin command that queues owner work to broadcast a message.",
+  "category": "commands",
+  "status": "ready",
+  "prompt": "Create a plugin with public and permission-gated commands, including one that queues a server-wide broadcast.",
+  "placeholders": [
+    "{{PLUGIN_ID}}",
+    "{{PLUGIN_NAME}}",
+    "{{ROOT_NAMESPACE}}",
+    "{{ENTRY_TYPE}}",
+    "{{SDK_PROJECT}}"
+  ],
+  "notes": "Immediate handlers cannot use live gameplay APIs. The admin example queues the broadcast with TryPostToOwner and reports admission rather than delivery."
+}
