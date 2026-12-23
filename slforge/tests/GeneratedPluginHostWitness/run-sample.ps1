@@ -1,4 +1,4 @@
-#requires -Version 7.0
+#requires -Version 5.1
 <#
 .SYNOPSIS
     Future runtime witness for DX Q-DX-07: generate, build, extract and load a ready-template plugin.
