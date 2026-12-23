@@ -46,3 +46,8 @@ Wave 7 checks the three SyncList registrations on ServerConfigSynchronizer in
 constructor order. Only type declarations and writer instructions are used.
 The AmmoLimit serializer narrows the item enum to a byte before writing the UInt16
 limit. No operator data, list contents or active server settings are read.
+
+Wave 8 binds the round summary, last human tracker and warhead declarations.
+The warhead writer is conditional. The two scenario bytes are present only when
+StartTime is nonzero. The nullable vector dispatch and conditional writer evidence
+remain separate from linear generated steps.

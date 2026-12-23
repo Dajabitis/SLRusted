@@ -10,10 +10,10 @@ internal static partial class OrdinaryContracts
         Phone="PlayerRoles.Voice.LandlinePhones.LandlinePhone", Scp914="Scp914.Scp914Controller",
         Bowl="Interactables.Interobjects.Scp330Interobject";
     const string ConfigSync = "ServerConfigSynchronizer";
-    static readonly string[] Records = [ConfigSync+"/AmmoLimit", ConfigSync+"/PredefinedBanTemplate"];
+    static readonly string[] Records = [ConfigSync+"/AmmoLimit", ConfigSync+"/PredefinedBanTemplate", "RoundSummary/SumInfo_ClassList"];
     static readonly string[] ConfigLists = ["CategoryLimits", "AmmoLimitsSync", "RemoteAdminPredefinedBanTemplates"];
     static readonly HashSet<string> Enums = new(StringComparer.Ordinal)
-    { Flags, Faction, "InventorySystem.Items.ItemType", "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
+    { Flags, Faction, "RoundSummary/LeadingTeam", "InventorySystem.Items.ItemType", "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
     static readonly Dictionary<string,(string Writer,string[] Fields)> Blittable = new(StringComparer.Ordinal)
     { [Color]=("WriteColor",["r","g","b","a"]), [Vector2]=("WriteVector2",["x","y"]) };
     // Observed PB2 room, level2, and resource behaviour types plus
@@ -36,7 +36,8 @@ internal static partial class OrdinaryContracts
         ["MapGeneration.Distributors.Locker"]="MapGeneration.Distributors.BaseLocker",
         ["InventorySystem.Items.MicroHID.MicroHIDPedestal"]="MapGeneration.Distributors.Locker",
         ["EscapeBarrier"]=Network, [Inter+"EmergencyDoorRelease"]=Network,
-        [ConfigSync]=Network, ["GameCore.RoundStart"]=Network, ["TeslaGateController"]=Network,
+        ["AlphaWarheadController"]=Network, ["RoundSummary"]=Network,
+        ["PlayerRoles.PlayableScps.Trackers.LastHumanTracker"]=Network, [ConfigSync]=Network, ["GameCore.RoundStart"]=Network, ["TeslaGateController"]=Network,
         ["LightContainmentZoneDecontamination.DecontaminationController"]=Network,
 
         ["MapGeneration.Distributors.PersonnelLocker"]="MapGeneration.Distributors.BaseLocker",
@@ -47,6 +48,10 @@ internal static partial class OrdinaryContracts
     };
     static readonly HashSet<string> Rpcs = new(StringComparer.Ordinal)
     {
+        "System.Void AlphaWarheadController::RpcDetonate(System.Boolean)",
+        "System.Void RoundSummary::RpcShowRoundSummary(RoundSummary/SumInfo_ClassList,RoundSummary/SumInfo_ClassList,RoundSummary/LeadingTeam,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)",
+        "System.Void RoundSummary::RpcHideRoundSummary()", "System.Void RoundSummary::RpcDimScreen()",
+        "System.Void RoundSummary::RpcUndimScreen()",
         "System.Void "+GeneratorBase+"::RpcDenied("+Flags+")",
         "System.Void "+Basic+"::RpcPlayBeepSound()", "System.Void "+Basic+"::PlayDeniedButtonAnims("+Flags+")",
         "System.Void "+Checkpoint+"::RpcPlayWarningSound()", "System.Void "+Checkpoint+"::RpcPlayDeniedBeep()",
