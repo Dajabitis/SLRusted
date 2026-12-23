@@ -81,3 +81,8 @@ Wave 15 adds declarations for six service slots. It checks generated registratio
 metadata and does not read their instance values or constructor defaults. In
 particular, no badges, signatures, credentials or operator settings are exported.
 Authentication, encryption and rate-limit behaviour definitions remain excluded.
+
+Wave 16 qualifies the three remaining Player declarations using Mirror metadata
+and generated registrations. Existing host and channel fields are checked by name,
+type and dirty bit. The credential command must require authority. No Central key,
+channel secret, application method implementation or operator credentials are exported.

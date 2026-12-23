@@ -9,10 +9,12 @@ internal static partial class OrdinaryContracts
         Workstation="InventorySystem.Items.Firearms.Attachments.WorkstationController",
         Phone="PlayerRoles.Voice.LandlinePhones.LandlinePhone", Scp914="Scp914.Scp914Controller",
         Bowl="Interactables.Interobjects.Scp330Interobject";
+    const string Authentication="CentralAuth.PlayerAuthenticationManager", Channel="EncryptedChannelManager",
+        RateLimit="Security.PlayerRateLimitHandler";
     const string CommandData="RemoteAdmin.QueryProcessor/CommandData";
     // Declaration and generated registration metadata only. Never read service instance values.
     static readonly HashSet<string> Services = new(StringComparer.Ordinal)
-    { "ServerRoles", "RemoteAdmin.QueryProcessor", "GameConsoleTransmission", "CheaterReport", "VersionCheck", "PlayerIpOverride" };
+    { Authentication, Channel, RateLimit, "ServerRoles", "RemoteAdmin.QueryProcessor", "GameConsoleTransmission", "CheaterReport", "VersionCheck", "PlayerIpOverride" };
     const string ItemId="InventorySystem.Items.Identifiers.ItemIdentifier";
     const string Toy="AdminToys.", ToyBase=Toy+"AdminToyBase", Chamber=Inter+"ElevatorChamber";
     const string Items="InventorySystem.Items.", PickupBase=Items+"Pickups.ItemPickupBase",
@@ -40,6 +42,7 @@ internal static partial class OrdinaryContracts
     // declared parents. These are type memberships, not proof of complete attached components.
     static readonly Dictionary<string,string> Bases = new(StringComparer.Ordinal)
     {
+        [Authentication]=Network, [Channel]=Network, [RateLimit]=Network,
         ["ServerRoles"]=Network, ["RemoteAdmin.QueryProcessor"]=Network, ["GameConsoleTransmission"]=Network,
         ["CheaterReport"]=Network, ["VersionCheck"]=Network, ["PlayerIpOverride"]=Network,
         ["CharacterClassManager"]=Network, ["PlayerEffectsController"]=Network, ["NicknameSync"]=Network,
@@ -107,6 +110,11 @@ internal static partial class OrdinaryContracts
     };
     static readonly HashSet<string> Rpcs = new(StringComparer.Ordinal)
     {
+        "System.Void "+Authentication+"::RpcRequestAuthentication(System.String,System.String)",
+        "System.Void "+Authentication+"::TargetSetRealId(Mirror.NetworkConnection,System.String)",
+        "System.Void "+Authentication+"::CmdHandlePasswordAuthentication(System.String,System.Byte[],System.String)",
+        "System.Void "+Authentication+"::RpcFinishExchange(System.String,System.Byte[])",
+        "System.Void "+Authentication+"::RpcAnimateInvalidPassword()",
         "System.Void CheaterReport::CmdReport(System.UInt32,System.String,System.Byte[],System.Boolean)",
         "System.Void VersionCheck::TargetCheckVersion(Mirror.NetworkConnection,System.Byte,System.Byte,System.Byte)",
         "System.Void VersionCheck::TargetCheckExactVersion(Mirror.NetworkConnection,System.String)",
