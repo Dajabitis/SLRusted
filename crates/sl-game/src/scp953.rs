@@ -1505,6 +1505,10 @@ impl Scp953 {
                 self.set_pounce_state(p, pounce_state::LAND_MISS, out);
             }
         }
+        // Recovery releases the held input; charging starts with a fresh hold.
+        if !self.pounce_recovery.is_ready(now) {
+            self.pounce_held = false;
+        }
         // Pounce key time and state machine.
         if self.pounce_held {
             self.pounce_held_time += dt;
@@ -1525,6 +1529,8 @@ impl Scp953 {
             pounce_state::LAND_MISS | pounce_state::LAND_HIT_REGULAR => {
                 self.pounce_recovery
                     .trigger(f64::from(p.pounce_recovery_time), now);
+                self.pounce_held = false;
+                self.pounce_held_time = 0.0;
                 self.set_pounce_state(p, pounce_state::NONE, out);
             }
             _ => {}
@@ -2103,11 +2109,22 @@ mod tests {
         let mut out = Vec::new();
         let mut v = crate::motor::Vertical::default();
         s.pounce_held = true;
-        s.update(&p, &ctx(3.0), &me(), &[], 0.0, p.pounce_charge_duration, &mut out);
+        s.update(
+            &p,
+            &ctx(3.0),
+            &me(),
+            &[],
+            0.0,
+            p.pounce_charge_duration,
+            &mut out,
+        );
         s.pounce_requested = true;
         assert_eq!(s.try_trigger_pounce(&p, &mut v, 0.0, 3.0, &mut out), None);
         v.grounded = true;
-        assert_eq!(s.try_trigger_pounce(&p, &mut v, 0.0, 3.0, &mut out), Some(4.5));
+        assert_eq!(
+            s.try_trigger_pounce(&p, &mut v, 0.0, 3.0, &mut out),
+            Some(4.5)
+        );
         assert!(v.wants_jump);
         assert_eq!(s.try_trigger_pounce(&p, &mut v, 0.0, 3.0, &mut out), None);
         s.pounce_held = false;
@@ -2120,6 +2137,46 @@ mod tests {
         assert_eq!(s.pounce_state, pounce_state::NONE);
         assert!(!s.pounce_recovery.is_ready(3.4));
         assert!(s.pounce_recovery.is_ready(4.2));
+    }
+
+    #[test]
+    fn pounce_recovery_clears_charge_after_both_landing_outcomes() {
+        let p = params();
+        for land in [pounce_state::LAND_MISS, pounce_state::LAND_HIT_REGULAR] {
+            let mut s = Scp953::spawn(0.0, p.reveal_index);
+            s.init_unlocks(&p);
+            s.pounce_state = land;
+            s.pounce_held = true;
+            s.pounce_held_time = p.pounce_charge_duration;
+            let mut out = Vec::new();
+            s.update(&p, &ctx(2.0), &me(), &[], 0.0, 0.1, &mut out);
+            assert_eq!(s.pounce_state, pounce_state::NONE);
+            assert!(!s.pounce_held);
+            assert_eq!(s.pounce_held_time_value(), 0.0);
+            let recovery_end = s.pounce_recovery.next_use;
+            assert!(!s.pounce_recovery.is_ready(2.2));
+            s.pounce_held = true;
+            s.update(&p, &ctx(2.2), &me(), &[], 0.0, 0.2, &mut out);
+            assert_eq!(s.pounce_state, pounce_state::NONE);
+            assert!(!s.pounce_held);
+            assert_eq!(s.pounce_held_time_value(), 0.0);
+            s.update(&p, &ctx(recovery_end), &me(), &[], 0.0, 0.1, &mut out);
+            assert_eq!(s.pounce_state, pounce_state::NONE);
+            assert_eq!(s.pounce_held_time_value(), 0.0);
+            s.pounce_held = true;
+            s.update(
+                &p,
+                &ctx(recovery_end + 0.25),
+                &me(),
+                &[],
+                0.0,
+                0.25,
+                &mut out,
+            );
+            assert_eq!(s.pounce_state, pounce_state::CHARGING);
+            assert_eq!(s.pounce_held_time_value(), 0.25);
+            assert!(!s.pounce_trigger_ready(&p, recovery_end + 0.25));
+        }
     }
 
     fn me() -> Me {
