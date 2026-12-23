@@ -44,3 +44,14 @@ declared SyncVars and checks the prefix again. Unity field values are raw (inclu
 UInt8 Booleans). Absent fields are recorded separately. Neither pass establishes
 post-initialization values or on-wire encodings. Join by component ID within
 sharedassets2.assets. Repeated subtree occurrences share one authored record.
+
+## PB2 identity inventory
+
+    python -I -B identity_catalog.py REFERENCE catalog02.json
+    python -I -B test_identity_catalog.py catalog02.json nonseasonal-room-mirror.json
+
+The catalog reads only Mirror identity envelopes, native object references and transforms
+across the six levels, six shared asset files and resources. Grouping by authored asset
+ID preserves every source. It includes seasonal content and 220 menu-background copies
+in sharedassets5 for accounting. Do not select the first copy as a registered template.
+An asset group is not proof of registration.
