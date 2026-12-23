@@ -470,18 +470,42 @@ fn fox_hunt_ready_replays_active_state_and_cooldown_once_per_hub() {
         f.session.on_player_added(3);
         hub.net_id
     };
-    let ready = |f: &mut Fixture, now: f64| {
+    let ready = |f: &mut Fixture, now: f64, first_ready: bool| {
         f.session
             .on_ready_client(3, &f.players, &mut f.world, &mut f.server, now);
         f.server.flush(now);
-        f.messages(now)
+        let before = f.messages(now);
+        if first_ready {
+            for (to, packet) in &before {
+                let (kind, body) = unpack(packet).unwrap();
+                if *to == 3 && kind == message_id(sl_game::subroutines::SUBROUTINE_MESSAGE) {
+                    let rpc = SubroutineMessage::read(&mut NetworkReader::new(body)).unwrap();
+                    assert_ne!(
+                        rpc.role,
+                        role::SCP_953,
+                        "role RPC before the receiver knows its owner"
+                    );
+                }
+            }
+            f.update(now);
+            f.server.flush(now);
+        }
+        let mut pack_seen = !first_ready;
+        let packets = if first_ready { f.messages(now) } else { before };
+        packets
             .into_iter()
             .filter_map(|(to, packet)| {
                 let (kind, body) = unpack(&packet).unwrap();
+                if to == 3 && kind == message_id(sl_game::roles::ROLE_SYNC_INFO_PACK) {
+                    pack_seen = true;
+                }
                 if kind != message_id(sl_game::subroutines::SUBROUTINE_MESSAGE) {
                     return None;
                 }
                 let rpc = SubroutineMessage::read(&mut NetworkReader::new(body)).unwrap();
+                if to == 3 && rpc.role == role::SCP_953 {
+                    assert!(pack_seen, "missing role pack before SCP-953 snapshot");
+                }
                 if rpc.role != role::SCP_953 || rpc.index != hunt {
                     return None;
                 }
@@ -503,8 +527,8 @@ fn fox_hunt_ready_replays_active_state_and_cooldown_once_per_hub() {
     f.server.flush(now);
     let _ = f.messages(now); // Discard the live toggle before the new client exists.
     let first = connect(&mut f, now);
-    assert_eq!(ready(&mut f, now), [(3, true, 1.0, 0.0)]);
-    assert!(ready(&mut f, now).is_empty());
+    assert_eq!(ready(&mut f, now, true), [(3, true, 1.0, 0.0)]);
+    assert!(ready(&mut f, now, false).is_empty());
 
     f.session.on_disconnected(3, Some(first));
     f.players
@@ -516,8 +540,8 @@ fn fox_hunt_ready_replays_active_state_and_cooldown_once_per_hub() {
     // A new hub must get the original manual exit deadline, not a reset timer.
     let later = now + 0.5;
     assert_ne!(connect(&mut f, later), first);
-    assert_eq!(ready(&mut f, later), [(3, false, now + 10.0, now)]);
-    assert!(ready(&mut f, later).is_empty());
+    assert_eq!(ready(&mut f, later, true), [(3, false, now + 10.0, now)]);
+    assert!(ready(&mut f, later, false).is_empty());
 }
 
 #[test]
