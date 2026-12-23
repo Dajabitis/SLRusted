@@ -132,6 +132,23 @@ public sealed class LifecycleTests
         Assert.True(source.IsCurrent(nextSession), "only the new session's epoch is current");
     }
 
+    [Test("AC-POST-05 RoundEpoch_BeginSession_RejectsOlderAndEqualSessionWithoutChangingCurrent")]
+    public void RoundEpoch_BeginSession_RejectsOlderAndEqualSessionWithoutChangingCurrent()
+    {
+        var source = new RoundEpochSource(initialSession: 7, initialRound: 2);
+        source.EndRound();
+        var current = source.Current;
+
+        Assert.Throws<InvalidOperationException>(() => source.BeginSession(6),
+            "a numerically older session cannot be installed");
+        Assert.Equal(current, source.Current, "the rejected older session leaves the current epoch unchanged");
+
+        var equal = Assert.Throws<InvalidOperationException>(() => source.BeginSession(7));
+        Assert.Contains("already the current server session", equal.Message,
+            "an equal session keeps the existing rejection message");
+        Assert.Equal(current, source.Current, "the rejected equal session leaves the current epoch unchanged");
+    }
+
     [Test("AC-POST-05 RoundEpoch_StaleEpochCanNeverBecomeCurrentAgain")]
     public void RoundEpoch_StaleEpochCanNeverBecomeCurrentAgain()
     {

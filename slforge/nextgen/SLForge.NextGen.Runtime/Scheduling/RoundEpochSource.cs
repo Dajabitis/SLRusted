@@ -57,8 +57,9 @@ public sealed class RoundEpochSource
 
     /// <summary>
     /// Starts a new server session. The round restarts at zero and the session
-    /// id changes; returns the new epoch. <paramref name="session"/> must not
-    /// equal the current session.
+    /// id changes; returns the new epoch. <paramref name="session"/> must be
+    /// greater than the current session so that prior work cannot become current
+    /// again.
     /// </summary>
     public RoundEpoch BeginSession(long session)
     {
@@ -68,6 +69,12 @@ public sealed class RoundEpochSource
             {
                 throw new InvalidOperationException(
                     $"Session {session} is already the current server session; use EndRound to advance the round.");
+            }
+
+            if (session < _current.Session)
+            {
+                throw new InvalidOperationException(
+                    $"Session {session} is older than the current server session {_current.Session}; sessions are monotonic.");
             }
 
             _current = new RoundEpoch(0, session);
