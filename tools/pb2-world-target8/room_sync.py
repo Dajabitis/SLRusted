@@ -19,9 +19,7 @@ def settings(tree):
     return dict(sync_direction=direction, sync_mode=mode, sync_interval=interval)
 
 
-def export(reference, slots):
-    data = json.loads(e.pinned(slots, SLOTS))
-    source, scripts, version, _, pins = e._open(reference)
+def mirror_node(reference, version, pins):
     gen = TypeTreeGenerator(version)
     for name in e.REFS:
         rel = 'SCPSL_Data/Managed/' + name
@@ -30,6 +28,13 @@ def export(reference, slots):
     layout = tuple((c.m_Type, c.m_Name) for c in node.m_Children)
     e.guard(layout == e.FIELDS[:4] + (('int', 'syncDirection'), ('int', 'syncMode'),
                                     ('float', 'syncInterval')), "Unexpected sync layout")
+    return node
+
+
+def export(reference, slots):
+    data = json.loads(e.pinned(slots, SLOTS))
+    source, scripts, version, _, pins = e._open(reference)
+    node = mirror_node(reference, version, pins)
     seen = {}
     for row in data["rows"]:
         for slot in row["ordered_components"]:
