@@ -293,7 +293,21 @@ fn selection_is_timed_and_individual_candy_is_transferable() {
     let serial = s.grant(1, Candy::Blue);
     assert_eq!(s.grant(1, Candy::Yellow), serial);
     s.equip(1, serial);
-    assert!(!s.select(1, serial, 0, 0.0));
+    assert!(s.select(1, serial, 0, 0.0));
+    assert_eq!(
+        s.candy(1, serial),
+        Some([Candy::Blue, Candy::Yellow].as_slice())
+    );
+    for malformed in [&[0u8, 0][..], &[0, 0, 1, 0][..]] {
+        assert!(!s.session.on_candy_selection(
+            1,
+            malformed,
+            &s.players,
+            &mut s.world,
+            &mut s.server,
+            0.0
+        ));
+    }
     assert!(s.select(2, serial, 1, 0.0));
     assert_eq!(
         s.candy(1, serial),
@@ -669,7 +683,9 @@ fn scp244_redeploy_after_pickup_outlives_the_old_cloud() {
 
 #[test]
 fn scp244b_can_spawn_deployed_in_an_eligible_hcz_room() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     let map_path = root.join("world/mapgen.json");
     if !map_path.exists() {
         fixture_guard::missing(map_path.display());
@@ -705,7 +721,9 @@ fn scp244_spreads_through_each_open_door_and_leaves_cold_to_decay() {
     let Some(mut s) = setup_with_waypoints(waypoints) else {
         return;
     };
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
     let templates =
         sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
@@ -1558,5 +1576,51 @@ fn halloween_prismatic_saves_from_lethal_damage_and_blocks_the_next_hit() {
             health: 0.5,
             hume_shield: 0.0
         }
+    );
+}
+
+#[test]
+fn pb2_full_inventory_candy_selection_keeps_existing_bag() {
+    let Some(_) = std::env::var_os("SLRUSTED_TEST_DATA") else {
+        eprintln!("skipped: set SLRUSTED_TEST_DATA for PB2");
+        return;
+    };
+    let mut s = setup().expect("PB2 inventory fixtures");
+    for conn in [1, 2] {
+        let inv = s.session.inventories_mut().unwrap();
+        let limit = if conn == 1 { 7 } else { 8 };
+        while inv.items(conn).len() < limit {
+            let count = inv.items(conn).len();
+            inv.give(
+                conn,
+                item::MEDKIT,
+                1,
+                &s.players,
+                &mut s.world,
+                &mut s.server,
+                0.0,
+            )
+            .unwrap();
+            assert_eq!(inv.items(conn).len(), count + 1);
+        }
+    }
+    assert!(
+        s.session
+            .inventories_mut()
+            .unwrap()
+            .grant_candy(2, Candy::Red, &s.players, &mut s.world, &mut s.server, 0.0)
+            .is_none()
+    );
+    let serial = s.grant(1, Candy::Blue);
+    assert_eq!(s.grant(1, Candy::Yellow), serial);
+    s.equip(1, serial);
+    for index in [0, 7, -7, 127, -128] {
+        assert!(s.select(1, serial, index, 0.1));
+    }
+    s.step(2.0);
+    assert_eq!(s.session.inventories().unwrap().items(1).len(), 8);
+    assert_eq!(
+        s.candy(1, serial),
+        Some([Candy::Blue, Candy::Yellow].as_slice())
     );
 }

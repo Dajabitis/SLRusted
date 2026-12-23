@@ -289,3 +289,12 @@ mod tests {
         assert_eq!(rolled, [Candy::Pink; MAX_CANDIES]);
     }
 }
+
+#[test]
+fn pb2_selection_rejects_empty_and_out_of_capacity_slots() {
+    for slot in [0, 7, 249, 127, 128] {
+        assert!(Selection::read(&[1, 0, slot]).is_none());
+    }
+    assert!(Selection::read(&[1, 0]).is_none());
+    assert!(Selection::read(&[1, 0, 1, 1]).is_none());
+}

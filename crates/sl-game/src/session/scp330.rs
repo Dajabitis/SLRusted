@@ -197,8 +197,14 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
-        let Some(message) = Selection::read(payload) else {
+        // PB2 reads a ushort and a signed byte. A complete frame can refer
+        // to no candy (zero) or a stale slot. Reject the action without
+        // treating an out-of-range slot as a transport decode failure.
+        if payload.len() != 3 {
             return false;
+        }
+        let Some(message) = Selection::read(payload) else {
+            return true;
         };
         let Some(role) = self
             .roles
