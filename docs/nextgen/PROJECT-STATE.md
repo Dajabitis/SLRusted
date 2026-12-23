@@ -4,7 +4,7 @@
 **Source commit:** `21c7007893e9b33ed832d0405c1264f962757b06` (`integration/15.0-pb2`, clean at worktree creation)
 **Worktree / branch:** `D:\SLRusted-Coordination\SLForge-NextGen` / `feature/slforge-nextgen`
 **Control points:** Stage 1 `f826636f` / tag `stage1-checkpoint-f826636f`; Stage 2 `74de9019` / tag `stage2-checkpoint-74de9019` (both intact)
-**Status:** STAGE 3 **ACCEPTED — bounded Q-01..Q-05 scope** (Windows + Linux for Q-02..Q-04; Windows-only witness-only Q-05). Production activation, Linux Q-05, multi-plugin ON, game-client launch, full workspace suite and Benchmark are NOT RUN / not accepted.
+**Status:** STAGE 3 **ACCEPTED — bounded Q-01..Q-05 scope** (Windows + Linux for Q-02..Q-04; Windows-only witness-only Q-05). Production activation, Linux Q-05, multi-plugin ON, game-client launch, full workspace suite and Benchmark are NOT RUN / not accepted. Stage 4 is **prepared, static phase only** — see [STAGE4-PLAN.md](STAGE4-PLAN.md); the heavy slot is released to Sem.
 
 ## Scope of the completed vertical slice
 

@@ -1,13 +1,14 @@
 # SLForge NextGen — Progress
 
-Status: **Stage 3 ACCEPTED for the bounded Q-01..Q-05 scope (2026-12-23).** Q-02..Q-04 were executed on Windows and Linux; Q-05 was executed on Windows only and is **witness-only** (test-harness reflection registration, not production plugin registration). Independent Q-06 returned PASS for the bounded scope. Linux Q-05, production activation, multi-plugin ON, game-client launch, full workspace suite and Benchmark remain NOT RUN. Evidence is in `D:\SLRusted-Coordination\SLForge-Acceptance-2026-12-23\stage3-windows\`.
+Status: **Stage 3 ACCEPTED for the bounded Q-01..Q-05 scope (2026-12-23); Stage 4 prepared, static phase only.** Q-02..Q-04 were executed on Windows and Linux; Q-05 was executed on Windows only and is **witness-only** (test-harness reflection registration, not production plugin registration). Independent Q-06 returned PASS for the bounded scope. Linux Q-05, production activation, multi-plugin ON, game-client launch, full workspace suite and Benchmark remain NOT RUN. Evidence is in `D:\SLRusted-Coordination\SLForge-Acceptance-2026-12-23\stage3-windows\`. Stage 4 is described in [STAGE4-PLAN.md](STAGE4-PLAN.md); its gates remain NOT RUN and the heavy slot is released to Sem.
 
 Local commits (not pushed):
 - `0acc4198` — Stage 1: NextGen contract foundation and damage vertical slice.
 - `f826636f` — Stage 1 checkpoint (tag `stage1-checkpoint-f826636f`).
 - `53b93980` — Stage 2: opt-in NextGen before-damage bridge, parity fixtures, strict identity gate.
 - `74de9019` — Stage 2 checkpoint (tag `stage2-checkpoint-74de9019`), preserved.
-- Stage 3: implemented and independently static-audited in the worktree; local checkpoint commit follows. No push, merge or release.
+- `27a03f93` — Stage 2→3 checkpoint (tag `stage3-checkpoint-27a03f93`), preserved.
+- `6a608dae` — Stage 3 acceptance: runtime fixes, witness files and acceptance records; local commit only, no push, merge or release.
 
 ## Baseline
 

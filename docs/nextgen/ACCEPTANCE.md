@@ -239,5 +239,7 @@ those gates, and made no repository or evidence edits in the final audit. The
 heavy gates were executed by the lead and implementation agents under the
 lead's single-heavy-slot rule. Q-01 runs created no tracked changes. At the final
 snapshot HEAD was `27a03f93` on `feature/slforge-nextgen`; the Stage 3 fixes and
-witness work remained in the working tree and uncommitted. No claim is made for
-any gate, OS or feature outside the bounded scope above.
+witness work remained in the working tree and uncommitted. They were later
+saved as local commit `6a608dae` on the same branch; the audit snapshot itself is
+unchanged. No claim is made for any gate, OS or feature outside the bounded
+scope above.
