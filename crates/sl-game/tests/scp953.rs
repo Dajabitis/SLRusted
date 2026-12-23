@@ -573,7 +573,20 @@ fn fox_hunt_pounce_grapple_disguise_decision() {
 }
 
 fn check_grapple_decision(choice: u8, final_fate: u8) {
-    let Some(mut f) = require(fixture()) else {
+    check_grapple_with_fixture(choice, final_fate, fixture());
+}
+
+#[test]
+fn pb2_live_pounce_and_disguise_without_terminal_rig() {
+    check_grapple_with_fixture(
+        sl_game::scp953::grapple_decision::DISGUISE,
+        sl_game::scp953::fate::DISGUISED,
+        fixture_inner(true, true, false),
+    );
+}
+
+fn check_grapple_with_fixture(choice: u8, final_fate: u8, input: Option<Fixture>) {
+    let Some(mut f) = require(input) else {
         return;
     };
     // Physics floor so the motor grounds the pounce (pattern from the SCP-939 tests).
