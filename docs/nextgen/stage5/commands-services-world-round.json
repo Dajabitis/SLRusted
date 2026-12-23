@@ -1,0 +1,441 @@
+{
+  "schema": "slforge.nextgen.stage5.commands-services-world-round.v1",
+  "task": "task-75",
+  "owner": "lifecycle-scheduler",
+  "baseline": "3fa654c4",
+  "branch": "feature/slforge-nextgen",
+  "status": "static-design",
+  "api_frozen": false,
+  "evidence": {
+    "design_review": "STATIC",
+    "build": "NOT RUN",
+    "tests": "NOT RUN",
+    "runtime": "NOT RUN",
+    "acceptance": "NOT ACCEPTED"
+  },
+  "standards": [
+    "docs/nextgen/adr/ADR-WP0-DECISIONS.md (ADR-WP0-04/05, accepted 75cc2859)",
+    "docs/nextgen/STAGE5-TIME-OWNERSHIP.md",
+    "docs/nextgen/STAGE5-WP1-GENERIC-DISPATCH.md",
+    "slforge/nextgen/SLForge.NextGen.Runtime/Commands/CommandProcessor.cs",
+    "slforge/nextgen/SLForge.NextGen.Runtime/Results/OperationStatusMap.cs"
+  ],
+  "decisions": [
+    "D-1: typed plugin-origin capability services, not player/admin command routing",
+    "D-2: every action maps to an existing public SDK game action; no new game behavior",
+    "D-3: entity-target actions require an exact revision precondition; creates and whole-facility bulk use scope and native validation",
+    "D-4: full (session, round) and world generation are authoritative; the existing CommandEnvelope.RoundEpoch long is not the full scope",
+    "D-5: reuse OperationResult/OperationStatus; ActionReceipt represents accepted-but-deferred native effects",
+    "D-6: no admin action service, no ban/kick/config/reload command, no SDK admin query",
+    "D-7: ADR-WP0-05 cancellation is event-dispatch state; action OperationStatus.Cancelled is a separate layer",
+    "D-8: snapshots are immutable data and never authority",
+    "D-9: native owns all duration and scheduling; no managed timer commits state",
+    "D-10: actions are not published until the gates in 'gates' are met"
+  ],
+  "services": [
+    {
+      "name": "INextGenRoundService",
+      "methods": ["Read", "ReadWaves", "SetLocked", "ForceStart", "CancelEnding", "RequestWave"]
+    },
+    {
+      "name": "INextGenWorldService",
+      "methods": ["ReadWorld", "ReadDoors", "ReadDoor", "ReadRooms", "ReadRoom", "ReadGenerators", "ReadElevators", "ReadIntercom", "SetDoorOpen", "SetDoorLock", "RepairDoor", "SetRoomLightColor", "BlackoutRoom", "EngageAllGenerators", "SendElevator", "SetElevatorDynamicLock", "SetIntercomState"]
+    },
+    {
+      "name": "INextGenAdminToyService",
+      "methods": ["ReadToys", "ReadToy", "SpawnPrimitive", "SetTransform", "SetPrimitiveColor", "SetText", "Destroy"]
+    },
+    {
+      "name": "INextGenWarheadService",
+      "methods": ["Read", "Start", "Cancel", "ForceTime", "SetLocked", "SetEnabled"]
+    }
+  ],
+  "commands": [
+    {
+      "id": "R1",
+      "command": "RoundSetLockedCommand",
+      "method": "SetLocked",
+      "source": "Round.TrySetLocked(bool)",
+      "target": "RoundRef",
+      "args": ["Locked"],
+      "exact_revision": true,
+      "notes": "Receipt CommitObserved reports whether the authoritative read shows the committed lock state."
+    },
+    {
+      "id": "R2",
+      "command": "RoundForceStartCommand",
+      "method": "ForceStart",
+      "source": "Round.TryForceStart()",
+      "target": "RoundRef",
+      "args": [],
+      "exact_revision": true,
+      "notes": "Native may queue the transition; do not claim round-started before the current-scope state or event confirms it."
+    },
+    {
+      "id": "R3",
+      "command": "RoundCancelEndingCommand",
+      "method": "CancelEnding",
+      "source": "Round.TryCancelEnding()",
+      "target": "RoundRef",
+      "args": [],
+      "exact_revision": true,
+      "notes": "Same deferred-effect receipt rule as R2."
+    },
+    {
+      "id": "R4",
+      "command": "WaveRequestCommand",
+      "method": "RequestWave",
+      "source": "Respawn.TryRequestWave(WaveType)",
+      "target": "RoundRef",
+      "args": ["Wave"],
+      "exact_revision": true,
+      "notes": "Use the typed wave read rather than inferring a transition from the SDK bool result."
+    },
+    {
+      "id": "D1",
+      "command": "DoorOpenCommand",
+      "method": "SetDoorOpen",
+      "source": "Door.TrySetOpen(bool)",
+      "target": "DoorRef",
+      "args": ["Open"],
+      "exact_revision": true,
+      "notes": "Existing action is a trusted server override, not a player interaction or permission check."
+    },
+    {
+      "id": "D2",
+      "command": "DoorLockCommand",
+      "method": "SetDoorLock",
+      "source": "Door.TrySetLock(DoorLockReason, bool)",
+      "target": "DoorRef",
+      "args": ["Reason", "Enabled"],
+      "exact_revision": true,
+      "notes": "Only native-accepted plugin-writable lock bits apply."
+    },
+    {
+      "id": "D3",
+      "command": "DoorRepairCommand",
+      "method": "RepairDoor",
+      "source": "Door.TryRepair()",
+      "target": "DoorRef",
+      "args": [],
+      "exact_revision": true,
+      "notes": "The host must re-resolve the current door component and revision; the captured DoorSnapshot must not be used as authority."
+    },
+    {
+      "id": "L1",
+      "command": "RoomLightCommand",
+      "method": "SetRoomLightColor",
+      "source": "Room.TrySetLightColor(Vector4)",
+      "target": "RoomRef",
+      "args": ["Color"],
+      "exact_revision": true,
+      "notes": "Native validates range."
+    },
+    {
+      "id": "L2",
+      "command": "RoomBlackoutCommand",
+      "method": "BlackoutRoom",
+      "source": "Room.TryBlackout(float, out uint)",
+      "target": "RoomRef",
+      "args": ["Seconds"],
+      "exact_revision": true,
+      "notes": "Seconds is forwarded to native; no managed timer. Native returns a light count."
+    },
+    {
+      "id": "G1",
+      "command": "EngageAllGeneratorsCommand",
+      "method": "EngageAllGenerators",
+      "source": "Facility.TryEngageAllGenerators()",
+      "target": "WorldRef",
+      "args": [],
+      "exact_revision": false,
+      "notes": "Whole-facility bulk action; native validates. Per-generator observation is blocked on the generator read provider."
+    },
+    {
+      "id": "E1",
+      "command": "ElevatorSendCommand",
+      "method": "SendElevator",
+      "source": "Elevator.TrySend(ElevatorGroup, uint)",
+      "target": "ElevatorRef",
+      "args": ["Level"],
+      "exact_revision": true,
+      "notes": "Blocked until an elevator read/revision provider exists."
+    },
+    {
+      "id": "E2",
+      "command": "ElevatorLockCommand",
+      "method": "SetElevatorDynamicLock",
+      "source": "Elevator.TrySetDynamicLock(ElevatorGroup, bool)",
+      "target": "ElevatorRef",
+      "args": ["Locked"],
+      "exact_revision": true,
+      "notes": "Blocked until an elevator read/revision provider exists."
+    },
+    {
+      "id": "I1",
+      "command": "IntercomSetStateCommand",
+      "method": "SetIntercomState",
+      "source": "Intercom.TrySetState(IntercomState)",
+      "target": "WorldScope",
+      "args": ["State"],
+      "exact_revision": true,
+      "notes": "Requires a new intercom revision provider."
+    },
+    {
+      "id": "A1",
+      "command": "SpawnPrimitiveCommand",
+      "method": "SpawnPrimitive",
+      "source": "AdminToys.TrySpawnPrimitive(PrimitiveSettings, out AdminToy)",
+      "target": "WorldScope",
+      "args": ["Settings"],
+      "exact_revision": false,
+      "notes": "Create; receipt must identify the new AdminToyRef rather than a guessed identity."
+    },
+    {
+      "id": "A2",
+      "command": "AdminToySetTransformCommand",
+      "method": "SetTransform",
+      "source": "AdminToy.TrySetTransform(ObjectPose)",
+      "target": "AdminToyRef",
+      "args": ["Pose"],
+      "exact_revision": true,
+      "notes": "Host re-resolves the handle under the current world scope."
+    },
+    {
+      "id": "A3",
+      "command": "AdminToySetColorCommand",
+      "method": "SetPrimitiveColor",
+      "source": "AdminToy.TrySetPrimitiveColor(Vector4)",
+      "target": "AdminToyRef",
+      "args": ["Color"],
+      "exact_revision": true,
+      "notes": "Primitive toys only; colour is write-only and cannot be confirmed by a snapshot."
+    },
+    {
+      "id": "A4",
+      "command": "AdminToySetTextCommand",
+      "method": "SetText",
+      "source": "AdminToy.TrySetText(string)",
+      "target": "AdminToyRef",
+      "args": ["Text"],
+      "exact_revision": true,
+      "notes": "Text toys only; text is write-only."
+    },
+    {
+      "id": "A5",
+      "command": "AdminToyDestroyCommand",
+      "method": "Destroy",
+      "source": "AdminToy.TryDestroy()",
+      "target": "AdminToyRef",
+      "args": [],
+      "exact_revision": true,
+      "notes": "A successful destroy invalidates the reference."
+    },
+    {
+      "id": "W1",
+      "command": "WarheadStartCommand",
+      "method": "Start",
+      "source": "Warhead.TryStart()",
+      "target": "WarheadRef",
+      "args": [],
+      "exact_revision": true,
+      "notes": "Timing stays native; a start may be deferred."
+    },
+    {
+      "id": "W2",
+      "command": "WarheadCancelCommand",
+      "method": "Cancel",
+      "source": "Warhead.TryCancel()",
+      "target": "WarheadRef",
+      "args": [],
+      "exact_revision": true,
+      "notes": ""
+    },
+    {
+      "id": "W3",
+      "command": "WarheadForceTimeCommand",
+      "method": "ForceTime",
+      "source": "Warhead.TryForceTime(float)",
+      "target": "WarheadRef",
+      "args": ["Seconds"],
+      "exact_revision": true,
+      "notes": "Forwarded duration; no managed timer."
+    },
+    {
+      "id": "W4",
+      "command": "WarheadSetLockedCommand",
+      "method": "SetLocked",
+      "source": "Warhead.TrySetLocked(bool)",
+      "target": "WarheadRef",
+      "args": ["Locked"],
+      "exact_revision": true,
+      "notes": ""
+    },
+    {
+      "id": "W5",
+      "command": "WarheadSetEnabledCommand",
+      "method": "SetEnabled",
+      "source": "Warhead.TrySetEnabled(bool)",
+      "target": "WarheadRef",
+      "args": ["Enabled"],
+      "exact_revision": true,
+      "notes": ""
+    }
+  ],
+  "snapshots": [
+    {
+      "name": "RoundView",
+      "target": "RoundRef",
+      "state": "RoundSnapshot (existing SDK type) plus scope and Revision",
+      "lifetime": "Round epoch and world generation; view is stale data, not authority."
+    },
+    {
+      "name": "WorldView",
+      "target": "WorldRef",
+      "state": "scope and world revision; no current public world snapshot exists",
+      "lifetime": "World generation and plugin generation."
+    },
+    {
+      "name": "DoorView",
+      "target": "DoorRef",
+      "state": "DoorSnapshot (existing SDK type) plus scope and Revision",
+      "lifetime": "World scope, entity handle generation and revision."
+    },
+    {
+      "name": "RoomView",
+      "target": "RoomRef",
+      "state": "RoomSnapshot (existing SDK type) plus scope and Revision",
+      "lifetime": "World scope, (WorldId, Index) identity and revision."
+    },
+    {
+      "name": "GeneratorView",
+      "target": "GeneratorRef",
+      "state": "generator state shape pending accepted native read DTO",
+      "lifetime": "Blocked on generator read/revision provider."
+    },
+    {
+      "name": "ElevatorView",
+      "target": "ElevatorRef",
+      "state": "elevator state shape pending accepted native read DTO",
+      "lifetime": "Blocked on elevator read/revision provider."
+    },
+    {
+      "name": "IntercomView",
+      "target": "WorldScope",
+      "state": "IntercomState plus scope and Revision",
+      "lifetime": "World scope and revision."
+    },
+    {
+      "name": "AdminToyView",
+      "target": "AdminToyRef",
+      "state": "AdminToySnapshot (existing SDK type) plus scope and Revision; kind/shape/colour/text are write-only and absent",
+      "lifetime": "World scope, handle generation and revision."
+    },
+    {
+      "name": "WarheadView",
+      "target": "WarheadRef",
+      "state": "WarheadSnapshot (existing SDK type) plus scope and Revision",
+      "lifetime": "World scope and round scope."
+    },
+    {
+      "name": "RoundWavesView",
+      "target": "RoundRef",
+      "state": "scope, round revision and read-only wave state views",
+      "lifetime": "Round epoch and world generation; no cross-entity atomicity implied."
+    }
+  ],
+  "status_rules": [
+    {"situation": "applied immediate", "status": "Applied", "receipt_commit_observed": true},
+    {"situation": "accepted pending native effect", "status": "Applied", "receipt_commit_observed": false},
+    {"situation": "malformed command or invalid args", "status": "ValidationFailed", "receipt_commit_observed": false},
+    {"situation": "entity action without exact revision", "status": "ValidationFailed", "error": "MissingRevision"},
+    {"situation": "entity does not exist in current scope", "status": "NotFound"},
+    {"situation": "entity handle generation is stale", "status": "Stale"},
+    {"situation": "target revision differs", "status": "RevisionMismatch"},
+    {"situation": "round scope differs", "status": "Expired", "error": "RoundMismatch"},
+    {"situation": "world generation differs", "status": "Expired", "error": "GenerationMismatch with world-scope detail"},
+    {"situation": "native rule or policy refuses", "status": "Rejected"},
+    {"situation": "pre handler or policy veto on a pre-routed action", "status": "Cancelled"},
+    {"situation": "unsupported action or input form", "status": "Unsupported"},
+    {"situation": "handler throws", "status": "Rejected", "error": "HandlerFault"},
+    {"situation": "valid-scope same-id replay", "status": "cached original result"},
+    {"situation": "off-owner call", "status": "Rejected", "error": "OwnerThreadViolation"},
+    {"situation": "callback depth exceeded", "status": "CallbackDepthExceeded"}
+  ],
+  "idempotency": {
+    "key": ["plugin generation", "command id"],
+    "cache": "bounded LRU of the existing CommandProcessor",
+    "replay": "original cached result is returned unchanged",
+    "eviction_limit": "after eviction a replay can execute again; no unbounded exactly-once claim",
+    "scope_check_order": "scope is checked before cache lookup; old-scope retry does not return cached success",
+    "not_cached": ["validation failures", "scope failures", "off-owner calls"]
+  },
+  "cancellation": {
+    "standard": "ADR-WP0-05 accepted at 75cc2859",
+    "is_cancelled": "stored read-only flag; not derived from !IsAllowed",
+    "is_allowed": "writable only on catalog-marked cancellable pre events; false cancels; true never un-cancels",
+    "cancel_method": "Cancel(string? reason = null)",
+    "cancel_reason": "first non-empty reason wins",
+    "action_result": "OperationStatus.Cancelled is separate from dispatch-layer cancellation",
+    "event_fields_on_commands": false,
+    "pre_route_for_commands": "OPEN (G1); not assumed"
+  },
+  "authority": {
+    "typed_call_actor": "plugin generation; no caller-supplied permissions",
+    "routing": "no console, remote-admin, query or client-console route for typed services",
+    "admin_entry": "existing IPluginCommands RegisterAdmin/RegisterPublic with host permission check before plugin handler",
+    "admin_write_actions": "none proposed",
+    "admin_audit": "no synthetic server_admin events from typed actions; actor chain open (G6)"
+  },
+  "public_api_additions": [
+    "INextGenRoundService, INextGenWorldService, INextGenAdminToyService, INextGenWarheadService and their host publication/disposal",
+    "RoundScope, WorldScope, WorldGeneration and scoped *Ref types as public SDK projection",
+    "WorldGeneration native/host value and advancement on world replacement",
+    "revision-bearing reads and commit checks for round, doors, rooms, generators, elevators, intercom and warhead",
+    "generator and elevator read providers plus intercom revision",
+    "host action adapter: owner-thread and scope gate, command processor integration, exact revision and receipt semantics",
+    "native request correlation only if NativeRequestId is populated; it may remain null",
+    "A5/A6 real-world and public-API-only plugin harness support"
+  ],
+  "docs_only": [
+    "this proposal and its JSON companion",
+    "command catalog, authority/routing rules, status mapping, lifetime rules and scenario selection",
+    "cross-references to existing SDK actions, runtime primitives and accepted ADRs"
+  ],
+  "not_proposed": [
+    "admin action service, admin query or admin audit API",
+    "new OperationStatus or ErrorCode",
+    "new timer, scheduler or owner-thread mechanism",
+    "event payloads or route allocation",
+    "changes to AdminPermission or plugin command registry"
+  ],
+  "gates": [
+    {"id": "G1", "question": "Does a plugin-origin typed action traverse native pre-event dispatch?", "owner": "Lead, A2, native ingress", "blocking": true},
+    {"id": "G2", "question": "Who allocates WorldGeneration and when does it advance?", "owner": "A1/A2 and Lead", "blocking": true},
+    {"id": "G3", "question": "Can the command envelope carry full session/round and world scope, or does the adapter carry it separately?", "owner": "A3", "blocking": true},
+    {"id": "G4", "question": "Who owns revisions for round, doors, rooms, generators, elevators, intercom, warhead and world?", "owner": "A3 and native owner", "blocking": true},
+    {"id": "G5", "question": "What are the accepted generator/elevator read shapes and providers?", "owner": "A1/A2/A3", "blocking": true},
+    {"id": "G6", "question": "Do plugin-origin actions need admin-audit records and a host-attested actor chain?", "owner": "Lead (U7), A2", "blocking": false},
+    {"id": "G7", "question": "Is a host-issued action token or actor context required beyond plugin generation?", "owner": "Lead security/API review", "blocking": false},
+    {"id": "G8", "question": "Can console/query/player flows enqueue typed actions through the existing queue?", "owner": "A5/A6 and A2 host", "blocking": true}
+  ],
+  "scenarios": [
+    {"id": "S5-WR-01", "name": "stale round handle", "status": "NOT RUN"},
+    {"id": "S5-WR-02", "name": "revision conflict", "status": "NOT RUN"},
+    {"id": "S5-WR-03", "name": "idempotent replay and eviction", "status": "NOT RUN"},
+    {"id": "S5-WR-04", "name": "owner thread and generation retirement", "status": "NOT RUN"},
+    {"id": "S5-WR-05", "name": "world regeneration", "status": "NOT RUN"},
+    {"id": "S5-WR-06", "name": "deferred round transition", "status": "NOT RUN"},
+    {"id": "S5-WR-07", "name": "admin permission boundary", "status": "NOT RUN"},
+    {"id": "S5-WR-08", "name": "admin observation is read-only", "status": "NOT RUN"},
+    {"id": "S5-WR-09", "name": "cancellation layering", "status": "NOT RUN"},
+    {"id": "S5-WR-10", "name": "create and destroy", "status": "NOT RUN"}
+  ],
+  "event_group_mapping": {
+    "world_props": 80,
+    "generator": 17,
+    "round_flow": 28,
+    "server_admin": 23,
+    "warhead": 12
+  }
+}
