@@ -30,3 +30,17 @@ presentation components. Legacy scripts and unbound types are flagged. Empty lis
 need individual review. Reserved IDs are candidates for the registration model only.
 The checks cover the authored order model and prior memberships, not runtime callbacks,
 custom payloads, SyncVar values, or parity with a live client.
+
+## Authored synchronization fields
+
+    python -I -B room_sync.py REFERENCE slots05b.json sync05.json
+    python -I -B room_values.py REFERENCE sync05.json WINDOWS_WAVE5_JSON values05.json
+    python -I -B test_room_values.py sync05.json values05.json WINDOWS_WAVE5_JSON
+
+Use the same pinned environment and PowerShell 7 JSON serialization as above.
+The first pass reads the common Mirror prefix, checking owner and script pointers.
+The second pass requires full byte consumption for every selected script with
+declared SyncVars and checks the prefix again. Unity field values are raw (including
+UInt8 Booleans). Absent fields are recorded separately. Neither pass establishes
+post-initialization values or on-wire encodings. Join by component ID within
+sharedassets2.assets. Repeated subtree occurrences share one authored record.
