@@ -23,7 +23,7 @@ public sealed class BeforeDamageBridgeTests
         var owner = new EventOwner("pre-probe", 1);
         bool handlerSawCancelled = false;
         int calls = 0;
-        bus.SubscribeBeforeDamage(owner, (_, args) =>
+        bus.SubscribeBeforeDamage(owner, args =>
         {
             calls++;
             handlerSawCancelled = args.IsCancelled;
@@ -48,7 +48,7 @@ public sealed class BeforeDamageBridgeTests
         var bus = new EventBus();
         var bridge = new ProposalOnlyBeforeDamageBridge(bus);
         int calls = 0;
-        bus.SubscribeBeforeDamage(new EventOwner("pre-probe", 1), (_, _) => calls++, 0, "passive");
+        bus.SubscribeBeforeDamage(new EventOwner("pre-probe", 1), _ => calls++, 0, "passive");
 
         BeforeDamageProposalResult minusOne = bridge.Propose(Victim, Attacker, -1d, false, "bullet");
         BeforeDamageProposalResult zero = bridge.Propose(Victim, Attacker, 0d, false, "bullet");
@@ -66,8 +66,8 @@ public sealed class BeforeDamageBridgeTests
     {
         var bus = new EventBus();
         var bridge = new ProposalOnlyBeforeDamageBridge(bus);
-        bus.SubscribeBeforeDamage(new EventOwner("faulty", 1), (_, _) => throw new InvalidOperationException("boom"), 10, "panic");
-        bus.SubscribeBeforeDamage(new EventOwner("adjuster", 1), (_, args) => args.Amount = 4d, 0, "adjust");
+        bus.SubscribeBeforeDamage(new EventOwner("faulty", 1), _ => throw new InvalidOperationException("boom"), 10, "panic");
+        bus.SubscribeBeforeDamage(new EventOwner("adjuster", 1), args => args.Amount = 4d, 0, "adjust");
 
         BeforeDamageProposalResult result = bridge.Propose(Victim, Attacker, 10d, false, "bullet");
 
@@ -85,7 +85,7 @@ public sealed class BeforeDamageBridgeTests
         var bridge = new ProposalOnlyBeforeDamageBridge(bus);
         BeforeDamageProposalResult? nested = null;
         int handlerRuns = 0;
-        bus.SubscribeBeforeDamage(new EventOwner("nest", 1), (_, args) =>
+        bus.SubscribeBeforeDamage(new EventOwner("nest", 1), args =>
         {
             handlerRuns++;
             if (bus.DispatchDepth < EventBus.MaxDispatchDepth)
@@ -117,7 +117,7 @@ public sealed class BeforeDamageBridgeTests
         {
             var bus = new EventBus();
             var bridge = new ProposalOnlyBeforeDamageBridge(bus);
-            bus.SubscribeBeforeDamage(new EventOwner("poison", 1), (_, args) => args.Amount = invalidAmount, 0, "poison");
+            bus.SubscribeBeforeDamage(new EventOwner("poison", 1), args => args.Amount = invalidAmount, 0, "poison");
 
             BeforeDamageProposalResult result = bridge.Propose(Victim, Attacker, 10d, false, "bullet");
 
@@ -135,7 +135,7 @@ public sealed class BeforeDamageBridgeTests
         var bridge = new ProposalOnlyBeforeDamageBridge(bus);
         var owner = new EventOwner("retired", 1);
         int calls = 0;
-        bus.SubscribeBeforeDamage(owner, (_, args) => { calls++; args.Amount = 5d; }, 0, "gone");
+        bus.SubscribeBeforeDamage(owner, args => { calls++; args.Amount = 5d; }, 0, "gone");
         bus.RevokeOwner(owner);
 
         BeforeDamageProposalResult result = bridge.Propose(Victim, Attacker, 10d, false, "bullet");

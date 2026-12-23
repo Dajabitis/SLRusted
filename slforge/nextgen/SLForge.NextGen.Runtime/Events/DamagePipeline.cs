@@ -284,7 +284,7 @@ public sealed class DamagePipeline
         DamageValidationResult validation = _validator.Validate(
             request,
             args.Amount,
-            args.DamageType,
+            args.DamageType ?? string.Empty,
             current,
             state.ExpectedRevision,
             state.ExpectedRoundEpoch);

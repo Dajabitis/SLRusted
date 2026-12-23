@@ -6,7 +6,10 @@ This is the final DX-06 audit at the point recorded below.
 
 Status: **FINAL INDEPENDENT REVIEW — PASS, no open findings.** Reserve R2's six
 documentation accuracy findings and its advisory item were corrected and
-re-verified; documentation is accepted at the declared static level.
+re-verified; documentation is accepted at the declared static level. A later
+independent audit of the executed heavy gates Q-DX-03..Q-DX-06 also returned
+**PASS at the claimed evidence level** and is recorded in §7. Sections 1–6 are the
+initial review snapshot and remain historical.
 
 The reviewer made no code changes, ran no builds, tests, game/server or network
 calls, and committed nothing. Owner-run test evidence is used where noted; the
@@ -19,8 +22,9 @@ Labels: **IMPLEMENTED** (artifact exists) · **STATIC VERIFIED** (lightweight
 static identity/structure/security review) · **RUNTIME VERIFIED** (actually
 executed; for the Python DX tools this means their own Python tests) ·
 **ACCEPTED** (independent review plus required evidence at the declared level).
-Stage 3 and the managed plugin/game runtime are not upgraded by this direction
-and remain **RUNTIME NOT VERIFIED / NOT ACCEPTED**.
+This initial review did not upgrade Stage 3 or the managed plugin/game runtime.
+Stage 3 acceptance is recorded separately in the NextGen worktree; the DX window
+proves only the compile/validation scope of §7.
 
 ## 1. Baseline and worktree isolation
 
@@ -119,7 +123,11 @@ The reviewer did not re-run the test suites because DX-06 is constrained to
 lightweight read-only inspection; the counts above are owner/Lead evidence, not
 an independent execution claim by the reviewer.
 
-## 5. Queued gates, residuals and explicit non-claims
+## 5. Queued gates at the initial review (historical)
+
+> The gates listed as queued in this section were executed later and are covered
+> by the post-execution audit in §7. This section is retained as the initial
+> review snapshot.
 
 - **Not run / queued:** analyzer `.NET` compile and xUnit run (Q-DX-03); template
   compilation and real generated plugin build (Q-DX-04/Q-DX-06);
@@ -149,8 +157,8 @@ an independent execution claim by the reviewer.
 
 ## 6. Verdict
 
-**DX-06 final independent verdict: PASS — no open findings; accept the DX
-direction at its declared evidence level.**
+**DX-06 initial independent verdict: PASS — no open findings; accept the DX
+direction at its declared evidence level.** (The later heavy-gate audit is in §7.)
 
 - CLI and Inspector: IMPLEMENTED + RUNTIME VERIFIED for their Python tool paths.
 - Templates: IMPLEMENTED + STATIC VERIFIED; generation smoke runtime-verified,
@@ -161,5 +169,54 @@ direction at its declared evidence level.**
   corrections and the post-fix link/static-gate reruns.
 - DX direction: **ACCEPTED for the declared tooling/documentation scope**, with
   the queued heavy gates carried explicitly.
-- Stage 3 and the managed plugin/game runtime: unchanged, **RUNTIME NOT
-  VERIFIED / NOT ACCEPTED**.
+- Stage 3 and the managed plugin/game runtime: unchanged by this initial review.
+
+## 7. Addendum — post-execution independent audit of Q-DX-03..Q-DX-06
+
+Audit date: 2026-12-23 (after the heavy gates). Reviewer: Agent 6
+(`review-integration`), read-only. It inspected the DX source diff, the execution
+logs, artifact hashes and provenance, and independently reran only the two skipped
+CLI symlink tests to confirm the skip reason. It did not rerun the heavy builds.
+
+**Verdict: PASS for Q-DX-03..Q-DX-06 at the claimed evidence level. No blocker.
+No test weakening or feature misdescription found.**
+
+- **Q-DX-03** — analyzer tests 17/17 pass. The two test edits are API/compile
+  repairs only (`CompilationWithAnalyzersOptions` with an empty `AnalyzerOptions`;
+  `LocalizableString` checks via `.ToString()`); no assertion removed.
+- **Q-DX-04** — all 8 ready templates generated with `templateStatus=ready` and
+  each built with 0 warnings / 0 errors. The generated `entryAssembly` warning is
+  accurate and resolved by the build.
+- **Q-DX-05** — `SLForge.Testing` plus its seven consumers built 0 warnings /
+  0 errors. The eight ported test files are SHA-identical to the accepted NextGen
+  tree; the two `EventHandler` qualification files and four compile-fix files are
+  identical after EOL normalization. **Build only; no NextGen tests run in DX.**
+- **Q-DX-06** — real artifacts confirmed: generated DLL/manifest match the
+  Q-DX-04 hello-world output; archive SHA matches the pack log; directory and
+  package validation are clean. The host-loader check uses the real
+  `SidecarPackages.CaptureStandalone` + `ResolveEntry` path and resolves the
+  generated entry type as assignable to `Plugin`. It resolves the extracted
+  directory, not the `.sfpkg`; no plugin instantiation or game load.
+- **CLI** — 58 tests with 2 skips = **56 passed, 2 skipped** (Windows symlink
+  tests unavailable on this host), not 58 passed. **Inspector** — 64/64 synthetic
+  tests.
+- Evidence logs post-date the final source edits; the latest source edit is
+  22:31:54, Q-DX-05 build 22:32:12, Q-DX-06 logs 22:32:23/45.
+
+### Labels and limits that must not be broadened
+
+- Ready templates: compiled only; no template runtime behavior.
+- Q-DX-07 / game load, host startup, plugin construction/execution, managed
+  reload, native witness: **NOT RUN**.
+- `custom-roles` (PROPOSED): compile/runtime **NOT RUN**; only gated generation may
+  be exercised by the CLI suite.
+- Inspector: synthetic data only; no production telemetry.
+- DX gate evidence is Windows-only; no Linux DX gate logs.
+- Q-DX-05 proves compilation of ported NextGen code, not its test results. NextGen
+  runtime acceptance separately rests on the accepted Q-01..Q-05 evidence.
+- The host loader resolves and checks assignability; it does not instantiate or
+  execute the plugin.
+
+This addendum upgrades the DX documentation and tooling to the evidence level
+stated above. It does not upgrade Q-DX-07, template runtime, game/server behavior,
+or any production claim.

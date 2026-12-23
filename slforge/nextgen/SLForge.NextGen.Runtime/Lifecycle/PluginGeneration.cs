@@ -303,7 +303,7 @@ public sealed class PluginGeneration : IGenerationOwnership, IEventOwner, IEvent
                 }
             }
 
-            drainCompletion = completed?.Task ?? _drainCompletion.Task;
+            drainCompletion = completed?.Task ?? _drainCompletion!.Task;
         }
 
         completed?.TrySetResult();

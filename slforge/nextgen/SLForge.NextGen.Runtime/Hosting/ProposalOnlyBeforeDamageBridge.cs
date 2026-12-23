@@ -122,7 +122,7 @@ public sealed class ProposalOnlyBeforeDamageBridge
     /// <exception cref="ArgumentNullException">Owner or handler is null.</exception>
     public void Register(
         IEventOwner owner,
-        EventHandler<BeforeDamageArgs> handler,
+        SLForge.NextGen.Runtime.Events.EventHandler<BeforeDamageArgs> handler,
         int priority = 0,
         string? handlerName = null,
         string source = "plugin")

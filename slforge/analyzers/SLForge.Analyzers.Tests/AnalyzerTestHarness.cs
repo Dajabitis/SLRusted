@@ -66,7 +66,7 @@ internal static class AnalyzerTestHarness
         var withAnalyzers = compilation.WithAnalyzers(
             Analyzers,
             new CompilationWithAnalyzersOptions(
-                options,
+                new AnalyzerOptions(ImmutableArray<AdditionalText>.Empty),
                 onAnalyzerException: (exception, analyzer, diagnostic) =>
                     throw new InvalidOperationException(
                         "Analyzer " + analyzer.GetType().Name + " failed on fixture " + fixtureName +

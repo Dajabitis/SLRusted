@@ -344,28 +344,28 @@ public sealed class DamagePipelineTests
             var preOrder = new List<string>();
             var postOrder = new List<string>();
 
-            var preHandlers = new (string Name, string Plugin, long Generation, int Priority, Action<BeforeDamageArgs> Handler)[]
+            var preHandlers = new (string Name, string Plugin, long Generation, int Priority, SLForge.NextGen.Runtime.Events.EventHandler<BeforeDamageArgs> Handler)[]
             {
                 ("pre-alpha", "alpha", 1, 5, _ => preOrder.Add("pre-alpha")),
                 ("pre-beta", "beta", 1, 5, _ => preOrder.Add("pre-beta")),
                 ("pre-gamma", "gamma", 1, 10, _ => preOrder.Add("pre-gamma")),
             };
-            var postHandlers = new (string Name, string Plugin, long Generation, int Priority, Action<AfterDamageArgs> Handler)[]
+            var postHandlers = new (string Name, string Plugin, long Generation, int Priority, SLForge.NextGen.Runtime.Events.EventHandler<AfterDamageArgs> Handler)[]
             {
                 ("post-alpha", "alpha", 1, 1, _ => postOrder.Add("post-alpha")),
                 ("post-beta", "beta", 1, 1, _ => postOrder.Add("post-beta")),
                 ("post-gamma", "gamma", 1, 5, _ => postOrder.Add("post-gamma")),
             };
 
-            IEnumerable<(string Name, string Plugin, long Generation, int Priority, Action<BeforeDamageArgs> Handler)> preSequence =
-                reversed ? preHandlers.Reverse() : preHandlers;
+            IEnumerable<(string Name, string Plugin, long Generation, int Priority, SLForge.NextGen.Runtime.Events.EventHandler<BeforeDamageArgs> Handler)> preSequence =
+                reversed ? Enumerable.Reverse(preHandlers) : preHandlers;
             foreach (var h in preSequence)
             {
                 bus.SubscribeBeforeDamage(new EventOwner(h.Plugin, h.Generation), h.Handler, h.Priority, h.Name);
             }
 
-            IEnumerable<(string Name, string Plugin, long Generation, int Priority, Action<AfterDamageArgs> Handler)> postSequence =
-                reversed ? postHandlers.Reverse() : postHandlers;
+            IEnumerable<(string Name, string Plugin, long Generation, int Priority, SLForge.NextGen.Runtime.Events.EventHandler<AfterDamageArgs> Handler)> postSequence =
+                reversed ? Enumerable.Reverse(postHandlers) : postHandlers;
             foreach (var h in postSequence)
             {
                 bus.SubscribeAfterDamage(new EventOwner(h.Plugin, h.Generation), h.Handler, h.Priority, h.Name);
@@ -402,9 +402,16 @@ public sealed class DamagePipelineTests
 
         bus.SubscribeBeforeDamage(owner, args =>
         {
-            args.Amount = 33d;
-            args.DamageType = "cold";
-            firstPreArgs = args;
+            // Only the first action is mutated. The second action's pre dispatch
+            // must observe the new request's own 5d/"bleed" values so that its
+            // distinct post snapshot is observable; an unconditional mutation
+            // here would make both commits 33d/"cold" by design.
+            if (firstPreArgs is null)
+            {
+                args.Amount = 33d;
+                args.DamageType = "cold";
+                firstPreArgs = args;
+            }
         }, 0, "pre");
         bus.SubscribeAfterDamage(owner, args =>
         {
@@ -436,7 +443,7 @@ public sealed class DamagePipelineTests
         Assert.Equal("cold", firstPreArgs.DamageType, "the earlier pre payload keeps its type");
         Assert.NotNull(firstPostArgs, "the first post payload was captured");
         Assert.NotNull(secondPostArgs, "the second post payload was captured");
-        Assert.NotSame(firstPostArgs, secondPostArgs, "each post dispatch receives a distinct snapshot object");
+        Assert.NotSame(firstPostArgs!, secondPostArgs!, "each post dispatch receives a distinct snapshot object");
         Assert.Equal(33d, firstPostArgs!.AppliedAmount, "the second commit did not rewrite the first committed snapshot");
         Assert.Equal(5d, secondPostArgs!.AppliedAmount, "the second post snapshot carries its own applied amount");
         Assert.Equal(62d, world.HealthOf(VictimId), "health reflects both independent commits");
@@ -447,6 +454,15 @@ public sealed class DamagePipelineTests
     public void CallbackDepth_ReentrantApplyDamage_IsBounded_AndTheRefusedCallCommitsNothing()
     {
         var world = new FakeDamageWorld().Seed(VictimId, health: 1_000_000d, generation: 1, revision: 0);
+        for (var i = 1; i <= EventBus.MaxDispatchDepth; i++)
+        {
+            // Each admitted nesting level commits against its own victim. A shared
+            // victim would make every enclosing action's pinned admission revision
+            // stale by the time its pre dispatch returns, so the outer action would
+            // fail with RevisionMismatch instead of exercising the depth bound.
+            world.Seed(new EntityId(1000 + i), health: 1_000_000d, generation: 1, revision: 0);
+        }
+
         var bus = new EventBus();
         DamagePipeline? pipeline = null;
         var owner = new EventOwner("alpha", 1);
@@ -456,7 +472,15 @@ public sealed class DamagePipelineTests
         bus.SubscribeBeforeDamage(owner, _ =>
         {
             preCalls++;
-            var nested = pipeline!.ApplyDamage(Request(amount: 1d, damageId: $"dmg-reentrant-{preCalls}"));
+            var nested = pipeline!.ApplyDamage(new DamageRequest
+            {
+                DamageId = $"dmg-reentrant-{preCalls}",
+                Attacker = AttackerId,
+                Victim = new EntityId(1000 + preCalls),
+                VictimGeneration = 1,
+                Amount = 1d,
+                DamageType = "bullet",
+            });
             if (nested.Status == OperationStatus.CallbackDepthExceeded)
             {
                 deepestRejected = nested;
@@ -473,7 +497,13 @@ public sealed class DamagePipelineTests
         Assert.False(deepestRejected.Value!.Committed, "the refused nested call committed nothing");
         Assert.Equal(EventBus.MaxDispatchDepth, preCalls, "the handler ran once per admitted nesting level, bounded by the limit");
         Assert.Equal(EventBus.MaxDispatchDepth, world.MutationCount, "exactly the admitted nesting levels committed, none more");
-        Assert.Equal(1_000_000d - EventBus.MaxDispatchDepth, world.HealthOf(VictimId), "health matches the bounded number of commits");
+        Assert.Equal(1_000_000d - 1d, world.HealthOf(VictimId), "the outer action committed exactly once");
+        for (var i = 1; i < EventBus.MaxDispatchDepth; i++)
+        {
+            Assert.Equal(1_000_000d - 1d, world.HealthOf(new EntityId(1000 + i)), "each admitted nested level committed exactly once");
+        }
+
+        Assert.Equal(1_000_000d, world.HealthOf(new EntityId(1000 + EventBus.MaxDispatchDepth)), "the refused nested call's target was not mutated");
     }
 
     [Test("AC-POST-05 RoundEpoch_RequestForAnEndedRound_IsRejectedAsStale_NoPost")]

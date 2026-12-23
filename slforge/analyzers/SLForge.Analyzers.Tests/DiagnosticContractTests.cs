@@ -34,8 +34,8 @@ public sealed class DiagnosticContractTests
     {
         foreach (var rule in SlfDevRules.All)
         {
-            Assert.False(string.IsNullOrWhiteSpace(rule.Title), rule.Id + " title");
-            Assert.False(string.IsNullOrWhiteSpace(rule.MessageFormat), rule.Id + " message");
+            Assert.False(string.IsNullOrWhiteSpace(rule.Title.ToString()), rule.Id + " title");
+            Assert.False(string.IsNullOrWhiteSpace(rule.MessageFormat.ToString()), rule.Id + " message");
             Assert.False(string.IsNullOrWhiteSpace(rule.Category), rule.Id + " category");
             Assert.Equal(DiagnosticSeverity.Warning, rule.DefaultSeverity);
             Assert.True(rule.IsEnabledByDefault);

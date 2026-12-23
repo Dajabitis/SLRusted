@@ -130,7 +130,7 @@ public sealed class DifferentialFixtureTests
                 HandlerSpec captured = spec;
                 subscriptions.Add(bus.SubscribeAfterDamage(
                     owner,
-                    (_, args) => RunAfterActions(captured, args, captures),
+                    args => RunAfterActions(captured, args, captures),
                     spec.Priority,
                     spec.HandlerName));
             }
@@ -139,7 +139,7 @@ public sealed class DifferentialFixtureTests
                 HandlerSpec captured = spec;
                 subscriptions.Add(bus.SubscribeBeforeDamage(
                     owner,
-                    (_, args) => RunBeforeActions(captured, args, fixture, world),
+                    args => RunBeforeActions(captured, args, fixture, world),
                     spec.Priority,
                     spec.HandlerName));
             }

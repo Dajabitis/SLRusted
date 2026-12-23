@@ -104,8 +104,8 @@ public static class Assert
             !expectedList.SequenceEqual(actualList))
         {
             throw new AssertionException(
-                $"Expected sequence [{string.Join(", ", expectedList.Select(Format))}] " +
-                $"but was [{string.Join(", ", actualList.Select(Format))}]: {because}");
+                $"Expected sequence [{string.Join(", ", expectedList.Select(item => Format(item)))}] " +
+                $"but was [{string.Join(", ", actualList.Select(item => Format(item)))}]: {because}");
         }
     }
 
