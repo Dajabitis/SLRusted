@@ -1,6 +1,10 @@
 # SLForge NextGen — Progress
 
-Status: **foundation implemented and statically reviewed; build/test acceptance PENDING.**
+Status: **foundation implemented, committed and statically reviewed; build/test acceptance PENDING.**
+
+Local commits (not pushed):
+- `0acc4198` — Add SLForge NextGen contract foundation and damage vertical slice (all code, tests, validators, initial docs).
+- Follow-up docs closeout — final agent status, progress and acceptance records.
 
 ## Baseline (recorded before edits)
 

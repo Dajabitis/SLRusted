@@ -46,7 +46,7 @@ Source inspection and static validation have run; build and test results are **P
 - Generator check: up to date.
 - `validate.ps1`: 27 passed, 0 warnings, 0 failed; 72 C# tests across 13 files, 16/16 required scenario markers.
 - Independent review: design/static evidence accepted; runtime correctness **NOT ACCEPTED / NOT VERIFIED**.
-- Existing tracked files untouched; worktree contains only additive NextGen paths. No commit yet at the time of this snapshot; the lead commits after the review closes.
+- Existing tracked files untouched; worktree contains only additive NextGen paths. Implementation commit: `0acc4198` on `feature/slforge-nextgen`; the review/acceptance closeout is committed directly after it. No push, merge, or branch switch was performed.
 - Build and test execution: Q-02..Q-04 **PENDING** (never run).
 
 See `AGENT-STATUS.md`, `TASK-BACKLOG.md`, `DECISIONS.md`, `INTEGRATION-PLAN.md`, `ACCEPTANCE.md` and `reviews/INDEPENDENT-REVIEW.md`.

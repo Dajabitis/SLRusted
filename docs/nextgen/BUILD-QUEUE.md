@@ -1,6 +1,6 @@
 # SLForge NextGen — Build & Test Queue (PENDING)
 
-All entries below are **PENDING / NOT RUN**. They must be executed only after Sem's PB2 stabilization work allows resource use. Do not run these automatically. Before running, re-check D: free space (must stay ≥ 50 GiB) and avoid concurrent `cargo`/`dotnet` workloads belonging to others.
+Q-02..Q-04 and the final acceptance part of Q-06 are **PENDING / NOT RUN**; they must be executed only after Sem's PB2 stabilization work allows resource use. Do not run these automatically. Before running, re-check D: free space (must stay ≥ 50 GiB) and avoid concurrent `cargo`/`dotnet` workloads belonging to others. Q-01 and Q-05 (static, stdlib/pwsh only) have run and passed; static results are not build or runtime evidence.
 
 ## Q-01 — Static contract identity (allowed now, lightweight)
 
@@ -9,7 +9,7 @@ python tools/slforge-nextgen/validate_contracts.py
 pwsh -NoProfile -File tools/slforge-nextgen/validate.ps1
 ```
 
-Status: to be run by lead/reviewers (stdlib-only; not a build).
+Status: **PASS — ran 2026-12-23** (lead and Agent 6). `validate_contracts.py`: 327 checks, 0 failures, 1 documented warning; `validate.ps1`: 27 passed, 0 warnings, 0 failed (72 C# tests inventoried, 16/16 markers). Static only, not a build.
 
 ## Q-02 — C# build
 
@@ -60,6 +60,7 @@ After Q-02..Q-05 have evidence:
 
 ## Current evidence
 
-- Q-01: see `PROGRESS.md` for actual run results. Any static result is evidence only for identity/source checks, not for runtime correctness.
-- Q-02..Q-05: **PENDING**.
+- Q-01 and Q-05: **PASS — static only** (see `PROGRESS.md` and `tools/slforge-nextgen/validation-report.txt`); evidence only for identity/source checks, not for runtime correctness.
+- Q-02, Q-03, Q-04: **PENDING / NOT RUN**; 72 C# tests and 12 Rust tests are prepared but unexecuted.
+- Q-06: static review and acceptance record complete; final acceptance gate remains **NOT ACCEPTED** until Q-02..Q-04 output is attached.
 - No game/server has been started; no other process was stopped.
