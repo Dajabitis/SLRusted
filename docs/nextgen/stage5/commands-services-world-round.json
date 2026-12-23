@@ -24,8 +24,8 @@
     "D-1: typed plugin-origin capability services, not player/admin command routing",
     "D-2: every action maps to an existing public SDK game action; no new game behavior",
     "D-3: entity-target actions require an exact revision precondition; creates and whole-facility bulk use scope and native validation",
-    "D-4: full (session, round) and world generation are authoritative; the existing CommandEnvelope.RoundEpoch long is not the full scope",
-    "D-5: reuse OperationResult/OperationStatus; ActionReceipt represents accepted-but-deferred native effects",
+    "D-4: full (session, round) and world generation are authoritative; the existing CommandEnvelope.RoundEpoch long is not the full scope; A3 prefers one shared full-scope key in the envelope, validated and included in the cache key, with scope-namespaced ids as the adapter-only fallback",
+    "D-5: reuse OperationResult/OperationStatus; ActionReceipt represents accepted-but-deferred native effects; requires a cross-surface rule that Applied means handled/accepted while commit observation lives in the receipt",
     "D-6: no admin action service, no ban/kick/config/reload command, no SDK admin query",
     "D-7: ADR-WP0-05 cancellation is event-dispatch state; action OperationStatus.Cancelled is a separate layer",
     "D-8: snapshots are immutable data and never authority",
@@ -346,7 +346,7 @@
   ],
   "status_rules": [
     {"situation": "applied immediate", "status": "Applied", "receipt_commit_observed": true},
-    {"situation": "accepted pending native effect", "status": "Applied", "receipt_commit_observed": false},
+    {"situation": "accepted pending native effect", "status": "Applied", "receipt_commit_observed": false, "caveat": "requires A3's cross-surface convention that Applied means handled/accepted; commit observation belongs solely to CommitObserved"},
     {"situation": "malformed command or invalid args", "status": "ValidationFailed", "receipt_commit_observed": false},
     {"situation": "entity action without exact revision", "status": "ValidationFailed", "error": "MissingRevision"},
     {"situation": "entity does not exist in current scope", "status": "NotFound"},
@@ -363,12 +363,21 @@
     {"situation": "callback depth exceeded", "status": "CallbackDepthExceeded"}
   ],
   "idempotency": {
-    "key": ["plugin generation", "command id"],
+    "key_preferred": ["plugin generation", "full scope", "command id"],
+    "key_fallback": "scope-namespaced internal command id or adapter-owned scope+id cache",
+    "current_source_fact": "existing cache key is only (GenerationId, CommandId) with RoundEpoch checked separately; it cannot separate the same id in a new valid scope",
+    "cross_scope_reuse": "a reused id in a new valid scope must not return a prior scope's cached result; the preferred extension separates it by cache key and the fallback scope-namespaces it",
     "cache": "bounded LRU of the existing CommandProcessor",
-    "replay": "original cached result is returned unchanged",
+    "replay": "original cached result is returned unchanged; receipt After/CurrentRevision are historical and must not be treated as current on replay",
     "eviction_limit": "after eviction a replay can execute again; no unbounded exactly-once claim",
-    "scope_check_order": "scope is checked before cache lookup; old-scope retry does not return cached success",
+    "scope_check_order": "scope is checked before cache lookup; old-scope retry does not return cached success; fallback additionally needs the scope-safe key because the pre-cache check alone does not protect valid-scope reuse",
     "not_cached": ["validation failures", "scope failures", "off-owner calls"]
+  },
+  "action_receipt": {
+    "replay": "After and CurrentRevision from the original receipt are historical, not current on replay",
+    "native_request_id": "optional opaque correlation; never an idempotency key",
+    "unknown_state": "leave After and CurrentRevision null when authoritative post-action state cannot be observed",
+    "status_convention": "requires A3 to make explicit cross-surface rule: Applied means handled/accepted; commit observation belongs solely to CommitObserved; task-70 currently uses Applied for committed"
   },
   "cancellation": {
     "standard": "ADR-WP0-05 accepted at 75cc2859",
@@ -412,7 +421,7 @@
   "gates": [
     {"id": "G1", "question": "Does a plugin-origin typed action traverse native pre-event dispatch?", "owner": "Lead, A2, native ingress", "blocking": true},
     {"id": "G2", "question": "Who allocates WorldGeneration and when does it advance?", "owner": "A1/A2 and Lead", "blocking": true},
-    {"id": "G3", "question": "Can the command envelope carry full session/round and world scope, or does the adapter carry it separately?", "owner": "A3", "blocking": true},
+    {"id": "G3", "question": "Can the command envelope carry full session/round and world scope, or does the adapter carry it separately?", "owner": "A3", "blocking": true, "a3_static_preference": "one shared full-scope key in the envelope, validated and included in the cache key; fallback requires scope-namespaced ids or a scope+id cache"},
     {"id": "G4", "question": "Who owns revisions for round, doors, rooms, generators, elevators, intercom, warhead and world?", "owner": "A3 and native owner", "blocking": true},
     {"id": "G5", "question": "What are the accepted generator/elevator read shapes and providers?", "owner": "A1/A2/A3", "blocking": true},
     {"id": "G6", "question": "Do plugin-origin actions need admin-audit records and a host-attested actor chain?", "owner": "Lead (U7), A2", "blocking": false},

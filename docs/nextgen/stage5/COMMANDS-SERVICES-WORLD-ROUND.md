@@ -32,8 +32,8 @@ cancellation fields.
 | D-1 | Plugin-origin actions are a **typed capability service**, not a player/admin command router. They are callable only by a loaded plugin on the owner thread. Console, remote-admin, query and client-console callers reach them only through a plugin command that the host permission-checks first. |
 | D-2 | Every action maps to a **currently public SDK game action**. No new game behaviour is proposed. New native reads or revisions required to expose the action safely are listed as API/native gaps, not silently assumed. |
 | D-3 | Entity-target actions require an **exact revision precondition**. Creates and the whole-facility bulk action use scope and native validation because no target revision exists. |
-| D-4 | Scopes use the **full round identity** and a **world generation**. The existing `CommandEnvelope.RoundEpoch` is a single `long`; it is not treated as the authoritative scope. See §7.2. |
-| D-5 | Actions reuse `OperationResult`, `OperationStatus`, `OperationError`, `RevisionPrecondition` and the A3 command processor's idempotency rules. No new `OperationStatus` is introduced. Deferred native effects are represented by an **action receipt**, not by claiming the later effect happened. |
+| D-4 | Scopes use the **full round identity** and a **world generation**. The existing `CommandEnvelope.RoundEpoch` is a single `long`; it is not treated as the authoritative scope. A3's reviewed preference is to extend the envelope with one shared full-scope key that is validated and included in the processor cache key; an adapter-only fallback must scope-namespace command ids. See §7.2. |
+| D-5 | Actions reuse `OperationResult`, `OperationStatus`, `OperationError`, `RevisionPrecondition` and the A3 command processor's idempotency rules. No new `OperationStatus` is introduced. Deferred native effects are represented by an **action receipt**, not by claiming the later effect happened. This requires one explicit cross-surface rule: `Applied` means handled/accepted, and commit observation lives only in the receipt (reconciling task-70's commit-only use). |
 | D-6 | No `INextGenAdminActionService`, no ban/kick/config/reload command and no SDK admin query are proposed. The 23 `server_admin` events are observations; admin authority remains the open U7 decision. Admin toys are world objects controlled by plugin capability, not by an admin permission. |
 | D-7 | Cancellation follows ADR-WP0-05 exactly: sticky stored `IsCancelled`, first non-empty `CancelReason`, `Cancel(string? reason = null)`, writable `IsAllowed` only on catalog-marked pre events. Action-level `OperationStatus.Cancelled` is a different layer and does not expose those fields. |
 | D-8 | Snapshots are immutable values, never authority. A reference remains usable only while its plugin generation, round, world generation and entity generation are current and, for writes, its revision precondition holds. |
@@ -309,12 +309,23 @@ public sealed record ActionReceipt<TAfter>(
   pending (for example, a queued round transition). `After` is null unless the
   native adapter can supply a valid current view. It does not promise that a
   later event will fire, and it never schedules one.
-- `NativeRequestId` is optional. If the native action has no correlatable id,
-  the field is null and the implementation must not invent one.
 - The receipt does not carry an `IsCancelled`, `IsAllowed` or `CancelReason`
   field. Cancellation is a result status; see §9.
 - The receipt's `Scope` is the scope that the host validated. On replay the
-  original receipt is returned unchanged.
+  original receipt is returned unchanged. `After` and `CurrentRevision` in a
+  replayed receipt are historical values from the original execution; they
+  must not be presented or treated as current. Read current state and revision
+  again if the caller needs them.
+- **Cross-surface status rule (required before adoption):** `Applied` must mean
+  "handled/accepted", not "committed", on this action surface, with commit
+  observation belonging solely to `CommitObserved`. Existing task-70 semantics
+  use `Applied` for a committed effect. A3 owns the shared convention and must
+  make that rule explicit across surfaces; until then this pending-action use of
+  `Applied` is a proposal, not an approved status meaning.
+- `NativeRequestId` is an optional opaque correlation value, not an idempotency
+  key. If the native action has no correlatable id, the field is null and the
+  implementation must not invent one. If authoritative post-action state cannot
+  be observed, `After` and `CurrentRevision` stay null.
 
 ## 6. Snapshots and lifetime
 
@@ -419,31 +430,47 @@ Notes:
 
 The authoritative scope check uses the full `(session, round)` and world
 generation. It cannot use the existing single `long` `CommandEnvelope.RoundEpoch`
-as the only check. The proposed bridge is:
+as the only check. A3's static review prefers a real envelope extension with one
+shared full-scope key — `(Session, Round, WorldGeneration)` or an opaque
+equivalent — rather than a world-specific runtime type. The preferred bridge:
 
-1. The host validates the target/scope against the current
-   `RoundEpochSource` identity and current world generation on the owner
-   thread.
-2. It passes the adapter's own resolved command envelope to the
-   `CommandProcessor` for the replay cache and handler invocation. The envelope
-   carries the plugin generation id; its numeric round field is derived from
-   the resolved scope and is never the full identity.
+1. The host resolves the target/scope against the current `RoundEpochSource`
+   identity and current world generation on the owner thread.
+2. The envelope carries that full scope, the plugin generation and the command
+   id. The processor validates the full scope and includes it in the cache key,
+   so the same id in a different scope is a different command.
 3. The handler re-checks the full scope at commit, as required by the
    host/native commit rule. A change during a callback or queued action cannot
    bypass the check.
 4. A stale scope is rejected before the replay cache lookup, following the
    existing processor's order. A retry with an old scope therefore returns a
-   stale/expired result, not the cached success. A retry with the same id and
-   a still-current scope can hit the cache.
+   stale/expired result, not a cached success. A retry with the same id and a
+   still-current scope can hit the cache.
+
+Current source fact on which this rests: the existing cache key is only
+`(GenerationId, CommandId)` (`CommandProcessor.cs:58,159`), with `RoundEpoch`
+checked separately. It cannot distinguish the same id reused in a new valid
+scope, so if the envelope extension is not available now, adapter-only
+handling is acceptable only with this additional safeguard:
+
+- **Scope-namespace the internal command id** (or keep an adapter-owned
+  scope+id cache) so a caller reusing the same id in a new valid scope can never
+  receive an old scope's cached result. The step-4 pre-cache scope check
+  protects only retries that carry the old scope. In fallback mode the idempotency
+  key is effectively `(plugin generation, full scope, command id)`.
+- Keep the scope check before the cache lookup, and keep the commit-time scope
+  re-check.
 
 This avoids forking the command processor while clearly marking the lossy-envelope
-gap. A3 owns the final envelope shape; if it is extended to carry session and
-world generation, the adapter should pass those through instead.
+gap. A3 owns the final envelope shape; if it is extended, the adapter must pass
+the full scope through and the processor must validate and key on it.
 
 ### 7.3 Idempotency guarantees and limits
 
-- The first valid command with a given `(plugin generation, commandId)` runs at
-  most once while its cached result is retained.
+- With the preferred envelope extension, the first valid command with a given
+  `(plugin generation, full scope, commandId)` runs at most once while its
+  cached result is retained. In adapter-only fallback, the scope-namespaced id
+  or adapter-owned scope+id cache provides the same separation.
 - The processor's LRU is bounded (default 1024). Once an entry is evicted, a
   replay can run again. This surface does not claim unbounded exactly-once
   delivery; plugins must keep ids stable and must not rely on an evicted entry.
@@ -451,8 +478,12 @@ world generation, the adapter should pass those through instead.
   Handler faults are cached as failures per the existing processor semantics.
 - Generation rollover purges the cache. A restart or reload starts a new
   generation, so old command ids are not deduplicated across it.
-- Ids are per plugin generation, not global. Two plugins may independently use
-  `"cmd-1"`; they cannot consume each other's cache entry.
+- Ids are per plugin generation and per scope, not global. Two plugins may
+  independently use `"cmd-1"`; they cannot consume each other's cache entry.
+  Reusing an id in a new valid scope must not return the previous scope's
+  result: the extension separates it by cache key, and the fallback
+  scope-namespaces it. A plugin should still mint a fresh id for each new
+  action rather than deliberately carrying an id across scopes.
 
 ### 7.4 Revision rules
 
@@ -595,7 +626,7 @@ internals). They are **NOT RUN** and none is claimed as a test.
 |---|---|---|
 | `S5-WR-01` stale round handle | A real plugin captures a door view, then the round ends and a new session/round begins; it calls D3 with the old ref and the captured revision. | Result is `Expired`/`RoundMismatch`; native call and revision change do not occur; the new round's entity is unaffected. No handler runs on the old epoch. |
 | `S5-WR-02` revision conflict | Two captured door views at the same revision; the first D2 commit succeeds; the second uses its old revision. | First `Applied` with an incremented revision; second `RevisionMismatch`; exactly one lock-bit change. |
-| `S5-WR-03` idempotent replay and eviction | One command id is sent twice in a valid scope, including after a generation/round boundary where the cache is valid; then the cache is exercised past its bound in a test-only adapter. | Same valid-scope replay returns the cached original without a second native call. Scope failure happens before cache and does not return a cached success. The eviction limit is documented, not implied away. |
+| `S5-WR-03` idempotent replay, scope reuse and eviction | One command id is sent twice in a valid scope; the same id is then reused in a new valid scope after a round/world change; finally the cache is exercised past its bound in a test-only adapter. | Same-scope replay returns the cached original without a second native call. New-scope reuse does not return the old scope's result (extended key or scope-namespaced fallback). Old-scope retry is `Expired` before the cache. The eviction limit is documented, not implied away. |
 | `S5-WR-04` owner thread and generation retirement | A queued command runs on the owner thread and reaches A1/D3; a second call originates off-owner; a plugin generation is retired before a queued call. | Off-owner returns `Rejected`/`OwnerThreadViolation` and no native call. A retired generation cannot resolve or successfully use the service. No direct callback reaches native from a non-owner thread. |
 | `S5-WR-05` world regeneration | A map/world generation advances within the same numeric round after a handle is captured. | Old-scope D1/D2/D3 and admin-toy actions return `Expired`/world-scope evidence; no action lands on the new world even if an id is reused. |
 | `S5-WR-06` deferred round transition | R2 is accepted, but the round does not change synchronously. | Result is `Applied` with `CommitObserved=false`; no managed timer exists; the later `RoundStarted`/lifecycle event carries the new scope; old handles are then invalid. This scenario is blocked until the native route provides an admission receipt. |
@@ -670,7 +701,7 @@ Not proposed here:
 |---|---|---|---|
 | G1 | Does a plugin-origin typed action traverse the same native pre-event dispatch as the corresponding player/admin action? | Lead + A2 (event-runtime) + native ingress owner | If yes, §7.1's `Cancelled` mapping is required and an action may be vetoed. If no, never advertise that action as vetoable. Do not publish affected actions until decided. |
 | G2 | What is `WorldGeneration`: who allocates it, when does it advance, and is it session-scoped or process-scoped? | A1/A2 + Lead | Without it, old handles can target a regenerated world with the same numeric ids. |
-| G3 | Can A3's command envelope carry the full `(session, round)` and world scope, or must the adapter carry them separately? | A3 (`commands-revision`) | The cache/scope bridge must not use the lossy `long` as authoritative. |
+| G3 | Can A3's command envelope carry the full `(session, round)` and world scope, or must the adapter carry them separately? | A3 (`commands-revision`) | A3's static review prefers one shared full-scope key in the envelope, validated and included in the cache key. If not, adapter-only handling must scope-namespace ids or own a scope+id cache; the lossy `long` is never authoritative. |
 | G4 | Which native service owns the revision for round, doors, rooms, generators, elevators, intercom, warhead and world? | A3 + native owner | Required before exact preconditions; otherwise those actions cannot launch. |
 | G5 | What are the accepted generator/elevator read shapes and their native read providers? | A1/A2/A3 per ADR-WP0-03/06 | E1/E2, `GeneratorView`, `ElevatorView` and the generator control are blocked. |
 | G6 | Do plugin-origin actions need admin-audit records, and what actor chain is host-attested? | Lead (U7), A2 | Admin/audit claims remain unimplemented; do not synthesize server-admin events. |
