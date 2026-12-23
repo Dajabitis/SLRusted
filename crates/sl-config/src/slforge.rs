@@ -158,7 +158,10 @@ impl Installation {
         legacy: &SlForgeSettings,
         legacy_keys: &HashSet<String>,
     ) -> Result<Self, ConfigError> {
-        let root = app_folder.join("SLForge");
+        // The managed host accepts only absolute scopes, and `-appdatapath` may be relative.
+        let root = std::path::absolute(app_folder)
+            .map_err(|error| ConfigError::Io(app_folder.display().to_string(), error))?
+            .join("SLForge");
         let port = port.to_string();
         let io = |error| ConfigError::Io(root.display().to_string(), error);
         for kind in ["plugins", "modules", "dependencies", "configs", "data"] {
@@ -378,6 +381,28 @@ mod tests {
         fs::write(&file, "enabled=true\nmode='invalid'\n").unwrap();
         assert!(Installation::prepare(&dir, 7777, &legacy, &HashSet::new()).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_relative_app_folder_gives_absolute_scopes() {
+        let app = PathBuf::from(format!("slforge-relative-{}", std::process::id()));
+        fs::create_dir_all(app.join("SLForge")).unwrap();
+        fs::write(
+            app.join("SLForge/slforge.toml"),
+            "enabled = true\nhost = 'runtime/host.dll'\n",
+        )
+        .unwrap();
+        let settings = SlForgeSettings::default();
+        let installed = Installation::prepare(&app, 7777, &settings, &HashSet::new());
+        fs::remove_dir_all(&app).unwrap();
+        let installed = installed.unwrap();
+        assert!(installed.settings.host.is_absolute());
+        for scope in &installed.scopes {
+            for path in [&scope.plugins, &scope.configs, &scope.data] {
+                assert!(path.is_absolute(), "{}", path.display());
+            }
+            assert!(scope.dependencies.iter().all(|path| path.is_absolute()));
+        }
     }
 
     #[test]
