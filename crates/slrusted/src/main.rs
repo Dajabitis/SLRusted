@@ -1847,7 +1847,7 @@ fn build_round(
         config.gameplay.active_holiday,
     )?;
     let server_random = random_string(32);
-    log(format!("generated random salt: {server_random}"));
+    log("generated random salt");
     let mut players = Players::new(factory, server_random);
     players.spawn_host(world, server, now)?;
 
@@ -2874,6 +2874,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         ..Default::default()
     };
     let mut auth = Authentication::new(auth_settings, token_key.clone());
+    // The ordinary schema excludes service messages. Keep their IDs owned by Authentication.
+    for id in auth.message_ids() {
+        driver.mirror.register(id);
+    }
     let mut listing = central_listing::Registration::start(&config)?;
     let mut listing_failed = false;
     // One-shot log when the key-refresh channel disconnects (thread died or failed to
