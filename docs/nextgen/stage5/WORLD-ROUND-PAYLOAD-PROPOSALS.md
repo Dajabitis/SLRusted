@@ -4,6 +4,8 @@
 
 **Status:** STATIC PROPOSAL ONLY. NOT RUN. No build, runtime, or acceptance evidence is claimed.
 
+**Cancellation convention:** aligned to ADR-WP0-05, accepted at `75cc2859`. The payload/value-type proposals in this document are not accepted wholesale; their shape review is tracked separately.
+
 **Baseline checkout:** `bde085e84b93083a4239c91f01da7fcdae031ca7`. **Sources:** `slforge/nextgen/contracts/source/target-catalog.json` and `slforge/nextgen/contracts/events.v3.json`.
 
 This document is the human-readable companion to [world-round-payload-proposals.json](world-round-payload-proposals.json). The JSON preserves every target ID and every source argument (including aliases and the three type conflicts); this file summarizes the same matrix.
@@ -20,7 +22,7 @@ This document is the human-readable companion to [world-round-payload-proposals.
 ## Contract conventions
 
 - Payloads contain **no live game/SDK objects**. Use immutable snapshots, stable references and scalar values captured on the owner thread.
-- Pre events expose mutable `IsAllowed`; `IsCancelled` is generated as a read-only compatibility property (`!IsAllowed`). Post/state/lifecycle payloads expose no cancellation fields.
+- Per ADR-WP0-05, `IsCancelled` is a stored read-only flag, never derived from `!IsAllowed`. `IsAllowed` is writable only on catalog-marked cancellable pre events: setting it false cancels, setting it true never un-cancels. `Cancel(string? reason = null)` is the canonical behavior method; the first non-empty `CancelReason` wins. Post/state/lifecycle payloads expose no cancellation fields.
 - A field marked mutable is replaceable by the proposal. Nested mutation inside an immutable snapshot is not implied; each affected event has a gap entry.
 - Collections are read-only views. `Queue<RoleTypeId>` keeps head-first order; dictionaries are value snapshots.
 - Existing safe SDK values are reused where they fit. Types not covered by the SDK become new `SLForge.NextGen.Contracts` value types; their shapes stay open pending source verification and A2 review.
@@ -151,7 +153,7 @@ Primitive property types (`bool`, `int`, `int?`, `uint`, `ulong`, `byte`, `float
 
 ## Per-event payload matrix
 
-A `*` on a field means the source catalog marks it mutable. `alias` fields are retained in JSON for traceability and not generated separately. `[cancellation-control]` marks cancellation-control inputs. The compact field form is `Name: Type`.
+A `*` on a field means the source catalog marks it mutable. `alias` fields are retained in JSON for traceability and not generated separately. `[cancellation-control]` marks cancellation-control inputs; `[stored read-only; ADR-WP0-05]` marks the authoritative stored cancellation flag. The compact field form is `Name: Type`.
 
 ### world_props (80 events)
 
@@ -160,7 +162,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 **Phase/mutability:** `pre` / `veto_only`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Wave`: `SLForge.NextGen.Contracts.TimedWaveSnapshot`
 - `Words`: `string`
 
@@ -173,7 +175,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `ScpsLeft`: `int` *
 - `UnitName`: `string` *
 - `UnitNumber`: `int` *
@@ -188,7 +190,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Role`: `SLForge.SDK.Features.Roles.RoleSnapshot`
 - `TerminationCause`: `string` *
@@ -201,7 +203,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 
 - `BlastDoor`: `SLForge.SDK.World.DoorSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `NewState`: `bool` *
 
 - Gap: No native ingress route: `route` is null in events.v3; this payload cannot be delivered without a new route.
@@ -213,7 +215,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 - `Attacker`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `HitPosition`: `System.Numerics.Vector3` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `RaycastStart`: `System.Numerics.Vector3` *
 
@@ -227,7 +229,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 - `Firearm`: `SLForge.SDK.Features.Items.FirearmSnapshot`
 - `HitPosition`: `System.Numerics.Vector3` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Item`: `SLForge.NextGen.Contracts.ItemRef`
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Position`: `System.Numerics.Vector3` *
@@ -244,7 +246,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 
 - `CanOpen`: `bool` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 
 - Gap: No native ingress route: `route` is null in events.v3; this payload cannot be delivered without a new route.
@@ -256,7 +258,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 - `CheckpointDoor`: `SLForge.SDK.World.DoorSnapshot`
 - `CurrentSequence`: `SLForge.NextGen.Contracts.CheckpointDoorSequenceState`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `NewSequence`: `SLForge.NextGen.Contracts.CheckpointDoorSequenceState` *
 
 **Service needs:** `FacilityWorldSnapshotRead`.
@@ -268,7 +270,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Pickup`: `SLForge.SDK.Features.Items.PickupSnapshot`
 - `Type`: `SLForge.SDK.Features.Items.ItemTypeId` *
 
@@ -281,7 +283,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 
 - `ConnectorType`: `SLForge.NextGen.Contracts.SpawnableRoomConnectorType` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `RoomBackward`: `SLForge.SDK.World.RoomSnapshot`
 - `RoomConnectorSpawnpoint`: `SLForge.NextGen.Contracts.RoomConnectorSpawnpointRef`
 - `RoomForward`: `SLForge.SDK.World.RoomSnapshot`
@@ -299,7 +301,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 - `Door`: `SLForge.SDK.World.DoorSnapshot`
 - `Footprint`: `SLForge.NextGen.Contracts.FootprintSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity?` [resolved type conflict]
 
 **Service needs:** `FacilityWorldSnapshotRead`.
@@ -313,7 +315,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 - `AdminToy`: `SLForge.SDK.World.AdminToySnapshot?`
 - `DamageHandler`: `SLForge.NextGen.Contracts.DamageSnapshot` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `ShootingTarget`: `SLForge.NextGen.Contracts.ShootingTargetToySnapshot`
 - `Target`: `SLForge.NextGen.Contracts.ShootingTargetSnapshot`
@@ -329,7 +331,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 
 - `DamageHandler`: `SLForge.NextGen.Contracts.DamageSnapshot` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Window`: `SLForge.NextGen.Contracts.BreakableGlassSnapshot`
 
@@ -343,7 +345,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 **Phase/mutability:** `pre` / `veto_only`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 
 - Gap: No native ingress route: `route` is null in events.v3; this payload cannot be delivered without a new route.
 
@@ -353,7 +355,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 
 - `DropTime`: `double` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Pickup`: `SLForge.SDK.Features.Items.PickupSnapshot`
 - `PocketItem`: `SLForge.NextGen.Contracts.PocketItemSnapshot`
 - `Position`: `System.Numerics.Vector3` *
@@ -370,7 +372,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 
 - `Door`: `SLForge.SDK.World.DoorSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Item`: `SLForge.NextGen.Contracts.ItemRef`
 - `MicroHID`: `SLForge.NextGen.Contracts.MicroHidSnapshot`
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
@@ -389,7 +391,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 - `ColliderId`: `byte`
 - `Door`: `SLForge.SDK.World.DoorSnapshot` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 
 **Service needs:** `FacilityWorldSnapshotRead`.
@@ -404,7 +406,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 - `CanOpen`: `bool` *
 - `Door`: `SLForge.SDK.World.DoorSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Keycard`: `SLForge.SDK.Features.Items.PickupSnapshot`
 
 - Gap: No native ingress route: `route` is null in events.v3; this payload cannot be delivered without a new route.
@@ -415,7 +417,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 
 - `Door`: `SLForge.SDK.World.DoorSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `RemainingHealth`: `float` *
 
 - Gap: No native ingress route: `route` is null in events.v3; this payload cannot be delivered without a new route.
@@ -425,7 +427,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Pickup`: `SLForge.SDK.Features.Items.PickupSnapshot`
 - `Position`: `System.Numerics.Vector3` *
 - `Projectile`: `SLForge.NextGen.Contracts.ProjectileSnapshot`
@@ -441,7 +443,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 - `Elevator`: `SLForge.NextGen.Contracts.ElevatorSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
 - `IsCalledFromInside`: `bool`
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Lift`: `SLForge.NextGen.Contracts.ElevatorSnapshot`
 - `Panel`: `SLForge.NextGen.Contracts.ElevatorPanelSnapshot`
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
@@ -456,7 +458,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 
 - `ExplosionType`: `SLForge.NextGen.Contracts.ExplosionType` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Pickup`: `SLForge.SDK.Features.Items.PickupSnapshot`
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Position`: `System.Numerics.Vector3`
@@ -473,7 +475,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 
 - `Grenade`: `SLForge.NextGen.Contracts.ProjectileSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Pickup`: `SLForge.SDK.Features.Items.PickupSnapshot?`
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity?` *
 - `Position`: `System.Numerics.Vector3` *
@@ -492,7 +494,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 - `DestroyDoors`: `bool` *
 - `ExplosionType`: `SLForge.NextGen.Contracts.ExplosionType` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity?` *
 - `Position`: `System.Numerics.Vector3` *
 - `Settings`: `SLForge.NextGen.Contracts.ExplosionGrenadeSettings` *
@@ -509,7 +511,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 
 - `Chamber`: `SLForge.NextGen.Contracts.LockerChamberRef`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Locker`: `SLForge.NextGen.Contracts.LockerSnapshot`
 - `Pickup`: `SLForge.SDK.Features.Items.PickupSnapshot`
 
@@ -524,7 +526,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 - `EzLayout`: `SLForge.NextGen.Contracts.FacilityLayoutSnapshot`
 - `HczLayout`: `SLForge.NextGen.Contracts.FacilityLayoutSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `LczLayout`: `SLForge.NextGen.Contracts.FacilityLayoutSnapshot`
 - `Seed`: `int` *
 - `TargetEzLayout`: `SLForge.NextGen.Contracts.FacilityLayoutSnapshot` *
@@ -544,7 +546,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 
 - `Enabled`: `bool` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 
 - Gap: No native ingress route: `route` is null in events.v3; this payload cannot be delivered without a new route.
@@ -558,7 +560,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 - `InteractingChamber`: `SLForge.NextGen.Contracts.LockerChamberRef`
 - `InteractingLocker`: `SLForge.NextGen.Contracts.LockerSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Locker`: `SLForge.NextGen.Contracts.LockerSnapshot`
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Structure`: `SLForge.NextGen.Contracts.WorldStructureRef`
@@ -574,7 +576,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 - `AllowPunishment`: `bool` *
 - `CandyType`: `SLForge.NextGen.Contracts.CandyKindId` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `PlaySound`: `bool` *
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Uses`: `int` *
@@ -589,7 +591,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 
 - `AdminToy`: `SLForge.SDK.World.AdminToySnapshot?`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `ShootingTarget`: `SLForge.NextGen.Contracts.ShootingTargetToySnapshot`
 - `Target`: `SLForge.NextGen.Contracts.ShootingTargetSnapshot`
@@ -603,7 +605,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Pickup`: `SLForge.SDK.Features.Items.PickupSnapshot`
 - `ShouldInitiallySpawn`: `bool` *
 - `TriggerDoor`: `SLForge.SDK.World.DoorSnapshot` *
@@ -617,7 +619,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 
 - `Duration`: `float` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `RoomLightController`: `SLForge.NextGen.Contracts.RoomLightControllerRef`
 
 **Service needs:** `FacilityWorldSnapshotRead`.
@@ -630,7 +632,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 
 - `DamageHandler`: `SLForge.NextGen.Contracts.DamageSnapshot` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Ragdoll`: `SLForge.NextGen.Contracts.RagdollSnapshot`
 - `RagdollPrefab`: `SLForge.NextGen.Contracts.RagdollSnapshot`
@@ -645,7 +647,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 **Phase/mutability:** `pre` / `veto_only`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Pickup`: `SLForge.SDK.Features.Items.PickupSnapshot`
 - `Room`: `SLForge.SDK.World.RoomSnapshot`
 - `Scp244Pickup`: `SLForge.SDK.Features.Items.PickupSnapshot`
@@ -657,7 +659,7 @@ A `*` on a field means the source catalog marks it mutable. `alias` fields are r
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Team`: `SLForge.NextGen.Contracts.SpawnableWaveSnapshot` *
 
 **Service needs:** `WaveSnapshotRead`.
@@ -1175,7 +1177,7 @@ No fields.
 
 - `Generator`: `SLForge.NextGen.Contracts.GeneratorSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Structure`: `SLForge.NextGen.Contracts.WorldStructureRef`
 
@@ -1189,7 +1191,7 @@ No fields.
 
 - `Generator`: `SLForge.NextGen.Contracts.GeneratorSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `PlayDeniedAnimation`: `bool` *
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Structure`: `SLForge.NextGen.Contracts.WorldStructureRef`
@@ -1204,7 +1206,7 @@ No fields.
 
 - `Generator`: `SLForge.NextGen.Contracts.GeneratorSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Structure`: `SLForge.NextGen.Contracts.WorldStructureRef`
 
@@ -1219,7 +1221,7 @@ No fields.
 - `ColliderId`: `SLForge.NextGen.Contracts.GeneratorColliderId` *
 - `Generator`: `SLForge.NextGen.Contracts.GeneratorSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Structure`: `SLForge.NextGen.Contracts.WorldStructureRef`
 
@@ -1233,7 +1235,7 @@ No fields.
 
 - `Generator`: `SLForge.NextGen.Contracts.GeneratorSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `PlayDeniedAnimation`: `bool` *
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Structure`: `SLForge.NextGen.Contracts.WorldStructureRef`
@@ -1248,7 +1250,7 @@ No fields.
 
 - `Generator`: `SLForge.NextGen.Contracts.GeneratorSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 
 **Service needs:** `GeneratorSnapshotRead`.
@@ -1262,7 +1264,7 @@ No fields.
 - `CanOpen`: `bool` *
 - `Generator`: `SLForge.NextGen.Contracts.GeneratorSnapshot`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Structure`: `SLForge.NextGen.Contracts.WorldStructureRef`
 
@@ -1398,7 +1400,7 @@ No fields.
 **Phase/mutability:** `pre` / `veto_only`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 
 - Gap: No native ingress route: `route` is null in events.v3; this payload cannot be delivered without a new route.
 
@@ -1407,7 +1409,7 @@ No fields.
 **Phase/mutability:** `pre` / `veto_only`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `TeamRespawnQueue`: `System.Collections.Generic.IReadOnlyList<SLForge.SDK.Features.Roles.TeamId>`
 
 - Gap: No native ingress route: `route` is null in events.v3; this payload cannot be delivered without a new route.
@@ -1418,14 +1420,14 @@ No fields.
 
 - `ConnectionId`: `int`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 
 #### `SLF3.ROUND.DECONTAMINATION_LCZ_START.PRE` - `RoundLczDecontaminationStarting` - `RoundLczDecontaminationStartingArgs`
 
 **Phase/mutability:** `pre` / `veto_only`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 
 - Gap: No native ingress route: `route` is null in events.v3; this payload cannot be delivered without a new route.
 
@@ -1435,7 +1437,7 @@ No fields.
 
 - `ClassList`: `SLForge.NextGen.Contracts.RoundClassListSnapshot` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `LeadingTeam`: `SLForge.SDK.Events.RoundWinner` * [resolved type conflict]
 
 **Service needs:** `RoundFlowSnapshotRead`.
@@ -1449,7 +1451,7 @@ No fields.
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Seed`: `int` *
 
 - Gap: No native ingress route: `route` is null in events.v3; this payload cannot be delivered without a new route.
@@ -1459,7 +1461,7 @@ No fields.
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Team`: `SLForge.NextGen.Contracts.SpawnableFaction`
 - `Wave`: `SLForge.NextGen.Contracts.TimedWaveSnapshot` *
 
@@ -1473,7 +1475,7 @@ No fields.
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `MaximumRespawnAmount`: `int` *
 - `NextKnownTeam`: `SLForge.NextGen.Contracts.Faction`
 - `Players`: `System.Collections.Generic.IReadOnlyList<SLForge.SDK.Features.Players.PlayerIdentity>`
@@ -1491,7 +1493,7 @@ No fields.
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Roles`: `System.Collections.Generic.IReadOnlyDictionary<SLForge.SDK.Features.Players.PlayerIdentity, SLForge.SDK.Features.Roles.RoleTypeId>` *
 - `SpawningPlayers`: `System.Collections.Generic.IReadOnlyList<SLForge.SDK.Features.Players.PlayerIdentity>`
 - `Wave`: `SLForge.NextGen.Contracts.RespawnWaveSnapshot`
@@ -1506,7 +1508,7 @@ No fields.
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Wave`: `SLForge.NextGen.Contracts.SpawnableWaveSnapshot` *
 
 **Service needs:** `WaveSnapshotRead`.
@@ -1519,7 +1521,7 @@ No fields.
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `OriginalTimeLeft`: `int` *
 - `PlayerCount`: `int`
 - `TimeLeft`: `int` *
@@ -1672,7 +1674,7 @@ No fields.
 **Phase/mutability:** `pre` / `veto_only`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `UnitNamingRule`: `SLForge.NextGen.Contracts.UnitNamingRuleSnapshot`
 
 **Service needs:** `AdminSnapshotRead`.
@@ -1686,7 +1688,7 @@ No fields.
 - `BanDetails`: `SLForge.NextGen.Contracts.BanDetailsSnapshot` *
 - `BanType`: `SLForge.NextGen.Contracts.BanType` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `OldBanDetails`: `SLForge.NextGen.Contracts.BanDetailsSnapshot`
 
 **Service needs:** `AdminSnapshotRead`.
@@ -1701,7 +1703,7 @@ No fields.
 - `BanDetails`: `SLForge.NextGen.Contracts.BanDetailsSnapshot` *
 - `BanType`: `SLForge.NextGen.Contracts.BanType` *
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 
 **Service needs:** `AdminSnapshotRead`.
 
@@ -1715,7 +1717,7 @@ No fields.
 - `BanDetails`: `SLForge.NextGen.Contracts.BanDetailsSnapshot`
 - `BanType`: `SLForge.NextGen.Contracts.BanType`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 
 **Service needs:** `AdminSnapshotRead`.
 
@@ -1726,7 +1728,7 @@ No fields.
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Message`: `string` *
 - `Sender`: `SLForge.NextGen.Contracts.CommandSenderRef`
 
@@ -1739,7 +1741,7 @@ No fields.
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Reason`: `string` *
 - `ServerPort`: `int`
@@ -1757,7 +1759,7 @@ No fields.
 - `CommandName`: `string`
 - `CommandType`: `SLForge.NextGen.Contracts.CommandType`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Sender`: `SLForge.NextGen.Contracts.CommandSenderRef` *
 
 **Service needs:** `AdminSnapshotRead`.
@@ -1772,7 +1774,7 @@ No fields.
 **Phase/mutability:** `pre` / `veto_only`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Objective`: `SLForge.NextGen.Contracts.ObjectiveRef`
 
 **Service needs:** `AdminSnapshotRead`.
@@ -1784,7 +1786,7 @@ No fields.
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 - `Reason`: `string` *
 - `Target`: `SLForge.SDK.Features.Players.PlayerIdentity`
@@ -1797,7 +1799,7 @@ No fields.
 
 - `BanType`: `SLForge.NextGen.Contracts.BanType`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `TargetId`: `string` *
 
 **Service needs:** `AdminSnapshotRead`.
@@ -1939,7 +1941,7 @@ No fields.
 **Phase/mutability:** `pre` / `veto_only`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 
 - Gap: No native ingress route: `route` is null in events.v3; this payload cannot be delivered without a new route.
@@ -1950,7 +1952,7 @@ No fields.
 
 - `CurrentState`: `bool`
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity`
 
 - Gap: No native ingress route: `route` is null in events.v3; this payload cannot be delivered without a new route.
@@ -1960,7 +1962,7 @@ No fields.
 **Phase/mutability:** `pre` / `veto_only`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 
 - Gap: No native ingress route: `route` is null in events.v3; this payload cannot be delivered without a new route.
 
@@ -1969,7 +1971,7 @@ No fields.
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity` *
 
 - Gap: No native ingress route: `route` is null in events.v3; this payload cannot be delivered without a new route.
@@ -1982,7 +1984,7 @@ No fields.
 - `IsAllowed`: `bool` * [cancellation-control]
 - `IsAuto -> `Automatic``: `bool` *
 - `IsAutomatic -> `Automatic` (alias, not generated)`: `bool` *
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity` *
 - `SuppressSubtitles`: `bool` *
 - `WarheadState`: `SLForge.SDK.World.WarheadSnapshot` *
@@ -1996,7 +1998,7 @@ No fields.
 **Phase/mutability:** `pre` / `pre_proposal`; **cancellable:** yes; **route:** none; **EventKind:** none.
 
 - `IsAllowed`: `bool` * [cancellation-control]
-- `IsCancelled`: `bool` [cancellation-control] [derived from IsAllowed]
+- `IsCancelled`: `bool` [cancellation-control] [stored read-only; ADR-WP0-05]
 - `Player`: `SLForge.SDK.Features.Players.PlayerIdentity` *
 - `WarheadState`: `SLForge.SDK.World.WarheadSnapshot` *
 

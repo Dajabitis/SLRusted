@@ -42,7 +42,7 @@
   },
   "conventions": {
     "ownership": "Payloads contain no live SDK/game objects. They carry immutable snapshots, stable references, and scalar values produced on the owner thread.",
-    "cancellation": "Pre events keep mutable `IsAllowed`; `IsCancelled` is a generated, read-only compatibility property derived as `!IsAllowed`. Post/state/lifecycle payloads have no cancellation fields.",
+    "cancellation": "ADR-WP0-05: `IsCancelled` is a stored read-only flag, never derived from `!IsAllowed`. `IsAllowed` is writable only on catalog-marked cancellable pre events; setting false cancels and setting true never un-cancels. `Cancel(string? reason = null)` is the canonical behavior method; the first non-empty `CancelReason` wins. Post/state/lifecycle payloads have no cancellation fields.",
     "preMutation": "A mutable field is replaceable by the owning proposal. Nested mutation inside an immutable snapshot is not implied (see per-event gaps).",
     "canonicalization": "When two source arguments carry the same truth, one canonical field is generated and the other is a read-only alias or omitted. See canonicalGroups.",
     "identity": "`PlayerIdentity` is the existing player value; `PlayerIncarnationIdentity` is the canonical actor identity where the source supplies it. `PlayerIdentity` does not carry incarnation.",
@@ -50,6 +50,19 @@
     "events": "Event identity, phase, and capability stay in the target ID and event envelope; payload field names are source-derived unless canonicalized.",
     "typeConflicts": "All three catalog type conflicts are resolved in this proposal; the resolutions still require A2 WP-0 acceptance.",
     "names": "Payload names remain provisional per the target catalog (`provisional; ADR required before freezing public names`)."
+  },
+  "cancellationStandard": {
+    "adr": "ADR-WP0-05",
+    "acceptedAt": "75cc2859",
+    "isCancelled": "stored read-only flag; never derived from !IsAllowed",
+    "isAllowed": "writable only on catalog-marked cancellable pre events; false cancels; true never un-cancels",
+    "cancelMethod": "Cancel(string? reason = null)",
+    "cancelReason": "first non-empty reason wins",
+    "readOnlyPhases": [
+      "post",
+      "state",
+      "lifecycle"
+    ]
   },
   "newContractTypes": [
     {
@@ -615,7 +628,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -629,9 +643,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Wave",
@@ -702,7 +716,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -716,9 +731,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "ScpsLeft",
@@ -817,7 +832,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -831,9 +847,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -928,7 +944,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -942,9 +959,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "NewState",
@@ -1025,7 +1042,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -1039,9 +1057,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -1150,7 +1168,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -1164,9 +1183,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Item",
@@ -1294,7 +1313,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -1308,9 +1328,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -1391,7 +1411,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -1405,9 +1426,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "NewSequence",
@@ -1464,7 +1485,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -1478,9 +1500,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Pickup",
@@ -1562,7 +1584,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -1576,9 +1599,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "RoomBackward",
@@ -1721,7 +1744,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -1735,9 +1759,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -1839,7 +1863,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -1853,9 +1878,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -1957,7 +1982,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -1971,9 +1997,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -2046,7 +2072,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -2060,9 +2087,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         }
       ],
       "newTypesUsed": [],
@@ -2115,7 +2142,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -2129,9 +2157,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Pickup",
@@ -2258,7 +2286,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -2272,9 +2301,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Item",
@@ -2430,7 +2459,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -2444,9 +2474,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -2532,7 +2562,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -2546,9 +2577,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Keycard",
@@ -2615,7 +2646,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -2629,9 +2661,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "RemainingHealth",
@@ -2684,7 +2716,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -2698,9 +2731,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Pickup",
@@ -2799,7 +2832,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCalledFromInside",
@@ -2827,9 +2861,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Lift",
@@ -2929,7 +2963,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -2943,9 +2978,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Pickup",
@@ -3073,7 +3108,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -3087,9 +3123,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Pickup",
@@ -3231,7 +3267,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -3245,9 +3282,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -3349,7 +3386,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -3363,9 +3401,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Locker",
@@ -3465,7 +3503,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -3479,9 +3518,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "LczLayout",
@@ -3611,7 +3650,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -3625,9 +3665,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -3736,7 +3776,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -3750,9 +3791,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Locker",
@@ -3867,7 +3908,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -3881,9 +3923,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "PlaySound",
@@ -3982,7 +4024,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -3996,9 +4039,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -4084,7 +4127,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -4098,9 +4142,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Pickup",
@@ -4196,7 +4240,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -4210,9 +4255,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "RoomLightController",
@@ -4283,7 +4328,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -4297,9 +4343,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -4386,7 +4432,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -4400,9 +4447,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Pickup",
@@ -4483,7 +4530,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -4497,9 +4545,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Team",
@@ -7917,7 +7965,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -7931,9 +7980,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -8020,7 +8069,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -8034,9 +8084,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "PlayDeniedAnimation",
@@ -8137,7 +8187,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -8151,9 +8202,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -8254,7 +8305,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -8268,9 +8320,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -8358,7 +8410,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -8372,9 +8425,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "PlayDeniedAnimation",
@@ -8475,7 +8528,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -8489,9 +8543,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -8576,7 +8630,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -8590,9 +8645,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -9668,7 +9723,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -9682,9 +9738,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         }
       ],
       "newTypesUsed": [],
@@ -9723,7 +9779,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -9737,9 +9794,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "TeamRespawnQueue",
@@ -9806,7 +9863,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -9820,9 +9878,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         }
       ],
       "newTypesUsed": [],
@@ -9859,7 +9917,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -9873,9 +9932,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         }
       ],
       "newTypesUsed": [],
@@ -9928,7 +9987,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -9942,9 +10002,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "LeadingTeam",
@@ -10019,7 +10079,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -10033,9 +10094,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Seed",
@@ -10088,7 +10149,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -10102,9 +10164,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Team",
@@ -10178,7 +10240,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -10192,9 +10255,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "MaximumRespawnAmount",
@@ -10311,7 +10374,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -10325,9 +10389,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Roles",
@@ -10413,7 +10477,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -10427,9 +10492,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Wave",
@@ -10487,7 +10552,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -10501,9 +10567,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "OriginalTimeLeft",
@@ -11324,7 +11390,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -11338,9 +11405,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "UnitNamingRule",
@@ -11425,7 +11492,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -11439,9 +11507,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "OldBanDetails",
@@ -11528,7 +11596,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -11542,9 +11611,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         }
       ],
       "newTypesUsed": [
@@ -11617,7 +11686,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -11631,9 +11701,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         }
       ],
       "newTypesUsed": [
@@ -11677,7 +11747,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -11691,9 +11762,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Message",
@@ -11764,7 +11835,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -11778,9 +11850,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -11945,7 +12017,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -11959,9 +12032,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Sender",
@@ -12023,7 +12096,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -12037,9 +12111,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Objective",
@@ -12096,7 +12170,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -12110,9 +12185,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -12207,7 +12282,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -12221,9 +12297,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "TargetId",
@@ -12879,7 +12955,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -12893,9 +12970,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -12962,7 +13039,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -12976,9 +13054,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -13031,7 +13109,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -13045,9 +13124,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         }
       ],
       "newTypesUsed": [],
@@ -13086,7 +13165,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -13100,9 +13180,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -13156,7 +13236,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsAuto",
@@ -13202,9 +13283,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
@@ -13287,7 +13368,8 @@
           "mutable": true,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "cancellation-control"
+          "role": "cancellation-control",
+          "note": "Writable only on catalog-marked cancellable pre events. Setting false cancels; setting true never un-cancels an already cancelled event (ADR-WP0-05)."
         },
         {
           "name": "IsCancelled",
@@ -13301,9 +13383,9 @@
           "mutable": false,
           "control": "cancellation_control",
           "generateField": true,
-          "role": "derived-control",
-          "derivedFrom": "IsAllowed",
-          "note": "Read-only compatibility view: `IsCancelled => !IsAllowed`. Generate it, but derive it from the canonical `IsAllowed` flag."
+          "role": "stored-control",
+          "stored": true,
+          "note": "Stored read-only flag, authoritative. It is not derived from IsAllowed (ADR-WP0-05)."
         },
         {
           "name": "Player",
