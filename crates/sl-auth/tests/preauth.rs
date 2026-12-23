@@ -256,7 +256,7 @@ fn encodes_requests_like_the_games_writer_and_accepts_them() {
 #[test]
 fn the_game_verifies_our_signatures() {
     let dll = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tools/litenet-harness/bin/Release/net8.0/litenet-harness.dll");
+        .join("../../tools/litenet-harness/bin/Release/net10.0/litenet-harness.dll");
     if !dll.exists() {
         eprintln!("skipped: litenet-harness not built");
         return;

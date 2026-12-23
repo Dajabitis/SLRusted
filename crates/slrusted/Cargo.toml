@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-netcorehost = { version = "0.22", default-features = false, features = ["net8_0"], optional = true }
+netcorehost = { version = "0.22", default-features = false, features = ["net10_0"], optional = true }
 chrono = { workspace = true }
 litenet = { path = "../litenet" }
 mirror-proto = { path = "../mirror-proto" }

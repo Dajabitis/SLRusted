@@ -43,7 +43,7 @@ try {
         dotnet build $project --no-restore -c Release --nologo -m:2 -nodeReuse:false -p:UseSharedCompilation=false
         if ($LASTEXITCODE) { throw "Build failed for $project" }
     }
-    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll').Path
+    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net10.0/SLForge.Host.Game.dll').Path
     $env:SLFORGE_TEST_FULL_GREENFIELD = "1"
     $env:SLFORGE_LIGHT_CAPABILITY_ONLY = '1'
     $env:SLFORGE_DAMAGE_MATRIX = '0'
@@ -54,7 +54,7 @@ try {
         $name = 'slforge::tests::public_api::light_fixture::stationary_puddle::source_stationary_puddle_round_trip'
         $marker = '^SLFORGE_STATIONARY_PUDDLE_LIGHT_VERIFIED=1$'
     } else {
-        $capability = dotnet slforge/tests/SLForge.SDK.Tests/bin/Release/net8.0/SLForge.SDK.Tests.dll
+        $capability = dotnet slforge/tests/SLForge.SDK.Tests/bin/Release/net10.0/SLForge.SDK.Tests.dll
         $capabilityExit = $LASTEXITCODE
         $capability | Write-Output
         if ($capabilityExit -or !($capability -match '^PASS: [0-9]+ private point-light capability assertions$')) {
@@ -67,7 +67,7 @@ try {
     foreach ($id in $entries.Keys) {
         $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE "plugins/$id"
         New-Item -ItemType Directory -Path $plugin | Out-Null
-        Copy-Item -LiteralPath 'slforge/tests/FireLightProbe/bin/Release/net8.0/FireLightProbe.dll' -Destination $plugin
+        Copy-Item -LiteralPath 'slforge/tests/FireLightProbe/bin/Release/net10.0/FireLightProbe.dll' -Destination $plugin
         $manifest = @{id=$id; entryAssembly='FireLightProbe.dll'; entryType=$entries[$id]; apiVersion=2} | ConvertTo-Json -Compress
         $manifestName = if ($id -eq 'stationary-puddle-probe') { 'plugin.pending.json' } else { 'plugin.json' }
         [IO.File]::WriteAllText((Join-Path $plugin $manifestName), $manifest)

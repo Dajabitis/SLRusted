@@ -130,7 +130,6 @@ public static class CustomItems
     /// <summary>Gives a fresh instance of a registered type to a player through the normal give path.</summary>
     public static bool TrySpawnToPlayer(Player player, string typeId, out CustomItemInstance instance)
     {
-        ArgumentNullException.ThrowIfNull(player);
         bool ok = SlForgeGame.CustomItemSpawnToPlayer(player.Handle, typeId, out var serial, out var generation);
         instance = ok ? new(serial, generation, typeId) : default;
         return ok;

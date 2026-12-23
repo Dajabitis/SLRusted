@@ -3,7 +3,7 @@ use super::*;
 use sl_plugin_api::damage_patch::DamageArguments;
 
 #[test]
-#[ignore = "run slforge/tests/run-scene.ps1 with the .NET 8 nethost"]
+#[ignore = "run slforge/tests/run-scene.ps1 with the .NET 10 nethost"]
 fn scene_owner_round_trip() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, original) = Harness::with_map_options(true);

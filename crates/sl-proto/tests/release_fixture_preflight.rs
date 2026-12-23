@@ -97,7 +97,7 @@ fn check(root: &Path, data: &Path, managed: &Path, replay: &Path) -> Result<(), 
     ] {
         required_file(&managed.join(file))?;
     }
-    required_file(&root.join("tools/litenet-harness/bin/Release/net8.0/litenet-harness.dll"))?;
+    required_file(&root.join("tools/litenet-harness/bin/Release/net10.0/litenet-harness.dll"))?;
     Ok(())
 }
 

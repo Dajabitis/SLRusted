@@ -25,7 +25,7 @@ The managed host is not included in this core archive. Obtain the matching
 separately built and verified Greenfield payload: SLForge.Host.Game.dll,
 SLForge.SDK.dll, SLForge.Host.Loader.dll, SLForge.Host.Packages.dll, the matching
 managed dependency and runtime configuration files, platform x86-64 nethost and
-.NET 8 runtime. Use the corresponding SDK v10 developer kit and manifest
+.NET 10 runtime. Use the corresponding SDK v10 developer kit and manifest
 apiVersion 2; do not install a private SDK copy with a plugin. Do not mix
 assemblies produced from different revisions.
 

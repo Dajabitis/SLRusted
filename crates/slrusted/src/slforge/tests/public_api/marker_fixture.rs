@@ -88,7 +88,7 @@ fn run(f: &mut Harness, sender: ConnectionId, command: &str) {
 }
 
 #[test]
-#[ignore = "run slforge/tests/run-pooled-marker.ps1 with the .NET 8 nethost"]
+#[ignore = "run slforge/tests/run-pooled-marker.ps1 with the .NET 10 nethost"]
 fn pooled_marker_owner_round_trip() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, _) = Harness::with_map_options(true);

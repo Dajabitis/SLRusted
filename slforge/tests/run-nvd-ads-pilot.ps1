@@ -37,12 +37,12 @@ try {
         dotnet build $project --no-restore -c Release --nologo -m:2 -nodeReuse:false -p:UseSharedCompilation=false
         if ($LASTEXITCODE) { throw "Build failed for $project" }
     }
-    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll').Path
+    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net10.0/SLForge.Host.Game.dll').Path
     $env:SLFORGE_TEST_FULL_GREENFIELD = "1"
     $source = 'slforge/examples/NvdAdsPilot'
     $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE 'plugins/example.nvd-ads-pilot'
     New-Item -ItemType Directory -Force -Path $plugin | Out-Null
-    Copy-Item -LiteralPath (Join-Path $source 'bin/Release/net8.0/NvdAdsPilot.dll') -Destination $plugin
+    Copy-Item -LiteralPath (Join-Path $source 'bin/Release/net10.0/NvdAdsPilot.dll') -Destination $plugin
     Copy-Item -LiteralPath (Join-Path $source 'plugin.json') -Destination $plugin
     foreach ($file in $env:SLFORGE_GAMEPLAY_HOST,
         (Join-Path (Split-Path $env:SLFORGE_GAMEPLAY_HOST -Parent) 'SLForge.SDK.dll'),

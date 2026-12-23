@@ -1,6 +1,6 @@
 # SLForge plugin quickstart
 
-Use C# for .NET 8 plugins or Rust for statically linked modules. Greenfield is the
+Use C# for .NET 10 plugins or Rust for statically linked modules. Greenfield is the
 managed host; its operator commands include load, reload and unload. Plugins run **inside the process**:
 install only trusted code. Load contexts, ownership checks and cleanup are not a sandbox.
 
@@ -49,12 +49,12 @@ a server restart.
    embedded during build); see [its README](examples/AimCounterPlugin/README.md) for
    the `SLForgeSdkAssembly` / `SLForgeInstalledTargets` build settings.
 2. For a sidecar `plugin.json` project, copy [HelloPlugin](examples/HelloPlugin) to a
-   sibling folder. Keep its SDK project reference, target `net8.0`, and keep the
+   sibling folder. Keep its SDK project reference, target `net10.0`, and keep the
    class name, assembly name and [manifest](examples/HelloPlugin/plugin.json) in sync.
    Use a unique plugin `id` and manifest `"apiVersion": 2` (`apiVersion` is the
    managed contract version, not the native host ABI). Build the unchanged example
    with `dotnet build slforge/examples/HelloPlugin/HelloPlugin.csproj -c Release`.
-   Put `bin/Release/net8.0/HelloPlugin.dll` and the **source folder's** `plugin.json`
+   Put `bin/Release/net10.0/HelloPlugin.dll` and the **source folder's** `plugin.json`
    directly in `<AppData>/SLForge/plugins/<port>/HelloPlugin/`. Use matching SDK,
    host and server revisions. The
    [installation guide](../docs/SLFORGE-GREENFIELD-CUTOVER.md#installed-host) covers

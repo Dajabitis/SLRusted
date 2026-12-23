@@ -94,7 +94,7 @@ try {
         $template = @'
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>@ASSEMBLY@</AssemblyName>
@@ -114,7 +114,7 @@ try {
     }
 
     function Build-Args([string]$Project) { return @('build', $Project, '-c', 'Release', '--no-restore') }
-    function Output-Dir([string]$Project) { return (Join-Path (Split-Path -Parent $Project) 'bin/Release/net8.0') }
+    function Output-Dir([string]$Project) { return (Join-Path (Split-Path -Parent $Project) 'bin/Release/net10.0') }
     function Manifest-Of([string]$Dir) { return (Join-Path $Dir 'plugin.json') }
     function Pin([string]$File) { return ((Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash) }
     function Check([string]$Dir, [string]$Assembly, [string]$Type, [string]$Id, [int]$DepCount = 0, [int]$SharedCount = 0) {
@@ -276,7 +276,7 @@ public sealed class WrongScope : collision::SLForge.SDK.Plugin.Plugin { }
     }
 
     function Claim-For([string]$Project, [string]$Manifest) {
-        $state = Join-Path (Split-Path -Parent $Project) 'obj/Release/net8.0/slforge-manifest'
+        $state = Join-Path (Split-Path -Parent $Project) 'obj/Release/net10.0/slforge-manifest'
         $claims = @(Get-ChildItem -LiteralPath $state -File -Filter '*.json' | Where-Object {
             $claim = Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json
             $claim.destination -ieq $Manifest -and $claim.kind -ceq 'generated' -and $claim.sha256 -ceq (Pin $Manifest)

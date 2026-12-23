@@ -54,7 +54,7 @@ Generate private schema/world data from your own matching game installation; it 
 
 ## Design
 
-The Rust `Session` and network `World` are authoritative. LiteNetLib and Mirror-compatible replication support the original client; collision queries and Rapier support movement and object physics. SLForge uses an optional in-process .NET 8 host for C# plugins with a versioned C ABI and explicitly exported contracts. Experimental parallel runtime modes are opt-in. No client modifications, second authoritative world or generic LabAPI/Harmony compatibility are promised.
+The Rust `Session` and network `World` are authoritative. LiteNetLib and Mirror-compatible replication support the original client; collision queries and Rapier support movement and object physics. SLForge uses an optional in-process .NET 10 host for C# plugins with a versioned C ABI and explicitly exported contracts. Experimental parallel runtime modes are opt-in. No client modifications, second authoritative world or generic LabAPI/Harmony compatibility are promised.
 
 ## Project policy
 

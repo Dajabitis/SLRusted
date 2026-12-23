@@ -8,14 +8,14 @@ primitive operations. Use a matching Greenfield host and game build.
 
 ## Run locally
 
-From the repository root, build against the matching SDK and .NET 8:
+From the repository root, build against the matching SDK and .NET 10:
 
 ```powershell
 dotnet build slforge/examples/OwnedScenePropPlugin/OwnedScenePropPlugin.csproj -c Release
 ```
 
 With a matching local Host/SDK/server, put the resulting
-`bin/Release/net8.0/OwnedScenePropPlugin.dll` and this folder's `plugin.json`
+`bin/Release/net10.0/OwnedScenePropPlugin.dll` and this folder's `plugin.json`
 in `<AppData>/SLForge/plugins/<port>/OwnedScenePropPlugin/`. Follow the
 [installation guide](../../../docs/SLFORGE-GREENFIELD-CUTOVER.md#installed-host)
 for host setup. On the local server, use `slforge load OwnedScenePropPlugin`

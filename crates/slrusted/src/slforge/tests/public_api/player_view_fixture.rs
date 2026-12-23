@@ -83,7 +83,7 @@ fn read(f: &mut Harness, phase: &str, conn: ConnectionId, expected: Option<[f32;
 }
 
 #[test]
-#[ignore = "run slforge/tests/run-scene.ps1 -PlayerViewProbe with the .NET 8 nethost"]
+#[ignore = "run slforge/tests/run-scene.ps1 -PlayerViewProbe with the .NET 10 nethost"]
 fn ready_preselected_view_position_round_trip() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, non_player) = Harness::with_map_options(false);

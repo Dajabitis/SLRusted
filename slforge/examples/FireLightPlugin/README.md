@@ -28,7 +28,7 @@ For a separate source-derived example of a fixed-position light and its one-time
 
 Windows source `04cfb3df49cab2a158bc2653e7c73ef62f48ea78` on
 `b585fe14c7f8179892fd26684f74eaf3565e0a53`. With the existing shared
-`CARGO_TARGET_DIR`, run the linked script with local .NET 8 x64 `nethost.dll`
+`CARGO_TARGET_DIR`, run the linked script with local .NET 10 x64 `nethost.dll`
 and the five extracted 15.0 fixture files (`schema/schema.json` and
 `world/{identities,mapgen,roles,items}.json`). Managed restore used an empty
 local source only; SDK, Host, example and both test projects built in Release

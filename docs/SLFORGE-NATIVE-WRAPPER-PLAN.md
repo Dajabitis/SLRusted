@@ -51,7 +51,7 @@ module, or content migration in this change.
    the C# source/project/DLL with the command below, or embed the same
    slforge_modules::export::generate API in your module's export executable.
    Use an owned output directory and a distinct namespace per contract in
-   this tool version. Reference the generated .NET 8 assembly from your C#
+   this tool version. Reference the generated .NET 10 assembly from your C#
    plugin and obtain the typed service through Context.Services.Get.
 3. Use --contract-check on the same input/output to compare generated source,
    project and manifest; no build and no writes. The project embeds the
@@ -66,7 +66,7 @@ $contract = 'slforge/tests/wrapper-fixtures/wire-shapes.json'
 $out = 'D:\SLRusted-build-cache\native-module-wrapper-night\wire-shapes'
 cargo run --locked --offline --jobs 2 -p slforge-modules --bin slforge-export -- --contract $contract $out $sdk
 cargo run --locked --offline --jobs 2 -p slforge-modules --bin slforge-export -- --contract-check $contract $out $sdk
-$env:WireShapesSdk = Join-Path $out 'bin/Release/net8.0/SLForge.Fixture.WireShapes.dll'
+$env:WireShapesSdk = Join-Path $out 'bin/Release/net10.0/SLForge.Fixture.WireShapes.dll'
 dotnet run --project slforge/tests/wrapper-fixtures/WrapperFixture.csproj -c Release
 ```
 

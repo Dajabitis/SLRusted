@@ -2,7 +2,7 @@
 
 ## Installed host
 
-The server selects Greenfield as its only managed host. Set `slforge.enabled = true` and point `slforge.host` at `SLForge.Host.Game.dll`. Deploy that assembly with the matching SDK, Loader, Packages, `.deps.json`, `.runtimeconfig.json` and platform-specific .NET 8 nethost. Remove any `managed_backend` field from server or installation configuration. The standard Rust build includes Greenfield for little-endian x86-64 hosts. A build without Greenfield can still run the linked Rust modules in `rust-only` mode.
+The server selects Greenfield as its only managed host. Set `slforge.enabled = true` and point `slforge.host` at `SLForge.Host.Game.dll`. Deploy that assembly with the matching SDK, Loader, Packages, `.deps.json`, `.runtimeconfig.json` and platform-specific .NET 10 nethost. Remove any `managed_backend` field from server or installation configuration. The standard Rust build includes Greenfield for little-endian x86-64 hosts. A build without Greenfield can still run the linked Rust modules in `rust-only` mode.
 
 An installed Greenfield owner with active plugins must register 82 event routes plus the plugin command provider before startup succeeds. Rust supplies the complete route profile to C# at bootstrap. Individual route offers remain available to isolated test fixtures. The full profile supports subsequent operator load from an initially empty roster. Narrow test profiles may seal an empty roster under the native proof rules.
 

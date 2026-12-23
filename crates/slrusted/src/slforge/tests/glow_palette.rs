@@ -87,7 +87,7 @@ fn rejects_nonfinite_or_malformed_color_without_counting_a_call() {
 }
 
 #[test]
-#[ignore = "requires the local .NET 8 glow palette plugin and generated wrapper"]
+#[ignore = "requires the local .NET 10 glow palette plugin and generated wrapper"]
 fn embedded_glow_palette_reaches_rust_from_negotiated_csharp() {
     let _guard = lock(&TEST_RUNTIME_LOCK);
     let path =

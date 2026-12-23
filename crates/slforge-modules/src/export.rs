@@ -437,7 +437,7 @@ fn render_with_sdk(
         ),
     };
     let project = format!(
-        "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AssemblyName>{}</AssemblyName></PropertyGroup><ItemGroup>{reference}</ItemGroup>{prerequisite}</Project>",
+        "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AssemblyName>{}</AssemblyName></PropertyGroup><ItemGroup>{reference}</ItemGroup>{prerequisite}</Project>",
         contract.namespace
     );
     Ok([

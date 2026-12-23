@@ -21,7 +21,7 @@ delayed callback. The same rule is explicit in [MarkerSlot.cs](MarkerSlot.cs).
   return the marker explicitly or unload the plugin; this sample keeps at most
   one lease and does not add its own retry scheduler. It does not claim stock-client rendering.
 
-The example targets .NET 8 and the current SLForge SDK with sender-safe command
+The example targets .NET 10 and the current SLForge SDK with sender-safe command
 post and cancellable owner timers. Build the project and use the provided
 manifest for a trusted local installation. For an embedded proof without a server
 or client, use [run-pooled-marker.ps1](../../tests/run-pooled-marker.ps1).

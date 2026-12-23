@@ -28,7 +28,7 @@ one instance from the effect's cleanup or plugin disable.
   multiplier 0.65 + 0.7 * sample; no Unity Perlin or timing parity is claimed.
 
 The bounded offline gate is run-private-point-light.ps1 -StationaryPuddle with the
-existing shared target and local 15.0 fixture/data and .NET 8 nethost. It tests
+existing shared target and local 15.0 fixture/data and .NET 10 nethost. It tests
 the actual linked example helper in CoreCLR and decodes each emitted envelope.
 This does not demonstrate stock-client rendering.
 

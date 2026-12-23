@@ -4,7 +4,7 @@ SDK distribution v10 corresponds to the local `integration/slforge-1.0-complete`
 
 ## Projects and installation
 
-- `slforge/SLForge.SDK` contains the public C# source. `slforge/global.json` selects .NET 8. Build from `slforge` using `dotnet build SLForge.SDK/SLForge.SDK.csproj -c Release`.
+- `slforge/SLForge.SDK` contains the public C# source. `slforge/global.json` selects .NET 10. Build from `slforge` using `dotnet build SLForge.SDK/SLForge.SDK.csproj -c Release`.
 - `slforge/examples/RoundHooksPlugin` is a Greenfield sidecar example. Build it with `dotnet build examples/RoundHooksPlugin/RoundHooksPlugin.csproj -c Release`. Place the plugin DLL and the source `plugin.json` in an ordinary configured plugin directory. Use a unique manifest ID and the correct entry type in your own project. Reference the host SDK in the project and omit a private SDK copy from the plugin directory.
 - `slforge/examples/AimCounterPlugin` uses the embedded manifest tool and typed ADS events. Build the tool with `dotnet build SLForge.ManifestTool/SLForge.ManifestTool.csproj -c Release`. Set `SLForgeSdkAssembly` to the built SDK DLL and `SLForgeInstalledTargets` to the directory containing the tool DLL and targets, then build the example. The embedded package is a single plugin DLL.
 - The SDK test program can be built and run with `dotnet run --project tests/SLForge.SDK.Tests/SLForge.SDK.Tests.csproj -c Release`. It uses managed fixtures for the native callback table.

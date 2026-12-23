@@ -969,7 +969,7 @@ impl Harness {
 }
 
 #[test]
-#[ignore = "run slforge/tests/run-public-api.ps1 with the .NET 8 nethost"]
+#[ignore = "run slforge/tests/run-public-api.ps1 with the .NET 10 nethost"]
 fn managed_public_api_round_trip() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let mut f = Harness::new();

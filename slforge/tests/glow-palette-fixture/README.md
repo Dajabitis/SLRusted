@@ -18,7 +18,7 @@ Build in a fresh private kit, not in the repository or frozen release:
 2. Stage `GlowPaletteProbe.dll`, the generated
    `SLForge.Fixture.GlowPaletteWire.dll` and `consumer/plugin.json` in
    `plugins/GlowPaletteProbe/` within a fresh fixture root. Use the actual
-   matching Release host, runtimeconfig, adjacent SDK and .NET 8 x64 nethost.
+   matching Release host, runtimeconfig, adjacent SDK and .NET 10 x64 nethost.
 3. Set `SLFORGE_GLOW_PALETTE_FIXTURE` to that fixture root,
    `SLFORGE_GLOW_PALETTE_HOST` to the host DLL and `SLFORGE_NETHOST`
    to the absolute native nethost path. With the shared Cargo target:

@@ -182,7 +182,7 @@ fn no_refill(f: &mut Harness, trace: &Trace) {
 }
 
 #[test]
-#[ignore = "run slforge/tests/run-medkit-refill.ps1 against trusted local extracted data and .NET 8"]
+#[ignore = "run slforge/tests/run-medkit-refill.ps1 against trusted local extracted data and .NET 10"]
 fn csharp_medkit_refill_reissues_one_stock_serial() {
     assert_eq!(
         std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap(),

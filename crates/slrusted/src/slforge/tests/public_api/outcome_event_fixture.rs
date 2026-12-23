@@ -81,7 +81,7 @@ fn emit(
 }
 
 #[test]
-#[ignore = "run slforge/tests/run-scene.ps1 -Scp049OutcomeProbe with the local .NET 8 nethost"]
+#[ignore = "run slforge/tests/run-scene.ps1 -Scp049OutcomeProbe with the local .NET 10 nethost"]
 fn scp049_outcome_event_reaches_coreclr_and_retires() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, _) = Harness::with_map();

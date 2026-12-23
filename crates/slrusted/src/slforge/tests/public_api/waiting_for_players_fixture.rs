@@ -93,7 +93,7 @@ fn rows(scenes: &[u64]) -> String {
 }
 
 #[test]
-#[ignore = "run slforge/tests/run-scene.ps1 -WaitingForPlayersProbe with the local .NET 8 nethost"]
+#[ignore = "run slforge/tests/run-scene.ps1 -WaitingForPlayersProbe with the local .NET 10 nethost"]
 fn waiting_for_players_entered_reaches_coreclr_once_and_retires() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, _) = Harness::with_map();

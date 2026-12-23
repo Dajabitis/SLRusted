@@ -1,5 +1,9 @@
 # Changelog
 
+## SLForge on .NET 10 · unpublished, 2026-12-23
+
+- The managed host, SDK, plugins and tools target .NET 10; .NET 8 is out of support. Servers with C# plugins need the .NET 10 runtime and its `nethost`. Checked on native Linux only: SDK assertions, an installed host and the litenet, preauth and crypto interop tests.
+
 ## Accounts in SLForge plugins · unpublished, 2026-12-23
 
 - `player.UserId` gives C# plugins the authenticated account, or null before authentication and in offline mode. The game table's fingerprint changed: update the server, host and SDK together and rebuild plugins.

@@ -13,7 +13,7 @@ visibility, damage or permissions.
 
 The sample uses one explicitly opted-in, held COM-18 serial as a local stand-in
 for the original item. It does not treat every COM-18 as an NVD. Build against
-the matching .NET 8 Greenfield Host, SDK v10 and native runtime. The sample
+the matching .NET 10 Greenfield Host, SDK v10 and native runtime. The sample
 uses the public typed `Events.Firearm.FirearmAdsChanged` subscription and
 manifest `apiVersion: 2`. A loaded plugin does not by itself prove delivery.
 The original source or assets are not needed to build or test this example.

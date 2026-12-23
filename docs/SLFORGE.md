@@ -13,7 +13,7 @@ ABI 22: [раздельные замеры Rust, C# и полного моста
 
 Для первого плагина откройте [короткую инструкцию](../slforge/README.md) и
 [HelloPlugin](../slforge/examples/HelloPlugin/HelloPlugin.cs). В каталоге примера
-уже есть проект .NET 8 и `plugin.json`. Для Rust начните с
+уже есть проект .NET 10 и `plugin.json`. Для Rust начните с
 [шести реализаций](../crates/sl-game/tests/slforge_sdk/plugins.rs) и
 [`sl_game::slforge_sdk`](../crates/sl-game/src/slforge_sdk.rs).
 Сценарии: приветствие, изменение и отмена урона, инъектор с индивидуальной
@@ -119,7 +119,7 @@ SLRusted-alpha3-documentation-cleaned.zip  03ea8edcf093be387e40cb3ffd1f890e909c1
 | Компонент | Статус и фактическая граница | Источник в Rust/SDK |
 |---|---|---|
 | Единственный игровой мир | EXISTS. `Session` владеет gameplay, `World` — сетевыми объектами; не переносить состояние в C# | `crates/sl-game/src/session.rs`, `crates/sl-net/src/world.rs` |
-| In-process CLR | EXISTS. .NET 8, hostfxr/nethost, C ABI; host optional, default off, не IPC и не sandbox | `crates/slforge-inprocess/src/production.rs`, `slforge/SLForge.InProcess/EntryPoint.cs` |
+| In-process CLR | EXISTS. .NET 10, hostfxr/nethost, C ABI; host optional, default off, не IPC и не sandbox | `crates/slforge-inprocess/src/production.rs`, `slforge/SLForge.InProcess/EntryPoint.cs` |
 | Контракты и генератор | EXISTS. `Contract`, `Method`, `Parameter`, `Dto`, `EnumType`, `Event`, `GameApp`; SDK генерируется для зарегистрированных сервисов | `crates/slforge-modules/src/lib.rs`, `src/abi.rs`, `src/bin/slforge-export.rs` |
 | Rust EventBus | EXISTS. `subscribe`, `subscribe_with_priority`, `subscribe_scoped`, `new_group`, `unsubscribe_group`, `dispatch`; scoped Weak lifetime, group cleanup, priority/registration order | `crates/sl-plugin-api/src/lib.rs` |
 | Реальные события | EXISTS: ConnectionOpening (typed, staged/cancellable), ConnectionOpened/Closed (typed), PlayerAdded/Joined/Leaving, BeforeDamage, BeforeRoleChange, RoleChangeCompleted (+change_reason), PlayerDied, PlayerHealed (центральный set_health + прямые heal-записи SCP/item путей), EffectStateChanged (очередь store), ItemPickedUp/ItemDropped/ItemSelected/ItemRemoved, ItemUseStarted/Activated/Completed/Cancelled, ShotFired, AttachmentChanged, ReloadStarted/Completed/Cancelled, DoorInteracted, ElevatorUsed, LockerToggled, RoundStarted/RoundEnded, WaveSpawned, WarheadStarted/WarheadDetonated, AbilityUsed (все SCP-роли через единый диспетчер сабрутин). Все — typed `IPluginEvents` + legacy virtuals, interest-gated без лишних CLR-crossing. Осталось расширить: cancellable Before* для pickup/door/use, reload-детали по механизмам учтены частями, AdminToy/Landline/Generator/Tesla события, per-ability payload сверх индекса | `sl-plugin-api/src/lib.rs`, `sl-game/src/session.rs`, `session/admin.rs`, `effects.rs`, `inventory.rs`, `pickups.rs`, `firearms/*`, `session/firearms.rs`, `slrusted/src/main.rs`, `Events/` |
@@ -143,7 +143,7 @@ Client / operator / native rule / plugin command
      -> after notification (immutable result)
   -> normal replication + optional typed visual overlay per recipient
 
-SLForge SDK (.NET 8, handles / DTOs / commands / scoped resources)
+SLForge SDK (.NET 10, handles / DTOs / commands / scoped resources)
   <-> existing versioned ABI + generated contract bindings
   <-> Rust EventBus / service registry / owner command dispatcher
   -> optional worker jobs (snapshots only) -> bounded owner command queue
@@ -520,7 +520,7 @@ Executable examples with real item use, HP assertions and lifecycle checks:
 `crates/sl-game/tests/custom_items.rs` (`RegenProbe`) and
 `slforge/tests/CustomItemsFixture/CustomItemsFixture.cs` with
 `crates/slrusted/src/slforge.rs::managed_custom_items_round_trip`.
-Use the .NET 8 x64 **nethost.dll**, not hostfxr.dll, with
+Use the .NET 10 x64 **nethost.dll**, not hostfxr.dll, with
 `slforge/tests/run-gameplay.ps1 -Nethost <path>`. Build SDK and host together.
 
 ## 6. Network API, Fake RPC / SyncVar, ClientWorld
@@ -914,7 +914,7 @@ The server creates layout even when disabled (`crates/sl-config/src/slforge.rs::
   logs/<port>/
 ```
 
-Optional host disabled by default; enabling/change host settings requires restart. Native `nethost.dll` on Windows / `libnethost.so` on Linux, matching .NET 8 runtime. `host` points to `SLForge.InProcess.dll`, adjacent runtimeconfig and managed dependencies required. In `SLForge/slforge.toml`, relative paths are relative to SLForge folder; legacy explicit `[slforge]` fields in `slrusted.toml` take precedence and keep existing path semantics. Example app-local config (paths illustrative; operator must install actual files):
+Optional host disabled by default; enabling/change host settings requires restart. Native `nethost.dll` on Windows / `libnethost.so` on Linux, matching .NET 10 runtime. `host` points to `SLForge.InProcess.dll`, adjacent runtimeconfig and managed dependencies required. In `SLForge/slforge.toml`, relative paths are relative to SLForge folder; legacy explicit `[slforge]` fields in `slrusted.toml` take precedence and keep existing path semantics. Example app-local config (paths illustrative; operator must install actual files):
 
 ```toml
 enabled = true
@@ -940,7 +940,7 @@ Plugin derives `SLForge.SDK.Plugin.Plugin`, `Plugin<TConfig>` (typed settings.js
 ### Проверка публичного SDK
 
 Один рабочий каталог, существующий target, строго последовательно. Требуются
-подготовленные зависимости .NET 8, подходящий `nethost.dll` и локальные данные
+подготовленные зависимости .NET 10, подходящий `nethost.dll` и локальные данные
 15.0 в `SLRUSTED_TEST_DATA`. `run-public-api.ps1` формирует шесть манифестов из
 одной тестовой сборки. Это не шесть установленных на сервере плагинов.
 
@@ -951,7 +951,7 @@ $env:SLRUSTED_STRICT_FIXTURES = '1'
 dotnet build slforge/examples/HelloPlugin/HelloPlugin.csproj -c Release
 dotnet run --no-restore -c Release --project slforge/tests/SLForge.SDK.Tests
 cargo test --locked --offline --jobs 2 -p sl-game --test custom_items
-# $Nethost is the absolute path to the native .NET 8 x64 nethost.dll.
+# $Nethost is the absolute path to the native .NET 10 x64 nethost.dll.
 .\slforge\tests\run-public-api.ps1 -Nethost $Nethost
 .\slforge\tests\measure-public-api.ps1
 ```

@@ -8,7 +8,7 @@ use sl_crypto::{EcdhKeys, aes};
 
 fn harness() -> Option<PathBuf> {
     let dll = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tools/litenet-harness/bin/Release/net8.0/litenet-harness.dll");
+        .join("../../tools/litenet-harness/bin/Release/net10.0/litenet-harness.dll");
     dll.exists().then_some(dll)
 }
 

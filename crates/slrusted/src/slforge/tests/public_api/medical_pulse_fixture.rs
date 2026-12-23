@@ -182,7 +182,7 @@ fn wait_for_pulse(f: &mut Harness, earliest: Instant) {
 }
 
 #[test]
-#[ignore = "run slforge/tests/run-medkit-pulse.ps1 against trusted local extracted data and .NET 8"]
+#[ignore = "run slforge/tests/run-medkit-pulse.ps1 against trusted local extracted data and .NET 10"]
 fn csharp_medkit_pulse_uses_one_real_owner_heal() {
     assert_eq!(
         std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap(),

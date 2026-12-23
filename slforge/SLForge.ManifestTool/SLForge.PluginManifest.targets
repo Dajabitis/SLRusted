@@ -8,7 +8,7 @@
              Condition="'$(SLForgeGeneratePluginManifest)' == 'true' and '$(MSBuildRuntimeType)' == 'Core'" />
   <Target Name="_SLForgeManifestPrerequisites">
     <Error Condition="'$(MSBuildRuntimeType)' != 'Core'"
-           Text="SLForge manifest tooling requires dotnet MSBuild (.NET 8 SDK or newer)." />
+           Text="SLForge manifest tooling requires dotnet MSBuild (.NET 10 SDK or newer)." />
     <Error Condition="!Exists('$(SLForgeManifestTaskAssembly)')"
            Text="SLForge manifest tooling is not installed. Use the SDK tooling's SLForge.PluginManifest.targets adjacent to SLForge.ManifestTool.dll." />
   </Target>

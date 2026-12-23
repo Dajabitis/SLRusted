@@ -131,7 +131,7 @@ fn pb1_com18_ads_module() -> u8 {
 }
 
 #[test]
-#[ignore = "run slforge/tests/run-nvd-ads-pilot.ps1 with the local .NET 8 nethost"]
+#[ignore = "run slforge/tests/run-nvd-ads-pilot.ps1 with the local .NET 10 nethost"]
 fn csharp_nvd_ads_pilot_observes_committed_edges_and_retires() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, _) = Harness::with_map();

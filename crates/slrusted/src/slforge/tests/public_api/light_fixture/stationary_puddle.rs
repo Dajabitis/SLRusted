@@ -162,7 +162,7 @@ fn assert_destroyed(f: &mut Harness, ids: &[u32], asset: u32) {
 }
 
 #[test]
-#[ignore = "run slforge/tests/run-private-point-light.ps1 -StationaryPuddle with .NET 8 nethost"]
+#[ignore = "run slforge/tests/run-private-point-light.ps1 -StationaryPuddle with .NET 10 nethost"]
 fn source_stationary_puddle_round_trip() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, non_player) = Harness::with_map_options(true);

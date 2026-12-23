@@ -38,13 +38,13 @@ try {
         dotnet build $project --no-restore -c Release --nologo -m:2 -nodeReuse:false -p:UseSharedCompilation=false
         if ($LASTEXITCODE) { throw "Build failed for $project" }
     }
-    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll').Path
+    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net10.0/SLForge.Host.Game.dll').Path
     $env:SLFORGE_TEST_FULL_GREENFIELD = "1"
     $entries = [ordered]@{'pooled-marker-probe'='PooledMarkerProbe'; 'pooled-marker-control'='PooledMarkerControl'}
     foreach ($id in $entries.Keys) {
         $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE "plugins/$id"
         New-Item -ItemType Directory -Path $plugin | Out-Null
-        Copy-Item -LiteralPath 'slforge/tests/PooledMarkerProbe/bin/Release/net8.0/PooledMarkerProbe.dll' -Destination $plugin
+        Copy-Item -LiteralPath 'slforge/tests/PooledMarkerProbe/bin/Release/net10.0/PooledMarkerProbe.dll' -Destination $plugin
         $manifest = @{id=$id; entryAssembly='PooledMarkerProbe.dll'; entryType=$entries[$id]; apiVersion=2} | ConvertTo-Json -Compress
         [IO.File]::WriteAllText((Join-Path $plugin 'plugin.json'), $manifest)
     }

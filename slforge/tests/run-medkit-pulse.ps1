@@ -36,12 +36,12 @@ try {
         dotnet build $project --no-restore -c Release --nologo -m:2 -nodeReuse:false -p:UseSharedCompilation=false
         if ($LASTEXITCODE) { throw "Build failed for $project" }
     }
-    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll').Path
+    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net10.0/SLForge.Host.Game.dll').Path
     $env:SLFORGE_TEST_FULL_GREENFIELD = "1"
     $source = 'slforge/examples/MedkitPulsePlugin'
     $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE 'plugins/example.medkit-pulse'
     New-Item -ItemType Directory -Force -Path $plugin | Out-Null
-    Copy-Item -LiteralPath (Join-Path $source 'bin/Release/net8.0/MedkitPulsePlugin.dll') -Destination $plugin
+    Copy-Item -LiteralPath (Join-Path $source 'bin/Release/net10.0/MedkitPulsePlugin.dll') -Destination $plugin
     Copy-Item -LiteralPath (Join-Path $source 'plugin.json') -Destination $plugin
     Write-Output "example SHA256=$((Get-FileHash -LiteralPath (Join-Path $plugin 'MedkitPulsePlugin.dll')).Hash)"
     $name = 'slforge::tests::public_api::medical_pulse_fixture::csharp_medkit_pulse_uses_one_real_owner_heal'

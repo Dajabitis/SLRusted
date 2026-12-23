@@ -3,7 +3,7 @@ use super::*;
 use sl_plugin_api::PluginCommandQuery;
 
 #[test]
-#[ignore = "run slforge/tests/run-gameplay.ps1 with the .NET 8 nethost"]
+#[ignore = "run slforge/tests/run-gameplay.ps1 with the .NET 10 nethost"]
 fn managed_gameplay_round_trip() {
     use sl_game::player::{PlayerConfig, PlayerFactory};
     use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
@@ -162,7 +162,7 @@ fn managed_gameplay_round_trip() {
 /// registers/spawns/uses/destroys while this harness injects search and
 /// use packets and drives reload + round restart (fresh Session).
 #[test]
-#[ignore = "run slforge/tests/run-gameplay.ps1 with the .NET 8 nethost"]
+#[ignore = "run slforge/tests/run-gameplay.ps1 with the .NET 10 nethost"]
 fn managed_custom_items_round_trip() {
     use mirror_proto::{NetworkWriter, message_id};
     use sl_game::inventory::{Inventories, ItemData, item};

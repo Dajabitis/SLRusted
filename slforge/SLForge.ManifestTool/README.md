@@ -31,7 +31,7 @@ the opt-in in the project (replace the illustrative installed path as needed):
 Keep your matching SLForge SDK assembly or project reference as usual. This
 tool never changes `AssemblyName`, project references or the existing examples.
 Projects that do not import and enable it retain their exact prior behavior.
-The supported host for this task is dotnet MSBuild (.NET 8 SDK or newer).
+The supported host for this task is dotnet MSBuild (.NET 10 SDK or newer).
 
 When generation is enabled and there is no explicit manifest, the tool uses the
 actual output DLL and the compiler's reference list. It selects a unique public,

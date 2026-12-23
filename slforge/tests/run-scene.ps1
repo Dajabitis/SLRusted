@@ -43,11 +43,11 @@ try {
         dotnet build $project -c Release --nologo --disable-build-servers -m:2 '-p:UseSharedCompilation=false' '-p:NuGetAudit=false' "-p:RestoreSources=$local"
         if ($LASTEXITCODE) { throw "Build failed for $project" }
     }
-    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll').Path
+    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net10.0/SLForge.Host.Game.dll').Path
     $env:SLFORGE_TEST_FULL_GREENFIELD = "1"
     if ($PlayerViewProbe) {
         $env:SLFORGE_PLAYER_VIEW_CAPABILITY_ONLY = '1'
-        $sdkTests = (Resolve-Path 'slforge/tests/SLForge.SDK.Tests/bin/Release/net8.0/SLForge.SDK.Tests.dll').Path
+        $sdkTests = (Resolve-Path 'slforge/tests/SLForge.SDK.Tests/bin/Release/net10.0/SLForge.SDK.Tests.dll').Path
         $capability = dotnet $sdkTests
         $code = $LASTEXITCODE
         $capability | Write-Output
@@ -77,7 +77,7 @@ try {
     foreach ($id in $entries.Keys) {
         $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE "plugins/$id"
         New-Item -ItemType Directory -Path $plugin | Out-Null
-        Copy-Item -LiteralPath 'slforge/tests/SceneProbe/bin/Release/net8.0/SceneProbe.dll' -Destination $plugin
+        Copy-Item -LiteralPath 'slforge/tests/SceneProbe/bin/Release/net10.0/SceneProbe.dll' -Destination $plugin
         $manifest = @{id=$id; entryAssembly='SceneProbe.dll'; entryType=$entries[$id]; apiVersion=2} | ConvertTo-Json -Compress
         $manifestName = if ($PlayerViewProbe) { 'plugin.pending.json' } else { 'plugin.json' }
         [IO.File]::WriteAllText((Join-Path $plugin $manifestName), $manifest)

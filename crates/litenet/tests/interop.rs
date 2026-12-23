@@ -40,7 +40,7 @@ struct Harness {
 impl Harness {
     fn start(args: &[&str]) -> Option<Self> {
         let dll = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/litenet-harness/bin/Release/net8.0/litenet-harness.dll");
+            .join("../../tools/litenet-harness/bin/Release/net10.0/litenet-harness.dll");
         if !dll.exists() {
             eprintln!("skipped: {} not built", dll.display());
             return None;

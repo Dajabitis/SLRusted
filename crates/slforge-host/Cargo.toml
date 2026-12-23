@@ -6,6 +6,6 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-netcorehost = { version = "0.22", default-features = false, features = ["net8_0"] }
+netcorehost = { version = "0.22", default-features = false, features = ["net10_0"] }
 libloading = "0.8"
 sl-plugin-api = { path = "../sl-plugin-api" }

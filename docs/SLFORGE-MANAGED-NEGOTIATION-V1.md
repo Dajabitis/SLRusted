@@ -41,7 +41,7 @@ must not already exist. The generated project references
 together when moving the kit. A missing SDK stops managed builds with
 `SLFSDK001` rather than resolving a different SDK. Recheck the SDK hash if
 you move the kit before building it. The exporter does not invoke `dotnet`
-in this mode. Restore/build the generated .NET 8 project explicitly under
+in this mode. Restore/build the generated .NET 10 project explicitly under
 the intended local NuGet configuration.
 
 The wrapper source and contract are the same as the standard

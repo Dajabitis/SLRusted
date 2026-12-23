@@ -14,11 +14,11 @@ try {
         dotnet build $project -c Release --nologo
         if ($LASTEXITCODE) { throw "Build failed for $project" }
     }
-    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll').Path
+    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net10.0/SLForge.Host.Game.dll').Path
     $env:SLFORGE_GAMEPLAY_FIXTURE = Join-Path (Get-Location) "target/slforge-gameplay/$([guid]::NewGuid())"
     $plugin = Join-Path $env:SLFORGE_GAMEPLAY_FIXTURE 'plugins/roundtrip'
     New-Item -ItemType Directory -Force -Path $plugin | Out-Null
-    Copy-Item 'slforge/tests/FixturePlugin/bin/Release/net8.0/FixturePlugin.dll' $plugin
+    Copy-Item 'slforge/tests/FixturePlugin/bin/Release/net10.0/FixturePlugin.dll' $plugin
     [IO.File]::WriteAllText((Join-Path $plugin 'plugin.json'), '{"id":"roundtrip","entryAssembly":"FixturePlugin.dll","entryType":"RoundTrip","apiVersion":2}')
     cargo test --locked --jobs 2 -p slrusted --bin slrusted -- --ignored --exact slforge::tests::gameplay::managed_gameplay_round_trip --nocapture
     if ($LASTEXITCODE -or !(Test-Path (Join-Path $env:SLFORGE_GAMEPLAY_FIXTURE 'data/roundtrip/verified'))) {
@@ -27,7 +27,7 @@ try {
     $env:SLFORGE_CUSTOMITEMS_FIXTURE = Join-Path (Get-Location) "target/slforge-customitems/$([guid]::NewGuid())"
     $customPlugin = Join-Path $env:SLFORGE_CUSTOMITEMS_FIXTURE 'plugins/custom-items-fixture'
     New-Item -ItemType Directory -Force -Path $customPlugin | Out-Null
-    Copy-Item 'slforge/tests/CustomItemsFixture/bin/Release/net8.0/CustomItemsFixture.dll' $customPlugin
+    Copy-Item 'slforge/tests/CustomItemsFixture/bin/Release/net10.0/CustomItemsFixture.dll' $customPlugin
     [IO.File]::WriteAllText((Join-Path $customPlugin 'plugin.json'), '{"id":"custom-items-fixture","entryAssembly":"CustomItemsFixture.dll","entryType":"CustomItemsFixture","apiVersion":2}')
     cargo test --locked --jobs 2 -p slrusted --bin slrusted -- --ignored --exact slforge::tests::gameplay::managed_custom_items_round_trip --nocapture
     if ($LASTEXITCODE -or !(Test-Path (Join-Path $env:SLFORGE_CUSTOMITEMS_FIXTURE 'data/custom-items-fixture/ci-log.txt'))) {

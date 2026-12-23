@@ -113,7 +113,7 @@ fn control_collider(f: &Harness) -> Option<u32> {
 }
 
 #[test]
-#[ignore = "run slforge/tests/run-scene.ps1 -CosmeticProbe with the .NET 8 nethost"]
+#[ignore = "run slforge/tests/run-scene.ps1 -CosmeticProbe with the .NET 10 nethost"]
 fn cosmetic_delivery_round_trip() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, _) = Harness::with_map_options(true);

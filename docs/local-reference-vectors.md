@@ -11,8 +11,8 @@ $env:SL_MANAGED = 'D:\SteamLibrary\steamapps\common\SCP Secret Laboratory Dedica
 New-Item -ItemType Directory -Force 'crates/mirror-proto/tests/fixtures' | Out-Null
 New-Item -ItemType Directory -Force 'crates/sl-auth/tests/fixtures' | Out-Null
 dotnet build -c Release tools/litenet-harness "-p:SlManaged=$env:SL_MANAGED"
-dotnet tools/litenet-harness/bin/Release/net8.0/litenet-harness.dll mirror-vectors crates/mirror-proto/tests/fixtures/mirror_vectors.json
-dotnet tools/litenet-harness/bin/Release/net8.0/litenet-harness.dll auth-vectors crates/sl-auth/tests/fixtures/game_auth_vectors.json
+dotnet tools/litenet-harness/bin/Release/net10.0/litenet-harness.dll mirror-vectors crates/mirror-proto/tests/fixtures/mirror_vectors.json
+dotnet tools/litenet-harness/bin/Release/net10.0/litenet-harness.dll auth-vectors crates/sl-auth/tests/fixtures/game_auth_vectors.json
 ```
 
 Adjust `SL_MANAGED` to your own installation. Both output files are git-ignored;

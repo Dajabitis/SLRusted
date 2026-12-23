@@ -4,7 +4,7 @@ The project remains experimental. Use the exact source SHA and matching private 
 
 ## 1. Prerequisites and source snapshot
 
-Pinned Rust toolchain from `rust-toolchain.toml` (archive says 1.99.1), native linker/compiler, .NET 8 SDK for managed tools/SLForge, Python with UnityPy and TypeTreeGeneratorAPI for extraction. Reuse an existing platform-compatible Cargo target with `--jobs 2`; check D: space. Do not create ten caches for ten agents. The received RAR is not a full Git checkout: its `.git` points outside the archive, and workspace member `fuzz` is missing. Restore missing tracked files from the actual checkout; do not edit Cargo membership or bump version to work around an incomplete copy. Existing Windows build outputs/venvs in the private archive are not portable Linux artifacts.
+Pinned Rust toolchain from `rust-toolchain.toml` (archive says 1.99.1), native linker/compiler, .NET 10 SDK for managed tools/SLForge, Python with UnityPy and TypeTreeGeneratorAPI for extraction. Reuse an existing platform-compatible Cargo target with `--jobs 2`; check D: space. Do not create ten caches for ten agents. The received RAR is not a full Git checkout: its `.git` points outside the archive, and workspace member `fuzz` is missing. Restore missing tracked files from the actual checkout; do not edit Cargo membership or bump version to work around an incomplete copy. Existing Windows build outputs/venvs in the private archive are not portable Linux artifacts.
 
 ```sh
 cargo build --locked --release -p slrusted --jobs 2

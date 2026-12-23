@@ -157,7 +157,7 @@ fn run(f: &mut Harness, viewer: ConnectionId, command: &str) {
 }
 
 #[test]
-#[ignore = "run slforge/tests/run-private-point-light.ps1 with the .NET 8 nethost"]
+#[ignore = "run slforge/tests/run-private-point-light.ps1 with the .NET 10 nethost"]
 fn private_point_light_managed_round_trip() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, _) = Harness::with_map_options(true);

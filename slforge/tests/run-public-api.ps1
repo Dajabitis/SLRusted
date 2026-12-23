@@ -20,7 +20,7 @@ try {
         dotnet build $project -c Release --nologo --no-restore
         if ($LASTEXITCODE) { throw "Build failed for $project" }
     }
-    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll').Path
+    $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/greenfield/SLForge.Host.Game/bin/Release/net10.0/SLForge.Host.Game.dll').Path
     $env:SLFORGE_TEST_FULL_GREENFIELD = "1"
     $env:SLFORGE_PUBLIC_API_FIXTURE = Join-Path $env:CARGO_TARGET_DIR "slforge-public-api/$([guid]::NewGuid())"
     $plugins = [ordered]@{
@@ -34,7 +34,7 @@ try {
     foreach ($plugin in $plugins.GetEnumerator()) {
         $dir = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE "plugins/$($plugin.Key)"
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        Copy-Item 'slforge/tests/FixturePlugin/bin/Release/net8.0/FixturePlugin.dll' $dir
+        Copy-Item 'slforge/tests/FixturePlugin/bin/Release/net10.0/FixturePlugin.dll' $dir
         $manifest = @{id=$plugin.Key; entryAssembly='FixturePlugin.dll'; entryType=$plugin.Value; apiVersion=2}
         [IO.File]::WriteAllText((Join-Path $dir 'plugin.json'), ($manifest | ConvertTo-Json -Compress))
     }
