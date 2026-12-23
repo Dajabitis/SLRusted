@@ -490,7 +490,7 @@ fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
         println!("{USAGE}");
         std::process::exit(0);
     }
-    let mut path = PathBuf::from("slrusted.toml");
+    let mut requested_path = None;
     let mut overrides = Vec::new();
     // Single-dash arguments are the official server's (LocalAdmin passes them, some with a
     // value after them); ServerArgs reads those.
@@ -532,15 +532,16 @@ fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
             .next()
             .ok_or_else(|| format!("{arg} needs a value\n{USAGE}"))?;
         if arg == "--config" {
-            path = PathBuf::from(value);
+            requested_path = Some(PathBuf::from(value));
         } else {
             overrides.push((arg, value));
         }
     }
-    let (mut config, created) = Config::load_or_create(&path)?;
-    let sections = std::fs::read_to_string(&path)
-        .map(|text| Config::keys(&text))
-        .unwrap_or_default();
+    let create_if_missing = requested_path.is_none();
+    let path = requested_path.unwrap_or_else(|| PathBuf::from("slrusted.toml"));
+    let (text, created) = Config::read_startup_toml(&path, create_if_missing)?;
+    let mut config = Config::parse(&text, &path.display().to_string())?;
+    let sections = Config::keys(&text);
     if created {
         log(format!(
             "created {} with the default settings",

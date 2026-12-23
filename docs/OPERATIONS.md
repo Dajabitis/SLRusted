@@ -158,6 +158,8 @@ Do not claim readiness based on a report, parser acceptance or source-only class
 
 ## 3. Local startup and configuration
 
+An explicit `--config PATH` must name an existing TOML file. A missing named profile stops startup before network setup; only the implicit first-start `slrusted.toml` may be created automatically. Listing and Central key refresh are separate settings.
+
 Create a minimal loopback profile (`slrusted.toml`):
 
 ```toml

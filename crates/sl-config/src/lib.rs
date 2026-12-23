@@ -1124,25 +1124,35 @@ impl Config {
         text
     }
 
-    /// Reads the file, or creates commented examples when it does not exist.
-    pub fn load_or_create(path: &Path) -> Result<(Self, bool), ConfigError> {
+    /// Reads the selected startup profile. Only an implicit first-start path may
+    /// create a template; an explicitly requested profile must already exist.
+    pub fn read_startup_toml(
+        path: &Path,
+        create_if_missing: bool,
+    ) -> Result<(String, bool), ConfigError> {
         let name = path.display().to_string();
         match std::fs::read_to_string(path) {
-            Ok(text) => Ok((Self::parse(&text, &name)?, false)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(text) => Ok((text, false)),
+            Err(e) if create_if_missing && e.kind() == std::io::ErrorKind::NotFound => {
                 let template = Self::commented_template();
                 let created = sl_admin::fileio::create_file(path, template.as_bytes())
                     .map_err(|error| ConfigError::Io(name.clone(), error))?;
                 if created {
-                    Ok((Self::default(), true))
+                    Ok((template, true))
                 } else {
                     let existing = std::fs::read_to_string(path)
-                        .map_err(|error| ConfigError::Io(name.clone(), error))?;
-                    Ok((Self::parse(&existing, &name)?, false))
+                        .map_err(|error| ConfigError::Io(name, error))?;
+                    Ok((existing, false))
                 }
             }
             Err(e) => Err(ConfigError::Io(name, e)),
         }
+    }
+
+    /// Reads the file, or creates commented examples when it does not exist.
+    pub fn load_or_create(path: &Path) -> Result<(Self, bool), ConfigError> {
+        let (text, created) = Self::read_startup_toml(path, true)?;
+        Ok((Self::parse(&text, &path.display().to_string())?, created))
     }
 
     pub fn bind_address(&self) -> SocketAddr {
@@ -1163,6 +1173,42 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn required_startup_profile_is_never_created_and_implicit_first_start_is_preserved() {
+        let path = std::env::temp_dir().join(format!(
+            "slrusted-startup-profile-{}-{}.toml",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(!path.exists());
+        let err = Config::read_startup_toml(&path, false).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::Io(_, error) if error.kind() == std::io::ErrorKind::NotFound)
+        );
+        assert!(!path.exists());
+
+        let (template, created) = Config::read_startup_toml(&path, true).unwrap();
+        assert!(created);
+        assert!(Config::keys(&template).is_empty());
+        assert_eq!(
+            Config::read_startup_toml(&path, false).unwrap(),
+            (template, false)
+        );
+        let profile =
+            "[network]\nonline = true\n[central_server]\nlisting = false\nrefresh_keys = false\n";
+        std::fs::write(&path, profile).unwrap();
+        let (text, created) = Config::read_startup_toml(&path, false).unwrap();
+        assert!(!created);
+        let config = Config::parse(&text, "required profile").unwrap();
+        assert!(config.network.online);
+        assert!(!config.central_server.listing && !config.central_server.refresh_keys);
+        assert!(Config::keys(&text).contains("central_server.refresh_keys"));
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn worker_runtime_is_opt_in_and_validates_modes_and_bounds() {
