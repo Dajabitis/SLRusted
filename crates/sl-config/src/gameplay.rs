@@ -438,6 +438,26 @@ fn supported(key: &str) -> bool {
             | "hide_management_badges_by_default"
             | "enforce_same_ip"
             | "no_enforcement_for_local_ip_addresses"
+            // Preauth/transport settings: overlay() reads these into GameplaySettings::preauth
+            // and main.rs applies them at startup and on reload. They are ported, so they must
+            // not be reported as ignored.
+            | "preauth_challenge"
+            | "preauth_challenge_mode"
+            | "preauth_challenge_base_length"
+            | "preauth_challenge_time_window"
+            | "preauth_challenge_clean_period"
+            | "preauth_challenge_secret_length"
+            | "enable_ip_ratelimit"
+            | "enable_userid_ratelimit"
+            | "ip_ratelimit_window"
+            | "userid_ratelimit_window"
+            | "connections_delay_time"
+            | "rejection_suppression_threshold"
+            | "challenge_issuance_suppression_threshold"
+            | "enable_proxy_ip_passthrough"
+            | "trusted_proxies_ip_addresses"
+            | "use_reserved_slots"
+            | "geoblocking_ignore_whitelisted"
             | "broadcast_kicks"
             | "broadcast_kick_text"
             | "broadcast_kick_duration"
@@ -448,8 +468,10 @@ fn supported(key: &str) -> bool {
             | "idle_mode_time"
             | "idle_mode_preauth_time"
             | "idle_mode_tickrate"
-            | "restart_after_rounds"
-            | "full_restart_rejoin_time"
+            // "restart_after_rounds" and "full_restart_rejoin_time" are PB2 keys (see
+            // RoundRestart.ServerRestartRound) that this server does not read: the restart
+            // delay is the fixed 25 s default. Leave them out of this list so the startup
+            // diagnostics report them as not ported instead of claiming they are applied.
             | "limit_category_grenade"
             | "limit_category_keycard"
             | "limit_category_medical"
@@ -1514,5 +1536,72 @@ ff_detector_window_ban_time: 1h
         let base = Config::parse("[respawning]\nntfspawnwave_enabled = true\n", "x").unwrap();
         let s = overlay(&base, &yaml, &sections(&["respawning"]));
         assert!(s.config.respawning.ntfspawnwave_enabled);
+    }
+
+    #[test]
+    fn applied_preauth_and_transport_settings_are_not_reported_as_ignored() {
+        let yaml = YamlConfig::from_text(
+            "preauth_challenge: false\n\
+             preauth_challenge_mode: MD5\n\
+             preauth_challenge_base_length: 12\n\
+             preauth_challenge_time_window: 9\n\
+             preauth_challenge_clean_period: 5\n\
+             preauth_challenge_secret_length: 3\n\
+             enable_ip_ratelimit: false\n\
+             enable_userid_ratelimit: false\n\
+             ip_ratelimit_window: 4\n\
+             userid_ratelimit_window: 6\n\
+             connections_delay_time: 2\n\
+             rejection_suppression_threshold: 60\n\
+             challenge_issuance_suppression_threshold: 50\n\
+             enable_proxy_ip_passthrough: true\n\
+             trusted_proxies_ip_addresses:\n - 127.0.0.1\n\
+             use_reserved_slots: false\n\
+             geoblocking_ignore_whitelisted: false\n",
+        );
+        let s = overlay(&Config::default(), &yaml, &HashSet::new());
+        assert!(s.unknown.is_empty(), "{:?}", s.unknown);
+        // Every one of these keys reaches PreauthConfig in main.rs.
+        assert!(
+            s.unsupported_used.is_empty(),
+            "applied settings reported as ignored: {:?}",
+            s.unsupported_used
+        );
+        let p = s.preauth();
+        assert!(!p.use_challenge);
+        assert_eq!(p.challenge_mode, 1);
+        assert_eq!(p.challenge_base_length, 12);
+        assert_eq!(p.challenge_secret_length, 3);
+        assert_eq!(p.challenge_window_secs, 9);
+        assert_eq!(p.challenge_clean_period_secs, 5);
+        assert!(!p.ip_rate_limiting);
+        assert!(!p.user_rate_limiting);
+        assert_eq!(p.ip_rate_limit_window_secs, 4);
+        assert_eq!(p.user_rate_limit_window_secs, 6);
+        assert_eq!(p.delay_time, 2);
+        assert_eq!(p.rejection_threshold, 60);
+        assert_eq!(p.issued_threshold, 50);
+        assert_eq!(p.trusted_proxies, vec!["127.0.0.1".to_owned()]);
+        assert!(!p.use_reserved_slots);
+        assert!(!p.geoblock_ignore_whitelisted);
+    }
+
+    #[test]
+    fn restart_settings_that_are_not_read_are_reported_not_claimed() {
+        let yaml = YamlConfig::from_text(
+            "restart_after_rounds: 5\nfull_restart_rejoin_time: 40\n",
+        );
+        let s = overlay(&Config::default(), &yaml, &HashSet::new());
+        // Known keys (no "unknown" noise) but not applied by this server: the restart delay
+        // is a fixed 25 s default and the round limit is not wired in.
+        assert!(s.unknown.is_empty(), "{:?}", s.unknown);
+        assert!(
+            s.unsupported_used
+                .contains(&"restart_after_rounds".to_owned())
+        );
+        assert!(
+            s.unsupported_used
+                .contains(&"full_restart_rejoin_time".to_owned())
+        );
     }
 }
