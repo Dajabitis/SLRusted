@@ -12,6 +12,12 @@ using System.Text.Json.Serialization;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
+if (args.Length > 0 && args[0] == "--ordinary-contracts")
+{
+    if (args.Length != 3) { Console.Error.WriteLine("usage: --ordinary-contracts <PB2 Managed> <fresh ordinary-contracts.json>"); return 2; }
+    try { return OrdinaryContracts.Run(args[1], args[2], StableHash, IsSyncVar, ExtractWriteSteps, FieldInitializers); }
+    catch (Exception e) { Console.Error.WriteLine($"ordinary contracts: {e.Message}"); return 1; }
+}
 if (args.Length == 4 && args[0] == "--ordinary-gameplay")
 {
     try

@@ -1,0 +1,73 @@
+"""Run selected-stock acceptance. No server, original game execution, or global configuration."""
+import argparse
+import hashlib
+import json
+import pathlib
+import subprocess
+import tempfile
+
+
+def must(condition, why):
+    if not condition:
+        raise AssertionError(why)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for arg in ("extractor", "linux-managed", "windows-managed", "scratch-root"):
+        parser.add_argument("--" + arg, required=True, type=pathlib.Path)
+    o = parser.parse_args()
+    records = []
+
+    def invoke(source, out, code):
+        command = ["dotnet", str(o.extractor), "--ordinary-contracts", str(source), str(out)]
+        run = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+        must(run.returncode == code, (run.returncode, run.stdout, run.stderr))
+        records.append(dict(exit_code=code, stdout=run.stdout.strip(), stderr=run.stderr.strip()))
+
+    with tempfile.TemporaryDirectory(dir=o.scratch_root) as tmp:
+        target = pathlib.Path(tmp)
+        bodies = []
+        for label, src in [("linux-x64", o.linux_managed), ("windows-x64", o.windows_managed)]:
+            folder = target / label
+            folder.mkdir()
+            out = folder / "ordinary-contracts.json"
+            invoke(src, out, 0)
+            raw = out.read_bytes()
+            p = json.loads(raw)
+            must(p["build_id"] == 27538155 and p["platform"] == label and p["complete_runtime"] is False, "scope")
+            must(set(p["contracts"]) == {"messages", "behaviours", "writers", "generated_writers"}, "family shape")
+            must(set(i["name"] for i in p["inputs"]) == {"Northwood.SCPSL.dll", "Mirror.dll"}, "sources")
+            for i in p["inputs"]:
+                must(i["sha256"].lower() == hashlib.sha256((src / i["name"]).read_bytes()).hexdigest(), "input hash")
+            body = p["contracts"]
+            msgs = {v["name"]: v for v in body["messages"]}
+            beh = {v["name"]: v for v in body["behaviours"]}
+            must(len(msgs) == 3 and len(beh) == 4 and len(body["writers"]) == 10 and len(body["generated_writers"]) == 4, "cardinality")
+            for name, message in msgs.items():
+                fields = [f["name"] for f in message["fields"]]
+                must(fields == [s["field"] for s in body["generated_writers"][name]], "field order")
+                must(message["writer"] == body["writers"][name], "registered message")
+            door = beh["Interactables.Interobjects.DoorUtils.DoorVariant"]
+            must([(v["name"], v["dirty_bit"]) for v in door["sync_vars"]] == [("TargetState", 1), ("ActiveLocks", 2), ("DoorId", 4)], "door dirty bits")
+            gen = beh["MapGeneration.Distributors.GeneratorBase"]
+            must(len(gen["sync_vars"]) == 4 and gen["sync_vars"][-1]["name"] == "_syncTime" and len(gen["remote_calls"]) == 1, "generator")
+            must(beh["MapGeneration.Distributors.EmergencyGenerator"]["base"] == gen["name"], "generator inheritance")
+            bodies.append(body)
+            invoke(src, out, 1)
+            must(out.read_bytes() == raw, "overwrote prior proof")
+            invoke(src, folder / "schema.json", 1)
+            must(not (folder / "schema.json").exists(), "created production output")
+        must(bodies[0] == bodies[1], "platform contracts differ")
+        mixed = target / "mixed"
+        mixed.mkdir()
+        (mixed / "Northwood.SCPSL.dll").write_bytes((o.linux_managed / "Northwood.SCPSL.dll").read_bytes())
+        (mixed / "Mirror.dll").write_bytes((o.windows_managed / "Mirror.dll").read_bytes())
+        out = mixed / "ordinary-contracts.json"
+        invoke(mixed, out, 1)
+        must(not out.exists(), "accepted mixed stock inputs")
+    print(json.dumps({"result": "PASS", "cases": records}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,127 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+// A closed, revision-qualified projection, NOT a schema accepted by SLRusted.
+internal static class OrdinaryContracts
+{
+    const string Door = "Interactables.Interobjects.DoorUtils.DoorVariant", Flags = "Interactables.Interobjects.DoorUtils.DoorPermissionFlags",
+        Generator = "MapGeneration.Distributors.EmergencyGenerator", GeneratorBase = "MapGeneration.Distributors.GeneratorBase",
+        Structure = "MapGeneration.Distributors.SpawnableStructure", Network = "Mirror.NetworkBehaviour", Generated = "Mirror.GeneratedNetworkCode";
+    static readonly string[] Messages = ["DisplayKit.Messages.CanvasVisibilityMessage", "DisplayKit.Messages.DestroyCanvasMessage",
+        "LightContainmentZoneDecontamination.DecontaminationElapsedMessage"];
+    static readonly Dictionary<string,string> Bases = new() { [Door]=Network, [Generator]=GeneratorBase, [GeneratorBase]=Structure, [Structure]=Network };
+    static readonly HashSet<string> Primitive = new(StringComparer.Ordinal) { "System.Boolean","System.UInt16","System.Byte","System.Single","System.Int16","System.Int32" };
+    static readonly (string Platform,string Game,string Mirror)[] Pins = [
+        ("linux-x64","29352835DBF07B47942E42EBBA014D81FF4EA1BAB73517FB4A803A3D8AA077DB","319C9A576425AD890488CF53D670D77E6C46EA6106A374FA75F7E9AA2BFF941E"),
+        ("windows-x64","06DDFA991973E17487E5382D1010C524A4D0E4200EBCE5D5A4064C8EE470E0F2","575C65FB0915C23CC5BA0A33FC3940340AAB01B655CA213A8E58CBD88B829DD1") ];
+    static void Check(bool ok,string reason) { if(!ok) throw new InvalidDataException(reason); }
+    static string Key(MethodReference m)=>m.DeclaringType.FullName+"::"+m.Name;
+    static TypeDefinition Type(ModuleDefinition m,string name)=>m.GetType(name)??throw new InvalidDataException("missing ordinary type "+name);
+    static string Digest(byte[] bytes)=>Convert.ToHexString(SHA256.HashData(bytes));
+    public static int Run(string managed,string path, Func<string,int> protocolId, Func<FieldDefinition,bool> sync,
+        Func<MethodDefinition,List<WriteStep>> steps, Func<TypeDefinition,Dictionary<string,object?>> initializers)
+    {
+        path=Path.GetFullPath(path);
+        Check(Path.GetFileName(path)=="ordinary-contracts.json" && !File.Exists(path),"output must be a new ordinary-contracts.json");
+        var gameBytes=File.ReadAllBytes(Path.Combine(managed,"Northwood.SCPSL.dll"));
+        var mirrorBytes=File.ReadAllBytes(Path.Combine(managed,"Mirror.dll"));
+        var gsha=Digest(gameBytes);var msha=Digest(mirrorBytes);
+        var pin=Pins.SingleOrDefault(p=>p.Game==gsha && p.Mirror==msha);
+        Check(pin.Platform!=null,"unqualified or mixed stock build/platform");
+        // No resolver is used; only two explicitly pinned in-memory snapshots are opened.
+        using var gstream=new MemoryStream(gameBytes,false);using var mstream=new MemoryStream(mirrorBytes,false);
+        using var game=ModuleDefinition.ReadModule(gstream);using var mirror=ModuleDefinition.ReadModule(mstream);
+        var reg=Type(game,Generated);var selected=Primitive.Concat(Messages).Append(Flags).ToHashSet(StringComparer.Ordinal);
+        var writerDefs=new Dictionary<string,MethodReference>(StringComparer.Ordinal);
+        var writers=new SortedDictionary<string,string>(StringComparer.Ordinal);
+        foreach(var mod in new[]{mirror,game})
+        {
+            var init=Type(mod,Generated).Methods.Single(m=>m.Name=="InitReadWriters");
+            var seen=new HashSet<string>();
+            foreach(var ins in init.Body.Instructions)
+            {
+                if(ins.OpCode!=OpCodes.Stsfld||ins.Operand is not FieldReference fld||fld.DeclaringType is not GenericInstanceType gen||
+                   gen.ElementType.FullName!="Mirror.Writer`1"||!selected.Contains(gen.GenericArguments[0].FullName))continue;
+                string t=gen.GenericArguments[0].FullName;
+                Check(fld.Name=="write" && seen.Add(t) && ins.Previous?.OpCode==OpCodes.Newobj && ins.Previous.Previous?.OpCode==OpCodes.Ldftn,"unrecognized writer registration: "+t);
+                var w=(MethodReference)ins.Previous!.Previous!.Operand;
+                Check(w.Parameters.Count==2 && !w.HasThis && w.ReturnType.FullName=="System.Void" && w.Parameters[0].ParameterType.FullName=="Mirror.NetworkWriter" && w.Parameters[1].ParameterType.FullName==t,"unexpected writer signature: "+t);
+                var owner=Primitive.Contains(t)?"Mirror.NetworkWriterExtensions":Generated;
+                Check(w.DeclaringType.FullName==owner && (!writers.TryGetValue(t,out var prior)||prior==Key(w)),"conflicting writer: "+t);
+                writers[t]=Key(w);writerDefs[t]=w;
+            }
+        }
+        Check(selected.SetEquals(writers.Keys),"ordinary registered writer closure incomplete: "+string.Join(",",selected.Except(writers.Keys)));
+        var generated=new SortedDictionary<string,List<WriteStep>>(StringComparer.Ordinal);
+        foreach(var t in Messages.Append(Flags))
+        {
+            var target=Type(game,t);var w=reg.Methods.Single(m=>m.FullName==writerDefs[t].FullName);
+            var ins=w.Body.Instructions.Where(i=>i.OpCode!=OpCodes.Nop).ToArray();
+            int pos=0; Instruction Next(OpCode op){Check(pos<ins.Length && ins[pos].OpCode==op,"unrecognized ordinary writer layout: "+t);return ins[pos++];}
+            if(t==Flags) {Check(target.IsEnum,"gameplay door flag not an enum");var baseType=target.Fields.Single(f=>f.Name=="value__").FieldType.FullName;
+                Next(OpCodes.Ldarg_0);Next(OpCodes.Ldarg_1);var call=(MethodReference)Next(OpCodes.Call).Operand;
+                Check(Primitive.Contains(baseType)&&call.FullName==writerDefs[baseType].FullName,"door flag writer mismatch");}
+            else
+            {
+                var fields=target.Fields.Where(f=>!f.IsStatic).ToArray();Check(fields.Length>0,"empty message "+t);
+                foreach(var f in fields){
+                    Next(OpCodes.Ldarg_0);Next(OpCodes.Ldarg_1);
+                    var field=(FieldReference)Next(OpCodes.Ldfld).Operand;var call=(MethodReference)Next(OpCodes.Call).Operand;
+                    Check(f.IsPublic && field.FullName==f.FullName && Primitive.Contains(f.FieldType.FullName) &&
+                        call.FullName==writerDefs[f.FieldType.FullName].FullName,"nonordinary or unresolved message writer: "+t);}
+            }
+            Next(OpCodes.Ret);Check(pos==ins.Length,"trailing writer instructions: "+t);generated.Add(t,steps(w));
+        }
+        var idGetter=Type(mirror,"Mirror.NetworkMessageId`1").Methods.Single(m=>m.IsConstructor && m.IsStatic);
+        var idBody=idGetter.Body.Instructions.Where(i=>i.OpCode!=OpCodes.Nop).ToArray();
+        Check(idBody.Select(i=>i.OpCode).SequenceEqual(new[]{OpCodes.Ldtoken,OpCodes.Call,OpCodes.Callvirt,OpCodes.Call,OpCodes.Conv_U2,OpCodes.Stsfld,OpCodes.Ret})
+            && idBody[2].Operand is MethodReference nf && Key(nf)=="System.Type::get_FullName" && idBody[3].Operand is MethodReference hash &&
+            Key(hash)=="Mirror.Extensions::GetStableHashCode","unqualified ordinary message ID convention");
+        var msgs=Messages.Select(n=>{var t=Type(game,n);Check(t.IsValueType && t.Interfaces.Any(i=>i.InterfaceType.FullName=="Mirror.NetworkMessage"),"not a Mirror.NetworkMessage: "+n);
+            return new MessageInfo{Name=n,Assembly=game.Assembly.Name.Name,Id=unchecked((ushort)protocolId(n)),Writer=writers[n],WriteSteps=generated[n],Fields=t.Fields.Where(f=>!f.IsStatic).Select(f=>new FieldInfo(f.Name,f.FieldType.FullName)).ToList()};}).ToList();
+        Check(msgs.Select(m=>m.Id).Distinct().Count()==msgs.Count,"scoped message ID collision");
+        var beh=new List<BehaviourInfo>();
+        foreach(var (n,b) in Bases.OrderBy(p=>p.Key,StringComparer.Ordinal))
+        {
+            var t=Type(game,n);Check(t.BaseType.FullName==b,"unexpected ordinary base "+n);
+            var entry=new BehaviourInfo{Name=n,Assembly=game.Assembly.Name.Name,Base=b,IsAbstract=t.IsAbstract,
+                OverridesOnSerialize=t.Methods.Any(m=>m.IsVirtual && m.Name=="OnSerialize"), OverridesSerializeSyncVars=t.Methods.Any(m=>m.IsVirtual && m.Name=="SerializeSyncVars")};
+            int off=0;for(string p=b;p!=Network;p=Bases[p])off+=Type(game,p).Fields.Count(sync);
+            var defaults=initializers(t);
+            foreach(var f in t.Fields.Where(sync))
+            {
+                Check(off<64 && Primitive.Contains(f.FieldType.FullName) && writers.ContainsKey(f.FieldType.FullName),"unsupported SyncVar "+f.FullName);
+                var hook=f.CustomAttributes.Single(a=>a.AttributeType.FullName=="Mirror.SyncVarAttribute").Fields.FirstOrDefault(a=>a.Name=="hook").Argument.Value as string;
+                entry.SyncVars.Add(new SyncVarInfo(f.Name,f.FieldType.FullName,hook,1UL<<off++,defaults.GetValueOrDefault(f.Name)));
+            }
+            foreach(var ctor in t.Methods.Where(m=>m.IsConstructor && m.HasBody))
+                foreach(var i in ctor.Body.Instructions)
+                {
+                    if(i.Operand is not MethodReference call || (i.OpCode!=OpCodes.Call && i.OpCode!=OpCodes.Callvirt))continue;
+                    Check(call.Name!="InitSyncObject","unreviewed SyncObject: "+n);
+                    if(call.DeclaringType.FullName!="Mirror.RemoteCalls.RemoteProcedureCalls")continue;
+                    const string sig="System.Void MapGeneration.Distributors.GeneratorBase::RpcDenied(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
+                    Check(n==GeneratorBase && call.Name=="RegisterRpc" && i.Previous?.Previous?.Previous?.Previous?.OpCode==OpCodes.Ldstr &&
+                        Equals(i.Previous.Previous.Previous.Previous.Operand,sig),"unreviewed registration: "+n);
+                    var rpc=t.Methods.Single(m=>m.FullName==sig);
+                    Check(rpc.CustomAttributes.Any(a=>a.AttributeType.FullName=="Mirror.ClientRpcAttribute") && writers.ContainsKey(Flags),"unbound ordinary RPC "+sig);
+                    entry.RemoteCalls.Add(new RemoteCallInfo{Kind="ClientRpc",Signature=sig,Hash=unchecked((ushort)protocolId(sig))});
+                }
+            beh.Add(entry);
+        }
+        Check(beh.Single(x=>x.Name==Door).SyncVars.Any(v=>v.Name=="DoorId") && beh.Single(x=>x.Name==Door).SyncVars.Any(v=>v.Name=="ActiveLocks") &&
+              beh.Single(x=>x.Name==GeneratorBase).SyncVars.Any(v=>v.Name=="_totalActivationTime") && beh.Single(x=>x.Name==GeneratorBase).SyncVars.Any(v=>v.Name=="_syncTime")
+              && beh.Sum(x=>x.RemoteCalls.Count)==1,"Rust-consumed door/generator contract missing");
+        var report=new { format="slrusted-ordinary-contracts-v1", complete_runtime=false, scope="door-generator-hud-round", build_id=27538155, platform=pin.Platform,
+            inputs=new[]{new {name=game.Name,sha256=gsha,mvid=game.Mvid},new{name=mirror.Name,sha256=msha,mvid=mirror.Mvid}},
+            contracts=new{ messages=msgs, behaviours=beh, writers, generated_writers=generated }};
+        var json=JsonSerializer.SerializeToUtf8Bytes(report,new JsonSerializerOptions{PropertyNamingPolicy=JsonNamingPolicy.SnakeCaseLower,
+            DefaultIgnoreCondition=JsonIgnoreCondition.WhenWritingNull,WriteIndented=true});
+        using var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);output.Write(json);
+        Console.WriteLine($"ordinary contracts {pin.Platform} {msgs.Count} messages, {beh.Count} behaviours, {writers.Count} writers, {generated.Count} generated writers; partial only");
+        return 0;
+    }
+}
