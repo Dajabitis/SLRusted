@@ -622,6 +622,33 @@ fn reveal_and_role_change_drop_the_inventory_and_clear_the_disguise() {
     f.send(1, f.params.disguise, payload.into_bytes(), 2.7);
     f.tick(7.8);
     assert!(f.session.scp3114_disguised(1));
+    // A voluntary drop must work before the automatic cleanup on reveal.
+    let dropped = f
+        .session
+        .inventories_mut()
+        .unwrap()
+        .give(
+            1,
+            sl_game::inventory::item::MEDKIT,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            7.81,
+        )
+        .unwrap();
+    let mut drop = NetworkWriter::new();
+    drop.write_u16(dropped).write_bool(false);
+    assert!(f.session.on_drop(
+        1,
+        drop.as_bytes(),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        7.85
+    ));
+    assert!(f.session.inventories().unwrap().items(1).is_empty());
+    assert!(f.session.scp3114_disguised(1));
     // Give the disguised SCP-3114 an item, then reveal: it is dropped.
     let serial = {
         let world = &mut f.world;

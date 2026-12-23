@@ -3643,7 +3643,8 @@ impl Session {
         let Some(role) = self.roles.get(&conn).copied() else {
             return true;
         };
-        if !crate::roles::is_human(role.role) || !role.position.iter().all(|v| v.is_finite()) {
+        if !self.can_drop_inventory(conn, role.role) || !role.position.iter().all(|v| v.is_finite())
+        {
             return true;
         }
         // `Inventory.UserCode_CmdDropItem`: an unknown serial or `AllowDropping == false` is
@@ -3794,6 +3795,12 @@ impl Session {
             motion.angular_velocity = inv.drop_torque(item, rand::thread_rng().r#gen());
         }
         Some(motion)
+    }
+
+    fn can_drop_inventory(&self, conn: ConnectionId, role: i8) -> bool {
+        crate::roles::is_human(role)
+            || (role == role::SCP_3114 && self.scp3114_disguised(conn))
+            || (role == role::SCP_953 && !self.scp953_inventory_blocked(conn))
     }
 
     fn blocks_item_search(&self, conn: ConnectionId) -> bool {
@@ -4680,7 +4687,8 @@ impl Session {
         let Some(role) = self.roles.get(&conn) else {
             return true;
         };
-        if !crate::roles::is_human(role.role) || !role.position.iter().all(|v| v.is_finite()) {
+        if !self.can_drop_inventory(conn, role.role) || !role.position.iter().all(|v| v.is_finite())
+        {
             return true;
         }
         if let Some(inv) = &mut self.inventories {
@@ -4743,6 +4751,7 @@ impl Session {
         // `Inventory.UserCode_CmdSelectItem`: `CmdSelectItem` is ignored while
         // `BlockedInteraction.OpenInventory` is active.
         if self.rappelling(conn)
+            || self.scp953_inventory_blocked(conn)
             || self.scp3114_blocks_grab(conn)
             || self.marshmallow_blocks(conn, crate::marshmallow::interaction::OPEN_INVENTORY)
             || self

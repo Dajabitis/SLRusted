@@ -1662,6 +1662,17 @@ impl Inventories {
         self.data.ammo.contains(&item_type)
     }
 
+    /// PB2 Scp953Utils.ValidateItemTypeForPickup. Missing metadata fails closed.
+    pub(crate) fn scp953_can_pickup(&self, item: i32) -> bool {
+        const BLACKLIST: u32 = 16 | 32 | 64; // SpecialWeapon, Scp, Throwable
+        matches!(self.data.rarities.get(&item), Some(0 | 1))
+            && self
+                .data
+                .tiers
+                .get(&item)
+                .is_some_and(|flags| flags & BLACKLIST == 0)
+    }
+
     /// `ItemBase.Category` of an item type, when extracted.
     pub fn item_category(&self, item_type: i32) -> Option<i32> {
         self.data.categories.get(&item_type).copied()
@@ -4265,5 +4276,25 @@ mod tests {
         // The bag overrides the provider with its candy actions.
         assert!(!data.is_usable(101));
         assert!(!data.is_usable(102));
+    }
+}
+
+#[test]
+fn pb2_fox_pickup_requires_known_rarity_and_allowed_flags() {
+    let mut data = ItemData::default();
+    for (id, flags, rarity) in [
+        (1, 8, 0),
+        (2, 8, 1),
+        (3, 8, 2),
+        (4, 16, 0),
+        (5, 32, 1),
+        (6, 64, 0),
+    ] {
+        data.tiers.insert(id, flags);
+        data.rarities.insert(id, rarity);
+    }
+    let inv = Inventories::new(data);
+    for id in 1..=7 {
+        assert_eq!(inv.scp953_can_pickup(id), id <= 2);
     }
 }

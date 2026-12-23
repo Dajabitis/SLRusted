@@ -790,11 +790,18 @@ impl Session {
     /// `Scp953InventoryAbility`: open-inventory/grab blocked while the current
     /// disguise has no inventory (reveal form and SCP disguises).
     pub(super) fn scp953_inventory_blocked(&self, conn: ConnectionId) -> bool {
-        let (Some(p), Some(s)) = (&self.scp953_params, self.scp953.get(&conn)) else {
+        if !self
+            .roles
+            .get(&conn)
+            .is_some_and(|r| r.role == role::SCP_953)
+        {
             return false;
+        }
+        let (Some(p), Some(s)) = (&self.scp953_params, self.scp953.get(&conn)) else {
+            return true;
         };
-        p.disguise(s.disguise)
-            .is_some_and(|d| !scp953::disguise_inventory_enabled(p, d))
+        !p.disguise(s.disguise)
+            .is_some_and(|d| scp953::disguise_inventory_enabled(p, d))
     }
 
     /// Resolves the stolen identity for a disguise application
