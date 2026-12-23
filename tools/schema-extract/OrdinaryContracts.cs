@@ -41,6 +41,7 @@ internal static partial class OrdinaryContracts
         using var game=ModuleDefinition.ReadModule(gstream);using var mirror=ModuleDefinition.ReadModule(mstream);
         using var ustream=new MemoryStream(unityBytes,false);using var unity=ModuleDefinition.ReadModule(ustream);
         var selected=Primitive.Concat(ResourceWriters.Keys).Append(PickupInfo).Append(Segment).Append(Warhead).Append(NullablePosition).Concat(Records).Concat(Messages).Concat(Enums).Concat(Blittable.Keys).ToHashSet(StringComparer.Ordinal);
+        var messageWriters=new Dictionary<string,string>(StringComparer.Ordinal);
         var writerDefs=new Dictionary<string,MethodReference>(StringComparer.Ordinal);
         var writers=new SortedDictionary<string,string>(StringComparer.Ordinal);
         foreach(var mod in new[]{mirror,game})
@@ -50,11 +51,18 @@ internal static partial class OrdinaryContracts
             foreach(var ins in init.Body.Instructions)
             {
                 if(ins.OpCode!=OpCodes.Stsfld||ins.Operand is not FieldReference fld||fld.DeclaringType is not GenericInstanceType gen||
-                   gen.ElementType.FullName!="Mirror.Writer`1"||!selected.Contains(gen.GenericArguments[0].FullName))continue;
+                   gen.ElementType.FullName!="Mirror.Writer`1")continue;
                 string t=gen.GenericArguments[0].FullName;
+                if(!selected.Contains(t) && !MessageTypes.Contains(t))continue;
                 Check(fld.Name=="write" && seen.Add(t) && ins.Previous?.OpCode==OpCodes.Newobj && ins.Previous.Previous?.OpCode==OpCodes.Ldftn,"unrecognized writer registration: "+t);
                 var w=(MethodReference)ins.Previous!.Previous!.Operand;
                 Check(w.Parameters.Count==2 && !w.HasThis && w.ReturnType.FullName=="System.Void" && w.Parameters[0].ParameterType.FullName=="Mirror.NetworkWriter" && w.Parameters[1].ParameterType.FullName==t,"unexpected writer signature: "+t);
+                if(MessageTypes.Contains(t))
+                {
+                    Check(!messageWriters.TryGetValue(t,out var registered) || registered==Key(w),"conflicting message registration: "+t);
+                    messageWriters[t]=Key(w);
+                }
+                if(!selected.Contains(t))continue;
                 var owner=ResourceWriters.TryGetValue(t,out var resource)?resource.Owner:(Primitive.Contains(t)||Blittable.ContainsKey(t))?"Mirror.NetworkWriterExtensions":t switch { PickupInfo=>PickupInfo+"Serializer", Segment=>"Mirror.NetworkWriterExtensions", Warhead=>"AlphaWarheadSyncInfoSerializer", NullablePosition=>"Mirror.NetworkWriterExtensions", ConfigSync+"/AmmoLimit"=>"AmmoLimitSerializer", Flash=>FlashOwner, Radio=>RadioOwner, _=>Generated };
                 Check((t!=Records[0] || w.Name=="WriteAmmoLimit") && (t!=Flash || w.Name=="Serialize") && (t!=Radio || w.Name=="WriteRadioStatusMessage"),"unqualified custom registration: "+t);
                 Check(w.DeclaringType.FullName==owner && (!writers.TryGetValue(t,out var prior)||prior==Key(w)),"conflicting writer: "+t);
@@ -109,6 +117,7 @@ internal static partial class OrdinaryContracts
         var msgs=Messages.Select(n=>{var t=Type(game,n);Check(t.IsValueType && t.Interfaces.Any(i=>i.InterfaceType.FullName=="Mirror.NetworkMessage"),"not a Mirror.NetworkMessage: "+n);
             return new MessageInfo{Name=Clr(n),Assembly=game.Assembly.Name.Name,Id=unchecked((ushort)protocolId(Clr(n))),Writer=writers[n],WriteSteps=generated.GetValueOrDefault(Clr(n))??custom[Clr(n)],Fields=t.Fields.Where(f=>!f.IsStatic).Select(f=>new FieldInfo(f.Name,Clr(f.FieldType.FullName))).ToList()};}).ToList();
         Check(msgs.Select(m=>m.Id).Distinct().Count()==msgs.Count,"scoped message ID collision");
+        var catalog=MessageCatalog(game,mirror,protocolId,messageWriters);
         var dispatch=ResourceDispatch(game,writerDefs);
         var pickups=PickupWriters(game,mirror,writerDefs);
         var conditional=SceneWriters(game,mirror,writerDefs);
@@ -168,7 +177,7 @@ internal static partial class OrdinaryContracts
               && acceptedRpcs.SetEquals(Rpcs),"Rust-consumed door/generator contract missing");
         var report=new { format="slrusted-ordinary-contracts-v1", complete_runtime=false, scope="ordinary-room-cohort-and-selected-messages", build_id=27538155, platform=pin.Platform,
             inputs=new[]{new {name=game.Name,sha256=gsha,mvid=game.Mvid},new{name=mirror.Name,sha256=msha,mvid=mirror.Mvid},new{name=unity.Name,sha256=usha,mvid=unity.Mvid}},
-            resource_writer_dispatch=dispatch, pickup_writer_evidence=pickups, scene_writer_evidence=conditional, ordinary_layouts=layouts, custom_writer_evidence=custom, contracts=new{ messages=msgs, behaviours=beh, writers=writers.ToDictionary(k=>Clr(k.Key),k=>k.Value), generated_writers=generated }};
+            message_catalog=catalog, resource_writer_dispatch=dispatch, pickup_writer_evidence=pickups, scene_writer_evidence=conditional, ordinary_layouts=layouts, custom_writer_evidence=custom, contracts=new{ messages=msgs, behaviours=beh, writers=writers.ToDictionary(k=>Clr(k.Key),k=>k.Value), generated_writers=generated }};
         var json=JsonSerializer.SerializeToUtf8Bytes(report,new JsonSerializerOptions{PropertyNamingPolicy=JsonNamingPolicy.SnakeCaseLower,
             DefaultIgnoreCondition=JsonIgnoreCondition.WhenWritingNull,WriteIndented=true});
         using var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);output.Write(json);

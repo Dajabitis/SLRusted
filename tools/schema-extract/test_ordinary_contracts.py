@@ -41,6 +41,17 @@ def main():
             for i in p["inputs"]:
                 must(i["sha256"].lower() == hashlib.sha256((src / i["name"]).read_bytes()).hexdigest(), "input hash")
             body = p["contracts"]
+            catalog = p["message_catalog"]
+            must(len(catalog) == len({x["id"] for x in catalog}) == 112, "message ID uniqueness")
+            must(sum(x["assembly"] == "Mirror" for x in catalog) == 16, "Mirror message count")
+            by_name = {x["name"]: x for x in catalog}
+            for msg in catalog:
+                value = 23
+                for c in msg["name"]:
+                    value = (31 * value + ord(c)) & 65535
+                must(msg["writer"] and msg["id"] == value and "/" not in msg["name"], "message linkage")
+            for msg in body["messages"]:
+                must(all(msg[k] == by_name[msg["name"]][k] for k in ("writer", "id", "fields")), "qualified catalog join")
             msgs = {v["name"]: v for v in body["messages"]}
             beh = {v["name"]: v for v in body["behaviours"]}
             must(len(msgs) == 9 and len(beh) == 105 and len(body["writers"]) == 54 and len(body["generated_writers"]) == 27, "cardinality")
@@ -96,7 +107,7 @@ def main():
             must(len(dispatch["PlayerRoles.Ragdolls.RagdollData"]) == 9, "ragdoll dispatch")
             must({r["kind"] for r in beh["AdminToys.ShootingTarget"]["remote_calls"]} == {"TargetRpc", "ClientRpc"}, "shooting target routing")
             must("UnityEngine.LightType" in body["generated_writers"], "Unity light type")
-            bodies.append((body, scene, pickups, dispatch, p["custom_writer_evidence"], p["ordinary_layouts"]))
+            bodies.append((body, catalog, scene, pickups, dispatch, p["custom_writer_evidence"], p["ordinary_layouts"]))
             invoke(src, out, 1)
             must(out.read_bytes() == raw, "overwrote prior proof")
             invoke(src, folder / "schema.json", 1)

@@ -64,3 +64,8 @@ Wave 11 adds ragdolls, camera and light toys, shooting targets, hazards and
 the helicopter spawner. Resource dispatch entries are call sites in method
 order, including conditional paths. They are not linear packet definitions.
 TargetRpc routing excludes the connection argument from payload writers.
+
+Wave 12 adds message_catalog, a separate index of 96 game and 16 Mirror message
+types, CLR names, IDs, field declarations and registered writers. The nine entries
+in contracts.messages have additional writer checks. A registration alone does not
+prove the payload layout. Generic definitions and protected channels are out of scope.
