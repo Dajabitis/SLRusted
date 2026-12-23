@@ -1,0 +1,1245 @@
+{
+  "task": "task-70",
+  "deliverable": "stage5-inventory-commands-services-inventory",
+  "title": "Stage 5 — Inventory commands, services, snapshot and handle inventory",
+  "status": "STATIC DESIGN ONLY - NOT IMPLEMENTED - NOT BUILD/TEST VERIFIED",
+  "preparedBy": "commands-revision",
+  "runtimeLabels": {
+    "build": "NOT RUN",
+    "test": "NOT RUN",
+    "runtime": "NOT RUN",
+    "deploy": "NOT RUN"
+  },
+  "scope": {
+    "in": [
+      "inventory, item, firearm-item-state, and pickup command/service surface",
+      "argument and result types",
+      "permissions and sender-kind policy",
+      "typed OperationResult status mapping",
+      "idempotency, revisions, owner-thread and queue rules",
+      "immutable snapshots and durable identities",
+      "mapping to task-65 contracts and lab plugins"
+    ],
+    "out": [
+      "event payload shapes and ordering (task-65)",
+      "native wire and ABI",
+      "runtime implementation",
+      "builds and tests",
+      "new permissions or engine enums",
+      "new lab plugins"
+    ]
+  },
+  "compatibilityRules": [
+    "No existing public member is renamed, removed, or given new semantics by this design.",
+    "Existing Inventory, Item, CustomItemInstance, Pickup, PickupSnapshot, Firearm, FirearmSnapshot, and InventorySnapshot APIs remain usable.",
+    "All new services, commands, request/result records and command names listed as proposed are not existing APIs.",
+    "Existing public names are kept; the new identity ItemRef is adopted from task-65, and no second item identity is introduced.",
+    "The typed result and revision primitives are reused from the existing NextGen runtime; the required SDK packaging change is an open dependency.",
+    "Commands are an administration boundary only; plugin service calls are a trusted-plugin boundary and are not permission-gated."
+  ],
+  "sourcesInspected": [
+    "slforge/SLForge.SDK/Plugin/Commands.cs",
+    "slforge/SLForge.SDK/Plugin/AdminCommands.cs",
+    "slforge/SLForge.SDK/Plugin/Services.cs",
+    "slforge/SLForge.SDK/Plugin/Plugin.cs",
+    "slforge/SLForge.SDK/Plugin/OwnerQueue.cs",
+    "slforge/SLForge.SDK/Plugin/CustomItems.cs",
+    "slforge/SLForge.SDK/Features/Inventory/Inventory.cs",
+    "slforge/SLForge.SDK/Features/Items/Item.cs",
+    "slforge/SLForge.SDK/Features/Items/ItemTypeId.cs",
+    "slforge/SLForge.SDK/Features/Items/InventorySnapshot.cs",
+    "slforge/SLForge.SDK/Features/Items/PublicItems.cs",
+    "slforge/SLForge.SDK/Features/Items/CustomItems.cs",
+    "slforge/SLForge.SDK/Features/Pickups/Pickup.cs",
+    "slforge/SLForge.SDK/Features/Firearms/Firearm.cs",
+    "slforge/SLForge.SDK/Features/Players/Player.cs",
+    "slforge/SLForge.SDK/Features/Players/PlayerSnapshot.cs",
+    "slforge/SLForge.SDK/Events/Player/PlayerEvents.cs",
+    "slforge/SLForge.SDK/SLForge.SDK.csproj",
+    "slforge/nextgen/SLForge.NextGen.Runtime/Results/*",
+    "slforge/nextgen/SLForge.NextGen.Runtime/Commands/*",
+    "slforge/nextgen/SLForge.NextGen.Runtime/Revisions/*",
+    "slforge/nextgen/SLForge.NextGen.Runtime/Threading/OwnerThreadAdmission.cs",
+    "docs/lab/API-COVERAGE.md",
+    "slforge/lab/README.md",
+    "slforge/lab/plugins/CustomItems/CustomItems.cs",
+    "slforge/lab/plugins/AdminTools/AdminTools.cs",
+    "slforge/lab/plugins/WorldController/WorldController.cs",
+    "docs/nextgen/STAGE5-PLAN.md",
+    "docs/nextgen/stage5/INVENTORY-PAYLOAD-PROPOSALS.md",
+    "docs/nextgen/stage5/inventory-payload-proposals.json",
+    "slforge/nextgen/contracts/source/target-catalog.json"
+  ],
+  "currentSurface": {
+    "status": "exists now - STATIC VERIFIED",
+    "commandLayer": {
+      "senders": {
+        "serverConsole": 0,
+        "remoteAdmin": 1,
+        "query": 2,
+        "clientConsole": 3
+      },
+      "registration": {
+        "register": "immediate string-returning handler",
+        "registerQueued": "owner-queued handler; command dispatch returns an admission acknowledgement",
+        "registerPublic": "ungated on every sender surface including client console",
+        "registerPublicQueued": "ungated queued registration",
+        "registerAdmin": "typed AdminPermission gate",
+        "registerQueuedAdmin": "typed AdminPermission gate and owner-queued handler"
+      },
+      "permissionGate": "Checks the required permission on every command surface. It is not restricted by sender kind after the permission passes.",
+      "resultChannel": "Inline handlers return string only. Queued handlers acknowledge admission only. No typed execution result channel exists.",
+      "nameRules": "Single token at most 64 characters, no whitespace or control characters, cannot start with / ! @ $, no duplicate within a plugin, first-loaded plugin claim wins, built-ins win.",
+      "dedicatedInventoryCommandFamily": "None exists; current inventory-related commands are lab plugin commands such as lab-item-spawn."
+    },
+    "inventoryMethods": {
+      "type": "Inventory (live handle-backed view; no owner property)",
+      "members": [
+        "Items",
+        "Snapshots",
+        "Capture",
+        "Ammo",
+        "CurrentSerial",
+        "CurrentItem",
+        "TryGetCurrentItem",
+        "TryGetCurrentFirearm",
+        "HasItem",
+        "TryGetItem",
+        "GetItem",
+        "TryGive",
+        "Add",
+        "Give",
+        "TryGiveAmmo",
+        "GiveAmmo",
+        "TryGetAmmo",
+        "GetAmmo",
+        "TrySetAmmo",
+        "SetAmmo",
+        "TrySelect",
+        "Select",
+        "TryRemoveFirst",
+        "RemoveFirst",
+        "TryDrop",
+        "Drop",
+        "TryClear",
+        "Clear",
+        "TryGetFirearm",
+        "GetFirearm"
+      ],
+      "returnStyle": "bool or live handle; exceptions on invalid arguments/unavailable entities",
+      "revisionSupport": "none",
+      "typedFailureSupport": "none",
+      "commandIdSupport": "none",
+      "exactItemRemove": "not present; only RemoveFirst(type)"
+    },
+    "snapshotsAndHandles": [
+      {
+        "name": "InventorySnapshot",
+        "kind": "immutable read-only collection of InventorySlot(Item Item, ItemTypeId Type)",
+        "gap": "contains live Item handles; no revision"
+      },
+      {
+        "name": "Item",
+        "kind": "live handle-backed value with owner, serial, generation, type",
+        "gap": "not durable across owner phases/generations"
+      },
+      {
+        "name": "PickupSnapshot",
+        "kind": "immutable value snapshot",
+        "fields": [
+          "EntityHandle Handle",
+          "ItemTypeId Type",
+          "ushort Serial",
+          "Vector3 Position",
+          "Quaternion Rotation",
+          "bool IsLocked",
+          "ushort? SavedAmmo"
+        ],
+        "gap": "no revision; serial is not the identity"
+      },
+      {
+        "name": "Pickup",
+        "kind": "live handle-backed view",
+        "gap": "valid only in its generation"
+      },
+      {
+        "name": "PlayerIncarnationIdentity",
+        "kind": "durable value identity",
+        "fields": [
+          "int ConnectionId",
+          "uint NetId",
+          "int PlayerId",
+          "ulong Incarnation"
+        ],
+        "use": "durable player target; resolves in owner context"
+      },
+      {
+        "name": "Player",
+        "kind": "live handle-backed view",
+        "gap": "not durable"
+      },
+      {
+        "name": "PlayerSnapshot",
+        "kind": "immutable value snapshot with PlayerIdentity Identity and float Health",
+        "gap": "not an inventory snapshot"
+      },
+      {
+        "name": "FirearmSnapshot",
+        "kind": "immutable value snapshot",
+        "fields": [
+          "ushort Serial",
+          "ItemTypeId Type",
+          "int MagazineAmmo",
+          "int ChamberedAmmo",
+          "bool IsCocked",
+          "bool IsBusy",
+          "bool IsEquipped",
+          "bool IsPersonal",
+          "uint AttachmentCode"
+        ],
+        "gap": "no owner/generation identity; pair with ItemRef"
+      },
+      {
+        "name": "Firearm",
+        "kind": "live view over an Item",
+        "gap": "TrySetAmmo and TrySetAttachments have host/held-item restrictions; raw uint code"
+      },
+      {
+        "name": "ItemTypeId",
+        "kind": "enum value table -1..69 plus possible unknown values",
+        "gap": "closed table in SDK; host must validate unknown values"
+      },
+      {
+        "name": "CustomItemInstance",
+        "kind": "live custom item handle with serial and generation; state get/set",
+        "gap": "no public reconstruction from serial+generation; state writes do not enforce caller ownership"
+      },
+      {
+        "name": "CustomItemType",
+        "kind": "live registration handle with id, appearance, generation and Unregister",
+        "gap": "owned by one plugin generation"
+      },
+      {
+        "name": "ItemRef",
+        "kind": "proposed durable item identity from task-65",
+        "fields": [
+          "PlayerIncarnationIdentity Owner",
+          "ushort Serial",
+          "ulong Generation",
+          "ItemTypeId Type"
+        ],
+        "status": "PROPOSED; not frozen pending A2 WP-0 ADR"
+      }
+    ],
+    "customItems": {
+      "registration": "IPluginCustomItems.Register(id, appearance); id is a single token up to 128 bytes; owner id stamped by host; registration on owner work after first drain; duplicate throws; removed on unload",
+      "grant": "IPluginCustomItems / CustomItems.TrySpawnToPlayer and Inventory.Add<T>(state)",
+      "state": "CustomItemInstance.TrySetState/SetState; validates at most 16384 UTF-8 bytes and no NUL as documented; no caller ownership check at the public instance method",
+      "useCallback": "CustomItem.OnUsed / ItemUsedEvent",
+      "noTypedRevisionSurface": true
+    },
+    "reusedNextGenPrimitives": {
+      "status": "exist in runtime; not currently referenced by public SDK",
+      "operationStatuses": [
+        "Applied",
+        "Rejected",
+        "Cancelled",
+        "Stale",
+        "RevisionMismatch",
+        "Expired",
+        "ValidationFailed",
+        "Unsupported",
+        "NotFound",
+        "Duplicate",
+        "CallbackDepthExceeded"
+      ],
+      "errorCodes": [
+        "None",
+        "EntityNotFound",
+        "StaleEntity",
+        "RevisionMismatch",
+        "ValidationFailed",
+        "InvalidCommand",
+        "MissingRevision",
+        "Cancelled",
+        "Rejected",
+        "Expired",
+        "Unsupported",
+        "AlreadyProcessed",
+        "EntityMismatch",
+        "GenerationMismatch",
+        "RoundMismatch",
+        "HandlerFault",
+        "Disposed",
+        "RevisionOverflow",
+        "CallbackDepthExceeded",
+        "OwnerThreadViolation"
+      ],
+      "commandProcessor": {
+        "idempotencyKey": "(GenerationId, CommandId) per processor",
+        "cache": "bounded LRU, default 1024",
+        "replay": "returns the cached original result; does not convert to OperationStatus.Duplicate",
+        "offOwner": "Rejected with OwnerThreadViolation, not cached",
+        "handlerException": "Rejected with HandlerFault, cached",
+        "threadSafety": "not thread-safe"
+      },
+      "revisionPrecondition": "None or Exact(Revision); check and commit must be one owner-thread step"
+    },
+    "ownerThread": {
+      "rule": "Live reads and writes require the host owner-command context and run on the owner thread.",
+      "queue": "Per-plugin/generation owner queue; bounded capacity 64; queued handlers run on the owner thread; pending callbacks are stopped/cancelled on unload.",
+      "publicHelpers": [
+        "RunOnServerAsync",
+        "TryPostToOwner",
+        "RunOnce",
+        "RunEvery"
+      ],
+      "generationLifetime": "A plugin generation's registrations and pending work do not survive unload/reload.",
+      "stackedRules": [
+        "No await/yield or plugin callback between precondition check and commit.",
+        "A queued action re-resolves durable targets and never carries a live handle.",
+        "Stopped or full queue admission is not an executed mutation."
+      ]
+    }
+  },
+  "gaps": [
+    {
+      "id": "G-01",
+      "gap": "No typed inventory outcomes; bool/throw only.",
+      "handling": "Proposed IInventoryOperations with OperationResult."
+    },
+    {
+      "id": "G-02",
+      "gap": "No operation identity or idempotency for inventory mutations.",
+      "handling": "Proposed CommandId on every mutation request, host-bound envelope and processor."
+    },
+    {
+      "id": "G-03",
+      "gap": "No inventory revision on any inventory surface.",
+      "handling": "Proposed revisioned InventoryState and exact preconditions."
+    },
+    {
+      "id": "G-04",
+      "gap": "Inventory.Capture has no revision; cannot form a safe precondition.",
+      "handling": "Proposed ReadInventory returning InventoryState."
+    },
+    {
+      "id": "G-05",
+      "gap": "Only live handles or task-65's proposed ItemRef exist for item targets.",
+      "handling": "Adopt ItemRef; never queue live Item."
+    },
+    {
+      "id": "G-06",
+      "gap": "Serial-only and type/order-based item targeting is ambiguous under serial reuse.",
+      "handling": "All new item operations target ItemRef (owner, serial, generation, type)."
+    },
+    {
+      "id": "G-07",
+      "gap": "No exact-item remove; only RemoveFirst(type).",
+      "handling": "Proposed RemoveItem(ItemRef)."
+    },
+    {
+      "id": "G-08",
+      "gap": "Inventory.Add<T>(state) is an untyped synchronous helper with no revision/idempotency.",
+      "handling": "Proposed GiveCustomItem and SetCustomItemState."
+    },
+    {
+      "id": "G-09",
+      "gap": "No typed grant result carrying a durable item identity.",
+      "handling": "Proposed InventoryChangeResult carrying ItemRef and post-state."
+    },
+    {
+      "id": "G-10",
+      "gap": "Plugin sync inventory access is an undocumented trusted boundary.",
+      "handling": "Documented as intentional; no new plugin permission gate."
+    },
+    {
+      "id": "G-11",
+      "gap": "Permission gate alone permits a client-console sender holding an admin permission.",
+      "handling": "Proposed command bridge sender-kind allowlist: ServerConsole and RemoteAdmin only."
+    },
+    {
+      "id": "G-12",
+      "gap": "No typed command result/reply channel; queued commands only acknowledge admission.",
+      "handling": "No read command proposed; service-only reads; records limitation."
+    },
+    {
+      "id": "G-13",
+      "gap": "Custom item state writes have no caller-generation ownership check.",
+      "handling": "New service restricts state and non-empty initial state to the custom type's owning plugin generation."
+    },
+    {
+      "id": "G-14",
+      "gap": "Plugins cannot read a public current generation id; cannot construct a CommandEnvelope.",
+      "handling": "Host stamps generation and round; public request carries only CommandId."
+    },
+    {
+      "id": "G-15",
+      "gap": "SLForge.SDK has no reference to NextGen result/revision primitives.",
+      "handling": "Open packaging dependency; not solved by this design."
+    },
+    {
+      "id": "G-16",
+      "gap": "Idempotency is LRU-bounded in memory; evicted replay executes again.",
+      "handling": "Inventory mutations rely on exact revision; pickup evicted replay limitation is recorded."
+    },
+    {
+      "id": "G-17",
+      "gap": "Pickups have no revision domain.",
+      "handling": "Recorded; no compare-and-swap for pickups."
+    },
+    {
+      "id": "G-18",
+      "gap": "No lab exercises the typed surface.",
+      "handling": "Mapping only; lab extension required for acceptance."
+    },
+    {
+      "id": "G-19",
+      "gap": "AttachmentIdentifier has no frozen shape.",
+      "handling": "Use the existing raw uint requested/actual code for this surface; events retain their unresolved type."
+    },
+    {
+      "id": "G-20",
+      "gap": "ItemRef is not frozen.",
+      "handling": "Named dependency on A2 WP-0 ADR; no competing shape."
+    },
+    {
+      "id": "G-21",
+      "gap": "No async command reply channel.",
+      "handling": "ReadInventory remains service-only."
+    },
+    {
+      "id": "G-22",
+      "gap": "No multi-target atomic batch.",
+      "handling": "One command is one operation and one revision; no batch promise."
+    }
+  ],
+  "proposed": {
+    "status": "PROPOSED - none implemented",
+    "capability": {
+      "member": "IModuleContext.InventoryOperations",
+      "type": "SLForge.SDK.Features.Items.IInventoryOperations?",
+      "default": "null",
+      "compatibility": "additive default interface member; existing implementers keep compiling; plugin probes null",
+      "notIn": "IServiceAccess - not replaceable by plugin registration"
+    },
+    "service": {
+      "name": "IInventoryOperations",
+      "namespace": "SLForge.SDK.Features.Items",
+      "ownerThreadOnly": true,
+      "methods": [
+        "ReadInventory(PlayerIncarnationIdentity owner)",
+        "GiveItem(GiveItemRequest request)",
+        "GiveCustomItem(GiveCustomItemRequest request)",
+        "GiveAmmo(GiveAmmoRequest request)",
+        "SetAmmo(SetAmmoRequest request)",
+        "RemoveItem(RemoveItemRequest request)",
+        "ClearInventory(ClearInventoryRequest request)",
+        "DropItem(DropItemRequest request)",
+        "SelectItem(SelectItemRequest request)",
+        "SetCustomItemState(SetCustomItemStateRequest request)",
+        "SetFirearmAmmo(SetFirearmAmmoRequest request)",
+        "SetFirearmAttachments(SetFirearmAttachmentsRequest request)",
+        "SpawnPickup(SpawnPickupRequest request)",
+        "DestroyPickup(DestroyPickupRequest request)"
+      ]
+    },
+    "requests": [
+      {
+        "name": "GiveItemRequest",
+        "fields": [
+          "string CommandId",
+          "RevisionPrecondition ExpectedInventoryRevision",
+          "PlayerIncarnationIdentity Owner",
+          "ItemTypeId Type"
+        ]
+      },
+      {
+        "name": "GiveCustomItemRequest",
+        "fields": [
+          "string CommandId",
+          "RevisionPrecondition ExpectedInventoryRevision",
+          "PlayerIncarnationIdentity Owner",
+          "string TypeId",
+          "string InitialState"
+        ],
+        "rule": "Non-empty InitialState only for the custom type's owning plugin generation."
+      },
+      {
+        "name": "GiveAmmoRequest",
+        "fields": [
+          "string CommandId",
+          "RevisionPrecondition ExpectedInventoryRevision",
+          "PlayerIncarnationIdentity Owner",
+          "ItemTypeId AmmoType",
+          "ushort Amount"
+        ],
+        "rule": "Amount must be greater than 0."
+      },
+      {
+        "name": "SetAmmoRequest",
+        "fields": [
+          "string CommandId",
+          "RevisionPrecondition ExpectedInventoryRevision",
+          "PlayerIncarnationIdentity Owner",
+          "ItemTypeId AmmoType",
+          "ushort Amount"
+        ],
+        "rule": "Zero allowed."
+      },
+      {
+        "name": "RemoveItemRequest",
+        "fields": [
+          "string CommandId",
+          "RevisionPrecondition ExpectedInventoryRevision",
+          "ItemRef Item"
+        ]
+      },
+      {
+        "name": "ClearInventoryRequest",
+        "fields": [
+          "string CommandId",
+          "RevisionPrecondition ExpectedInventoryRevision",
+          "PlayerIncarnationIdentity Owner"
+        ]
+      },
+      {
+        "name": "DropItemRequest",
+        "fields": [
+          "string CommandId",
+          "RevisionPrecondition ExpectedInventoryRevision",
+          "ItemRef Item"
+        ]
+      },
+      {
+        "name": "SelectItemRequest",
+        "fields": [
+          "string CommandId",
+          "RevisionPrecondition ExpectedInventoryRevision",
+          "ItemRef Item"
+        ],
+        "rule": "No serial-0 holster operation; that stays on the existing API."
+      },
+      {
+        "name": "SetCustomItemStateRequest",
+        "fields": [
+          "string CommandId",
+          "RevisionPrecondition ExpectedInventoryRevision",
+          "ItemRef Item",
+          "string State"
+        ],
+        "rule": "No NUL; at most 16384 UTF-8 bytes; owning generation only."
+      },
+      {
+        "name": "SetFirearmAmmoRequest",
+        "fields": [
+          "string CommandId",
+          "RevisionPrecondition ExpectedInventoryRevision",
+          "ItemRef Item",
+          "int Rounds"
+        ]
+      },
+      {
+        "name": "SetFirearmAttachmentsRequest",
+        "fields": [
+          "string CommandId",
+          "RevisionPrecondition ExpectedInventoryRevision",
+          "ItemRef Item",
+          "uint RequestedAttachmentCode"
+        ]
+      },
+      {
+        "name": "SpawnPickupRequest",
+        "fields": [
+          "string CommandId",
+          "ItemTypeId Type",
+          "Vector3 Position",
+          "Quaternion Rotation"
+        ],
+        "rule": "No inventory revision precondition."
+      },
+      {
+        "name": "DestroyPickupRequest",
+        "fields": [
+          "string CommandId",
+          "EntityHandle Pickup"
+        ],
+        "rule": "No inventory revision precondition."
+      }
+    ],
+    "results": [
+      {
+        "name": "OperationResult<T>",
+        "status": "reused existing runtime type; not exposed through the public SDK today"
+      },
+      {
+        "name": "InventoryState",
+        "fields": [
+          "PlayerIncarnationIdentity Owner",
+          "Revision Revision",
+          "IReadOnlyList<ItemRef> Items",
+          "IReadOnlyList<AmmoEntry> Ammo",
+          "ItemRef? CurrentItem"
+        ],
+        "properties": [
+          "defensive immutable copy",
+          "no live handles",
+          "revision is post-commit on success"
+        ]
+      },
+      {
+        "name": "InventoryChangeResult",
+        "fields": [
+          "InventoryState Inventory",
+          "ItemRef? AffectedItem"
+        ]
+      },
+      {
+        "name": "FirearmAttachmentChangeResult",
+        "fields": [
+          "InventoryState Inventory",
+          "ItemRef Item",
+          "uint RequestedAttachmentCode",
+          "uint ActualAttachmentCode"
+        ]
+      }
+    ],
+    "pickupResult": {
+      "type": "PickupSnapshot",
+      "status": "existing value type reused",
+      "caveat": "spawn may report serial 0 until the host lists/refreshes it; handle is identity"
+    },
+    "operationSemantics": [
+      {
+        "name": "ReadInventory",
+        "effect": "One owner-step capture of revision, item refs, reserve ammo and current item; no mutation."
+      },
+      {
+        "name": "GiveItem",
+        "effect": "Grant one stock item; return insertion ItemRef; bump revision once."
+      },
+      {
+        "name": "GiveCustomItem",
+        "effect": "Grant one registered custom item with optional owning-plugin initial state; return serial+generation; bump once."
+      },
+      {
+        "name": "GiveAmmo",
+        "effect": "Add reserve ammo; bump once."
+      },
+      {
+        "name": "SetAmmo",
+        "effect": "Set exact reserve ammo including zero; bump once."
+      },
+      {
+        "name": "RemoveItem",
+        "effect": "Remove exactly the ItemRef target; bump once."
+      },
+      {
+        "name": "ClearInventory",
+        "effect": "Clear all held items in one committed operation; bump once."
+      },
+      {
+        "name": "DropItem",
+        "effect": "Drop exact target through existing drop path; bump once only on success."
+      },
+      {
+        "name": "SelectItem",
+        "effect": "Select exact target through host rules; bump once."
+      },
+      {
+        "name": "SetCustomItemState",
+        "effect": "Set exact custom item state under owning-generation policy; bump once."
+      },
+      {
+        "name": "SetFirearmAmmo",
+        "effect": "Set magazine rounds on exact applicable idle held firearm; bump once."
+      },
+      {
+        "name": "SetFirearmAttachments",
+        "effect": "Apply raw requested attachment code; return requested and actual; bump once."
+      },
+      {
+        "name": "SpawnPickup",
+        "effect": "Spawn one pickup and return PickupSnapshot; no inventory revision change."
+      },
+      {
+        "name": "DestroyPickup",
+        "effect": "Destroy exact generational pickup and return last snapshot; no inventory revision change."
+      }
+    ],
+    "commands": [
+      {
+        "name": "slforge-inv-give",
+        "args": [
+          "<player>",
+          "<item>"
+        ],
+        "permission": "AdminPermission.GivingItems",
+        "service": "GiveItem",
+        "allowedSenders": [
+          "ServerConsole",
+          "RemoteAdmin"
+        ],
+        "status": "PROPOSED"
+      },
+      {
+        "name": "slforge-inv-give-custom",
+        "args": [
+          "<player>",
+          "<custom-type-id>"
+        ],
+        "permission": "AdminPermission.GivingItems",
+        "service": "GiveCustomItem",
+        "allowedSenders": [
+          "ServerConsole",
+          "RemoteAdmin"
+        ],
+        "status": "PROPOSED",
+        "rule": "Empty initial state only; no state argument."
+      },
+      {
+        "name": "slforge-inv-give-ammo",
+        "args": [
+          "<player>",
+          "<ammo>",
+          "<amount>"
+        ],
+        "permission": "AdminPermission.GivingItems",
+        "service": "GiveAmmo",
+        "allowedSenders": [
+          "ServerConsole",
+          "RemoteAdmin"
+        ],
+        "status": "PROPOSED"
+      },
+      {
+        "name": "slforge-inv-set-ammo",
+        "args": [
+          "<player>",
+          "<ammo>",
+          "<amount>"
+        ],
+        "permission": "AdminPermission.GivingItems",
+        "service": "SetAmmo",
+        "allowedSenders": [
+          "ServerConsole",
+          "RemoteAdmin"
+        ],
+        "status": "PROPOSED"
+      },
+      {
+        "name": "slforge-inv-remove",
+        "args": [
+          "<player>",
+          "<serial>"
+        ],
+        "permission": "AdminPermission.PlayersManagement",
+        "service": "RemoveItem",
+        "allowedSenders": [
+          "ServerConsole",
+          "RemoteAdmin"
+        ],
+        "status": "PROPOSED",
+        "rule": "Bridge resolves exact ItemRef at owner execution."
+      },
+      {
+        "name": "slforge-inv-clear",
+        "args": [
+          "<player>"
+        ],
+        "permission": "AdminPermission.PlayersManagement",
+        "service": "ClearInventory",
+        "allowedSenders": [
+          "ServerConsole",
+          "RemoteAdmin"
+        ],
+        "status": "PROPOSED"
+      },
+      {
+        "name": "slforge-inv-drop",
+        "args": [
+          "<player>",
+          "<serial>"
+        ],
+        "permission": "AdminPermission.PlayersManagement",
+        "service": "DropItem",
+        "allowedSenders": [
+          "ServerConsole",
+          "RemoteAdmin"
+        ],
+        "status": "PROPOSED",
+        "rule": "Bridge resolves exact ItemRef at owner execution."
+      },
+      {
+        "name": "slforge-inv-select",
+        "args": [
+          "<player>",
+          "<serial>"
+        ],
+        "permission": "AdminPermission.PlayersManagement",
+        "service": "SelectItem",
+        "allowedSenders": [
+          "ServerConsole",
+          "RemoteAdmin"
+        ],
+        "status": "PROPOSED",
+        "rule": "Bridge resolves exact ItemRef at owner execution."
+      },
+      {
+        "name": "slforge-inv-set-firearm-ammo",
+        "args": [
+          "<player>",
+          "<serial>",
+          "<rounds>"
+        ],
+        "permission": "AdminPermission.GivingItems",
+        "service": "SetFirearmAmmo",
+        "allowedSenders": [
+          "ServerConsole",
+          "RemoteAdmin"
+        ],
+        "status": "PROPOSED",
+        "rule": "Bridge resolves exact ItemRef at owner execution."
+      },
+      {
+        "name": "slforge-inv-set-attachments",
+        "args": [
+          "<player>",
+          "<serial>",
+          "<code>"
+        ],
+        "permission": "AdminPermission.GivingItems",
+        "service": "SetFirearmAttachments",
+        "allowedSenders": [
+          "ServerConsole",
+          "RemoteAdmin"
+        ],
+        "status": "PROPOSED",
+        "rule": "Bridge resolves exact ItemRef at owner execution."
+      }
+    ],
+    "deliberateOmissions": [
+      {
+        "surface": "ReadInventory admin command",
+        "reason": "No typed/async command reply channel; queued commands only acknowledge admission."
+      },
+      {
+        "surface": "SetCustomItemState command",
+        "reason": "Custom state writes are restricted to the custom type's owning plugin generation."
+      },
+      {
+        "surface": "Pickup spawn/destroy commands",
+        "reason": "Pickup operations remain plugin/service operations; no new world object chat commands."
+      },
+      {
+        "surface": "Non-empty custom initial state argument on a command",
+        "reason": "Prevents command-level bypass of the owning-plugin invariant."
+      },
+      {
+        "surface": "Holster selection through SelectItem",
+        "reason": "Existing serial-0 holster semantics remain on the existing API."
+      }
+    ]
+  },
+  "identities": {
+    "itemRef": {
+      "status": "PROPOSED; adopted from task-65; A2 WP-0 ADR pending",
+      "shape": "readonly record struct ItemRef(PlayerIncarnationIdentity Owner, ushort Serial, ulong Generation, ItemTypeId Type)",
+      "use": "all item-target requests and InventoryState items",
+      "rules": [
+        "No live handles inside",
+        "Owner and insertion generation are part of identity",
+        "Constructing it grants no authority; resolve on owner at execution"
+      ]
+    },
+    "durableTargets": [
+      "ItemRef",
+      "PlayerIncarnationIdentity",
+      "EntityHandle (pickup)",
+      "ItemTypeId (value argument)"
+    ],
+    "liveOnlyTargets": [
+      "Item",
+      "Inventory",
+      "Player",
+      "Pickup",
+      "Firearm",
+      "CustomItemInstance",
+      "CustomItemType"
+    ],
+    "snapshotEvidenceRule": "A value snapshot proves a past observation, not current existence or authority.",
+    "crossGenerationRule": "Operations re-resolve values; retired values fail typed. No live handle is queued or cached.",
+    "attachmentCode": {
+      "status": "existing raw uint code retained for this surface",
+      "request": "uint RequestedAttachmentCode",
+      "result": [
+        "uint RequestedAttachmentCode",
+        "uint ActualAttachmentCode"
+      ],
+      "attachmentIdentifier": "Not used here; task-65 shape unresolved."
+    }
+  },
+  "statusMapping": [
+    {
+      "status": "Applied",
+      "when": "successful read, commit, or pickup spawn/destroy",
+      "effect": "described effect; one revision bump for inventory mutations",
+      "cached": "handler success cached by processor"
+    },
+    {
+      "status": "Rejected",
+      "when": "well-formed request refused by host/game rule; off-owner runtime rejection",
+      "error": "Rejected; OwnerThreadViolation for off-owner",
+      "effect": "none",
+      "cached": "handler rejection cached; off-owner pre-handler rejection not cached"
+    },
+    {
+      "status": "Stale",
+      "when": "player incarnation no longer resolves, item generation mismatch/serial reuse, pickup handle gone",
+      "error": "StaleEntity",
+      "effect": "none"
+    },
+    {
+      "status": "RevisionMismatch",
+      "when": "live inventory revision differs from exact expected revision",
+      "error": "RevisionMismatch with expected/actual revision details",
+      "effect": "none"
+    },
+    {
+      "status": "Expired",
+      "when": "bound generation or round differs at execution; inactive caller generation",
+      "error": "GenerationMismatch or RoundMismatch",
+      "effect": "none"
+    },
+    {
+      "status": "ValidationFailed",
+      "when": "malformed command id, missing exact revision, invalid state/amount/category/handle, envelope failure, unknown custom type (NotFound where strict)",
+      "error": "InvalidCommand, MissingRevision, ValidationFailed, NotFound",
+      "effect": "none"
+    },
+    {
+      "status": "Unsupported",
+      "when": "operation/capability is not available for the host, item, or target",
+      "error": "Unsupported",
+      "effect": "none"
+    },
+    {
+      "status": "NotFound",
+      "when": "unknown custom type id or non-resolving item serial with no matching item",
+      "error": "EntityNotFound",
+      "effect": "none"
+    },
+    {
+      "status": "Cancelled",
+      "when": "reserved only; no pre-commit cancellation hook is added by this surface",
+      "error": "Cancelled",
+      "effect": "none",
+      "emittedByThisDesign": false
+    },
+    {
+      "status": "Duplicate",
+      "when": "not emitted by CommandProcessor replay; replay returns the cached original result",
+      "emittedByThisDesign": false
+    },
+    {
+      "status": "CallbackDepthExceeded",
+      "when": "not produced by this surface; no synchronous plugin callbacks in the commit",
+      "emittedByThisDesign": false
+    }
+  ],
+  "resolutionRules": [
+    "Player target: invalid/default is ValidationFailed; captured identity that no longer resolves is Stale/StaleEntity.",
+    "Item target: missing serial is NotFound; serial present with different generation/owner is Stale; never fall back to first item of a type.",
+    "Pickup target: gone handle is Stale; default handle is ValidationFailed.",
+    "Custom type: unknown/retired on grant is NotFound; state write by a non-owning generation is Rejected with Rejected and must not mutate.",
+    "RevisionMismatch is not Stale; both are distinct.",
+    "Expected handler exceptions escape to CommandProcessor and become Rejected/HandlerFault; do not disguise as rule rejection. Such results are cached and the contract is at-most-once, not retry-safe under the same id."
+  ],
+  "permissionMatrix": [
+    {
+      "sender": "ServerConsole",
+      "result": "Allowed with an explicit target; all-bits console permission mask. No implicit player."
+    },
+    {
+      "sender": "RemoteAdmin",
+      "result": "Allowed only with required permission and an explicit target; never defaults to sender."
+    },
+    {
+      "sender": "ClientConsole",
+      "result": "Denied by the inventory bridge even if the player holds the permission."
+    },
+    {
+      "sender": "Query",
+      "result": "Denied by the inventory bridge."
+    }
+  ],
+  "ownerThreadAndQueue": {
+    "service": "No auto-queue; callers must use TryPostToOwner/RunOnServerAsync or a queued command. Off-owner returns Rejected/OwnerThreadViolation.",
+    "commandBridge": "Uses queued handler; captures raw arguments only; resolves target and revision at owner execution.",
+    "checkOrder": [
+      "Caller generation active, otherwise Expired/GenerationMismatch",
+      "Basic request validation before handler/cache",
+      "Existing processor checks owner thread, envelope, generation, round, and cache",
+      "On cache miss: resolve player/item/pickup/custom ownership, verify revision and host rules, mutate atomically, capture immutable result, bump once, cache",
+      "Return typed result"
+    ],
+    "atomicity": "No await/yield/plugin callback between check and commit.",
+    "queueFailure": "Full/stopped queue is an admission failure, not an executed mutation.",
+    "unload": "Pending callbacks are dropped; no deferred execution under a later generation."
+  },
+  "revisionsAndIdempotency": {
+    "revisionDomain": "per player incarnation's inventory, initial Revision.Initial (0)",
+    "bump": "exactly once per committed player-inventory mutation; no bump on failure; reads and pickup operations do not change it",
+    "requiredPrecondition": "RevisionPrecondition.Exact for every player-inventory mutation; None -> ValidationFailed/MissingRevision",
+    "successRevision": "post-state revision is in InventoryState; no payload on failure",
+    "retry": "No implicit service retry. Re-read and use a new command id with the new revision.",
+    "hostBinding": "GenerationId and RoundEpoch come from the host because plugins have no public accessor.",
+    "idempotencyScope": "(operation, generation, commandId) via per-operation processors",
+    "cache": "bounded in-memory LRU (default 1024 per processor), generation-scoped, not durable",
+    "replay": "Cached original result returned including failures/faults; payload equality is not revalidated.",
+    "evictedReplay": "New execution. Inventory mutations are protected by exact revision; pickup spawn/destroy are not revision-guarded and can duplicate or differ.",
+    "faultRule": "Cached HandlerFault must not be retried under the same id without reconciliation."
+  },
+  "dependencies": [
+    {
+      "id": "D-01",
+      "item": "Freeze ItemRef shape and placement (task-65; A2 WP-0 ADR).",
+      "effect": "All request/result types depend on it."
+    },
+    {
+      "id": "D-02",
+      "item": "Decide SDK exposure of existing OperationResult/OperationStatus/OperationError/ErrorCode/Revision/RevisionPrecondition.",
+      "effect": "Preferred: one shared primitives dependency, not duplicated types."
+    },
+    {
+      "id": "D-03",
+      "item": "Validate unknown raw ItemTypeId values at host boundary.",
+      "effect": "No new enum member table is added."
+    },
+    {
+      "id": "D-04",
+      "item": "Host must provide custom-type owning-generation association for the new ownership check.",
+      "effect": "Caller cannot claim ownership."
+    },
+    {
+      "id": "D-05",
+      "item": "Decide pickup durable idempotency or explicitly accept evicted-replay limitation.",
+      "effect": "Exactly-once cannot be claimed for pickup spawn/destroy otherwise."
+    },
+    {
+      "id": "D-06",
+      "item": "Decide async command reply or accept service-only ReadInventory.",
+      "effect": "No admin read command is proposed."
+    },
+    {
+      "id": "D-07",
+      "item": "Keep raw uint attachment code until AttachmentIdentifier research is frozen.",
+      "effect": "No attachment identity shape is invented here."
+    }
+  ],
+  "contractMap": [
+    {
+      "surface": "ReadInventory",
+      "relatedContracts": [],
+      "note": "No event; supplies revision."
+    },
+    {
+      "surface": "GiveItem",
+      "relatedContracts": [
+        "SLF3.INVENTORY.ITEM_SPAWN.PRE",
+        "SLF3.INVENTORY.ITEM_SPAWN.POST",
+        "SLF3.INVENTORY.ADD_ITEM.POST"
+      ],
+      "note": "Related if the host grant route raises them; not an emission guarantee."
+    },
+    {
+      "surface": "GiveCustomItem",
+      "relatedContracts": [
+        "SLF3.INVENTORY.ITEM_SPAWN.PRE",
+        "SLF3.INVENTORY.ITEM_SPAWN.POST",
+        "SLF3.INVENTORY.ADD_ITEM.POST"
+      ],
+      "note": "Custom state also observable through later item-use events if used."
+    },
+    {
+      "surface": "GiveAmmo",
+      "relatedContracts": [
+        "SLF3.INVENTORY.AMMO_CHANGE.PRE",
+        "SLF3.INVENTORY.AMMO_PICK_UP.PRE",
+        "SLF3.INVENTORY.AMMO_PICK_UP.POST",
+        "SLF3.INVENTORY.RELOAD_WEAPON.PRE",
+        "SLF3.INVENTORY.RELOAD_WEAPON.POST"
+      ],
+      "note": "No dedicated reserve-ammo grant contract; prepares state for gameplay transitions."
+    },
+    {
+      "surface": "SetAmmo",
+      "relatedContracts": [
+        "SLF3.INVENTORY.AMMO_CHANGE.PRE",
+        "SLF3.INVENTORY.RELOAD_WEAPON.PRE",
+        "SLF3.INVENTORY.RELOAD_WEAPON.POST",
+        "SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE"
+      ],
+      "note": "Related state; not an emission guarantee."
+    },
+    {
+      "surface": "RemoveItem",
+      "relatedContracts": [
+        "SLF3.INVENTORY.ITEM_REMOVE.POST"
+      ],
+      "note": "If host raises removal for the exact item."
+    },
+    {
+      "surface": "ClearInventory",
+      "relatedContracts": [
+        "SLF3.INVENTORY.ITEM_REMOVE.POST",
+        "SLF3.INVENTORY.CHANGE_ITEM.PRE",
+        "SLF3.INVENTORY.CHANGE_ITEM.STATE"
+      ],
+      "note": "No per-item ordering promised."
+    },
+    {
+      "surface": "DropItem",
+      "relatedContracts": [
+        "SLF3.INVENTORY.DROP_ITEM.PRE",
+        "SLF3.INVENTORY.DROP_ITEM.POST",
+        "SLF3.INVENTORY.ITEM_THROW.PRE",
+        "SLF3.INVENTORY.ITEM_THREW.POST"
+      ],
+      "note": "Existing drop path; jar/primed side effects not bypassed."
+    },
+    {
+      "surface": "SelectItem",
+      "relatedContracts": [
+        "SLF3.INVENTORY.CHANGE_ITEM.PRE",
+        "SLF3.INVENTORY.CHANGE_ITEM.STATE",
+        "SLF3.INVENTORY.ITEM_SELECT.POST"
+      ],
+      "note": "Existing selection restrictions."
+    },
+    {
+      "surface": "SetCustomItemState",
+      "relatedContracts": [
+        "SLF3.INVENTORY.ITEM_USE.PRE",
+        "SLF3.INVENTORY.ITEM_USE.POST",
+        "SLF3.INVENTORY.ACTIVATE_ITEM_USE.POST",
+        "SLF3.INVENTORY.COMPLETE_ITEM_USE.PRE",
+        "SLF3.INVENTORY.COMPLETE_ITEM_USE.POST",
+        "SLF3.INVENTORY.CANCEL_ITEM_USE.PRE",
+        "SLF3.INVENTORY.CANCEL_ITEM_USE.POST"
+      ],
+      "note": "No direct state-change contract; state is observed through later use events."
+    },
+    {
+      "surface": "SetFirearmAmmo",
+      "relatedContracts": [
+        "SLF3.INVENTORY.RELOAD_WEAPON.PRE",
+        "SLF3.INVENTORY.RELOAD_WEAPON.POST",
+        "SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE",
+        "SLF3.INVENTORY.DRY_FIRE_WEAPON.POST",
+        "SLF3.INVENTORY.DRY_FIRE.POST",
+        "SLF3.INVENTORY.FIRE_SHOOT.POST",
+        "SLF3.INVENTORY.AMMO_CHANGE.PRE"
+      ],
+      "note": "Prepares state for later gameplay."
+    },
+    {
+      "surface": "SetFirearmAttachments",
+      "relatedContracts": [
+        "SLF3.INVENTORY.ATTACHMENT_CHANGE.PRE",
+        "SLF3.INVENTORY.ATTACHMENT_CHANGE.STATE"
+      ],
+      "note": "Does not touch client preference path ATTACHMENT_PREF_SEND.PRE/POST."
+    },
+    {
+      "surface": "SpawnPickup",
+      "relatedContracts": [
+        "SLF3.INVENTORY.ITEM_SPAWN.PRE",
+        "SLF3.INVENTORY.ITEM_SPAWN.POST",
+        "SLF3.INVENTORY.ITEM_PICK_UP.PRE",
+        "SLF3.INVENTORY.ITEM_PICK_UP.POST",
+        "SLF3.INVENTORY.AMMO_PICK_UP.PRE",
+        "SLF3.INVENTORY.AMMO_PICK_UP.POST",
+        "SLF3.INVENTORY.PICKUP_SEARCH.PRE",
+        "SLF3.INVENTORY.PICKUP_SEARCH.POST"
+      ],
+      "note": "Setup state; later interaction contracts only if those transitions occur."
+    },
+    {
+      "surface": "DestroyPickup",
+      "relatedContracts": [],
+      "note": "No dedicated pickup-destroy contract; removes target before later pickup/search events."
+    }
+  ],
+  "labMap": [
+    {
+      "plugin": "slforge/lab/plugins/CustomItems",
+      "currentUse": "lab-item-spawn via RegisterAdmin/GivingItems, CustomItems.TrySpawnToPlayer, CustomItemInstance serial/generation, ItemUseCompleted, owner-queued work",
+      "proposedUse": "GiveCustomItem, SetCustomItemState, ReadInventory for status/verification",
+      "implementedForThisDesign": false
+    },
+    {
+      "plugin": "slforge/lab/plugins/AdminTools",
+      "currentUse": "admin command success/failure replies, TryPostToOwner, PlayersManagement",
+      "proposedUse": "reference for sender/permission policy and queued command style",
+      "implementedForThisDesign": false
+    },
+    {
+      "plugin": "slforge/lab/plugins/WorldController",
+      "currentUse": "FacilityManagement and admin toys; no pickup API",
+      "proposedUse": "future pickup service tests",
+      "implementedForThisDesign": false
+    },
+    {
+      "plugin": "slforge/lab/plugins/LifecycleStress",
+      "currentUse": "generation lifetime stress context",
+      "proposedUse": "prove unload drops queued inventory callbacks",
+      "implementedForThisDesign": false
+    },
+    {
+      "plugin": "slforge/lab/plugins/FaultInjection",
+      "currentUse": "status and fault testing",
+      "proposedUse": "handler-fault/at-most-once tests",
+      "implementedForThisDesign": false
+    },
+    {
+      "plugin": "slforge/lab/plugins/DamageController",
+      "currentUse": "public-registration precedent; no inventory command use",
+      "proposedUse": "not a consumer",
+      "implementedForThisDesign": false
+    }
+  ],
+  "openItems": [
+    "G-12 SDK has no NextGen runtime reference; packaging is unresolved.",
+    "G-13 Custom-state ownership needs a host association and test.",
+    "G-14 Host generation/round binding must be tested.",
+    "G-16 LRU-bounded idempotency: no exactly-once claim for pickups.",
+    "G-17 Pickup revision domain absent.",
+    "G-18 No lab exercise for this surface.",
+    "G-19 AttachmentIdentifier shape unresolved.",
+    "G-20 ItemRef not frozen.",
+    "G-21 No async command reply; read stays service-only.",
+    "G-22 No multi-target atomic batch."
+  ],
+  "acceptanceChecksProposed": [
+    "Existing-surface regression: all §2 names/signatures remain callable and unchanged.",
+    "Result matrix: each status/ErrorCode row has a test; revision only on Applied; no state change on failure.",
+    "Revision conflict: two operations from one snapshot produce one Applied and one RevisionMismatch.",
+    "Idempotent replay: same operation/generation/command id executes once; evicted replay behavior proven.",
+    "Generation/round expiry: retired generation or mismatched round yields Expired; queued unload work is dropped.",
+    "Owner-thread: off-owner call is Rejected/OwnerThreadViolation with no effect.",
+    "Stale identity: serial reuse, reconnect, pickup handle reuse and custom type retirement map correctly; no fallback target.",
+    "Custom-state ownership: unrelated generation rejected; owning generation succeeds.",
+    "Sender matrix: client-console sender denied even with permission; server console and permitted RemoteAdmin pass; Query denied.",
+    "Command result limit: mutations acknowledge queue admission only; no read command; typed result observed by service/lab path.",
+    "Lab regression and new future coverage for custom-items and pickup paths.",
+    "No runtime/build claim until separately verified."
+  ],
+  "nonChanges": [
+    "No source file edited for task-70.",
+    "No event contract changed or frozen.",
+    "No native wire or ABI.",
+    "No existing command, permission, SDK method, snapshot or handle changed.",
+    "No build, test, runtime or deploy performed; all labels NOT RUN."
+  ]
+}
