@@ -451,8 +451,11 @@ equivalent — rather than a world-specific runtime type. The preferred bridge:
 
 Current source fact on which this rests: the existing cache key is only
 `(GenerationId, CommandId)` (`CommandProcessor.cs:58,159`), with `RoundEpoch`
-checked separately. It cannot distinguish the same id reused in a new valid
-scope, so if the envelope extension is not available now, adapter-only
+checked separately. The round part is now guarded: `AdvanceRound` and
+`BeginGeneration` clear the cache when the round changes, so the same id reused
+in a new round cannot receive an old round's cached result (task-90). A
+session/world-generation change without a round change is still not
+distinguishable by this key. Until the envelope extension exists, adapter-only
 handling is acceptable only with this additional safeguard:
 
 - **Scope-namespace the internal command id** (or keep an adapter-owned
@@ -478,8 +481,8 @@ the full scope through and the processor must validate and key on it.
   delivery; plugins must keep ids stable and must not rely on an evicted entry.
 - Validation failures, scope failures and off-owner calls are not cached.
   Handler faults are cached as failures per the existing processor semantics.
-- Generation rollover purges the cache. A restart or reload starts a new
-  generation, so old command ids are not deduplicated across it.
+- Generation rollover or a round change purges the cache. A restart or reload
+  starts a new generation, so old command ids are not deduplicated across it.
 - Ids are per plugin generation and per scope, not global. Two plugins may
   independently use `"cmd-1"`; they cannot consume each other's cache entry.
   Reusing an id in a new valid scope must not return the previous scope's

@@ -179,7 +179,7 @@ These exist in the runtime but are **not currently exposed by the public SDK**. 
 | `Revision` | Per-entity monotonic revision, starts at `Revision.Initial` (0); `Next()` computes +1. Immutable. |
 | `RevisionPrecondition` | `None` or `Exact(Revision)`. `TryCheck`/`Check` produce typed mismatch errors. Check and commit must be one atomic owner-thread step. |
 | `CommandEnvelope`, `CommandEnvelope<TCommand>` | Immutable `CommandId`, `GenerationId`, `RoundEpoch`, `ExpectedRevision`, payload. Validation requires non-blank command and generation ids and non-negative round epoch. |
-| `CommandProcessor<TCommand,TResult>` | Idempotent per `(GenerationId, CommandId)`; default cache capacity 1024; LRU. A duplicate while retained returns the cached original result — **including the original success or failure** — without revalidating the payload. It checks owner thread, envelope validation, generation, and round before invoking the handler. Off-owner/validation/generation/round rejections occur before caching. Successful and handler-fault results are cached. A handler exception is caught and returned as `Rejected` + `ErrorCode.HandlerFault` and cached. Not thread-safe. |
+| `CommandProcessor<TCommand,TResult>` | Idempotent per command id while the current generation and round are retained; default cache capacity 1024; LRU. A round change (`AdvanceRound`, or `BeginGeneration` with a different round) clears the cache, so the same id may execute again in the new round. A duplicate while retained returns the cached original result — **including the original success or failure** — without revalidating the payload. It checks owner thread, envelope validation, generation, and round before invoking the handler. Off-owner/validation/generation/round rejections occur before caching. Successful and handler-fault results are cached. A handler exception is caught and returned as `Rejected` + `ErrorCode.HandlerFault` and cached. Not thread-safe. |
 | `OwnerThreadAdmission` | Existing admission/rejection primitive with `Admitted` / `WrongThread`. |
 | `OperationStatus.Duplicate` | Exists as a typed success status, but the current `CommandProcessor` returns the **cached original result** on replay; it does not convert a replay to `Duplicate`. Do not rely on `Duplicate` as a replay indicator for this surface. |
 | `ErrorCode` relevant values | `EntityNotFound`, `StaleEntity`, `RevisionMismatch`, `ValidationFailed`, `InvalidCommand`, `MissingRevision`, `Cancelled`, `Rejected`, `Expired`, `Unsupported`, `AlreadyProcessed`, `EntityMismatch`, `GenerationMismatch`, `RoundMismatch`, `HandlerFault`, `Disposed`, `RevisionOverflow`, `CallbackDepthExceeded`, `OwnerThreadViolation`. |
@@ -606,7 +606,7 @@ The caller supplies `CommandId`; the host owns everything else that the existing
 | `ExpectedRevision` | Caller's `ExpectedInventoryRevision` (exact), bound per inventory | Yes |
 | Payload | The immutable request record | Yes |
 
-The host composes the existing `CommandEnvelope<TCommand>` / `CommandProcessor` internally. Each operation has its own typed processor (different request/result types), so idempotency is scoped to **(operation, generation, command id)**. A command id reused across different operations is not detected; callers must keep ids unique per logical operation and ideally per plugin generation.
+The host composes the existing `CommandEnvelope<TCommand>` / `CommandProcessor` internally. Each operation has its own typed processor (different request/result types), so idempotency is scoped to **(operation, generation, current round, command id)**. A command id reused across different operations is not detected; callers must keep ids unique per logical operation and ideally per plugin generation.
 
 ### 8.2 Inline vs queued calls
 
@@ -627,12 +627,12 @@ The host composes the existing `CommandEnvelope<TCommand>` / `CommandProcessor` 
 
 ### 8.4 Idempotency and cache behavior
 
-- The existing `CommandProcessor` provides exactly-once processing **while the entry is retained**: the first execution is performed, and the result (success or typed failure) is cached; a duplicate returns that cached result unchanged.
-- The cache is per processor and bounded by an LRU (default 1024). It is in memory and per generation. It is not a durable transaction log.
+- The existing `CommandProcessor` provides exactly-once processing **while the entry is retained in the current round**: the first execution is performed, and the result (success or typed failure) is cached; a duplicate returns that cached result unchanged.
+- The cache is per processor and bounded by an LRU (default 1024). It is in memory and scoped to the current generation and round; changing either via `BeginGeneration` or advancing the round clears it. It is not a durable transaction log.
 - A replay after cache eviction is a new execution. For inventory mutations, the exact expected revision ensures a successful prior mutation cannot be applied a second time: after the first mutation the revision has advanced, so the evicted replay produces `RevisionMismatch`. For pickups, no revision guard exists, so an evicted replay of `SpawnPickup` can create a second pickup and an evicted replay of `DestroyPickup` can change the result from the original snapshot to `Stale`/`NotFound`. This is a **known acceptance limitation** (G-16/G-17) until a durable idempotency index exists or pickups are included in a revisioned domain.
 - A cached `Rejected`/HandlerFault result blocks a retry under the same id. At-most-once is the contract. If a caller needs to retry after a fault, it must first reconcile state and use a new id.
 - Duplicate detection does not validate that a replay's payload equals the original payload. The command id is the caller's assertion that it is the same logical operation.
-- On generation retirement, the processor/cache scope is retired and its results are no longer reusable. Command ids do not deduplicate across generations.
+- On generation retirement or a round change, the processor/cache scope is retired and its results are no longer reusable. Command ids do not deduplicate across generations or rounds.
 
 ### 8.5 Owner-thread and generation check order (proposed)
 

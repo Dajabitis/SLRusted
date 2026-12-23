@@ -5,24 +5,26 @@ using SLForge.NextGen.Runtime.Results;
 namespace SLForge.NextGen.Runtime.Commands;
 
 /// <summary>
-/// An idempotent, bounded, generation-scoped command processor.
+/// An idempotent, bounded, generation- and round-scoped command processor.
 /// </summary>
 /// <typeparam name="TCommand">The command payload type.</typeparam>
 /// <typeparam name="TResult">The success payload type returned by the handler.</typeparam>
 /// <remarks>
 /// <para>
-/// <b>Idempotency.</b> The first result returned by the handler for a given
-/// (generation id, command id) pair is cached. A later command with the same pair is never passed to the
-/// handler again: <see cref="Process"/> returns the cached result unchanged (including its original
-/// <see cref="OperationResult{T}.Status"/>). This includes handler failures and handler faults, so an
-/// uncertain outcome is never silently reapplied. To retry, issue a new command id. Rejected envelopes,
-/// expired generations/rounds, and off-owner calls are not cached.
+/// <b>Idempotency.</b> The first result returned by the handler for a command id in the current
+/// generation and round epoch is cached. A later command with the same id is never passed to the handler
+/// again while that generation and round remain current: <see cref="Process"/> returns the cached result
+/// unchanged (including its original <see cref="OperationResult{T}.Status"/>). This includes handler
+/// failures and handler faults, so an uncertain outcome is never silently reapplied. To retry, issue a new
+/// command id; a round change clears the cache, so a reused id can execute again in the new round.
+/// Rejected envelopes, expired generations/rounds, and off-owner calls are not cached.
 /// </para>
 /// <para>
 /// <b>Bounded memory.</b> At most <see cref="CommandProcessorOptions.Capacity"/> results are retained
 /// (least-recently-used eviction). Evicting an entry means a replay with that command id would execute
 /// again, so capacity must be sized above the maximum number of in-flight command ids for the generation
-/// (the default 1024). Generation rollover (<see cref="BeginGeneration"/>) and
+/// (the default 1024). A round change via <see cref="AdvanceRound"/> or
+/// <see cref="BeginGeneration"/>, a generation change via <see cref="BeginGeneration"/>, and
 /// <see cref="ClearGeneration"/> purge entries explicitly.
 /// </para>
 /// <para>
@@ -65,8 +67,9 @@ public sealed class CommandProcessor<TCommand, TResult>
     private long? _currentRoundEpoch;
 
     /// <summary>Creates a processor around <paramref name="handler"/>.</summary>
-    /// <param name="handler">The command handler. Invoked at most once per command id unless its entry
-    /// is evicted or the generation is cleared.</param>
+    /// <param name="handler">The command handler. Invoked at most once per command id while the current
+    /// generation and round are retained, unless its entry is evicted, the round changes, or the generation
+    /// is cleared.</param>
     /// <param name="options">Optional configuration; defaults to <see cref="CommandProcessorOptions.Default"/>.</param>
     /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <see langword="null"/>.</exception>
     public CommandProcessor(
@@ -95,7 +98,7 @@ public sealed class CommandProcessor<TCommand, TResult>
     public int CachedCount => _byKey.Count;
 
     /// <summary>
-    /// Processes a command exactly once per (generation id, command id).
+    /// Processes a command at most once per command id within the current generation and round epoch.
     /// </summary>
     /// <param name="command">The command envelope.</param>
     /// <returns>
@@ -188,8 +191,8 @@ public sealed class CommandProcessor<TCommand, TResult>
     }
 
     /// <summary>
-    /// Switches the processor to a new generation (and round), purging cached results that belong to the
-    /// previous generation. Repeating the same generation id preserves its cache.
+    /// Switches the processor to a new generation (and round). Cached results are purged when either the
+    /// generation id or the round changes; repeating the same generation id and round preserves the cache.
     /// </summary>
     /// <exception cref="ArgumentException"><paramref name="generationId"/> is blank.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="roundEpoch"/> is negative.</exception>
@@ -205,10 +208,10 @@ public sealed class CommandProcessor<TCommand, TResult>
             throw new ArgumentOutOfRangeException(nameof(roundEpoch), roundEpoch, "RoundEpoch must be non-negative.");
         }
 
-        if (_currentGenerationId is not null &&
-            !string.Equals(_currentGenerationId, generationId, StringComparison.Ordinal))
+        if (!string.Equals(_currentGenerationId, generationId, StringComparison.Ordinal) ||
+            _currentRoundEpoch != roundEpoch)
         {
-            ClearGeneration(_currentGenerationId);
+            Clear();
         }
 
         _currentGenerationId = generationId;
@@ -216,7 +219,8 @@ public sealed class CommandProcessor<TCommand, TResult>
     }
 
     /// <summary>
-    /// Advances the accepted round epoch. The new epoch must not be older than the current one.
+    /// Advances the accepted round epoch. The new epoch must not be older than the current one. A change
+    /// of round clears the command cache.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="roundEpoch"/> is negative or older
     /// than the current epoch.</exception>
@@ -235,6 +239,12 @@ public sealed class CommandProcessor<TCommand, TResult>
                 "RoundEpoch cannot move backwards.");
         }
 
+        if (_currentRoundEpoch == roundEpoch)
+        {
+            return;
+        }
+
+        Clear();
         _currentRoundEpoch = roundEpoch;
     }
 

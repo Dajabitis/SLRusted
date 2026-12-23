@@ -63,7 +63,7 @@ Global cross-plugin ordering is opt-in per event (ADR-015). The damage events op
 - `OperationResult<T>` distinguishes success from typed failures; a failure never carries a fake success payload.
 - Revisions are monotonically increasing per entity incarnation. Preconditions are explicit (`exact` expected revision or none).
 - The commit is compare-and-swap. `Applied` means the world changed exactly once. `Cancelled` means a veto was accepted. `Stale`/`RevisionMismatch` means the target incarnation or version is no longer valid.
-- Commands carry a command ID and are deduplicated per generation; replaying an accepted command must not apply the damage twice.
+- Commands carry a command ID and are deduplicated per generation and current round; replaying an accepted command must not apply the damage twice. A round advance clears the command cache, so the same ID may execute in the new round.
 
 ## 6. Generation ownership and cleanup
 

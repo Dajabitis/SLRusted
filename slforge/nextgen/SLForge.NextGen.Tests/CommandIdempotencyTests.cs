@@ -8,9 +8,10 @@ namespace SLForge.NextGen.Tests;
 /// <summary>
 /// Command-processor idempotency tests. A damage command is represented by a small
 /// payload; the handler stands in for the damage commit. These tests prove the
-/// replay contract (same generation + command id never executes twice), generation
-/// rollover, stale-round rejection, and the owner-thread check. The end-to-end
-/// processor + damage-pipeline test lives in <see cref="DamagePipelineTests"/>.
+/// replay contract (the same command id never executes twice while its generation
+/// and round remain current), generation/round rollover, stale-round rejection,
+/// and the owner-thread check. The end-to-end processor + damage-pipeline test
+/// lives in <see cref="DamagePipelineTests"/>.
 /// </summary>
 public sealed class CommandIdempotencyTests
 {
@@ -133,6 +134,79 @@ public sealed class CommandIdempotencyTests
         var current = processor.Process(Command(id: "cmd-damage-3", round: 2));
         Assert.Equal(OperationStatus.Applied, current.Status, "current-round command applies");
         Assert.Equal(2, handlerCalls, "handler runs for the current round");
+    }
+
+    [Test("CommandIdempotency_AdvanceRound_SameCommandIdExecutesAgainInNewRound")]
+    public void CommandIdempotency_AdvanceRound_SameCommandIdExecutesAgainInNewRound()
+    {
+        var handlerCalls = 0;
+        var processor = new CommandProcessor<DamageCommand, int>(
+            _ => OperationResult<int>.Success(++handlerCalls),
+            new CommandProcessorOptions(generationId: "alpha#1", roundEpoch: 0));
+
+        var firstRound = processor.Process(Command());
+        Assert.Equal(OperationStatus.Applied, firstRound.Status, "the first round applies");
+        Assert.Equal(1, firstRound.Value, "the first handler result is carried");
+        Assert.Equal(1, handlerCalls, "the handler ran once in the first round");
+
+        processor.AdvanceRound(1);
+        Assert.Equal(0, processor.CachedCount, "advancing the round purges the old-round cache");
+
+        var oldRound = processor.Process(Command());
+        Assert.Equal(OperationStatus.Expired, oldRound.Status, "a retry for the old round is expired");
+        Assert.Equal(ErrorCode.RoundMismatch, oldRound.Error!.Code,
+            "a late old-round command is rejected before the cache");
+        Assert.Equal(1, handlerCalls, "the old-round retry never reaches the handler");
+
+        var secondRound = processor.Process(Command(round: 1));
+        Assert.Equal(OperationStatus.Applied, secondRound.Status, "the same command id applies in the new round");
+        Assert.Equal(2, secondRound.Value, "the handler executed again in the new round");
+        Assert.NotEqual(firstRound.Value, secondRound.Value, "the new-round result is not the old cached result");
+        Assert.Equal(2, handlerCalls, "the handler executed once in each round");
+        Assert.Equal(1, processor.CachedCount, "only the new-round result is cached");
+    }
+
+    [Test("CommandIdempotency_BeginGenerationSameGenerationNewRound_SameCommandIdExecutesAgain")]
+    public void CommandIdempotency_BeginGenerationSameGenerationNewRound_SameCommandIdExecutesAgain()
+    {
+        var handlerCalls = 0;
+        var processor = new CommandProcessor<DamageCommand, int>(
+            _ => OperationResult<int>.Success(++handlerCalls),
+            new CommandProcessorOptions(generationId: "alpha#1", roundEpoch: 0));
+
+        var firstRound = processor.Process(Command());
+        Assert.Equal(OperationStatus.Applied, firstRound.Status, "the first round applies");
+        Assert.Equal(1, firstRound.Value, "the first handler result is carried");
+        Assert.Equal(1, handlerCalls, "the handler ran once in the first round");
+
+        processor.BeginGeneration("alpha#1", 1);
+        Assert.Equal(0, processor.CachedCount, "a new round on the same generation purges the cache");
+
+        var secondRound = processor.Process(Command(round: 1));
+        Assert.Equal(OperationStatus.Applied, secondRound.Status, "the same command id applies in the new round");
+        Assert.Equal(2, secondRound.Value, "the handler executed again in the new round");
+        Assert.NotEqual(firstRound.Value, secondRound.Value, "the new-round result is not the old cached result");
+        Assert.Equal(2, handlerCalls, "the handler executed once in each round");
+        Assert.Equal(1, processor.CachedCount, "only the new-round result is cached");
+    }
+
+    [Test("CommandIdempotency_BeginGenerationSameGenerationAndRound_PreservesCache")]
+    public void CommandIdempotency_BeginGenerationSameGenerationAndRound_PreservesCache()
+    {
+        var handlerCalls = 0;
+        var processor = new CommandProcessor<DamageCommand, int>(
+            _ => OperationResult<int>.Success(++handlerCalls),
+            new CommandProcessorOptions(generationId: "alpha#1", roundEpoch: 0));
+
+        var first = processor.Process(Command());
+        Assert.Equal(1, first.Value, "the command applies in the first round");
+
+        processor.BeginGeneration("alpha#1", 0);
+        Assert.Equal(1, processor.CachedCount, "the same generation and round preserve the cache");
+
+        var replay = processor.Process(Command());
+        Assert.Same(first, replay, "the repeated generation and round returns the cached result unchanged");
+        Assert.Equal(1, handlerCalls, "the handler did not execute again for the retained cache entry");
     }
 
     [Test("AC-PRE-01 CommandProcessor_OffOwnerThread_IsTypedRejection_HandlerNotInvoked")]
