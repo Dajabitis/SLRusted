@@ -47,7 +47,7 @@ internal static partial class OrdinaryContracts
         using var gstream=new MemoryStream(gameBytes,false);using var mstream=new MemoryStream(mirrorBytes,false);
         using var game=ModuleDefinition.ReadModule(gstream);using var mirror=ModuleDefinition.ReadModule(mstream);
         using var ustream=new MemoryStream(unityBytes,false);using var unity=ModuleDefinition.ReadModule(ustream);
-        var selected=Primitive.Concat(ResourceWriters.Keys).Append(PickupInfo).Append(Segment).Append(Warhead).Append(NullablePosition).Concat(Records).Concat(Messages).Concat(Enums).Concat(Blittable.Keys).ToHashSet(StringComparer.Ordinal);
+        var selected=Primitive.Append("System.Byte[]").Append("Mirror.NetworkIdentity").Concat(ResourceWriters.Keys).Append(PickupInfo).Append(Segment).Append(Warhead).Append(NullablePosition).Concat(Records).Concat(Messages).Concat(Enums).Concat(Blittable.Keys).ToHashSet(StringComparer.Ordinal);
         var messageWriters=new Dictionary<string,string>(StringComparer.Ordinal);
         var writerDefs=new Dictionary<string,MethodReference>(StringComparer.Ordinal);
         var writers=new SortedDictionary<string,string>(StringComparer.Ordinal);
@@ -70,7 +70,7 @@ internal static partial class OrdinaryContracts
                     messageWriters[t]=Key(w);
                 }
                 if(!selected.Contains(t))continue;
-                var owner=ResourceWriters.TryGetValue(t,out var resource)?resource.Owner:(Primitive.Contains(t)||Blittable.ContainsKey(t))?"Mirror.NetworkWriterExtensions":t switch { PickupInfo=>PickupInfo+"Serializer", Segment=>"Mirror.NetworkWriterExtensions", Warhead=>"AlphaWarheadSyncInfoSerializer", NullablePosition=>"Mirror.NetworkWriterExtensions", ConfigSync+"/AmmoLimit"=>"AmmoLimitSerializer", Flash=>FlashOwner, Radio=>RadioOwner, _=>Generated };
+                var owner=ResourceWriters.TryGetValue(t,out var resource)?resource.Owner:(Primitive.Contains(t)||Blittable.ContainsKey(t))?"Mirror.NetworkWriterExtensions":t switch { "System.Byte[]" or "Mirror.NetworkIdentity"=>"Mirror.NetworkWriterExtensions", PickupInfo=>PickupInfo+"Serializer", Segment=>"Mirror.NetworkWriterExtensions", Warhead=>"AlphaWarheadSyncInfoSerializer", NullablePosition=>"Mirror.NetworkWriterExtensions", ConfigSync+"/AmmoLimit"=>"AmmoLimitSerializer", Flash=>FlashOwner, Radio=>RadioOwner, _=>Generated };
                 Check((t!=Records[0] || w.Name=="WriteAmmoLimit") && (t!=Flash || w.Name=="Serialize") && (t!=Radio || w.Name=="WriteRadioStatusMessage"),"unqualified custom registration: "+t);
                 Check(w.DeclaringType.FullName==owner && (!writers.TryGetValue(t,out var prior)||prior==Key(w)),"conflicting writer: "+t);
                 writers[t]=Key(w);writerDefs[t]=w;
@@ -140,7 +140,7 @@ internal static partial class OrdinaryContracts
             var defaults=initializers(t);
             foreach(var f in t.Fields.Where(sync))
             {
-                Check(off<64 && (ResourceWriters.ContainsKey(f.FieldType.FullName)||f.FieldType.FullName is PickupInfo or Warhead or NullablePosition || Primitive.Contains(f.FieldType.FullName)||Enums.Contains(f.FieldType.FullName)||Blittable.ContainsKey(f.FieldType.FullName)) && writers.ContainsKey(f.FieldType.FullName),"unsupported SyncVar "+f.FullName);
+                Check(off<64 && (ResourceWriters.ContainsKey(f.FieldType.FullName)||f.FieldType.FullName is ItemId or PickupInfo or Warhead or NullablePosition || Primitive.Contains(f.FieldType.FullName)||Enums.Contains(f.FieldType.FullName)||Blittable.ContainsKey(f.FieldType.FullName)) && writers.ContainsKey(f.FieldType.FullName),"unsupported SyncVar "+f.FullName);
                 var hook=f.CustomAttributes.Single(a=>a.AttributeType.FullName=="Mirror.SyncVarAttribute").Fields.FirstOrDefault(a=>a.Name=="hook").Argument.Value as string;
                 entry.SyncVars.Add(new SyncVarInfo(f.Name,Clr(f.FieldType.FullName),hook,1UL<<off++,defaults.GetValueOrDefault(f.Name)));
             }
@@ -164,17 +164,26 @@ internal static partial class OrdinaryContracts
                         continue;
                     }
                     if(call.DeclaringType.FullName!="Mirror.RemoteCalls.RemoteProcedureCalls")continue;
+                    bool command=call.Name=="RegisterCommand";
                     var sigIns=i.Previous?.Previous?.Previous?.Previous;
-                    Check(call.Name=="RegisterRpc" && sigIns?.OpCode==OpCodes.Ldstr && sigIns.Operand is string,"unreviewed registration: "+n);
+                    if(command)
+                    {
+                        Check(i.Previous?.OpCode==OpCodes.Ldc_I4_1,"unexpected command authority: "+n);
+                        sigIns=sigIns?.Previous;
+                    }
+                    Check((command || call.Name=="RegisterRpc") && sigIns?.OpCode==OpCodes.Ldstr &&
+                        sigIns.Operand is string,"unreviewed registration: "+n);
                     var sig=(string)sigIns!.Operand;
                     Check(Rpcs.Contains(sig) && acceptedRpcs.Add(sig),"unreviewed/duplicate ordinary RPC: "+sig);
                     var rpc=t.Methods.Single(m=>m.FullName==sig);
-                    bool targeted=sig==TargetData || n=="SqueakSpawner";
-                    string kind=targeted?"TargetRpc":"ClientRpc";
+                    bool targeted=rpc.CustomAttributes.Any(a=>a.AttributeType.FullName=="Mirror.TargetRpcAttribute");
+                    string kind=command?"Command":targeted?"TargetRpc":"ClientRpc";
+                    bool connection=targeted && rpc.Parameters.FirstOrDefault()?.ParameterType.FullName=="Mirror.NetworkConnection";
                     Check(rpc.CustomAttributes.Any(a=>a.AttributeType.FullName=="Mirror."+kind+"Attribute") &&
-                        (!targeted || rpc.Parameters.First().ParameterType.FullName=="Mirror.NetworkConnection") &&
-                        rpc.Parameters.Skip(targeted?1:0).All(q=>writers.ContainsKey(q.ParameterType.FullName)),"unbound ordinary RPC "+sig);
-                    entry.RemoteCalls.Add(new RemoteCallInfo{Kind=kind,Signature=sig,Hash=unchecked((ushort)protocolId(sig))});
+                        rpc.Parameters.Skip(connection?1:0).All(q=>writers.ContainsKey(q.ParameterType.FullName)),
+                        "unbound ordinary RPC "+sig);
+                    entry.RemoteCalls.Add(new RemoteCallInfo{Kind=kind,Signature=sig,
+                        RequiresAuthority=command?true:null,Hash=unchecked((ushort)protocolId(sig))});
                 }
             Check(entry.SyncObjects.Count==collections.Length,"missing sync collection: "+n);
             beh.Add(entry);

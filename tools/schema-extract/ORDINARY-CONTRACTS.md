@@ -72,3 +72,7 @@ prove the payload layout. Generic definitions and protected channels are out of 
 
 Wave 13 adds the separately pinned Assembly-CSharp component SqueakSpawner and
 its targeted notification. A cross-platform mixture of this module is rejected.
+
+Wave 14 binds 15 ordinary Player behaviours. Seven gameplay commands must register
+with authority required. Only a TargetRpc with an explicit initial NetworkConnection
+omits that parameter from its payload. The remaining Player slots are not inferred.

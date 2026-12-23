@@ -9,6 +9,7 @@ internal static partial class OrdinaryContracts
         Workstation="InventorySystem.Items.Firearms.Attachments.WorkstationController",
         Phone="PlayerRoles.Voice.LandlinePhones.LandlinePhone", Scp914="Scp914.Scp914Controller",
         Bowl="Interactables.Interobjects.Scp330Interobject";
+    const string ItemId="InventorySystem.Items.Identifiers.ItemIdentifier";
     const string Toy="AdminToys.", ToyBase=Toy+"AdminToyBase", Chamber=Inter+"ElevatorChamber";
     const string Items="InventorySystem.Items.", PickupBase=Items+"Pickups.ItemPickupBase",
         Collision=Items+"Pickups.CollisionDetectionPickup", Projectile=Items+"ThrowableProjectiles.",
@@ -16,9 +17,10 @@ internal static partial class OrdinaryContracts
         Flyby=Projectile+"FlybyDetectorProjectile", Trajectory=Projectile+"SingleTrajectoryProjectile",
         PickupInfo=Items+"Pickups.PickupSyncInfo", Segment="System.ArraySegment`1<System.Byte>";
     const string ConfigSync = "ServerConfigSynchronizer";
-    static readonly string[] Records = [ConfigSync+"/AmmoLimit", ConfigSync+"/PredefinedBanTemplate", "RoundSummary/SumInfo_ClassList"];
+    static readonly string[] Records = [ConfigSync+"/AmmoLimit", ConfigSync+"/PredefinedBanTemplate", "RoundSummary/SumInfo_ClassList", ItemId];
     static readonly Dictionary<string,(string Name,string[] Arguments)[]> Collections = new(StringComparer.Ordinal)
     {
+        ["PlayerEffectsController"]=[("_syncEffectsIntensity",["System.Byte"])],
         [ConfigSync]=[("CategoryLimits",["System.SByte"]),("AmmoLimitsSync",[Records[0]]),
             ("RemoteAdminPredefinedBanTemplates",[Records[1]])],
         [PickupBase]=[("PhysicsModuleSyncData",["System.Byte"])],
@@ -26,7 +28,7 @@ internal static partial class OrdinaryContracts
         [Toy+"TextToy"]=[("Arguments",["System.String"])]
     };
     static readonly HashSet<string> Enums = new(StringComparer.Ordinal)
-    { Flags, Faction, "UnityEngine.LightType", "UnityEngine.LightShadows", "UnityEngine.LightShape", Inter+"ElevatorGroup", Toy+"PrimitiveToyType", Toy+"PrimitiveFlags", Toy+"InvisibleInteractableToy/ColliderShape", Items+"Usables.Scp330.CandyKindID", Items+"Jailbird.JailbirdWearState", "RoundSummary/LeadingTeam", "InventorySystem.Items.ItemType", "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
+    { Flags, Faction, "PlayerInfoArea", "UnityEngine.KeyCode", "Broadcast/BroadcastFlags", "UnityEngine.LightType", "UnityEngine.LightShadows", "UnityEngine.LightShape", Inter+"ElevatorGroup", Toy+"PrimitiveToyType", Toy+"PrimitiveFlags", Toy+"InvisibleInteractableToy/ColliderShape", Items+"Usables.Scp330.CandyKindID", Items+"Jailbird.JailbirdWearState", "RoundSummary/LeadingTeam", "InventorySystem.Items.ItemType", "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
     static readonly Dictionary<string,(string Writer,string[] Fields)> Blittable = new(StringComparer.Ordinal)
     { ["UnityEngine.Vector3"]=("WriteVector3",["x","y","z"]), ["UnityEngine.Quaternion"]=("WriteQuaternion",["x","y","z","w"]),
       [Color]=("WriteColor",["r","g","b","a"]), [Vector2]=("WriteVector2",["x","y"]) };
@@ -34,6 +36,12 @@ internal static partial class OrdinaryContracts
     // declared parents. These are type memberships, not proof of complete attached components.
     static readonly Dictionary<string,string> Bases = new(StringComparer.Ordinal)
     {
+        ["CharacterClassManager"]=Network, ["PlayerEffectsController"]=Network, ["NicknameSync"]=Network,
+        ["Hints.HintDisplay"]=Network, ["AmbientSoundPlayer"]=Network, ["BloodDrawer"]=Network,
+        ["Broadcast"]=Network, ["ServerTime"]=Network, ["ReferenceHub"]=Network, ["AspectRatioSync"]=Network,
+        ["Interactables.InteractionCoordinator"]=Network, ["InventorySystem.Inventory"]=Network,
+        ["InventorySystem.Searching.SearchCoordinator"]=Network, ["PlayerStatsSystem.PlayerStats"]=Network,
+        ["PlayerRoles.PlayerRoleManager"]=Network,
         ["SqueakSpawner"]=Network,
         [Toy+"Scp079CameraToy"]=ToyBase, [Toy+"LightSourceToy"]=ToyBase, [Toy+"ShootingTarget"]=ToyBase,
         ["Hazards.TantrumEnvironmentalHazard"]="Hazards.TemporaryHazard",
@@ -93,6 +101,23 @@ internal static partial class OrdinaryContracts
     };
     static readonly HashSet<string> Rpcs = new(StringComparer.Ordinal)
     {
+        "System.Void CharacterClassManager::TargetChangeCmdBinding(UnityEngine.KeyCode,System.String)",
+        "System.Void CharacterClassManager::RpcRoundStarted()",
+        "System.Void PlayerEffectsController::TargetRpcReceivePulse(Mirror.NetworkConnection,System.Byte)",
+        "System.Void NicknameSync::CmdSetNick(System.String)",
+        "System.Void AmbientSoundPlayer::RpcPlaySound(System.Int32)",
+        "System.Void Broadcast::TargetAddElement(Mirror.NetworkConnection,System.String,System.UInt16,Broadcast/BroadcastFlags)",
+        "System.Void Broadcast::RpcAddElement(System.String,System.UInt16,Broadcast/BroadcastFlags)",
+        "System.Void Broadcast::TargetClearElements(Mirror.NetworkConnection)",
+        "System.Void Broadcast::RpcClearElements()",
+        "System.Void AspectRatioSync::CmdSetAspectRatio(System.Single)",
+        "System.Void Interactables.InteractionCoordinator::CmdServerInteract(Mirror.NetworkIdentity,System.Byte)",
+        "System.Void InventorySystem.Inventory::TargetRefreshItems("+ItemId+"[])",
+        "System.Void InventorySystem.Inventory::TargetRefreshAmmo(System.Byte[],System.UInt16[])",
+        "System.Void InventorySystem.Inventory::CmdSelectItem(System.UInt16)",
+        "System.Void InventorySystem.Inventory::CmdConfirmAcquisition(System.UInt16[])",
+        "System.Void InventorySystem.Inventory::CmdDropItem(System.UInt16,System.Boolean)",
+        "System.Void InventorySystem.Inventory::CmdDropAmmo(System.Byte,System.UInt16)",
         "System.Void SqueakSpawner::TargetHitMouse(Mirror.NetworkConnection)",
         TargetData, "System.Void AdminToys.ShootingTarget::RpcSendInfo(System.Int32,System.Int32)",
         "System.Void Hazards.TantrumEnvironmentalHazard::RpcDespawn(System.Boolean)",

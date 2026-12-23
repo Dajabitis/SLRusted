@@ -7,6 +7,9 @@ internal static partial class OrdinaryContracts
     const string TargetData="System.Void AdminToys.ShootingTarget::TargetRpcReceiveData(Mirror.NetworkConnection,System.Single,System.Single,UnityEngine.Vector3,PlayerStatsSystem.DamageHandlerBase)";
     static readonly Dictionary<string,(string Owner,string Method,string[] Calls)> ResourceWriters = new(StringComparer.Ordinal)
     {
+        ["RecyclablePlayerId"]=("RecyclablePlayerIdReaderWriter","WriteRecyclablePlayerId",["WriteByte"]),
+        [ItemId+"[]"]=(Generated,"_Write_"+ItemId+"[]",["WriteArray"]),
+        ["System.UInt16[]"]=(Generated,"_Write_System.UInt16[]",["WriteArray"]),
         ["PlayerRoles.RoleTypeId"]=("PlayerRoles.PlayerRoleEnumsReadersWriters","WriteRoleType",["WriteSByte"]),
         ["RelativePositioning.RelativePosition"]=("RelativePositioning.RelativePositionSerialization","WriteRelativePosition",["Write"]),
         ["MapGeneration.RoomIdentifier"]=("AdminToys.RoomReaderWriters","WriteRoomIdentifier",
