@@ -22,6 +22,23 @@ class WorkspaceTests(unittest.TestCase):
         self.rows = workspace.target_rows(self.m, self.root)
         self.baseline = "\n".join(sorted(self.rows.values())) + "\n"
 
+    def test_source_stage_does_not_enroll_or_execute_and_flags_drift(self):
+        blob = "a" * 40
+        row = {"name": "clock", "category": "core", "source": "src/lib.rs", "line": 2, "blob": blob,
+               "platforms": ["windows"], "reason": "Windows-only pure conversion"}
+        key = "sample/lib/sample"
+        result = workspace.stage_outside(self.rows, set(), {key: [row]}, {"src/lib.rs": blob})
+        self.assertEqual(result["source_only_core_candidates"], {"linux": 0, "windows": 1})
+        self.assertEqual(result["by_target"][key]["test_execution"], "NOT RUN")
+        self.assertEqual(workspace.stage_outside(self.rows, set(), {key: [row]}, {})["by_target"][key]["coverage"],
+                         "STALE SOURCE")
+        self.assertEqual(workspace.stage_outside(self.rows, set(), {}, {})["by_target"][key]["coverage"],
+                         "NO CASE CLASSIFICATION")
+        with self.assertRaises(ValueError):
+            workspace.stage_outside(self.rows, {key}, {key: [row]}, {"src/lib.rs": blob})
+        with self.assertRaises(ValueError):
+            workspace.stage_outside(self.rows, set(), {key: [row, row]}, {"src/lib.rs": blob})
+
     def test_graph_coverage_is_not_test_execution(self):
         r = workspace.compare(self.rows, self.baseline, set())
         self.assertEqual(r["status"], "TARGETS VERIFIED")

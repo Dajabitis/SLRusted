@@ -51,3 +51,10 @@ Explicit non-Core dispositions do not execute in this workflow. A manual benchma
 its libtest ignore flag; an isolated measurement has timing assumptions; a project-scope
 exclusion records policy, not a claim that the test necessarily connects to an external
 service. Catalog completeness counts these decisions, not tests passed.
+
+Source candidates are tracked separately in `source-candidates.json`. The workspace report
+labels each native target as enrolled, source review only, stale source, or no case
+classification. A source-only row binds the selector, Git source blob and line, reason and
+supported default platforms. Neither old listings nor a matching source blob enroll a test.
+Fresh per-platform unfiltered/ignored listings and exact native execution are required before
+promoting Core candidates; world/scoped cases are never included in the ordinary run.
