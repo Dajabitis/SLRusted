@@ -37,6 +37,13 @@
     "The typed result and revision primitives are reused from the existing NextGen runtime; the required SDK packaging change is an open dependency.",
     "Commands are an administration boundary only; plugin service calls are a trusted-plugin boundary and are not permission-gated."
   ],
+  "sharedStatusConvention": {
+    "status": "ACCEPTED shared convention aligned with task-75/A4; O-16 closed at the design level; runtime verification NOT RUN; current runtime is unchanged",
+    "rule": "OperationStatus.Applied means the typed operation was accepted or handled successfully at the command boundary. Whether an authoritative state change has been observed is carried by the surface's own result or receipt, not inferred from the status alone.",
+    "inventoryApplication": "This synchronous surface uses Applied only for observed success; a successful mutation returns post-state and revision as commit evidence.",
+    "deferredApplication": "Task-75 ActionReceipt may use Applied with CommitObserved=false for accepted-but-pending effects; callers must inspect the receipt.",
+    "newOperationStatuses": "none"
+  },
   "sourcesInspected": [
     "slforge/SLForge.SDK/Plugin/Commands.cs",
     "slforge/SLForge.SDK/Plugin/AdminCommands.cs",
@@ -882,8 +889,10 @@
   "statusMapping": [
     {
       "status": "Applied",
+      "meaning": "handled/accepted at the command boundary; this synchronous surface only emits it for observed success",
       "when": "successful read, commit, or pickup spawn/destroy",
       "effect": "described effect; one revision bump for inventory mutations",
+      "commitObserved": true,
       "cached": "handler success cached by processor"
     },
     {

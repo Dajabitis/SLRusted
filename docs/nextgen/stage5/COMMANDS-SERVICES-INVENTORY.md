@@ -496,13 +496,15 @@ The following are **PROPOSED** bounds to be implemented by the host service:
 
 ## 6. Typed result and error semantics
 
+**Accepted shared cross-surface status convention (O-16 closed at the design level; runtime verification NOT RUN).** Across the typed command surfaces, `OperationStatus.Applied` means the typed operation was accepted or handled successfully at the command boundary. Whether an authoritative state change has been observed is carried by the surface's own result or receipt, and must not be inferred from the status alone. This inventory surface is fully synchronous: every successful mutation is a commit, and the returned post-state and revision are the commit evidence, so `Applied` here always means an observed commit. A deferred surface (task-75's `ActionReceipt`) may use `Applied` with `CommitObserved=false` to mean accepted but not yet observed; its callers must read the receipt and must not infer a state change from `Applied`. This defines the meaning of the existing status only; it introduces no new `OperationStatus`.
+
 ### 6.1 Status mapping for this surface
 
 All statuses are the existing `OperationStatus` values. The table defines which ones this surface actually produces. "No effect" means the operation reports failure without a successful revision bump.
 
 | Status | When produced here | Error code and details | State effect | Cached by the processor? |
 |---|---|---|---|---|
-| `Applied` | Mutation committed, or read captured, or pickup created/destroyed. | None. Result payload present only for `OperationResult<T>` success. | Exactly the described effect; one revision bump for inventory mutations. | Yes (mutations); read is not through a command processor. |
+| `Applied` | Mutation committed, or read captured, or pickup created/destroyed. On this synchronous surface, success always denotes an observed action. | None. Result payload present only for `OperationResult<T>` success. | Exactly the described effect; one revision bump for inventory mutations. | Yes (mutations); read is not through a command processor. |
 | `Rejected` | A well-formed request is refused by a host/game rule (for example, the player cannot be given the item, the item cannot be dropped, the firearm is busy, the player is unavailable in a way the handler maps to rejection). Also the off-owner rejection from the existing runtime. | `Rejected`; off-owner uses `OwnerThreadViolation`. | No successful effect/revision. Handler faults are not semantic rejections. | Yes for handler results, including this status; off-owner is rejected before caching. |
 | `Stale` | Supplied player incarnation no longer resolves; `ItemRef` resolves by owner+serial to a different generation (serial reuse); pickup handle no longer exists; queued target was resolved earlier and is no longer valid. | `StaleEntity`. | No effect. | Yes when produced by a handler. |
 | `RevisionMismatch` | Current inventory revision differs from the required exact `ExpectedInventoryRevision`. | `RevisionMismatch` with `expectedRevision` and `actualRevision` (typed details plus `OperationError.Revision`). | No effect. | Yes when produced by a handler. |
