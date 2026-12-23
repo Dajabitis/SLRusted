@@ -305,7 +305,7 @@ For a contract with `MutableProposal = true`:
   rolling back its changes and any cancellation it requested.
 - Each accepted change merges into the baseline before the next handler sees
   it. Cancellation is sticky: a later handler cannot un-cancel, and the first
-  accepted reason wins. The current damage behavior of continuing through the
+  non-empty reason wins. The current damage behavior of continuing through the
   remaining handlers after a veto is preserved; final native code must still
   treat the proposal as a no-commit.
 - The baseline is published to the caller's object at the end of dispatch.

@@ -45,7 +45,7 @@ impl fmt::Display for EntityId {
 /// A handler never receives the authoritative baseline directly: the dispatcher
 /// gives each handler a private clone. Mutations are merged back only when the
 /// handler returns normally. A veto via [`BeforeDamageArgs::cancel`] (or
-/// `set_allowed(false)`) is sticky and the first accepted reason wins.
+/// `set_allowed(false)`) is sticky and the first non-empty reason wins.
 #[derive(Debug, Clone)]
 pub struct BeforeDamageArgs {
     damage_id: String,
@@ -124,7 +124,7 @@ impl BeforeDamageArgs {
         self.cancelled
     }
 
-    /// The first accepted cancel reason, if any.
+    /// The first non-empty cancel reason, if any.
     pub fn cancel_reason(&self) -> Option<&str> {
         self.cancel_reason.as_deref()
     }
@@ -142,25 +142,30 @@ impl BeforeDamageArgs {
         }
     }
 
-    /// Vetoes the proposed damage. Sticky; the first accepted reason wins.
+    /// Vetoes the proposed damage. Sticky; the first non-empty reason wins.
     pub fn cancel(&mut self, reason: Option<&str>) {
-        if self.cancelled {
+        self.cancelled = true;
+        let Some(reason) = reason else {
+            return;
+        };
+        if reason.is_empty() {
             return;
         }
-
-        self.cancelled = true;
-        self.cancel_reason = reason.map(str::to_owned);
+        let has_reason = matches!(self.cancel_reason.as_deref(), Some(value) if !value.is_empty());
+        if !has_reason {
+            self.cancel_reason = Some(reason.to_owned());
+        }
     }
 
     /// Merges a successfully completed staged copy into this baseline:
     /// copies amount and damage type and ORs cancellation. A veto already present
-    /// on the baseline is never cleared.
+    /// on the baseline is never cleared; a staged non-empty reason fills an empty
+    /// baseline reason without replacing an existing one.
     pub fn merge_from(&mut self, staged: &BeforeDamageArgs) {
         self.amount = staged.amount;
         self.damage_type = staged.damage_type.clone();
-        if staged.cancelled && !self.cancelled {
-            self.cancelled = true;
-            self.cancel_reason = staged.cancel_reason.clone();
+        if staged.cancelled {
+            self.cancel(staged.cancel_reason.as_deref());
         }
     }
 }

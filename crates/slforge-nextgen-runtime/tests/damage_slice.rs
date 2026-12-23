@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use slforge_nextgen_runtime::{
-    DamageCommit, DamageCommitRequest, DamageOutcome, DamagePipeline, DamageRequest, DamageSnapshot,
-    DamageWorld, EntityId, ErrorCode, EventBus, EventOwner, OperationError, OperationResult,
-    OperationStatus, Revision, SubscribeError,
+    BeforeDamageArgs, DamageCommit, DamageCommitRequest, DamageOutcome, DamagePipeline,
+    DamageRequest, DamageSnapshot, DamageWorld, EntityId, ErrorCode, EventBus, EventOwner,
+    OperationError, OperationResult, OperationStatus, Revision, SubscribeError,
 };
 
 const VICTIM: EntityId = EntityId::new(7);
@@ -274,6 +274,57 @@ fn pre_cancel_is_sticky_and_prevents_commit_and_post() {
     assert_eq!(post_calls.load(Ordering::SeqCst), 0, "no post event on veto");
     assert_eq!(pipeline.world().snapshot().health, 100.0);
     assert_eq!(pipeline.world().snapshot().revision, INITIAL_REVISION);
+}
+
+// ADR-WP0-05: cancellation is sticky and the first non-empty reason survives staging.
+#[test]
+fn cancel_keeps_first_non_empty_reason_through_staged_merge() {
+    let mut args = BeforeDamageArgs::new("dmg-cancel-1", VICTIM, ATTACKER, 25.0, "bullet");
+    args.cancel(None);
+    assert!(args.is_cancelled());
+    assert_eq!(args.cancel_reason(), None);
+
+    args.cancel(Some(""));
+    assert_eq!(args.cancel_reason(), None);
+
+    args.cancel(Some("late reason"));
+    assert!(args.is_cancelled());
+    assert_eq!(args.cancel_reason(), Some("late reason"));
+
+    args.cancel(None);
+    args.cancel(Some("other reason"));
+    assert_eq!(
+        args.cancel_reason(),
+        Some("late reason"),
+        "later reasons never overwrite the first non-empty reason"
+    );
+
+    args.set_allowed(true);
+    assert!(args.is_cancelled());
+    assert!(!args.is_allowed());
+    assert_eq!(args.cancel_reason(), Some("late reason"));
+
+    let staged = args.clone();
+    assert_eq!(staged.cancel_reason(), Some("late reason"));
+
+    let mut baseline = BeforeDamageArgs::new("dmg-cancel-2", VICTIM, ATTACKER, 25.0, "bullet");
+    baseline.cancel(None);
+    baseline.merge_from(&staged);
+    assert!(baseline.is_cancelled());
+    assert_eq!(
+        baseline.cancel_reason(),
+        Some("late reason"),
+        "a staged reason fills an empty baseline reason"
+    );
+
+    let mut existing = BeforeDamageArgs::new("dmg-cancel-3", VICTIM, ATTACKER, 25.0, "bullet");
+    existing.cancel(Some("base reason"));
+    existing.merge_from(&staged);
+    assert_eq!(
+        existing.cancel_reason(),
+        Some("base reason"),
+        "the baseline's first non-empty reason is never overwritten"
+    );
 }
 
 // AC-PRE-05: a panicking handler is isolated and its staged changes roll back.

@@ -211,7 +211,7 @@ the plugin timer surface and the native action path are **not yet exposed**.
 
 | Term | Meaning | State/commit effect |
 |---|---|---|
-| Pre veto | A cancellable pre handler sets the sticky cancel control. | No native commit for that action. Sticky; first accepted reason wins. |
+| Pre veto | A cancellable pre handler sets the sticky cancel control. | No native commit for that action. Sticky; first non-empty reason wins. |
 | Native cancellation of an action | The game itself decides not to perform an item use, reload, etc. | Observed as its own facts (for example `ItemUseCancelled`), not as a C# veto. Whether a pre wrapper exists is a route decision. |
 | Handler fault | A handler throws. | Its staged copy is discarded; the dispatch records a fault. It is not a veto unless it also returned a committed staged veto. |
 | Stale / expired | The generation, entity, world or epoch is no longer current. | The action is rejected before commit; no handler or no final proposal is accepted. |

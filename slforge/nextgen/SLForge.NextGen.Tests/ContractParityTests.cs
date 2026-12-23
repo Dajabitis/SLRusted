@@ -113,7 +113,7 @@ public sealed class ContractParityTests
         Assert.False(before.IsAllowed, "pre payload canonical allowed view reflects cancellation");
         Assert.Equal("blocked", before.CancelReason, "pre payload preserves the cancel reason");
         before.Cancel("second");
-        Assert.Equal("blocked", before.CancelReason, "the first accepted cancel reason remains sticky");
+        Assert.Equal("blocked", before.CancelReason, "the first non-empty cancel reason remains sticky");
 
         var after = new AfterDamageArgs(
             "dmg-correlation-1", new EntityId(42), new EntityId(7), 25d, 18d, "bullet", 3, killed: true);

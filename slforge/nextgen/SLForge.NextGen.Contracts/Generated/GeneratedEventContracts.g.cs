@@ -135,7 +135,7 @@ public readonly struct EntityId : IEquatable<EntityId>, IComparable<EntityId>
 
 /// <summary>
 /// Mutable working state for the BeforeDamage pre-event. Handlers receive a staged
-/// copy; a veto is sticky and the first accepted cancel reason wins. This type is the
+/// copy; a veto is sticky and the first non-empty cancel reason wins. This type is the
 /// pre-proposal only and never escapes as a committed snapshot.
 /// </summary>
 public sealed class BeforeDamageArgs
@@ -171,7 +171,7 @@ public sealed class BeforeDamageArgs
     /// <summary>True once any handler has committed a veto.</summary>
     public bool IsCancelled { get; private set; }
 
-    /// <summary>The first accepted cancel reason, if any.</summary>
+    /// <summary>The first non-empty cancel reason, if any.</summary>
     public string? CancelReason { get; private set; }
 
     /// <summary>Canonical veto view: false means cancelled. Setting true never un-cancels.</summary>
@@ -187,16 +187,14 @@ public sealed class BeforeDamageArgs
         }
     }
 
-    /// <summary>Veto the proposed damage. Sticky; the first accepted reason wins.</summary>
+    /// <summary>Veto the proposed damage. Sticky; the first non-empty reason wins.</summary>
     public void Cancel(string? reason = null)
     {
-        if (IsCancelled)
-        {
-            return;
-        }
-
         IsCancelled = true;
-        CancelReason = reason;
+        if (string.IsNullOrEmpty(CancelReason) && !string.IsNullOrEmpty(reason))
+        {
+            CancelReason = reason;
+        }
     }
 
     /// <summary>Deep copy including the cancellation state, for staged handler execution.</summary>

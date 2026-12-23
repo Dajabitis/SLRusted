@@ -28,7 +28,7 @@ separate task-14 work item and does not change these C# contract payloads.
 | Damage type | `DamageType` (mutable) | `DamageType` (committed value) | Present both sides |
 | Victim revision | Not applicable before commit; validation uses the expected revision in the request | `VictimRevision` (revision after commit) | Present post-commit |
 | Killed | Not applicable before commit | `Killed` (true only when the commit killed the victim) | Present post-commit |
-| Cancel semantics | `IsCancelled`, `CancelReason`, `Cancel(reason)`, sticky `IsAllowed`; first accepted reason wins | No cancel surface; post event is immutable | Present where applicable |
+| Cancel semantics | `IsCancelled`, `CancelReason`, `Cancel(reason)`, sticky `IsAllowed`; first non-empty reason wins | No cancel surface; post event is immutable | Present where applicable |
 | Failure semantics | Validation/commit failure produces a typed result and no post event | No post event on cancel/rejection/failure | Enforced by pipeline, not a payload field |
 
 Source: generated payload types in

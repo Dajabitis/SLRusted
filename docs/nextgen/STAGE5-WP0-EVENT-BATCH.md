@@ -187,7 +187,7 @@ Clone(); CopyFrom(...);
 
 - Batch effect: **280** events, **154** pre, **152** cancellable pre, **2** non-cancellable pre (`SLF3.INVENTORY.AIM_WEAPON.PRE`, `SLF3.PLAYER.DROP_NOTH.PRE`). The 1,254 payload fields include **304** generated cancellation-control members on cancellable pre payloads; **950** fields come from catalog arguments.
 
-- **Runtime alignment note:** the current `BeforeDamageArgs.Cancel` keeps the first accepted reason including null. The accepted ADR-WP0-05 rule is first **non-empty** reason. This is a Stage 4/runtime parity item for a future build slot; WP-0 does not edit runtime code.
+- **Runtime alignment note:** task-80 aligned the existing `BeforeDamageArgs.Cancel` and the hand-written Rust mirror to ADR-WP0-05's first **non-empty** reason rule on 2026-12-23, with generator, golden-hash and regression-test updates. The change is source-only; no build or test has run.
 
 ## 4. Conflicts, unions and unresolved work
 

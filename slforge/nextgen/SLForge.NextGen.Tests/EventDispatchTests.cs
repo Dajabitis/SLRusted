@@ -155,7 +155,7 @@ public sealed class EventDispatchTests
 
         Assert.True(sawCancelled, "later handler observes the sticky veto");
         Assert.True(dispatch.IsCancelled, "cancellation is sticky for the dispatch result");
-        Assert.Equal("first reason", dispatch.Args.CancelReason, "first accepted cancel reason wins");
+        Assert.Equal("first reason", dispatch.Args.CancelReason, "first non-empty cancel reason wins");
         Assert.Equal(HandlerOutcome.Cancelled, dispatch.Invocations[0].Outcome, "vetoer outcome is Cancelled");
         Assert.Equal(HandlerOutcome.Completed, dispatch.Invocations[1].Outcome,
             "later handler returned normally; it neither cancelled nor un-cancelled");
