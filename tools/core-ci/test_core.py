@@ -216,6 +216,15 @@ class CoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 core.verify_run(bad, "", ["nested"])
 
+    def test_truncated_output_cannot_steal_a_child_footer_or_its_roster(self):
+        footer = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;"
+        prefix = "running 1 test\ntest n ... ok\n\nsuccesses:\n\n---- n stdout ----\nrunning 1 test\ntest n ... ok\n"
+        child_roster = "\nsuccesses:\n    n\n\n"
+        for text in (prefix + footer, prefix + child_roster + footer):
+            with self.assertRaises(ValueError):
+                core.verify_run(text, "", ["n"])
+        core.verify_run(prefix + child_roster + footer + child_roster + footer, "", ["n"])
+
     def test_graph_binds_package_kind_source_and_a_successful_cargo_end(self):
         with tempfile.TemporaryDirectory() as d:
             repo = Path(d).resolve()

@@ -125,7 +125,15 @@ def verify_run(output, errors, expected):
                            lines[-1])
     case_lines = lines[:-1]
     if "successes:" in case_lines:
-        case_lines = case_lines[:case_lines.index("successes:")]
+        first = case_lines.index("successes:")
+        last = len(case_lines) - 1 - case_lines[::-1].index("successes:")
+        roster = [line for line in case_lines[last + 1:] if line]
+        require(sorted(roster) == sorted("    " + name for name in expected), "missing/mismatched final outer successes roster")
+        captures = case_lines[first + 1:last]
+        inner_runs = sum(re.fullmatch(r"running \d+ tests?", line) is not None for line in captures)
+        inner_ends = sum(line.startswith("test result: ") for line in captures)
+        require(inner_runs <= inner_ends, "unterminated captured child test result")
+        case_lines = case_lines[:first]
     require(not any(line.startswith("test result:") for line in case_lines), "extra outer libtest footer")
     displayed = [m[1] for line in case_lines if (m := re.fullmatch(r"test (.+?) \.\.\. ok", line))]
     ok = [value.removesuffix(" - should panic") for value in displayed]
