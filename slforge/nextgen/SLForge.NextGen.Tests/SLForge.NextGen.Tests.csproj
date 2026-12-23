@@ -22,6 +22,10 @@
   <ItemGroup>
     <ProjectReference Include="..\SLForge.NextGen.Runtime\SLForge.NextGen.Runtime.csproj" />
     <ProjectReference Include="..\SLForge.NextGen.Contracts\SLForge.NextGen.Contracts.csproj" />
+    <ProjectReference Include="..\SLForge.Testing\SLForge.Testing.csproj" />
+    <!-- Host-bridge integration tests exercise the real Greenfield GameNotifications.BeforeDamage
+         gate (opt-in ON/OFF). Host.Game grants InternalsVisibleTo to this project. -->
+    <ProjectReference Include="..\..\greenfield\SLForge.Host.Game\SLForge.Host.Game.csproj" />
   </ItemGroup>
 
 </Project>

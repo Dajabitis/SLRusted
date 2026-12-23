@@ -1,6 +1,6 @@
 # SLForge NextGen - static validation report
 
-- Generated: 2026-12-23T17:56:05Z
+- Generated: 2026-12-23T18:10:28Z
 - Repo root: `D:\SLRusted-Coordination\SLForge-NextGen`
 - Scope: static source checks only. No build, test execution, game/server, or network was invoked by this script.
 
@@ -12,7 +12,7 @@
 | layout | PASS | tests project file: D:\SLRusted-Coordination\SLForge-NextGen\slforge\nextgen\SLForge.NextGen.Tests\SLForge.NextGen.Tests.csproj |
 | layout | PASS | solution file: D:\SLRusted-Coordination\SLForge-NextGen\slforge\nextgen\SLForge.NextGen.sln |
 | contracts | PASS | Python contract identity validator passed. |
-| markers | PASS | No TODO/FIXME/HACK/STUB/NotImplementedException markers in 48 runtime+contracts C# file(s). |
+| markers | PASS | No TODO/FIXME/HACK/STUB/NotImplementedException markers in 50 runtime+contracts C# file(s). |
 | projects | PASS | SLForge.NextGen.Contracts.csproj: zero PackageReference (no NuGet dependencies). |
 | projects | PASS | SLForge.NextGen.Contracts.csproj: targets net8.0. |
 | projects | PASS | SLForge.NextGen.Runtime.csproj: zero PackageReference (no NuGet dependencies). |
@@ -22,16 +22,16 @@
 | projects | PASS | SLForge.NextGen.Tests.csproj: targets net8.0. |
 | references | PASS | Tests project references SLForge.NextGen.Runtime. |
 | references | PASS | Tests project references SLForge.NextGen.Contracts. |
-| references | PASS | Tests project ProjectReference(s): ..\SLForge.NextGen.Runtime\SLForge.NextGen.Runtime.csproj, ..\SLForge.NextGen.Contracts\SLForge.NextGen.Contracts.csproj |
+| references | PASS | Tests project ProjectReference(s): ..\SLForge.NextGen.Runtime\SLForge.NextGen.Runtime.csproj, ..\SLForge.NextGen.Contracts\SLForge.NextGen.Contracts.csproj, ..\SLForge.Testing\SLForge.Testing.csproj, ..\..\greenfield\SLForge.Host.Game\SLForge.Host.Game.csproj |
 | references | PASS | solution includes SLForge.NextGen.Contracts |
 | references | PASS | solution includes SLForge.NextGen.Runtime |
 | references | PASS | solution includes SLForge.NextGen.Tests |
-| encoding | PASS | All 70 NextGen text files decode as UTF-8. |
+| encoding | PASS | All 82 NextGen text files decode as UTF-8. |
 | naming | PASS | Runtime/contracts/test C# files use the SLForge.NextGen.* namespace prefix. |
 | naming | PASS | C# file names are PascalCase. |
-| tests | PASS | Found 72 [Test] method(s) across 13 test file(s). This is a static inventory, not a test run. |
+| tests | PASS | Found 100 [Test] method(s) across 19 test file(s). This is a static inventory, not a test run. |
 | tests | PASS | No constant assertions, skip markers or sleep-based timing detected. |
 | coverage | PASS | All 16 required scenario markers are present in test sources (static check only). |
-| contracts | PASS | Rust runtime tests directory contains 1 test file(s). |
+| contracts | PASS | Rust runtime tests directory contains 2 test file(s). |
 
 **Summary:** 27 passed, 0 warning(s), 0 failed.

@@ -137,6 +137,13 @@ internal sealed class FakeDamageWorld : IDamageWorld
     /// <summary>Replaces the slot generation to simulate id reuse while a dispatch is in flight.</summary>
     public void SetGeneration(EntityId id, long generation) => Get(id).Generation = generation;
 
+    /// <summary>
+    /// Marks the entity dead without touching health or revision. The differential
+    /// fixtures use this for the <c>killVictim</c> hook/action, which only flips the
+    /// alive flag before the world's authoritative checks run.
+    /// </summary>
+    public void Kill(EntityId id) => Get(id).IsAlive = false;
+
     /// <summary>Moves the entity to a different round epoch without touching its health or revision.</summary>
     public void SetRoundEpoch(EntityId id, long roundEpoch) => Get(id).RoundEpoch = roundEpoch;
 

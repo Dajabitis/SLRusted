@@ -1,0 +1,46 @@
+# F13 — zero amount is a valid applied commit; the revision still advances.
+[scenario]
+id = zero-amount
+description = Zero damage commits once and bumps the revision.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-zero
+attacker = 1
+victim = 7
+generation = 2
+amount = 0
+damageType = generic
+
+[expected]
+status = Applied
+isSuccess = true
+damageId = dmg-fixture-zero
+damageType = generic
+originalAmount = 0
+appliedAmount = 0
+killed = false
+committed = true
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 4
+roundEpoch = 5
+postDispatchTruncated = false
+world.exists = true
+world.health = 100
+world.revision = 4
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 2
+world.applyCalls = 1
+world.committedCount = 1

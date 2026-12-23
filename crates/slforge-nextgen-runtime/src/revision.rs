@@ -65,14 +65,18 @@ impl RevisionPrecondition {
         match self {
             RevisionPrecondition::None => None,
             RevisionPrecondition::Exact(expected) if expected == current => None,
-            RevisionPrecondition::Exact(expected) => Some(OperationError::new(
-                ErrorCode::RevisionMismatch,
-                format!(
-                    "expected revision {} but the entity is at revision {}",
-                    expected.value(),
-                    current.value()
-                ),
-            )),
+            RevisionPrecondition::Exact(expected) => Some(
+                OperationError::new(
+                    ErrorCode::RevisionMismatch,
+                    format!(
+                        "expected revision {} but the entity is at revision {}",
+                        expected.value(),
+                        current.value()
+                    ),
+                )
+                .with_detail("expectedRevision", expected.value().to_string())
+                .with_detail("actualRevision", current.value().to_string()),
+            ),
         }
     }
 }

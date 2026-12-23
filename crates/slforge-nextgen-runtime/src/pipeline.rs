@@ -195,7 +195,12 @@ impl DamageValidator {
             );
         }
 
-        if damage_type.trim().is_empty() || damage_type.chars().count() > self.max_damage_type_length {
+        // Length is measured in UTF-16 code units, matching C# `string.Length`
+        // (the C# validator's bound), not in Unicode scalar values. A non-BMP
+        // character therefore counts twice, exactly as it does in C#.
+        if damage_type.trim().is_empty()
+            || damage_type.encode_utf16().count() > self.max_damage_type_length
+        {
             return DamageValidationResult::invalid(
                 DamageInvariantFailure::InvalidDamageType,
                 format!(
@@ -280,7 +285,8 @@ impl<W: DamageWorld> DamagePipeline<W> {
                 OperationError::new(
                     ErrorCode::EntityNotFound,
                     format!("victim {} does not exist", request.victim),
-                ),
+                )
+                .with_detail("victim", request.victim.value().to_string()),
             );
         };
 
@@ -375,22 +381,25 @@ impl<W: DamageWorld> DamagePipeline<W> {
                 ),
             )
             .with_detail("maxDispatchDepth", MAX_DISPATCH_DEPTH.to_string());
-            return reject(state, OperationStatus::Rejected, error);
+            return reject(state, OperationStatus::CallbackDepthExceeded, error);
         }
 
         if args.is_cancelled() {
             state.was_cancelled = true;
             state.cancel_reason = args.cancel_reason().map(str::to_owned);
-            let mut error = OperationError::new(
+            // C# always emits this detail, using the empty string when no reason
+            // was supplied; the Rust mirror must do the same for detail parity.
+            let error = OperationError::new(
                 ErrorCode::Cancelled,
                 format!(
                     "damage action '{}' on victim {} was cancelled before commit",
                     state.damage_id, request.victim
                 ),
+            )
+            .with_detail(
+                "cancelReason",
+                state.cancel_reason.clone().unwrap_or_default(),
             );
-            if let Some(reason) = &state.cancel_reason {
-                error = error.with_detail("cancelReason", reason.clone());
-            }
             return reject(state, OperationStatus::Cancelled, error);
         }
 

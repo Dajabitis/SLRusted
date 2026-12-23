@@ -17,8 +17,8 @@
     "catalogOnlyPolicy": "Events without an allocated EventKind keep eventKind=null and route=null. They exist for identity only and are not executable in this increment.",
     "legacyWithoutKindPolicy": "Six existing SLForge subscription routes have no EventKind in the frozen SDK. Their route and publicMethod are preserved with eventKind=null; no number is invented.",
     "routePolicy": "A route is the stable dispatch name. Existing routes and public methods are preserved; AfterDamage allocates the new route/public method AfterDamage. New routes are allocated only together with an EventKind and only for events implemented in that increment.",
-    "namePolicy": "Existing EventKind names are frozen. BeforeDamage and AfterDamage are the explicit damage public names. All other public names are the provisional Phase 3 research names and require an ADR before being treated as published ABI.",
-    "aliasPolicy": "Aliases include old SLForge public methods/routes, renamed research public names, and handler-qualified EXILED/LabAPI/SLForge source names (sdk:Handler.Name). Aliases must be globally unique (case-insensitive) and must not shadow any publicName.",
+    "namePolicy": "Existing EventKind names are frozen. BeforeDamage and AfterDamage are the explicit damage public names. Stage 2 resolves the dry-fire collision: the source-confirmed LabAPI target SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE owns the operation's canonical public name InventoryDryFiringWeapon; the EXILED duplicate SLF3.INVENTORY.DRYFIR_WEAPON.PRE keeps its target id but is source-qualified as ExiledInventoryDryFiringWeapon. All other public names are the provisional Phase 3 research names and require an ADR before being treated as published ABI.",
+    "aliasPolicy": "Aliases include old SLForge public methods/routes, renamed research public names, and handler-qualified EXILED/LabAPI/SLForge source names (sdk:Handler.Name). Aliases must be globally unique (case-insensitive) and must not shadow any publicName. The retired dry-fire research name InventoryDryfiringWeapon is not retained as an alias because it folds to the same case-insensitive key as canonical public name InventoryDryFiringWeapon; the EXILED source alias exiled:Player.DryfiringWeapon remains on the duplicate target.",
     "conflictPrecedence": [
       "Frozen SLForge EventKind 1..77 names, numbers, routes and public methods",
       "Explicit damage contract (BeforeDamage=5, AfterDamage=78, canonical names/routes)",
@@ -37,7 +37,7 @@
       "targetCount": 682,
       "vendoredPath": "slforge/nextgen/contracts/source/target-catalog.json",
       "targetIdsSha256": "33aed448da57b5b61b1402b3d641879fb5eb50c4f43fe3a117d63605ddc3c176",
-      "publicNamesSha256": "617092eb210326a0aff35a6b6d9118143e1ac13181c5f866ec886f92bfd17787",
+      "publicNamesSha256": "c39f05aea8c0a2c9df4618a191b3b8ca13c788305080ad138a633c0719bfe4df",
       "orderPreserved": true
     },
     "eventKind": {
@@ -56,6 +56,26 @@
       "rustLib": "crates/slforge-nextgen-contracts/src/lib.rs",
       "golden": "slforge/nextgen/contracts/event-identity.golden.json"
     },
+    "stage2IdentityBaseline": {
+      "referenceCommit": "f826636f2fafcb237035905b9840e8243fa89d52",
+      "targetIdsSha256": "33aed448da57b5b61b1402b3d641879fb5eb50c4f43fe3a117d63605ddc3c176",
+      "aliasesSha256": "f6ec6917bba28bcf69312b0128f1e7f132a8b85fe6482ac3eace55de411692e5",
+      "eventKindAllocationSha256": "ba2fa11f4a0bbaf679b24ce05d2f69c533a528e11f3bda794c444981466a8699",
+      "routesSha256": "117276b1de0f85aa2c2a4268ffd9f8e6c1e424c0e0c641ae58b8834da47bd143",
+      "publicMethodsSha256": "3e1e462b327efce3e3c2b16cfa630b68058f24cc095078ec587376498f5768ed",
+      "eventCount": 682,
+      "allocatedEventKindCount": 78,
+      "aliasCount": 806,
+      "scope": "target ids, ordered aliases, EventKind allocation, routes and public methods; public names are excluded because the dry-fire duplicate is deliberately renamed",
+      "publicNameChanges": [
+        {
+          "targetId": "SLF3.INVENTORY.DRYFIR_WEAPON.PRE",
+          "from": "InventoryDryfiringWeapon",
+          "to": "ExiledInventoryDryFiringWeapon"
+        }
+      ],
+      "validatedBy": "tools/slforge-nextgen/validate_contracts.py"
+    },
     "knownSourceConflicts": [
       {
         "kind": "case-insensitive-public-name-collision",
@@ -69,8 +89,21 @@
           "InventoryDryfiringWeapon"
         ],
         "origin": "Phase 3 research target-catalog.json",
-        "resolution": "Both targets are preserved verbatim (catalog-only, eventKind=null). They are not renamed or merged. Public-name and alias resolution is exact case-sensitive (C# StringComparer.Ordinal; Rust str equality), so the two identities remain distinct at runtime.",
-        "validator": "Reported as a documented non-failing WARN; case-insensitive uniqueness is enforced only for the implemented/exposed damage slice.",
+        "resolutionStatus": "resolved-in-stage-2",
+        "canonicalTargetId": "SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE",
+        "canonicalPublicName": "InventoryDryFiringWeapon",
+        "deprecatedTargetId": "SLF3.INVENTORY.DRYFIR_WEAPON.PRE",
+        "deprecatedPublicName": "ExiledInventoryDryFiringWeapon",
+        "retiredPublicName": "InventoryDryfiringWeapon",
+        "evidence": {
+          "canonical": "LabAPI PlayerEvents.DryFiringWeapon (Pre, PlayerDryFiringWeaponEventArgs, cancellable, status FULL, confidence source-confirmed) is the source-confirmed pre-commit form of the same operation as EXILED Player.DryfiringWeapon.",
+          "deprecatedDuplicate": "EXILED Player.DryfiringWeapon (Pre, DryfiringWeaponEventArgs, IDeniableEvent, status INVENTORY, confidence inferred) is the same pre-commit dry-fire operation at the same native firearm dry-fire sites (AutomaticActionModule.UpdateServer, DoubleActionModule.FireDry; EXILED additionally patches PumpActionModule).",
+          "canonicalResearchNote": "docs/SLFORGE.md lists DryFiringWeapon/DryFiredWeapon as the current LabAPI PlayerEvents pair and DryfiringWeapon (L491) as the legacy EXILED Player event.",
+          "namingBasis": "The catalog operation is 'dry fire weapon' and the source-confirmed LabAPI event spells it DryFiringWeapon, so DryFiring is the canonical word segmentation; EXILED's DryfiringWeapon is retained only through its source alias."
+        },
+        "aliasPolicy": "Both targets keep their own source alias: labapi:PlayerEvents.DryFiringWeapon on the canonical target and exiled:Player.DryfiringWeapon on the duplicate. The retired research public name InventoryDryfiringWeapon cannot be retained as an alias because it folds to the same case-insensitive key as InventoryDryFiringWeapon; it remains available as source.catalogPublicName. Cross-SDK callers of the duplicate should migrate to SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE.",
+        "deprecation": "SLF3.INVENTORY.DRYFIR_WEAPON.PRE is kept for target-ID provenance and is marked a deprecated duplicate in documentation; its new public name is source-qualified. No EventKind, route, public method or implemented flag was allocated to either target, and no generated public type exists for either.",
+        "validator": "The strict validator now enforces case-insensitive public-name uniqueness over all 682 records and asserts both resolved names, both target IDs and both source aliases.",
         "documentedIn": "docs/NEXTGEN-CONTRACTS.md"
       }
     ]
@@ -9025,7 +9058,7 @@
     {
       "id": "SLF3.INVENTORY.DRYFIR_WEAPON.PRE",
       "targetId": "SLF3.INVENTORY.DRYFIR_WEAPON.PRE",
-      "publicName": "InventoryDryfiringWeapon",
+      "publicName": "ExiledInventoryDryFiringWeapon",
       "aliases": [
         "exiled:Player.DryfiringWeapon"
       ],
@@ -9035,12 +9068,12 @@
       "domain": "inventory",
       "phase": "pre",
       "cancellable": true,
-      "payloadType": "InventoryDryfiringWeaponArgs",
+      "payloadType": "ExiledInventoryDryFiringWeaponArgs",
       "implemented": false,
       "source": {
         "catalog": "phase-3-target-catalog",
         "catalogPublicName": "InventoryDryfiringWeapon",
-        "publicNameSource": "exiled-source-name",
+        "publicNameSource": "stage2-dryfire-resolution: source-qualified canonical spelling; raw catalog name is source.catalogPublicName",
         "sourceContracts": [
           {
             "sdk": "exiled",

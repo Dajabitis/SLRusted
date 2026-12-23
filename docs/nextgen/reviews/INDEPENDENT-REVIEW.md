@@ -1,6 +1,8 @@
 # SLForge NextGen — Independent Review (Agent 6)
 
-Status: **FINAL STATIC REVIEW — runtime correctness NOT ACCEPTED / NOT VERIFIED.**
+Status: **Stage 1 FINAL + Stage 2 ADDENDUM — static review only; runtime
+correctness NOT ACCEPTED / NOT VERIFIED.** (§7 is the Stage 2 addendum; Stage 1
+counts and findings in §1–§6 remain historical.)
 Reviewer: `review-integration` (Agent 6), independent of all implementation agents.
 Scope of this file: falsification of every NextGen claim by static inspection only.
 No `dotnet`, `cargo`, game/server, network, build or test execution was performed by
@@ -299,3 +301,112 @@ and re-verified statically by the reviewer.
   **PASS (static)**.
 - **Overall runtime correctness and final acceptance: NOT ACCEPTED / PENDING** until
   Q-02..Q-04 execute and their output is attached. See `docs/nextgen/ACCEPTANCE.md`.
+
+---
+
+## 7. Stage 2 addendum — opt-in host bridge, scheduler fix, differential, Test project
+
+Scope: independent static audit of the Stage 2 workstreams landed on top of
+`f826636f` — the opt-in Greenfield→NextGen before-damage bridge, host combatant
+identity, the new `SLForge.Testing` project, the scheduler `RunDue`
+reentrancy/closed-handle fix, the damage-slice boundary/realism tests and the
+C#↔Rust differential suite. No implementation file was edited by this reviewer.
+No build, test, game/server, network or commit was executed by this reviewer.
+
+### 7.1 Final snapshot and static gates (executed at the final tree)
+
+| Check | Command | Result |
+|---|---|---|
+| Contract validator | `python -I -B tools/slforge-nextgen/validate_contracts.py` | `checks: 334, failures: 0, warnings: 0`, `RESULT: PASS`, exit 0 |
+| Strict identity gate | `python -I -B tools/slforge-nextgen/contract_identity_gate.py --self-test` | `strict generated identity: PASS`; `negative drift self-test: PASS (13/13 mutations rejected)` |
+| Generated freshness | `python -I -B tools/slforge-nextgen/generate_contracts.py --check` | up-to-date, exit 0 |
+| Static source checks | `tools/slforge-nextgen/validate.ps1` | 27 passed, 0 warnings, 0 failed; inventory **100 `[Test]` / 19 files**, 2 Rust runtime test files |
+| C# test inventory | independent scan + runner-gate check | 100 public instance `[Test]` methods, 19 files; no static test class/method remains |
+| Rust tests | file scan | 14 tests: 12 `damage_slice.rs` + 2 `differential.rs` |
+
+These results are **static only**. Q-02, Q-03, Q-04 and Q-05 have NOT been run.
+The Stage 1 counts in §3–§5 (327 checks, 72 C# tests, 12 Rust tests) are
+superseded by this table but remain as the historical Stage 1 evidence.
+
+Stage 1's protected-file conclusion was re-checked for the ABI surface: the
+wire/ingress set (`BeforeDamageIngress.cs`, `GetGameEvents.cs`,
+`GameRouteOptions.cs`, `BeforeDamageEvent.cs`, `SLForge.SDK.csproj`,
+`sl-plugin-api/src/lib.rs`, `sl-game/src/slforge_sdk.rs`, `wire.rs`,
+`before_damage_probe.rs`) is git-identical to `f826636f`. The
+`PlayerNotifications.cs`, `GameHost.cs`, tests csproj and solution diffs are the
+intentional Stage 2 changes. `reviews/stage2-baseline.sha256` line 8 originally
+recorded `MISSING` for an incorrect host path; it was corrected with the actual
+Runtime `BeforeDamageEvent.cs` hash (unchanged). No ABI change was approved.
+
+### 7.2 Architecture and state-ownership audit (static)
+
+- `docs/nextgen/STATE-OWNERSHIP.md` states the intended rule correctly: native
+  Rust session is sole HP owner/applicator; the C# host orchestrates; the Rust
+  `slforge-nextgen-runtime` crate is a reference/test mirror that must never be
+  a live store. The document also states that native has **no AfterDamage post
+  hook yet** and the bridge must not fabricate one.
+- Static search found no host reference to `DamagePipeline`, `IDamageWorld` or
+  `FakeDamageWorld`; the host references `SLForge.NextGen.Runtime` for the
+  proposal-only bridge and identity mapping only. The live path has no second HP
+  store, and the bridge takes no world parameter (it cannot commit).
+- Single dispatch: `PlayerNotifications.BeforeDamage` has one `if
+  (nextGenBeforeDamage is not null)` branch (`PlayerNotifications.cs:35`) that
+  maps identities and calls `Propose` (`:49`), then returns; the legacy
+  subscriber loop is in the other branch. Both cannot run for one event.
+- Flag: captured once per `GameHost` construction (`GameHost.cs:28`), exact
+  value `"1"` only; exposed read-only at `:110-113`. The native ingress still
+  requires its existing private route; the NextGen flag does not open it.
+- Failure path: bridge proposal failures throw from the ON branch (`:65`-side)
+  and are isolated by the native ingress (unchanged from baseline), which keeps
+  the native proposal and applies once. The bridge never emits AfterDamage.
+- Scheduler fix (DEFECT-1): `RunDue` now classifies handles closed earlier in
+  the same pass by close reason instead of silently dropping them
+  (`DeferredScheduler.cs:300-325`); `_running` makes nested/second-thread calls a
+  non-blocking no-op (`:271-279`); closed handles are not executed. The new tests
+  cover unload/cancel/reentrancy. Static check found no double count or
+  lock-order regression; execution remains pending.
+- Boundary: the new `Boundary_PipelinePostDepth...` test is an honest negative
+  proof that `PostDispatchTruncated` is unreachable from ordinary single-apply
+  depth; the earlier Stage 1 known gap is now covered as a boundary guarantee.
+
+### 7.3 Tests and differential suite (static audit)
+
+- New C# tests: 28 (bridge unit 6, host bridge 6, scheduler 6, post-dispatch 3,
+  testing scaffold 3, world authority 2, dry-fire contract parity 1, C#
+  differential 1), giving 100 total. The bridge tests now live in instance
+  classes (they were static and invisible; see stage2-03). Host-bridge tests use
+  a real `GameHost`, real plugin loader and a real legacy `Plugin` subscriber.
+- Rust added 2 differential tests; the runtime total is 14. Both differential
+  runners enumerate the same 19 fixtures under
+  `tools/slforge-nextgen/differential/fixtures`. The C# test needs the source
+  tree (not a binary-only run).
+- Honest gaps: host bridge tests call the managed notification method directly
+  and cannot prove native apply; there is no production NextGen handler host;
+  ON with zero handlers passes the seed and **skips legacy subscribers** (so the
+  flag must stay off in production until handlers are wired); no test exercises
+  native ON end to end. The Rust mirror and C# differential use a test double,
+  mitigated by the independent scripted-world tests for commit values.
+
+### 7.4 Findings register (Stage 2)
+
+| ID | Severity | Status | Summary / verification |
+|---|---|---|---|
+| stage2-01 | HIGH | **CLOSED** | Contract publicName/payload collision on dry-fire: lead approved one provisional catalog-only rename, resolved by source semantics and recorded as an explicit validator allowlist. IDs/kinds/routes/methods/aliases frozen; validator 334/0/0, identity self-test 13/13, generator check clean. |
+| stage2-02 | MEDIUM | **CLOSED** | `SLForge.Testing` missing from the NextGen solution: lead added it with GUID `{A1B2C3D4-0004-4A04-9004-000000000004}`; verified in `SLForge.NextGen.sln` and built transitively by Tests. (A later testing-dx note saying it is intentionally not in the solution is stale against the final tree.) |
+| stage2-03 | HIGH | **CLOSED** | 10 bridge tests were in static classes. The runner discovers only non-abstract types with public instance methods (`TestFramework.cs:227,232,278`), so they would silently not run while the static inventory still looked fine. testing-dx converted `BeforeDamageBridgeTests` and `HostBridgeTests` to sealed instance classes; re-scan confirms 100/100 instance tests. |
+| stage2-04 | HIGH | **CLOSED** | Compile blocker at `HostCombatantIdentity.cs:58,65`: `ulong NonZero(...)` passed to `EntityId(long)` (CS0266). event-runtime changed both to `unchecked((long)NonZero(...))`; re-read at the final tree and confirmed both sites (`:58` fallback, `:66` durable-hash return). Q-02 remains the compile proof. |
+| stage2-05 | LOW (operational) | **OPEN, accepted with mitigation** | The native legacy witness harness does not clear the new `SLFORGE_NEXTGEN_BEFORE_DAMAGE` from its environment (`verify_before_damage_optin_586.py:74-78` only scrubs the older flags). If an ambient value is `"1"`, the legacy witness could take the ON path. Mitigation: run it with the new flag unset; documented in BUILD-SEQUENCE §7. Not an implementation defect. |
+| stage2-06 | LOW (docs) | **OPEN, owner lead** | `docs/nextgen/BUILD-QUEUE.md` still carries Stage 1 counts (72 C#/12 Rust, 327/1 warning, three NextGen solution projects, Q-05=static) and conflicts with the final tree; it is outside this reviewer's write scope. The Stage 2 acceptance record must use `docs/nextgen/BUILD-SEQUENCE.md` and `ACCEPTANCE.md`, or the lead must refresh BUILD-QUEUE. |
+| stage2-07 | LOW (tooling, follow-up) | **OPEN, recommended follow-up** | `validate.ps1` counts `[Test]` attributes but does not fail when a test sits in a static class or on a static method; the runner reflects only public instance methods on non-abstract classes, so a static test is silently invisible. The 10 affected tests were converted (stage2-03) and the current tree is clean, but a static source guard would prevent recurrence. Recommended for testing-dx/lead after this acceptance, not a blocker for the current tree. |
+
+No open HIGH or CRITICAL finding remains. stage2-05/06/07 are
+operational/documentation/tooling follow-ups, not code defects.
+
+### 7.5 PENDING and verdict
+
+PENDING (must not be reported as PASS): Q-02 C# build (including transitive
+Host.Game → Host.Loader/Packages/SDK and restore of their packages), Q-03 the
+100 C# tests, Q-04 the 14 Rust tests, Q-05 native ON host bridge (no scenario
+exists; Windows-only; not available on Linux). Static checks cannot accept
+runtime correctness. **Stage 2 verdict: NOT ACCEPTED pending Q-02..Q-05**, with
+no open high/critical findings and all static gates green at the final snapshot.

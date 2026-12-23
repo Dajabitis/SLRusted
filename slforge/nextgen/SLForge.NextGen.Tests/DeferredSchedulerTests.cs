@@ -242,4 +242,187 @@ public sealed class DeferredSchedulerTests
         Assert.Equal(0, scheduler.PendingCount, "no pending work remains");
         Assert.Equal(0, generation.Leases.Count, "the rejected handle released its generation lease");
     }
+
+    [Test("Scheduler_NestedRunDue_IsNoOp_AndCallbackScheduledWorkRunsLaterInTheSamePass")]
+    public void Scheduler_NestedRunDue_IsNoOp_AndCallbackScheduledWorkRunsLaterInTheSamePass()
+    {
+        var (clock, _, scheduler, generation) = Create();
+        var calls = new List<string>();
+        DeferredRunResult? nested = null;
+
+        scheduler.Schedule(
+            generation,
+            5,
+            () =>
+            {
+                calls.Add("first");
+                nested = scheduler.RunDue();
+                scheduler.Schedule(generation, 0, () => calls.Add("scheduled-from-callback"), label: "from-callback");
+            },
+            label: "first");
+        scheduler.Schedule(generation, 5, () => calls.Add("second"), label: "second");
+
+        clock.Advance(5);
+        var result = scheduler.RunDue();
+
+        Assert.SequenceEqual(
+            new[] { "first", "second", "scheduled-from-callback" },
+            calls,
+            "the nested pass is a no-op; work scheduled from a callback is appended after already-queued work for the same tick");
+        Assert.NotNull(nested, "the nested RunDue returned a result");
+        Assert.Equal(0, nested!.Value.Executed, "the nested pass executed nothing");
+        Assert.Equal(0, nested.Value.Faults.Count, "the nested pass recorded no faults");
+        Assert.Equal(-1L, nested.Value.NextDueTick, "the nested pass reports no next due tick");
+        Assert.Equal(3, result.Executed, "the outer pass ran all three callbacks");
+        Assert.Equal(0, result.Faults.Count, "no faults");
+        Assert.Equal(0, scheduler.PendingCount, "the outer pass drained everything");
+        Assert.Equal(0, generation.Leases.Count, "all completed handles released their leases");
+    }
+
+    [Test("Scheduler_EndRoundDuringCallback_RejectsRemainingRoundWork_NewWorkTargetsNewEpoch")]
+    public void Scheduler_EndRoundDuringCallback_RejectsRemainingRoundWork_NewWorkTargetsNewEpoch()
+    {
+        var (clock, _, scheduler, generation) = Create();
+        var calls = new List<string>();
+        DeferredHandle? afterEnd = null;
+
+        scheduler.Schedule(
+            generation,
+            10,
+            () =>
+            {
+                calls.Add("round-ender");
+                scheduler.EndRound();
+                afterEnd = scheduler.Schedule(generation, 2, () => calls.Add("new-round"), label: "new-round");
+            },
+            label: "round-ender");
+        var stale = scheduler.Schedule(generation, 10, () => calls.Add("stale"), label: "stale");
+
+        clock.Advance(10);
+        var first = scheduler.RunDue();
+
+        Assert.SequenceEqual(
+            new[] { "round-ender" },
+            calls,
+            "work captured for the old epoch does not run after a callback ends the round");
+        Assert.Equal(1, first.Executed, "only the round-ending callback executed");
+        Assert.Equal(1, first.StaleEpoch, "the remaining old-epoch entry is reported stale");
+        Assert.Equal(0, first.StaleGeneration, "the generation is still active");
+        Assert.Equal(DeferredCloseReason.StaleEpoch, stale.CloseReason!.Value, "typed StaleEpoch reason");
+        Assert.Equal(1, scheduler.PendingCount, "the newly scheduled new-round work is still pending");
+        Assert.Equal(12L, scheduler.NextDueTick, "new work is due two ticks after the round-ending tick");
+        Assert.NotNull(afterEnd, "the callback scheduled new work");
+        Assert.Equal(scheduler.Epochs.Current, afterEnd!.Epoch, "work scheduled after EndRound captures the new epoch");
+
+        clock.Advance(2);
+        var second = scheduler.RunDue();
+
+        Assert.SequenceEqual(new[] { "round-ender", "new-round" }, calls, "new-epoch work runs normally");
+        Assert.Equal(1, second.Executed, "the new-round callback executed");
+        Assert.Equal(0, second.StaleEpoch, "the new epoch is valid");
+        Assert.Equal(0, scheduler.PendingCount, "nothing remains pending");
+        Assert.Equal(0, generation.Leases.Count, "all handles released their leases");
+    }
+
+    [Test("Scheduler_UnloadDuringCallback_RevokesRemainingDueWork_ReportedAsStaleGeneration")]
+    public void Scheduler_UnloadDuringCallback_RevokesRemainingDueWork_ReportedAsStaleGeneration()
+    {
+        var (clock, _, scheduler, generation) = Create();
+        var calls = new List<string>();
+
+        scheduler.Schedule(generation, 10, () => { calls.Add("unloader"); generation.Unload(); }, label: "unloader");
+        var remaining = scheduler.Schedule(generation, 10, () => calls.Add("remaining"), label: "remaining");
+
+        clock.Advance(10);
+        var result = scheduler.RunDue();
+
+        Assert.SequenceEqual(new[] { "unloader" }, calls, "the remaining due callback never runs after the generation unloads");
+        Assert.Equal(1, result.Executed, "only the unloader executed");
+        Assert.Equal(1, result.StaleGeneration, "the remaining entry is reported as stale generation, matching its close reason");
+        Assert.Equal(0, result.StaleEpoch, "no epoch staleness is involved");
+        Assert.Equal(0, result.Cancelled, "unload is not counted as an explicit cancel");
+        Assert.Empty(result.Faults, "no faults");
+        Assert.Equal(DeferredCloseReason.GenerationUnloaded, remaining.CloseReason!.Value, "typed GenerationUnloaded reason");
+        Assert.Equal(0, scheduler.PendingCount, "nothing remains pending");
+        Assert.Equal(0, generation.Leases.Count, "the unloaded handle's lease was revoked exactly once");
+        Assert.Throws<GenerationNotActiveException>(
+            () => scheduler.Schedule(generation, 1, () => { }),
+            "a dead generation cannot schedule new deferred work");
+    }
+
+    [Test("Scheduler_CancelByToken_SubsetMatches_AndCombiningTokensRequiresAgreement")]
+    public void Scheduler_CancelByToken_SubsetMatches_AndCombiningTokensRequiresAgreement()
+    {
+        var (clock, _, scheduler, generation) = Create();
+        var calls = new List<string>();
+        var both = DeferredToken.Combine(DeferredToken.ForPlayer(7), DeferredToken.ForEntity(9));
+
+        scheduler.Schedule(generation, 5, () => calls.Add("player+entity"), token: both);
+        scheduler.Schedule(generation, 5, () => calls.Add("player-only"), token: DeferredToken.ForPlayer(7));
+        scheduler.Schedule(generation, 5, () => calls.Add("entity-only"), token: DeferredToken.ForEntity(9));
+        scheduler.Schedule(generation, 5, () => calls.Add("untokened"));
+
+        Assert.Equal(0, scheduler.CancelByToken(DeferredToken.None), "an empty filter matches nothing");
+        Assert.Equal(2, scheduler.CancelByToken(DeferredToken.ForEntity(9)),
+            "an entity filter matches both entity-only and player+entity work");
+        Assert.Equal(0, scheduler.CancelByToken(DeferredToken.ForEntity(9)), "cancelling again matches nothing");
+        Assert.Equal(1, scheduler.CancelByToken(DeferredToken.ForPlayer(7)),
+            "a player filter matches only the still-pending player-only work");
+        Assert.Equal(1, scheduler.PendingCount, "only the untokened work remains pending");
+
+        clock.Advance(5);
+        var result = scheduler.RunDue();
+
+        Assert.SequenceEqual(new[] { "untokened" }, calls, "no cancelled token-owned work executes");
+        Assert.Equal(1, result.Executed, "the untokened callback ran");
+        Assert.Equal(3, result.Cancelled, "the three cancelled handles are reported as Cancelled");
+        Assert.Equal(0, generation.Leases.Count, "every handle, cancelled or completed, released its lease");
+        Assert.Throws<ArgumentException>(
+            () => DeferredToken.Combine(DeferredToken.ForPlayer(1), DeferredToken.ForPlayer(2)),
+            "combining tokens that disagree on a part is an error");
+    }
+
+    [Test("Scheduler_Repeating_SelfCancelDuringCallback_StopsFutureOccurrences")]
+    public void Scheduler_Repeating_SelfCancelDuringCallback_StopsFutureOccurrences()
+    {
+        var (clock, _, scheduler, generation) = Create();
+        var calls = 0;
+        DeferredHandle? handle = null;
+        handle = scheduler.ScheduleRepeating(generation, intervalTicks: 5, () => { calls++; handle!.Cancel(); }, label: "self-cancel");
+
+        var first = scheduler.RunDue();
+        Assert.Equal(1, first.Executed, "the first occurrence runs");
+        Assert.True(handle!.IsCancelled, "cancelling from inside the callback closes the repeating handle");
+        Assert.Equal(0, scheduler.PendingCount, "no future occurrence is pending");
+        Assert.Equal(0, generation.Leases.Count, "the lease is released on self-cancel");
+
+        clock.Advance(5);
+        var second = scheduler.RunDue();
+        Assert.Equal(0, second.Executed, "a self-cancelled repeating callback does not run again");
+        Assert.Equal(1, calls, "only one invocation happened");
+    }
+
+    [Test("Scheduler_Dispose_IsIdempotent_ClosesPendingWork_AndRejectsNewWork")]
+    public void Scheduler_Dispose_IsIdempotent_ClosesPendingWork_AndRejectsNewWork()
+    {
+        var (clock, _, scheduler, generation) = Create();
+        var calls = 0;
+        var handle = scheduler.Schedule(generation, 5, () => calls++, label: "pending");
+
+        scheduler.Dispose();
+        scheduler.Dispose();
+
+        Assert.True(handle.IsCancelled, "dispose closes pending handles");
+        Assert.Equal(DeferredCloseReason.SchedulerDisposed, handle.CloseReason!.Value, "typed SchedulerDisposed reason");
+        Assert.Equal(0, scheduler.PendingCount, "no pending work remains");
+        Assert.Equal(0, generation.Leases.Count, "disposing the scheduler releases generation leases");
+
+        clock.Advance(5);
+        var result = scheduler.RunDue();
+        Assert.Equal(0, result.Executed, "a disposed scheduler executes nothing");
+        Assert.Equal(0, calls, "the callback never ran");
+        Assert.Throws<ObjectDisposedException>(
+            () => scheduler.Schedule(generation, 1, () => { }),
+            "the disposed scheduler rejects new work");
+    }
 }

@@ -1,0 +1,46 @@
+﻿# F19 — 64 non-BMP chars are exactly 128 UTF-16 code units, so the type is valid.
+# The request damageType placeholder is expanded to 64 U+1F600 chars by the fixture authoring step.
+[scenario]
+id = unicode-type-boundary-ok
+description = UTF-16 length 128 is accepted; commit proceeds.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-unicode-boundary
+attacker = 1
+victim = 7
+generation = 2
+amount = 5
+damageType = 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀
+
+[expected]
+status = Applied
+isSuccess = true
+damageId = dmg-fixture-unicode-boundary
+originalAmount = 5
+appliedAmount = 5
+killed = false
+committed = true
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 4
+roundEpoch = 5
+postDispatchTruncated = false
+world.exists = true
+world.health = 95
+world.revision = 4
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 2
+world.applyCalls = 1
+world.committedCount = 1

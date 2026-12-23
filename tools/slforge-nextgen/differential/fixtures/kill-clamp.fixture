@@ -1,0 +1,50 @@
+# F14 — the world clamps the applied amount to remaining health; post still runs.
+[scenario]
+id = kill-clamp
+description = Victim has 10 health; 50 damage applies 10, kills, and bumps the revision once.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 10
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-kill
+attacker = 1
+victim = 7
+generation = 2
+amount = 50
+damageType = generic
+
+[handlers]
+1 = after | alpha | 1 | 100 | observe | none
+
+[expected]
+status = Applied
+isSuccess = true
+damageId = dmg-fixture-kill
+damageType = generic
+originalAmount = 50
+appliedAmount = 10
+killed = true
+committed = true
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 4
+roundEpoch = 5
+postDispatchTruncated = false
+after.1 = after|alpha|1|100|1|observe|Completed
+world.exists = true
+world.health = 0
+world.revision = 4
+world.alive = false
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 2
+world.applyCalls = 1
+world.committedCount = 1

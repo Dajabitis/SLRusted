@@ -10,8 +10,12 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Host.GameContracts" />
+    <!-- Prepared Stage 2 host-bridge tests drive the internal ingress/notification seam. -->
+    <InternalsVisibleTo Include="SLForge.NextGen.Tests" />
     <ProjectReference Include="../SLForge.Host.Loader/SLForge.Host.Loader.csproj" />
     <ProjectReference Include="../SLForge.Host.Packages/SLForge.Host.Packages.csproj" />
     <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" />
+    <!-- Opt-in NextGen BeforeDamage pre-phase bridge (SLFORGE_NEXTGEN_BEFORE_DAMAGE); proposal-only. -->
+    <ProjectReference Include="../../nextgen/SLForge.NextGen.Runtime/SLForge.NextGen.Runtime.csproj" />
   </ItemGroup>
 </Project>

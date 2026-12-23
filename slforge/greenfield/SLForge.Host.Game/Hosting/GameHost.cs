@@ -1,4 +1,6 @@
 using SLForge.Host.Loader;
+using SLForge.NextGen.Runtime.Events;
+using SLForge.NextGen.Runtime.Hosting;
 using SLForge.SDK.Events;
 using SLForge.SDK.Plugin;
 
@@ -21,10 +23,15 @@ public sealed class GameHost
         nativeServices = native;
         // Capture configuration before plugin construction and keep it for this owner only.
         Routes = native is null ? GameRouteOptions.None : fullRoutes ? GameRouteOptions.All : CaptureRoutes();
+        // Capture the opt-in mode with the routes: one host instance never switches
+        // between legacy and NextGen pre-damage handling while it is alive.
+        NextGenBeforeDamage = Environment.GetEnvironmentVariable(ProposalOnlyBeforeDamageBridge.EnvironmentFlag) == "1"
+            ? new ProposalOnlyBeforeDamageBridge(new EventBus())
+            : null;
         Plugins = new PluginManager<Plugin>(bind ?? BindNativeSession);
         if (native?.HasEventInterestPublisher == true)
             EventInterest = new GameEventInterest(Plugins, native, recordFailure);
-        Notifications = new GameNotifications(Plugins, recordCost, recordFailure);
+        Notifications = new GameNotifications(Plugins, recordCost, recordFailure, NextGenBeforeDamage);
         OwnerWork = new OwnerWorkPump(Plugins, recordCost, recordFailure);
         Commands = new(Plugins);
     }
@@ -89,6 +96,22 @@ public sealed class GameHost
 
     public PluginManager<Plugin> Plugins { get; }
     public GameNotifications Notifications { get; }
+
+    /// <summary>
+    /// Opt-in NextGen BeforeDamage proposal bridge, or null in the default legacy
+    /// mode. The native ingress dispatches through this bridge instead of legacy
+    /// SDK damage subscribers when it is present; it never commits HP. Exposed so
+    /// the NextGen plugin host can register handlers on <see cref="ProposalOnlyBeforeDamageBridge.Bus"/>.
+    /// No production code registers handlers yet: with the flag ON and zero handlers
+    /// the native proposal is returned unchanged, legacy damage handlers are skipped,
+    /// and native applies it once. Tests and the future NextGen plugin host are the
+    /// only current subscribers. See <see cref="ProposalOnlyBeforeDamageBridge"/>.
+    /// </summary>
+    public ProposalOnlyBeforeDamageBridge? NextGenBeforeDamage { get; }
+
+    /// <summary>True when this host was created with <c>SLFORGE_NEXTGEN_BEFORE_DAMAGE=1</c>.</summary>
+    public bool NextGenBeforeDamageEnabled => NextGenBeforeDamage is not null;
+
     internal GameEventInterest? EventInterest { get; }
     internal GameRouteOptions Routes { get; }
     internal OwnerWorkPump OwnerWork { get; }

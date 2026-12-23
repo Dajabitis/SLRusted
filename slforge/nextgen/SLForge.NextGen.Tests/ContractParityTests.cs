@@ -8,9 +8,11 @@ namespace SLForge.NextGen.Tests;
 /// <summary>
 /// Static C#/Rust contract-parity and golden checks. These tests read checked-in
 /// files; they do not build, generate, or execute the Python validator. The
-/// authoritative gate remains tools/slforge-nextgen/validate_contracts.py (run by
-/// validate.ps1 / BUILD-QUEUE Q-01); these checks are a second, dependency-free
-/// guard for the two implemented damage identities and the golden hashes.
+/// authoritative strict C#↔Rust identity gate remains the Python
+/// contract_identity_gate.py invoked by tools/slforge-nextgen/validate_contracts.py
+/// (run by validate.ps1 / BUILD-QUEUE Q-01); these checks are a second,
+/// dependency-free guard for the implemented damage identities, the resolved
+/// dry-fire collision and the golden hashes.
 /// </summary>
 public sealed class ContractParityTests
 {
@@ -64,6 +66,30 @@ public sealed class ContractParityTests
             var aliases = item.GetProperty("aliases").EnumerateArray().Select(a => a.GetString()).ToList();
             Assert.NotEmpty(aliases, $"{item.GetProperty("publicName").GetString()} keeps its alias identity");
         }
+    }
+
+    [Test("ContractParity_DryFireCollisionIsResolvedBySourceSemantics")]
+    public void ContractParity_DryFireCollisionIsResolvedBySourceSemantics()
+    {
+        var canonical = EventCatalog.GetById("SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE");
+        var duplicate = EventCatalog.GetById("SLF3.INVENTORY.DRYFIR_WEAPON.PRE");
+
+        Assert.Equal("InventoryDryFiringWeapon", canonical.PublicName, "the source-confirmed LabAPI target keeps the canonical name");
+        Assert.Equal("ExiledInventoryDryFiringWeapon", duplicate.PublicName, "the EXILED duplicate is source-qualified");
+        Assert.Equal("InventoryDryFiringWeaponArgs", canonical.PayloadType, "canonical payload type is unchanged");
+        Assert.Equal("ExiledInventoryDryFiringWeaponArgs", duplicate.PayloadType, "duplicate payload type is source-qualified");
+        Assert.SequenceEqual(new[] { "labapi:PlayerEvents.DryFiringWeapon" }, canonical.Aliases, "canonical source alias is preserved");
+        Assert.SequenceEqual(new[] { "exiled:Player.DryfiringWeapon" }, duplicate.Aliases, "duplicate source alias is preserved");
+        Assert.Null(canonical.EventKind, "canonical dry-fire target allocates no EventKind");
+        Assert.Null(duplicate.EventKind, "duplicate dry-fire target allocates no EventKind");
+        Assert.Null(canonical.Route, "canonical dry-fire target allocates no route");
+        Assert.Null(duplicate.Route, "duplicate dry-fire target allocates no route");
+        Assert.Null(canonical.PublicMethod, "canonical dry-fire target allocates no public method");
+        Assert.Null(duplicate.PublicMethod, "duplicate dry-fire target allocates no public method");
+        Assert.False(canonical.Implemented, "canonical dry-fire target is not implemented");
+        Assert.False(duplicate.Implemented, "duplicate dry-fire target is not implemented");
+        Assert.Throws<KeyNotFoundException>(() => EventCatalog.GetByPublicName("InventoryDryfiringWeapon"),
+            "the retired raw catalog spelling is not a live public name");
     }
 
     [Test("ContractParity_CSharpAndRustGeneratedViewsMatchSource")]

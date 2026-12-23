@@ -9,7 +9,7 @@ namespace SLForge.NextGen.Tests;
 /// Generation-unload and round-epoch tests. A generation owns its subscriptions and
 /// deferred work; ending the generation (unload) or the round must make that work
 /// disappear or be refused. Scheduler-specific deferred-work tests live in
-/// RoundEpochTests; these tests cover the shared owner tokens and the lease ledger.
+/// DeferredSchedulerTests; these tests cover the shared owner tokens and the lease ledger.
 /// </summary>
 public sealed class LifecycleTests
 {

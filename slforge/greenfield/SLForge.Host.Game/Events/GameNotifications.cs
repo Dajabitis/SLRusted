@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using SLForge.Host.Loader;
+using SLForge.NextGen.Runtime.Hosting;
 using SLForge.SDK.Plugin;
 
 namespace SLForge.Host.Game;
@@ -9,13 +10,15 @@ public sealed partial class GameNotifications
     private readonly PluginManager<Plugin> plugins;
     private readonly Action<string, string, long> recordCost;
     private readonly Action<string, string, Exception> recordFailure;
+    private readonly ProposalOnlyBeforeDamageBridge? nextGenBeforeDamage;
 
     internal GameNotifications(PluginManager<Plugin> plugins, Action<string, string, long> recordCost,
-        Action<string, string, Exception> recordFailure)
+        Action<string, string, Exception> recordFailure, ProposalOnlyBeforeDamageBridge? nextGenBeforeDamage = null)
     {
         this.plugins = plugins;
         this.recordCost = recordCost;
         this.recordFailure = recordFailure;
+        this.nextGenBeforeDamage = nextGenBeforeDamage;
     }
 
     private void Deliver<TState, TEvent>(TState state, Func<TState, TEvent> makePayload,

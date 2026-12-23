@@ -1,0 +1,57 @@
+# F03 — veto is sticky, first reason wins, later handlers still run, no post.
+[scenario]
+id = pre-cancel-sticky
+description = First veto reason wins; second veto and allow attempt cannot change it.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-cancel
+attacker = 1
+victim = 7
+generation = 2
+amount = 25
+damageType = generic
+
+[handlers]
+1 = before | alpha | 1 | 100 | veto1 | cancel:immune
+2 = before | alpha | 1 | 50 | veto2 | cancel:override
+3 = before | alpha | 1 | 10 | tryallow | allow
+
+[expected]
+status = Cancelled
+errorCode = Cancelled
+isSuccess = false
+damageId = dmg-fixture-cancel
+damageType = generic
+originalAmount = 25
+appliedAmount = 0
+killed = false
+committed = false
+wasCancelled = true
+cancelReason = immune
+expectedRevision = 3
+revision = 3
+roundEpoch = 5
+postDispatchTruncated = false
+errorDetail.cancelReason = immune
+errorDetail.damageId = dmg-fixture-cancel
+before.1 = before|alpha|1|100|1|veto1|Cancelled
+before.2 = before|alpha|1|50|2|veto2|Completed
+before.3 = before|alpha|1|10|3|tryallow|Completed
+world.exists = true
+world.health = 100
+world.revision = 3
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 1
+world.applyCalls = 0
+world.committedCount = 0

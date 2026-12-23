@@ -9,8 +9,11 @@
 SLForge NextGen is an **additive** layer for SLForge: one machine-readable event
 contract, generated C#/Rust views, and a small runtime that demonstrates the
 full damage pipeline end to end. It does not replace the existing Rust Core,
-Greenfield Host, or CoreCLR/SDK event ingress. Wiring the slice into game
-ingress is a follow-up integration task.
+Greenfield Host, or CoreCLR/SDK event ingress. A **proposal-only** NextGen
+`BeforeDamage` host bridge exists behind `SLFORGE_NEXTGEN_BEFORE_DAMAGE=1`
+(off by default, no production handlers registered, no `AfterDamage` dispatch
+from the bridge); it is a preview/test path, not production wiring. Replacing
+the legacy damage path remains a follow-up.
 
 ## Layout
 
@@ -19,7 +22,8 @@ ingress is a follow-up integration task.
 | `slforge/nextgen/contracts/` | Hand-edited contract source (`events.v3.json`) plus the deterministic generator, identity validator and golden snapshot. |
 | `slforge/nextgen/SLForge.NextGen.Contracts/` | Generated C# contract types and descriptors. Do not hand-edit generated files. |
 | `slforge/nextgen/SLForge.NextGen.Runtime/` | C# runtime: event dispatch, damage slice, typed results/revisions, generation lifecycle, owner-thread guard, scheduler, round epoch. |
-| `slforge/nextgen/SLForge.NextGen.Tests/` | Zero-dependency executable test harness for the damage vertical slice. |
+| `slforge/nextgen/SLForge.NextGen.Tests/` | Executable test harness for the damage vertical slice, host bridge and differential fixtures. No xUnit/mock dependencies; now transitively references `Host.Game` for the in-process bridge tests. |
+| `slforge/nextgen/SLForge.Testing/` | Test-only scaffold: virtual game clock and deterministic scheduler harness. Owns no production policy. Member of `SLForge.NextGen.sln`. |
 | `crates/slforge-nextgen-contracts/` | Rust view of the same contract (generated). |
 | `crates/slforge-nextgen-runtime/` | Rust mirror of the damage pipeline's observable semantics. |
 | `tools/slforge-nextgen/` | Static tooling: contract identity validator and `validate.ps1`. |
@@ -28,8 +32,11 @@ ingress is a follow-up integration task.
 ## Quickstart
 
 Prerequisites: .NET 8 SDK (build/test only) and Python 3 (static validation only).
-The test harness itself has **no NuGet dependencies** — no xUnit, NUnit, MSTest,
-or mocking package.
+The test harness itself has **no direct NuGet dependencies** — no xUnit, NUnit,
+MSTest, or mocking package. It does reference the Greenfield `Host.Game` project
+for the in-process bridge tests, so building tests transitively builds
+`Host.Game` and its host/loader/package/SDK dependencies (unsafe host code) and
+may need their packages restored.
 
 ```powershell
 # Static validation only (safe while builds are frozen). Python is optional;
@@ -126,24 +133,29 @@ scope.
 ## Testing
 
 `SLForge.NextGen.Tests` is a console program, not a `dotnet test` project. It
-discovers `[Test]` methods by reflection, runs them in stable order, prints
-`PASS`/`FAIL` lines with a total, and exits non-zero on any failure or if no
-tests were discovered. Use `--filter <substring>` to narrow a run and `--list`
-to print the inventory.
+discovers **public instance** `[Test]` methods on non-static classes by
+reflection, runs them in stable order, prints `PASS`/`FAIL` lines with a total,
+and exits non-zero on any failure or if no tests were discovered. A static test
+class is skipped by the runner, so test classes must be non-static. Use
+`--filter <substring>` to narrow a run and `--list` to print the inventory; the
+`--list` count must equal the static inventory.
 
-The current inventory is 72 `[Test]` methods across 13 C# files, covering the
-damage pipeline, event dispatch, revision/stale-entity checks, command
-idempotency, owner-thread admission, post-payload immutability, generation
-unload, round epochs and deterministic deferred scheduling. All of them are
-**prepared but unrun**. The scenario matrix, known gaps and exact deferred
-commands are in [TESTING.md](../../docs/nextgen/TESTING.md).
+The current inventory is **100 `[Test]` methods across 19 test files**,
+covering the damage pipeline, event dispatch, revision/stale-entity checks,
+command idempotency, owner-thread admission, post-payload immutability,
+generation unload, round epochs, deterministic deferred scheduling, direct
+post-dispatch truncation, the in-process Greenfield host bridge, the
+`SLForge.Testing` scaffold and the C# differential fixture consumer. The 72
+Stage 1 tests plus 28 Stage 2 additions are all **prepared but unrun**. The
+scenario matrix, real-semantics audit, known gaps and exact deferred commands
+are in [TESTING.md](../../docs/nextgen/TESTING.md).
 
 ## Evidence status (this increment)
 
 | Check | Status |
 |---|---|
 | Source inspection | Done by authors/reviewer as recorded in their reports |
-| Static contract identity + `validate.ps1` | **PASS (static only)** — Q-01: contract validator 327 passed / 0 failed / 1 warning; `validate.ps1` 0 failures; 72 `[Test]` methods / 13 files inventoried. Not a build or test run. |
+| Static contract identity + `validate.ps1` | **PASS (static only)** — Q-01: contract validator 334 checks / 0 failures / 0 warnings; `validate.ps1` 27 passed / 0 failed; 100 `[Test]` methods / 19 test files inventoried. Not a build or test run. |
 | C# build | PENDING (Q-02) |
 | C# tests | PENDING (Q-03) |
 | Rust build/tests | PENDING (Q-04) |

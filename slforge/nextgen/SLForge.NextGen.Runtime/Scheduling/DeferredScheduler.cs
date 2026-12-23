@@ -252,8 +252,12 @@ public sealed class DeferredScheduler : IDisposable
     /// report of executed and rejected work. Callback exceptions are isolated and
     /// reported in <see cref="DeferredRunResult.Faults"/>; a token validator that
     /// throws is likewise treated as a token rejection, closes its handle, releases
-    /// its lease, and adds a fault. Safe to call from the game loop; a nested call
-    /// made from inside a callback returns <see cref="DeferredRunResult.Empty"/>.
+    /// its lease, and adds a fault. A call made while another pass is running
+    /// (including a nested call from inside a callback, or a call from a second
+    /// thread) returns <see cref="DeferredRunResult.Empty"/> without blocking.
+    /// Handles closed by work that ran earlier in the same pass are reported in the
+    /// bucket matching their close reason (Cancelled, or StaleGeneration for an
+    /// unloaded generation); they are never executed.
     /// </summary>
     public DeferredRunResult RunDue()
     {
@@ -297,12 +301,18 @@ public sealed class DeferredScheduler : IDisposable
                             var handle = entry.Handle;
                             if (!handle.IsPending || !_open.Remove(handle))
                             {
-                                // Closed after being queued: its pending count was
-                                // adjusted when it closed. Count explicit cancellations;
-                                // stale/completed work has already been accounted for.
-                                if (handle.CloseReason == DeferredCloseReason.Cancelled)
+                                // Closed after being queued (for example unloaded by a
+                                // callback that ran earlier in this pass): its pending
+                                // count was adjusted when it closed. Report the rejected
+                                // entry in the bucket that matches its close reason.
+                                var reason = handle.CloseReason;
+                                if (reason == DeferredCloseReason.Cancelled)
                                 {
                                     cancelled++;
+                                }
+                                else if (reason == DeferredCloseReason.GenerationUnloaded)
+                                {
+                                    staleGeneration++;
                                 }
 
                                 entry = null;

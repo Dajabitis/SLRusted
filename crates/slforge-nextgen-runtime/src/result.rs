@@ -27,6 +27,10 @@ pub enum OperationStatus {
     Expired,
     /// A pre-commit invariant failed; no world write.
     ValidationFailed,
+    /// A before-damage dispatch hit the per-bus reentrancy depth limit, so no
+    /// handler ran and nothing was committed. Parity member for the C# pipeline;
+    /// the Rust bus exposes no reentrant path, so this is unreachable in practice.
+    CallbackDepthExceeded,
 }
 
 impl OperationStatus {

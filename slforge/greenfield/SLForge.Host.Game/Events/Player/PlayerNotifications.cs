@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using SLForge.Host.Loader;
+using SLForge.NextGen.Contracts;
+using SLForge.NextGen.Runtime.Hosting;
 using SLForge.SDK.Events;
 using SLForge.SDK.Features.Items;
 using SLForge.SDK.Features.Players;
@@ -23,8 +25,52 @@ public sealed partial class GameNotifications
 
     // BeforeDamage is a synchronous decision, not a notification. Each interested
     // generation gets a fresh event staged from the previous accepted proposal.
+    //
+    // When the opt-in NextGen bridge is active it is the ONLY managed pre-damage
+    // handler: legacy SDK damage subscribers are skipped so the same native event
+    // never runs both handler models. The bridge is proposal-only (no commit, no
+    // AfterDamage) and returns a value the native side applies itself.
     internal (double Damage, bool Cancelled) BeforeDamage(in BeforeDamageInput input, double damage, bool cancelled)
     {
+        if (nextGenBeforeDamage is not null)
+        {
+            BeforeDamageProposalResult proposal;
+            try
+            {
+                // Identity mapping: durable identity fields first, connection id only as
+                // the documented fallback (see HostCombatantIdentity). The connection id
+                // alone is not safe across reconnects/incarnations.
+                EntityId victim = HostCombatantIdentity.FromHost(
+                    input.Victim, input.VictimPlayerId, input.VictimNetId, input.VictimIncarnation);
+                EntityId attacker = input.HasAttacker != 0
+                    ? HostCombatantIdentity.FromHost(
+                        input.Attacker, input.AttackerPlayerId, input.AttackerNetId, input.AttackerIncarnation)
+                    : EntityId.None;
+                proposal = nextGenBeforeDamage.Propose(
+                    victim,
+                    attacker,
+                    damage,
+                    cancelled,
+                    ((DamageKind)input.KindTag).ToString());
+            }
+            catch (Exception error)
+            {
+                try { recordFailure("nextgen-before-damage", "before_damage", error); }
+                catch (Exception) { /* Diagnostics cannot change the decision. */ }
+                throw;
+            }
+
+            if (proposal.Succeeded) return (proposal.Damage, proposal.Cancelled);
+
+            // A failed bridge must not look like a NextGen proposal: fail the ingress
+            // decision so native keeps its own proposal and applies it exactly once.
+            var failure = new InvalidOperationException(
+                $"NextGen BeforeDamage proposal failed ({proposal.Status}): {proposal.Error?.Message ?? "no detail"}");
+            try { recordFailure("nextgen-before-damage", "before_damage", failure); }
+            catch (Exception) { /* Diagnostics cannot change the decision. */ }
+            throw failure;
+        }
+
         const string operation = "before_damage";
         using var active = plugins.EnterCallbacks();
         for (int i = 0, count = active.Count; i < count; i++)

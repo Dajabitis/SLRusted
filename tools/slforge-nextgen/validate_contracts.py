@@ -41,6 +41,25 @@ EVENTKIND_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\d+)\s*,", re.MU
 
 DAMAGE_PRE_ID = "SLF3.PLAYER.DAMAGE.PRE"
 DAMAGE_POST_ID = "SLF3.PLAYER.DAMAGE.POST"
+IDENTITY_GATE_PATH = ROOT / "tools" / "slforge-nextgen" / "contract_identity_gate.py"
+
+DRY_FIRE_CANONICAL_ID = "SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE"
+DRY_FIRE_DUPLICATE_ID = "SLF3.INVENTORY.DRYFIR_WEAPON.PRE"
+DRY_FIRE_CANONICAL_PUBLIC_NAME = "InventoryDryFiringWeapon"
+DRY_FIRE_DUPLICATE_PUBLIC_NAME = "ExiledInventoryDryFiringWeapon"
+DRY_FIRE_RETIRED_PUBLIC_NAME = "InventoryDryfiringWeapon"
+
+# Stage 2 identity baseline from f826636f (see seed_contracts.py). These values
+# are duplicated here so the validator can detect a baseline-and-contract edit
+# that agrees with itself. Public names are excluded because the dry-fire
+# duplicate's provisional name is the single approved Stage 2 rename.
+STAGE2_BASELINE = {
+    "targetIdsSha256": "33aed448da57b5b61b1402b3d641879fb5eb50c4f43fe3a117d63605ddc3c176",
+    "aliasesSha256": "f6ec6917bba28bcf69312b0128f1e7f132a8b85fe6482ac3eace55de411692e5",
+    "eventKindAllocationSha256": "ba2fa11f4a0bbaf679b24ce05d2f69c533a528e11f3bda794c444981466a8699",
+    "routesSha256": "117276b1de0f85aa2c2a4268ffd9f8e6c1e424c0e0c641ae58b8834da47bd143",
+    "publicMethodsSha256": "3e1e462b327efce3e3c2b16cfa630b68058f24cc095078ec587376498f5768ed",
+}
 
 failures: list[str] = []
 warnings: list[str] = []
@@ -78,6 +97,28 @@ def sha256_lines(values: list[str]) -> str:
     return sha256_text("\n".join(values) + "\n")
 
 
+def baseline_hashes(events: list[dict]) -> dict[str, object]:
+    """Order-preserving identity hashes; public names are excluded by design."""
+    return {
+        "targetIdsSha256": sha256_lines([e["id"] for e in events]),
+        "aliasesSha256": sha256_lines(
+            [f"{e['id']}=" + ",".join(e["aliases"]) for e in events]
+        ),
+        "eventKindAllocationSha256": sha256_lines(
+            [f"{e['id']}={e['eventKind']}" for e in events if e["eventKind"] is not None]
+        ),
+        "routesSha256": sha256_lines(
+            [f"{e['id']}={e['route']}" for e in events if e["route"] is not None]
+        ),
+        "publicMethodsSha256": sha256_lines(
+            [f"{e['id']}={e['publicMethod']}" for e in events if e["publicMethod"] is not None]
+        ),
+        "eventCount": len(events),
+        "allocatedEventKindCount": sum(1 for e in events if e["eventKind"] is not None),
+        "aliasCount": sum(len(e["aliases"]) for e in events),
+    }
+
+
 def parse_event_kinds(text: str) -> list[tuple[str, int]]:
     body = text[text.index("public enum EventKind") :]
     body = body[: body.index("}") + 1]
@@ -92,12 +133,20 @@ def load_generator():
     return module
 
 
+def load_identity_gate():
+    spec = importlib.util.spec_from_file_location("slforge_nextgen_contract_identity_gate", IDENTITY_GATE_PATH)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
 def main() -> int:
     print("SLForge NextGen contract static validator")
     print(f"repository: {ROOT}")
     print("scope: static identity/uniqueness/provenance/generation checks only; no build or test is run")
 
-    for path in (CONTRACT_PATH, CATALOG_PATH, EVENTKIND_SNAPSHOT_PATH, GOLDEN_PATH, GENERATOR_PATH):
+    for path in (CONTRACT_PATH, CATALOG_PATH, EVENTKIND_SNAPSHOT_PATH, GOLDEN_PATH, GENERATOR_PATH, IDENTITY_GATE_PATH):
         if not path.exists():
             print(f"FAIL  required input missing: {path}")
             return 1
@@ -131,16 +180,11 @@ def main() -> int:
     for event in events:
         folded_names.setdefault(event["publicName"].casefold(), []).append(event["id"])
     case_collisions = {name: ids for name, ids in folded_names.items() if len(ids) > 1}
-    if case_collisions:
-        # Resolution is exact/case-sensitive in both generated languages. The research
-        # catalog contains two provisional names differing only in case; preserving
-        # both is required by the 682-target-ID identity rule. Report, do not rewrite.
-        warn(
-            "research catalog has case-insensitively colliding provisional public names; resolution is exact-case",
-            "; ".join(f"{name}: {', '.join(ids)}" for name, ids in sorted(case_collisions.items())),
-        )
-    else:
-        check("public names are unique case-insensitively", True)
+    check(
+        "public names are unique case-insensitively (dry-fire collision resolved)",
+        not case_collisions,
+        "; ".join(f"{name}: {', '.join(ids)}" for name, ids in sorted(case_collisions.items())),
+    )
     exposed = [e for e in events if e.get("implemented")]
     check(
         "implemented/exposed public names are unique case-insensitively",
@@ -249,13 +293,138 @@ def main() -> int:
             if raw["public_name"] not in event["aliases"]:
                 legacy_errors.append(f"{raw['target_id']}: prior public name {raw['public_name']} missing from aliases")
             continue
-        if event["publicName"] != raw["public_name"]:
+        if raw["target_id"] == DRY_FIRE_DUPLICATE_ID:
+            # Approved Stage 2 exception (lead decision stage2-01): only the
+            # provisional public name/payload proposal may change; the raw
+            # catalog name must remain recorded as provenance.
+            if event["publicName"] != DRY_FIRE_DUPLICATE_PUBLIC_NAME:
+                legacy_errors.append(
+                    f"{raw['target_id']}: expected approved publicName {DRY_FIRE_DUPLICATE_PUBLIC_NAME}, "
+                    f"found {event['publicName']}"
+                )
+            if event.get("source", {}).get("catalogPublicName") != raw["public_name"]:
+                legacy_errors.append(
+                    f"{raw['target_id']}: source.catalogPublicName changed from {raw['public_name']} "
+                    f"to {event.get('source', {}).get('catalogPublicName')!r}"
+                )
+        elif event["publicName"] != raw["public_name"]:
             legacy_errors.append(f"{raw['target_id']}: publicName changed {raw['public_name']} -> {event['publicName']}")
         if legacy_events and event["publicMethod"] != legacy_events[0]:
             legacy_errors.append(f"{raw['target_id']}: publicMethod lost {legacy_events[0]} -> {event['publicMethod']}")
         if legacy_routes and event["route"] != legacy_routes[0]:
             legacy_errors.append(f"{raw['target_id']}: route lost {legacy_routes[0]} -> {event['route']}")
-    check("existing routes/public methods/names preserved", not legacy_errors, "; ".join(legacy_errors[:8]))
+    check("existing routes/public methods/names preserved (one approved dry-fire publicName exception)", not legacy_errors, "; ".join(legacy_errors[:8]))
+
+    section("Stage 2 dry-fire collision resolution (lead decision stage2-01)")
+    canonical = by_id.get(DRY_FIRE_CANONICAL_ID)
+    duplicate = by_id.get(DRY_FIRE_DUPLICATE_ID)
+    canonical_source = (canonical or {}).get("source", {})
+    duplicate_source = (duplicate or {}).get("source", {})
+    check("canonical dry-fire target SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE exists once", canonical is not None)
+    check("duplicate dry-fire target SLF3.INVENTORY.DRYFIR_WEAPON.PRE exists once", duplicate is not None)
+    check("canonical dry-fire target owns InventoryDryFiringWeapon", (canonical or {}).get("publicName") == DRY_FIRE_CANONICAL_PUBLIC_NAME)
+    check("duplicate dry-fire target is source-qualified as ExiledInventoryDryFiringWeapon", (duplicate or {}).get("publicName") == DRY_FIRE_DUPLICATE_PUBLIC_NAME)
+    check("canonical dry-fire payload type preserved", (canonical or {}).get("payloadType") == "InventoryDryFiringWeaponArgs")
+    check("duplicate dry-fire payload type is source-qualified", (duplicate or {}).get("payloadType") == "ExiledInventoryDryFiringWeaponArgs")
+    check(
+        "dry-fire resolution changed no EventKind, route, publicMethod or implemented flag",
+        all(
+            (event or {}).get("eventKind") is None
+            and (event or {}).get("route") is None
+            and (event or {}).get("publicMethod") is None
+            and (event or {}).get("implemented") is False
+            for event in (canonical, duplicate)
+        ),
+    )
+    check(
+        "canonical and duplicate keep their own source aliases",
+        (canonical or {}).get("aliases") == ["labapi:PlayerEvents.DryFiringWeapon"]
+        and (duplicate or {}).get("aliases") == ["exiled:Player.DryfiringWeapon"],
+    )
+    check("canonical source.catalogPublicName is InventoryDryFiringWeapon", canonical_source.get("catalogPublicName") == DRY_FIRE_CANONICAL_PUBLIC_NAME)
+    check(
+        "duplicate source.catalogPublicName retains the raw catalog spelling InventoryDryfiringWeapon",
+        duplicate_source.get("catalogPublicName") == DRY_FIRE_RETIRED_PUBLIC_NAME,
+    )
+    check(
+        "duplicate source.publicNameSource records the Stage 2 resolution",
+        str(duplicate_source.get("publicNameSource", "")).startswith("stage2-dryfire-resolution:"),
+        repr(duplicate_source.get("publicNameSource")),
+    )
+    canonical_contracts = canonical_source.get("sourceContracts", [])
+    duplicate_contracts = duplicate_source.get("sourceContracts", [])
+    check(
+        "canonical evidence is the source-confirmed LabAPI PlayerEvents.DryFiringWeapon pre event",
+        len(canonical_contracts) == 1
+        and canonical_contracts[0].get("sdk") == "labapi"
+        and canonical_contracts[0].get("name") == "DryFiringWeapon"
+        and canonical_contracts[0].get("phase") == "pre"
+        and canonical_contracts[0].get("status") == "FULL",
+    )
+    check(
+        "duplicate evidence is the inferred EXILED Player.DryfiringWeapon pre event",
+        len(duplicate_contracts) == 1
+        and duplicate_contracts[0].get("sdk") == "exiled"
+        and duplicate_contracts[0].get("name") == "DryfiringWeapon"
+        and duplicate_contracts[0].get("phase") == "pre"
+        and duplicate_contracts[0].get("status") == "INVENTORY",
+    )
+    retired_uses = [
+        event["id"]
+        for event in events
+        if event["publicName"] == DRY_FIRE_RETIRED_PUBLIC_NAME or DRY_FIRE_RETIRED_PUBLIC_NAME in event["aliases"]
+    ]
+    check("retired InventoryDryfiringWeapon is not a live publicName or alias", not retired_uses, ", ".join(retired_uses))
+    conflict = next(
+        (
+            c
+            for c in contract.get("provenance", {}).get("knownSourceConflicts", [])
+            if c.get("kind") == "case-insensitive-public-name-collision"
+        ),
+        None,
+    )
+    check(
+        "knownSourceConflicts records the dry-fire resolution and evidence",
+        conflict is not None
+        and conflict.get("resolutionStatus") == "resolved-in-stage-2"
+        and conflict.get("canonicalTargetId") == DRY_FIRE_CANONICAL_ID
+        and conflict.get("deprecatedTargetId") == DRY_FIRE_DUPLICATE_ID
+        and bool(conflict.get("evidence"))
+        and bool(conflict.get("aliasPolicy")),
+    )
+
+    section("Stage 2 no-drift baseline (reference f826636f)")
+    baseline_actual = baseline_hashes(events)
+    for key, expected in STAGE2_BASELINE.items():
+        check(f"{key} unchanged since f826636f", baseline_actual[key] == expected, f"{baseline_actual[key]} != {expected}")
+    check("eventCount unchanged since f826636f", baseline_actual["eventCount"] == 682, repr(baseline_actual["eventCount"]))
+    check("allocatedEventKindCount unchanged since f826636f", baseline_actual["allocatedEventKindCount"] == 78, repr(baseline_actual["allocatedEventKindCount"]))
+    check("aliasCount unchanged since f826636f", baseline_actual["aliasCount"] == 806, repr(baseline_actual["aliasCount"]))
+    baseline_provenance = contract.get("provenance", {}).get("stage2IdentityBaseline", {})
+    for key, expected in STAGE2_BASELINE.items():
+        check(
+            f"provenance.stage2IdentityBaseline.{key} matches the fixed reference",
+            baseline_provenance.get(key) == expected,
+            f"{baseline_provenance.get(key)} != {expected}",
+        )
+    check(
+        "provenance baseline reference commit is f826636f",
+        baseline_provenance.get("referenceCommit") == "f826636f2fafcb237035905b9840e8243fa89d52",
+        repr(baseline_provenance.get("referenceCommit")),
+    )
+    public_name_changes = baseline_provenance.get("publicNameChanges", [])
+    check(
+        "publicNameChanges allowlist contains exactly the approved dry-fire rename",
+        public_name_changes
+        == [
+            {
+                "targetId": DRY_FIRE_DUPLICATE_ID,
+                "from": DRY_FIRE_RETIRED_PUBLIC_NAME,
+                "to": DRY_FIRE_DUPLICATE_PUBLIC_NAME,
+            }
+        ],
+        repr(public_name_changes),
+    )
 
     # Cross-check the 83 legacy subscription methods against the live SDK sources,
     # not against EventKind names (e.g. Hurting -> BeforeDamage=5 is expected).
@@ -360,52 +529,22 @@ def main() -> int:
         actual = path.read_bytes().decode("utf-8")
         check(f"{path.relative_to(ROOT)} matches generator output", actual == outputs[key], "stale; run generate_contracts.py")
 
-    section("C#/Rust cross-language parity")
+    section("C#/Rust strict generated identity gate")
     csharp_text = CSHARP_PATH.read_text(encoding="utf-8") if CSHARP_PATH.exists() else ""
     rust_text = RUST_GENERATED_PATH.read_text(encoding="utf-8") if RUST_GENERATED_PATH.exists() else ""
-
-    # Enum mapping.
-    cs_enum_body = re.search(r"public enum EventKind\s*\{(.*?)\n\}", csharp_text, re.DOTALL)
-    rs_enum_body = re.search(r"pub enum EventKind \{(.*?)\n\}", rust_text, re.DOTALL)
-    cs_kinds = {
-        m.group(1): int(m.group(2))
-        for m in re.finditer(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\d+)\s*,", cs_enum_body.group(1), re.MULTILINE)
-    } if cs_enum_body else {}
-    rs_kinds = {
-        m.group(1): int(m.group(2))
-        for m in re.finditer(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\d+)\s*,", rs_enum_body.group(1), re.MULTILINE)
-    } if rs_enum_body else {}
-    expected_kinds = {name: number for name, number in snapshot_kinds}
-    expected_kinds["AfterDamage"] = 78
-    check("C# enum has the 78 expected EventKinds", cs_kinds == expected_kinds, f"{len(cs_kinds)} variants")
-    check("Rust enum has the 78 expected EventKinds", rs_kinds == expected_kinds, f"{len(rs_kinds)} variants")
-    check("C# and Rust EventKind maps are identical", cs_kinds == rs_kinds)
-
-    # Per-event descriptor pairs.
-    cs_pairs = re.findall(r'^        new\("([^"]+)", "([^"]+)",', csharp_text, re.MULTILINE)
-    rs_pairs = re.findall(r'^    EventDescriptor \{ id: "([^"]+)", public_name: "([^"]+)",', rust_text, re.MULTILINE)
-    expected_pairs = [(e["id"], e["publicName"]) for e in events]
-    check("C# contains all 682 (id, publicName) descriptors in order", cs_pairs == expected_pairs, f"{len(cs_pairs)} descriptors")
-    check("Rust contains all 682 (id, publicName) descriptors in order", rs_pairs == expected_pairs, f"{len(rs_pairs)} descriptors")
-    check("C# and Rust descriptor identity lists are identical", cs_pairs == rs_pairs)
-
-    # Implemented damage identity in both generated files.
-    for token in [
-        "SLF3.PLAYER.DAMAGE.PRE",
-        "SLF3.PLAYER.DAMAGE.POST",
-        "BeforeDamage",
-        "AfterDamage",
-        "PlayerHurt",
-        "PlayerDamaged",
-        "Hurting",
-        "BeforeDamageArgs",
-        "AfterDamageArgs",
-    ]:
-        check(f"C# generated contains {token}", token in csharp_text)
-        check(f"Rust generated contains {token}", token in rust_text)
-
-    check("C# EVENT count literal is 682", "public const int Count = 682;" in csharp_text)
-    check("Rust EVENT_COUNT is 682", "pub const EVENT_COUNT: usize = 682;" in rust_text)
+    gate = load_identity_gate()
+    gate_errors = gate.evaluate(csharp_text, rust_text, contract)
+    check(
+        "strict generated C# <-> Rust identity gate (682 ids, kinds, public names, ordered aliases, routes, public methods, payloads, flags, order and counts)",
+        not gate_errors,
+        "; ".join(gate_errors[:8]),
+    )
+    drift_total, drift_failures = gate.negative_drift_tests(csharp_text, rust_text, contract)
+    check(
+        f"negative drift test rejects all {drift_total} mutations",
+        not drift_failures,
+        "; ".join(drift_failures),
+    )
 
     section("Golden snapshot")
     golden = json.loads(GOLDEN_PATH.read_text(encoding="utf-8")) if GOLDEN_PATH.exists() else {}
