@@ -10,6 +10,7 @@ game_tables! {
         pub teleport: unsafe extern "C" fn(*mut (), Handle, f32, f32, f32) -> i32,
         pub set_reserve_ammo: unsafe extern "C" fn(*mut (), Handle, i32, u32) -> i32,
         pub set_magazine: unsafe extern "C" fn(*mut (), Handle, u32, u64, i32) -> i32,
+        pub user_id: unsafe extern "C" fn(*mut (), Handle, *mut u8, i32, *mut i32) -> i32,
     }
     GameplayApiV1 {
         pub set_role: unsafe extern "C" fn(*mut (), Handle, i32, u32) -> i32,

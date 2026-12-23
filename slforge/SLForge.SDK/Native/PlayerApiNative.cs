@@ -83,6 +83,13 @@ public static unsafe partial class SlForgeGame
         return GameText.Decode(bytes, bytes.Length);
     }
 
+    internal static string? ReadUserId(EntityHandle handle)
+    {
+        EnsurePlayerApi();
+        var bytes = ReadBuffer<byte>((p, n, c) => playerApi.UserId(Api.Ctx, handle, p, n, c), MaxPlayerText);
+        return bytes.Length == 0 ? null : GameText.Decode(bytes, bytes.Length);
+    }
+
     internal static InventoryEntry[] ReadInventory(EntityHandle handle)
     {
         EnsurePlayerApi();

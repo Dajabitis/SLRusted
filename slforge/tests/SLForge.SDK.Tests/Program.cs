@@ -893,12 +893,12 @@ internal static unsafe partial class Program
     {
         List = &ListHandles, State = &State, Nickname = &Nickname,
         Inventory = &Inventory, Ammo = &Ammo, SetMaxHealth = &SetMaxHealth, Teleport = &Teleport,
-        SetReserveAmmo = &SetReserveAmmo, SetMagazine = &SetMagazine,
+        SetReserveAmmo = &SetReserveAmmo, SetMagazine = &SetMagazine, UserId = &UserId,
     };
 
     static void ExtensionTests()
     {
-        Check(sizeof(PlayerApiNative) == 9 * IntPtr.Size, "extension table layout");
+        Check(sizeof(PlayerApiNative) == 10 * IntPtr.Size, "extension table layout");
         Check(sizeof(PlayerStateNative) == 56, "player state layout");
         Check(SlForgeGame.AbiRecordCount == 19 && SlForgeGame.AbiFieldCount == 98,
             "generated ABI contract counts");
@@ -916,6 +916,9 @@ internal static unsafe partial class Program
         Check(Players.TryGetByPlayerId(PlayerId, out var byId) && byId == player, "RA ID lookup");
         Check(Players.TryGetByNetId(NetId, out var byNet) && byNet == player, "net ID lookup");
         Check(!Players.TryGetByPlayerId(999, out _), "missing player ID");
+        Check(player.UserId is null, "no user ID before authentication");
+        userId = "76561198000000000@steam";
+        Check(player.UserId == userId, "user ID");
         Check(player.Nickname == "Тест" && Players.FindByNickname("Тест").Single() == player, "UTF-8 nickname");
         var old = player.ReadState();
         Check(old.Role.Type == RoleTypeId.Scp953 && old.Role.Team == TeamId.Scps && old.Role.IsAlive,
@@ -1040,6 +1043,16 @@ internal static unsafe partial class Program
         int status = Status(); if (status != 0) return status;
         if (!ValidPlayer(handle)) return 2;
         return Copy(System.Text.Encoding.UTF8.GetBytes("Тест"), output, capacity, count);
+    }
+
+    static string userId = "";
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int UserId(IntPtr ctx, EntityHandle handle, byte* output, int capacity, int* count)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (!ValidPlayer(handle)) return 2;
+        return Copy(System.Text.Encoding.UTF8.GetBytes(userId), output, capacity, count);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

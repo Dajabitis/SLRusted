@@ -75,10 +75,10 @@ The host loads `settings.json` before `OnPluginEnabled`. For this layout the fil
 on first use. Edit `WelcomeText` or `GiveMedkitOnJoin` and reload. Invalid settings
 log an error and use defaults; `SaveConfig()` explicitly persists the current values.
 
-[WarnPlugin](examples/WarnPlugin/WarnPlugin.cs) is a small complete plugin with the same layout: three admin
-commands, settings and a file in its data folder. It keeps warnings by nickname because the SDK does
-not expose user IDs. On 2026-12-23 it ran on native Linux with a loopback client, through
-`slforge reload` and `softrestart`.
+`player.UserId` is the account, such as `76561198000000000@steam`. It is null until the player has
+authenticated, and always on an offline-mode server. Use it, not the nickname, to remember players.
+The live runtime worked on native Linux on 2026-12-23: admin commands, settings and stored data of a
+plugin outside this repository, through `slforge reload` and `softrestart`.
 
 HelloPlugin demonstrates the live gameplay API. Its source is an example, not
 a new installed-runtime acceptance result for a particular game build.

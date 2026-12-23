@@ -1,8 +1,0 @@
-{
-  "id": "example.warn",
-  "entryAssembly": "WarnPlugin.dll",
-  "entryType": "WarnPlugin",
-  "apiVersion": 2,
-  "dependencies": [],
-  "sharedAssemblies": []
-}

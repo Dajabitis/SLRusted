@@ -901,6 +901,23 @@ unsafe extern "C" fn player_nickname_v1(
     })
 }
 
+/// `PlayerAuthenticationManager.UserId`: empty until the player has authenticated.
+unsafe extern "C" fn player_user_id(
+    ctx: *mut (),
+    handle: Handle,
+    out: *mut u8,
+    capacity: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let id = (&*api.session).player_user_id(conn).unwrap_or_default();
+        copy_player_buffer(id.as_bytes(), out, capacity, count, PLAYER_API_MAX_TEXT)
+    })
+}
+
 unsafe extern "C" fn player_inventory_v1(
     ctx: *mut (),
     handle: Handle,
@@ -1058,6 +1075,7 @@ fn player_api_v1() -> PlayerApiV1 {
         teleport: player_teleport_v1,
         set_reserve_ammo: player_set_reserve_ammo,
         set_magazine: player_set_magazine,
+        user_id: player_user_id,
     }
 }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Accounts in SLForge plugins · unpublished, 2026-12-23
+
+- `player.UserId` gives C# plugins the authenticated account, or null before authentication and in offline mode. The game table's fingerprint changed: update the server, host and SDK together and rebuild plugins.
+
 ## Soft restart brings the server back · unpublished, 2026-12-23
 
 - `softrestart` (`sr`), and `restartnextround` after its round, start the server again in the same console instead of ending it. Under LocalAdmin the process still exits and LocalAdmin starts it, as in the game.

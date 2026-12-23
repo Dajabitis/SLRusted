@@ -9968,6 +9968,11 @@ impl Session {
             .insert(conn, (user_id, ip));
     }
 
+    /// `authManager.UserId` of an authenticated player.
+    pub fn player_user_id(&self, conn: ConnectionId) -> Option<&str> {
+        self.player_meta.player_identities.get(&conn)?.0.as_deref()
+    }
+
     /// The identity the detector's `Footprint` would have captured.
     fn friendly_fire_identity(
         &self,

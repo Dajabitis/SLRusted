@@ -988,3 +988,4 @@ fn managed_public_api_round_trip() {
     target_endian = "little"
 ))]
 mod operator_unload_boot;
+mod user_id_fixture;

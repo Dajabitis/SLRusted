@@ -111,6 +111,10 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
 
     /// <summary>Requires the negotiated player extension V1 and owner-command context.</summary>
     public string Nickname => SlForgeGame.ReadNickname(Handle);
+    /// <summary>The account, such as <c>76561198000000000@steam</c>, or null until the player has
+    /// authenticated. Only an online-mode server verifies it. It is personal data: do not show it to
+    /// other players or send it elsewhere.</summary>
+    public string? UserId => SlForgeGame.ReadUserId(Handle);
     public Role Role => new(Handle);
     public global::SLForge.SDK.Features.Effects.Effects Effects => new(this);
     /// <summary>Shows a broadcast banner to this player only. See <see cref="Broadcasts"/>.</summary>
