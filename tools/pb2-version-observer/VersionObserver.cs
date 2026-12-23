@@ -9,7 +9,11 @@ namespace SLRusted.Pb2Observations;
 public sealed class VersionObserver : Plugin
 {
     private const string BuildLabel = "15.0.0-public-beta-2-78f82a89";
+#if PB2_LINUX
+    private const string VersioningMvid = "f0e0f183-baa8-480c-a9a8-beef054553d5";
+#else
     private const string VersioningMvid = "92f0a68b-79b9-47b6-abec-f48465ad9158";
+#endif
     private const string LabApiMvid = "6581733d-ea82-4e93-a4d3-9b7e9255341c";
     private bool emitted;
 
