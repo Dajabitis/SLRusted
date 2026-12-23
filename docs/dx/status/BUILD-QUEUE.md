@@ -4,7 +4,8 @@ Updated 2026-12-23. Q-DX-03..Q-DX-06 were executed on Windows and PASS at the
 recorded evidence level. Q-DX-07 (game/host runtime behavior) is **NOT RUN**
 and is carried into Stage 4 — Production Integration; the heavy slot is
 released to Sem, so Stage 4 is static-only until the next permission.
-No Linux DX gate was executed. Evidence:
+No Linux DX gate was executed. Stage 4 adds a future Linux gate runner, also
+unexecuted; see [LINUX-GATE-PREPARATION.md](LINUX-GATE-PREPARATION.md). Evidence:
 `D:\SLRusted-Coordination\SLForge-Acceptance-2026-12-23\dx\`.
 
 ## Heavy / .NET gates
@@ -15,7 +16,8 @@ No Linux DX gate was executed. Evidence:
 | Q-DX-04 | Generate, build and validate every `ready` template against the local `SLForge.SDK`. | Approved SDK/tooling layout; generation first. | **PASS — RUNTIME VERIFIED (compile)** — 8/8 ready templates generated and built with 0 warnings / 0 errors (`qdx04-gen-*.log`, `qdx04-build-*.log`). `custom-roles` is PROPOSED, not built. |
 | Q-DX-05 | Build `SLForge.Testing` with its project consumers. | Existing NextGen solution state accepted separately. | **PASS — BUILD ONLY** — 8 projects (library + seven consumers) built 0 warnings / 0 errors (`qdx05-testing-build.log`). No NextGen tests were executed in DX. |
 | Q-DX-06 | Build a sample generated plugin, validate the manifest/package with host tooling, and load the resulting entry type. | Q-DX-04 passes; no game launch. | **PASS** — `validate` clean, package SHA matches, real `SidecarPackages.CaptureStandalone` + `ResolveEntry` path resolved the generated entry type as assignable to `Plugin` (`qdx06-*.log`). Resolved the extracted directory, not the `.sfpkg`; no plugin instantiation or execution. |
-| Q-DX-07 | Host/game runtime behavior of plugins, managed reload, native AfterDamage witness. | Separate runtime acceptance process; **out of scope for this direction**. | **NOT RUN / NOT APPLICABLE** |
+| Q-DX-07 | Host/game runtime behavior of plugins, managed reload, native AfterDamage witness. | Separate runtime acceptance process; **out of scope for this direction**. | **NOT RUN** — Stage 4 host witness source prepared under `slforge/tests/GeneratedPluginHostWitness`; not built, not run. See [QDX07-PREPARATION.md](QDX07-PREPARATION.md). |
+| Linux DX (future) | Linux parity gate: CLI/Inspector/static tests, analyzer tests, ready templates and the Q-DX-07 generated-plugin host witness. | Approved Linux runtime slot; no game/server. | **NOT RUN / PENDING** — runner prepared at `slforge/tests/DxLinuxGate/run-linux-dx-gate.sh`; not executed. See [LINUX-GATE-PREPARATION.md](LINUX-GATE-PREPARATION.md). |
 
 ## Lightweight verification gates (local Python only)
 
