@@ -122,9 +122,16 @@ public abstract partial class Plugin
         {
             return commands.TryDispatch(context, claim, out response);
         }
+        catch (CommandException refusal)
+        {
+            context.Failed = true;
+            response = refusal.Message;
+            return true;
+        }
         catch (Exception error)
         {
             Log.Error($"Command '{context.Name}' handler failed: {error}");
+            context.Failed = true;
             response = $"Command '{context.Name}' failed.";
             return true;
         }
@@ -133,8 +140,8 @@ public abstract partial class Plugin
     internal bool TryGetCommandPermission(string name, out string? permission) =>
         commands.TryGetPermission(name, out permission);
 
-    internal bool TryGetCommandClaim(string name, out long claim, out string? permission) =>
-        commands.TryGetClaim(name, out claim, out permission);
+    internal bool TryGetCommandClaim(string name, IReadOnlyList<string> args, out long claim, out string? permission) =>
+        commands.TryGetClaim(name, args, out claim, out permission);
 
     internal string[] CommandNames => commands.PrimaryNames();
 

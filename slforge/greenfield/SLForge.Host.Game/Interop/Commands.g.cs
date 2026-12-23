@@ -38,4 +38,5 @@ internal enum CommandStatus : int
     Stale = 6,
     ReplyTooLarge = 7,
     Internal = 8,
+    Failed = 9,
 }

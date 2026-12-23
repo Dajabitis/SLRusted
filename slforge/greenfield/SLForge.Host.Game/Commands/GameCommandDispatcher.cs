@@ -5,7 +5,7 @@ using SLForge.SDK.Plugin;
 namespace SLForge.Host.Game;
 
 internal enum CommandClaimResult { Unclaimed, Busy, Claimed, Closed }
-internal enum CommandExecutionResult { UnknownTicket, Denied, StaleClaim, Handled, Closed }
+internal enum CommandExecutionResult { UnknownTicket, Denied, StaleClaim, Handled, Failed, Closed }
 
 /// <summary>Managed half of an owner-thread query/execute transaction. No wire installed.</summary>
 internal sealed class GameCommandDispatcher(PluginManager<Plugin> plugins)
@@ -40,7 +40,7 @@ internal sealed class GameCommandDispatcher(PluginManager<Plugin> plugins)
         {
             var candidate = active[i];
             if (generation is long earlier && earlier < candidate.Owner.Number) continue;
-            if (!candidate.Instance.TryGetCommandClaim(name, out long claim, out string? policy)) continue;
+            if (!candidate.Instance.TryGetCommandClaim(name, args, out long claim, out string? policy)) continue;
             generation = candidate.Owner.Number;
             registration = claim;
             required = policy;
@@ -74,7 +74,7 @@ internal sealed class GameCommandDispatcher(PluginManager<Plugin> plugins)
                 SlForgeNative.SubscriptionTag = candidate.Owner;
                 claim.Invocation.ScopedSenderResolver = candidate.Instance.Context.GameReads.CommandSender;
                 return candidate.Instance.TryDispatchClaimedCommand(claim.Invocation, claim.Registration, out response)
-                    ? CommandExecutionResult.Handled
+                    ? claim.Invocation.Failed ? CommandExecutionResult.Failed : CommandExecutionResult.Handled
                     : CommandExecutionResult.StaleClaim;
             }
             finally { SlForgeNative.SubscriptionTag = previous; }

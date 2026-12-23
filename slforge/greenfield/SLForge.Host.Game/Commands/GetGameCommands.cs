@@ -81,13 +81,13 @@ public static unsafe partial class GameIngress
         try
         {
             var result = commands!.Complete((long)ticket, verdict == 1, out string? text);
-            if (result != CommandExecutionResult.Handled)
+            if (result is not (CommandExecutionResult.Handled or CommandExecutionResult.Failed))
                 return (int)(result == CommandExecutionResult.Denied ? CommandStatus.Denied :
                     result == CommandExecutionResult.Closed ? CommandStatus.Unavailable : CommandStatus.Stale);
             int size = WireText.StrictUtf8.GetByteCount(text ?? "");
             if (size > 65_536) return (int)CommandStatus.ReplyTooLarge;
             *written = (uint)WireText.StrictUtf8.GetBytes((text ?? "").AsSpan(), new Span<byte>(response, 65_536));
-            return (int)CommandStatus.Ok;
+            return (int)(result == CommandExecutionResult.Failed ? CommandStatus.Failed : CommandStatus.Ok);
         }
         catch (Exception) { return (int)CommandStatus.Internal; }
         finally { owner!.Exit(); }

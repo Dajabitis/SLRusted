@@ -276,11 +276,17 @@ impl ManagedCommandEndpoint for WireCommandEndpoint {
         if status == cw::CommandStatus::Stale as i32 {
             return Err(StickyCommandError::StaleClaim);
         }
-        if status != cw::CommandStatus::Ok as i32 || written as usize > output.len() {
+        let failed = status == cw::CommandStatus::Failed as i32;
+        if (status != cw::CommandStatus::Ok as i32 && !failed) || written as usize > output.len() {
             return Err(StickyCommandError::InvalidOutput);
         }
         output.truncate(written as usize);
-        String::from_utf8(output).map_err(|_| StickyCommandError::InvalidOutput)
+        let text = String::from_utf8(output).map_err(|_| StickyCommandError::InvalidOutput)?;
+        if failed {
+            Err(StickyCommandError::Failed(text))
+        } else {
+            Ok(text)
+        }
     }
 }
 

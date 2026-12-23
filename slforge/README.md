@@ -80,6 +80,33 @@ authenticated, and always on an offline-mode server. Use it, not the nickname, t
 The live runtime worked on native Linux on 2026-12-23: admin commands, settings and stored data of a
 plugin outside this repository, through `slforge reload` and `softrestart`.
 
+### Commands
+
+A `[Command]` method of the plugin is a command. It runs at once with the live game, and the sender gets
+the string it returns:
+
+```csharp
+[Command("heal", "Heals players", Permission = nameof(AdminPermission.PlayersManagement), Aliases = ["hp"])]
+string Heal(IReadOnlyList<Player> players, float health = 100)
+{
+    foreach (var player in players) player.SetHealth(health);
+    return $"Healed {players.Count} players";
+}
+
+[Command("fun where", "Shows your room", Everyone = true)]
+string Where([Sender] Player me) =>
+    me.CurrentRoom?.ToString() ?? throw new CommandException("You are not in a room");
+```
+
+- SLForge finds the players, converts and checks the arguments, checks the permission and answers wrong
+  input with the usage: `Usage: heal <players> [health] - Heals players`.
+- Parameters: `Player`, `IReadOnlyList<Player>` (`all` or `2.5.7`), `string` (the last one takes the rest
+  of the line), `bool`, numbers, enums and `TimeSpan` (`30s`, `10m`, `2h`, `7d`).
+- Every command needs `Permission` or `Everyone = true`; a plugin with neither is refused at load.
+- Two words make a subcommand with its own permission. The first word alone lists the group.
+- For commands in other classes call `Commands.RegisterFrom(new FunCommands(this))` in `OnPluginEnabled`.
+- The server's `help` command does not list plugin commands.
+
 HelloPlugin demonstrates the live gameplay API. Its source is an example, not
 a new installed-runtime acceptance result for a particular game build.
 

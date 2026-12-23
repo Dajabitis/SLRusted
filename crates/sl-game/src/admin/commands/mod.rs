@@ -269,8 +269,13 @@ fn build(order: &[&str], entries: &[Entry]) -> Registry {
     r
 }
 
+/// Runs the callback with the live game available to plugins.
+pub type PluginScope = Box<dyn Fn(&mut super::Ctx, &mut dyn FnMut())>;
+
 /// The three command handlers.
 pub struct Handlers {
+    /// Set by the plugin host; plugin commands run inside it.
+    pub plugin_scope: Option<PluginScope>,
     pub remote_admin: Registry,
     pub game_console: Registry,
     pub client: Registry,
@@ -290,6 +295,7 @@ impl Handlers {
     pub fn new() -> Self {
         let entries = all();
         Self {
+            plugin_scope: None,
             remote_admin: build(REMOTE_ADMIN, &entries),
             game_console: build(GAME_CONSOLE, &entries),
             client: build(CLIENT, &entries),

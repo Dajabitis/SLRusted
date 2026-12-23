@@ -7,8 +7,10 @@ use std::sync::Weak;
 pub(crate) type StickyOfferCallback =
     Box<dyn FnMut(&PluginCommandAttempt) -> StickyCommandOffer + Send + Sync>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StickyCommandError {
+    /// The command ran and refused; the text is its reply.
+    Failed(String),
     OwnerUnavailable,
     StaleClaim,
     InvalidOutput,

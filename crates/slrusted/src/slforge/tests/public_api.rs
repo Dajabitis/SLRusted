@@ -87,6 +87,7 @@ mod connection_opened_named_boot;
 ))]
 mod connection_opening_boot;
 mod cosmetic_fixture;
+mod declared_command_fixture;
 #[cfg(all(
     feature = "greenfield-game-interop",
     target_arch = "x86_64",
@@ -651,8 +652,10 @@ impl Harness {
         let player = roles.get_mut(PLAYER).unwrap();
         player.permissions = permissions;
         player.remote_admin = true;
+        let mut handlers = Handlers::new();
+        handlers.plugin_scope = self.runtime.plugin_scope();
         let mut ctx = Ctx {
-            handlers: &Handlers::new(),
+            handlers: &handlers,
             handler: HandlerKind::RemoteAdmin,
             invoked_as: String::new(),
             info: &ServerInfo::default(),
@@ -988,4 +991,3 @@ fn managed_public_api_round_trip() {
     target_endian = "little"
 ))]
 mod operator_unload_boot;
-mod user_id_fixture;

@@ -1,0 +1,59 @@
+//! `[Command]` methods through native permissions and an installed plugin; no sockets.
+use super::*;
+
+#[test]
+#[ignore = "requires the current managed host and the built DeclaredCommandWitness as the only fixture package"]
+fn installed_declared_commands_use_the_live_game_and_reply_at_once() {
+    let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_GREENFIELD_COMMANDS").as_deref(),
+        Ok("1")
+    );
+    let (mut f, _) = Harness::with_map_options(false);
+    f.connect();
+    f.session.set_nickname(PLAYER, "Witness".to_owned());
+    let manage = sl_admin::permissions::perm::PLAYERS_MANAGEMENT;
+
+    assert_eq!(f.command(Sender::Console, "account Witness"), "none");
+    for account in ["76561198000000000@steam", "76561198000000001@steam"] {
+        f.session
+            .set_player_identity(PLAYER, Some(account.to_owned()), String::new());
+        assert_eq!(f.command(Sender::Console, "account Witness"), account);
+    }
+
+    assert_eq!(
+        f.command(Sender::Player(PLAYER), "wound all 40"),
+        "You do not have permission to execute this command."
+    );
+    f.session.set_role(
+        PLAYER,
+        role::SCIENTIST,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now,
+        &mut rand::thread_rng(),
+    );
+    let before = f.health();
+    assert_ne!(before, 40.0);
+    assert_eq!(
+        f.command_with_permissions(Sender::Player(PLAYER), "wound all 40", manage),
+        "1 40"
+    );
+    assert_eq!(f.health(), 40.0, "the command ran before it replied");
+    assert!(!f.runtime.has_pending_work());
+
+    assert_eq!(
+        f.command(Sender::Player(PLAYER), "whoami"),
+        format!("Witness {PLAYER}")
+    );
+    assert_eq!(
+        f.command(Sender::Console, "whoami"),
+        "Only a player can use this command."
+    );
+    assert_eq!(
+        f.command(Sender::Console, "account nobody"),
+        "No single player matches 'nobody'."
+    );
+    f.runtime.shutdown_with_bus(f.server.plugin_events());
+}

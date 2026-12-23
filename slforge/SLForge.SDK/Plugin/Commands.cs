@@ -10,11 +10,8 @@ public enum CommandSenderKind
 }
 
 /// <summary>
-/// One plugin command invocation. Immediate handlers cannot use the live gameplay API.
-/// For later owner work, queue the handler and use the capabilities the active host offers.
-/// Named can resolve the sender to a live player with <see cref="TryGetPlayer"/>.
-/// Greenfield can copy the sender identity with <see cref="TryGetScopedSenderIdentity"/>,
-/// but does not provide a live player. Both resolvers re-check the sender's incarnation.
+/// One plugin command invocation. Handlers run on the server thread with the live game available.
+/// Both sender resolvers re-check the sender's incarnation, so a queued handler never gets another player.
 /// Return a response string to print it to the sender, or null for no output.
 /// Built-in server commands always win: plugin commands only run for names the
 /// server does not already have, on every command surface (server console does not
@@ -71,9 +68,14 @@ public sealed class PluginCommandContext
     public PlayerIncarnationIdentity? IncarnationIdentity =>
         ConnectionId is null ? null : new(ConnectionId.Value, 0, 0, PlayerIncarnation);
 
-    /// <summary>Resolves a live sender using Named's gameplay API. Requires owner-command context
-    /// and a matching incarnation. Returns false for a non-player or stale sender; an unavailable
-    /// API or invalid context throws. For Greenfield, use <see cref="TryGetScopedSenderIdentity"/>.</summary>
+    /// <summary>Set when the reply is an error; the server shows it as one.</summary>
+    internal bool Failed { get; set; }
+
+    /// <summary>Nickname of the player who ran the command, or "Server" for the console and query clients.</summary>
+    public string SenderName => TryGetPlayer(out var player) ? player.Nickname : "Server";
+
+    /// <summary>The live player who ran the command. False for the console, query clients and a player
+    /// who has left; throws outside a command or owner work.</summary>
     public bool TryGetPlayer(out Player player)
     {
         if (IncarnationIdentity is not { } identity)
@@ -84,7 +86,7 @@ public sealed class PluginCommandContext
         return identity.TryResolve(out player);
     }
 
-    /// <summary>Resolves a live sender with the Named gameplay API; throws if it cannot resolve.</summary>
+    /// <summary>The live player who ran the command; throws if there is none.</summary>
     public Player GetPlayer() => TryGetPlayer(out var player) ? player
         : ConnectionId is null
             ? throw new InvalidOperationException("Command sender is not a player (console or query)")
@@ -94,6 +96,11 @@ public sealed class PluginCommandContext
 /// <summary>Plugin command registration, bound to the plugin instance/generation.</summary>
 public interface IPluginCommands
 {
+    /// <summary>Registers the <see cref="CommandAttribute"/> methods of these objects. The plugin's own
+    /// methods are registered before it is enabled. Give all subcommands of one group together.
+    /// An invalid declaration throws and registers nothing.</summary>
+    IDisposable RegisterFrom(params object[] sources);
+
     /// <summary>
     /// Registers a command. Names are matched case-insensitively and must be a single
     /// token of at most 64 characters with no whitespace or control characters and
@@ -142,7 +149,8 @@ internal sealed class PluginCommandRegistry : IPluginCommands
 
     internal PluginCommandRegistry(Func<Action, bool> enqueue) => this.enqueue = enqueue;
 
-    sealed record Entry(long Claim, string Primary, string[] Names, Func<PluginCommandContext, string?> Handler, string? Permission);
+    sealed record Entry(long Claim, string Primary, string[] Names, Func<PluginCommandContext, string?> Handler, string? Permission,
+        Func<IReadOnlyList<string>, string?>? PermissionFor = null);
 
     static string Normalize(string name)
     {
@@ -177,6 +185,47 @@ internal sealed class PluginCommandRegistry : IPluginCommands
     public IDisposable RegisterQueued(string name, IEnumerable<string> aliases, Action<PluginCommandContext> handler, string? permission) =>
         RegisterCore(name, aliases, QueueHandler(handler), permission, builtInOnly: true);
 
+    public IDisposable RegisterFrom(params object[] sources)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        var registered = new Registrations();
+        try
+        {
+            foreach (var group in sources.SelectMany(DeclaredCommand.In).GroupBy(c => c.Words[0], StringComparer.OrdinalIgnoreCase))
+            {
+                if (group.All(command => command.Words.Length == 2))
+                {
+                    var subcommands = new DeclaredCommandGroup(group.Key, [.. group]);
+                    subcommands.Validate();
+                    foreach (var command in group) NormalizePermission(command.Attribute.Permission, builtInOnly: false);
+                    // Without a subcommand it only answers with the usage, so that needs no permission.
+                    registered.Add(RegisterCore(group.Key, [], subcommands.Run, null, builtInOnly: false,
+                        args => NormalizePermission(subcommands.Find(args)?.Attribute.Permission, builtInOnly: false)));
+                    continue;
+                }
+                if (group.Count() > 1)
+                    throw new InvalidOperationException($"Command '{group.Key}' is declared more than once");
+                var single = group.First();
+                registered.Add(RegisterCore(single.Words[0], single.Attribute.Aliases,
+                    context => single.Run(context, context.Args), single.Attribute.Permission, builtInOnly: false));
+            }
+        }
+        catch
+        {
+            registered.Dispose();
+            throw;
+        }
+        return registered;
+    }
+
+    sealed class Registrations : List<IDisposable>, IDisposable
+    {
+        public void Dispose()
+        {
+            foreach (var registration in this) registration.Dispose();
+        }
+    }
+
     Func<PluginCommandContext, string?> QueueHandler(Action<PluginCommandContext> handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
@@ -186,7 +235,8 @@ internal sealed class PluginCommandRegistry : IPluginCommands
     }
 
     IDisposable RegisterCore(string name, IEnumerable<string> aliases,
-        Func<PluginCommandContext, string?> handler, string? permission, bool builtInOnly)
+        Func<PluginCommandContext, string?> handler, string? permission, bool builtInOnly,
+        Func<IReadOnlyList<string>, string?>? permissionFor = null)
     {
         ArgumentNullException.ThrowIfNull(handler);
         ArgumentNullException.ThrowIfNull(aliases);
@@ -208,7 +258,7 @@ internal sealed class PluginCommandRegistry : IPluginCommands
                 if (byName.ContainsKey(key))
                     throw new InvalidOperationException(
                         $"Command '{name}' or one of its aliases is already registered by this plugin");
-            entry = new Entry(checked(++nextClaim), primary, nameArray, handler, normalizedPermission);
+            entry = new Entry(checked(++nextClaim), primary, nameArray, handler, normalizedPermission, permissionFor);
             foreach (var key in nameArray) byName.Add(key, entry);
             ordered.Add(entry);
         }
@@ -230,16 +280,16 @@ internal sealed class PluginCommandRegistry : IPluginCommands
 
     /// <summary>Permission query without invoking the handler. True when this registry claims the name.</summary>
     internal bool TryGetPermission(string name, out string? permission) =>
-        TryGetClaim(name, out _, out permission);
+        TryGetClaim(name, [], out _, out permission);
 
-    internal bool TryGetClaim(string name, out long claim, out string? permission)
+    internal bool TryGetClaim(string name, IReadOnlyList<string> args, out long claim, out string? permission)
     {
         lock (gate)
         {
             if (byName.TryGetValue(name.ToLowerInvariant(), out var entry))
             {
                 claim = entry.Claim;
-                permission = entry.Permission;
+                permission = entry.PermissionFor is { } select ? select(args) : entry.Permission;
                 return true;
             }
         }

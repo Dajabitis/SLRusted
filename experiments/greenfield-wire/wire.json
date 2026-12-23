@@ -1048,7 +1048,8 @@
       "Denied": 5,
       "Stale": 6,
       "ReplyTooLarge": 7,
-      "Internal": 8
+      "Internal": 8,
+      "Failed": 9
     }
   }
 }

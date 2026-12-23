@@ -42,6 +42,7 @@ pub(crate) enum CommandStatus {
     Stale = 6,
     ReplyTooLarge = 7,
     Internal = 8,
+    Failed = 9,
 }
 const _: () = {
     assert!(core::mem::size_of::<Commands>() == 24);

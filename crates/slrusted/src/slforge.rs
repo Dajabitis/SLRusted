@@ -1844,6 +1844,23 @@ impl Runtime {
         false
     }
 
+    /// Lets plugin commands use the live game while they run. The bus is not borrowed then.
+    pub fn plugin_scope(&self) -> Option<sl_game::admin::commands::PluginScope> {
+        let api = Rc::downgrade(self.game_api.as_ref()?);
+        Some(Box::new(move |ctx, run| {
+            Self::with_published_command_api(
+                api.upgrade().as_ref(),
+                ctx.session,
+                ctx.world,
+                ctx.doors,
+                ctx.server,
+                ctx.players,
+                ctx.now,
+                |_| run(),
+            )
+        }))
+    }
+
     /// Automatic drain only, inside the caller's existing plugin command scope.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn drain_owner_work_in_command_phase(

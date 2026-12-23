@@ -1,8 +1,0 @@
-{
-  "id": "witness.user-id",
-  "entryAssembly": "UserIdWitness.dll",
-  "entryType": "UserIdWitness",
-  "apiVersion": 2,
-  "dependencies": [],
-  "sharedAssemblies": []
-}

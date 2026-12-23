@@ -593,10 +593,10 @@ pub fn console_command_as(ctx: &mut Ctx, line: &str, sender: &Sender) {
             Sender::Player(_) => sl_plugin_api::command_sender::REMOTE_ADMIN,
             Sender::Query(_) => sl_plugin_api::command_sender::QUERY,
         };
-        if let Some(response) = plugin_command(ctx, sender, kind, first, &args[1..]) {
+        if let Some((success, response)) = plugin_command(ctx, sender, kind, first, &args[1..]) {
             let response = text::close_all_rich_text_tags(&response);
             if !response.trim().is_empty() {
-                print_to(ctx, sender, &response, true);
+                print_to(ctx, sender, &response, success);
             }
             return;
         }
@@ -635,15 +635,16 @@ fn print_to(ctx: &mut Ctx, sender: &Sender, text: &str, success: bool) {
 }
 
 /// Offers a built-in command miss to plugin subscribers. Returns the plugin response
-/// when a subscriber claimed the command. Runs synchronously on the owner thread;
-/// plugins get no Game API context here, exactly like other dispatch-time callbacks.
+/// and whether it succeeded when a subscriber claimed the command. Runs synchronously on the
+/// owner thread. A sticky claim executes without borrowing the event bus, so it may use the live
+/// game through `Handlers::plugin_scope`; legacy handlers get none.
 fn plugin_command(
     ctx: &mut Ctx,
     sender: &Sender,
     kind: i32,
     name: &str,
     args: &[String],
-) -> Option<String> {
+) -> Option<(bool, String)> {
     if !ctx
         .server
         .plugin_events()
@@ -674,7 +675,9 @@ fn plugin_command(
     let route = ctx.server.plugin_events().query_plugin_command(&mut query);
     let required = match &route {
         PluginCommandQuery::NoClaim => return None,
-        PluginCommandQuery::Refused(_) => return Some("Plugin command is unavailable.".to_owned()),
+        PluginCommandQuery::Refused(_) => {
+            return Some((false, "Plugin command is unavailable.".to_owned()));
+        }
         PluginCommandQuery::Legacy => query.response.as_deref().filter(|name| !name.is_empty()),
         PluginCommandQuery::Sticky(claim) => claim.permission(),
     };
@@ -695,16 +698,26 @@ fn plugin_command(
         };
         if bit == 0 || !sl_admin::PermissionsHandler::is_permitted(permissions, bit) {
             // Dropping a sticky claim consumes its nonce without executing it.
-            return Some("You do not have permission to execute this command.".to_owned());
+            return Some((
+                false,
+                "You do not have permission to execute this command.".to_owned(),
+            ));
         }
     }
     if let PluginCommandQuery::Sticky(claim) = route {
         // Never reselect another claimant after a stale or rejected completion.
-        return Some(
-            claim
-                .execute()
-                .unwrap_or_else(|_| "Plugin command is unavailable.".into()),
-        );
+        let mut claim = Some(claim);
+        let mut result = None;
+        let mut run = || result = claim.take().map(|claim| claim.execute());
+        match &ctx.handlers.plugin_scope {
+            Some(scope) => scope(ctx, &mut run),
+            None => run(),
+        }
+        return Some(match result {
+            Some(Ok(response)) => (true, response),
+            Some(Err(sl_plugin_api::StickyCommandError::Failed(response))) => (false, response),
+            Some(Err(_)) | None => (false, "Plugin command is unavailable.".into()),
+        });
     }
     // Phase 2 for the unchanged legacy event route.
     let mut attempt = make_attempt(false);
@@ -713,7 +726,7 @@ fn plugin_command(
         .dispatch_first(&mut attempt, |e| e.handled);
     attempt
         .handled
-        .then(|| attempt.response.unwrap_or_default())
+        .then(|| (true, attempt.response.unwrap_or_default()))
 }
 
 /// Plugin command names for help listings (empty when no subscriber claims any).
@@ -762,10 +775,10 @@ pub fn execute_command(ctx: &mut Ctx, sender: &Sender, query: &str) -> Option<St
                 Sender::Query(_) => sl_plugin_api::command_sender::QUERY,
             };
             match plugin_command(ctx, sender, kind, first, &args[1..]) {
-                Some(response) => {
+                Some((success, response)) => {
                     let response = text::close_all_rich_text_tags(&response);
                     if !response.is_empty() {
-                        ctx.reply(sender, &format!("{name}#{response}"), true, true, "");
+                        ctx.reply(sender, &format!("{name}#{response}"), success, true, "");
                     }
                     Some(response)
                 }
@@ -811,7 +824,7 @@ pub fn process_game_console_query(ctx: &mut Ctx, conn: ConnectionId, query: &str
     };
     ctx.invoked_as = first.clone();
     let Some(command) = ctx.handlers.client.get(first) else {
-        if let Some(response) = plugin_command(
+        if let Some((success, response)) = plugin_command(
             ctx,
             &Sender::Player(conn),
             sl_plugin_api::command_sender::CLIENT_CONSOLE,
@@ -819,7 +832,7 @@ pub fn process_game_console_query(ctx: &mut Ctx, conn: ConnectionId, query: &str
             &args[1..],
         ) {
             let response = text::close_all_rich_text_tags(&response);
-            ctx.game_console(conn, &response, "green");
+            ctx.game_console(conn, &response, if success { "green" } else { "magenta" });
             return;
         }
         ctx.game_console(conn, "Command not found.", "red");
@@ -869,7 +882,7 @@ pub fn console_command(ctx: &mut Ctx, line: &str) {
     };
     ctx.invoked_as = first.clone();
     let Some(command) = ctx.handlers.game_console.get(first) else {
-        if let Some(response) = plugin_command(
+        if let Some((success, response)) = plugin_command(
             ctx,
             &sender,
             sl_plugin_api::command_sender::SERVER_CONSOLE,
@@ -878,7 +891,14 @@ pub fn console_command(ctx: &mut Ctx, line: &str) {
         ) {
             let response = text::close_all_rich_text_tags(&response);
             if !response.trim().is_empty() {
-                ctx.log_color(response, LogColor::Green);
+                ctx.log_color(
+                    response,
+                    if success {
+                        LogColor::Green
+                    } else {
+                        LogColor::Red
+                    },
+                );
             }
             return;
         }

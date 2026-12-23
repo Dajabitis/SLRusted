@@ -2891,7 +2891,8 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         f64::from(config.admin.ratelimit_commands_window),
     );
     roles.rate_limit_kick = config.admin.ratelimit_kick;
-    let handlers = Handlers::new();
+    let mut handlers = Handlers::new();
+    handlers.plugin_scope = slforge.as_ref().and_then(|sf| sf.plugin_scope());
     let mut server_info = admin::ServerInfo {
         started: Instant::now(),
         tickrate: config.network.tickrate,
