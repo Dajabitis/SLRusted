@@ -82,16 +82,29 @@ fn has_gate_b_landmarks(data: &ColliderFile, colliders: &[ColliderData]) -> bool
             && usize::from(c.layer) == default_layer
             && !c.trigger
             && c.identity.as_deref() == Some(gate_b::PREFAB)
-            && c.identity_source.as_deref() == Some("resources.assets:77699"))
+            && c.identity_source.is_some())
         .then_some(c)
     };
-    matches!(
-        get(gate_b::PLATFORM_COLLIDER).map(|c| &c.shape),
-        Some(ShapeData::Mesh { convex: true, .. })
-    ) && matches!(
-        get(gate_b::BRIDGE_COLLIDER).map(|c| &c.shape),
-        Some(ShapeData::Box { .. })
-    )
+    let (Some(platform), Some(bridge)) =
+        (get(gate_b::PLATFORM_COLLIDER), get(gate_b::BRIDGE_COLLIDER))
+    else {
+        return false;
+    };
+    // The Gate B root moved between PB1 and PB2 build 27538155. Both anchors
+    // must come from the same qualified root, even for mixed input files.
+    same_gate_b_root(
+        platform.identity_source.as_deref(),
+        bridge.identity_source.as_deref(),
+    ) && matches!(platform.shape, ShapeData::Mesh { convex: true, .. })
+        && matches!(bridge.shape, ShapeData::Box { .. })
+}
+
+fn same_gate_b_root(platform: Option<&str>, bridge: Option<&str>) -> bool {
+    platform == bridge
+        && matches!(
+            platform,
+            Some("resources.assets:77699" | "resources.assets:77858")
+        )
 }
 
 /// What the collision world holds besides the rooms and connectors.
@@ -489,4 +502,21 @@ pub fn detect_connector_walls(
         result.push((net_id, bitmask));
     }
     result
+}
+
+#[cfg(test)]
+mod gate_b_root_tests {
+    use super::same_gate_b_root;
+
+    #[test]
+    fn gate_b_accepts_pb2_without_mixing_authored_roots() {
+        let pb1 = Some("resources.assets:77699");
+        let pb2 = Some("resources.assets:77858");
+        assert!(same_gate_b_root(pb2, pb2));
+        assert!(same_gate_b_root(pb1, pb1));
+        assert!(!same_gate_b_root(pb1, pb2));
+        assert!(!same_gate_b_root(None, None));
+        let other = Some("sharedassets2.assets:77858");
+        assert!(!same_gate_b_root(other, other));
+    }
 }
