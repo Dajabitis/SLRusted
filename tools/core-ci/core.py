@@ -117,11 +117,19 @@ def selector_batches(names, budget=12000):
 
 
 def verify_run(output, errors, expected):
-    # libtest annotates a successful #[should_panic] case in the display name only.
-    displayed = re.findall(r"^test (.+?) \.\.\. ok$", output, re.M)
+    # --show-output prints captured output (possibly another libtest run) after all
+    # outer case rows, before the final outer footer. It cannot provide an outer PASS.
+    lines = output.rstrip().splitlines()
+    require(bool(lines), "libtest produced no result")
+    summary = re.fullmatch(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured;(?: .*?)?",
+                           lines[-1])
+    case_lines = lines[:-1]
+    if "successes:" in case_lines:
+        case_lines = case_lines[:case_lines.index("successes:")]
+    require(not any(line.startswith("test result:") for line in case_lines), "extra outer libtest footer")
+    displayed = [m[1] for line in case_lines if (m := re.fullmatch(r"test (.+?) \.\.\. ok", line))]
     ok = [value.removesuffix(" - should panic") for value in displayed]
-    summaries = re.findall(r"^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured;", output, re.M)
-    require(sorted(ok) == sorted(expected) and summaries == [(str(len(expected)), "0", "0", "0")],
+    require(sorted(ok) == sorted(expected) and summary and summary.groups() == (str(len(expected)), "0", "0", "0"),
             "libtest did not explicitly pass every selected test exactly once")
     require(not re.search(r"\bskipped:", output + "\n" + errors, re.I), "inner skip marker")
 

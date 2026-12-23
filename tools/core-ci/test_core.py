@@ -205,6 +205,17 @@ class CoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 core.verify_run(bad, "", [label])
 
+    def test_nested_libtest_output_cannot_supply_or_duplicate_an_outer_pass(self):
+        footer = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;"
+        inner = "\nsuccesses:\n\n---- nested stdout ----\nrunning 1 test\ntest nested ... ok\n" + footer
+        good = "test nested ... ok" + inner + "\nsuccesses:\n    nested\n\n" + footer + "\n"
+        core.verify_run(good, "", ["nested"])
+        for bad in (good.replace("test nested ... ok", "", 1), good + footer.replace("1 passed", "2 passed"),
+                    good.replace("test nested ... ok", "test nested ... ok\ntest nested ... ok", 1),
+                    good.replace("---- nested stdout ----", "skipped: failed precondition")):
+            with self.assertRaises(ValueError):
+                core.verify_run(bad, "", ["nested"])
+
     def test_graph_binds_package_kind_source_and_a_successful_cargo_end(self):
         with tempfile.TemporaryDirectory() as d:
             repo = Path(d).resolve()
