@@ -1,5 +1,6 @@
 [CmdletBinding()]
 param(
+    [Parameter(Mandatory)][ValidateSet("windows","linux")][string]$Platform,
     [Parameter(Mandatory)][string]$Managed,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string]$RoslynCsc
@@ -17,6 +18,17 @@ $expected = [ordered]@{
   'UnityEngine.CoreModule.dll'='2A208074A2131E4C376DECA069ECDD7CD16387658BD3CDD0B04BF9021786FB10'
   'Mirror.dll'='575C65FB0915C23CC5BA0A33FC3940340AAB01B655CA213A8E58CBD88B829DD1'
 }
+$defines = @()
+if ($Platform -eq 'linux') {
+  $defines = @('-define:PB2_LINUX')
+  $expected['mscorlib.dll']='257525B0607CBD8B9A854F5BE1CFCB22AFC89E107A0A2DEF28DCC0E63BAF2EF8'
+  $expected['System.dll']='FF0FB321DBC70ABD99C3D425F2D018D90AE06A9C89EB8474813A8C947ABF9238'
+  $expected['netstandard.dll']='BF0B7EAC9010B75413E4EC1A07A3453BC6A68EEB8E916FBED7C1F2777841F7C7'
+  $expected['Northwood.SCPSL.dll']='29352835DBF07B47942E42EBBA014D81FF4EA1BAB73517FB4A803A3D8AA077DB'
+  $expected['Northwood.Versioning.dll']='D07CF70DD623C80F62EE7C329377DA77A9177F86C245E371CFF2F1676DA3A270'
+  $expected['UnityEngine.CoreModule.dll']='727FDE30763D4F96161B21358EE050DB79F5A6273884EA59F72D4DB88A3260D7'
+  $expected['Mirror.dll']='319C9A576425AD890488CF53D670D77E6C46EA6106A374FA75F7E9AA2BFF941E'
+}
 $references = foreach ($name in $expected.Keys) {
   $path = Join-Path $Managed $name
   if ((Get-FileHash -LiteralPath $path).Hash -cne $expected[$name]) { throw "Reference digest mismatch: $name" }
@@ -25,7 +37,7 @@ $references = foreach ($name in $expected.Keys) {
 $source = Join-Path $PSScriptRoot 'WorldObserver.cs'
 $null = New-Item -ItemType Directory -Path $OutputDirectory
 $dll = Join-Path $OutputDirectory 'SLRusted.PB2.WorldObserver.dll'
-& dotnet $RoslynCsc -noconfig -nostdlib -target:library -optimize+ -deterministic+ -warnaserror+ -langversion:10 "-pathmap:$PSScriptRoot=/src" "-out:$dll" @references $source
+& dotnet $RoslynCsc -noconfig -nostdlib -target:library -optimize+ -deterministic+ -warnaserror+ -langversion:10 "-pathmap:$PSScriptRoot=/src" "-out:$dll" @defines @references $source
 if ($LASTEXITCODE -ne 0) { throw "C# compilation failed: $LASTEXITCODE" }
 $stream = [IO.File]::OpenRead($dll)
 try {
@@ -36,7 +48,7 @@ try {
   } finally { $pe.Dispose() }
 } finally { $stream.Dispose() }
 $receipt = [ordered]@{
-  scope='compile-only'; version='15.0.0-public-beta-2-78f82a89'; steam_build=27538155
+  scope='compile-only'; platform=$Platform; version='15.0.0-public-beta-2-78f82a89'; steam_build=27538155
   observer_sha256=(Get-FileHash -LiteralPath $dll).Hash; observer_mvid=$mvid
   source_sha256=(Get-FileHash -LiteralPath $source).Hash; compiler_sha256=(Get-FileHash -LiteralPath $RoslynCsc).Hash
   reference_sha256=$expected

@@ -15,9 +15,18 @@ namespace SLRusted.Pb2Observations;
 public sealed class WorldObserver : Plugin
 {
     private const string GameVersion = "15.0.0-public-beta-2-78f82a89";
+#if PB2_LINUX
+    private const string Profile = "linux";
+    private const string MirrorModule = "ecd95327-1a6d-4731-b171-c569015c6318";
+    private const string GameModule = "220bfbd5-0aa5-4073-a9d1-93711487ac78";
+    private const string VersionModule = "f0e0f183-baa8-480c-a9a8-beef054553d5";
+#else
+    private const string Profile = "windows";
+    private const string MirrorModule = "71b5209e-d55b-4da0-b6ef-fab89fbdf824";
     private const string GameModule = "089a01e2-f047-4e00-bc30-fadd70a8a3f2";
-    private const string ApiModule = "6581733d-ea82-4e93-a4d3-9b7e9255341c";
     private const string VersionModule = "92f0a68b-79b9-47b6-abec-f48465ad9158";
+#endif
+    private const string ApiModule = "6581733d-ea82-4e93-a4d3-9b7e9255341c";
     private bool subscribed;
     private Guid run;
     private string result = "";
@@ -34,6 +43,7 @@ public sealed class WorldObserver : Plugin
         if (GameCore.Version.VersionString != GameVersion ||
             typeof(MapGeneration.RoomIdentifier).Module.ModuleVersionId.ToString("D") != GameModule ||
             typeof(Plugin).Module.ModuleVersionId.ToString("D") != ApiModule ||
+            typeof(Mirror.NetworkIdentity).Module.ModuleVersionId.ToString("D") != MirrorModule ||
             typeof(GameCore.Version).Module.ModuleVersionId.ToString("D") != VersionModule)
         {
             Logger.Error("PB2 world capture refused: reference identity mismatch.");
@@ -75,7 +85,7 @@ public sealed class WorldObserver : Plugin
             int rooms = 0, doors = 0, lockers = 0, generators = 0;
             foreach (Room item in Room.List)
             {
-                Add(rows, seen, "room", item.Name.ToString(), item.GameObject);
+                Add(rows, seen, "room", item.Name.ToString(), item.GameObject, null);
                 rooms++;
             }
             if (rooms == 0)
@@ -83,25 +93,25 @@ public sealed class WorldObserver : Plugin
             foreach (Door item in Door.List)
             {
                 if (item.IsPrefab) continue;
-                Add(rows, seen, "door", item.DoorName.ToString(), item.GameObject);
+                Add(rows, seen, "door", item.DoorName.ToString(), item.GameObject, item.Base.netIdentity);
                 doors++;
             }
             foreach (Locker item in Locker.List)
             {
-                Add(rows, seen, "locker", item.SpawnableType.ToString(), item.Base.gameObject);
+                Add(rows, seen, "locker", item.SpawnableType.ToString(), item.Base.gameObject, item.Base.netIdentity);
                 lockers++;
             }
             foreach (Generator item in Generator.List)
             {
-                Add(rows, seen, "generator", "EmergencyGenerator", item.Base.gameObject);
+                Add(rows, seen, "generator", "EmergencyGenerator", item.Base.gameObject, item.Base.netIdentity);
                 generators++;
             }
             rows.Sort(StringComparer.Ordinal);
             var data = new StringBuilder();
-            data.Append("pb2-public-world-v1\t").Append(GameVersion).Append("\tMapGenerated\t").Append(run.ToString("D"))
+            data.Append("pb2-public-world-v2\t").Append(GameVersion).Append("\tMapGenerated\t").Append(run.ToString("D"))
                 .Append('\t').Append(typeof(WorldObserver).Module.ModuleVersionId.ToString("D")).Append('\t')
-                .Append(GameModule).Append('\t').Append(ApiModule).Append('\t').Append(VersionModule).Append('\n');
-            data.Append("kind\tunity_entity_id\ttype\tobject_name\tworld_x_f32\tworld_y_f32\tworld_z_f32\n");
+                .Append(GameModule).Append('\t').Append(ApiModule).Append('\t').Append(VersionModule).Append('\t').Append(MirrorModule).Append('\t').Append(Profile).Append('\n');
+            data.Append("kind\tunity_entity_id\ttype\tobject_name\tworld_x_f32\tworld_y_f32\tworld_z_f32\tmirror_identity\tasset_id_u32\tscene_id_u64\tnet_id_u32\n");
             foreach (string row in rows) data.Append(row).Append('\n');
             data.AppendFormat(CultureInfo.InvariantCulture, "totals\t{0}\t{1}\t{2}\t{3}\n", rooms, doors, lockers, generators);
             string temp = result + "." + Guid.NewGuid().ToString("N") + ".partial";
@@ -120,7 +130,7 @@ public sealed class WorldObserver : Plugin
         }
     }
 
-    private static void Add(List<string> rows, Dictionary<string, bool> seen, string kind, string type, GameObject go)
+    private static void Add(List<string> rows, Dictionary<string, bool> seen, string kind, string type, GameObject go, Mirror.NetworkIdentity identity)
     {
         if (go == null || !go.scene.IsValid() || !go.scene.isLoaded || rows.Count >= 100000)
             throw new InvalidDataException("Unloaded or invalid generated object / row limit exceeded.");
@@ -130,7 +140,10 @@ public sealed class WorldObserver : Plugin
             throw new InvalidDataException("Public registry repeated an object.");
         seen.Add(key, true);
         Vector3 p = go.transform.position;
-        rows.Add(key + "\t" + Token(type) + "\t" + Token(go.name) + "\t" + Bits(p.x) + "\t" + Bits(p.y) + "\t" + Bits(p.z));
+        string mirror = kind == "room" ? "no_public_identity\t-\t-\t-" : "none_at_callback\t-\t-\t-";
+        if (identity != null)
+            mirror = String.Format(CultureInfo.InvariantCulture, "present\t{0}\t{1}\t{2}", identity.assetId, identity.sceneId, identity.netId);
+        rows.Add(key + "\t" + Token(type) + "\t" + Token(go.name) + "\t" + Bits(p.x) + "\t" + Bits(p.y) + "\t" + Bits(p.z) + "\t" + mirror);
     }
 
     private static string Token(string value)

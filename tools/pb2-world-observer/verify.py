@@ -9,34 +9,44 @@ import struct
 import uuid
 
 VERSION = "15.0.0-public-beta-2-78f82a89"
-MODULES = ("089a01e2-f047-4e00-bc30-fadd70a8a3f2", "6581733d-ea82-4e93-a4d3-9b7e9255341c", "92f0a68b-79b9-47b6-abec-f48465ad9158")
-BINARY = "e71525a90796f30cc6cf6f34ccd624b7d7a1fabc3006e96d480ae5618d1fa08e"
-MODULE = "28695605-0fbe-414f-adf5-8609561c0f6f"
+# Independently pinned platform-specific public modules and observed compiler outputs.
+PROFILES = {
+    "windows": ("6a4c5aa3bd9f582fc03b68d26e43383172963e410a1f3a1b5e45f66e1751ab2c", "58712786-4e56-48c0-b904-544ca38a3f8a", ("089a01e2-f047-4e00-bc30-fadd70a8a3f2","6581733d-ea82-4e93-a4d3-9b7e9255341c","92f0a68b-79b9-47b6-abec-f48465ad9158","71b5209e-d55b-4da0-b6ef-fab89fbdf824")),
+    "linux": ("e8421581b2928f1e1d526afd940c3abd90eede5a79e67a8a9b1c96d852bbc6d2", "3ac3bb44-08fe-4fe3-928b-b8e54c428a94", ("220bfbd5-0aa5-4073-a9d1-93711487ac78","6581733d-ea82-4e93-a4d3-9b7e9255341c","f0e0f183-baa8-480c-a9a8-beef054553d5","ecd95327-1a6d-4731-b171-c569015c6318")),
+}
 KINDS = ("room", "door", "locker", "generator")
-COLUMNS = "kind\tunity_entity_id\ttype\tobject_name\tworld_x_f32\tworld_y_f32\tworld_z_f32"
+COLUMNS = "kind\tunity_entity_id\ttype\tobject_name\tworld_x_f32\tworld_y_f32\tworld_z_f32\tmirror_identity\tasset_id_u32\tscene_id_u64\tnet_id_u32"
 def check(ok, error):
     if not ok:
         raise ValueError(error)
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
-def read_rows(raw, run):
+def read_rows(raw, run, profile):
+    _, module, modules = PROFILES[profile]
     token = uuid.UUID(run)
     check(token.int and str(token) == run, "Noncanonical or empty run UUID")
     check(0 < len(raw) <= 64 * 1024 * 1024 and raw.endswith(b"\n") and b"\r" not in raw and b"\0" not in raw, "Invalid framing")
     lines = raw.decode("utf-8").split("\n")[:-1]
-    expected = "\t".join(("pb2-public-world-v1", VERSION, "MapGenerated", run, MODULE, *MODULES))
+    expected = "\t".join(("pb2-public-world-v2", VERSION, "MapGenerated", run, module, *modules, profile))
     check(4 <= len(lines) <= 100003 and lines[:2] == [expected, COLUMNS], "Wrong reference, phase, header or scope")
     counts = dict.fromkeys(KINDS, 0)
     seen = set()
     for row in lines[2:-1]:
         fields = row.split("\t")
-        check(len(fields) == 7, "Wrong schema")
-        kind, entity_id, label, name, *coords = fields
+        check(len(fields) == 11, "Wrong schema")
+        kind, entity_id, label, name, *coords = fields[:7]
+        state, asset, scene, net = fields[7:]
         check(kind in counts and all(0 < len(x) <= 1024 for x in (entity_id, label, name)), "Invalid row identity")
         check((kind, entity_id) not in seen, "Registry entry reported twice")
         seen.add((kind, entity_id))
         for x in coords:
             check(re.fullmatch(r"[a-f0-9]{8}", x) and math.isfinite(struct.unpack(">f", bytes.fromhex(x))[0]), "Not a finite original f32")
+        if state == "present":
+            check(kind != "room", "Room registry has no documented direct NetworkIdentity")
+            for value, bits in ((asset,32),(scene,64),(net,32)):
+                check(re.fullmatch(r"0|[1-9][0-9]{0,19}", value) and int(value) < 1 << bits, "Invalid Mirror identifier encoding")
+        else:
+            check(state == ("no_public_identity" if kind == "room" else "none_at_callback") and (asset,scene,net) == ("-","-","-"), "Unavailable identity cannot supply ID fields")
         counts[kind] += 1
     check(counts["room"] > 0 and lines[-1].split("\t") == ["totals", *(str(n) for n in counts.values())], "Empty room registry or mismatched totals")
     return counts
@@ -51,13 +61,15 @@ def validate_marker(log, run):
 
 def admit(run, raw, plugin, compile_raw, log):
     meta = json.loads(compile_raw)
+    profile = meta["platform"]
+    binary, module, _ = PROFILES[profile]
     check(meta["scope"] == "compile-only" and meta["version"] == VERSION and meta["steam_build"] == 27538155
-          and meta["observer_mvid"] == MODULE and meta["observer_sha256"].lower() == BINARY and sha(plugin) == BINARY, "Wrong observer binary or receipt")
-    counts = read_rows(raw, run)
+          and meta["observer_mvid"] == module and meta["observer_sha256"].lower() == binary and sha(plugin) == binary, "Wrong observer binary or receipt")
+    counts = read_rows(raw, run, profile)
     validate_marker(log, run)
     return {"scope":"Four ordinary public registries at one MapGenerated; requires independent launcher/isolation provenance",
-            "build":27538155,"version":VERSION,"run":run,"complete_runtime":False,"counts":counts,
-            "capture_sha256":sha(raw),"server_log_sha256":sha(log),"observer_sha256":BINARY,"build_receipt_sha256":sha(compile_raw)}
+            "build":27538155,"version":VERSION,"run":run,"platform":profile,"complete_runtime":False,"counts":counts,
+            "capture_sha256":sha(raw),"server_log_sha256":sha(log),"observer_sha256":binary,"build_receipt_sha256":sha(compile_raw)}
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("capture","plugin","build-receipt","server-log","out"):
