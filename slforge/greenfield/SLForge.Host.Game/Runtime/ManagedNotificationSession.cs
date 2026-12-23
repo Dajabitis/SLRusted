@@ -1,5 +1,6 @@
 using System.Runtime.ExceptionServices;
 using SLForge.Host.Loader;
+using SLForge.NextGen.Runtime.Hosting;
 using SLForge.SDK.Events;
 using SLForge.SDK.Features.Players;
 using SLForge.SDK.Native;
@@ -17,6 +18,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
     private readonly GameEventInterest? interest;
     private readonly ManagedServiceRegistry.Scope services;
     private readonly GamePolicyRegistry? policies;
+    private readonly NextGenPluginRegistration? nextGenRegistration;
     private Plugin? plugin;
     private bool retirementStarted;
     private bool managedCleanupFinished;
@@ -27,7 +29,8 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
     private bool enabled;
 
     private ManagedNotificationSession(PluginGeneration owner, Type entryType, NativeGameServices? nativeServices,
-        GameEventInterest? interest, ManagedServiceRegistry registry, GamePolicyRegistry? policies)
+        GameEventInterest? interest, ManagedServiceRegistry registry, GamePolicyRegistry? policies,
+        ProposalOnlyBeforeDamageBridge? nextGenBeforeDamage, NextGenAfterDamageDispatcher? nextGenAfterDamage)
     {
         this.interest = interest;
         this.owner = owner;
@@ -35,6 +38,8 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
         this.nativeServices = nativeServices;
         services = registry.Bind(owner);
         this.policies = policies;
+        if (nextGenBeforeDamage is not null || nextGenAfterDamage is not null)
+            nextGenRegistration = new NextGenPluginRegistration(owner.Id, owner.Number, nextGenBeforeDamage, nextGenAfterDamage);
     }
 
     public bool IsRetired => managedCleanupFinished && (!interestNeedsRetry || interest!.IsSynchronized);
@@ -44,12 +49,14 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
 
     internal static IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType,
         NativeGameServices? nativeServices, GameEventInterest? interest, ManagedServiceRegistry registry,
-        GamePolicyRegistry? policies = null)
+        GamePolicyRegistry? policies = null, ProposalOnlyBeforeDamageBridge? nextGenBeforeDamage = null,
+        NextGenAfterDamageDispatcher? nextGenAfterDamage = null)
     {
         if (!typeof(Plugin).IsAssignableFrom(entryType) || entryType.IsAbstract ||
             entryType.ContainsGenericParameters || entryType.GetConstructor(Type.EmptyTypes) is null)
             throw new InvalidDataException("A concrete SDK plugin with a public parameterless constructor is required.");
-        return new ManagedNotificationSession(generation, entryType, nativeServices, interest, registry, policies);
+        return new ManagedNotificationSession(generation, entryType, nativeServices, interest, registry, policies,
+            nextGenBeforeDamage, nextGenAfterDamage);
     }
 
     public Plugin Enable()
@@ -75,6 +82,8 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
             services.Registering = true;
             try
             {
+                if (nextGenRegistration is not null)
+                    services.Register<INextGenPluginRegistration>(nextGenRegistration);
                 if (policies is null) plugin.OnEnabled();
                 else policies.Enable(owner, plugin);
             }
@@ -176,6 +185,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
             }
             PluginObjectTracker.RetirePointLightScope(owner);
             PluginObjectTracker.RetireTagged(owner);
+            nextGenRegistration?.Dispose();
             managedCleanupFinished = true;
         }
         finally { SlForgeNative.SubscriptionTag = previous; }

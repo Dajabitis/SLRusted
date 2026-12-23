@@ -115,7 +115,8 @@ public sealed class GameHost
         Environment.GetEnvironmentVariable(variable) == "1" ? route : GameRouteOptions.None;
 
     private IPluginSession<Plugin> BindNativeSession(PluginGeneration generation, Type type) =>
-        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, managedServices, Policies);
+        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, managedServices, Policies,
+            NextGenBeforeDamage, NextGenAfterDamage);
 
     /// <summary>Bind the trusted provider's immutable table and opaque game token on its owner thread.</summary>
     /// <remarks>Reads end at RevokeNativeReads. An event-interest publisher lives until its event owner retires. Only this call needs the table bytes.</remarks>
@@ -141,9 +142,10 @@ public sealed class GameHost
     /// mode. When non-null, the host registered the production <c>legacy-compat</c>
     /// row for this instance at startup and one managed pre-damage path runs NextGen
     /// handlers first and the legacy SDK loop exactly once afterwards. It never
-    /// commits HP. Exposed so plugin bootstrap code can call
-    /// <see cref="ProposalOnlyBeforeDamageBridge.Register"/> at startup; see that
-    /// type for the inventory, duplicate caveat and fail-closed policy.
+    /// commits HP. Plugins register through the supported
+    /// <see cref="INextGenPluginRegistration"/> service published into their
+    /// <c>Context.Services</c>; see that type for the inventory, duplicate caveat
+    /// and fail-closed policy.
     /// </summary>
     public ProposalOnlyBeforeDamageBridge? NextGenBeforeDamage { get; }
 
