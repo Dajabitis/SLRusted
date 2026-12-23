@@ -3,6 +3,7 @@
 //! the slash, and the fox-hunt pounce grapples a hexed victim (kill decision). Needs the
 //! extracted data (skipped otherwise).
 
+mod fixture_guard;
 mod scp_fixtures;
 use std::sync::Arc;
 
@@ -98,7 +99,7 @@ struct Fixture {
 /// test instead of silently skipping it.
 fn require(f: Option<Fixture>) -> Option<Fixture> {
     if f.is_none() {
-        scp_fixtures::missing("missing SCP-953 fixtures");
+        fixture_guard::missing("SCP-953 fixtures");
     }
     f
 }
@@ -123,8 +124,8 @@ fn fixture_inner(assign_roles: bool, with_params: bool, with_rig: bool) -> Optio
         root.join("world/disguises.json"),
         root.join("world/items.json"),
     ];
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -592,11 +593,7 @@ fn check_grapple_with_fixture(choice: u8, final_fate: u8, input: Option<Fixture>
     // Physics floor so the motor grounds the pounce (pattern from the SCP-939 tests).
     let path = scp_fixtures::root().join("world/colliders.json");
     if !path.exists() {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing colliders.json for the SCP-953 motor test"
-        );
+        fixture_guard::missing(path.display());
         return;
     }
     let mut colliders = sl_physics::data::ColliderFile::load(&path).unwrap();
@@ -981,11 +978,7 @@ fn direct_assignment_without_params_is_inert() {
 fn grapple_hexed_victim(f: &mut Fixture, start: f64) -> Option<f64> {
     let path = scp_fixtures::root().join("world/colliders.json");
     if !path.exists() {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing colliders.json for the SCP-953 motor test"
-        );
+        fixture_guard::missing(path.display());
         return None;
     }
     let mut colliders = sl_physics::data::ColliderFile::load(&path).unwrap();

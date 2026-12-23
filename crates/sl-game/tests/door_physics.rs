@@ -3,6 +3,8 @@
 //! and a player walking through a closing door is not corrected while the leaves are still apart.
 //! Needs the extracted data (skipped otherwise).
 
+mod fixture_guard;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -51,8 +53,8 @@ impl DoorFixture {
             root.join("world/mapgen.json"),
             root.join("world/colliders.json"),
         ];
-        if paths.iter().any(|p| !p.exists()) {
-            eprintln!("skipped: extracted data missing");
+        if let Some(path) = paths.iter().find(|p| !p.exists()) {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -599,8 +601,8 @@ fn walk_door_scenario_in(room: Option<&str>, object_name: &str, room_embedded: b
         "world/items.json",
     ]
     .map(|p| root.join(p));
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -657,7 +659,9 @@ fn walk_door_scenario_in(room: Option<&str>, object_name: &str, room_embedded: b
     }
     doors.initialize_airlocks(&mut world, &owners);
     let Some((door_id, comp, center, forward)) = chosen else {
-        eprintln!("skipped: no {object_name} (room_embedded={room_embedded})");
+        fixture_guard::missing(format!(
+            "{object_name} (room_embedded={room_embedded}) in the generated facility"
+        ));
         return;
     };
     let panels = doors.panel_motions();
@@ -911,7 +915,7 @@ fn checkpoint_sub_doors_animate_together() {
         return;
     };
     let Some(keys) = f.by_name.get("Checkpoint Single") else {
-        eprintln!("skipped: no Checkpoint Single in this facility");
+        fixture_guard::missing("Checkpoint Single in this facility");
         return;
     };
     let key = keys[0];
@@ -953,6 +957,7 @@ fn interrupt_threshold_defers_basic_but_not_elevator_reversal() {
 
     // Elevator (threshold 0): reverses immediately even at the open pose.
     let Some(keys) = f.by_name.get("Elevator Door") else {
+        fixture_guard::missing("Elevator Door in this facility");
         return;
     };
     let ekey = keys[0];

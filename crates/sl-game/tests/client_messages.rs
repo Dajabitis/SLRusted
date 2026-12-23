@@ -2,6 +2,8 @@
 //! `Scp1344StatusMessage` and `NicknameSync.CmdSetNick`. Needs the extracted data for the
 //! player prefab (skipped when absent).
 
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -35,8 +37,8 @@ impl Fixture {
             "world/roles.json",
         ];
         let paths: Vec<_> = files.iter().map(|file| data.join(file)).collect();
-        if paths.iter().any(|path| !path.exists()) {
-            eprintln!("skipped: extracted data missing");
+        if let Some(path) = paths.iter().find(|path| !path.exists()) {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -305,6 +307,7 @@ fn scp1344_applies_wearable_status_and_allows_canceling_removal() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let item_path = data.join("world/items.json");
     if !item_path.exists() {
+        fixture_guard::missing(item_path.display());
         return;
     }
     let Some(mut f) = Fixture::new(false) else {
