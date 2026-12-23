@@ -15,7 +15,10 @@ packager it compares known **individual ordinary values**: signed enum aliases a
 actual item/holiday rules and effect availability in the representation the Rust reader consumes.
 The numeric game_version requirement follows crates/sl-proto/tests/release_fixture_preflight.rs;
 the build identifier belongs in independent provenance. The four required contract families must
-have nonempty collections with basic DTO shapes; game-specific coverage, identity values and writer implementations are **not evaluated**.
+have nonempty collections with basic DTO shapes; nested behaviour members must be JSON objects.
+This is not full Rust deserialization. The short names of the pinned ordinary enums must resolve
+uniquely: sl-world rejects ambiguous ItemType, and sl-proto's short-name lookups use the first match.
+Unrelated homonyms are not prohibited. Game-specific coverage, identity values and writer implementations are **not evaluated**.
 Protected fields are not used or emitted. Never interpret MATCH as proof of complete game-specific
 routes, type/writer tables, world templates, sanctioned provenance or a successful launch.
 

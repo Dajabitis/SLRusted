@@ -32,6 +32,29 @@ class PreflightTests(unittest.TestCase):
         s["item_weights"]["Coin"]["value"] = 2.0
         preflight.check(c,s)
 
+    def test_short_name_shadow_refused_in_either_order(self):
+        for before in (False, True):
+            c, s = sample()
+            for obj in (s, c):
+                obj["enums"][0]["name"] = "InventorySystem.Items.ItemType"
+            idx = 0 if before else len(c["enums"])
+            c["enums"].insert(idx, {"name": "test.shadows.ItemType", "values": []})
+            with self.subTest(before=before), self.assertRaisesRegex(ValueError, "ambiguous ordinary enum"):
+                preflight.check(c, s)
+        # Homonyms outside the scoped contract are not evidence of a protocol defect.
+        c, s = sample()
+        c["enums"].extend([{"name":"unrelated.first.Other", "values":[]},
+                           {"name":"unrelated.second.Other", "values":[]}])
+        preflight.check(c, s)
+
+    def test_non_object_nested_envelopes_refused(self):
+        for key in ("sync_vars", "sync_objects", "remote_calls"):
+            for invalid in (None, 42, "not a record", []):
+                c, s = sample()
+                c["behaviours"][0][key].append(invalid)
+                with self.subTest(key=key, invalid=invalid), self.assertRaises(ValueError):
+                    preflight.check(c, s)
+
     def test_partial_or_empty_families_refused(self):
         for key in preflight.FAMILIES:
             c, s = sample()

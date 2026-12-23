@@ -49,7 +49,8 @@ def envelope_is_well_typed(name, value):
     if name == "behaviours":
         return all(isinstance(row, dict) and string(row.get("name"))
                    and type(row.get("is_abstract")) is bool and type(row.get("overrides_on_serialize")) is bool
-                   and all(isinstance(row.get(k), list) for k in ("sync_vars", "sync_objects", "remote_calls"))
+                   and all(isinstance(row.get(k), list) and all(isinstance(entry, dict) for entry in row[k])
+                           for k in ("sync_vars", "sync_objects", "remote_calls"))
                    for row in value)
     if name == "writers":
         return all(string(k) and string(v) for k, v in value.items())
@@ -71,8 +72,17 @@ def check(candidate, expected):
             raise ValueError(f"{name}: required, nonempty stock family unavailable")
     # Do not inspect or report private/authentication fields. Check only the ordinary projections.
     by_name = {}
+    ordinary_short_names = {row["name"].rsplit(".", 1)[-1] for row in expected["enums"]}
+    resolved = set()
     for row in candidate.get("enums", []):
         name = row["name"]
+        if not isinstance(name, str) or not name:
+            raise ValueError("invalid enum declaration name")
+        short = name.rsplit(".", 1)[-1]
+        if short in ordinary_short_names:
+            if short in resolved:
+                raise ValueError("ambiguous ordinary enum short name")
+            resolved.add(short)
         if name in by_name:
             raise ValueError("ambiguous enum definition")
         by_name[name] = row["values"]
