@@ -37,13 +37,13 @@ def main():
             p = json.loads(raw)
             must(p["build_id"] == 27538155 and p["platform"] == label and p["complete_runtime"] is False, "scope")
             must(set(p["contracts"]) == {"messages", "behaviours", "writers", "generated_writers"}, "family shape")
-            must(set(i["name"] for i in p["inputs"]) == {"Northwood.SCPSL.dll", "Mirror.dll"}, "sources")
+            must(set(i["name"] for i in p["inputs"]) == {"Northwood.SCPSL.dll", "Mirror.dll", "UnityEngine.CoreModule.dll"}, "sources")
             for i in p["inputs"]:
                 must(i["sha256"].lower() == hashlib.sha256((src / i["name"]).read_bytes()).hexdigest(), "input hash")
             body = p["contracts"]
             msgs = {v["name"]: v for v in body["messages"]}
             beh = {v["name"]: v for v in body["behaviours"]}
-            must(len(msgs) == 7 and len(beh) == 4 and len(body["writers"]) == 17 and len(body["generated_writers"]) == 7, "cardinality")
+            must(len(msgs) == 7 and len(beh) == 16 and len(body["writers"]) == 18 and len(body["generated_writers"]) == 7, "cardinality")
             for name, message in msgs.items():
                 fields = [f["name"] for f in message["fields"]]
                 steps = body["generated_writers"].get(name, p["custom_writer_evidence"].get(name))
@@ -58,6 +58,11 @@ def main():
             must(len(p["custom_writer_evidence"]) == 2 and not (set(p["custom_writer_evidence"]) & set(body["generated_writers"])), "custom is not generated")
             door = beh["Interactables.Interobjects.DoorUtils.DoorVariant"]
             must([(v["name"], v["dirty_bit"]) for v in door["sync_vars"]] == [("TargetState", 1), ("ActiveLocks", 2), ("DoorId", 4)], "door dirty bits")
+            broken = beh["Interactables.Interobjects.BreakableDoor"]
+            must([(v["name"], v["dirty_bit"]) for v in broken["sync_vars"]] == [("_destroyed", 8), ("_restrict106WhileLocked", 16)], "inherited SyncVar offsets")
+            must(len([r for b in beh.values() for r in b["remote_calls"]]) == 9, "registered ordinary RPCs")
+            must(p["ordinary_layouts"]["UnityEngine.Color"] == [x + ":System.Single" for x in "rgba"], "room lighting layout")
+            must(beh["RoomLightController"]["sync_vars"][1]["type"] == "UnityEngine.Color", "room lighting field")
             gen = beh["MapGeneration.Distributors.GeneratorBase"]
             must(len(gen["sync_vars"]) == 4 and gen["sync_vars"][-1]["name"] == "_syncTime" and len(gen["remote_calls"]) == 1, "generator")
             must(beh["MapGeneration.Distributors.EmergencyGenerator"]["base"] == gen["name"], "generator inheritance")
@@ -70,6 +75,7 @@ def main():
         mixed = target / "mixed"
         mixed.mkdir()
         (mixed / "Northwood.SCPSL.dll").write_bytes((o.linux_managed / "Northwood.SCPSL.dll").read_bytes())
+        (mixed / "UnityEngine.CoreModule.dll").write_bytes((o.linux_managed / "UnityEngine.CoreModule.dll").read_bytes())
         (mixed / "Mirror.dll").write_bytes((o.windows_managed / "Mirror.dll").read_bytes())
         out = mixed / "ordinary-contracts.json"
         invoke(mixed, out, 1)

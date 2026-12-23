@@ -2,9 +2,11 @@
 
 Run the offline `tools/schema-extract` executable with
 `--ordinary-contracts <exact PB2 Dedicated Managed> <fresh directory>/ordinary-contracts.json`.
-This mode opens only the original game and Mirror assemblies as data. It requires a matched pair
+This mode opens only the original game, Mirror and Unity core assemblies as data. It requires a matched set
 of build-27538155 Windows/Linux hashes, uses no resolver, does not execute game code, never
 starts a server and never opens a Central/authentication module. It cannot emit schema.json.
+
+The class family manifest is in OrdinaryRoomContracts.cs. It includes the selected ordinary room behaviours and their declared parents. Only observed types were admitted; e.g. mapgen locker placement names alone do not prove their attached network class. UnityEngine.Color is qualified as a sequential r/g/b/a float structure and by the actual registered WriteColor method calling WriteBlittable<Color>. The exporter does not infer a per-object authored default from a class constructor or claim every attached component is present. For raw per-object state, join the world evidence separately.
 
 The partial contract is nested under `contracts`; it is not a full runtime input. Doors and
 generators are consumed in crates/sl-game/src/map.rs; decontamination in session/decontamination.rs;
