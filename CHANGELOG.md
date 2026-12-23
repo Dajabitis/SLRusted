@@ -3,7 +3,7 @@
 ## Soft restart brings the server back · unpublished, 2026-12-23
 
 - `softrestart` (`sr`), and `restartnextround` after its round, start the server again in the same console instead of ending it. Under LocalAdmin the process still exits and LocalAdmin starts it, as in the game.
-- Players told to reconnect are no longer disconnected in the same moment, which could end their automatic reconnect. They wait as long as the server took to start instead of always 25 seconds. The same applies to `stopnextround <port>`. Not yet confirmed in the original client.
+- Players told to reconnect are no longer disconnected in the same moment, which could end their automatic reconnect. They wait as long as the server took to start instead of always 25 seconds. The same applies to `stopnextround <port>`. The owner confirmed `sr` in the original client: it returned by itself.
 
 ## SCP-079 cameras, generators and Tesla gates in the map editor · unpublished, 2026-12-23
 
