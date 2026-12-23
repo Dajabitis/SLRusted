@@ -66,6 +66,14 @@ jobs:
         id: slforge_sdk
         run: dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests
 
+      - name: SLForge analyzer tests
+        id: slforge_analyzers
+        run: dotnet test slforge/analyzers/SLForge.Analyzers.Tests/SLForge.Analyzers.Tests.csproj -c Release --nologo
+
+      - name: SLForge CLI tests
+        id: slforge_cli
+        run: python -I -m unittest discover -s tools/slforge-cli/tests -v
+
       - name: Build release
         id: build
         run: cargo build --locked --release -p slrusted --jobs 2
