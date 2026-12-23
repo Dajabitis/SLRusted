@@ -10,27 +10,48 @@ preflight = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(preflight)
 
 
+SYNTHETIC_VERSION = "7.4.3"
+
+
 def sample():
     s = {"enums": [{"name": "Demo", "values": [{"name": "Alias", "value": 1}]}],
          "status_effects": {"Ordinary": None, "Winter": {"holidays": [2]}},
          "item_weights": {"Coin": {"kind": "constant", "value": 2.5}},
          "holiday_items": {"Ball": {"source": "serialized", "field": "season"}}}
     # Non-stock synthetic placeholders are for shape-only checks in this unit test, never written.
-    c = {**copy.deepcopy(s), "game_version": "15.0.0", "messages": [{"name": "fixture", "id": 1}],
+    c = {**copy.deepcopy(s), "game_version": SYNTHETIC_VERSION, "messages": [{"name": "fixture", "id": 1}],
          "behaviours": [{"name": "fixture", "is_abstract": False, "overrides_on_serialize": False, "sync_vars": [], "sync_objects": [], "remote_calls": []}], "writers": {"fixture": "example"}, "generated_writers": {"fixture": [{"call": "example"}]}}
     return c, s
 
 
 class PreflightTests(unittest.TestCase):
+    def test_observed_bytes_not_fixture_or_label(self):
+        stock = {"version_bytes": [7, 4, 3], "game_version": SYNTHETIC_VERSION,
+                 "build_label": "fictional-example"}
+        fragment = {"format": "slrusted-ordinary-schema-fragment-v2", "complete_runtime": False,
+                    "stock_observations": stock}
+        version = preflight.observed_game_version(fragment)
+        self.assertEqual(version, SYNTHETIC_VERSION)
+        c, s = sample()
+        preflight.check(c, s, version)
+        c["game_version"] = "15.0.0"
+        with self.assertRaisesRegex(ValueError, "observed stock version"):
+            preflight.check(c, s, version)
+        for bad in ([7, 4, True], [7, 4, 256], [7, 4], [7, 4, 2]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                preflight.observed_game_version(dict(fragment, stock_observations=dict(stock, version_bytes=bad)))
+        with self.assertRaises(ValueError):
+            preflight.observed_game_version(dict(fragment, complete_runtime=True))
+
     def test_scoped_positive(self):
         c, s = sample()
         c["enums"][0]["underlying"] = "Example"
         c["status_effects"]["Winter"]["source"] = "code"
         c["item_weights"]["Coin"]["ignored_by_runtime"] = 1
-        preflight.check(c,s)
+        preflight.check(c, s, SYNTHETIC_VERSION)
         c["item_weights"]["Coin"]["value"] = 2
         s["item_weights"]["Coin"]["value"] = 2.0
-        preflight.check(c,s)
+        preflight.check(c, s, SYNTHETIC_VERSION)
 
     def test_short_name_shadow_refused_in_either_order(self):
         for before in (False, True):
@@ -40,12 +61,12 @@ class PreflightTests(unittest.TestCase):
             idx = 0 if before else len(c["enums"])
             c["enums"].insert(idx, {"name": "test.shadows.ItemType", "values": []})
             with self.subTest(before=before), self.assertRaisesRegex(ValueError, "ambiguous ordinary enum"):
-                preflight.check(c, s)
+                preflight.check(c, s, SYNTHETIC_VERSION)
         # Homonyms outside the scoped contract are not evidence of a protocol defect.
         c, s = sample()
         c["enums"].extend([{"name":"unrelated.first.Other", "values":[]},
                            {"name":"unrelated.second.Other", "values":[]}])
-        preflight.check(c, s)
+        preflight.check(c, s, SYNTHETIC_VERSION)
 
     def test_non_object_nested_envelopes_refused(self):
         for key in ("sync_vars", "sync_objects", "remote_calls"):
@@ -53,18 +74,18 @@ class PreflightTests(unittest.TestCase):
                 c, s = sample()
                 c["behaviours"][0][key].append(invalid)
                 with self.subTest(key=key, invalid=invalid), self.assertRaises(ValueError):
-                    preflight.check(c, s)
+                    preflight.check(c, s, SYNTHETIC_VERSION)
 
     def test_partial_or_empty_families_refused(self):
         for key in preflight.FAMILIES:
             c, s = sample()
             c[key].clear()
             with self.subTest(key=key), self.assertRaises(ValueError):
-                preflight.check(c,s)
+                preflight.check(c, s, SYNTHETIC_VERSION)
         c,s = sample()
         c["complete_runtime"] = False
         with self.assertRaises(ValueError):
-            preflight.check(c,s)
+            preflight.check(c, s, SYNTHETIC_VERSION)
 
     def test_exact_ordinary_semantics(self):
         changes = (
@@ -81,7 +102,7 @@ class PreflightTests(unittest.TestCase):
             c,s=sample()
             f(c)
             with self.assertRaises(ValueError):
-                preflight.check(c,s)
+                preflight.check(c, s, SYNTHETIC_VERSION)
 
     def test_pin_and_duplicate_errors(self):
         import hashlib

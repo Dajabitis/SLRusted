@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import struct
 
-FRAGMENT = "1cfa70ebf6d9b36f08ddc77a9502a7e9ae161a2b372acf90cbe832995ede1252"
+FRAGMENT = "1c602818de724aaf9ef012f6fdfebaef9a3b47d6cd2ebb43c28c095906d411a2"
 FAMILIES = {"messages": list, "behaviours": list, "writers": dict, "generated_writers": dict}
 
 
@@ -59,13 +59,26 @@ def envelope_is_well_typed(name, value):
                for k, steps in value.items())
 
 
+def observed_game_version(fragment):
+    if (fragment.get("format") != "slrusted-ordinary-schema-fragment-v2"
+            or fragment.get("complete_runtime") is not False):
+        raise ValueError("expected the pinned partial ordinary schema v2 receipt")
+    stock = fragment["stock_observations"]
+    octets = stock["version_bytes"]
+    if (not isinstance(octets, list) or len(octets) != 3
+            or not all(type(n) is int and 0 <= n <= 255 for n in octets)):
+        raise ValueError("invalid observed stock version bytes")
+    version = ".".join(map(str, octets))
+    if stock["game_version"] != version:
+        raise ValueError("observed stock version does not match the recorded bytes")
+    return version
 
-def check(candidate, expected):
-    if not isinstance(candidate, dict) or candidate.get("complete_runtime") is False:
+
+def check(candidate, expected, game_version):
+    if not isinstance(candidate, dict) or ("complete_runtime" in candidate and candidate["complete_runtime"] is not True):
         raise ValueError("candidate is not a stock schema or declares itself partial")
-    # Match the checked release-fixture preflight. This numeric form does not establish a build ID.
-    if candidate.get("game_version") != "15.0.0":
-        raise ValueError("incompatible runtime game_version (expected 15.0.0; build evidence is separate)")
+    if candidate.get("game_version") != game_version:
+        raise ValueError(f"incompatible game_version (observed stock version: {game_version}; build evidence is separate)")
     for name, kind in FAMILIES.items():
         collection = candidate.get(name)
         if not isinstance(collection, kind) or not collection or not envelope_is_well_typed(name, collection):
@@ -135,9 +148,10 @@ def main():
     parser.add_argument("--approved-sha256", required=True, help="from a trusted, independent PB2 handoff")
     args = parser.parse_args()
     try:
-        sections = checked_json(args.ordinary_fragment, FRAGMENT)["sections"]
+        fragment = checked_json(args.ordinary_fragment, FRAGMENT)
+        game_version = observed_game_version(fragment)
         candidate = checked_json(args.sanctioned_schema, args.approved_sha256)
-        check(candidate, sections)
+        check(candidate, fragment["sections"], game_version)
     except (OSError, ValueError, KeyError, TypeError) as err:
         parser.exit(1, f"NOT ADMITTED: {err}\n")
     print("MATCH: pinned ordinary PB2 fields and four nonempty family envelopes only.")
