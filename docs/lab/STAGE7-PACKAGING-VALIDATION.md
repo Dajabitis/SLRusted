@@ -99,8 +99,9 @@ Use the shipped catalog, not fixtures, so the evidence covers what users get:
 
    Include `custom-roles` only with `--allow-proposed`, and record that it is a
    proposed template.
-3. Before building, run `validate` on the generated directory and record that
-   the expected missing-DLL warning appears (the scaffold does not build).
+3. Before building, run `validate` on the generated directory and record the
+   expected `ENTRY_ASSEMBLY_MISSING` error (exit `1`): the scaffold does not
+   build, so the manifest's entry DLL is not present yet.
 4. Build each generated project with the CLI `build` command and the local SDK;
    copy the entry DLL next to `plugin.json` (plus shared contracts if a template
    declares them); run `validate` and `pack`, then `validate` the archive.
