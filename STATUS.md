@@ -236,6 +236,11 @@ it is removed; a generator checks permissions, keeps counting while moved and en
 triggers at its range, moves and is removed. The affected `sl-game` tests and `sl-map-editor` pass;
 the workspace suite was not run. Not yet seen in the original client.
 
+Lockers and workstations (23 December 2026): `tests/map_editor_lockers.rs` places all 17 types through
+`Session` with the extracted prefabs: default and changed contents, permissions, starting open, moving
+flaps, moving and scaling with a refill, removal with everything inside, and a workstation that is
+only a decoration. Not yet seen in the original client.
+
 ## Central Server auth against the installed 15.0 build · 22 December 2026
 
 Offline only: no request to the official Central Server was made. Source review of the

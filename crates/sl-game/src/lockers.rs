@@ -76,6 +76,8 @@ struct ChamberAnim {
     target: f32,
     /// Exact streamed-curve evaluation, when the chamber's clips support it.
     native: Option<NativeChamber>,
+    /// On a body the map editor placed: its panels take the linear progress only.
+    placed: bool,
     /// Animator state timing for `native`.
     playback: Option<Playback>,
     pickup_waypoint: Option<PickupWaypoint>,
@@ -113,7 +115,9 @@ impl ChamberAnim {
 
     /// The collision update for this chamber's current state.
     fn change(&self) -> LockerPhysicsChange {
-        self.native_motions()
+        (!self.placed)
+            .then(|| self.native_motions())
+            .flatten()
             .map_or(LockerPhysicsChange::Linear(self.progress), |motions| {
                 LockerPhysicsChange::Native(motions)
             })
@@ -417,7 +421,27 @@ impl Lockers {
             }
             return LockerInteraction::Denied;
         }
-        // LockerChamber.SetDoor: the animator's `isOpen` bool, and `TargetCooldown` for CanInteract.
+        self.toggle(world, net_id, index, now)
+    }
+
+    /// `LockerChamber.SetDoor` with the opposite of what the chamber's door is.
+    pub(crate) fn toggle(
+        &mut self,
+        world: &mut World,
+        net_id: u32,
+        index: usize,
+        now: f64,
+    ) -> LockerInteraction {
+        let Some(l) = self.lockers.get_mut(&net_id) else {
+            return LockerInteraction::Ignored;
+        };
+        let Some(chamber) = l.chambers.get_mut(index) else {
+            return LockerInteraction::Ignored;
+        };
+        if !chamber.has_door {
+            return LockerInteraction::Ignored;
+        }
+        // The animator's `isOpen` bool, and `TargetCooldown` for CanInteract.
         chamber.open = !chamber.open;
         chamber.busy_until = now + chamber.animation_time;
         if let Some(anim) = &mut chamber.anim {
@@ -457,6 +481,39 @@ impl Lockers {
             unlock,
             spawn,
         }
+    }
+
+    /// Prepares the flaps of a map editor's locker, before [`Self::add`] with the returned
+    /// instance key.
+    pub(crate) fn place(
+        &mut self,
+        net_id: u32,
+        prefab: &str,
+        data: &LockerData,
+        world: &Affine,
+        rotation: [f32; 4],
+        animations: &LockerAnimations,
+    ) -> (String, Vec<LockerPanel>) {
+        let panels = self
+            .panels
+            .place(net_id, prefab, data, world, rotation, animations);
+        (LockerPanelSet::placed_instance(net_id), panels)
+    }
+
+    /// Forgets a map editor's locker.
+    pub(crate) fn remove(&mut self, net_id: u32) {
+        self.lockers.remove(&net_id);
+        self.by_ref.remove(&LockerRef::Placed(net_id));
+        self.moving_flaps.retain(|(id, _)| *id != net_id);
+        let instance = LockerPanelSet::placed_instance(net_id);
+        let changed = &mut self.changed_flaps;
+        self.panels.chambers.retain(|(key, _), chamber| {
+            let keep = *key != instance;
+            if !keep {
+                changed.remove(&chamber.group);
+            }
+            keep
+        });
     }
 
     /// Every locker's net id.
@@ -832,6 +889,9 @@ const LOCKER_GROUP_BASE: u32 = 0x8000_0000;
 /// are different placements and must not share a collision group.
 pub const STRUCTURE_PLACEMENT_BASE: usize = 1 << 20;
 
+/// The placement of a locker from the map editor, whose colliders are not in the static world.
+const PLACED: usize = usize::MAX;
+
 /// One animated collider group of the map: the prefab it belongs to, which placement of it this
 /// panel is on (a room instance or `STRUCTURE_PLACEMENT_BASE + structure index`; two copies of
 /// one prefab are different placements), the panel path inside the prefab, the collision group
@@ -857,6 +917,8 @@ pub struct LockerPanelSet {
     /// prefab says, matters: a map can hold several copies of one locker prefab, each with its
     /// own flap.
     chambers: HashMap<(String, usize), ChamberAnimData>,
+    /// How many collision groups are in use.
+    groups: u32,
 }
 
 /// One animated chamber of a locker placement, as installed into `Lockers`.
@@ -867,6 +929,7 @@ struct ChamberAnimData {
     panels: Vec<LockerPanel>,
     native: Option<NativeChamber>,
     pickup_waypoint: Option<PickupWaypoint>,
+    placed: bool,
 }
 
 impl LockerPanelSet {
@@ -886,6 +949,7 @@ impl LockerPanelSet {
             progress: 0.0,
             target: 0.0,
             native: data.native.clone(),
+            placed: data.placed,
             pickup_waypoint: data.pickup_waypoint.clone(),
             playback: data
                 .native
@@ -915,7 +979,6 @@ impl LockerPanelSet {
         animations: &LockerAnimations,
     ) -> Self {
         let mut set = Self::default();
-        let mut next_group = LOCKER_GROUP_BASE;
         for (room_index, room) in facility.rooms.iter().enumerate() {
             let data = mapgen.room(&room.room);
             for locker in &data.lockers {
@@ -934,10 +997,9 @@ impl LockerPanelSet {
                     &locker.path,
                     object,
                     &locker.locker,
-                    position,
+                    &Affine::from_pose(position, rotation),
                     rotation,
                     animations,
-                    &mut next_group,
                 );
             }
         }
@@ -955,13 +1017,37 @@ impl LockerPanelSet {
                 &structure.prefab,
                 &structure.prefab,
                 locker,
-                structure.position,
+                &Affine::from_pose(structure.position, structure.rotation),
                 structure.rotation,
                 animations,
-                &mut next_group,
             );
         }
         set
+    }
+
+    fn placed_instance(net_id: u32) -> String {
+        format!("placed:{net_id}")
+    }
+
+    /// The flaps of a map editor's locker at its pose. They replace those it had before.
+    fn place(
+        &mut self,
+        net_id: u32,
+        prefab: &str,
+        data: &LockerData,
+        world: &Affine,
+        rotation: [f32; 4],
+        animations: &LockerAnimations,
+    ) -> Vec<LockerPanel> {
+        let instance = Self::placed_instance(net_id);
+        let key = format!("structure:{prefab}");
+        self.add_locker(
+            &key, PLACED, &instance, prefab, prefab, data, world, rotation, animations,
+        );
+        (0..data.chambers.len())
+            .filter_map(|index| self.chambers.get(&(instance.clone(), index)))
+            .flat_map(|chamber| chamber.panels.iter().cloned())
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -973,10 +1059,9 @@ impl LockerPanelSet {
         locker_path: &str,
         object: &str,
         data: &LockerData,
-        position: [f32; 3],
+        world: &Affine,
         rotation: [f32; 4],
         animations: &LockerAnimations,
-        next_group: &mut u32,
     ) {
         let Some(found) = animations.chambers(object, key, locker_path) else {
             return;
@@ -1000,12 +1085,12 @@ impl LockerPanelSet {
             let mut panels = Vec::new();
             for panel in &animation.panels {
                 let motion = PanelMotion {
-                    delta: rotate(rotation, panel.delta),
+                    delta: world.vector(panel.delta),
                     base: [0.0; 3],
                     rotation: panel
                         .rotation
                         .map_or([0.0, 0.0, 0.0, 1.0], |q| q_rebased(q, rotation)),
-                    pivot: add(position, rotate(rotation, panel.pivot.unwrap_or([0.0; 3]))),
+                    pivot: world.point(panel.pivot.unwrap_or([0.0; 3])),
                 };
                 panels.push(LockerPanel {
                     key: key.to_owned(),
@@ -1033,18 +1118,27 @@ impl LockerPanelSet {
                         .collect();
                     Some(NativeChamber {
                         curves: ChamberCurves::new(curves, &linear_paths)?,
-                        root: Affine::from_pose(position, rotation),
+                        root: *world,
                         prefix: root.clone(),
                     })
                 });
-            let group = *next_group;
-            *next_group += 1;
+            let slot = (instance.to_owned(), index);
+            // A placed locker keeps its groups when it is moved.
+            let group = self.chambers.get(&slot).map_or_else(
+                || {
+                    self.groups += 1;
+                    LOCKER_GROUP_BASE + self.groups - 1
+                },
+                |chamber| chamber.group,
+            );
             for panel in &mut panels {
                 panel.group = group;
-                self.panels.push(panel.clone());
+            }
+            if placement != PLACED {
+                self.panels.extend_from_slice(&panels);
             }
             self.chambers.insert(
-                (instance.to_owned(), index),
+                slot,
                 ChamberAnimData {
                     group,
                     open_time: animation.open_time,
@@ -1052,12 +1146,12 @@ impl LockerPanelSet {
                     panels,
                     pickup_waypoint: animation.pickup_waypoint.as_ref().map(|w| PickupWaypoint {
                         path: format!("{root}{}", w.path),
-                        closed: Affine::from_pose(position, rotation)
-                            .then(&Affine::from_pose(w.position, w.rotation)),
+                        closed: world.then(&Affine::from_pose(w.position, w.rotation)),
                         center: w.center,
                         extents: w.extents,
                     }),
                     native,
+                    placed: placement == PLACED,
                 },
             );
         }
@@ -1237,6 +1331,7 @@ mod tests {
                         progress: 0.0,
                         target: 1.0,
                         native: None,
+                        placed: false,
                         playback: None,
                         pickup_waypoint: None,
                     }),
@@ -1314,7 +1409,6 @@ mod tests {
             .as_ref()
             .unwrap_or_else(|| panic!("{prefab} has no locker data"));
         let instance = LockerPanelSet::structure_instance(prefab, 0);
-        let mut group = LOCKER_GROUP_BASE;
         set.add_locker(
             &format!("structure:{prefab}"),
             STRUCTURE_PLACEMENT_BASE,
@@ -1322,10 +1416,9 @@ mod tests {
             prefab,
             prefab,
             data,
-            [1000.0, 100.0, 1000.0],
+            &Affine::translation([1000.0, 100.0, 1000.0]),
             [0.0, 0.0, 0.0, 1.0],
             animations,
-            &mut group,
         );
         instance
     }

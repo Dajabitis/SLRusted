@@ -538,7 +538,7 @@ fn items_follow_distribution_rules() {
                             [structures[s].template]
                             .prefab
                             .clone(),
-                        LockerRef::Room { .. } => "room locker".to_owned(),
+                        LockerRef::Room { .. } | LockerRef::Placed(_) => "room locker".to_owned(),
                     };
                     InLocker {
                         item: p.item_type,

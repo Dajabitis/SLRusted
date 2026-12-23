@@ -5,6 +5,7 @@ mod fields;
 pub(crate) mod gameplay;
 mod indicators;
 pub(crate) mod live;
+mod lockers;
 mod notes;
 pub(crate) mod rooms;
 pub(crate) mod tool_gun;

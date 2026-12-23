@@ -40,6 +40,7 @@ impl Session {
                         (name.to_owned(), color)
                     })
                     .collect(),
+                lockers: self.map_locker_defaults(),
             };
             let rooms = self.room_frames();
             self.map_editor.set_facility(rooms, catalog);
@@ -133,6 +134,7 @@ impl Session {
         self.update_tool_guns(server, now);
         self.run_teleports(server, now);
         self.move_map_objects(doors, world, server, now);
+        self.fill_map_lockers(world, server, now);
         let round_started = self.round_started();
         if self.map_editor.is_idle(round_started) {
             return Vec::new();
@@ -213,6 +215,12 @@ impl Session {
                     .map_or_else(Spawned::Failed, Spawned::Toy),
                 Content::Generator(generator) => self
                     .spawn_map_generator(generator, &pose, doors, world, server, now)
+                    .map_or_else(Spawned::Failed, Spawned::Toy),
+                Content::Locker(locker) => self
+                    .spawn_map_locker(locker, &pose, doors, world, server, now)
+                    .map_or_else(Spawned::Failed, Spawned::Toy),
+                Content::Workstation { interactable } => self
+                    .spawn_map_workstation(*interactable, &pose, doors, world, server, now)
                     .map_or_else(Spawned::Failed, Spawned::Toy),
                 Content::Pickup {
                     item,

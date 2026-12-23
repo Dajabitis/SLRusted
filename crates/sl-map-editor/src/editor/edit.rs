@@ -893,7 +893,7 @@ impl MapEditor {
             .stepped(entry, up, step, &self.catalog)
             .ok_or("This field can't be edited.")?;
         self.change(user, &id, Some(field.key), |_, entry| {
-            entry.set(field.key, Yaml::plain(value));
+            field.store(entry, Yaml::plain(value));
             Ok(())
         })?;
         Ok(String::new())

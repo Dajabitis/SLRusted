@@ -55,6 +55,8 @@ pub enum LockerRef {
     Structure(usize),
     /// A locker built into a generated room (room index, locker index within the room).
     Room { room: usize, locker: usize },
+    /// A locker the map editor placed, by its net id.
+    Placed(u32),
 }
 
 /// A locker present in the round, with its world transform.

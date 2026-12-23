@@ -3447,11 +3447,7 @@ impl Session {
             self.on_keycard_permission_used(conn, feedback);
         }
         if let LockerInteraction::Toggled {
-            chamber,
-            open,
-            unlock,
-            spawn,
-            ..
+            chamber, open, ..
         } = &result
         {
             self.pending_world_events.push(
@@ -3463,21 +3459,42 @@ impl Session {
                     opened: *open,
                 },
             );
-            for &pickup in unlock {
-                self.searches.set_locked(world, pickup, false);
-            }
-            for p in spawn {
-                if let Ok(id) = self.place_pickup(p, world, server, now) {
-                    self.searches.set_locked(world, id, false);
-                    if let sl_mapgen::pickups::PickupSource::Locker { locker, chamber } = p.source {
-                        self.lockers.add_content(locker, chamber, id);
-                    }
+        }
+        self.locker_toggled(net_id, &result, world, server, now);
+        result
+    }
+
+    /// What a chamber's first opening releases, and the waypoint its moving door carries.
+    fn locker_toggled(
+        &mut self,
+        net_id: u32,
+        result: &LockerInteraction,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let LockerInteraction::Toggled {
+            chamber,
+            unlock,
+            spawn,
+            ..
+        } = result
+        else {
+            return;
+        };
+        for &pickup in unlock {
+            self.searches.set_locked(world, pickup, false);
+        }
+        for p in spawn {
+            if let Ok(id) = self.place_pickup(p, world, server, now) {
+                self.searches.set_locked(world, id, false);
+                if let sl_mapgen::pickups::PickupSource::Locker { locker, chamber } = p.source {
+                    self.lockers.add_content(locker, chamber, id);
                 }
             }
-            // LockerChamber.SetDoor calls OnFirstTimeOpen before OnDoorStatusSet.
-            self.begin_locker_waypoint(net_id, *chamber, world, server, now);
         }
-        result
+        // LockerChamber.SetDoor calls OnFirstTimeOpen before OnDoorStatusSet.
+        self.begin_locker_waypoint(net_id, *chamber, world, server, now);
     }
 
     fn begin_locker_waypoint(

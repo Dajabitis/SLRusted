@@ -1,6 +1,8 @@
 use super::live::SPAWN_BUDGET;
 use super::*;
-use crate::{DoorSpec, Look, Mode, Surface, TransformPart, settings};
+use crate::{
+    DoorSpec, LockerChamber, LockerLoot, LockerSpec, Look, Mode, Surface, TransformPart, settings,
+};
 
 /// A fresh folder, removed when the test ends.
 struct Folder(PathBuf);
@@ -66,6 +68,18 @@ fn open(folder: &Folder) -> MapEditor {
     let catalog = Catalog {
         items: vec!["Medkit".into(), "Lantern".into()],
         roles: vec![("ClassD".into(), [1.0, 0.5, 0.0, 1.0])],
+        lockers: vec![LockerSpec {
+            kind: 3,
+            loot: Some(vec![LockerLoot::new("Lantern".into(), 2, 1, 1, 1)]),
+            chambers: Some(vec![
+                LockerChamber {
+                    items: Vec::new(),
+                    open: false,
+                    permissions: 0,
+                };
+                3
+            ]),
+        }],
     };
     editor.set_facility(rooms(), catalog);
     editor
@@ -97,7 +111,9 @@ fn settle(editor: &mut MapEditor, next: &mut u32) -> (Vec<Placement>, Vec<u32>) 
                     Content::Toy(_)
                     | Content::Door(_)
                     | Content::Tesla(_)
-                    | Content::Generator(_) => Spawned::Toy(*next),
+                    | Content::Generator(_)
+                    | Content::Locker(_)
+                    | Content::Workstation { .. } => Spawned::Toy(*next),
                     Content::Pickup { .. } => Spawned::Pickup(*next),
                 }
             })
@@ -122,13 +138,13 @@ fn a_map_spawns_in_every_matching_room_and_unloads() {
          primitives:\n  p:\n    room: Entrance_Endroom_EzChef\n    index: 0\n\
          \x20 surface:\n    position: (1, 2, 3)\n    room: Surface_Undefined_Outside\n\
          \x20 gone:\n    room: Entrance_Curve_Unnamed\n\
-         lockers:\n  d:\n    room: Surface_Undefined_Outside\n",
+         player_blockers:\n  d:\n    room: Surface_Undefined_Outside\n",
     );
     let mut editor = open(&folder);
     assert_eq!(editor.library.schematic_names(), ["Box"]);
     let reply = editor.load("test").unwrap();
     assert!(reply.contains("4 objects"), "{reply}");
-    assert!(reply.contains("lockers x1"), "{reply}");
+    assert!(reply.contains("player_blockers x1"), "{reply}");
     assert!(reply.contains("1 objects have no matching room"), "{reply}");
 
     let mut next = 0;
@@ -155,7 +171,10 @@ fn a_map_spawns_in_every_matching_room_and_unloads() {
 fn created_objects_save_merge_and_keep_unknown_sections() {
     let folder = Folder::new();
     folder.write("Schematics/Box/Box.json", CUBE);
-    folder.write("Maps/base.yml", "lockers:\n  d:\n    locker_type: Misc\n");
+    folder.write(
+        "Maps/base.yml",
+        "player_blockers:\n  d:\n    items_allowed: true\n",
+    );
     let mut editor = open(&folder);
     let mut next = 0;
     // 3 units along world X from a room turned by 90 degrees.
@@ -186,8 +205,8 @@ fn created_objects_save_merge_and_keep_unknown_sections() {
         Some("(0.000, 0.000, 3.000)")
     );
     assert_eq!(entry.get("index").unwrap().text(), Some("0"));
-    let door = saved.get("lockers").unwrap().get("d").unwrap();
-    assert_eq!(door.get("locker_type").unwrap().text(), Some("Misc"));
+    let kept = saved.get("player_blockers").unwrap().get("d").unwrap();
+    assert_eq!(kept.get("items_allowed").unwrap().text(), Some("true"));
 
     let (placed, removed) = settle(&mut editor, &mut next);
     assert_eq!(
@@ -640,4 +659,73 @@ fn mesh_names_may_end_like_an_option() {
     assert!(run("house -1").unwrap_err().contains("\"-1\""));
     assert!(run("barn 2").unwrap_err().contains("Couldn't find"));
     assert!(run("../house").is_err());
+}
+
+#[test]
+fn a_locker_is_filled_and_locked_from_commands_and_survives_a_save() {
+    let folder = Folder::new();
+    let mut editor = open(&folder);
+    let mut next = 0;
+    let at = floor([0.0; 3], None);
+    editor.create(Some(ME), "Locker", &at).unwrap();
+    editor.modify(ME, &["lockertype", "Misc"]).unwrap();
+    let locker = |editor: &mut MapEditor, next: &mut u32| {
+        let (placed, _) = settle(editor, next);
+        match placed.into_iter().next().map(|p| p.content) {
+            Some(Content::Locker(locker)) => locker,
+            other => panic!("no locker: {other:?}"),
+        }
+    };
+    let fresh = locker(&mut editor, &mut next);
+    assert_eq!((fresh.kind, fresh.loot, fresh.chambers), (3, None, None));
+
+    // The first change starts from what the locker holds by default.
+    editor
+        .modify(ME, &["loot", "add", "medkit", "4", "1", "2", "5"])
+        .unwrap();
+    editor
+        .modify(
+            ME,
+            &["chambers", "2", "permissions", "Checkpoints", "ExitGates"],
+        )
+        .unwrap();
+    editor
+        .modify(ME, &["chambers", "3", "open", "true"])
+        .unwrap();
+    editor
+        .modify(ME, &["chambers", "all", "items", "Medkit"])
+        .unwrap();
+    let edited = locker(&mut editor, &mut next);
+    let loot = edited.loot.clone().unwrap();
+    assert_eq!(loot[0].item, "Lantern");
+    assert_eq!(loot[1], LockerLoot::new("Medkit".into(), 5, 4, 1, 2));
+    let chambers = edited.chambers.clone().unwrap();
+    let seen: Vec<_> = chambers.iter().map(|c| (c.permissions, c.open)).collect();
+    assert_eq!(seen, [(0, false), (3, false), (0, true)]);
+    assert!(chambers.iter().all(|c| c.items == ["Medkit"]));
+
+    for bad in [
+        &["loot", "add", "nothing"][..],
+        &["loot", "add", "Medkit", "-1"],
+        &["loot", "remove", "Coin"],
+        &["loot"],
+        &["chambers", "4", "open", "true"],
+        &["chambers", "1", "permissions", "Everything"],
+    ] {
+        assert!(editor.modify(ME, bad).is_err(), "{bad:?}");
+    }
+
+    editor.save("m").unwrap();
+    assert_eq!(locker(&mut editor, &mut next), edited);
+
+    // Another type of locker has other compartments.
+    let id = {
+        let data = editor.library.read_map("m").unwrap();
+        data.get("lockers").unwrap().entries()[0].0.clone()
+    };
+    let look = look_at([0.0; 3], 0);
+    editor.select(ME, Some(&id), &look).unwrap();
+    editor.modify(ME, &["lockertype", "Medkit"]).unwrap();
+    let other = locker(&mut editor, &mut next);
+    assert_eq!((other.kind, other.loot, other.chambers), (4, None, None));
 }

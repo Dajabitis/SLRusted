@@ -12,7 +12,7 @@ use crate::objects::set_sync_var;
 use crate::workstations::{Status, Workstation};
 use sl_net::ConnectionId;
 
-const SCRIPT: &str = "InventorySystem.Items.Firearms.Attachments.WorkstationController";
+pub(crate) const SCRIPT: &str = "InventorySystem.Items.Firearms.Attachments.WorkstationController";
 const STANDBY_DISTANCE: f32 = 2.4;
 const MAX_DISTANCE: f32 = 2.42 * 1.4;
 
@@ -69,6 +69,10 @@ impl Workstations {
             },
         );
         true
+    }
+
+    pub fn remove(&mut self, net_id: u32) {
+        self.instances.remove(&net_id);
     }
 
     /// `InteractionCoordinator.CmdServerInteract`.

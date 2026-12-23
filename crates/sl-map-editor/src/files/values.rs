@@ -36,6 +36,27 @@ pub const TARGET_TYPES: &[(&str, i32)] = &[("Sport", 0), ("ClassD", 1), ("Binary
 pub const CAMERA_TYPES: &[(&str, i32)] =
     &[("Lcz", 0), ("Hcz", 1), ("Ez", 2), ("EzArm", 3), ("Sz", 4)];
 
+/// ProjectMER's `LockerType`, with its spelling.
+pub const LOCKER_TYPES: &[(&str, i32)] = &[
+    ("PedestalScp500", 0),
+    ("LargeGun", 1),
+    ("RifleRack", 2),
+    ("Misc", 3),
+    ("Medkit", 4),
+    ("Adrenaline", 5),
+    ("PedestalScp018", 6),
+    ("PedestalScp207", 7),
+    ("PedestalScp244", 8),
+    ("PedestalScp268", 9),
+    ("PedestalScp1853", 10),
+    ("PedestalScp2176", 11),
+    ("PedestalScpScp1576", 12),
+    ("PedestalAntiScp207", 13),
+    ("PedestalScp1344", 14),
+    ("ExperimentalWeapon", 15),
+    ("PedestalScp1509", 16),
+];
+
 /// ProjectMER's `DoorType`, each value once.
 pub const DOOR_TYPES: &[(&str, i32)] = &[
     ("Lcz", 0),
@@ -98,6 +119,10 @@ pub fn primitive_flags(text: &str) -> Option<u8> {
     text.split(',').try_fold(0, |flags, name| {
         Some(flags | enum_value(name, &[("None", 0), ("Collidable", 1), ("Visible", 2)])? as u8)
     })
+}
+
+pub fn locker_type(text: &str) -> Option<i32> {
+    enum_value(text, LOCKER_TYPES).or_else(|| enum_value(text, &[("PedestalScp1576", 12)]))
 }
 
 pub fn door_type(text: &str) -> Option<i32> {

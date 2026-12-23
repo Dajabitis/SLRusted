@@ -282,6 +282,11 @@ impl Waypoints {
         self.lockers.insert(id, (frame, active));
     }
 
+    /// `LockerWaypoint.OnDestroy`: the locker is gone, so its id is free again.
+    pub(crate) fn release_locker_frame(&mut self, id: u8) {
+        self.lockers.remove(&id);
+    }
+
     /// `AdminToyWaypoint.ServerAssignId`: claims an id and adds the toy's waypoint.
     pub fn add_toy_waypoint(
         &mut self,

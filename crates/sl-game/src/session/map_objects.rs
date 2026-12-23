@@ -1,5 +1,7 @@
-//! Doors, tesla gates and generators of the map editor: spawned like the facility's own, but at
+//! Doors, tesla gates, generators, lockers and workstations of the map editor: spawned like the facility's own, but at
 //! any place and size.
+
+mod lockers;
 
 use std::collections::BTreeMap;
 
@@ -7,7 +9,7 @@ use serde_json::json;
 use sl_map_editor::{DoorSpec, GeneratorSpec, Pose, TeslaSpec};
 use sl_net::MirrorServer;
 use sl_net::world::{NetObject, World};
-use sl_physics::PanelMotion;
+use sl_physics::PrefabPart;
 use sl_physics::math::Affine;
 use sl_proto::templates::ObjectTemplate;
 
@@ -54,6 +56,8 @@ enum Kind {
     Door,
     Tesla,
     Generator,
+    Locker,
+    Workstation { interactable: bool },
 }
 
 #[derive(Debug)]
@@ -71,6 +75,7 @@ pub(super) struct MapObjects {
     prefabs: Vec<ObjectTemplate>,
     /// By net id, the order of `NetIdWaypoint`s.
     placed: BTreeMap<u32, MapObject>,
+    lockers: lockers::Lockers,
 }
 
 impl MapObjects {
@@ -78,6 +83,7 @@ impl MapObjects {
         let known = |name: &str| {
             name == TESLA
                 || name == GENERATOR
+                || lockers::Lockers::is_prefab(name)
                 || PREFABS
                     .iter()
                     .any(|(plain, keycard)| *plain == name || *keycard == Some(name))
@@ -94,10 +100,20 @@ impl MapObjects {
         self.placed.contains_key(&net_id)
     }
 
+    /// The prefab's own scale, which an object's replaces.
+    fn prefab_scale(&self, template: &ObjectTemplate) -> [f32; 3] {
+        self.prefabs
+            .iter()
+            .find(|t| t.asset_id == template.asset_id)
+            .map_or([1.0; 3], |t| t.local_scale)
+    }
+
     /// The object a hit collider's group belongs to.
     pub fn of_group(&self, group: u32) -> Option<u32> {
         let id = group & !FRAME_GROUP;
-        self.contains(id).then_some(id)
+        self.contains(id)
+            .then_some(id)
+            .or_else(|| self.lockers.of_group(group))
     }
 }
 
@@ -105,8 +121,17 @@ fn collider_key(kind: Kind, template: &ObjectTemplate) -> String {
     match kind {
         Kind::Door => format!("door:{}", template.asset_id),
         Kind::Tesla => format!("tesla:{}", template.asset_id),
-        Kind::Generator => format!("structure:{}", template.object),
+        Kind::Generator | Kind::Locker | Kind::Workstation { .. } => {
+            format!("structure:{}", template.object)
+        }
     }
+}
+
+/// Where a prefab's extracted colliders go. Their poses include the prefab's own scale.
+fn collider_root(pose: &Pose, prefab_scale: [f32; 3]) -> Affine {
+    Affine::from_pose(pose.position, pose.rotation)
+        .then(&Affine::scaling(pose.scale))
+        .then(&Affine::scaling(prefab_scale.map(f32::recip)))
 }
 
 /// A zero axis is a legal Unity scale but has no invertible collider transform.
@@ -349,14 +374,17 @@ impl Session {
         let Some(placed) = self.map_objects.placed.get_mut(&net_id) else {
             return;
         };
-        let prefab_scale = self
-            .map_objects
-            .prefabs
-            .iter()
-            .find(|t| t.asset_id == placed.template.asset_id)
-            .map_or([1.0; 3], |t| t.local_scale);
         placed.template.local_scale = pose.scale;
         let (kind, template) = (placed.kind, placed.template.clone());
+        let prefab_scale = self.map_objects.prefab_scale(&template);
+        // The points of what is used are relative to the object, without its scale.
+        let scaled = || {
+            let mut scaled = template.clone();
+            for collider in &mut scaled.colliders {
+                collider.point = std::array::from_fn(|i| collider.point[i] * pose.scale[i]);
+            }
+            scaled
+        };
         let room = self.rooms.room_at(pose.position, self.physics.as_ref());
         match kind {
             Kind::Door => self.settle_map_door(net_id, &template, pose, room, doors),
@@ -370,10 +398,7 @@ impl Session {
                 }
             }
             Kind::Generator => {
-                let mut scaled = template.clone();
-                for collider in &mut scaled.colliders {
-                    collider.point = std::array::from_fn(|i| collider.point[i] * pose.scale[i]);
-                }
+                let scaled = scaled();
                 if self.generators.handles(net_id) {
                     self.generators
                         .move_to(net_id, &scaled, pose.position, pose.rotation);
@@ -382,6 +407,17 @@ impl Session {
                     .add(net_id, &scaled, pose.position, pose.rotation, now)
                 {
                     eprintln!("map editor: generator {net_id} is incomplete in identities.json");
+                }
+            }
+            // Its contents need more than a pose: see `settle_map_locker`.
+            Kind::Locker => {}
+            Kind::Workstation { interactable } => {
+                if interactable
+                    && !self
+                        .workstations
+                        .add(net_id, &scaled(), pose.position, pose.rotation)
+                {
+                    eprintln!("map editor: workstation {net_id} is incomplete in identities.json");
                 }
             }
         }
@@ -394,10 +430,7 @@ impl Session {
         let motions = (kind == Kind::Door)
             .then(|| doors.panel_motions_of(net_id))
             .flatten();
-        // The extracted poses include the prefab's own scale, which the object's replaces.
-        let root = Affine::from_pose(pose.position, pose.rotation)
-            .then(&Affine::scaling(pose.scale))
-            .then(&Affine::scaling(prefab_scale.map(f32::recip)));
+        let root = collider_root(pose, prefab_scale);
         physics.set_group_enabled(net_id, true);
         physics.set_group_trigger(net_id, false);
         physics.add_prefab_body(
@@ -406,14 +439,15 @@ impl Session {
             net_id,
             room.map_or(0, |room| room as u32 + 1),
             &root,
-            |collider| -> (u32, Vec<PanelMotion>) {
-                let (motion, _) = panel_motion_for(motions.as_ref(), &collider.path);
+            |collider| {
+                let (motions, _) = panel_motion_for(motions.as_ref(), &collider.path);
                 let layer = Some(usize::from(collider.layer));
-                if !motion.is_empty() || moving.contains(&layer) {
-                    (net_id, motion)
-                } else {
-                    (FRAME_GROUP | net_id, motion)
-                }
+                let moves = !motions.is_empty() || moving.contains(&layer);
+                Some(PrefabPart {
+                    group: if moves { net_id } else { FRAME_GROUP | net_id },
+                    motions,
+                    ..PrefabPart::default()
+                })
             },
         );
         if kind == Kind::Door {
@@ -484,6 +518,7 @@ impl Session {
             return;
         }
         for (id, pose) in due {
+            self.reset_map_object(id, world, server, now);
             if let Some(object) = world.get_mut(id) {
                 object.position = pose.position;
                 object.rotation = pose.rotation;
@@ -491,6 +526,7 @@ impl Session {
             }
             world.respawn(server, id, now);
             self.settle_map_object(id, &pose, doors, now);
+            self.moved_map_locker(id, &pose, now);
         }
         self.anchor_map_doors(world);
     }
@@ -518,6 +554,8 @@ impl Session {
                     self.pry_gates.retain(|(gate, _), _| *gate != id);
                 }
                 Kind::Tesla => self.teslas.remove(id),
+                Kind::Locker => self.remove_map_locker(id, world, server, now),
+                Kind::Workstation { .. } => self.workstations.remove(id),
                 Kind::Generator => {
                     self.generators.remove(id);
                     let (engaged, _) = self.generators.engaged_count();

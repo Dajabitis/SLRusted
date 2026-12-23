@@ -1,16 +1,18 @@
 //! ProjectMER maps: `<name>.yml`, sections of named objects anchored to rooms.
 
+use crate::files::locker;
 use crate::files::values;
 use crate::files::yaml::Yaml;
 use crate::math::Vec3;
 use crate::object::placed::PlacedKind;
-use crate::object::{Content, DoorSpec, GeneratorSpec, TEXT_SIZE, TeslaSpec, target};
+use crate::object::{Content, DoorSpec, GeneratorSpec, LockerSpec, TEXT_SIZE, TeslaSpec, target};
 
 /// The sections this server spawns, in ProjectMER's spawn order.
-pub const SECTIONS: [&str; 15] = [
+pub const SECTIONS: [&str; 17] = [
     "primitives",
     "lights",
     "doors",
+    "workstations",
     "item_spawnpoints",
     "player_spawnpoints",
     "capybaras",
@@ -18,6 +20,7 @@ pub const SECTIONS: [&str; 15] = [
     "interactables",
     "scp079_cameras",
     "shooting_targets",
+    "lockers",
     "waypoints",
     "generators",
     "tesla_gates",
@@ -26,15 +29,17 @@ pub const SECTIONS: [&str; 15] = [
 ];
 
 /// The section and default properties of an object type `mp create` accepts.
-pub const CREATABLE: [(&str, &str); 14] = [
+pub const CREATABLE: [(&str, &str); 16] = [
     ("Primitive", "primitives"),
     ("Light", "lights"),
     ("Door", "doors"),
+    ("Workstation", "workstations"),
     ("ItemSpawnpoint", "item_spawnpoints"),
     ("PlayerSpawnpoint", "player_spawnpoints"),
     ("Capybara", "capybaras"),
     ("Text", "texts"),
     ("ShootingTarget", "shooting_targets"),
+    ("Locker", "lockers"),
     ("Teleport", "teleports"),
     ("Interactable", "interactables"),
     ("Waypoint", "waypoints"),
@@ -159,6 +164,19 @@ pub fn object(section: &str, entry: &Yaml) -> Result<(Anchor, Body), String> {
                 require_all: read!("require_all", values::boolean, true),
             };
             return Ok((anchor, Body::Object(Content::Door(door))));
+        }
+        "workstations" => {
+            let interactable = read!("is_interactable", values::boolean, true);
+            let content = Content::Workstation { interactable };
+            return Ok((anchor, Body::Object(content)));
+        }
+        "lockers" => {
+            let locker = LockerSpec {
+                kind: read!("locker_type", values::locker_type, 0),
+                loot: locker::loot_list(entry)?,
+                chambers: locker::chamber_list(entry)?,
+            };
+            return Ok((anchor, Body::Object(Content::Locker(locker))));
         }
         "tesla_gates" => {
             let default = TeslaSpec::default();

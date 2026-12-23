@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::files::locker;
 use crate::files::values::{self, BAD_COLOR};
 use crate::math::Vec3;
 use crate::math::transform::Transform;
@@ -59,7 +60,9 @@ mod block {
     pub const PRIMITIVE: i32 = 1;
     pub const LIGHT: i32 = 2;
     pub const PICKUP: i32 = 3;
+    pub const WORKSTATION: i32 = 4;
     pub const SCHEMATIC: i32 = 5;
+    pub const LOCKER: i32 = 7;
     pub const TEXT: i32 = 8;
     pub const INTERACTABLE: i32 = 9;
     pub const WAYPOINT: i32 = 10;
@@ -72,7 +75,6 @@ mod block {
 
     pub fn name(kind: i32) -> &'static str {
         match kind {
-            4 => "Workstation",
             5 => "Schematic",
             6 => "Teleport",
             7 => "Locker",
@@ -253,6 +255,16 @@ impl Block {
                     require_all: p.boolean("RequireAll").unwrap_or(true),
                 })));
             }
+            block::WORKSTATION => {
+                return Some(Some(Content::Workstation {
+                    interactable: p.boolean("IsInteractable").unwrap_or(false),
+                }));
+            }
+            block::LOCKER => {
+                let kind = values::locker_type(&p.text("LockerType")?)?;
+                let spec = locker::from_schematic(kind, |key| p.0?.get(key).cloned()).ok()?;
+                return Some(Some(Content::Locker(spec)));
+            }
             block::TESLA_GATE => return Some(Some(Content::Tesla(TeslaSpec::default()))),
             block::GENERATOR => {
                 // `GeneratorBase.GeneratorFlags`.
@@ -313,6 +325,7 @@ impl Block {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::object::{LockerChamber, LockerLoot, LockerSpec};
 
     const JSON: &str = r##"{
         "RootObjectId": 100,
@@ -324,7 +337,7 @@ mod tests {
              "Properties":{"PrimitiveType":3,"Color":"510:0:0:1","PrimitiveFlags":2,"Static":true}},
             {"Name":"old","ObjectId":3,"ParentId":100,"Scale":{"x":-1,"y":1,"z":1},"BlockType":1,
              "Properties":{"PrimitiveType":"Quad","Color":"00FF00FF"}},
-            {"Name":"locker","ObjectId":4,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":7,
+            {"Name":"locker","ObjectId":4,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":35,
              "Properties":{}},
             {"Name":"door","ObjectId":7,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":30,
              "Properties":{"DoorType":4,"IsLocked":true,"RequiredPermissions":2}},
@@ -337,6 +350,12 @@ mod tests {
             {"Name":"tesla","ObjectId":9,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":44},
             {"Name":"cam","ObjectId":10,"ParentId":100,"Scale":{"x":0,"y":0,"z":0},"BlockType":31,
              "Properties":{"CameraType":1,"Label":"Lab"}},
+            {"Name":"bench","ObjectId":11,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":4,
+             "Properties":{"IsInteractable":true}},
+            {"Name":"rack","ObjectId":12,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":7,
+             "Properties":{"LockerType":2,
+              "Chambers":["{\"AcceptableItems\":[20],\"IsOpen\":true,\"RequiredPermissions\":256}"],
+              "Loot":["{\"TargetItem\":20,\"RemainingUses\":1,\"MaxPerChamber\":1,\"ProbabilityPoints\":0,\"MinPerChamber\":1}"]}},
             {"Name":"loop","ObjectId":100,"ParentId":6,"BlockType":0}
         ]
     }"##;
@@ -347,8 +366,8 @@ mod tests {
         let root = Transform::new([10.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
         let (mut out, mut skipped) = (Vec::new(), BTreeMap::new());
         schematic.place(root, &mut out, &mut skipped);
-        assert_eq!(skipped, BTreeMap::from([("Locker", 1)]));
-        assert_eq!(out.len(), 8);
+        assert_eq!(skipped, BTreeMap::from([("PlayerBlocker", 1)]));
+        assert_eq!(out.len(), 10);
         for content in [
             Content::Generator(GeneratorSpec {
                 activation_time: 20.0,
@@ -358,6 +377,16 @@ mod tests {
                 ..GeneratorSpec::default()
             }),
             Content::Tesla(TeslaSpec::default()),
+            Content::Workstation { interactable: true },
+            Content::Locker(LockerSpec {
+                kind: 2,
+                loot: Some(vec![LockerLoot::new("20".into(), 1, 0, 1, 1)]),
+                chambers: Some(vec![LockerChamber {
+                    items: vec!["20".into()],
+                    open: true,
+                    permissions: 256,
+                }]),
+            }),
         ] {
             assert!(out.iter().any(|p| p.content == content), "{content:?}");
         }

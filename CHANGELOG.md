@@ -1,5 +1,9 @@
 # Changelog
 
+## Map editor lockers and workstations · unpublished, 2026-12-23
+
+- `mp create Locker` places any of ProjectMER's 17 lockers and `mp create Workstation` a workstation, in maps and in schematics. `mp modify loot` and `mp modify chambers` set what a locker holds, how likely, and who opens it.
+
 ## Central Server key retry · unpublished, 2026-12-23
 
 - After a failed download of the Central Server key the server tries again after 30 seconds; it waited 60. Without a cached key nobody can sign in until then. The unused 14.2.9 server directory code is removed.

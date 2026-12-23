@@ -1,5 +1,6 @@
 //! The editable properties of map objects, by section.
 
+use super::lockers;
 use crate::files::map::vector_text;
 use crate::files::values;
 use crate::files::yaml::Yaml;
@@ -24,6 +25,10 @@ pub enum Kind {
     Roles,
     /// A list of object ids.
     Ids,
+    /// A locker's contents.
+    Loot,
+    /// A locker's compartments.
+    Chambers,
     /// `ItemType` to weight; shown, edited in the file only.
     Weights,
 }
@@ -98,6 +103,16 @@ const TESLA: &[Field] = &[
     field("windup_time", Kind::Float, "-1"),
     field("cooldown_time", Kind::Float, "-1"),
 ];
+const WORKSTATION: &[Field] = &[field("is_interactable", Kind::Bool, "true")];
+const LOCKER: &[Field] = &[
+    field(
+        "locker_type",
+        Kind::Enum(values::LOCKER_TYPES),
+        "PedestalScp500",
+    ),
+    field("loot", Kind::Loot, ""),
+    field("chambers", Kind::Chambers, ""),
+];
 const TARGET: &[Field] = &[field(
     "target_type",
     Kind::Enum(values::TARGET_TYPES),
@@ -135,6 +150,8 @@ pub fn of(section: &str) -> &'static [Field] {
         "scp079_cameras" => CAMERA,
         "generators" => GENERATOR,
         "tesla_gates" => TESLA,
+        "workstations" => WORKSTATION,
+        "lockers" => LOCKER,
         "item_spawnpoints" => ITEMS,
         "player_spawnpoints" => SPAWN,
         "teleports" => TELEPORT,
@@ -202,6 +219,7 @@ impl Field {
                 format!("<color=#{hex}><b>{text}</b></color>")
             }
             Kind::Text => shortened(text),
+            Kind::Loot | Kind::Chambers => yellow(&lockers::summary(entry, self.key)),
             Kind::Roles | Kind::Ids => yellow(&self.list(entry).join(" ")),
             Kind::Weights => yellow(
                 &entry
@@ -288,6 +306,11 @@ impl Field {
         if matches!(self.kind, Kind::Roles | Kind::Ids) {
             return self.set_list(entry, args, catalog);
         }
+        match self.kind {
+            Kind::Loot => return lockers::set_loot(entry, args, catalog),
+            Kind::Chambers => return lockers::set_chambers(entry, args, catalog),
+            _ => {}
+        }
         let choices = |names: &mut dyn Iterator<Item = String>| {
             let bad = args
                 .first()
@@ -350,8 +373,16 @@ impl Field {
                 })?
             }
         };
-        entry.set(self.key, value);
+        self.store(entry, value);
         Ok(())
+    }
+
+    /// Writes the property, and drops what only fit its old value.
+    pub fn store(&self, entry: &mut Yaml, value: Yaml) {
+        entry.set(self.key, value);
+        if self.key == "locker_type" {
+            lockers::OF_TYPE.iter().for_each(|key| entry.remove(key));
+        }
     }
 
     fn set_list(&self, entry: &mut Yaml, args: &[&str], catalog: &Catalog) -> Result<(), String> {
@@ -426,6 +457,7 @@ pub fn changes(section: &str, from: &Yaml, to: &Yaml) -> String {
     for field in transform.iter().chain(&PLACE).chain(of(section)) {
         let value = |entry: &Yaml| match field.kind {
             Kind::Roles | Kind::Ids => format!("[{}]", field.list(entry).join(", ")),
+            Kind::Loot | Kind::Chambers => lockers::summary(entry, field.key),
             _ => field.text(entry).to_owned(),
         };
         let (old, new) = (value(from), value(to));

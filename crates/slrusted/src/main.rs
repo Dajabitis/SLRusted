@@ -2221,6 +2221,7 @@ fn build_round(
     );
     let locker_panel_list = locker_panels.panels().to_vec();
     session.set_locker_panels(locker_panels);
+    session.set_map_lockers(mapgen, locker_animations, &available);
     let contents = sl_mapgen::fill_lockers(
         &sl_mapgen::locker_instances(mapgen, &facility, &structures),
         &available,

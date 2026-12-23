@@ -17,6 +17,8 @@ pub struct Catalog {
     pub items: Vec<String>,
     /// `RoleTypeId` with each role's color.
     pub roles: Vec<(String, [f32; 4])>,
+    /// What each type of locker holds unless a map says otherwise.
+    pub lockers: Vec<LockerSpec>,
 }
 
 pub(crate) fn target(kind: i32) -> PlacedKind {
@@ -40,6 +42,42 @@ pub enum Content {
     Door(DoorSpec),
     Tesla(TeslaSpec),
     Generator(GeneratorSpec),
+    Locker(LockerSpec),
+    Workstation {
+        interactable: bool,
+    },
+}
+
+/// `LockerLoot`: what the chambers of a locker draw from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockerLoot {
+    /// `ItemType` name or number.
+    pub item: String,
+    /// How many chambers can draw it.
+    pub uses: i32,
+    /// `ProbabilityPoints`: this many more tickets than one.
+    pub points: i32,
+    pub min: i32,
+    pub max: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockerChamber {
+    /// Empty means any item.
+    pub items: Vec<String>,
+    pub open: bool,
+    /// `DoorPermissionFlags`; every one is needed.
+    pub permissions: u16,
+}
+
+/// A locker as a map describes it. `None` is the prefab's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockerSpec {
+    /// ProjectMER's `LockerType`, 0 to 16.
+    pub kind: i32,
+    pub loot: Option<Vec<LockerLoot>>,
+    /// Chambers past the end of the list keep the prefab's settings.
+    pub chambers: Option<Vec<LockerChamber>>,
 }
 
 /// A door as a map describes it.

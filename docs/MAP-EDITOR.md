@@ -48,7 +48,8 @@ Requires `FacilityManagement`.
 | `mp save <map>` | Merges created objects into a map file and reloads it |
 
 Objects: `Primitive`, `Light`, `Door`, `ItemSpawnpoint`, `PlayerSpawnpoint`, `Capybara`, `Text`,
-`ShootingTarget`, `Teleport`, `Interactable`, `Waypoint`, `Scp079Camera`, `Generator`, `TeslaGate`. An object is aimed at by its collider or
+`ShootingTarget`, `Teleport`, `Interactable`, `Waypoint`, `Scp079Camera`, `Generator`, `TeslaGate`, `Locker`,
+`Workstation`. An object is aimed at by its collider or
 its indicator; new objects always have one.
 
 A primitive's `primitive_type` is one of `Sphere`, `Capsule`, `Cylinder`, `Cube`, `Plane`, `Quad`,
@@ -78,6 +79,24 @@ the game's own while below 0. Scale 1 is the model's own size; the facility's ga
 Scale does not change the ranges. When the shock hits is decided by the client's animation, whatever
 the times say. Cameras and Tesla gates need a `colliders.json` extracted with the current
 `tools/asset-extract`.
+
+A locker's `locker_type` is `PedestalScp500`, `LargeGun`, `RifleRack`, `Misc`, `Medkit`, `Adrenaline`,
+`ExperimentalWeapon` or a pedestal of another SCP item (`PedestalScp018`, `...207`, `...244`, `...268`,
+`...1853`, `...2176`, `PedestalScpScp1576`, `PedestalAntiScp207`, `...1344`, `...1509`). It holds what the
+game puts in it and asks for the same permissions until a map says otherwise:
+
+| Command | Effect |
+|---|---|
+| `mp modify loot` / `mp modify chambers` | Shows what is inside and the compartments |
+| `mp modify loot add <item> [points] [min] [max] [times]` | Adds or replaces an item: its chance is `points + 1` tickets in the draw, `min` to `max` of it land in one compartment, and at most `times` compartments get it |
+| `mp modify loot remove <item>` / `clear` / `default` | |
+| `mp modify chambers <number\|all> permissions <names>` | Who opens it; `None` for everyone |
+| `mp modify chambers <number\|all> open <true\|false>` | Whether it starts open |
+| `mp modify chambers <number\|all> items <items\|any>` | What may land in it |
+
+Changing the type brings back the defaults. Moving a locker or changing it closes it and rolls its
+contents again. `is_interactable: false` makes a workstation a decoration. Lockers need
+`mapgen.json`, `locker_anim.json` and `colliders.json`.
 
 ## Importing models
 
@@ -112,11 +131,13 @@ Using the gun and its keys requires `FacilityManagement`, whoever picked it up.
 
 ## Differences from ProjectMER
 
-- **Not supported yet**: workstations, lockers, camera transfers, mirror and game prefabs, player blockers, culling, triggers,
+- **Not supported yet**: camera transfers, mirror and game prefabs, player blockers, culling, triggers,
   clutter, audio, animations, light flicker and block actions. `mp load` lists what it left out, and `mp save` keeps those
   sections of the file.
 - Doors in schematics use every door type and the keycard variants, like doors in maps. ProjectMER
   makes plain ones and turns the newer types into `Ez`. A moved door keeps its state.
+- A locker without `loot` or `chambers` in the file keeps the game's; ProjectMER makes it empty. The
+  collision of its doors follows a straight path between closed and open.
 - Toys have no parent: each gets its world pose. A rotated block under a non-uniformly scaled
   parent is placed correctly but not sheared.
 - Teleports react to a player's body approximated by a rounded upright line, checked every tick.
@@ -133,7 +154,7 @@ schematic and `.obj` formats, `object/` what the game is asked to place and `mat
 transforms. In
 `crates/sl-game`, `session/map_editor.rs` connects rooms, commands, teleports and spawning,
 `session/tool_gun.rs` the gun, its settings and HUD, and
-`session/map_objects.rs` the doors, generators and Tesla gates, and
+`session/map_objects.rs` the doors, generators, Tesla gates, lockers and workstations, and
 `admin_toys/placed.rs` spawns and removes toys in batches.
 At most 128 objects are placed, 128 removed and 256 moved per tick. Editing moves an object's toys
 when only its place changed and respawns them otherwise.

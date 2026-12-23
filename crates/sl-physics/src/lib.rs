@@ -204,6 +204,15 @@ pub struct Instance {
 /// none).
 pub type Placement = (Shape, Affine, u8, bool, u32, u32);
 
+/// One collider of a prefab body: its group, and how it moves with the group's progress.
+#[derive(Clone, Debug, Default)]
+pub struct PrefabPart {
+    pub group: u32,
+    pub motions: Vec<PanelMotion>,
+    /// `BoxCollider.m_Center` shift, in the collider's own space.
+    pub center: Vec3,
+}
+
 #[derive(Clone, Debug)]
 pub struct ColliderPlacement {
     pub(crate) geometry: Placement,
@@ -1269,7 +1278,12 @@ impl PhysicsWorld {
         group: u32,
         owner: u32,
     ) -> Option<Vec<ColliderPlacement>> {
-        self.prefab_placements(data, key, owner, &Affine::IDENTITY, |_| (group, Vec::new()))
+        self.prefab_placements(data, key, owner, &Affine::IDENTITY, |_| {
+            Some(PrefabPart {
+                group,
+                ..PrefabPart::default()
+            })
+        })
     }
 
     /// Adds a prefab's colliders, posed by `root`, as one body that itself stays at the origin.
@@ -1282,7 +1296,7 @@ impl PhysicsWorld {
         id: u32,
         owner: u32,
         root: &Affine,
-        part: impl FnMut(&data::ColliderData) -> (u32, Vec<PanelMotion>),
+        part: impl FnMut(&data::ColliderData) -> Option<PrefabPart>,
     ) -> usize {
         let placements = self.prefab_placements(data, key, owner, root, part);
         self.add_body_with_metadata(id, placements.unwrap_or_default())
@@ -1294,12 +1308,19 @@ impl PhysicsWorld {
         key: &str,
         owner: u32,
         root: &Affine,
-        mut part: impl FnMut(&data::ColliderData) -> (u32, Vec<PanelMotion>),
+        mut part: impl FnMut(&data::ColliderData) -> Option<PrefabPart>,
     ) -> Option<Vec<ColliderPlacement>> {
         let colliders = data.prefabs.get(key)?;
         let mut out = Vec::new();
         for c in colliders {
-            let (group, panel_motions) = part(c);
+            let Some(PrefabPart {
+                group,
+                motions,
+                center,
+            }) = part(c)
+            else {
+                continue;
+            };
             let transform = root.then(&Affine::from_rows(&c.matrix));
             let mut placement = match &c.shape {
                 data::ShapeData::Mesh { mesh, convex } => {
@@ -1321,7 +1342,8 @@ impl PhysicsWorld {
                 }
             };
             placement.material = c.material;
-            placement.panel_motions = panel_motions;
+            placement.panel_motions = motions;
+            placement.panel_center = center;
             placement.path = c.path.clone();
             out.push(placement);
         }

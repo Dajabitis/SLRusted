@@ -74,6 +74,12 @@ impl Yaml {
         }
     }
 
+    pub fn remove(&mut self, key: &str) {
+        if let Self::Map(entries) = self {
+            entries.retain(|(k, _)| k != key);
+        }
+    }
+
     pub fn entries(&self) -> &[(String, Yaml)] {
         match self {
             Self::Map(entries) => entries,
