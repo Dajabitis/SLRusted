@@ -24,7 +24,7 @@ use sl_auth::preauth::{
     BanDetails, Decision, Preauth, PreauthConfig, Preauthenticated, ServerView,
 };
 use sl_config::Config;
-use sl_console::{Console, ConsoleColor, Logger, OutputCode, ServerArgs};
+use sl_console::{Console, ConsoleColor, Level, Logger, OutputCode, SERVER, ServerArgs};
 use sl_game::admin::{self, Ctx, Handlers, NextRoundAction, Requests, Sender, ServerRoles};
 use sl_game::auth::{AuthSettings, Authentication, ConnectionInfo, FIXED_DELTA_TIME};
 use sl_game::collision::build_collisions_with_executor;
@@ -438,7 +438,7 @@ fn load_collisions(
             Err(e) => log(format!("collision world not loaded: {e}")),
             Ok(data) => {
             if !data.has_pit_killer_metadata() {
-                log("WARNING: world/colliders.json lacks PitKiller metadata; lethal pit zones are unavailable. Regenerate it with tools/asset-extract/extract.py ... colliders");
+                warn("world/colliders.json lacks PitKiller metadata; lethal pit zones are unavailable. Regenerate it with tools/asset-extract/extract.py ... colliders");
             }
             // If superseded during parsing, do not start building the world.
             if current_collision_generation() != generation {
@@ -467,7 +467,7 @@ fn load_collisions(
                     return;
                 }
                 for m in &missing {
-                    log(format!("WARNING: no colliders for {m}"));
+                    warn(format!("no colliders for {m}"));
                 }
                 // Rooms/connectors/elevators are mandatory geometry: a build that
                 // silently lacks them is not a usable world (renamed/mismatched
@@ -490,8 +490,8 @@ fn load_collisions(
                     started.elapsed().as_millis()
                 ));
                 if let Some(dynamics) = physics.dynamics() {
-                    log(format!(
-                        "Rapier: {} map colliders, {} shared mesh variants, {} pickup/projectile prototypes, {} skipped shapes",
+                    log_as("Physics", &format!(
+                        "{} map colliders, {} shared mesh variants, {} pickup/projectile prototypes, {} skipped shapes",
                         dynamics.collider_count(),
                         dynamics.shared_mesh_count(),
                         dynamics.pickup_prefab_count(),
@@ -1378,27 +1378,65 @@ static LOGGER: OnceLock<Logger> = OnceLock::new();
 /// `ServerConsole.ConsoleOutputs` lines, sent to the subscribed live feeds each frame.
 static CONSOLE_FEED: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 
+/// Logs a line under the name of the part of the server that calls this.
+#[track_caller]
 fn log(text: impl AsRef<str>) {
-    let text = text.as_ref();
-    match LOGGER.get() {
-        Some(logger) if log_style::is_detail(text) => {
-            monitor_telemetry::note_log(text);
-            logger.detail(text, log_style::default_color(text));
-        }
-        _ => log_color(text, ConsoleColor::Gray),
-    }
+    let source = log_style::file_source(std::panic::Location::caller().file());
+    log_as(source, text.as_ref());
 }
 
+/// [`log`] for text that another part of the server hands over.
+fn log_as(source: &str, text: &str) {
+    let color = log_style::default_color(text);
+    let level = match log_style::is_detail(text) {
+        true => Level::Debug,
+        false => Level::of(color),
+    };
+    log_entry(source, level, text, color);
+}
+
+#[track_caller]
+fn warn(text: impl AsRef<str>) {
+    log_color(text, ConsoleColor::Yellow);
+}
+
+#[track_caller]
 fn log_color(text: impl AsRef<str>, color: ConsoleColor) {
-    monitor_telemetry::note_log(text.as_ref());
+    let source = log_style::file_source(std::panic::Location::caller().file());
     // Gray is `AddLog`'s "no particular colour".
     let color = match color {
         ConsoleColor::Gray => log_style::default_color(text.as_ref()),
         color => color,
     };
+    log_entry(source, Level::of(color), text.as_ref(), color);
+}
+
+/// A line that a C# plugin or its host printed. Where stdout is no screen it was printed as it
+/// is, for whoever reads that.
+fn log_managed(line: &str) {
+    let Some(logger) = LOGGER.get() else {
+        return;
+    };
+    let (source, level, text) = log_style::managed_line(line);
+    if logger.on_screen() {
+        let color = match level {
+            Level::Error => ConsoleColor::Red,
+            Level::Warn => ConsoleColor::Yellow,
+            Level::Info => ConsoleColor::Gray,
+            Level::Debug => ConsoleColor::DarkGray,
+        };
+        log_entry(source, level, text, color);
+    } else {
+        logger.file_only(source, level, text);
+    }
+}
+
+fn log_entry(source: &str, level: Level, text: &str, color: ConsoleColor) {
+    monitor_telemetry::note_log(text);
     match LOGGER.get() {
-        Some(logger) => logger.log(text.as_ref(), color),
-        None => println!("{}", text.as_ref()),
+        Some(logger) => logger.entry(source, level, text, color),
+        None if source == SERVER => println!("{text}"),
+        None => println!("{source}: {text}"),
     }
 }
 
@@ -1716,13 +1754,13 @@ impl RoundAssets {
             Ok(bytes) => match sl_game::hitboxes::locomotion::LocomotionPoses::parse(&bytes) {
                 Ok(poses) => Some(poses),
                 Err(error) => {
-                    log(format!("WARNING: {}: {error}", poses_path.display()));
+                    warn(format!("{}: {error}", poses_path.display()));
                     None
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => {
-                log(format!("WARNING: {}: {error}", poses_path.display()));
+                warn(format!("{}: {error}", poses_path.display()));
                 None
             }
         };
@@ -1809,7 +1847,7 @@ fn build_round(
     }
     let (mut map, missing) = map_objects(&facility, templates);
     for m in &missing {
-        log(format!("WARNING: no template for map object {m}"));
+        warn(format!("no template for map object {m}"));
     }
     let mut door_id_clock = 0;
     apply_spawn_state(schema, &mut map, &mut door_id_clock)?;
@@ -1900,7 +1938,7 @@ fn build_round(
         &mut rand::thread_rng(),
         now,
     ) {
-        log(format!("WARNING: {w}"));
+        warn(w);
     }
     log(format!("{} elevator chambers", elevators.chamber_count()));
     log(format!(
@@ -1927,8 +1965,8 @@ fn build_round(
         config.world.data.join("world/roles.json"),
     )?)?;
     if !sl_game::spawnpoints::has_flamingo_relocation_metadata(&roles) {
-        log(
-            "WARNING: world/roles.json lacks SCP-1507 relocation metadata; special footsteps and SCP-939 ripples are unavailable for affected roles. Regenerate it with tools/asset-extract/extract.py ... roles",
+        warn(
+            "world/roles.json lacks SCP-1507 relocation metadata; special footsteps and SCP-939 ripples are unavailable for affected roles. Regenerate it with tools/asset-extract/extract.py ... roles",
         );
     }
     let mut spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rand::thread_rng());
@@ -1986,14 +2024,14 @@ fn build_round(
         total.checked_add(mapgen.room(&room.room).scp079_interactables?)
     });
     if scp079_map_count.is_none() {
-        log("WARNING: missing SCP-079 interactable counts (re-run tools/asset-extract colliders)");
+        warn("missing SCP-079 interactable counts (re-run tools/asset-extract colliders)");
     }
     let (toys, missing_toys) = session.set_admin_toy_templates(templates, scp079_map_count);
     if missing_toys.is_empty() {
         log(format!("{toys} admin toy prefabs"));
     } else {
-        log(format!(
-            "WARNING: no usable admin toy prefab for {} (re-run tools/asset-extract identities)",
+        warn(format!(
+            "no usable admin toy prefab for {} (re-run tools/asset-extract identities)",
             missing_toys.join(", ")
         ));
     }
@@ -2024,8 +2062,8 @@ fn build_round(
         let seasonal_path = config.world.data.join("world/seasonal.json");
         match sl_game::seasonal::SeasonalData::load(&seasonal_path) {
             Ok(data) => session.set_seasonal_data(data),
-            Err(error) => log(format!(
-                "WARNING: {}: {error} (re-run tools/asset-extract seasonal)",
+            Err(error) => warn(format!(
+                "{}: {error} (re-run tools/asset-extract seasonal)",
                 seasonal_path.display()
             )),
         }
@@ -2259,7 +2297,7 @@ fn build_round(
         now,
     );
     for w in std::mem::take(&mut distribution.warnings) {
-        log(format!("WARNING: {w}"));
+        warn(w);
     }
     log(format!(
         "spawned {} structures, {} lockers ({} in rooms), {} pickups; {} wait for their doors",
@@ -2365,7 +2403,7 @@ fn build_round(
             .collect();
         let glass = data.activator_glass.as_deref().and_then(resolve);
         if gates.is_empty() {
-            log("WARNING: SCP-079 recontainer gates not found among the spawned objects");
+            warn("SCP-079 recontainer gates not found among the spawned objects");
             continue;
         }
         let recontainer = sl_game::scp079::recontainer::Recontainer::new(data, gates, glass);
@@ -2374,7 +2412,7 @@ fn build_round(
         break;
     }
     if !recontainer_set && !generation_disabled {
-        log("WARNING: no SCP-079 recontainer (re-run tools/asset-extract colliders)");
+        warn("no SCP-079 recontainer (re-run tools/asset-extract colliders)");
     }
 
     match sl_game::scp3114::Scp3114Params::from_roles(&roles) {
@@ -2490,6 +2528,9 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
     let server_args = ServerArgs::parse(std::env::args())?;
     let mut console = Console::from_args(&server_args)?;
     let _ = LOGGER.set(console.logger());
+    if log::set_logger(&log_style::CrateLogs).is_ok() {
+        log::set_max_level(log::LevelFilter::Debug);
+    }
     let _ = CONSOLE_FEED.set(Mutex::new(Vec::new()));
     if let Some(logger) = LOGGER.get() {
         logger.add_output(Box::new(|text, _| {
@@ -2695,8 +2736,8 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
     ) {
         Ok(installation) => {
             if let Some(error) = &installation.embedded_root_refusal {
-                log(format!(
-                    "SLForge embedded scope refused: {error}; ordinary plugins unchanged"
+                log_as("SLForge", &format!(
+                    "embedded scope refused: {error}; ordinary plugins unchanged"
                 ));
             }
             slforge::Runtime::start(
@@ -2706,7 +2747,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             )
         }
         Err(error) => {
-            log(format!("SLForge initialization failed: {error}"));
+            log_as("SLForge", &format!("initialization failed: {error}"));
             None
         }
     };
@@ -3129,7 +3170,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     }
                 }
                 for message in effects.messages {
-                    log(format!("Central Server: {message}"));
+                    log_as("Central", &message);
                 }
                 let now = driver.now();
                 for conn in players.connections() {
@@ -3236,7 +3277,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                 }
             }
             OwnerQueueAdmission::ScopeRejected(err) => {
-                log(format!("SLForge owner queue deferred: {err}"))
+                log_as("SLForge", &format!("owner queue deferred: {err}"))
             }
             OwnerQueueAdmission::Deferred => {}
         }
@@ -3258,7 +3299,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                         {
                             Ok(scope) => scope,
                             Err(err) => {
-                                log(format!("SLForge command refused by the owner scope: {err}"));
+                                log_as("SLForge", &format!("command refused by the owner scope: {err}"));
                                 continue;
                             }
                         };
@@ -4808,7 +4849,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             for message in
                 session.update_map_editor(&mut world, &mut driver.mirror, &mut doors, now)
             {
-                log(message);
+                log_as("MapEditor", &message);
             }
             for command in session.map_editor().take_commands() {
                 admin::console_command(&mut admin_ctx!(now), &command);
@@ -4835,7 +4876,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                             ));
                         }
                         for w in std::mem::take(&mut distribution.warnings) {
-                            log(format!("WARNING: {w}"));
+                            warn(w);
                         }
                     }
                 }
@@ -4905,7 +4946,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                             ));
                         }
                         for w in std::mem::take(&mut distribution.warnings) {
-                            log(format!("WARNING: {w}"));
+                            warn(w);
                         }
                     }
                 }

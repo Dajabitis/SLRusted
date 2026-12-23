@@ -9,6 +9,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+log = "0.4"
 toml = "0.8"
 unicode-general-category = "1.1"
 serde = { version = "1", features = ["derive"] }

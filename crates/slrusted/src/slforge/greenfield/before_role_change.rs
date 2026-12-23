@@ -94,7 +94,7 @@ pub(super) unsafe fn subscribe(
             }
         });
         if !matches!(status, Ok(code) if apply_response(event, code, proposal)) {
-            crate::log("SLForge greenfield BeforeRoleChange: invalid managed response");
+            crate::log("greenfield BeforeRoleChange: invalid managed response");
         }
     })
     .map_err(|why| why.to_string())

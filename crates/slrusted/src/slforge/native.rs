@@ -136,7 +136,7 @@ fn retire(order: &mut Vec<String>, app: &mut GameApp, mut bus: Option<&mut Event
             None => app.unregister_module(&id),
         };
         if !removed {
-            crate::log(format!("SLForge: failed to retire linked module {id}"));
+            crate::log(format!("failed to retire linked module {id}"));
         }
     }
 }

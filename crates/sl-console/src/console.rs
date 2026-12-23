@@ -36,6 +36,47 @@ struct LoggerInner {
     outputs: Mutex<Vec<ConsoleOutput>>,
 }
 
+/// How much a line matters. The game only has colours, so they say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl Level {
+    pub fn of(color: ConsoleColor) -> Self {
+        match color {
+            ConsoleColor::Red | ConsoleColor::DarkRed => Self::Error,
+            ConsoleColor::Yellow => Self::Warn,
+            _ => Self::Info,
+        }
+    }
+
+    /// Of one width, so that the texts line up.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Debug => "DEBUG",
+            Self::Info => "INFO ",
+            Self::Warn => "WARN ",
+            Self::Error => "ERROR",
+        }
+    }
+
+    fn color(self) -> ConsoleColor {
+        match self {
+            Self::Debug => ConsoleColor::DarkGray,
+            Self::Info => ConsoleColor::Cyan,
+            Self::Warn => ConsoleColor::Yellow,
+            Self::Error => ConsoleColor::Red,
+        }
+    }
+}
+
+/// The part of the server that a line without a named one comes from.
+pub const SERVER: &str = "Server";
+
 /// The console's own log file, which has every line.
 enum LogFile {
     /// Not opened yet: the lines so far, at most [`EARLY_LINES`].
@@ -109,15 +150,23 @@ impl Logger {
     /// (`PrintFormattedString`), each piece goes to LocalAdmin or stdout, and the raw line goes
     /// to the extra outputs (`PrintOnOutputs`).
     pub fn log(&self, text: &str, color: ConsoleColor) {
-        self.print(text, color, true);
-        self.print_on_outputs(text, color);
+        self.entry(SERVER, Level::of(color), text, color);
     }
 
     /// A line that is only worth reading when something is being looked into. A screen does not
     /// show it; the log file, LocalAdmin, a redirected stdout and the extra outputs get it.
     pub fn detail(&self, text: &str, color: ConsoleColor) {
-        self.print(text, color, !self.inner.screen);
-        self.print_on_outputs(text, color);
+        self.entry(SERVER, Level::Debug, text, color);
+    }
+
+    /// [`Self::log`] for the part of the server named `source`.
+    pub fn entry(&self, source: &str, level: Level, text: &str, color: ConsoleColor) {
+        self.print(source, level, text, color);
+        let text = with_source(source, text);
+        let outputs = self.inner.outputs.lock().unwrap_or_else(|e| e.into_inner());
+        for output in outputs.iter() {
+            output(&text, color);
+        }
     }
 
     /// Starts the log file `Console <start>.txt` in `dir`, with the lines logged so far.
@@ -141,16 +190,9 @@ impl Logger {
         }
     }
 
-    fn print_on_outputs(&self, text: &str, color: ConsoleColor) {
-        let outputs = self.inner.outputs.lock().unwrap_or_else(|e| e.into_inner());
-        for output in outputs.iter() {
-            output(text, color);
-        }
-    }
-
     /// `ServerConsole.AddLog(q, color, hideFromOutputs: true)`: not sent to the extra outputs.
     pub fn log_hidden(&self, text: &str, color: ConsoleColor) {
-        self.print(text, color, true);
+        self.print(SERVER, Level::of(color), text, color);
     }
 
     /// `ServerConsole.AddOutputEntry` with a control entry. Without LocalAdmin it is dropped,
@@ -187,41 +229,75 @@ impl Logger {
         self.inner.ansi.store(ansi, Ordering::Relaxed);
     }
 
-    fn print(&self, text: &str, color: ConsoleColor, echo: bool) {
-        let echo = echo && self.inner.echo_stdout.load(Ordering::Relaxed);
+    fn print(&self, source: &str, level: Level, text: &str, color: ConsoleColor) {
+        let hidden = self.inner.screen && level == Level::Debug;
+        let echo = !hidden && self.inner.echo_stdout.load(Ordering::Relaxed);
         let now = chrono::Local::now().fixed_offset();
         for (piece, color) in format_segments(text, color) {
             if piece.trim().is_empty() {
                 continue;
             }
-            self.inner
-                .file
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .write(timestamped_line(&now, &piece));
+            self.write_file(&now, source, level, &piece);
             if let Some(tcp) = &self.inner.tcp {
-                tcp.add_log(&piece, color);
+                tcp.add_log(&with_source(source, &piece), color);
             }
-            if echo {
-                self.write_stdout(&piece, color);
+            if echo && self.inner.screen {
+                let time = now.format("%H:%M:%S").to_string();
+                let ansi = self.inner.ansi.load(Ordering::Relaxed);
+                let line = screen_line(&time, level, source, &piece, color, ansi);
+                let _ = writeln!(io::stdout().lock(), "{line}");
+            } else if echo {
+                self.write_stdout(&with_source(source, &piece), color);
             }
         }
     }
 
-    fn write_stdout(&self, text: &str, color: ConsoleColor) {
+    /// Whether stdout is a screen that someone reads.
+    pub fn on_screen(&self) -> bool {
+        self.inner.screen
+    }
+
+    /// A line for the log file alone, for what was already printed by someone else.
+    pub fn file_only(&self, source: &str, level: Level, text: &str) {
         let now = chrono::Local::now().fixed_offset();
-        let stamp = if self.inner.screen {
-            now.format("%H:%M:%S").to_string()
-        } else {
-            full_stamp(&now)
-        };
+        self.write_file(&now, source, level, text);
+    }
+
+    fn write_file(
+        &self,
+        now: &chrono::DateTime<chrono::FixedOffset>,
+        source: &str,
+        level: Level,
+        text: &str,
+    ) {
+        let head = format!("{} {} [{source}]", full_stamp(now), level.label());
+        self.inner
+            .file
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .write(stamped_line(&head, text));
+    }
+
+    fn write_stdout(&self, text: &str, color: ConsoleColor) {
+        let stamp = full_stamp(&chrono::Local::now().fixed_offset());
         let line = stamped_line(&stamp, text);
         let line = if self.inner.ansi.load(Ordering::Relaxed) {
-            colored_line(&stamp, &line, color)
+            let (stamp, text) = line.split_at(stamp.len());
+            paint(stamp, ConsoleColor::DarkGray, false) + &paint(text, color, false)
         } else {
             line
         };
         let _ = writeln!(io::stdout().lock(), "{line}");
+    }
+}
+
+/// How a line names its source where the format is LocalAdmin's or the game's. The server's own
+/// lines stay as the game writes them.
+fn with_source<'a>(source: &str, text: &'a str) -> std::borrow::Cow<'a, str> {
+    if source == SERVER {
+        text.into()
+    } else {
+        format!("{source}: {text}").into()
     }
 }
 
@@ -248,18 +324,37 @@ fn stamped_line(stamp: &str, text: &str) -> String {
     format!("{stamp} {}", text.replace('\n', &indent))
 }
 
-/// A stamped line with a dimmed time and coloured text; errors, warnings and headlines are bold.
-fn colored_line(stamp: &str, line: &str, color: ConsoleColor) -> String {
-    let (stamp, text) = line.split_at(stamp.len());
-    let bold = match color {
-        ConsoleColor::Red | ConsoleColor::Yellow | ConsoleColor::White => "1;",
-        _ => "",
-    };
-    format!(
-        "\x1b[{}m{stamp}\x1b[{bold}{}m{text}\x1b[0m",
-        ConsoleColor::DarkGray.ansi_code(),
-        color.ansi_code()
-    )
+/// `12:30:00 INFO  [Server] text`, with continuation lines under the text. The time is dimmed and
+/// the level bold; errors, warnings and headlines are bold as a whole.
+fn screen_line(
+    time: &str,
+    level: Level,
+    source: &str,
+    text: &str,
+    color: ConsoleColor,
+    ansi: bool,
+) -> String {
+    let head = format!("{time} {} [{source}]", level.label());
+    let line = stamped_line(&head, text);
+    if !ansi {
+        return line;
+    }
+    let bold = matches!(
+        color,
+        ConsoleColor::Red | ConsoleColor::Yellow | ConsoleColor::White
+    );
+    [
+        paint(time, ConsoleColor::DarkGray, false),
+        paint(level.label(), level.color(), true),
+        paint(&format!("[{source}]"), ConsoleColor::DarkCyan, false),
+        paint(&line[head.len() + 1..], color, bold),
+    ]
+    .join(" ")
+}
+
+fn paint(text: &str, color: ConsoleColor, bold: bool) -> String {
+    let bold = if bold { "1;" } else { "" };
+    format!("\x1b[{bold}{}m{text}\x1b[0m", color.ansi_code())
 }
 
 const STDIN_QUEUE_CAPACITY: usize = 64;
@@ -485,14 +580,16 @@ mod tests {
     }
 
     #[test]
-    fn colored_lines_dim_the_timestamp() {
+    fn a_screen_line_has_time_level_and_source() {
+        let line =
+            |level, text, color, ansi| screen_line("12:00", level, "Game", text, color, ansi);
         assert_eq!(
-            colored_line("12:00", "12:00 a [b] c", ConsoleColor::Red),
-            "\x1b[90m12:00\x1b[1;91m a [b] c\x1b[0m"
+            line(Level::Error, "a [b] c", ConsoleColor::Red, true),
+            "\x1b[90m12:00\x1b[0m \x1b[1;91mERROR\x1b[0m \x1b[36m[Game]\x1b[0m \x1b[1;91ma [b] c\x1b[0m"
         );
         assert_eq!(
-            colored_line("12:00", "12:00 a", ConsoleColor::Green),
-            "\x1b[90m12:00\x1b[92m a\x1b[0m"
+            line(Level::Info, "a\nb", ConsoleColor::Green, false),
+            "12:00 INFO  [Game] a\n                   b"
         );
     }
 
@@ -504,14 +601,25 @@ mod tests {
         logger.detail("before the file", ConsoleColor::Gray);
         let path = logger.open_file(&dir.join("7777")).unwrap();
         logger.log("<color=red>red</color>", ConsoleColor::Gray);
-        logger.detail("a detail", ConsoleColor::DarkGray);
+        logger.detail("a detail", ConsoleColor::Yellow);
+        logger.entry("Game", Level::Warn, "a warning", ConsoleColor::Yellow);
+        logger.log("an error", ConsoleColor::Red);
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let lines: Vec<&str> = text
             .lines()
             .map(|line| line.split_once("] ").unwrap().1)
             .collect();
-        assert_eq!(lines, ["before the file", "red", "a detail"]);
+        assert_eq!(
+            lines,
+            [
+                "DEBUG [Server] before the file",
+                "INFO  [Server] red",
+                "DEBUG [Server] a detail",
+                "WARN  [Game] a warning",
+                "ERROR [Server] an error"
+            ]
+        );
     }
 
     #[test]
@@ -542,15 +650,25 @@ mod tests {
 
         console.log("a <color=red>b</color>", ConsoleColor::Gray);
         console.logger().log_hidden("hidden", ConsoleColor::Cyan);
+        let warn = |text| {
+            console
+                .logger()
+                .entry("Game", Level::Warn, text, ConsoleColor::Yellow)
+        };
+        warn("careful");
         let mut expected = encode_text("a ", ConsoleColor::Gray);
         expected.extend(encode_text("b", ConsoleColor::Red));
         expected.extend(encode_text("hidden", ConsoleColor::Cyan));
+        expected.extend(encode_text("Game: careful", ConsoleColor::Yellow));
         let mut got = vec![0u8; expected.len()];
         admin.read_exact(&mut got).unwrap();
         assert_eq!(got, expected);
         assert_eq!(
             *seen.lock().unwrap(),
-            [("a <color=red>b</color>".to_owned(), ConsoleColor::Gray)]
+            [
+                ("a <color=red>b</color>".to_owned(), ConsoleColor::Gray),
+                ("Game: careful".to_owned(), ConsoleColor::Yellow)
+            ]
         );
 
         assert_eq!(console.local_admin_lost(), None);

@@ -6,10 +6,10 @@ from pathlib import Path
 TAGS = re.compile(r"ARRIVAL:(enabled|disabled|(?:added|joined):typed:-?\d+:\d+:-?\d+:\d+)(?![\w:])")
 NATIVE_JOIN = re.compile(r"\bplayer (-?\d+) joined on connection (-?\d+) \(net id (\d+)\)")
 NATIVE_DUPLICATE = re.compile(r"\bconnection (-?\d+) asked for a second player\b")
-COST = re.compile(r"SLForge cost ([^/\s]+)/(player_added|player_joined): "
+COST = re.compile(r"SLForge: cost ([^/\s]+)/(player_added|player_joined): "
                   r"calls=(\d+) total_ns=\d+ max_ns=\d+ rejected=(\d+) dropped=(\d+)")
-ANY_COST = re.compile(r"SLForge cost (?:[^/\s]+/[^:\s]+: calls=|attribution is empty or unavailable)")
-ARRIVAL_COST_LINE = re.compile(r"SLForge cost [^/\s]+/(?:player_added|player_joined):")
+ANY_COST = re.compile(r"SLForge: cost (?:[^/\s]+/[^:\s]+: calls=|attribution is empty or unavailable)")
+ARRIVAL_COST_LINE = re.compile(r"SLForge: cost [^/\s]+/(?:player_added|player_joined):")
 GREEN_READY = "SLForge: greenfield startup complete;"
 OWNER = "witness.local.player-arrival"
 ORDER = ["added:typed", "joined:typed"]

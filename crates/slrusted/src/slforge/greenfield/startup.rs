@@ -23,6 +23,21 @@ type Start = unsafe extern "system" fn(
     usize,
 ) -> i32;
 type Get = unsafe extern "system" fn(isize, *mut c_void, usize) -> i32;
+type SetLog = unsafe extern "C" fn(unsafe extern "C" fn(*const u8, i32), i32);
+
+/// One UTF-8 line that the managed side printed, on any thread.
+unsafe extern "C" fn managed_log(text: *const u8, bytes: i32) {
+    let Ok(bytes) = usize::try_from(bytes) else {
+        return;
+    };
+    if text.is_null() {
+        return;
+    }
+    // SAFETY: the managed writer pins `bytes` bytes for the duration of the call.
+    let text = unsafe { std::slice::from_raw_parts(text, bytes) };
+    crate::log_managed(String::from_utf8_lossy(text).trim_end());
+}
+
 type SetCost = unsafe extern "system" fn(isize, usize, CostSinkFn) -> i32;
 type Stop = unsafe extern "system" fn(isize) -> i32;
 type ChangePlugin = unsafe extern "system" fn(isize, *const u8, usize) -> i32;
@@ -142,6 +157,13 @@ impl ManagedRuntime {
         let set_cost = loader
             .get_function_with_unmanaged_callers_only::<SetCost>(name, pdcstr!("SetGameCostSink"))
             .map_err(|error| format!("SetGameCostSink: {error}"))?;
+        // An older host prints to the console by itself.
+        if let Ok(set_log) =
+            loader.get_function_with_unmanaged_callers_only::<SetLog>(name, pdcstr!("SetServerLog"))
+        {
+            let on_screen = crate::LOGGER.get().is_some_and(|log| log.on_screen());
+            unsafe { set_log(managed_log, i32::from(!on_screen)) };
+        }
         let owner_work = match (
             loader.get_function_with_unmanaged_callers_only::<PollOwnerWork>(
                 name,
@@ -1113,7 +1135,7 @@ impl ManagedRuntime {
             self.events.set_poll_failed(error.is_some());
             if let Some(code) = error {
                 crate::log(format!(
-                    "SLForge: event interest refresh failed ({code}); retrying next gameplay tick"
+                    "event interest refresh failed ({code}); retrying next gameplay tick"
                 ));
             }
             self.last_flush_error = error;
@@ -1140,9 +1162,7 @@ impl ManagedRuntime {
         let failed = !matches!(&result, Ok(0)) || !matches!(pending, 0 | 1);
         let previous_failure = control.poll_failed.replace(failed);
         if failed && !previous_failure {
-            crate::log(format!(
-                "SLForge: Greenfield owner-work poll refused: {result:?}"
-            ));
+            crate::log(format!("Greenfield owner-work poll refused: {result:?}"));
         }
         !failed && pending == 1
     }

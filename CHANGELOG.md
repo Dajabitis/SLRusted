@@ -3,6 +3,8 @@
 ## Quieter console · unpublished, 2026-12-23
 
 - A terminal shows only what an operator needs, with a short time and stronger colours. Every line goes to `ServerLogs/<port>/Console <start>.txt`; LocalAdmin and a redirected stdout still get all of them.
+- Every line has a level after the time, `INFO`, `WARN`, `ERROR` or `DEBUG` (file only), and the part of the server it comes from: `[Server]`, `[MapEditor]`, `[SLForge]`, or a plugin's own name. The name follows from the code that logs, so messages no longer carry one by hand. Crates log with the `log` macros.
+- What C# plugins print goes through the same log and into its file.
 - The server says how long it took to start.
 - `./slrusted.rs` (rust-script) builds and starts the server: `build`, `build-run` and `run`, with `--release` or `--debug`.
 

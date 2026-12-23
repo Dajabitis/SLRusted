@@ -2500,6 +2500,7 @@ version = "0.1.0-alpha.5"
 dependencies = [
  "base64",
  "chrono",
+ "log",
  "mirror-proto",
  "rand 0.8.8",
  "regex",
@@ -2679,6 +2680,7 @@ version = "0.1.0-alpha.5"
 dependencies = [
  "chrono",
  "litenet",
+ "log",
  "mirror-proto",
  "netcorehost",
  "rand 0.8.8",

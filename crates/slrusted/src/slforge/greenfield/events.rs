@@ -93,7 +93,7 @@ pub(super) unsafe fn subscribe_notification<E: Send + 'static>(
                 event,
             )
         } {
-            crate::log(format!("SLForge greenfield {name}: {error}"));
+            crate::log(format!("greenfield {name}: {error}"));
         }
     })
     .map_err(|error| error.to_string())
@@ -1428,8 +1428,8 @@ pub(super) unsafe fn subscribe_healed(
             });
             match result {
                 Ok(0) => {}
-                Ok(status) => crate::log(format!("SLForge PlayerHealed callback failed: {status}")),
-                Err(error) => crate::log(format!("SLForge PlayerHealed admission failed: {error}")),
+                Ok(status) => crate::log(format!("PlayerHealed callback failed: {status}")),
+                Err(error) => crate::log(format!("PlayerHealed admission failed: {error}")),
             }
         })
         .map_err(|error| error.to_string())?;

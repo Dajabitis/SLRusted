@@ -140,7 +140,7 @@ pub(super) unsafe fn subscribe(
             let result =
                 status.and_then(|status| accept(event, status, proposal).map_err(str::to_owned));
             if let Err(error) = result {
-                crate::log(format!("SLForge greenfield BeforeDamage: {error}"));
+                crate::log(format!("greenfield BeforeDamage: {error}"));
             }
         })
         .map_err(|why| why.to_string())?;

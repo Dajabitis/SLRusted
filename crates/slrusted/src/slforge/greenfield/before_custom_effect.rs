@@ -98,7 +98,7 @@ pub(super) unsafe fn subscribe(
                 && proposal.heal_per_sec.is_finite();
             if !valid {
                 crate::log(
-                    "SLForge greenfield BeforeCustomEffectApplied: invalid managed response",
+                    "greenfield BeforeCustomEffectApplied: invalid managed response",
                 );
                 return;
             }

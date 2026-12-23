@@ -204,7 +204,7 @@ impl Session {
                     self.phones.push(phone);
                 }
             }
-            None => eprintln!(
+            None => log::warn!(
                 "Landline phone at net id {net_id} has no usable settings: re-run tools/asset-extract identities"
             ),
         }

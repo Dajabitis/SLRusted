@@ -122,12 +122,12 @@ impl MapEditor {
             Ok((config, problems)) => {
                 editor.config = config;
                 let problems = problems.into_iter();
-                let messages = problems.map(|p| format!("map editor: config.yml: {p}"));
+                let messages = problems.map(|p| format!("config.yml: {p}"));
                 editor.messages.extend(messages);
             }
             Err(e) => editor
                 .messages
-                .push(format!("map editor: {}: {e}", library.root.display())),
+                .push(format!("{}: {e}", library.root.display())),
         }
         editor.library = library;
         editor
@@ -623,7 +623,7 @@ impl MapEditor {
             } else {
                 self.load(&name).unwrap_or_else(|e| e)
             };
-            self.messages.push(format!("map editor: {message}"));
+            self.messages.push(message);
         }
     }
 
@@ -653,7 +653,7 @@ impl MapEditor {
         if self.spawner.nothing_queued() {
             for (reason, count) in std::mem::take(&mut self.failures) {
                 self.messages
-                    .push(format!("map editor: {count} objects not spawned: {reason}"));
+                    .push(format!("{count} objects not spawned: {reason}"));
             }
         }
         std::mem::take(&mut self.messages)
@@ -714,11 +714,11 @@ impl MapEditor {
                     .collect();
                 if names.is_empty() {
                     self.messages
-                        .push(format!("map editor: no map matches \"{pattern}\""));
+                        .push(format!("no map matches \"{pattern}\""));
                 }
                 for name in names {
                     let message = self.load(&name).unwrap_or_else(|e| e);
-                    self.messages.push(format!("map editor: {message}"));
+                    self.messages.push(message);
                 }
             }
             "unload" | "unl" => {
@@ -735,7 +735,7 @@ impl MapEditor {
             }
             _ => self
                 .messages
-                .push(format!("map editor: unknown action \"{step}\"")),
+                .push(format!("unknown action \"{step}\"")),
         }
     }
 }

@@ -1233,7 +1233,7 @@ fn begin_service_request(
                 return Err(());
             }
             crate::log(
-                "SLForge: dropping abandoned pending service response after repeated mismatched retries",
+                "dropping abandoned pending service response after repeated mismatched retries",
             );
         }
         ctx.pending = None;
@@ -1534,7 +1534,7 @@ unsafe fn drain_service_events(
     let events = ctx.app.drain_events();
     let dropped = ctx.app.take_dropped_events();
     if dropped != 0 {
-        crate::log(format!("SLForge dropped {dropped} service events"));
+        crate::log(format!("dropped {dropped} service events"));
     }
     let mut out = abi::Writer::default();
     out.u32(events.len() as u32);
@@ -1601,7 +1601,7 @@ impl Runtime {
             return None;
         }
         if !claim_runtime() {
-            crate::log("SLForge disabled: a runtime is already active");
+            crate::log("disabled: a runtime is already active");
             return None;
         }
         let service_ctx = Rc::new(RefCell::new(ServiceContext {
@@ -1630,7 +1630,7 @@ impl Runtime {
             match result {
                 Ok(linked) => runtime.linked = Some(linked),
                 Err(error) => {
-                    crate::log(format!("SLForge disabled: {error}"));
+                    crate::log(format!("disabled: {error}"));
                     return None;
                 }
             }
@@ -1639,7 +1639,7 @@ impl Runtime {
         if settings.mode != Mode::RustOnly
             && let Err(error) = runtime.start_managed(settings, scopes, server, service_ctx)
         {
-            crate::log(format!("SLForge disabled: {error}"));
+            crate::log(format!("disabled: {error}"));
             runtime.shutdown_with_bus(server.plugin_events());
             return None;
         }
@@ -1685,7 +1685,7 @@ impl Runtime {
             let live = self.greenfield.insert(owner);
             live.start(game, service, scopes, server.plugin_events())?;
             crate::log(format!(
-                "SLForge: greenfield startup complete; managed routes: {}",
+                "greenfield startup complete; managed routes: {}",
                 live.routes_label()
             ));
             Ok(())
@@ -1722,7 +1722,7 @@ impl Runtime {
         ))]
         if let Some(owner) = self.greenfield.as_mut() {
             if let Err(error) = owner.callback_view().ensure_idle() {
-                crate::log(format!("SLForge Greenfield shutdown incomplete: {error}"));
+                crate::log(format!("Greenfield shutdown incomplete: {error}"));
                 return;
             }
             owner.close_event_admission(Some(server.plugin_events()));
@@ -1743,11 +1743,11 @@ impl Runtime {
             );
             match result {
                 Ok(_) => {
-                    crate::log("SLForge: Greenfield shutdown acknowledged");
+                    crate::log("Greenfield shutdown acknowledged");
                     self.greenfield = None;
                 }
                 Err(error) => {
-                    crate::log(format!("SLForge Greenfield shutdown incomplete: {error}"));
+                    crate::log(format!("Greenfield shutdown incomplete: {error}"));
                     return;
                 }
             }
@@ -1783,12 +1783,12 @@ impl Runtime {
         ))]
         if let Some(owner) = self.greenfield.as_mut() {
             match owner.stop(bus.as_deref_mut()) {
-                Ok(true) => crate::log("SLForge: greenfield shutdown acknowledged"),
+                Ok(true) => crate::log("greenfield shutdown acknowledged"),
                 Ok(false) => {
-                    crate::log("SLForge: greenfield startup did not leave a managed owner")
+                    crate::log("greenfield startup did not leave a managed owner")
                 }
                 Err(error) => {
-                    crate::log(format!("SLForge greenfield shutdown incomplete: {error}"));
+                    crate::log(format!("greenfield shutdown incomplete: {error}"));
                     return;
                 }
             }
@@ -1894,13 +1894,13 @@ impl Runtime {
                             DEFERRED_DRAINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if deferred.is_multiple_of(1200) {
                             crate::log(
-                                "SLForge: Greenfield owner queue deferred; game state not published",
+                                "Greenfield owner queue deferred; game state not published",
                             );
                         }
                         return;
                     }
                     if let Err(error) = owner.drain_owner_work() {
-                        crate::log(format!("SLForge: {error}"));
+                        crate::log(error);
                     }
                 },
             );
@@ -1912,11 +1912,11 @@ impl Runtime {
     fn report_costs(&self) {
         let costs = self.take_cost_snapshot();
         if costs.is_empty() {
-            crate::log("SLForge cost attribution is empty or unavailable");
+            crate::log("cost attribution is empty or unavailable");
         }
         for sample in costs {
             crate::log(format!(
-                "SLForge cost {}/{}: calls={} total_ns={} max_ns={} rejected={} dropped={}",
+                "cost {}/{}: calls={} total_ns={} max_ns={} rejected={} dropped={}",
                 sample.plugin_id,
                 sample.operation,
                 sample.calls,
@@ -1937,7 +1937,7 @@ impl Runtime {
             return false;
         }
         if self.shutdown {
-            crate::log("SLForge: runtime is shut down");
+            crate::log("runtime is shut down");
             return true;
         }
         let subcommand = words.next().map(str::to_ascii_lowercase);
@@ -1949,7 +1949,7 @@ impl Runtime {
         if let Some(owner) = &self.greenfield {
             match (subcommand.as_deref(), words.next(), words.next()) {
                 (Some("status"), None, None) => crate::log(format!(
-                    "SLForge: greenfield managed routes: {}",
+                    "greenfield managed routes: {}",
                     owner.routes_label()
                 )),
                 (Some("costs"), None, None) => self.report_costs(),
@@ -1967,16 +1967,16 @@ impl Runtime {
             match (subcommand.as_deref(), words.next()) {
                 (Some("list" | "status"), None) => match ctx.try_borrow_mut() {
                     Ok(mut services) => match linked.report(&mut services.app) {
-                        Ok(report) => crate::log(format!("SLForge: {report}")),
-                        Err(error) => crate::log(format!("SLForge: {}", error.message)),
+                        Ok(report) => crate::log(report),
+                        Err(error) => crate::log(&error.message),
                     },
-                    Err(_) => crate::log("SLForge: service registry is busy"),
+                    Err(_) => crate::log("service registry is busy"),
                 },
-                _ => crate::log("SLForge Rust-only mode: use slforge status or slforge list"),
+                _ => crate::log("Rust-only mode: use slforge status or slforge list"),
             }
             return true;
         }
-        crate::log("SLForge: runtime is unavailable");
+        crate::log("runtime is unavailable");
         true
     }
 
@@ -2011,7 +2011,7 @@ impl Runtime {
             && let Ok(mut game_api) = game_api.try_borrow_mut()
             && let Err(()) = game_api.clear()
         {
-            crate::log("SLForge: failed to unpublish game API after command; phase may be stuck");
+            crate::log("failed to unpublish game API after command; phase may be stuck");
         }
         match result {
             Ok(value) => value,
@@ -2060,11 +2060,11 @@ impl Runtime {
                             LocalPluginChange::Unload => "retired",
                             LocalPluginChange::Reload => "reloaded",
                         };
-                        crate::log(format!("SLForge: Greenfield plugin '{id}' {action}"));
+                        crate::log(format!("Greenfield plugin '{id}' {action}"));
                         Ok(())
                     });
                     if let Err(error) = result {
-                        crate::log(format!("SLForge: {error}"));
+                        crate::log(error);
                     }
                     // This flag means consumed by the trusted local console, not success.
                     return true;
@@ -2086,9 +2086,9 @@ impl Runtime {
                 ))]
                 if is_drain && let Some(owner) = &self.greenfield {
                     if !published {
-                        crate::log("SLForge: drain deferred without scoped game state");
+                        crate::log("drain deferred without scoped game state");
                     } else if let Err(error) = owner.drain_owner_work() {
-                        crate::log(format!("SLForge: {error}"));
+                        crate::log(error);
                     }
                     return true;
                 }
@@ -2100,7 +2100,7 @@ impl Runtime {
                     let skipped = DRAIN_SKIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if skipped.is_multiple_of(1200) {
                         crate::log(
-                            "SLForge drain running without published game state (publication failed or borrowed)",
+                            "drain running without published game state (publication failed or borrowed)",
                         );
                     }
                 }
@@ -2114,7 +2114,7 @@ impl Runtime {
                 Ok(mut api) => {
                     api.handles.players.remove(&(conn as u32));
                 }
-                Err(_) => eprintln!("SLForge: player-added note skipped (context borrowed)"),
+                Err(_) => eprintln!("player-added note skipped (context borrowed)"),
             }
         }
     }
@@ -2124,7 +2124,7 @@ impl Runtime {
                 Ok(mut game_api) => {
                     game_api.handles.players.remove(&(conn as u32));
                 }
-                Err(_) => eprintln!("SLForge: player-removed note skipped (context borrowed)"),
+                Err(_) => eprintln!("player-removed note skipped (context borrowed)"),
             }
         }
     }
@@ -2143,7 +2143,7 @@ impl Drop for Runtime {
                 // A failed terminal Drop cannot retry. Keep this single claimant and its native
                 // callbacks alive until process exit instead of guessing that managed code stopped.
                 crate::log(
-                    "SLForge: greenfield shutdown unconfirmed; no further runtime may start in this process",
+                    "greenfield shutdown unconfirmed; no further runtime may start in this process",
                 );
                 std::mem::forget(pending);
                 self.retire_linked(None);
@@ -2152,7 +2152,7 @@ impl Drop for Runtime {
             // The managed host refused to stop twice. Force-release the claim so a
             // leaked manager cannot brick every later start until process restart;
             // retire tokens so no stale callback can reach game state afterwards.
-            crate::log("SLForge: managed host refused shutdown; force-releasing runtime claim");
+            crate::log("managed host refused shutdown; force-releasing runtime claim");
             invalidate_tokens();
             self.retire_linked(None);
             self.service_ctx = None;
@@ -2225,8 +2225,8 @@ fn report_plugin_roster(result: Result<String, String>) {
     match result {
         Ok(roster) => roster
             .lines()
-            .for_each(|line| crate::log(format!("SLForge: {line}"))),
-        Err(error) => crate::log(format!("SLForge: {error}")),
+            .for_each(|line| crate::log(line)),
+        Err(error) => crate::log(error),
     }
 }
 

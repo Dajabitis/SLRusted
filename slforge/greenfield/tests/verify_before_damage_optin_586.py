@@ -117,7 +117,7 @@ def run_arm(root, name, exe, host, nethost, data, probe):
                  "managed_calls": calls, "health_removed_before_stop": damage,
                  "health_removed_after_stop": 10.0, "native_after_stop": [10.0, False]},
          f"{name}: unexpected exact semantics")
-    need((raw + "\n" + errs).count("SLForge greenfield BeforeDamage: invalid managed before-damage response") == faults,
+    need((raw + "\n" + errs).count("SLForge: greenfield BeforeDamage: invalid managed before-damage response") == faults,
          f"{name}: invalid-reply diagnostic/cardinality mismatch")
     need(raw.count("SLForge: started: 1 active, 0 refused.") == 1 and
          raw.count("greenfield shutdown acknowledged") == 1,

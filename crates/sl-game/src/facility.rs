@@ -147,7 +147,7 @@ impl FacilityObjects {
             if let Some(log) = AudioLog::new(template, component, position, rotation) {
                 self.audio_logs.insert(id, log);
             } else {
-                eprintln!(
+                log::warn!(
                     "AudioLog {id} disabled: missing or invalid clip timing/collider; regenerate PB1 identities.json"
                 );
             }

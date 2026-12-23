@@ -18,7 +18,7 @@ BEFORE_SELECTOR = (
     "slforge::tests::public_api::before_custom_effect_boot::"
     "installed_before_custom_effect_applied_preserves_real_commit"
 )
-FAULT_MESSAGE = "SLForge greenfield BeforeCustomEffectApplied: invalid managed response"
+FAULT_MESSAGE = "SLForge: greenfield BeforeCustomEffectApplied: invalid managed response"
 
 
 def need(condition, reason):

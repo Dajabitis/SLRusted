@@ -364,7 +364,7 @@ fn installed_round_post_events_keep_successful_rebuild_order() {
         let costs: Vec<_> = native
             .lines()
             .filter(|line| {
-                line.contains("SLForge cost witness.local.round-post/round_restart_requested:")
+                line.contains("SLForge: cost witness.local.round-post/round_restart_requested:")
             })
             .collect();
         assert_eq!(costs.len(), usize::from(request_delivers), "{native}");
@@ -425,7 +425,7 @@ fn assert_round_post_costs(native: &str, restart_subscribed: bool) {
         ("round_ended", 1),
         ("round_restarted", usize::from(restart_subscribed)),
     ] {
-        let prefix = format!("SLForge cost witness.local.round-post/{operation}:");
+        let prefix = format!("SLForge: cost witness.local.round-post/{operation}:");
         let costs: Vec<_> = native
             .lines()
             .filter_map(|line| line.split_once(prefix.as_str()).map(|(_, cost)| cost))
@@ -669,7 +669,7 @@ fn exercise_round_reloads(
         stdin.flush().unwrap();
         wait_for_rows(
             server_log,
-            &format!("SLForge cost witness.local.round-post/{operation}:"),
+            &format!("SLForge: cost witness.local.round-post/{operation}:"),
             1,
         );
     }

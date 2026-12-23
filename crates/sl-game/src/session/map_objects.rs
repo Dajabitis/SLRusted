@@ -394,7 +394,7 @@ impl Session {
                     .teslas
                     .add_from_template(net_id, &template, pose.position)
                 {
-                    eprintln!("map editor: tesla gate {net_id}: {e}");
+                    log::warn!("tesla gate {net_id}: {e}");
                 }
             }
             Kind::Generator => {
@@ -406,7 +406,7 @@ impl Session {
                     .generators
                     .add(net_id, &scaled, pose.position, pose.rotation, now)
                 {
-                    eprintln!("map editor: generator {net_id} is incomplete in identities.json");
+                    log::warn!("generator {net_id} is incomplete in identities.json");
                 }
             }
             // Its contents need more than a pose: see `settle_map_locker`.
@@ -417,7 +417,7 @@ impl Session {
                         .workstations
                         .add(net_id, &scaled(), pose.position, pose.rotation)
                 {
-                    eprintln!("map editor: workstation {net_id} is incomplete in identities.json");
+                    log::warn!("workstation {net_id} is incomplete in identities.json");
                 }
             }
         }

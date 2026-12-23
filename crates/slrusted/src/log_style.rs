@@ -2,7 +2,7 @@
 //! its lines; this follows the same meanings (red for errors, yellow for warnings, dark cyan
 //! for shutdown, cyan for the Central Server) for everything SLRusted prints.
 
-use sl_console::ConsoleColor;
+use sl_console::{ConsoleColor, Level, SERVER};
 
 /// Something is broken or was lost.
 const ERRORS: &[&str] = &[
@@ -83,8 +83,6 @@ const FILE_ONLY: &[&str] = &[
     "preauthenticated ",
     "rapier",
     "round restart removed ",
-    "slforge cost ",
-    "slforge: greenfield managed routes",
     "spawned ",
     "translations loaded from ",
     "world data extracted ",
@@ -119,8 +117,90 @@ pub fn is_detail(text: &str) -> bool {
         return !left && !rest.contains("malformed") && !rest.contains("invalid ");
     }
     FILE_ONLY.iter().any(|start| lower.starts_with(start))
+        || lower.contains(" shared mesh variants, ")
         || lower.starts_with(|c: char| c.is_ascii_digit())
             && FILE_ONLY_COUNTS.iter().any(|end| lower.ends_with(end))
+}
+
+/// The part of the server that a source file of this crate belongs to.
+pub fn file_source(file: &str) -> &'static str {
+    let file = file.replace('\\', "/");
+    let path = file
+        .rsplit_once("slrusted/src/")
+        .map_or("", |(_, path)| path);
+    match path {
+        "central_listing.rs" => "Central",
+        "monitor_telemetry.rs" => "Monitor",
+        "tick_runtime.rs" => "Runtime",
+        _ if path.starts_with("slforge") => "SLForge",
+        _ => SERVER,
+    }
+}
+
+/// The part of the server that a `log` record comes from, by its module. `None` for libraries.
+fn module_source(module: &str) -> Option<&'static str> {
+    let (name, path) = module.split_once("::").unwrap_or((module, ""));
+    Some(match name {
+        "slrusted" if path.starts_with("slforge") => "SLForge",
+        "slrusted" => SERVER,
+        "slforge_host" | "slforge_modules" => "SLForge",
+        "sl_map_editor" => "MapEditor",
+        "sl_game" if path.starts_with("session::map_") => "MapEditor",
+        "sl_game" => "Game",
+        "sl_physics" => "Physics",
+        "sl_net" | "litenet" | "mirror_proto" => "Network",
+        "sl_auth" => "Auth",
+        "sl_admin" => "Admin",
+        "sl_config" => "Config",
+        "sl_world" => "World",
+        _ => return None,
+    })
+}
+
+/// The source, level and text of a line from a C# plugin or its host: `[SLForge:<plugin>] INFO:
+/// text` from a plugin's `Log`, `SLForge: text` from the host, and anything a plugin prints.
+pub fn managed_line(line: &str) -> (&str, Level, &str) {
+    let logged = line.strip_prefix("[SLForge").and_then(|rest| {
+        let (plugin, rest) = rest.split_once("] ")?;
+        let (level, text) = rest.split_once(": ")?;
+        let level = match level {
+            "DEBUG" => Level::Debug,
+            "INFO" => Level::Info,
+            "WARN" => Level::Warn,
+            "ERROR" => Level::Error,
+            _ => return None,
+        };
+        let plugin = plugin.strip_prefix(':').filter(|id| !id.is_empty());
+        Some((plugin.unwrap_or("SLForge"), level, text))
+    });
+    logged.unwrap_or_else(|| {
+        let text = line.strip_prefix("SLForge: ").unwrap_or(line);
+        ("SLForge", Level::of(default_color(text)), text)
+    })
+}
+
+/// Takes what the other crates log with the `log` macros.
+pub struct CrateLogs;
+
+impl log::Log for CrateLogs {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        module_source(metadata.target()).is_some()
+    }
+
+    fn log(&self, record: &log::Record) {
+        let Some(source) = module_source(record.target()) else {
+            return;
+        };
+        let (level, color) = match record.level() {
+            log::Level::Error => (Level::Error, ConsoleColor::Red),
+            log::Level::Warn => (Level::Warn, ConsoleColor::Yellow),
+            log::Level::Info => (Level::Info, ConsoleColor::Gray),
+            log::Level::Debug | log::Level::Trace => (Level::Debug, ConsoleColor::DarkGray),
+        };
+        crate::log_entry(source, level, &record.args().to_string(), color);
+    }
+
+    fn flush(&self) {}
 }
 
 /// How long the server took to start, for people: "1 s 234 ms".
@@ -143,7 +223,7 @@ pub fn default_color(text: &str) -> ConsoleColor {
     if lower.starts_with("rejected connection") && lower.ends_with("(reason 13)") {
         return ConsoleColor::DarkGray;
     }
-    if starts(READY) {
+    if starts(READY) || lower.ends_with(", 0 refused.") {
         return ConsoleColor::Green;
     }
     // Missing extracted data quotes the I/O error but only turns one feature off.
@@ -169,9 +249,6 @@ pub fn default_color(text: &str) -> ConsoleColor {
     }
     if lower.contains("central server") {
         return ConsoleColor::Cyan;
-    }
-    if lower.starts_with("slforge") || lower.starts_with("map editor") {
-        return ConsoleColor::Magenta;
     }
     if lower.starts_with("slrusted ") || lower.starts_with("map seed ") {
         return ConsoleColor::White;
@@ -224,8 +301,7 @@ mod tests {
             ("network shutdown failed: timeout", Red),
             ("collision physics build panicked", Red),
             ("config map_seed: 0 (source: slrusted.toml)", DarkGray),
-            ("SLForge disabled: no host", Red),
-            ("map editor: demo map has been loaded! (9 objects)", Magenta),
+            ("disabled: no host", Red),
             ("generated 118 rooms, spawned 597 map objects", Gray),
         ] {
             assert_eq!(default_color(line), color, "{line}");
@@ -250,7 +326,9 @@ mod tests {
             "collision world not loaded: no such file",
             "config_gameplay.txt: invalid value for 'max_players', using the default",
             "SCP-953 terminal physics unavailable: x. Run tools/x.py",
-            "map editor: demo map has been loaded! (9 objects)",
+            "demo map has been loaded! (9 objects)",
+            "greenfield managed routes: 5",
+            "cost witness/round-post: calls=1",
         ] {
             assert!(!is_detail(line), "{line}");
         }
@@ -259,6 +337,7 @@ mod tests {
             "collision world: 13603 colliders, 451694 triangles (468 ms)",
             "974 CASSIE lines",
             "12 keycards, 14 firearms",
+            "12630 map colliders, 775 shared mesh variants, 53 pickup/projectile prototypes, 0 skipped shapes",
             "20 elevator chambers",
             "generated 118 rooms, spawned 597 map objects",
             "preauthenticated 7656@steam from 127.0.0.1:1",
@@ -269,6 +348,52 @@ mod tests {
             "rejected connection from 127.0.0.1:1 (reason 13)",
         ] {
             assert!(is_detail(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn lines_are_named_after_the_code_they_come_from() {
+        for (file, source) in [
+            (
+                "crates/slrusted/src/slforge/greenfield/events.rs",
+                "SLForge",
+            ),
+            ("crates\\slrusted\\src\\slforge.rs", "SLForge"),
+            ("crates/slrusted/src/central_listing.rs", "Central"),
+            ("crates/slrusted/src/main.rs", "Server"),
+        ] {
+            assert_eq!(file_source(file), source, "{file}");
+        }
+        assert_eq!(file_source(file!()), "Server");
+        for (module, source) in [
+            ("sl_game::session::map_objects::lockers", Some("MapEditor")),
+            ("sl_game::elevators", Some("Game")),
+            ("sl_map_editor::editor", Some("MapEditor")),
+            ("rustls::client", None),
+        ] {
+            assert_eq!(module_source(module), source, "{module}");
+        }
+    }
+
+    #[test]
+    fn plugin_lines_keep_their_plugin_and_level() {
+        for (line, expected) in [
+            (
+                "[SLForge:AdminTools] INFO: enabled",
+                ("AdminTools", Level::Info, "enabled"),
+            ),
+            ("[SLForge] WARN: a: b", ("SLForge", Level::Warn, "a: b")),
+            (
+                "SLForge: started: 2 active, 0 refused.",
+                ("SLForge", Level::Info, "started: 2 active, 0 refused."),
+            ),
+            (
+                "SLForge: start failed: x",
+                ("SLForge", Level::Error, "start failed: x"),
+            ),
+            ("[SLForge:x", ("SLForge", Level::Info, "[SLForge:x")),
+        ] {
+            assert_eq!(managed_line(line), expected, "{line}");
         }
     }
 

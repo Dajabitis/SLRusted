@@ -1194,7 +1194,7 @@ impl Elevators {
                 (&mut c.gate_b_runtime, &c.data.gate_b_animation)
                 && !animator.bind(profile, physics, c.net_id)
             {
-                eprintln!(
+                log::warn!(
                     "Gate B: unavailable authored collider rig for chamber {}",
                     c.net_id
                 );

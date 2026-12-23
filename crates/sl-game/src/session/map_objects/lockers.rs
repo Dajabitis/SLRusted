@@ -337,7 +337,7 @@ impl Session {
             pose.rotation,
             &instance,
         ) {
-            eprintln!("map editor: locker {id} is incomplete in identities.json");
+            log::warn!("locker {id} is incomplete in identities.json");
         }
     }
 
@@ -405,7 +405,7 @@ impl Session {
                 if let Some(object) = world.get_mut(id)
                     && let Err(e) = self.set_workstation_status(&template, object, 0)
                 {
-                    eprintln!("map editor: workstation {id}: {e}");
+                    log::warn!("workstation {id}: {e}");
                 }
             }
             _ => {}
@@ -480,7 +480,7 @@ impl Session {
             }
             match self.place_pickup(&pickup, world, server, now) {
                 Ok(pickup) => self.lockers.add_content(reference, chamber, pickup),
-                Err(e) => eprintln!("map editor: locker {id}: {e}"),
+                Err(e) => log::warn!("locker {id}: {e}"),
             }
         }
         for chamber in open {

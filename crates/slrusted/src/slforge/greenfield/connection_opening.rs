@@ -110,8 +110,8 @@ pub(super) unsafe fn subscribe(
                     event.cancel();
                 }
             }
-            Ok(_) => crate::log("SLForge greenfield ConnectionOpening: invalid managed response"),
-            Err(error) => crate::log(format!("SLForge greenfield ConnectionOpening: {error}")),
+            Ok(_) => crate::log("greenfield ConnectionOpening: invalid managed response"),
+            Err(error) => crate::log(format!("greenfield ConnectionOpening: {error}")),
         }
     })
     .map_err(|why| why.to_string())

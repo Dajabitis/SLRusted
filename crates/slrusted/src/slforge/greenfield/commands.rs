@@ -113,7 +113,7 @@ pub(super) fn subscribe_command_list(
             };
             match list {
                 Ok(list) => event.commands.extend(list),
-                Err(why) => crate::log(format!("SLForge: no command list from the plugins: {why}")),
+                Err(why) => crate::log(format!("no command list from the plugins: {why}")),
             }
         },
     )

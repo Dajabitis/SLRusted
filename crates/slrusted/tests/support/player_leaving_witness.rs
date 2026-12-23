@@ -144,7 +144,7 @@ fn installed_player_leaving_orders_disconnect_and_round_replacement() {
     client.flush().unwrap();
     wait_record(&native, |s| disconnect_count(s) >= 2, &mut client);
     input(&mut server, "slforge costs");
-    wait_record(&native, |s| s.contains("SLForge cost "), &mut client);
+    wait_record(&native, |s| s.contains("SLForge: cost "), &mut client);
     input(&mut server, "quit");
     assert!(server.0.wait().unwrap().success());
 

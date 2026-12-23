@@ -85,6 +85,21 @@ public static unsafe partial class GameIngress
         }
     }
 
+    /// <summary>Hand every line printed from now on to the server's log.</summary>
+    /// <param name="log">Takes UTF-8 text, on any thread; it stays valid for the whole process.</param>
+    /// <param name="alsoPrint">Non-zero to keep printing the lines as well.</param>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static void SetServerLog(delegate* unmanaged[Cdecl]<byte*, int, void> log, int alsoPrint)
+    {
+        try
+        {
+            if (log == null) return;
+            Console.SetOut(new ServerLogWriter(log, alsoPrint != 0 ? Console.Out : null));
+            Console.SetError(new ServerLogWriter(log, alsoPrint != 0 ? Console.Error : null));
+        }
+        catch (Exception failure) { LogError("server log binding failed", failure); }
+    }
+
     /// <summary>Bind the native owner's bounded cost registry before admitting the first event.</summary>
     /// <remarks>The callback and its separate cost token must remain valid until a successful StopGameHost.</remarks>
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
