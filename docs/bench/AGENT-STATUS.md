@@ -4,7 +4,7 @@ Updated: 2026-12-23 (Stage 4 production integration)
 
 | Agent | Role | Task | Scope | State |
 |---|---|---|---|---|
-| Lead | Architecture, task board, shared config, integration, reports, commit | B-00 | `docs/bench/**`, `benchmarks/README.md`, `benchmarks/configs/**`, `benchmarks/Directory.Build.props` | Baseline done; Stage 4 integration/status docs updated; uncommitted. |
+| Lead | Architecture, task board, shared config, integration, reports, commit | B-00 | `docs/bench/**`, `benchmarks/README.md`, `benchmarks/configs/**`, `benchmarks/Directory.Build.props` | Baseline done; Stage 4 integration/status docs committed in `7f63220e` (local only); Q-B-12 done. |
 | `event-runtime` | Event Benchmarks | B-01 / task-28 | `benchmarks/event/**` | Stopped before delivery; Stage 4 `dx-cli` completed harness + 6-case manifest under task-50. |
 | `contracts-codegen` | Interop Benchmarks | B-02 / task-29 | `benchmarks/interop/**` | Stopped before delivery; Stage 4 `dx-cli` completed harness + 4-case manifest under task-50. |
 | `lifecycle-scheduler` | Scheduler Benchmarks | B-03 / task-30 | `benchmarks/scheduler/**` | Stopped before implementation; Stage 4 `dx-cli` completed harness + 6-case manifest under task-50. |

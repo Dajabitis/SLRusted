@@ -13,10 +13,12 @@ The earlier investigation is preserved in
 | --- | --- |
 | `scenarios.json` | Six fixed scheduler cases. Every case is `NOT RUN` and `NOT COMPARABLE`. |
 | `SLForge.Benchmarks.Scheduler/` | Standalone .NET 8 console harness. No NuGet packages and no benchmark framework. |
-| `SLForge.Benchmarks.Scheduler/Program.cs` | Domain entry point; delegates to the shared NOT RUN harness. |
+| `SLForge.Benchmarks.Scheduler/Program.cs` | Domain entry point; routes the NextGen lane to measurement and the legacy lane to the shared NOT RUN guard. |
+| `SLForge.Benchmarks.Scheduler/SchedulerMeasurement.cs` | Real NextGen scheduler measurement path over public scheduler/clock/generation APIs. |
 | `SLForge.Benchmarks.Scheduler/Targets.cs` | Compile-time identities of the real scheduler production types. |
+| `../../shared/BenchmarkSupport.cs` | Shared invocation validation, canonical digest, sampling protocol and MEASURED envelope writer. |
 
-The shared envelope, canonical inputs digest and NOT RUN guards are documented in
+The shared envelope and canonical inputs digest are documented in
 [`../../docs/bench/REPORTING.md`](../../docs/bench/REPORTING.md).
 
 ## Why every pair is NOT COMPARABLE
@@ -69,25 +71,37 @@ a new case ID; it never edits an existing case.
 
 ## Harness contract
 
-The harness validates the manifest and refuses to emit anything except a NOT RUN envelope:
-wrong suite/domain, a case whose status is not `NOT RUN`, or a case that is not `NOT COMPARABLE`
-is a configuration error (exit code 2). The envelope has `status: NOT RUN`, `samples: []`,
-`notRunReason`, `comparability`, fixed `inputs` and their canonical digest, the environment
-snapshot, and the recorded production type identities. It never invokes the APIs named above.
+`--lane nextgen` is now a real standalone-lane measurement path. For each case it creates a
+fresh public `DeferredScheduler`, fixed `GameClock` and `PluginGeneration`, then runs complete
+fixed-tick scenario cycles. A cycle includes scheduling, the fixed ticks and teardown. The
+manifest's timer/work quantity per cycle (`timerCount`, `queueDepth`) defines the operation unit;
+`measuredOps = 20480` is realized as whole cycles. Warmup is also run in whole cycles (`0` for
+cold; at least one cycle when `warmupOps > 0`). The harness verifies executed-callback,
+cancellation and residual-pending counts against the fixed inputs before writing a `MEASURED`
+envelope with all 9 samples. The file records the scenario's `NOT COMPARABLE` pair status
+separately and omits a pair comparability marker; it must not be used as a legacy/NextGen
+comparison.
 
-Future command (queued; not executed in this checkpoint):
+`--lane legacy` still delegates to the shared `NotRunHarness` and emits `NOT RUN` with empty
+samples. There is no public fixed-clock legacy drain boundary. Invalid suite/domain, unknown
+case, missing lane or missing fixed inputs are configuration errors (exit code 2). The manifest
+itself remains `NOT RUN` / `NOT COMPARABLE`; a harness run does not mark a comparison.
+
+Commands (queued; not executed in this checkpoint):
 
 ```powershell
 dotnet build benchmarks/scheduler/SLForge.Benchmarks.Scheduler/SLForge.Benchmarks.Scheduler.csproj -c Release
-dotnet run --project benchmarks/scheduler/SLForge.Benchmarks.Scheduler/SLForge.Benchmarks.Scheduler.csproj -c Release --no-build -- --lane nextgen --phase cold --case scheduler-one-shot-timers --config benchmarks/scheduler/scenarios.json --out <private-dir>/<name>.json
+dotnet run --project benchmarks/scheduler/SLForge.Benchmarks.Scheduler/SLForge.Benchmarks.Scheduler.csproj -c Release --no-build -- --lane nextgen --phase cold --case scheduler-one-shot-timers --config benchmarks/scheduler/scenarios.json --out <private-dir>/scheduler/nextgen-cold.json
+dotnet run --project benchmarks/scheduler/SLForge.Benchmarks.Scheduler/SLForge.Benchmarks.Scheduler.csproj -c Release --no-build -- --lane legacy --phase cold --case scheduler-one-shot-timers --config benchmarks/scheduler/scenarios.json --out <private-dir>/scheduler/legacy-cold.json
 ```
 
 No such build or run was performed. Scheduler cases stay `NOT RUN` until an authorized heavy
-slot and a public legacy fixed-clock boundary are accepted.
+slot; a public legacy fixed-clock boundary is still required before any pair can be comparable.
 
 ## Limitations
 
-- The harness is **not compiled or runtime-tested**; it is statically checked only.
-- The NextGen lane is public and could be measured in isolation later, but no isolated number
-  may be presented as a comparison.
+- The harness source is **not compiled or runtime-tested** yet; it is statically checked only.
+- Scheduler warmup is quantized to whole scenario cycles; cold phase has zero warmup.
+- Only the NextGen lane has a real measurement path. No isolated NextGen number may be
+  presented as a comparison.
 - This verdict is limited to the current public surface on this branch.

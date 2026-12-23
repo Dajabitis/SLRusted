@@ -21,7 +21,7 @@ This file schedules work; it does not claim any heavy job ran.
 | Q-B-09 | Execute cold and warm matrices for legacy/NextGen on identical inputs. | **QUEUED / NOT RUN** — heavy; blocked by NOT COMPARABLE pairs. |
 | Q-B-10 | Validate raw results, compute reports and check regressions against a recorded baseline. | **QUEUED / NOT RUN** — needs measured data. |
 | Q-B-11 | Independent review of actual run artifacts and environment equivalence. | **QUEUED / NOT RUN** — needs Q-B-09/Q-B-10. |
-| Q-B-12 | Local commit on `feature/slforge-bench`; no push/merge/release. | **NOT DONE** — Stage 4 forbade a commit; changes remain uncommitted. |
+| Q-B-12 | Local commit on `feature/slforge-bench`; no push/merge/release. | **DONE** — local commit `7f63220e`; no push, merge or release. Subsequent local commits remain local-only. |
 
 ## Explicit priority marker
 

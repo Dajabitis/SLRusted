@@ -104,10 +104,13 @@ The output is one JSON object with at least:
 
 The `inputsDigest` is the SHA-256 of the canonical JSON of `inputs` (object keys
 sorted ascending ordinal, no insignificant whitespace, UTF-8); the shared
-`benchmarks/shared/NotRunHarness.cs`, the lifecycle harness and
-`benchmarks/reporting/bench_report.py` implement the same algorithm. The event,
-interop and scheduler harnesses link the shared NOT RUN writer and only record
-real production type identities; they never invoke the code under measurement.
+`benchmarks/shared/NotRunHarness.cs`, `benchmarks/shared/BenchmarkSupport.cs`, the
+lifecycle harness and `benchmarks/reporting/bench_report.py` implement the same
+algorithm. The event, interop and scheduler harnesses link both shared files:
+supported standalone lanes invoke the real public production boundary and write a
+MEASURED envelope after sampling; unsupported lanes use the shared NOT RUN writer
+and record production type identities only. The lifecycle harness has no supported
+measurement boundary and never invokes the production APIs named in its manifest.
 
 Timing uses `Stopwatch.GetTimestamp`. No logging, file I/O, JSON serialization
 or console output occurs inside a timed region. Warmup output is not recorded
@@ -127,7 +130,7 @@ configuration.
 - `benchmarks/configs/` — shared defaults and future environment locks.
 - `benchmarks/event/`, `benchmarks/interop/`, `benchmarks/scheduler/`,
   `benchmarks/lifecycle/` — domain manifests, harness projects and domain notes.
-- `benchmarks/shared/` — shared C# NOT RUN envelope/guard writer.
+- `benchmarks/shared/` — shared C# measurement protocol/MEASURED writer and NOT RUN guard.
 - `benchmarks/reporting/` — machine-readable schema, validator, percentile and
   regression tooling with synthetic-only unit tests.
 - `benchmarks/README.md` — build/run instructions for a future open slot.

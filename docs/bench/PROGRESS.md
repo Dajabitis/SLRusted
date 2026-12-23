@@ -14,13 +14,17 @@ Updated: 2026-12-23 (Stage 4 production integration)
   interop ingress and NextGen lifecycle gap have no reviewed public paired boundary.
 - **No .NET/Cargo build, benchmark test, benchmark run, load test, server or game was started.**
   Every scenario is **NOT RUN**; no performance number exists.
+- Task-63 static harness work adds real standalone-lane measurement paths for the NextGen event
+  lane, the NextGen scheduler lane and the legacy ABI marshalling/serialization cases. These paths
+  are **not built or run**; legacy event/scheduler lanes, host interop ingress/service and the
+  lifecycle harness still have no supported public boundary and remain **NOT RUN**.
 - Stage 4 is **static-only**; the heavy slot was released to Sem and was not used here.
 
 ## Roles
 
 | Role | Agent | Task | Scope | State |
 |---|---|---|---|---|
-| Lead | `lead` | B-00 | status docs, shared config | Baseline and integration review; uncommitted. |
+| Lead | `lead` | B-00 | status docs, shared config | Baseline and integration review; committed in `7f63220e` (local only). |
 | Event Benchmarks | `event-runtime` | B-01 / task-28 | `benchmarks/event/**` | Stopped before delivery; Stage 4 `dx-cli` delivered harness + manifest under task-50. |
 | Interop Benchmarks | `contracts-codegen` | B-02 / task-29 | `benchmarks/interop/**` | Stopped before delivery; Stage 4 `dx-cli` delivered harness + manifest under task-50. |
 | Scheduler Benchmarks | `lifecycle-scheduler` | B-03 / task-30 | `benchmarks/scheduler/**` | Stopped before implementation; Stage 4 `dx-cli` delivered harness + manifest under task-50. |
@@ -50,4 +54,4 @@ All benchmark runs are **NOT RUN**.
    pursue them; otherwise record a scope decision that no paired comparison is possible.
 3. Only then request a heavy slot for build (Q-B-08), measurements (Q-B-09) and reporting
    (Q-B-10).
-4. Local commit (Q-B-12) requires explicit Lead authorization; none was given in Stage 4.
+4. Local commit (Q-B-12) is complete as `7f63220e`; later commits remain local-only until the Lead authorizes anything further.

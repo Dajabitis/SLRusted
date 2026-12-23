@@ -31,7 +31,7 @@ benchmark gate. The heavy slot released to Sem is **not** used by this direction
 | B9 | No invented performance numbers; tests, if any, use clearly marked synthetic data. | **PASS (static)** — no numeric benchmark results exist; reporting tests use synthetic fixtures only. |
 | B10 | Independent review PASS; methodology reproducibility and anti-inflation controls checked. | **NOT STARTED** — no independent review yet. |
 | B11 | Heavy builds and load runs not started; queue priorities recorded and heavy gates remain queued. | **PASS** — no benchmark build, test, run, game or server; heavy gates NOT RUN. |
-| B12 | Local commit only; no push/merge/release; status docs and queue final. | **NOT DONE** — Stage 4 explicitly forbids a commit; changes remain uncommitted pending review. |
+| B12 | Local commit only; no push/merge/release; status docs and queue final. | **DONE** — local commit `7f63220e` on `feature/slforge-bench`; no push, merge or release. Subsequent local commits remain local-only. |
 
 ## Static verification performed
 
