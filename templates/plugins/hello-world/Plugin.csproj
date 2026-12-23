@@ -6,7 +6,16 @@
     <RootNamespace>{{ROOT_NAMESPACE}}</RootNamespace>
     <AssemblyName>{{ENTRY_TYPE}}</AssemblyName>
   </PropertyGroup>
+  <!-- Optional analyzer review only; unset by default. -->
+  <PropertyGroup>
+    <SLForgeAnalyzersProject Condition="'$(SLForgeAnalyzersProject)' == ''"></SLForgeAnalyzersProject>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="{{SDK_PROJECT}}" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SLForgeAnalyzersProject)' != ''">
+    <ProjectReference Include="$(SLForgeAnalyzersProject)"
+                      ReferenceOutputAssembly="false"
+                      OutputItemType="Analyzer" />
   </ItemGroup>
 </Project>

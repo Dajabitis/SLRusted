@@ -130,11 +130,12 @@ contract checker runs as the `slforge_analyzer_contract` step. Both outcomes are
 `target/ci/checks.json`. At the time of this audit these steps have not run; the first
 Ubuntu run will be the first Linux execution.
 
-## Opt-in plugin wiring — proposed, templates unchanged
+## Opt-in plugin wiring — templates carry an inert block
 
-Generated plugin templates do **not** reference the analyzer, and adding a hard package
-dependency would break builds until a package feed exists. For a local pre-release review,
-a plugin project can opt in with an inert-by-default local project reference:
+All nine `templates/plugins/*/Plugin.csproj` projects now contain an inert-by-default
+local analyzer reference. The analyzer is **not active by default**: no package feed or
+hard package dependency is required, and when the property is unset the conditional
+ProjectReference is skipped at evaluation. The block is:
 
 ```xml
 <PropertyGroup>
@@ -147,14 +148,26 @@ a plugin project can opt in with an inert-by-default local project reference:
 </ItemGroup>
 ```
 
-Then build with
-`dotnet build -p:SLForgeAnalyzersProject=<path-to-SLForge.Analyzers.csproj>`.
-When the property is unset, no reference is evaluated, so offline and normal generated-plugin
+For a local pre-release review, build a generated plugin with the analyzer project path
+(absolute is clearest; from the repository root in PowerShell):
+
+```powershell
+$analyzer = (Resolve-Path 'slforge/analyzers/SLForge.Analyzers/SLForge.Analyzers.csproj').Path
+dotnet build <generated-plugin-folder> -c Release "-p:SLForgeAnalyzersProject=$analyzer"
+```
+
+`slforge build` does not currently forward arbitrary MSBuild properties, so use direct
+`dotnet build` for this opt-in. When the property is unset, normal and offline generated-plugin
 builds are unchanged. Once the analyzer package is available in a feed, the equivalent
 disabled-by-default opt-in is a `SLForge.Analyzers` `PackageReference` (version `2.0.0`,
-`PrivateAssets="all"`). This wiring was deliberately not applied to
-`templates/plugins/*/Plugin.csproj` in the static pass; the exact design and open decision
-are recorded in `ANALYZER-COVERAGE.md` under the Night-Coordination `Reports/SDK` folder.
+`PrivateAssets="all"`). This template wiring uses only the local project property; no
+`SLForge.Analyzers` feed is assumed. Background is recorded in `ANALYZER-COVERAGE.md` under
+the Night-Coordination `Reports/SDK` folder.
+
+**Verification status:** the inert block is covered by the CLI's static tests; compiler
+diagnostics from a generated plugin remain **NOT RUN**. No `dotnet build` was performed for
+this wiring, and the analyzer's own Q-DX-03 test run did not compile a generated plugin
+through this property.
 
 ## Static contract check — what was run
 
@@ -198,11 +211,12 @@ docs paths, not the branch URL).
 - No code fixes, no published NuGet package and no runtime/game integration. Analyzer
   package metadata exists and the package can be packed locally; it is not installed in a
   running server.
-- **Not wired into generated plugins.** `templates/plugins/*/Plugin.csproj` and `slforge new`
-  output reference only the SDK project; no `SLForge.Analyzers` package/analyzer reference,
-  `AnalysisLevel` or props file is generated. SLFDEV diagnostics currently appear only in
-  this test/CI harness, not when a plugin author builds a generated plugin. See
-  `docs/dx/status/` and the Night-Coordination `ANALYZER-COVERAGE.md` audit.
+- **Opt-in only, not active by default.** The nine templates and `slforge new` output contain
+  the inert `SLForgeAnalyzersProject` block but no `SLForge.Analyzers` package reference,
+  `AnalysisLevel` or props file. Unless the caller passes the property, SLFDEV diagnostics
+  do not appear when building a generated plugin. Compiler diagnostics through this template
+  opt-in are **NOT RUN**. See `docs/dx/status/` and the Night-Coordination
+  `ANALYZER-COVERAGE.md` audit.
 - No interprocedural data-flow analysis and no full threading model. Constructs in the
   per-rule "Limits" sections are intentionally out of scope.
 - The analyzer does not add APIs to the SDK. Custom roles remain PROPOSED and are reported

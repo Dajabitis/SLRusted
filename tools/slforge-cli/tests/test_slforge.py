@@ -20,6 +20,7 @@ import sys
 import tempfile
 import unittest
 import warnings
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -737,6 +738,73 @@ class TemplateRenderingTests(unittest.TestCase):
             self.tmp,
         )
         self.assertEqual(completed.returncode, 1)
+
+
+class ShippedTemplateAnalyzerOptInTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="slforge-cli-analyzers-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def assert_inert_analyzer_opt_in(self, text: str, sdk_include: str):
+        root = ET.fromstring(text)
+        properties = list(root.iter("SLForgeAnalyzersProject"))
+        self.assertEqual(len(properties), 1)
+        self.assertEqual(properties[0].get("Condition"), "'$(SLForgeAnalyzersProject)' == ''")
+        self.assertEqual((properties[0].text or "").strip(), "")
+
+        gated_groups = [
+            group for group in root.findall("ItemGroup")
+            if group.get("Condition") == "'$(SLForgeAnalyzersProject)' != ''"
+        ]
+        self.assertEqual(len(gated_groups), 1)
+        analyzer_refs = gated_groups[0].findall("ProjectReference")
+        self.assertEqual(len(analyzer_refs), 1)
+        analyzer_ref = analyzer_refs[0]
+        self.assertEqual(analyzer_ref.get("Include"), "$(SLForgeAnalyzersProject)")
+        self.assertEqual(analyzer_ref.get("ReferenceOutputAssembly"), "false")
+        self.assertEqual(analyzer_ref.get("OutputItemType"), "Analyzer")
+
+        unconditional_refs = [
+            ref
+            for group in root.findall("ItemGroup")
+            if group.get("Condition") in (None, "")
+            for ref in group.findall("ProjectReference")
+        ]
+        self.assertEqual([ref.get("Include") for ref in unconditional_refs], [sdk_include])
+        self.assertEqual(list(root.iter("PackageReference")), [])
+        self.assertNotIn("SLForge.Analyzers.csproj", text)
+
+    def test_every_shipped_template_declares_inert_analyzer_opt_in(self):
+        template_dirs = sorted(path for path in cli.default_templates_root().iterdir() if path.is_dir())
+        self.assertEqual(len(template_dirs), 9)
+        for template_dir in template_dirs:
+            with self.subTest(template=template_dir.name):
+                csproj = (template_dir / "Plugin.csproj").read_text(encoding="utf-8")
+                self.assert_inert_analyzer_opt_in(csproj, "{{SDK_PROJECT}}")
+
+    def test_generation_keeps_analyzer_opt_in_inactive_by_default(self):
+        template_dirs = sorted(path for path in cli.default_templates_root().iterdir() if path.is_dir())
+        for template_dir in template_dirs:
+            with self.subTest(template=template_dir.name):
+                out = self.tmp / template_dir.name
+                completed, data = run_json(
+                    [
+                        "new",
+                        "analyzers." + template_dir.name,
+                        "--template",
+                        template_dir.name,
+                        "--allow-proposed",
+                        "--out",
+                        str(out),
+                    ],
+                    self.tmp,
+                )
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertNotIn("SLForgeAnalyzersProject", data["values"])
+                csproj = (out / "Plugin.csproj").read_text(encoding="utf-8")
+                self.assert_inert_analyzer_opt_in(csproj, data["values"]["SDK_PROJECT"])
 
 
 class CommandSmokeTests(unittest.TestCase):

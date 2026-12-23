@@ -298,19 +298,43 @@ Coverage:
   binary placeholders, proposed gating, invalid rendered manifest leaves no
   partial output, C# escaping of names, generated project wiring, deterministic
   `new` output, local fixture templates;
+- shipped templates: all nine contain the inert `SLForgeAnalyzersProject` opt-in
+  block; generation leaves the conditional analyzer reference inactive and still
+  emits only the SDK project reference;
 - command smoke: exit codes, JSON/human output, read-only checks, dotnet
   unavailability (`3`), usage errors (`2`), manifest-only and full validation,
   pack→validate round trip, non-PE DLL acceptance.
 
-Current result: **58 tests, 2 skipped** (the two symlink tests skip on Windows
+Current result: **60 tests, 2 skipped** (the two symlink tests skip on Windows
 when the host cannot create symlinks without elevation), all others passing;
 the hardlink test passes on Windows.
 Test fixtures live in `tests/fixtures/templates/` and are not shipped product
-templates. Apart from the `info` smoke test reading the shipped catalog, these
-tests use synthetic directories and the fixture templates; none renders the
-shipped `templates/plugins/*` projects or compiles a generated plugin. Real
-generated-template build and host-load evidence remains a separate runtime gate
-(Q-DX-07), not CLI test coverage.
+templates. Most tests use synthetic directories and fixture templates; the
+`info` smoke test reads the shipped catalog, and the analyzer-opt-in tests read
+all nine shipped `templates/plugins/*/Plugin.csproj` files and generate each
+template into a temporary directory. No test compiles a generated plugin or
+loads an analyzer. Real generated-template build and host-load evidence remains
+a separate runtime gate (Q-DX-07), not CLI test coverage.
+
+## Optional local analyzer review
+
+All nine templates include an inert-by-default `SLForgeAnalyzersProject` opt-in
+block. With the property unset, the conditional analyzer ProjectReference is
+skipped and generated builds are unchanged; no package feed is assumed. To opt
+in, use the local analyzer project path (from the repository root in
+PowerShell):
+
+```powershell
+$analyzer = (Resolve-Path 'slforge/analyzers/SLForge.Analyzers/SLForge.Analyzers.csproj').Path
+dotnet build <generated-plugin-folder> -c Release "-p:SLForgeAnalyzersProject=$analyzer"
+```
+
+`slforge build` does not forward arbitrary MSBuild properties, so this opt-in
+uses direct `dotnet build`. See the [analyzer README](../../slforge/analyzers/README.md).
+
+**Verification status:** the template block is statically tested by this suite;
+compiler diagnostics from a generated plugin are **NOT RUN**, and no `dotnet
+build` was performed for this wiring.
 
 ## Limitations and non-goals
 
