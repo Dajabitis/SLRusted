@@ -33,7 +33,7 @@ public sealed class WorldObserver : Plugin
     public override string Name => "PB2 generated world observer";
     public override string Description => "One passive sample of public LabAPI world registries at MapGenerated.";
     public override string Author => "SLRusted";
-    public override Version Version => new Version(1, 0, 0);
+    public override Version Version => new Version(1, 1, 0);
     public override Version RequiredApiVersion => new Version(2, 0, 0);
 
     public override void Enable()
@@ -59,7 +59,7 @@ public sealed class WorldObserver : Plugin
             return;
         }
         result = Path.Combine(output, "observed-world-" + run.ToString("D") + ".tsv");
-        if (File.Exists(result))
+        if (File.Exists(result) || File.Exists(result + ".rejected"))
         {
             Logger.Error("PB2 world capture refused: result already exists.");
             return;
@@ -82,29 +82,42 @@ public sealed class WorldObserver : Plugin
         {
             var rows = new List<string>();
             var seen = new Dictionary<string, bool>(StringComparer.Ordinal);
-            int rooms = 0, doors = 0, lockers = 0, generators = 0;
+            var rejected = new List<string>();
+            int rooms = 0, doors = 0, lockers = 0, generators = 0, doorOrdinal = 0;
             foreach (Room item in Room.List)
             {
-                Add(rows, seen, "room", item.Name.ToString(), item.GameObject, null);
+                Observe(rejected, "room", rooms, () => Add(rows, seen, "room", item.Name.ToString(), item.GameObject, null));
                 rooms++;
             }
-            if (rooms == 0)
-                throw new InvalidDataException("MapGenerated returned no registered rooms.");
+            if (rooms == 0) rejected.Add("room\t-\tempty_registry");
             foreach (Door item in Door.List)
             {
-                if (item.IsPrefab) continue;
-                Add(rows, seen, "door", item.DoorName.ToString(), item.GameObject, item.Base.netIdentity);
-                doors++;
+                if (!item.IsPrefab)
+                {
+                    Observe(rejected, "door", doorOrdinal, () => Add(rows, seen, "door", item.DoorName.ToString(), item.GameObject, item.Base.netIdentity));
+                    doors++;
+                }
+                doorOrdinal++;
             }
             foreach (Locker item in Locker.List)
             {
-                Add(rows, seen, "locker", item.SpawnableType.ToString(), item.Base.gameObject, item.Base.netIdentity);
+                Observe(rejected, "locker", lockers, () => Add(rows, seen, "locker", item.SpawnableType.ToString(), item.Base.gameObject, item.Base.netIdentity));
                 lockers++;
             }
             foreach (Generator item in Generator.List)
             {
-                Add(rows, seen, "generator", "EmergencyGenerator", item.Base.gameObject, item.Base.netIdentity);
+                Observe(rejected, "generator", generators, () => Add(rows, seen, "generator", "EmergencyGenerator", item.Base.gameObject, item.Base.netIdentity));
                 generators++;
+            }
+            if (rejected.Count != 0)
+            {
+                string detail = String.Format(CultureInfo.InvariantCulture,
+                    "pb2-world-rejected-v1\t{0}\t{1}\t{2}\t{3}\nregistry\tordinal\treason\n", run.ToString("D"),
+                    typeof(WorldObserver).Module.ModuleVersionId.ToString("D"), Profile, rejected.Count);
+                WriteNew(result + ".rejected", detail + String.Join("\n", rejected) + "\n");
+                Logger.Error("PB2 public world capture rejected: " + run.ToString("D") + "; first=" + rejected[0].Replace('\t', ':') +
+                    "; count=" + rejected.Count.ToString(CultureInfo.InvariantCulture));
+                return;
             }
             rows.Sort(StringComparer.Ordinal);
             var data = new StringBuilder();
@@ -114,14 +127,7 @@ public sealed class WorldObserver : Plugin
             data.Append("kind\tunity_entity_id\ttype\tobject_name\tworld_x_f32\tworld_y_f32\tworld_z_f32\tmirror_identity\tasset_id_u32\tscene_id_u64\tnet_id_u32\n");
             foreach (string row in rows) data.Append(row).Append('\n');
             data.AppendFormat(CultureInfo.InvariantCulture, "totals\t{0}\t{1}\t{2}\t{3}\n", rooms, doors, lockers, generators);
-            string temp = result + "." + Guid.NewGuid().ToString("N") + ".partial";
-            byte[] bytes = new UTF8Encoding(false, true).GetBytes(data.ToString());
-            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(bytes, 0, bytes.Length);
-                stream.Flush(true);
-            }
-            File.Move(temp, result);
+            WriteNew(result, data.ToString());
             Logger.Info("PB2 public world capture complete: " + run.ToString("D"));
         }
         catch (Exception ex)
@@ -130,32 +136,64 @@ public sealed class WorldObserver : Plugin
         }
     }
 
+    private static void WriteNew(string path, string data)
+    {
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".partial";
+        byte[] bytes = new UTF8Encoding(false, true).GetBytes(data);
+        using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            stream.Write(bytes, 0, bytes.Length);
+            stream.Flush(true);
+        }
+        File.Move(temp, path);
+    }
+
+    private sealed class RejectedRow : Exception
+    {
+        public RejectedRow(string code) : base(code) { }
+    }
+
+    private static void Observe(List<string> rejected, string kind, int ordinal, Action read)
+    {
+        try { read(); }
+        catch (RejectedRow error)
+        {
+            if (rejected.Count >= 100000) throw new InvalidDataException("Too many rejected rows.");
+            rejected.Add(kind + "\t" + ordinal.ToString(CultureInfo.InvariantCulture) + "\t" + error.Message);
+        }
+    }
+
     private static void Add(List<string> rows, Dictionary<string, bool> seen, string kind, string type, GameObject go, Mirror.NetworkIdentity identity)
     {
-        if (go == null || !go.scene.IsValid() || !go.scene.isLoaded || rows.Count >= 100000)
-            throw new InvalidDataException("Unloaded or invalid generated object / row limit exceeded.");
-        string id = Token(go.GetEntityId().ToString());
+        if (go == null) throw new RejectedRow("null_or_destroyed_game_object");
+        if (!go.scene.IsValid()) throw new RejectedRow("invalid_scene");
+        if (!go.scene.isLoaded) throw new RejectedRow("scene_not_loaded");
+        if (rows.Count >= 100000) throw new RejectedRow("row_limit");
+        string id = Token(go.GetEntityId().ToString(), "entity_id");
         string key = kind + "\t" + id;
         if (seen.ContainsKey(key))
-            throw new InvalidDataException("Public registry repeated an object.");
-        seen.Add(key, true);
+            throw new RejectedRow("duplicate_registry_game_object");
         Vector3 p = go.transform.position;
         string mirror = kind == "room" ? "no_public_identity\t-\t-\t-" : "none_at_callback\t-\t-\t-";
         if (identity != null)
             mirror = String.Format(CultureInfo.InvariantCulture, "present\t{0}\t{1}\t{2}", identity.assetId, identity.sceneId, identity.netId);
-        rows.Add(key + "\t" + Token(type) + "\t" + Token(go.name) + "\t" + Bits(p.x) + "\t" + Bits(p.y) + "\t" + Bits(p.z) + "\t" + mirror);
+        rows.Add(key + "\t" + Token(type, "type") + "\t" + Token(go.name, "name") + "\t" + Bits(p.x, "x") + "\t" + Bits(p.y, "y") + "\t" + Bits(p.z, "z") + "\t" + mirror);
+        seen.Add(key, true);
     }
 
-    private static string Token(string value)
+    private static string Token(string value, string field)
     {
-        if (String.IsNullOrEmpty(value) || value.Length > 1024 || value.IndexOfAny(new[] {'\t','\r','\n','\0'}) >= 0)
-            throw new InvalidDataException("Invalid world label.");
+        if (value == null) throw new RejectedRow(field + "_null");
+        if (value.Length == 0) throw new RejectedRow(field + "_empty");
+        if (value.Length > 1024) throw new RejectedRow(field + "_too_long");
+        if (value.IndexOfAny(new[] {'\t','\r','\n','\0'}) >= 0)
+            throw new RejectedRow(field + "_invalid_delimiter");
         return value;
     }
 
-    private static string Bits(float value)
+    private static string Bits(float value, string axis)
     {
-        if (float.IsNaN(value) || float.IsInfinity(value)) throw new InvalidDataException("Nonfinite position.");
+        if (float.IsNaN(value) || float.IsInfinity(value)) throw new RejectedRow("position_" + axis + "_nonfinite");
         return BitConverter.ToUInt32(BitConverter.GetBytes(value), 0).ToString("x8", CultureInfo.InvariantCulture);
     }
 }
