@@ -17,7 +17,7 @@ internal static partial class OrdinaryContracts
     static readonly string[] Messages = ["DisplayKit.Messages.CanvasVisibilityMessage", "DisplayKit.Messages.DestroyCanvasMessage",
         "LightContainmentZoneDecontamination.DecontaminationElapsedMessage", Seed, Influence, Flash, Radio,
         "LightContainmentZoneDecontamination.DecontaminationAnnouncementMessage","PlayerRoles.FirstPersonControl.NetworkMessages.FpcRotationOverrideMessage"];
-    static readonly HashSet<string> Primitive = new(StringComparer.Ordinal) { "System.Boolean","System.UInt16","System.Byte","System.Single","System.Int16","System.Int32","System.SByte","System.UInt32","System.String" };
+    static readonly HashSet<string> Primitive = new(StringComparer.Ordinal) { "System.Double","System.Boolean","System.UInt16","System.Byte","System.Single","System.Int16","System.Int32","System.SByte","System.UInt32","System.String" };
     static readonly (string Platform,string Game,string Mirror,string Unity)[] Pins = [
         ("linux-x64","29352835DBF07B47942E42EBBA014D81FF4EA1BAB73517FB4A803A3D8AA077DB","319C9A576425AD890488CF53D670D77E6C46EA6106A374FA75F7E9AA2BFF941E","727FDE30763D4F96161B21358EE050DB79F5A6273884EA59F72D4DB88A3260D7"),
         ("windows-x64","06DDFA991973E17487E5382D1010C524A4D0E4200EBCE5D5A4064C8EE470E0F2","575C65FB0915C23CC5BA0A33FC3940340AAB01B655CA213A8E58CBD88B829DD1","2A208074A2131E4C376DECA069ECDD7CD16387658BD3CDD0B04BF9021786FB10") ];

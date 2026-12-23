@@ -34,3 +34,7 @@ decontamination announcement enum and the rotation Vector2 message use the same 
 registry, generated enum writer and sequential-layout paths as the earlier cohort. The Unity
 value writer check verifies the registered method name, typed WriteBlittable<T> call and the
 pinned Unity type's public instance field layout; it does not assert a live movement result.
+
+The fifth cohort adds 18 room types including locker inheritance, emergency releases,
+warhead panels, Tesla and intercom declarations. It binds the Tesla trigger enum and
+Double writer. The helicopter spawner and legacy scripts remain outside this contract.

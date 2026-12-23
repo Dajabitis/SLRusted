@@ -43,7 +43,7 @@ def main():
             body = p["contracts"]
             msgs = {v["name"]: v for v in body["messages"]}
             beh = {v["name"]: v for v in body["behaviours"]}
-            must(len(msgs) == 9 and len(beh) == 20 and len(body["writers"]) == 25 and len(body["generated_writers"]) == 12, "cardinality")
+            must(len(msgs) == 9 and len(beh) == 38 and len(body["writers"]) == 27 and len(body["generated_writers"]) == 13, "cardinality")
             for name, message in msgs.items():
                 fields = [f["name"] for f in message["fields"]]
                 steps = body["generated_writers"].get(name, p["custom_writer_evidence"].get(name))
@@ -60,7 +60,7 @@ def main():
             must([(v["name"], v["dirty_bit"]) for v in door["sync_vars"]] == [("TargetState", 1), ("ActiveLocks", 2), ("DoorId", 4)], "door dirty bits")
             broken = beh["Interactables.Interobjects.BreakableDoor"]
             must([(v["name"], v["dirty_bit"]) for v in broken["sync_vars"]] == [("_destroyed", 8), ("_restrict106WhileLocked", 16)], "inherited SyncVar offsets")
-            must(len([r for b in beh.values() for r in b["remote_calls"]]) == 11, "registered ordinary RPCs")
+            must(len([r for b in beh.values() for r in b["remote_calls"]]) == 22, "registered ordinary RPCs")
             must(p["ordinary_layouts"]["UnityEngine.Color"] == [x + ":System.Single" for x in "rgba"], "room lighting layout")
             must(beh["RoomLightController"]["sync_vars"][1]["type"] == "UnityEngine.Color", "room lighting field")
             must(p["ordinary_layouts"]["UnityEngine.Vector2"] == ["x:System.Single", "y:System.Single"], "rotation shape")
@@ -68,6 +68,8 @@ def main():
             must(phone["sync_vars"][0]["type"] == phone["name"] + "+PhoneState", "nested enum type identity")
             must(body["generated_writers"][phone["sync_vars"][0]["type"]][0]["call"].endswith("::WriteInt"), "enum writer closure")
             gen = beh["MapGeneration.Distributors.GeneratorBase"]
+            must(beh["InventorySystem.Items.MicroHID.MicroHIDPedestal"]["base"] == "MapGeneration.Distributors.Locker", "pedestal hierarchy")
+            must(len(beh["TeslaGate"]["remote_calls"]) == 4 and "TeslaGate+TriggerReason" in body["generated_writers"], "Tesla RPC closure")
             must(len(gen["sync_vars"]) == 4 and gen["sync_vars"][-1]["name"] == "_syncTime" and len(gen["remote_calls"]) == 1, "generator")
             must(beh["MapGeneration.Distributors.EmergencyGenerator"]["base"] == gen["name"], "generator inheritance")
             bodies.append(body)

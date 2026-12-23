@@ -10,7 +10,7 @@ internal static partial class OrdinaryContracts
         Phone="PlayerRoles.Voice.LandlinePhones.LandlinePhone", Scp914="Scp914.Scp914Controller",
         Bowl="Interactables.Interobjects.Scp330Interobject";
     static readonly HashSet<string> Enums = new(StringComparer.Ordinal)
-    { Flags, Faction, Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
+    { Flags, Faction, "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
     static readonly Dictionary<string,(string Writer,string[] Fields)> Blittable = new(StringComparer.Ordinal)
     { [Color]=("WriteColor",["r","g","b","a"]), [Vector2]=("WriteVector2",["x","y"]) };
     // Exact associated behaviour types in the separately verified 396-entry PB2 room cohort plus
@@ -21,7 +21,18 @@ internal static partial class OrdinaryContracts
         [Basic]=Door, [Inter+"BreakableDoor"]=Basic, [Checkpoint]=Door, [Pryable]=Basic, [Elevator]=Basic,
         [Inter+"BasicNonInteractableDoor"]=Basic, [Inter+"DiagonalCargoElevatorDoor"]=Elevator,
         [Inter+"DummyDoor"]=Door, [Airlock]=Network, ["MapGeneration.Spawnables.BreakableGlass"]=Network,
-        [AudioLog]=Network, ["RoomLightController"]=Network, [Workstation]=Network, [Phone]=Network, [Scp914]=Network, [Bowl]=Network
+        [AudioLog]=Network, ["RoomLightController"]=Network, [Workstation]=Network, [Phone]=Network, [Scp914]=Network, [Bowl]=Network,
+        ["MapGeneration.Decoration.EnvironmentalAlarmSync"]=Network, ["Hazards.BarbedWireHazard"]=Network,
+        ["PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.NtfHelicopter.HelicopterSequenceAnimator"]=Network,
+        ["AlphaWarheadNukesitePanel"]=Network, ["AlphaWarheadActivationPanel"]=Network,
+        ["AlphaWarheadOutsitePanel"]=Network, ["PlayerRoles.Voice.IntercomDisplay"]=Network,
+        ["PlayerRoles.Voice.Intercom"]=Network, ["TeslaGate"]=Network, ["Hazards.MetalGateHazard"]=Network,
+        ["MapGeneration.RoomConnectors.SpawnableRoomConnector"]=Network,
+        ["MapGeneration.RoomConnectors.WallableSmallNodeRoomConnector"]="MapGeneration.RoomConnectors.SpawnableRoomConnector",
+        ["PocketDimensionTeleport"]=Network, ["MapGeneration.Distributors.BaseLocker"]=Structure,
+        ["MapGeneration.Distributors.Locker"]="MapGeneration.Distributors.BaseLocker",
+        ["InventorySystem.Items.MicroHID.MicroHIDPedestal"]="MapGeneration.Distributors.Locker",
+        ["EscapeBarrier"]=Network, [Inter+"EmergencyDoorRelease"]=Network
     };
     static readonly HashSet<string> Rpcs = new(StringComparer.Ordinal)
     {
@@ -30,7 +41,17 @@ internal static partial class OrdinaryContracts
         "System.Void "+Checkpoint+"::RpcPlayWarningSound()", "System.Void "+Checkpoint+"::RpcPlayDeniedBeep()",
         "System.Void "+Checkpoint+"::PlayDeniedButtonAnims("+Flags+")", "System.Void "+Pryable+"::RpcPryGate()",
         "System.Void "+Airlock+"::RpcAlarm()", "System.Void "+AudioLog+"::RpcPlayLog(System.Single)",
-        "System.Void "+Scp914+"::RpcPlaySound(System.Byte)", "System.Void "+Bowl+"::RpcMakeSound()"
+        "System.Void "+Scp914+"::RpcPlaySound(System.Byte)", "System.Void "+Bowl+"::RpcMakeSound()",
+        "System.Void AlphaWarheadActivationPanel::RpcGranted()",
+        "System.Void AlphaWarheadActivationPanel::RpcDenied("+Flags+")",
+        "System.Void AlphaWarheadActivationPanel::RpcReset()",
+        "System.Void TeslaGate::RpcDoIdle()", "System.Void TeslaGate::RpcDoneIdling()",
+        "System.Void TeslaGate::RpcPlayAnimation(TeslaGate/TriggerReason)",
+        "System.Void TeslaGate::RpcInstantBurst(TeslaGate/TriggerReason)",
+        "System.Void PlayerRoles.Voice.Intercom::RpcPlayClip(System.Boolean)",
+        "System.Void Hazards.MetalGateHazard::RpcTriggerAlarm()",
+        "System.Void MapGeneration.Distributors.Locker::RpcPlayDenied(System.Byte,"+Flags+")",
+        "System.Void "+Inter+"EmergencyDoorRelease::RpcTriggerClick()"
     };
     static string[] QualifyLayout(string type, ModuleDefinition unity,ModuleDefinition mirror, MethodReference registration)
     {
