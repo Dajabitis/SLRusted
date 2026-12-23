@@ -27,7 +27,9 @@ jobs:
         with:
           python-version: '3.12'
       - name: Check fail-closed classifier
-        run: python -I -B tools/core-ci/test_core.py
+        run: python -I -B -m unittest discover -s tools/core-ci -p "test_*.py"
+      - name: Detect workspace target drift without a build
+        run: python -I -B tools/core-ci/workspace_inventory.py --out target/core-ci/workspace.json
       - name: Run reviewed asset-independent tests
         run: python -I -B tools/core-ci/core.py run --out target/core-ci/report.json
       - name: Keep per-target decisions and dispositions
@@ -35,5 +37,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: core-ci-${{ matrix.os }}
-          path: target/core-ci/report.json
+          path: target/core-ci/*.json
           if-no-files-found: error

@@ -38,3 +38,11 @@ unclassified; a new name, removal, rename or ignore change fails admission. Use
 2/HOLD if any enrolled declaration lacks source-backed classification. The ordinary execution
 gate may pass only its explicitly named Core subset and never reports FullParity. The scope of
 this audit is the enrolled native harnesses, not all workspace declarations or doctests.
+
+
+The workspace preflight runs Cargo metadata only (locked, offline, no dependencies). It accounts
+for all workspace target kinds and member/default status and pins their source paths, test and
+doctest flags, and required features. New, removed, renamed and reconfigured targets fail with
+the exact changed rows before any test build. Its JSON lists unenrolled native and documentation
+targets explicitly. This checks the target graph, **not** tests declared inside unenrolled
+harnesses or doctest snippets. Update the reviewed baseline when changing the Cargo graph.
