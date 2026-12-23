@@ -247,6 +247,10 @@ changed files, world coordinates and separating schematic blocks. On an isolated
 file kept its values, and its actions created a locker and a workstation and sent a broadcast. The
 decontamination and warhead actions were not run in a live round.
 
+Player blocker (23 December 2026): `tests/motor_timing.rs` walks a player into it on the extracted
+facility: other roles stop, a named role passes and its client is told to hide the object. Layers for
+shots and items are checked with the game's masks. Not yet seen in the original client.
+
 ## Central Server auth against the installed 15.0 build · 22 December 2026
 
 Offline only: no request to the official Central Server was made. Source review of the

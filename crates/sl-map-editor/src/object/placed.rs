@@ -10,6 +10,14 @@ pub enum PlacedKind {
         color: [f32; 4],
         flags: u8,
     },
+    /// `PlayerBlockerObject`: an invisible primitive that stops every player but those of `roles`.
+    Blocker {
+        shape: i32,
+        items_allowed: bool,
+        bullets_allowed: bool,
+        /// `RoleTypeId` names or numbers.
+        roles: Vec<String>,
+    },
     Light {
         color: [f32; 4],
         intensity: f32,

@@ -1200,3 +1200,92 @@ fn recovery_after_a_packet_gap() {
         "the server did not catch up after the gap: {lag:.3} m"
     );
 }
+
+/// A player blocker of the map editor stops a walk of everyone but the roles it names, and does
+/// not exist for their clients; bullets and grenades meet it only as configured.
+#[test]
+fn a_player_blocker_lets_only_its_roles_through() {
+    let Some(data) = load() else { return };
+    let mut h = Harness::new(&data, 12345);
+    let colliders = Arc::new(ColliderFile::load(&data.colliders_path).unwrap());
+    h.session.set_admin_toy_templates(&data.templates, Some(0));
+    h.session.set_admin_toy_colliders(Some(colliders));
+    let folder = std::env::temp_dir().join(format!("sl-blocker-{}", rand::random::<u64>()));
+    h.session
+        .set_map_editor(sl_map_editor::MapEditor::open(folder.clone()));
+    let mut doors = sl_game::doors::Doors::new(data.schema.clone());
+
+    let (start, heading) = (h.start, h.heading);
+    let ahead = |d: f32| {
+        [
+            start[0] + heading[0] * d,
+            start[1],
+            start[2] + heading[2] * d,
+        ]
+    };
+    let surface = h.session.editor_point(ahead(1.2));
+    let editor = h.session.map_editor();
+    let (id, _) = editor.create(Some(1), "PlayerBlocker", &surface).unwrap();
+
+    // Walks towards a point 1.5 m past the blocker. Returns how far it got, the blocker's net
+    // id and whether the client has it.
+    let mut walk = |h: &mut Harness, edit: &[&str]| {
+        if !edit.is_empty() {
+            h.session.map_editor().modify(1, edit).unwrap();
+        }
+        assert!(h.session.teleport(1, start, &mut h.server, h.now));
+        for _ in 0..4 {
+            h.session
+                .update_map_editor(&mut h.world, &mut h.server, &mut doors, h.now);
+            h.tick();
+        }
+        for step in 1..=90 {
+            h.send(state::WALKING, ahead((step as f32 * 0.03).min(1.9)));
+            h.session
+                .update_map_editor(&mut h.world, &mut h.server, &mut doors, h.now);
+            h.tick();
+        }
+        let editor = h.session.map_editor();
+        let net_ids: Vec<u32> = (1..5000)
+            .filter(|net| editor.owner_of(*net) == Some(&id))
+            .collect();
+        // Its indicator is seen by everyone; the blocker is the one with a body.
+        let physics = h.session.physics().unwrap();
+        let blocker = *net_ids
+            .iter()
+            .find(|net| physics.body_pose(**net).is_some())
+            .unwrap();
+        let shown = h.world.get(blocker).unwrap().observers().any(|c| c == 1);
+        (horizontal(h.position(), start), blocker, shown)
+    };
+    let (reached, _, shown) = walk(&mut h, &[]);
+    assert!(reached < 0.75, "stopped by the blocker, not at {reached}");
+    assert!(shown);
+    let (reached, _, shown) = walk(&mut h, &["roles", "add", "Scp173"]);
+    assert!(reached < 0.75 && shown, "another role changes nothing");
+    let (reached, open, shown) = walk(&mut h, &["roles", "add", "ClassD"]);
+    assert!(reached > 1.7, "walked through, not stuck at {reached}");
+    assert!(!shown);
+    let (reached, closed, shown) = walk(&mut h, &["roles", "remove", "ClassD"]);
+    assert!(reached < 0.75 && shown);
+    assert_ne!(open, closed);
+
+    let mut meets = |h: &mut Harness, edit: &[&str], layers: &[&str]| {
+        let (_, blocker, _) = walk(h, edit);
+        let physics = h.session.physics().unwrap();
+        let mask = physics.layers().mask(layers);
+        physics
+            .raycast(start, heading, 3.0, Filter::solid(mask))
+            .is_some_and(|hit| hit.group == blocker)
+    };
+    let bullets = ["Default", "Hitbox", "Glass", "CCTV", "Door"];
+    let items = ["Default", "Glass", "CCTV", "Door", "Fence"];
+    assert!(!meets(&mut h, &[], &bullets) && !meets(&mut h, &[], &items));
+    let no_bullets = ["bulletsallowed", "false"];
+    assert!(meets(&mut h, &no_bullets, &bullets) && !meets(&mut h, &[], &items));
+    let no_items = ["itemsallowed", "false"];
+    assert!(meets(&mut h, &no_items, &bullets) && meets(&mut h, &[], &items));
+    let only_items = ["bulletsallowed", "true"];
+    assert!(!meets(&mut h, &only_items, &bullets) && meets(&mut h, &[], &items));
+    let _ = std::fs::remove_dir_all(folder);
+}

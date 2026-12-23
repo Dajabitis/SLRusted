@@ -127,6 +127,16 @@ const ITEMS: &[Field] = &[
     field("spawn_radius", Kind::Float, "0"),
 ];
 const SPAWN: &[Field] = &[field("roles", Kind::Roles, "")];
+const BLOCKER: &[Field] = &[
+    field(
+        "primitive_type",
+        Kind::Enum(values::PRIMITIVE_TYPES),
+        "Cube",
+    ),
+    field("items_allowed", Kind::Bool, "true"),
+    field("bullets_allowed", Kind::Bool, "true"),
+    field("roles", Kind::Roles, ""),
+];
 const TELEPORT: &[Field] = &[
     field("targets", Kind::Ids, ""),
     field("cooldown", Kind::Float, "5"),
@@ -154,6 +164,7 @@ pub fn of(section: &str) -> &'static [Field] {
         "lockers" => LOCKER,
         "item_spawnpoints" => ITEMS,
         "player_spawnpoints" => SPAWN,
+        "player_blockers" => BLOCKER,
         "teleports" => TELEPORT,
         "schematics" => SCHEMATIC,
         _ => &[],

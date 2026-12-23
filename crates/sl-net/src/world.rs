@@ -31,6 +31,8 @@ pub struct NetObject {
     owner: Option<ConnectionId>,
     observers: BTreeSet<ConnectionId>,
     private_visual_recipient: Option<ConnectionId>,
+    /// Connections it is kept from, see [`World::set_hidden_from`].
+    hidden_from: BTreeSet<ConnectionId>,
 }
 
 impl NetObject {
@@ -47,6 +49,7 @@ impl NetObject {
             owner: None,
             observers: BTreeSet::new(),
             private_visual_recipient: None,
+            hidden_from: BTreeSet::new(),
         }
     }
 
@@ -403,7 +406,7 @@ fn add_observer_to_object(
     // Server-only objects have no client presence at all: never track observers for
     // them, so RPC/ChangeOwner/destroy paths that iterate observers cannot leak
     // messages for a net id clients never spawned.
-    if object.server_only {
+    if object.server_only || object.hidden_from.contains(&conn) {
         return false;
     }
     if !object.observers.insert(conn) {
@@ -986,6 +989,29 @@ impl World {
         self.players.retain(|_, id| *id != net_id);
     }
 
+    /// `NetworkConnectionToClient.RemoveFromObserving` and `AddToObserving`: keeps an object from
+    /// one connection, or shows it again.
+    pub fn set_hidden_from(
+        &mut self,
+        server: &mut MirrorServer,
+        net_id: u32,
+        conn: ConnectionId,
+        hidden: bool,
+        now: f64,
+    ) {
+        let Some(object) = self.objects.get_mut(&net_id) else {
+            return;
+        };
+        if !hidden {
+            if object.hidden_from.remove(&conn) && server.is_ready(conn) {
+                self.add_observer(server, net_id, conn, now, None);
+            }
+        } else if object.hidden_from.insert(conn) && object.observers.remove(&conn) {
+            self.bump_revision();
+            server.send(conn, &Message::ObjectHide { net_id }, RELIABLE, now);
+        }
+    }
+
     /// `NetworkServer.UnSpawn` and `Spawn` of the same object: its observers build it anew.
     pub fn respawn(&mut self, server: &mut MirrorServer, net_id: u32, now: f64) {
         let Some(object) = self.objects.get_mut(&net_id) else {
@@ -1010,6 +1036,7 @@ impl World {
         let mut observer_changed = false;
         for object in self.objects.values_mut() {
             observer_changed |= object.observers.remove(&conn);
+            object.hidden_from.remove(&conn);
         }
         if observer_changed {
             self.bump_revision();
@@ -1684,6 +1711,36 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn an_object_hidden_from_one_player_stays_for_the_others() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        ready_observers(&mut server, &mut world, 2);
+        let id = world.spawn(&mut server, NetObject::new(0, 7, vec![]), None, 0.0);
+        sent(&mut server, 0.5);
+        let mut now = 0.5;
+        let mut hide = |world: &mut World, server: &mut MirrorServer, hidden| {
+            now += 1.0;
+            world.set_hidden_from(server, id, 1, hidden, now);
+            world.set_hidden_from(server, id, 1, hidden, now);
+            let mut out = sent(server, now);
+            assert!(out.remove(&2).is_none());
+            out.remove(&1).unwrap_or_default()
+        };
+        let messages = hide(&mut world, &mut server, true);
+        assert_eq!(messages, [Message::ObjectHide { net_id: id }]);
+        world.on_ready(&mut server, 1, 2.0);
+        let again = sent(&mut server, 2.0).remove(&1).unwrap();
+        let has = |m: &Message| matches!(m, Message::Spawn(s) if s.net_id == id);
+        assert!(!again.iter().any(has), "a scene load does not show it");
+        let messages = hide(&mut world, &mut server, false);
+        assert!(messages.len() == 1 && has(&messages[0]));
+        // The next player with this connection id sees it.
+        hide(&mut world, &mut server, true);
+        world.on_disconnected(&mut server, 1, 0.0);
+        assert!(world.get(id).unwrap().hidden_from.is_empty());
     }
 
     fn spawned(m: &Message) -> (u32, bool, bool, u64) {

@@ -606,10 +606,11 @@ impl Session {
         }
 
         let max = shot.falloff_distance + shot.full_damage_distance;
-        let walls = self
-            .physics
-            .as_ref()
-            .map(|p| p.layers().mask(&["Default", "Glass", "CCTV", "Door"]));
+        let walls = self.physics.as_ref().map(|p| {
+            // `HitscanHitregModuleBase.HitregMask`.
+            p.layers()
+                .mask(&["Default", "Hitbox", "Glass", "CCTV", "Door"])
+        });
         let direction = [
             (forward[0] * 127.0).round_ties_even() as i8,
             (forward[2] * 127.0).round_ties_even() as i8,
@@ -1019,10 +1020,11 @@ impl Session {
     ) -> Vec<Log> {
         let mut logs = Vec::new();
         let max = shot.falloff_distance + shot.full_damage_distance;
-        let walls = self
-            .physics
-            .as_ref()
-            .map(|p| p.layers().mask(&["Default", "Glass", "CCTV", "Door"]));
+        let walls = self.physics.as_ref().map(|p| {
+            // `HitscanHitregModuleBase.HitregMask`.
+            p.layers()
+                .mask(&["Default", "Hitbox", "Glass", "CCTV", "Door"])
+        });
         // Collect every wall hit along the beam, sorted by distance.
         let wall_hits: Vec<sl_physics::Hit> = match (&self.physics, walls) {
             (Some(p), Some(mask)) => p.sphere_cast_all(camera, radius, dir, max, mask),

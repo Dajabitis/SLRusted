@@ -8,7 +8,7 @@ use crate::object::placed::PlacedKind;
 use crate::object::{Content, DoorSpec, GeneratorSpec, LockerSpec, TEXT_SIZE, TeslaSpec, target};
 
 /// The sections this server spawns, in ProjectMER's spawn order.
-pub const SECTIONS: [&str; 17] = [
+pub const SECTIONS: [&str; 18] = [
     "primitives",
     "lights",
     "doors",
@@ -22,6 +22,7 @@ pub const SECTIONS: [&str; 17] = [
     "shooting_targets",
     "lockers",
     "waypoints",
+    "player_blockers",
     "generators",
     "tesla_gates",
     "schematics",
@@ -29,7 +30,7 @@ pub const SECTIONS: [&str; 17] = [
 ];
 
 /// The section and default properties of an object type `mp create` accepts.
-pub const CREATABLE: [(&str, &str); 16] = [
+pub const CREATABLE: [(&str, &str); 17] = [
     ("Primitive", "primitives"),
     ("Light", "lights"),
     ("Door", "doors"),
@@ -44,6 +45,7 @@ pub const CREATABLE: [(&str, &str); 16] = [
     ("Interactable", "interactables"),
     ("Waypoint", "waypoints"),
     ("Scp079Camera", "scp079_cameras"),
+    ("PlayerBlocker", "player_blockers"),
     ("Generator", "generators"),
     ("TeslaGate", "tesla_gates"),
 ];
@@ -117,6 +119,12 @@ pub fn object(section: &str, entry: &Yaml) -> Result<(Anchor, Body), String> {
             shape: read!("primitive_type", choice(values::PRIMITIVE_TYPES), 3),
             color: read!("color", values::color, [1.0, 0.0, 0.0, 1.0]),
             flags: read!("primitive_flags", values::primitive_flags, 3),
+        },
+        "player_blockers" => PlacedKind::Blocker {
+            shape: read!("primitive_type", choice(values::PRIMITIVE_TYPES), 3),
+            items_allowed: read!("items_allowed", values::boolean, true),
+            bullets_allowed: read!("bullets_allowed", values::boolean, true),
+            roles: list(entry, "roles"),
         },
         "lights" => PlacedKind::Light {
             color: read!("color", values::color, [1.0; 4]),

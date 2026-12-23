@@ -1,5 +1,6 @@
 use super::live::SPAWN_BUDGET;
 use super::*;
+use crate::object::placed::PlacedKind;
 use crate::{
     DoorSpec, LockerChamber, LockerLoot, LockerSpec, Look, Mode, Surface, TransformPart, settings,
 };
@@ -144,13 +145,13 @@ fn a_map_spawns_in_every_matching_room_and_unloads() {
          primitives:\n  p:\n    room: Entrance_Endroom_EzChef\n    index: 0\n\
          \x20 surface:\n    position: (1, 2, 3)\n    room: Surface_Undefined_Outside\n\
          \x20 gone:\n    room: Entrance_Curve_Unnamed\n\
-         player_blockers:\n  d:\n    room: Surface_Undefined_Outside\n",
+         mirror_prefabs:\n  d:\n    room: Surface_Undefined_Outside\n",
     );
     let mut editor = open(&folder);
     assert_eq!(editor.library.schematic_names(), ["Box"]);
     let reply = editor.load("test").unwrap();
     assert!(reply.contains("4 objects"), "{reply}");
-    assert!(reply.contains("player_blockers x1"), "{reply}");
+    assert!(reply.contains("mirror_prefabs x1"), "{reply}");
     assert!(reply.contains("1 objects have no matching room"), "{reply}");
 
     let mut next = 0;
@@ -179,7 +180,7 @@ fn created_objects_save_merge_and_keep_unknown_sections() {
     folder.write("Schematics/Box/Box.json", CUBE);
     folder.write(
         "Maps/base.yml",
-        "player_blockers:\n  d:\n    items_allowed: true\n",
+        "mirror_prefabs:\n  d:\n    items_allowed: true\n",
     );
     let mut editor = open(&folder);
     let mut next = 0;
@@ -211,7 +212,7 @@ fn created_objects_save_merge_and_keep_unknown_sections() {
         Some("(0.000, 0.000, 3.000)")
     );
     assert_eq!(entry.get("index").unwrap().text(), Some("0"));
-    let kept = saved.get("player_blockers").unwrap().get("d").unwrap();
+    let kept = saved.get("mirror_prefabs").unwrap().get("d").unwrap();
     assert_eq!(kept.get("items_allowed").unwrap().text(), Some("true"));
 
     let (placed, removed) = settle(&mut editor, &mut next);
@@ -885,4 +886,43 @@ fn backward_compatibility_separates_blocks_where_they_were() {
         let same: f32 = a.rotation.iter().zip(b.rotation).map(|(a, b)| a * b).sum();
         assert!(same.abs() > 0.9999, "{:?} {:?}", a.rotation, b.rotation);
     }
+}
+
+#[test]
+fn a_player_blocker_reads_its_roles_from_maps_and_schematics() {
+    let folder = Folder::new();
+    folder.write(
+        "Schematics/S/S.json",
+        r#"{"RootObjectId":1,"Blocks":[{"Name":"W","ObjectId":2,"ParentId":1,"BlockType":35,
+        "Position":{"x":0,"y":0,"z":0},"Scale":{"x":2,"y":3,"z":1},
+        "Properties":{"PrimitiveType":3,"BulletsAllowed":false,"Roles":[1,"Scp173"]}}]}"#,
+    );
+    let mut editor = open(&folder);
+    let mut next = 0;
+    let at = floor([18.0, 100.0, 0.0], Some(0));
+    editor.create(None, "S", &at).unwrap();
+    let blocker = |items_allowed, bullets_allowed, roles: &[&str]| {
+        Content::Toy(PlacedKind::Blocker {
+            shape: 3,
+            items_allowed,
+            bullets_allowed,
+            roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+        })
+    };
+    let (placed, _) = settle(&mut editor, &mut next);
+    assert_eq!(placed[0].content, blocker(true, false, &["1", "Scp173"]));
+    let size = placed[0].scale;
+    assert!((0..3).all(|i| (size[i] - [2.0, 3.0, 1.0][i]).abs() < 1e-3));
+
+    let (id, _) = editor.create(Some(ME), "PlayerBlocker", &at).unwrap();
+    editor.modify(ME, &["roles", "add", "classd"]).unwrap();
+    editor.modify(ME, &["itemsallowed", "false"]).unwrap();
+    let (placed, _) = settle(&mut editor, &mut next);
+    let last = |wanted: &Content| placed.iter().any(|p| p.content == *wanted);
+    assert!(last(&blocker(false, true, &["ClassD"])), "{placed:?}");
+    let red = |p: &Placement| matches!(p.content, Content::Toy(PlacedKind::Primitive { color, .. }) if color == [1.0, 0.0, 0.0, 0.5]);
+    assert!(placed.iter().any(red), "an indicator shows where it is");
+    editor.save("m").unwrap();
+    let saved = editor.library.read_map("m").unwrap();
+    assert!(saved.get("player_blockers").unwrap().get(&id).is_some());
 }

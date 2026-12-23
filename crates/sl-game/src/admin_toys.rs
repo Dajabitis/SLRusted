@@ -29,8 +29,8 @@ use crate::waypoints::Waypoints;
 
 mod physics_batch;
 mod placed;
-pub use placed::{PlacedKind, PlacedToy};
 pub use physics_batch::{PhysicsBatchError, PhysicsColliderEdit};
+pub use placed::{PlacedKind, PlacedToy};
 mod private_point_light;
 pub use private_point_light::PointLightSpec;
 
@@ -292,6 +292,7 @@ struct Toy {
     target: Option<Target>,
     /// `PrimitiveObjectToy` state: the type and flags, for the collision body.
     primitive: Option<Primitive>,
+    blocker: Option<Blocker>,
     /// `CapybaraToy.CollisionsEnabled`.
     capybara_collisions: bool,
     /// `SpeakerToy.ControllerId`.
@@ -302,6 +303,33 @@ struct Toy {
     camera_sync_id: u16,
     /// `Scp079CameraToy.Label` when it is not the prefab's.
     camera_label: Option<String>,
+}
+
+/// `PlayerBlockerObject`: who and what an invisible primitive lets through.
+#[derive(Clone, Copy)]
+struct Blocker {
+    items_allowed: bool,
+    bullets_allowed: bool,
+    /// `1 << RoleTypeId` of every role that passes.
+    roles: u64,
+}
+
+impl Blocker {
+    /// `PlayerBlockerObject.UpdateState`: the layers of its colliders.
+    fn layers(self) -> &'static [&'static str] {
+        match (self.items_allowed, self.bullets_allowed) {
+            (true, true) => &["InvisibleCollider"],
+            (true, false) => &["InvisibleCollider", "Hitbox"],
+            (false, true) => &["Fence"],
+            (false, false) => &["Default"],
+        }
+    }
+}
+
+/// A role in a set of roles; players without one are in none.
+pub fn role_bit(role: i8) -> u64 {
+    let role = u32::try_from(role).ok();
+    role.and_then(|r| 1u64.checked_shl(r)).unwrap_or(0)
 }
 
 /// `PrimitiveObjectToy`'s replicated shape state.
@@ -452,6 +480,8 @@ pub struct AdminToys {
     schema: Option<Arc<Schema>>,
     templates: HashMap<ToyKind, ToyTemplate>,
     toys: HashMap<u32, Toy>,
+    /// The player blockers among them, with the roles they let through.
+    blockers: HashMap<u32, u64>,
     /// Physics-only colliders by handle id, spawned before the physics world arrived included.
     physics_only: HashMap<u32, PhysicsOnlyCollider>,
     physics_registry: PhysicsRegistryId,
@@ -749,6 +779,7 @@ impl AdminToys {
         let mut searchable_shape = 0;
         let mut target = None;
         let mut primitive = None;
+        let mut blocker = None;
         let mut capybara_collisions = true;
         let mut waypoint_priority = 0.0;
         let mut waypoint_size = [MAX_BOUNDS; 3];
@@ -1085,6 +1116,30 @@ impl AdminToys {
                 PlacedKind::Primitive { shape, flags, .. } => {
                     primitive = Some(Primitive { kind: shape, flags });
                 }
+                PlacedKind::Blocker {
+                    shape,
+                    items_allowed,
+                    bullets_allowed,
+                    ref roles,
+                } => {
+                    primitive = Some(Primitive {
+                        kind: shape,
+                        flags: PRIMITIVE_COLLIDABLE,
+                    });
+                    let role = |name: &String| {
+                        let named = schema.enum_value("RoleTypeId", name);
+                        named.or_else(|| name.parse().ok())
+                    };
+                    blocker = Some(Blocker {
+                        items_allowed,
+                        bullets_allowed,
+                        roles: roles
+                            .iter()
+                            .filter_map(role)
+                            .filter_map(|role| i8::try_from(role).ok())
+                            .fold(0, |all, role| all | role_bit(role)),
+                    });
+                }
                 PlacedKind::Interactable {
                     shape,
                     duration,
@@ -1127,6 +1182,7 @@ impl AdminToys {
             searchable_shape,
             target,
             primitive,
+            blocker,
             capybara_collisions,
             controller_id: 0,
             body: false,
@@ -1139,6 +1195,9 @@ impl AdminToys {
         // The server-side collision body (`SetPrimitive`/`SetCollider`/the prefab's colliders).
         if let Some(physics) = physics {
             toy.body = self.add_body(physics, net_id, &toy, world);
+        }
+        if let Some(blocker) = toy.blocker {
+            self.blockers.insert(net_id, blocker.roles);
         }
         self.toys.insert(net_id, toy);
         Ok(net_id)
@@ -1242,6 +1301,7 @@ impl AdminToys {
         let (position, rotation, scale) = self.resolve_pose(toy, world);
         physics.add_body_placements(net_id, placements);
         physics.set_body_transform(net_id, position, rotation, Some(scale));
+        physics.open_to_roles(net_id, toy.blocker.map_or(0, |b| b.roles));
         true
     }
 
@@ -1412,17 +1472,23 @@ impl AdminToys {
                 let Some(name) = PRIMITIVE_TYPES.get(p.kind as usize) else {
                     return Vec::new();
                 };
-                let default = layer("Default");
+                let layers = toy.blocker.map_or(&["Default"][..], Blocker::layers);
+                let bodies = |shape: Shape| {
+                    let body = |name: &&str| {
+                        ColliderPlacement::new((
+                            shape,
+                            sl_physics::math::Affine::IDENTITY,
+                            layer(name),
+                            false,
+                            net_id,
+                            net_id,
+                        ))
+                    };
+                    layers.iter().map(body).collect()
+                };
                 // Cube uses a BoxCollider; the rest a MeshCollider of Unity's primitive mesh.
                 if *name == "Cube" {
-                    return vec![ColliderPlacement::new((
-                        Shape::Box,
-                        sl_physics::math::Affine::IDENTITY,
-                        default,
-                        false,
-                        net_id,
-                        net_id,
-                    ))];
+                    return bodies(Shape::Box);
                 }
                 let Some(file) = &self.colliders else {
                     return Vec::new();
@@ -1433,14 +1499,7 @@ impl AdminToys {
                 let Some(mesh) = physics.shared_mesh(file, index) else {
                     return Vec::new();
                 };
-                vec![ColliderPlacement::new((
-                    Shape::Mesh(mesh),
-                    sl_physics::math::Affine::IDENTITY,
-                    default,
-                    false,
-                    net_id,
-                    net_id,
-                ))]
+                bodies(Shape::Mesh(mesh))
             }
             ToyKind::Capybara => {
                 if !toy.capybara_collisions {
@@ -2421,6 +2480,26 @@ impl AdminToys {
         true
     }
 
+    /// `PlayerBlockerObject.UpdateVisibility`: a client predicts its own movement, so a blocker
+    /// that lets its role through must not exist there.
+    pub fn update_blockers(
+        &mut self,
+        roles: &HashMap<ConnectionId, PlayerRole>,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.blockers.retain(|id, _| self.toys.contains_key(id));
+        for (&id, &open) in &self.blockers {
+            for (&conn, role) in roles {
+                if conn != HOST_CONNECTION {
+                    let hidden = open & role_bit(role.role) != 0;
+                    world.set_hidden_from(server, id, conn, hidden, now);
+                }
+            }
+        }
+    }
+
     /// Re-creates the toy's collision body after its shape or flags changed.
     fn rebuild_body(&mut self, net_id: u32, world: &World, physics: Option<&mut PhysicsWorld>) {
         let Some(toy) = self.toys.get(&net_id) else {
@@ -2439,6 +2518,7 @@ impl AdminToys {
         if has_body {
             physics.add_body_placements(net_id, placements);
             physics.set_body_transform(net_id, position, rotation, Some(scale));
+            physics.open_to_roles(net_id, toy.blocker.map_or(0, |b| b.roles));
         }
         if let Some(toy) = self.toys.get_mut(&net_id) {
             toy.body = has_body;

@@ -204,7 +204,9 @@ impl AdminToys {
             let ok = physics.apply_body_batch(edits).is_ok();
             for id in staged {
                 if ok || self.add_body(physics, id, &self.toys[&id], world) {
-                    self.toys.get_mut(&id).expect("staged toy").body = true;
+                    let toy = self.toys.get_mut(&id).expect("staged toy");
+                    toy.body = true;
+                    physics.open_to_roles(id, toy.blocker.map_or(0, |b| b.roles));
                 }
             }
         }

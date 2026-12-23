@@ -72,6 +72,7 @@ mod block {
     pub const CAMERA: i32 = 31;
     pub const SHOOTING_TARGET: i32 = 32;
     pub const CAPYBARA: i32 = 34;
+    pub const PLAYER_BLOCKER: i32 = 35;
     pub const GENERATOR: i32 = 42;
     pub const TESLA_GATE: i32 = 44;
 
@@ -81,7 +82,6 @@ mod block {
             6 => "Teleport",
             7 => "Locker",
             33 => "PlayerSpawnPoint",
-            35 => "PlayerBlocker",
             36 => "CullingParent",
             37 => "MirrorPrefab",
             38 => "Clutter",
@@ -104,6 +104,15 @@ impl Properties<'_> {
             Value::Null | Value::Array(_) | Value::Object(_) => None,
             other => Some(other.to_string()),
         }
+    }
+
+    fn list(&self, key: &str) -> Vec<String> {
+        let list = self.0.and_then(|p| p.get(key)?.as_array());
+        let text = |value: &Value| match value {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        list.into_iter().flatten().map(text).collect()
     }
 
     fn number(&self, key: &str) -> Option<f32> {
@@ -311,6 +320,12 @@ impl Block {
                 duration: p.number("InteractionDuration").unwrap_or(0.0),
                 locked: p.boolean("IsLocked").unwrap_or(false),
             },
+            block::PLAYER_BLOCKER => PlacedKind::Blocker {
+                shape: p.choice("PrimitiveType", values::PRIMITIVE_TYPES)?,
+                items_allowed: p.boolean("ItemsAllowed").unwrap_or(true),
+                bullets_allowed: p.boolean("BulletsAllowed").unwrap_or(true),
+                roles: p.list("Roles"),
+            },
             block::WAYPOINT => PlacedKind::Waypoint {
                 priority: p.number("Priority").unwrap_or(0.0),
                 visualize: false,
@@ -340,7 +355,7 @@ mod tests {
              "Properties":{"PrimitiveType":3,"Color":"510:0:0:1","PrimitiveFlags":2,"Static":true}},
             {"Name":"old","ObjectId":3,"ParentId":100,"Scale":{"x":-1,"y":1,"z":1},"BlockType":1,
              "Properties":{"PrimitiveType":"Quad","Color":"00FF00FF"}},
-            {"Name":"locker","ObjectId":4,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":35,
+            {"Name":"locker","ObjectId":4,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":37,
              "Properties":{}},
             {"Name":"door","ObjectId":7,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":30,
              "Properties":{"DoorType":4,"IsLocked":true,"RequiredPermissions":2}},
@@ -369,7 +384,7 @@ mod tests {
         let root = Transform::new([10.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
         let (mut out, mut skipped) = (Vec::new(), BTreeMap::new());
         schematic.place(root, |_, p| out.push(p), &mut skipped);
-        assert_eq!(skipped, BTreeMap::from([("PlayerBlocker", 1)]));
+        assert_eq!(skipped, BTreeMap::from([("MirrorPrefab", 1)]));
         assert_eq!(out.len(), 10);
         for content in [
             Content::Generator(GeneratorSpec {

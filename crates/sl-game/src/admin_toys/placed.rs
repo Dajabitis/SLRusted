@@ -27,7 +27,7 @@ trait Placeable {
 impl Placeable for PlacedKind {
     fn toy(&self) -> ToyKind {
         match self {
-            Self::Primitive { .. } => ToyKind::PrimitiveObject,
+            Self::Primitive { .. } | Self::Blocker { .. } => ToyKind::PrimitiveObject,
             Self::Light { .. } => ToyKind::LightSource,
             Self::Text { .. } => ToyKind::Text,
             Self::Interactable { .. } => ToyKind::InvisibleInteractable,
@@ -54,6 +54,7 @@ impl Placeable for PlacedKind {
                 color,
                 flags,
             } => (0..PRIMITIVE_TYPES.len() as i32).contains(shape) && finite(color) && *flags <= 3,
+            Self::Blocker { shape, .. } => (0..PRIMITIVE_TYPES.len() as i32).contains(shape),
             Self::Light {
                 color,
                 intensity,
@@ -99,6 +100,10 @@ impl Placeable for PlacedKind {
                 ("PrimitiveType", json!(shape)),
                 ("MaterialColor", color_json(*color)),
                 ("PrimitiveFlags", json!(flags)),
+            ],
+            Self::Blocker { shape, .. } => vec![
+                ("PrimitiveType", json!(shape)),
+                ("PrimitiveFlags", json!(super::PRIMITIVE_COLLIDABLE)),
             ],
             Self::Light {
                 color,

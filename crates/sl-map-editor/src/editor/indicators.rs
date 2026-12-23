@@ -49,6 +49,10 @@ pub fn of(body: &Body, frames: &[Transform], scale: Vec3, catalog: &Catalog) -> 
                     let color = [1.0, 1.0, 0.0, 0.9];
                     mark(shape, color, VISIBLE, at.position, at.rotation, scale);
                 }
+                PlacedKind::Blocker { shape, .. } => {
+                    let color = [1.0, 0.0, 0.0, 0.5];
+                    mark(*shape, color, VISIBLE, at.position, at.rotation, scale);
+                }
                 // Its bounds are drawn by the toy; this is only there to be aimed at.
                 PlacedKind::Waypoint { .. } => {
                     mark(CUBE, [1.0; 4], 0, at.position, at.rotation, scale);

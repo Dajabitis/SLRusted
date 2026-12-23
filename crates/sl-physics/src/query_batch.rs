@@ -1694,6 +1694,7 @@ mod tests {
                     layers: rng.pick(&[1, 2, 3]),
                     triggers: seed % 3 == 0,
                     excluded_instances: [u32::MAX; 16],
+                    roles: 0,
                 };
                 let query = match index % 8 {
                     0 => Query::Ray {

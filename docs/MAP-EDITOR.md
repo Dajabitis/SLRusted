@@ -66,7 +66,7 @@ Requires `FacilityManagement`.
 
 Objects: `Primitive`, `Light`, `Door`, `ItemSpawnpoint`, `PlayerSpawnpoint`, `Capybara`, `Text`,
 `ShootingTarget`, `Teleport`, `Interactable`, `Waypoint`, `Scp079Camera`, `Generator`, `TeslaGate`, `Locker`,
-`Workstation`. An object is aimed at by its collider or
+`Workstation`, `PlayerBlocker`. An object is aimed at by its collider or
 its indicator; new objects always have one.
 
 A primitive's `primitive_type` is one of `Sphere`, `Capsule`, `Cylinder`, `Cube`, `Plane`, `Quad`,
@@ -82,6 +82,12 @@ with any set, `Lcz`, `Ez` and `Gate` get their keycard readers. A `Gate` without
 buttons, so it opens only by command, by `is_open` or by SCPs that pry it. Scale 1 is the model's own
 size, which for gates is larger than in the facility (about 0.586). Doors need `colliders.json` and
 `identities.json` extracted with the current `tools/asset-extract`.
+
+A `PlayerBlocker` is an invisible wall that only `roles` walk through (`mp modify roles add ClassD
+Scientist`); without roles it stops everyone. `primitive_type` is its shape, as of a primitive.
+`bullets_allowed` and `items_allowed` (both `true`) decide whether shots and thrown or dropped items
+pass; they do so for every role. It is red while its indicator is shown. Collision only: SCP-173's
+blink stops at it even for a role that may pass.
 
 A camera's `camera_type` is `Lcz`, `Hcz`, `Ez`, `EzArm` or `Sz`, and `label` is its name on SCP-079's
 map. It belongs to the room it is in. SCP-079 returns to its default camera when the one it uses is
@@ -148,7 +154,7 @@ Using the gun and its keys requires `FacilityManagement`, whoever picked it up.
 
 ## Differences from ProjectMER
 
-- **Not supported yet**: camera transfers, mirror and game prefabs, player blockers, culling, triggers,
+- **Not supported yet**: camera transfers, mirror and game prefabs, culling, triggers,
   clutter, audio, animations, light flicker and block actions. `mp load` lists what it left out, and `mp save` keeps those
   sections of the file.
 - Doors in schematics use every door type and the keycard variants, like doors in maps. ProjectMER

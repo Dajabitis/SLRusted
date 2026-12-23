@@ -1,5 +1,9 @@
 # Changelog
 
+## Map editor player blocker · unpublished, 2026-12-23
+
+- `PlayerBlocker`, in maps and schematics: an invisible wall that only chosen roles walk through. Shots and items can be let through or stopped separately.
+
 ## Map editor config · unpublished, 2026-12-23
 
 - `ProjectMER/config.yml` has ProjectMER's options: reloading changed map files, world coordinates, compatibility with the original plugin, actions for decontamination and the warhead, and `console:` commands in actions. Options an existing file lacks are added to it.

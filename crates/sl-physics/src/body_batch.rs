@@ -240,6 +240,7 @@ impl PhysicsWorld {
         if !removed.is_empty() {
             for edit in &edits {
                 if let BodyEdit::Destroy(id) = edit {
+                    self.open_to.remove(id);
                     let body = &self.bodies[indices[id].expect("validated body index")];
                     if self.panels.get(id).is_some_and(|p| p.body == Some(*id)) {
                         self.panels.remove(id);

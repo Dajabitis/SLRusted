@@ -322,15 +322,24 @@ pub struct Filter {
     pub layers: u32,
     pub triggers: bool,
     pub excluded_instances: [u32; 16],
+    /// `1 << RoleTypeId` of the player this is for: colliders open to that role are skipped,
+    /// see [`PhysicsWorld::open_to_roles`]. Zero skips none.
+    pub roles: u64,
 }
 
 impl Filter {
+    /// The same filter for a player of a role (`Physics.IgnoreCollision` with its controller).
+    pub fn for_roles(self, roles: u64) -> Self {
+        Self { roles, ..self }
+    }
+
     /// `QueryTriggerInteraction.Ignore`, also what a `CharacterController` collides with.
     pub fn solid(layers: u32) -> Self {
         Self {
             layers,
             triggers: false,
             excluded_instances: [u32::MAX; 16],
+            roles: 0,
         }
     }
 
@@ -340,6 +349,7 @@ impl Filter {
             layers,
             triggers: false,
             excluded_instances,
+            roles: 0,
         }
     }
 }
@@ -350,6 +360,7 @@ impl From<u32> for Filter {
             layers,
             triggers: true,
             excluded_instances: [u32::MAX; 16],
+            roles: 0,
         }
     }
 }
@@ -618,6 +629,8 @@ pub struct PhysicsWorld {
     dynamic_rebuilds: u64,
     /// Shared meshes built from `ColliderFile.meshes` on demand (admin toy bodies).
     shared_data_meshes: HashMap<usize, u32>,
+    /// The roles (`1 << RoleTypeId`) that pass through a body, by owner.
+    open_to: HashMap<u32, u64>,
     dynamics: Option<Box<Dynamics>>,
     /// Incremented by every mutation that can change query results. A `query_batch::QueryView`
     /// records it so callers can prove that results belong to the frame they prepared.
@@ -643,6 +656,7 @@ impl Clone for PhysicsWorld {
             dynamic: self.dynamic.clone(),
             dynamic_rebuilds: 0,
             shared_data_meshes: self.shared_data_meshes.clone(),
+            open_to: self.open_to.clone(),
             dynamics: self.dynamics.clone(),
             revision: self.revision,
         }
@@ -873,6 +887,7 @@ impl PhysicsWorld {
             dynamic: Vec::new(),
             dynamic_rebuilds: 0,
             shared_data_meshes: HashMap::new(),
+            open_to: HashMap::new(),
             dynamics: None,
             revision: 0,
         }
@@ -1363,11 +1378,24 @@ impl PhysicsWorld {
 
     /// Removes a body and its colliders (a destroyed admin toy). The other bodies' colliders
     /// keep their poses; the static hierarchy is untouched. Returns false for an unknown id.
+    /// Lets players of some roles (`1 << RoleTypeId`) through a body, until it is removed.
+    pub fn open_to_roles(&mut self, id: u32, roles: u64) {
+        let changed = if roles == 0 {
+            self.open_to.remove(&id).is_some()
+        } else {
+            self.open_to.insert(id, roles) != Some(roles)
+        };
+        if changed {
+            Self::bump_revision(&mut self.world_id, &mut self.revision);
+        }
+    }
+
     pub fn remove_body(&mut self, id: u32) -> bool {
         let Some(index) = self.bodies.iter().position(|b| b.id == id) else {
             return false;
         };
         let body = self.bodies.remove(index);
+        self.open_to.remove(&id);
         if self
             .panels
             .get(&id)
@@ -2102,6 +2130,11 @@ impl PhysicsWorld {
         filter.layers & bit != 0
             && (filter.triggers || (!i.trigger && !self.triggers.contains(&i.group)))
             && (i.group == 0 || !self.disabled.contains(&i.group))
+            && (filter.roles == 0
+                || self
+                    .open_to
+                    .get(&i.owner)
+                    .is_none_or(|roles| roles & filter.roles == 0))
             && (index == usize::MAX
                 || u32::try_from(index).is_ok_and(|idx| !filter.excluded_instances.contains(&idx)))
     }

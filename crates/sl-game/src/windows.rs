@@ -198,6 +198,7 @@ impl BreakableWindows {
                             layers: 1u32 << glass,
                             triggers: true,
                             excluded_instances: [u32::MAX; 16],
+                            roles: 0,
                         },
                     )
                     .into_iter()

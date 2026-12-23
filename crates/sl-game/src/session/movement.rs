@@ -9,6 +9,7 @@ use sl_net::{ConnectionId, MirrorServer};
 use sl_physics::Filter;
 
 use super::{GameplayPreparation, Session};
+use crate::admin_toys::role_bit;
 use crate::damage::{DamageHandler, Outcome, translation};
 use crate::effects::Effect as Status;
 use crate::geometry::{Vec3, dot, normalized, scale, sub};
@@ -365,6 +366,8 @@ struct MotorSolveInput {
     /// Collider instances this solve ignores (SCP-106 passable doors/glass detected
     /// for this move, `Scp106MovementModule.ProcessColliders` disabling them).
     excluded_instances: [u32; 16],
+    /// The player's role, for colliders open to it.
+    roles: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -431,11 +434,12 @@ fn solve_motor(
         mask,
         ground_mask,
         excluded_instances,
+        roles,
     } = input;
-    let solid = Filter::solid_excluding(mask, excluded_instances);
+    let solid = Filter::solid_excluding(mask, excluded_instances).for_roles(roles);
     // The ground slope cast runs before the per-move disabling in vanilla, with
     // the full mask and no exclusions.
-    let ground_solid = Filter::solid(ground_mask);
+    let ground_solid = Filter::solid(ground_mask).for_roles(roles);
     let rise = target.map_or(0.0, |p| p[1] - start[1]);
     // The horizontal sweep and the vertical step must use the same offset for one frame. Compute
     // it once so a later refactor cannot make the two passes disagree about the step height.
@@ -595,7 +599,7 @@ impl Session {
                     capsule.radius,
                     [0.0, -1.0, 0.0],
                     reach,
-                    Filter::solid(physics.layers().colliding_with(layer)),
+                    Filter::solid(physics.layers().colliding_with(layer)).for_roles(role_bit(role)),
                 )
                 .is_some(),
         )
@@ -642,7 +646,7 @@ impl Session {
                 radius,
                 dir: [0.0, 1.0, 0.0],
                 max: height,
-                filter: Filter::solid(mask),
+                filter: Filter::solid(mask).for_roles(role_bit(role)),
             },
         })
     }
@@ -1045,6 +1049,7 @@ impl Session {
                             mask,
                             ground_mask,
                             excluded_instances,
+                            roles: role_bit(role.role),
                         },
                         output: None,
                     })
@@ -1425,7 +1430,7 @@ impl Session {
                 position[1] - (height / 2.0 - radius),
                 position[2],
             ];
-            let solid = Filter::solid(mask);
+            let solid = Filter::solid(mask).for_roles(role_bit(role));
             Some(prepared_crouch.map_or_else(
                 || {
                     physics
@@ -1693,6 +1698,7 @@ impl Session {
                 mask,
                 ground_mask: player_mask_full.unwrap_or(mask),
                 excluded_instances,
+                roles: role_bit(role),
             };
             let cached = prepared_solve.filter(|(owner, stamp, prepared, _)| {
                 !trace
@@ -2145,6 +2151,7 @@ mod tests {
             mask: 1,
             ground_mask: 1,
             excluded_instances: [u32::MAX; 16],
+            roles: 0,
         };
         let solve = |start: [f32; 3], target: [f32; 3]| {
             let mut input = input;
@@ -2227,6 +2234,7 @@ mod tests {
             mask: 1,
             ground_mask: 1,
             excluded_instances: [u32::MAX; 16],
+            roles: 0,
         };
         assert_eq!(
             solve_motor(&physics, input, |_| {}).position,
@@ -2276,6 +2284,7 @@ mod tests {
             mask: 1,
             ground_mask: 1,
             excluded_instances: [u32::MAX; 16],
+            roles: 0,
         };
         let output = solve_motor(&physics, input, |_| {});
         let horizontal = 1.0 / 1.25_f32.sqrt();
@@ -2339,6 +2348,7 @@ mod tests {
                 mask: 1,
                 ground_mask: 1,
                 excluded_instances: [u32::MAX; 16],
+                roles: 0,
             };
             let mut job = MotorSolveJob {
                 conn: 1,
@@ -2682,6 +2692,7 @@ mod tests {
             mask: 1,
             ground_mask: 1,
             excluded_instances: [u32::MAX; 16],
+            roles: 0,
         };
         // The previous overwrite reset the grounded flag. Its low cast starts inside the
         // floor, so the mesh query deliberately misses and the motor falls further into it.
