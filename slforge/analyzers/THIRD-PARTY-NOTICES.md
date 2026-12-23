@@ -1,11 +1,10 @@
 # Third-party notices for `slforge/analyzers`
 
 The analyzer and test projects declare the following third-party NuGet packages. They are
-**not vendored or downloaded** in this DX source window; restore is queued under
-`Q-DX-03` in `docs/dx/status/BUILD-QUEUE.md`. When restored, each package remains subject
-to its own license. This file records names, pinned versions, license identifiers and
-upstream locations for review; it is not legal advice and does not replace the license
-texts shipped with the packages.
+not vendored in this repository; they were restored from NuGet for the local `Q-DX-03`
+build on Windows. Each package remains subject to its own license. This file records
+names, pinned versions, license identifiers and upstream locations for review; it is not
+legal advice and does not replace the license texts shipped with the packages.
 
 | Package | Version | License | Declared in | Upstream / license reference |
 |---------|---------|---------|-------------|-------------------------------|

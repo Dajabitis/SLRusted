@@ -75,4 +75,5 @@ NuGet packaging in this change.
 - Tests: `SLForge.Analyzers.Tests/DiagnosticContractTests.cs` and
   `DiagnosticBehaviorTests.cs`.
 - Static contract check: `tools/check_analyzers.py` (run in this window).
-- Analyzer build/test: **NOT RUN**; queued under `Q-DX-03`.
+- Analyzer build/test: **local Q-DX-03 PASS** — Windows, 17/17 tests; CI step added but
+  not yet executed, Linux pending.

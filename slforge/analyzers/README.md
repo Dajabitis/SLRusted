@@ -10,9 +10,12 @@ project** under `slforge/analyzers/`; it is not part of
   [docs/rules/](docs/rules/README.md)
 - Dependency notices: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)
 
-**Build status: source-only.** No restore, analyzer build or test run has been performed in
-this DX window. `Q-DX-03` in `docs/dx/status/BUILD-QUEUE.md` remains the gate for
-`dotnet build`/`dotnet test`. The static contract check was run; see "What was run".
+**Build/test status:** compiled and tested locally on Windows under `Q-DX-03` on
+2026-12-23: **17/17 analyzer tests passed** (recorded in `docs/dx/status/BUILD-QUEUE.md` and
+`docs/dx/status/ACCEPTANCE.md`). The same suite runs in `.github/workflows/ci.yml`
+(`slforge_analyzers`) on Ubuntu 24.04 and Windows 2022; the CI step was added after that
+local run and **has not executed yet**, so Linux execution remains pending. The static
+contract check passes; see "Static contract check".
 
 ## Rules
 
@@ -77,9 +80,9 @@ slforge/analyzers/
 
 ## Dependencies and licenses
 
-These packages are declared in the project files but **not downloaded** in this window.
-NuGet restore is a later, separately approved step (Q-DX-03). License details and upstream
-links are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+These packages were restored from NuGet for the local `Q-DX-03` build on Windows. License
+details and upstream links are in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 | Project | Package | Version | License | Purpose |
 |---------|---------|---------|---------|---------|
@@ -101,10 +104,10 @@ The analyzer is not packaged, signed, or published. There is no top-level reposi
 `LICENSE` at this snapshot; `THIRD-PARTY-NOTICES.md` records the third-party package terms
 without changing repository licensing.
 
-## Build and test — NOT RUN
+## Build and test — local Q-DX-03 passed; CI pending
 
-Per `docs/dx/status/BUILD-QUEUE.md` (`Q-DX-03`), restore/build/test are queued for an
-approved build slot and an authorised package feed. Commands, for that later slot:
+Per `docs/dx/status/BUILD-QUEUE.md` (`Q-DX-03`), restore/build/test were executed on
+Windows on 2026-12-23: **17/17 tests passed**. Commands:
 
 ```powershell
 # from the repository root
@@ -116,6 +119,10 @@ The first build requires NuGet restore of the packages listed above. The tests d
 require the analyzer to be installed in the game: `AnalyzerTestHarness` builds an in-memory
 compilation from each fixture plus a real `SLForge.SDK` metadata reference and runs the
 seven analyzers via `CompilationWithAnalyzers`.
+
+The same `dotnet test` command is wired into CI as the `slforge_analyzers` step in
+`.github/workflows/ci.yml` (job matrix `ubuntu-24.04`, `windows-2022`). At the time of this
+audit that step has not run; the first Ubuntu run will be the first Linux execution.
 
 ## Static contract check — what was run
 
@@ -139,8 +146,8 @@ It checks, among other things:
   project or solution references the analyzers;
 - README and third-party notices name every declared dependency/version and license.
 
-Run in this DX window: **183 passed, 0 failed**. The static check passing is not a
-substitute for the queued `dotnet test` run.
+Re-run after the 2026-12-23 documentation sync: **183 passed, 0 failed**. The static check
+passing is not a substitute for `dotnet test`.
 
 ## Help links
 
@@ -158,6 +165,11 @@ docs paths, not the branch URL).
 
 - No code fixes, no NuGet packaging, no runtime/game integration, no analyzer installation
   in a running server.
+- **Not wired into generated plugins.** `templates/plugins/*/Plugin.csproj` and `slforge new`
+  output reference only the SDK project; no `SLForge.Analyzers` package/analyzer reference,
+  `AnalysisLevel` or props file is generated. SLFDEV diagnostics currently appear only in
+  this test/CI harness, not when a plugin author builds a generated plugin. See
+  `docs/dx/status/` and the Night-Coordination `ANALYZER-COVERAGE.md` audit.
 - No interprocedural data-flow analysis and no full threading model. Constructs in the
   per-rule "Limits" sections are intentionally out of scope.
 - The analyzer does not add APIs to the SDK. Custom roles remain PROPOSED and are reported

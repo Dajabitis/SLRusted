@@ -302,7 +302,8 @@ def run_checks(report: Report) -> None:
                      f"csproj declares {package}")
         report.check(package in notices and version in notices and license_name in notices,
                      f"THIRD-PARTY-NOTICES records {package} {version} ({license_name})")
-    report.check("NOT RUN" in readme, "README marks build/test as NOT RUN")
+    report.check("Q-DX-03" in readme and "17/17" in readme,
+                 "README records the local Q-DX-03 analyzer test result")
     report.check("THIRD-PARTY-NOTICES.md" in readme, "README links the third-party notices")
 
 
