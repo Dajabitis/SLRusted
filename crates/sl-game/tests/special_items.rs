@@ -1608,7 +1608,7 @@ fn pb2_full_inventory_candy_selection_keeps_existing_bag() {
         s.session
             .inventories_mut()
             .unwrap()
-            .grant_candy(2, Candy::Red, &s.players, &mut s.world, &mut s.server, 0.0)
+            .grant_candy(2, Candy::Red, &s.players, &s.world, &mut s.server, 0.0)
             .is_none()
     );
     let serial = s.grant(1, Candy::Blue);
