@@ -10,7 +10,7 @@ import admit
 
 PAIR = {
     admit.IDS: "3f9084fa9f9b201ecfa8ff7b722ca76800c155a2e86abec3418afd8e642c0420",
-    admit.SCHEMA: "72e46e7cb2b67cd48f02a1ad46abb63837ce11f799b70689429afd34d9d3f6d7",
+    admit.SCHEMA: "e058b413aa472839fa7b408e96c0cbd9ed7ec481e7b6ea235fd4f2acd2af7214",
 }
 
 

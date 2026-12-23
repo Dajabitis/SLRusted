@@ -34,6 +34,14 @@ def schema(base):
     for msg in body["messages"]:
         e.guard(body["writers"].setdefault(msg["name"], msg["writer"]) == msg["writer"], "Writer mismatch")
     verify.check(body, fragment["sections"], body["game_version"])
+    shapes = verify.checked_json(base / "PB2-Room-Shape-Readback-20261223-01" /
+                                 "pb2-public-room-shapes.json",
+                                 "10b760b7c101c33e802531d26befbd1b7f8dd73e83f7f9d4ae4788ade1b19839")
+    shape = shapes["enum"]
+    e.guard(shapes["steam_build_id"] == 27538155 and shape["name"] == "MapGeneration.RoomShape"
+            and all(x["name"] != shape["name"] for x in body["enums"]), "Unexpected RoomShape")
+    body["enums"].append(shape)
+    body["enums"].sort(key=lambda x: x["name"])
     return body
 
 
