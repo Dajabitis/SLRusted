@@ -5,23 +5,15 @@
 //! [dependencies]
 //! anyhow = "1"
 //! colored = "2"
-//! crossterm = "0.28"
 //! indicatif = "0.17"
 //! ```
 
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
-use crossterm::{
-    cursor,
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
-    execute, queue,
-    style::Print,
-    terminal::{self, Clear, ClearType},
-};
 use indicatif::{ProgressBar, ProgressStyle};
 use std::env;
 use std::fs;
-use std::io::{BufReader, IsTerminal, Read, Write, stdin, stdout};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -68,11 +60,11 @@ fn run() -> Result<()> {
     match args.command.as_str() {
         "build" => {
             println!("{}", "SLRusted build".bold().cyan());
-            build(&root, choose_profile(args.profile)?)
+            build(&root, args.profile.unwrap_or(Profile::Release))
         }
         "build-run" => {
             println!("{}", "SLRusted build and run".bold().cyan());
-            let profile = choose_profile(args.profile)?;
+            let profile = args.profile.unwrap_or(Profile::Release);
             build(&root, profile)?;
             println!();
             start(&root, profile, &args.server)
@@ -125,7 +117,10 @@ fn help() {
             text
         );
     }
-    println!("\n  {}  fast server, slower build", "--release, -r".bold());
+    println!(
+        "\n  {}  fast server, slower build (default)",
+        "--release, -r".bold()
+    );
     println!(
         "  {}    slow server, for looking for bugs",
         "--debug, -d".bold()
@@ -289,101 +284,4 @@ fn start(root: &Path, profile: Profile, options: &[String]) -> Result<()> {
         let status = server.status().context("Failed to start the server")?;
         std::process::exit(status.code().unwrap_or(1));
     }
-}
-
-fn choose_profile(given: Option<Profile>) -> Result<Profile> {
-    if let Some(profile) = given {
-        return Ok(profile);
-    }
-    if !stdin().is_terminal() || !stdout().is_terminal() {
-        return Ok(Profile::Release);
-    }
-    let profiles = [Profile::Release, Profile::Debug];
-    Ok(profiles[select("Configuration", &["Release", "Debug"])?])
-}
-
-struct RawMode;
-
-impl RawMode {
-    fn enter() -> Result<Self> {
-        terminal::enable_raw_mode()?;
-        execute!(stdout(), cursor::Hide)?;
-        Ok(Self)
-    }
-}
-
-impl Drop for RawMode {
-    fn drop(&mut self) {
-        let _ = execute!(stdout(), cursor::Show);
-        let _ = terminal::disable_raw_mode();
-    }
-}
-
-fn draw(prompt: &str, items: &[&str], index: usize) -> Result<()> {
-    let mut out = stdout();
-    let mark = "?".yellow().bold();
-    queue!(
-        out,
-        Print(format!("{mark} {} {}", prompt.bold(), "›".dimmed()))
-    )?;
-    for (i, item) in items.iter().enumerate() {
-        if i == index {
-            queue!(
-                out,
-                Print(format!("\r\n{} {}", "❯".green().bold(), item.green()))
-            )?;
-        } else {
-            queue!(out, Print(format!("\r\n  {item}")))?;
-        }
-    }
-    out.flush()?;
-    Ok(())
-}
-
-fn erase(items: &[&str]) -> Result<()> {
-    let up = cursor::MoveUp(items.len() as u16);
-    execute!(
-        stdout(),
-        cursor::MoveToColumn(0),
-        up,
-        Clear(ClearType::FromCursorDown)
-    )?;
-    Ok(())
-}
-
-fn select(prompt: &str, items: &[&str]) -> Result<usize> {
-    let mut index = 0;
-    {
-        let _raw = RawMode::enter()?;
-        draw(prompt, items, index)?;
-        loop {
-            let Event::Key(key) = event::read()? else {
-                continue;
-            };
-            if key.kind == KeyEventKind::Release {
-                continue;
-            }
-            match key.code {
-                KeyCode::Up => index = (index + items.len() - 1) % items.len(),
-                KeyCode::Down | KeyCode::Tab => index = (index + 1) % items.len(),
-                KeyCode::Enter => break,
-                KeyCode::Esc => bail!("Cancelled"),
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    bail!("Cancelled")
-                }
-                _ => {}
-            }
-            erase(items)?;
-            draw(prompt, items, index)?;
-        }
-        erase(items)?;
-    }
-    let mark = "?".yellow().bold();
-    println!(
-        "{mark} {} {} {}",
-        prompt.bold(),
-        "›".dimmed(),
-        items[index].green()
-    );
-    Ok(index)
 }
