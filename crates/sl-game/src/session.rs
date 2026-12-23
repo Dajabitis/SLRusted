@@ -7575,7 +7575,10 @@ impl Session {
             logs.extend(self.update_scp096(players, world, server, now, dt));
             logs.extend(self.update_scp106(players, world, server, doors, now, dt));
             logs.extend(self.update_scp939(players, world, server, now, dt));
-            logs.extend(self.update_scp953(players, world, server, now, dt));
+        }
+        // SCP-953's role timers/contacts advance on every owner frame.
+        logs.extend(self.update_scp953(players, world, server, now, dt));
+        if tick {
             logs.extend(self.update_tantrums(players, world, server, now, dt));
             logs.extend(self.update_escapes(players, world, server, ready_clients, now));
         }
@@ -11201,6 +11204,118 @@ mod view_yaw_tests {
         assert_eq!(session.ragdoll_velocity(conn), [4.0, 0.0, 0.0]);
         session.last_update = Some(10.26);
         assert_eq!(session.ragdoll_velocity(conn), [0.0; 3]);
+    }
+
+    #[test]
+    fn scp953_owner_frame_elapsed_is_not_publication_gated() {
+        use crate::player::PlayerFactory;
+        use sha2::{Digest, Sha256};
+
+        let root = std::path::PathBuf::from(
+            std::env::var_os("SLRUSTED_PB2_SESSION_DATA_ROOT")
+                .expect("explicit local PB2 session fixture root required"),
+        );
+        let verify = |relative: &str, digest: &str| {
+            let path = root.join(relative);
+            let bytes = std::fs::read(&path).expect("PB2 session fixture file");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                digest,
+                "{relative}"
+            );
+            (path, bytes)
+        };
+        let _ = verify(
+            "local-receipt.json",
+            "4ff277bf5c8e1d8acb42b09d1363c88ef6f3090b77d3a98a226eab9959875a2d",
+        );
+        let (schema_path, _) = verify(
+            "schema/schema.json",
+            "e058b413aa472839fa7b408e96c0cbd9ed7ec481e7b6ea235fd4f2acd2af7214",
+        );
+        let (identities_path, _) = verify(
+            "world/identities.json",
+            "3f9084fa9f9b201ecfa8ff7b722ca76800c155a2e86abec3418afd8e642c0420",
+        );
+        let (_, roles_bytes) = verify(
+            "world/roles.json",
+            "99c56d6cecf7a888056937663ba627be7a42fbdc40ef0fb7159166ff64ffeb3c",
+        );
+        let (_, disguises_bytes) = verify(
+            "world/disguises.json",
+            "d473f74cae94f82a0cbb4f13e2c5e948cafe4609eac9433316c7e6f2671ecace",
+        );
+        let schema = Arc::new(sl_proto::Schema::load(&schema_path).unwrap());
+        let templates = sl_proto::Templates::load(&schema, &identities_path).unwrap();
+        let factory =
+            PlayerFactory::new(schema.clone(), &templates, Default::default(), 0).unwrap();
+        let players = Players::new(factory, "ordinary SCP-953 frame fixture".into());
+        let roles: Vec<crate::spawnpoints::HumanRoleData> =
+            serde_json::from_slice(&roles_bytes).unwrap();
+        let disguises: serde_json::Value = serde_json::from_slice(&disguises_bytes).unwrap();
+        let disguises = serde_json::from_value(disguises["disguises"].clone()).unwrap();
+        let params = crate::scp953::Scp953Params::from_roles(&roles, disguises).unwrap();
+        let decay = params.revealed_decay;
+        assert!(decay.is_finite() && decay > 0.0);
+        let start = 2.0;
+        let mut state = crate::scp953::Scp953::spawn(start, params.reveal_index);
+        state.init_unlocks(&params);
+        state.essence = crate::scp953::ESSENCE_MAX;
+        state.last_standing = true;
+        state.sent_essence = state.essence.floor() as i32;
+        let mut session = Session::new(
+            Default::default(),
+            schema,
+            RoleSpawnpoints::new(&roles, &Default::default(), &mut rand::thread_rng()),
+            Waypoints::from_net_ids(Vec::new()),
+            None,
+            20,
+        );
+        session.set_scp953(params);
+        session.set_tickrate(60);
+        session.last_update = Some(start);
+        // Existing local host slot; no player is registered and no client is connected.
+        session.roles.get_mut(&HOST_CONNECTION).unwrap().role = role::SCP_953;
+        session.scp953.insert(HOST_CONNECTION, state);
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+
+        let first = start + 0.008;
+        let first_dt = first - start;
+        let expected = crate::scp953::ESSENCE_MAX - decay * first_dt as f32;
+        assert_eq!(session.runtime.send_cooldown, 0.0);
+        assert!(first_dt < session.runtime.send_rate);
+        let _ = session.update_with_simulation(
+            &players,
+            &mut world,
+            &mut server,
+            &[],
+            first,
+            first,
+            first_dt,
+        );
+        assert_eq!(session.runtime.send_cooldown, first_dt);
+        assert_eq!(session.scp953[&HOST_CONNECTION].essence, expected);
+
+        let second = start + 0.020;
+        let second_dt = second - first;
+        let expected = expected - decay * second_dt as f32;
+        let elapsed = first_dt + second_dt;
+        assert!(elapsed >= session.runtime.send_rate);
+        let _ = session.update_with_simulation(
+            &players,
+            &mut world,
+            &mut server,
+            &[],
+            second,
+            second,
+            second_dt,
+        );
+        assert_eq!(
+            session.runtime.send_cooldown,
+            elapsed - session.runtime.send_rate
+        );
+        assert_eq!(session.scp953[&HOST_CONNECTION].essence, expected);
     }
 
     #[test]
