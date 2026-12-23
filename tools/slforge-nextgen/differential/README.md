@@ -1,7 +1,9 @@
 # SLForge NextGen — Language-neutral differential fixtures
 
 Status: static artifacts only. **No builds or tests have been run** in the Stage 2
-window; everything here is verified by inspection.
+or Stage 3 windows; everything here is verified by inspection. The Stage 3
+extensions (post-event capture, generation-unload hook, additional no-post
+fixtures) are additive: every Stage 2 fixture and canonical field is unchanged.
 
 This directory is the single source of truth for C#/Rust damage-pipeline parity.
 Each fixture is one self-contained scenario with the same inputs and the same
@@ -28,6 +30,10 @@ compare their own native result objects, mapped to these names:
   `committed`, `wasCancelled`, `cancelReason`, `expectedRevision`, `revision`,
   `roundEpoch`, `postDispatchTruncated`
 - error details as an exact key/value map (`errorDetail.*`)
+- the immutable post-event snapshot taken by a fixture `capture` handler:
+  `post.count`, `post.damageId`, `post.victim`, `post.attacker`,
+  `post.originalAmount`, `post.appliedAmount`, `post.damageType`,
+  `post.victimRevision`, `post.killed` (Stage 3; see §3)
 - before/after handler invocation traces:
   `kind | pluginId | generation | priority | sequence | handlerName | outcome`
 - fault trace identities: `kind | pluginId | generation | priority | sequence | handlerName`
@@ -89,6 +95,9 @@ the pipeline asks for; when `[world].exists = false` the world has no entity.
 - `none` (default)
 - `bumpRevision`: victim revision + 1 before the world checks (external actor)
 - `advanceRound`: victim round epoch + 1
+- `advanceGeneration`: victim generation + 1 — models the entity slot being
+  unloaded and reused between validation and commit (Stage 3); the commit check
+  then fails `Stale`/`StaleEntity`
 - `killVictim`: victim alive = false
 
 The hook mutates the **same shared world** the pipeline reads. C# implements this
@@ -131,7 +140,7 @@ expectedRevision = <u64>        # optional; omit -> pin at admission
 expectedRoundEpoch = <u64>      # optional; omit -> pin at admission
 
 [hook]                          # optional
-beforeApply = none|bumpRevision|advanceRound|killVictim   # default none
+beforeApply = none|bumpRevision|advanceRound|advanceGeneration|killVictim   # default none
 
 [revocations]                   # optional; applied after subscribe, before dispatch
 revokeSubscription = <handler index>   # 1-based index from [handlers]
@@ -157,11 +166,19 @@ Details:
   - `allow` — `set_allowed(true)`; never un-cancels
   - `deny` — `set_allowed(false)`; equivalent to `cancel` with no reason
   - `panic` — throw/panic after any previous operations (kept last)
-  - `advanceRound`, `bumpRevision`, `killVictim` — mutate the shared fake world;
-    these three are admitted on `before` handlers only and are how a fixture
-    models another actor between admission and validation.
-- `after` handlers accept only `none` or `panic`; after args are immutable in
-  both languages. A fixture that needs any other post operation is invalid.
+  - `advanceRound`, `bumpRevision`, `advanceGeneration`, `killVictim` — mutate
+    the shared fake world; these are admitted on `before` handlers only and are
+    how a fixture models another actor between admission and validation.
+  - `capture` — `after` handlers only (Stage 3): snapshot the immutable
+    `AfterDamageArgs` the handler received into the post-event observables (§4).
+    It is an ordinary handler action, so the subscription still appears in the
+    `after.*` trace. It may be combined with `panic`.
+- `after` handlers accept only `none`, `capture` and `panic`; after args are
+  immutable in both languages. Any other post action is invalid.
+- `post.count` counts how many times `capture` ran in the whole fixture run. The
+  other post fields come from the **last** snapshot. A cancel, admission
+  rejection, validation failure, failed commit or panic before the post phase
+  means `capture` never runs and `post.count = 0`.
 - Handler subscriptions are created with the fixture's owner `(pluginId,
   generation)` and priority; the generated C#/Rust subscription id is recorded
   by the harness (it is not a canonical field).
@@ -198,6 +215,15 @@ world.generation = <u64>
 world.readCalls = <u64>
 world.applyCalls = <u64>
 world.committedCount = <u64>
+post.count = <u64>                 # Stage 3; see below
+post.damageId = <string>
+post.victim = <u64>
+post.attacker = <u64>
+post.originalAmount = <number>
+post.appliedAmount = <number>
+post.damageType = <string>
+post.victimRevision = <u64>
+post.killed = true|false
 ```
 
 - For a failure, the error detail map is compared **exactly** with all
@@ -212,8 +238,25 @@ world.committedCount = <u64>
 - `world.exists = false`: omit health/revision/alive/roundEpoch/generation;
   `world.readCalls`, `world.applyCalls`, `world.committedCount` still apply.
 - `isSuccess` maps to C# `OperationOutcome.IsSuccess` and to Rust
-  `OperationOutcome::is_success`; both are true only for `Applied` in the damage
-  pipeline.
+  `OperationOutcome::is_success`; both are defined as "the error is null". The
+  pipeline only produces a success outcome with status `Applied`, so this is
+  equivalent to `status == Applied` for every outcome it returns. Stage 3
+  aligned the Rust predicate definition itself (D5, now closed).
+- `post.*` (Stage 3): only the keys present are asserted; a fixture with no
+  `post.*` keys asserts nothing about post events. A fixture may not assert any
+  other `post.*` field without `post.count` — it is the required anchor. A
+  no-post fixture must say `post.count = 0` and nothing else; the C# runner
+  rejects an unanchored post block. With captures, the other post keys are the
+  values from the **last** `capture` invocation. `post.originalAmount`
+  is `AfterDamageArgs`' original amount (the request amount, before any
+  pre-handler edit); `post.appliedAmount` is the committed applied amount;
+  `post.victimRevision` is the revision returned by the successful commit (or,
+  for a killing clamp, the same new revision); `post.killed` is the commit's
+  kill flag. No fixture may assert `post.*` fields other than `post.count`
+  without at least one `capture` handler.
+- If a fixture uses a `capture` handler after a committed action, the trace
+  `after.<n>` entry for that subscription is still expected; a fixture proving
+  "no post" simply has no `after.<n>` entries.
 
 ## 5. Rust runner
 
@@ -226,9 +269,19 @@ constraint. The runtime `src/` changes that close the gaps in §6 are limited to
 `result.rs`, `revision.rs` and `pipeline.rs`; `Cargo.toml` gains no
 dependencies, and the fixture runner is std-only.
 
-## 6. Gap matrix (task-9)
+A stdlib-only static lint, `python tools/slforge-nextgen/differential/lint_fixtures.py`,
+validates the fixture grammar, the `post.count` anchor rules, and that the
+on-disk inventory matches `EXPECTED_FIXTURES`; it runs no Rust or C# code.
 
-Closed on the Rust side (this work):
+Stage 3 extends the same runner with: the `capture` after action and `post.*`
+observables (per-fixture `Arc<Mutex<PostCapture>>`); the `advanceGeneration`
+hook and before action; the `[hook]`/after-action validation for the new tokens;
+the seven additional fixtures listed in §7 (26 total, guarded by the
+`EXPECTED_FIXTURES` array); and the standalone D5 predicate guard test.
+
+## 6. Gap matrix (Stage 2 task-9, updated for Stage 3 task-15)
+
+Closed on the Rust side (Stage 2, unless noted):
 
 | # | Gap | Rust change |
 |---|---|---|
@@ -237,8 +290,9 @@ Closed on the Rust side (this work):
 | R3 | Cancellation error omitted `cancelReason` when the reason was absent; C# always includes it (empty string) | Always attach `cancelReason`, empty when none. |
 | R4 | Immediate admission `EntityNotFound` lacked the `victim` detail; C# includes it | Added `victim` detail. |
 | R5 | `RevisionPrecondition::check` mismatch error lacked `expectedRevision`/`actualRevision` details; C# includes them | Added both details. |
+| R6 (Stage 3) | C# `IsSuccess` is `Error is null`; Rust `OperationOutcome::is_success` tested the status token and `OperationResult` had no such predicate | Both Rust predicates now test `error.is_none()`; `OperationResult::is_success` added. Standalone test `success_predicate_matches_csharp_error_is_null_rule` guards it. |
 
-Documented divergences that are **not** closed (rationale in parentheses):
+Documented divergences that are **not** closed (rationale in each row):
 
 | # | Divergence | Rationale / handling |
 |---|---|---|
@@ -246,11 +300,31 @@ Documented divergences that are **not** closed (rationale in parentheses):
 | D2 | C# can re-enter dispatch (handlers receive the bus) and hit the depth ceiling / `PostDispatchTruncated`; Rust handlers never receive the bus | Structural: no reentrant path exists in the mirror. `CallbackDepthExceeded` status and `postDispatchTruncated` are present for outcome-shape parity; Rust always reports `false`. Reentrancy/post-depth stay C#-only tests. |
 | D3 | C# `ErrorCode` has extra members not reachable from the damage pipeline (`InvalidCommand`, `MissingRevision`, `Unsupported`, `AlreadyProcessed`, `EntityMismatch`, `GenerationMismatch`, `RoundMismatch`, `HandlerFault`, `Disposed`, `RevisionOverflow`); Rust keeps the damage-slice subset. `OperationStatus` also has `Unsupported`/`Duplicate` on the C# side only | Out of the parity scope: the fixture matrix only uses codes the pipeline can produce. Adding unused members would imply coverage that does not exist. |
 | D4 | C# `Revision` is `long` with an overflow failure; Rust `Revision` is `u64` and saturates | Fixture domain stays well below the ceiling. Revision exhaustion is outside the damage slice; no live host consumes the mirror. |
-| D5 | C# `OperationOutcome.IsSuccess` is `Error is null`; Rust `is_success` is `status == Applied` | `OperationOutcome` can only be built as success/Applied or failure, so the predicates agree for every pipeline result; fixture `isSuccess` matches. |
 | D6 | C# `EventFault` carries an exception; Rust carries a panic message | Messages/exception types are excluded from canonical comparison; only handler identity and fault presence are compared. |
 | D7 | C# error messages, validation messages and default texts differ in wording | Not canonical; comparison uses codes, status, and details only. |
 | D8 | Subscriptions can be revoked *during* C# dispatch (a handler disposes another subscription); not modeled here | The fixtures apply `[revocations]` before dispatch. Lifecycle during dispatch is covered by the C# lifecycle tests and the Rust bus's snapshot semantics; not part of this fixture set. |
-| D9 | The C# host bridge now exists but is opt-in and proposal-only: it dispatches only the `BeforeDamage` pre-phase, never commits, never emits `AfterDamage`, and has no production handler registration. The native integration that applies the proposal and would deliver a real post hook is still follow-up work | Ownership is documented in `docs/nextgen/STATE-OWNERSHIP.md`; the fixtures cover the pure reference pipelines, not host wiring. Bridge behavior is covered by C# `HostBridgeTests` and `BeforeDamageBridgeTests`. |
+| D9 | The C# host bridge is opt-in, never commits and never holds HP. On disk (unbuilt) the ON path registers the production `legacy-compat` adapter and exposes a handler inventory; a `NextGenAfterDamageDispatcher` and additive `AfterDamagePostV1` wire shape exist. D-017 authorizes the native post-commit `AfterDamage` notification; the native emission hook and host post-ingress wiring are owned by `event-runtime` (task-14) and were still pending at this writing | Ownership is documented in `docs/nextgen/STATE-OWNERSHIP.md`; the fixtures cover the pure reference pipelines, not host wiring. The Stage 3 fixtures define the reference contract the native hook must satisfy (authoritative post snapshot after a real commit, none on cancel/failure). Bridge behavior is covered by C# `HostBridgeTests` and `BeforeDamageBridgeTests`. |
+
+### Stage 3 disposition of the seven remaining behavioral partials
+
+The seven behavioral partials for this workstream are D1, D2, D4, D5, D6, D7 and
+D8. D3 (API surface) and D9 (host boundary) are not behavioral divergences of the
+damage slice; they are listed for completeness. Disposition after Stage 3:
+
+| Gap | Disposition | Basis |
+|---|---|---|
+| D1 | **Justified — excluded boundary** | Owner-thread admission requires a live C# host thread identity; the Rust crate is a single-threaded reference mirror and intentionally has no guard. C# `OwnerThreadTests` own it; no fixture pretends to cover it. |
+| D2 | **Justified — unreachable in mirror** | Rust handler signatures receive no bus, so re-entrancy, callback-depth exhaustion and `PostDispatchTruncated` cannot arise. Status/depth fields remain shape-compatible; `postDispatchTruncated` is always false in Rust. C# event tests own this. |
+| D4 | **Justified — outside fixture domain** | C# `Revision` is `long` and throws at the ceiling; Rust is `u64` and saturates. No fixture goes near the ceiling, and no live host consumes the mirror. Documented as a limit, not claimed as parity. |
+| D5 | **Closed (Stage 3)** | R6: both Rust success predicates now define success as `error.is_none()`, matching C#; guarded by a standalone unit test. |
+| D6 | **Justified — non-canonical** | Fault messages/exception types are language-specific and never compared; identity and presence are canonical and covered by traces. |
+| D7 | **Justified — non-canonical** | Error/validation wording differs and is excluded from the canonical field set (§1); codes and details are compared. |
+| D8 | **Justified — unreachable in mirror** | Rust handlers cannot revoke subscriptions during dispatch; `[revocations]` apply before dispatch. Dispatch-time revocation is covered by C# lifecycle tests and the Rust bus's snapshot tests. |
+| D3 | **Justified — API surface only** | Extra C# enum members belong to the command/idempotency layer; adding unused Rust members would imply coverage that does not exist. |
+| D9 | **Boundary owned by task-14 (native hook pending at this writing); reference contract covered here** | C# host wiring and native commit remain outside the differential matrix. Stage 3 fixtures assert the post-event semantics the D-017 native hook must satisfy. |
+
+Seven-partial summary: **1 closed (D5) and 6 explicitly justified** (D1, D2, D4,
+D6, D7, D8), with D3 and D9 documented as outside the behavioral set.
 
 ## 7. Scenario catalog
 
@@ -278,15 +352,31 @@ round 5) and base request (attacker 1, victim 7, generation 2) unless noted.
 | `commit-rejects-revision` | world commit rejects a stale revision after validation; typed error pass-through; no post |
 | `unicode-type-too-long` | 65 non-BMP chars = 130 UTF-16 units > 128 → `InvalidDamageType` (R2) |
 | `unicode-type-boundary-ok` | 64 non-BMP chars = 128 UTF-16 units → commits (R2) |
+| `post-fields-after-pre-adjust` | Stage 3: pre handler changes amount/type; `capture` proves the post snapshot carries original 10, applied 25, type `fire`, victim revision 4, killed false and the correlating `damageId` |
+| `post-fields-kill-clamp` | Stage 3: world clamps 25 to 18 health; post snapshot reports applied 18, killed true and victim revision 4 |
+| `post-fields-explicit-pins` | Stage 3: explicit revision/round pins succeed; post snapshot reports the committed revision 4 under round 5 |
+| `no-post-after-cancel` | Stage 3: vetoed action emits no post; the capture subscription never runs; `post.count = 0` |
+| `no-post-after-failed-commit` | Stage 3: revision-rejected commit emits no post; `post.count = 0` |
+| `no-post-on-validation-failure` | Stage 3: negative amount fails validation and emits no post; `post.count = 0` |
+| `generation-commit-mismatch` | Stage 3: generation advances at commit (slot reuse); `Stale`/`StaleEntity`, no commit, no post, `post.count = 0` |
 
 C#-only tests (not fixtures): owner-thread violations, reentrant callback depth,
-`PostDispatchTruncated`, dispatch-time revocation, and cross-language bridge
-behavior. Those remain covered by the C# event/lifecycle test suites.
+`PostDispatchTruncated`, dispatch-time revocation, scheduler/timer bounds
+(including zero-delay work and callbacks), command/idempotency keys and
+identifier reuse outside the single generation check, and host bridge behavior.
+Those remain covered by the C# event/lifecycle/scheduler/host test suites.
 
 Explicit exclusions from the differential matrix: command deduplication/idempotency
-(a different layer), scheduler/timers, lifecycle generation reuse, and host
-bridge wiring. The proposal-only bridge exists (opt-in, no commit, no
-`AfterDamage`) and is tested in C#; the Rust mirror is not wired to it.
+(a different layer), scheduler/timers and zero-delay callback bounds (C#-only
+scheduling policy), global task release on generation unload (C# scheduler
+concern; only the commit-time generation check is representable here), and host
+bridge wiring. The opt-in bridge exists and is tested in C#; in Stage 3 it
+registers the production `legacy-compat` adapter and exposes registration and
+inventory, and a `NextGenAfterDamageDispatcher` exists. The native post-emission
+hook and the host post-ingress wiring are owned by task-14 and were still
+pending at this writing; the Rust mirror is not wired to the host. These
+fixtures define the post contract the native hook must satisfy, not its host
+wiring.
 
 ## 8. Expected C# actions (for `testing-dx`)
 
@@ -305,3 +395,23 @@ bridge wiring. The proposal-only bridge exists (opt-in, no commit, no
 5. Compare handler/fault identity only; never compare messages/exceptions.
 6. Do not edit the fixtures to make a language pass; report a mismatch to
    `commands-revision`/lead instead.
+
+Stage 3 additions already coordinated with `testing-dx` (implemented in the C#
+runner, static only):
+
+7. Accept `after` action `capture` (and combinations such as `capture;panic`);
+   snapshot the immutable `AfterDamageArgs` into `post.count` and the last
+   capture's `post.damageId/victim/attacker/originalAmount/appliedAmount/
+   damageType/victimRevision/killed`. Assert only the `post.*` keys present in
+   the expected block; validate that `ValidateExpectedKeys` accepts the `post.`
+   prefix. `post.count` is always asserted when present (0 proves no post).
+8. Support `[hook] beforeApply = advanceGeneration` by advancing the fake
+   victim's generation before the commit check (e.g.
+   `FakeDamageWorld.SetGeneration(victim, generation + 1)`); the resulting
+   failure must be `Stale`/`StaleEntity` with only `damageId` added by the
+   pipeline.
+9. Keep the trace model unchanged: a subscribed `capture` handler that never
+   runs (because no post was emitted) must appear in no `after.*` trace entry;
+   an invoked `capture` does appear as an ordinary after invocation.
+10. Re-scan the fixture inventory after integration; the expected total is 26,
+    with the Rust `EXPECTED_FIXTURES` guard listing the same 26 names.

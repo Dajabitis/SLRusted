@@ -16,25 +16,47 @@ static validators, the acceptance mapping, and the known coverage gaps.
 `dotnet test` project. The harness itself has **no direct NuGet dependencies**:
 no xUnit, NUnit, MSTest or mocking package. It targets `net8.0`, references
 `SLForge.NextGen.Runtime`, `SLForge.NextGen.Contracts`, the test-only
-`SLForge.Testing` scaffold and the Greenfield `SLForge.Host.Game` project, and
-discovers **public instance** methods marked `[Test("...")]` on non-abstract
-classes by reflection.
+`SLForge.Testing` support library and the Greenfield `SLForge.Host.Game`
+project, and discovers **public instance** methods marked `[Test("...")]` on
+non-abstract classes by reflection.
 
-> **Test class rule:** every test class must be a non-static, non-abstract class
-> with `public void` test methods. The runner skips types that are abstract
-> (a C# `static class` is abstract) and only binds public instance methods, so a
-> `static` test class would be **silently not discovered**. A run whose `--list`
-> count is lower than the `validate.ps1` static count must be treated as a
-> failure, not as a passing subset.
+> **Test class rule (enforced statically):** every test class must be a
+> non-static, non-abstract class with `public void`, parameterless test methods.
+> The runner skips abstract types (a C# `static class` is abstract) and only
+> binds public instance methods. A guard cannot rely on the runner's silence, so
+> `tools/slforge-nextgen/test-discovery-guard.ps1` scans every test source and
+> rejects any `[Test]` declaration the reflection runner cannot discover: static,
+> abstract or interface enclosing types; non-public, static, abstract, extern or
+> `async` methods; methods with parameters or a non-`void` return; attributes on
+> fields/properties/types; and stacked attributes that could hide the method. The
+> scan masks comments, strings and chars first, so a documented `[Test]` does not
+> count. `validate.ps1` runs both the scan and a self-test of the guard: deliberately
+> bad fixture files must be rejected and a good fixture accepted, after which the
+> temporary fixtures are removed. Any regression in this guard is a static
+> validation failure, not only a lower count.
+>
+> The `--list` count from a real Q-03 run must equal the `validate.ps1` static
+> inventory. A lower count is a failure, not a passing subset.
 
 - Execution order is deterministic: test types by full name (ordinal), methods
   by name (ordinal). Subscription/load order is therefore never implied by the
   order tests run in.
 - `--filter <substring>` runs only tests whose display name contains the
   substring; `--list` prints the inventory; `--help` prints usage.
-- Exit code `0` only when at least one test ran and all passed. Any failure, an
-  empty selection, no discovered tests, or an unknown argument returns non-zero
-  (`1` for test failure, `2` for a bad argument).
+- **Discovered-vs-executed accounting.** `TestRunSummary` records `Discovered`
+  and `Executed`; `Skipped = max(0, Discovered - Executed)`. A run is consistent
+  only when at least one test was discovered, every discovered test executed,
+  no test was skipped and `Results.Count == Executed`. `Success` requires a
+  consistent accounting and zero failures, so a test that is discovered but not
+  executed (for example because a filter was misapplied or the runner skipped a
+  type) can never be reported as success. The summary keeps the `TOTAL` line and
+  adds `ACCOUNTING: discovered=... executed=... passed=... failed=... skipped=... (accounting: OK|MISMATCH)`.
+  `RunnerAccountingTests.cs` pins five summary states: full execution, missing
+  execution, zero discovered tests, a failed test and an extra execution.
+- Exit code `0` only when at least one test was discovered and all discovered
+  tests executed and passed. Any failure, an empty selection, no discovered
+  tests, an accounting mismatch or an unknown argument returns non-zero (`1` for
+  test/accounting failure, `2` for a bad argument).
 - Each failure reports the causing test and the assertion message. Handler
   exceptions are isolated by the event bus, so tests capture handler-observed
   values and assert them outside the handler; a test failure inside a handler
@@ -45,13 +67,14 @@ Supporting files: `TestFramework.cs` (attribute, `Assert`, discovery, runner),
 `FakeDamageWorld.cs` (in-memory `IDamageWorld` with revision, generation, round
 and counter state used by the pipeline tests).
 
-Current static inventory (also checked by `validate.ps1`): **100 `[Test]`
-methods across 19 C# test files** in the tests project (18 top-level files plus
-`Differential/DifferentialFixtureTests.cs`). That is the Stage 1 baseline of 72
-plus 28 tests added during Stage 2. All 100 are public instance methods on
-non-abstract classes and are therefore discoverable by the runner; the
-`--list` count from a real Q-03 run must equal 100 before this inventory is
-treated as executed evidence.
+Current static inventory (also checked by `validate.ps1`): **141 `[Test]` methods across 22 test-bearing files** (26 C# files in the tests project including the runner and support code). That is the Stage 1
+baseline of 72, plus 28 tests added in Stage 2, plus 41 tests added in Stage 3
+so far (runner accounting and discovery, scheduler budget/load, lifecycle,
+after-damage ingress, host post-commit E2E, and differential fixtures). All are
+public instance methods on non-abstract classes and are therefore discoverable
+by the runner; the `--list` count from a real Q-03 run must equal 141 (or the
+current `validate.ps1` count if later additions are landed) before this
+inventory is treated as executed evidence.
 
 ## Test-support scaffold (`SLForge.Testing`)
 
@@ -62,37 +85,72 @@ policy and changes no runtime behaviour.
 - `VirtualGameClock` wraps the runtime `GameClock`/`IGameClock` and lets a test
   set/advance the virtual time without sleeping.
 - `SchedulerHarness` wraps `DeferredScheduler` over that clock for deterministic
-  due-order/repeat/cancel tests (`SlForgeTestingHarnessTests.cs`, 3 tests).
-- It is marked SCAFFOLD/UNBUILT/UNRUN in its own README until Q-02/Q-03 run.
+  due-order/repeat/cancel tests (`SlForgeTestingHarnessTests.cs`, 3 tests). Its
+  optional `maxEntriesPerTick` argument passes the D-018 per-tick budget to the
+  production scheduler. After a budget-exhausted pass, `RunNextDue()` does not
+  advance the clock and shares the already-spent tick budget; carry-over resumes
+  with `AdvanceFrame(1)` (`SchedulerLoadTests.cs` pins this).
+- `DeterministicIds` is a monotonic, scenario-scoped correlation-id source for
+  damage/event ids; `FaultPlan` is invocation-counted fault injection (names the
+  1-based calls that throw and records calls/faults); both are single-threaded
+  and use no clock or randomness.
+- `AfterDamageIngressHarness` wraps the production
+  `NextGenAfterDamageDispatcher` over a fresh or shared bus. Scenarios register
+  post handlers and call `DispatchCommitted` once per simulated native committed
+  action; the applied amount, post-commit revision and killed flag are inputs
+  from the committed action, never derived by the harness. It neither commits nor
+  synthesizes an event; duplicate suppression and dispatch belong to the
+  production dispatcher.
+- The project is a member of `SLForge.NextGen.sln`. It remains UNBUILT/UNRUN
+  until Q-02/Q-03 run.
 
 ## Host bridge tests and identity mapping
 
-`HostBridgeTests.cs` (6 tests) and `BeforeDamageBridgeTests.cs` (6 tests) cover
-the real Greenfield ingress (`GameNotifications.BeforeDamage`) and the
+`HostBridgeTests.cs` (6 tests) and `BeforeDamageBridgeTests.cs` cover the real
+Greenfield ingress (`GameNotifications.BeforeDamage`) and the
 `ProposalOnlyBeforeDamageBridge` in-process. They are **not** a game/server
-integration and do not assert native HP; they prove the wiring contract:
+integration and do not assert native HP; they prove the wiring contract under
+D-017:
 
 - **Flag OFF** (`SLFORGE_NEXTGEN_BEFORE_DAMAGE` unset or not `"1"`): no NextGen
   bridge exists and the legacy SDK `Events.Player.Hurting` subscriber runs as
   before (a legacy probe rewrites the damage amount).
-- **Flag ON**: only the NextGen bridge runs; the legacy subscriber is skipped.
-  A valid proposal applies once through the bridge, with no `AfterDamage`
-  dispatch from the bridge itself. A NextGen veto returns the seed cancelled.
-- **ON + zero handlers**: the native seed amount and its cancellation state pass
-  through unchanged exactly once; the legacy subscriber is still skipped.
-- **Failures**: invalid handler amount, depth overflow and similar failures
-  return a typed status with the seed unchanged; the host ingress surfaces a
-  `ValidationFailed`/`CallbackDepthExceeded` failure and records an
-  `"nextgen-before-damage"` failure operation instead of double-dispatching.
+- **Flag ON**: one managed pre-damage path owns the event. NextGen handlers run
+  first, then the authentic legacy SDK damage loop (the production
+  `legacy-compat` row, registered at host startup) runs exactly once with the
+  resulting amount and sticky cancellation. `HostBridgeTests` loads a real SDK
+  probe and asserts both sides ran once and that the legacy proposal is the
+  returned value. A plugin that registers both models gets two documented
+  deliveries; that duplication is visible in the bridge inventory (the NextGen
+  row plus the `legacy-compat` row), not silent.
+- **Veto and cancellation**: a NextGen veto is sticky and the legacy loop still
+  runs; a legacy observer probe proves it saw `IsCancelled == true` (it reports 5
+  for a vetoed event and 7 for an unvetoed one). A seed veto is visible to
+  NextGen handlers and remains set afterwards.
+- **ON + zero handlers**: the native seed reaches the legacy loop; legacy is not
+  bypassed and its subscriber still changes the proposal. A seed cancellation is
+  preserved and stays sticky.
+- **Failures**: an invalid handler amount is a typed failed proposal (the host
+  discards it and keeps the seed); the host records a `"nextgen-before-damage"`
+  failure operation and then still runs the legacy loop. No exception escapes
+  the ingress and no post event is produced.
+- **Pre/post separation**: the proposal-only bridge never dispatches or
+  synthesizes `AfterDamage`. The post event belongs to the native post-commit
+  route (D-017); tests scope `SLFORGE_PRIVATE_AFTER_DAMAGE` so an ambient value
+  cannot enable it during a pre-damage test.
 - **Identity**: the ingress maps host combatant fields with
   `HostCombatantIdentity.FromHost(connectionId, playerId, netId, incarnation)`.
   Durable fields (player id / net id / incarnation) hash in a durable domain and
   are preferred; a non-zero incarnation changes the identity; a connection id
   is used only as a separate-domain fallback when all durable fields are zero;
   an absent attacker is `EntityId.None`.
-- **No production code registers NextGen handlers yet.** Flag ON is therefore a
-  test/preview path: it skips legacy handlers while the bridge has no handlers
-  and preserves the native seed once. Do not enable the flag operationally.
+- **Registration surfaces**: `ProposalOnlyBeforeDamageBridge.Register` logs a
+  NextGen handler with its owner and source, and `HandlerInventory` /
+  `HandlerCount` include both NextGen rows and the host's single `legacy-compat`
+  row. The production host creates the bridge and registers `legacy-compat` at
+  startup when the flag is `"1"`; a failure there falls back to direct legacy
+  handling (fail-closed) with a diagnostic, so ON never activates without the
+  legacy row.
 
 **Build/security note:** the `Host.Game` ProjectReference means
 `SLForge.NextGen.Tests` transitively builds/depends on
@@ -105,7 +163,7 @@ first. The harness still has no xUnit/mock dependencies.
 
 `Differential/DifferentialFixtureTests.cs` (1 test) is the C# consumer of the
 language-neutral fixtures under
-`tools/slforge-nextgen/differential/fixtures/` (19 fixtures at this time),
+`tools/slforge-nextgen/differential/fixtures/` (26 fixtures at this time),
 using the same format as the Rust runner (`tools/slforge-nextgen/differential`
 README). It parses every `.fixture` file from the checked-out source tree
 (located through `TestPaths`) and executes it against the real `EventBus` and
@@ -118,6 +176,28 @@ required field fails. The fixture list is dynamic, so the test consumes newly
 landed fixtures without a code change. Out-of-scope cases (D1/D2/D8: owner
 thread, reentrancy, `PostDispatchTruncated`, dispatch-time revocation) stay in
 the dedicated runtime suites.
+
+Stage 3 fixture extensions used by the seven post-commit fixtures:
+
+- A post handler action may be `capture` (record the actual `AfterDamageArgs` the
+  pipeline dispatched), `panic` or `none`; actions combine with `;` in order
+  (`capture;panic` captures then throws). A fixture with no post event cannot
+  capture, because the capture handler never runs unless the pipeline commits.
+- `[expected]` may assert `post.count` (the number of invocations of a capture
+  handler) and the last captured snapshot's `post.damageId`, `post.victim`,
+  `post.attacker`, `post.originalAmount`, `post.appliedAmount`,
+  `post.damageType`, `post.victimRevision` and `post.killed`. The capture is the
+  real pipeline output, never a value synthesized by the test. When any other
+  `post.*` key is present, `post.count` is required; when `post.count` is `0`,
+  no other `post.*` key may be present. Unknown `post.*` keys fail the fixture.
+- `[hook] beforeApply = advanceGeneration` advances the victim's generation on
+  the in-memory world just before apply, so a commit whose generation no longer
+  matches must fail and produce no post event (it is not a commit).
+
+The seven Stage 3 fixtures are: `post-fields-after-pre-adjust`,
+`post-fields-explicit-pins`, `post-fields-kill-clamp`,
+`generation-commit-mismatch`, `no-post-after-cancel`,
+`no-post-after-failed-commit` and `no-post-on-validation-failure`.
 
 ## Commands (deferred — do not run while the build queue is closed)
 
@@ -149,10 +229,9 @@ dotnet build slforge/nextgen/SLForge.NextGen.sln -c Release --no-restore
 
 The tests project now references `SLForge.Host.Game`, so a Q-02 build
 transitively builds `Host.Game` -> `Host.Loader`/`Host.Packages`/the plugin SDK
-(unsafe host code) and may need their packages restored. `SLForge.Testing` is
-built transitively through the tests project; it is intentionally not a
-solution member. This is a test-only dependency, not a runtime dependency of
-`SLForge.NextGen.Runtime`.
+(unsafe host code) and may need their packages restored. `SLForge.Testing` is a
+solution member and is also referenced by the tests project. This is a test-only
+dependency, not a runtime dependency of `SLForge.NextGen.Runtime`.
 
 ### Q-03 — C# vertical-slice tests
 
@@ -163,12 +242,14 @@ dotnet run --project slforge/nextgen/SLForge.NextGen.Tests/SLForge.NextGen.Tests
 dotnet run --project slforge/nextgen/SLForge.NextGen.Tests/SLForge.NextGen.Tests.csproj -c Release -- --list
 ```
 
-Expected (unverified until run): runner prints `PASS`/`FAIL` lines and a
-non-zero-failure summary, exits `0`, and reports the full discovered count.
-The count currently expected is **100**; it must equal the `--list` output and
-the `validate.ps1` static inventory. Record the printed counts and exit code in
-the review/acceptance record. If the count is lower, investigate static test
-classes / offline fixture discovery before calling the run passed.
+Expected (unverified until run): runner prints `PASS`/`FAIL` lines, a summary
+with `TOTAL`, and an `ACCOUNTING: discovered=... executed=... passed=... failed=... skipped=...`
+line; it exits `0` only with zero failures and consistent accounting. The count
+currently expected is **141**; it must equal the `--list` output and the
+`validate.ps1` static inventory. Record the printed counts and exit code in the
+review/acceptance record. If the count is lower, or `ACCOUNTING` reports a
+mismatch or a non-zero skip, investigate static test classes, offline fixture
+discovery or the runner's discovery/execution set before calling the run passed.
 
 ### Q-04 — Rust contract and runtime tests
 
@@ -267,10 +348,18 @@ All rows are **UNRUN** (pending Q-02/Q-03).
 | Pipeline boundary | `Boundary_PipelinePostDepth_AtMostEqualsAdmittedPreDepth_SoFlagIsUnreachableFromOneApply` (`PostDispatchDepthTests.cs`) | POST-04 — documents that `PostDispatchTruncated` is **not** reachable from one `ApplyDamage`; direct bus overflow is the reachable case |
 | World-authoritative commit | `WorldAuthoritative_CommitResult_IsReportedVerbatim_NotRecomputedFromRequest`, `LethalOverkill_UsesWorldClamp_AndRaisesPostOnce_ThenDeadVictimCannotBeHitAgain` (`WorldAuthorityTests.cs`) | POST-03/05 |
 | Greenfield host bridge, flag OFF | `HostBridge_Off_LegacyDamageSubscriberStillRuns_AndNoNextGenBridgeExists` (`HostBridgeTests.cs`) | host wiring |
-| Greenfield host bridge, flag ON | `HostBridge_On_NextGenHandlerRunsOnce_LegacySubscriberSkipped_NoAfterDamage`, `HostBridge_On_HandlerVeto_ReturnsCancelled_AndLegacySubscriberStaysSkipped`, `HostBridge_On_InvalidHandlerAmount_FailsIngress_SeedUnchanged_AndIsRecorded`, `HostBridge_On_ZeroNextGenHandlers_PreservesSeedAndCancellation_WhileLegacySubscriberIsSkipped`, `HostBridge_IdentityMapping_UsesDurableFields_IncarnationSeparates_AndAbsentAttackerIsNone` (`HostBridgeTests.cs`) | PRE-01/02/03; host wiring |
+| Greenfield host bridge, flag ON | `HostBridge_On_NextGenHandlerAndLegacySubscriberBothRunOnce_NoAfterDamage`, `HostBridge_On_HandlerVeto_StaysSticky_AndLegacyStillObservesTheEvent`, `HostBridge_On_InvalidNextGenAmount_FallsBackToSeed_StillRunsLegacy_AndIsRecorded`, `HostBridge_On_ZeroNextGenHandlers_StillReachesLegacy_AndSeedCancellationStaysSticky`, `HostBridge_IdentityMapping_UsesDurableFields_IncarnationSeparates_AndAbsentAttackerIsNone` (`HostBridgeTests.cs`) | PRE-01/02/03, POST-01; D-017 host wiring |
 | BeforeDamage proposal bridge | six `Bridge_*` tests (`BeforeDamageBridgeTests.cs`): seed cancellation, sentinel/zero pass-through, fault isolation, depth overflow, invalid amount, revoked owner | PRE-02/03/05/06 |
 | SLForge.Testing deterministic harness | three `Testing_Harness_*` tests (`SlForgeTestingHarnessTests.cs`) | support for PRE-06 |
-| Differential fixtures, C# consumer | `Differential_CSharpPipeline_MatchesEveryLanguageNeutralFixture` (`Differential/DifferentialFixtureTests.cs`) | differential evidence against the shared fixtures |
+| Differential fixtures, C# consumer | `Differential_CSharpPipeline_MatchesEveryLanguageNeutralFixture` (`Differential/DifferentialFixtureTests.cs`) | differential evidence against the shared fixtures, including seven post-commit capture/no-post fixtures |
+| Runner accounting | `Accounting_FullExecution_IsSuccess`, `Accounting_DiscoveredButNotExecuted_IsFailureWithSkipCount`, `Accounting_ZeroDiscovered_IsFailure`, `Accounting_FailedTest_IsFailure`, `Accounting_ExecutedBeyondDiscovered_IsInconsistent` (`RunnerAccountingTests.cs`) | evidence integrity: discovered-vs-executed accounting, skip reporting and non-zero exit |
+| Discovery guard self-test | `tools/slforge-nextgen/test-discovery-guard.ps1 -SelfTest` (run by `validate.ps1`; not a `[Test]`) | evidence integrity: an undiscoverable `[Test]` is rejected; bad fixtures fail, good fixture passes, temp files removed |
+| Scheduler: per-tick budget semantics | eight `Scheduler_*` tests (`SchedulerBudgetTests.cs`): zero-delay self-rescheduling chain bounded and lossless, new zero-delay work does not overtake queued work, carry-over before later due work, tombstones count, repeating entries count and re-arm before callback, default 1024/unbounded legacy, per-tick budget shared/reset, non-positive rejected and raising mid-tick | POST-04, PRE-06; D-018 |
+| Scheduler: budget load scenarios | `SchedulerLoad_MixedDueTicksAndGenerations_DrainInDueThenSequenceOrder_WithinBudget`, `SchedulerLoad_RepeatingIntervalsAcrossGenerations_RunOnEveryIntervalWithinBudget`, `SchedulerLoad_ManyZeroDelayRequeues_AreBoundedPerTick_AndAllCompleteWithoutLoss`, `SchedulerLoad_BudgetExhausted_RunNextDueSharesTheTickBudget_AdvanceFrameResumes` (`SchedulerLoadTests.cs`) | POST-04, PRE-06; D-018 breadth |
+| Lifecycle: global tasks | four `Unload_*Global*` tests (`LifecycleGlobalTaskTests.cs`) | PRE-06, POST-05 |
+| Lifecycle: identity reuse | seven `IdentityReuse_*` tests (`LifecycleIdentityReuseTests.cs`) | PRE-01, POST-05; mapping limits |
+| AfterDamage ingress (dispatcher) | `AfterDamageIngress_CommittedCallback_RunsPostHandlerOnceWithNativeSnapshot`, `AfterDamageIngress_RepeatedDamageId_IsSuppressed_AndHandlerDoesNotRunAgain`, `AfterDamageIngress_DistinctDamageIds_EachDispatchOnce_NoDoubleDelivery`, `AfterDamageIngress_HandlerFault_IsIsolated_CommitFinal_AndLaterHandlersStillRun`, `AfterDamageIngress_NoDispatchFromBeforeDamage_OnlyTheCommittedCallbackRaisesAfter` (`AfterDamageIngressTests.cs`) | POST-01/03/04; D-017 post ingress |
+| Host post-commit E2E (real unmanaged ingress, `GameHost.ForTests` seam) | seven `HostE2E_*` tests (`HostAfterDamageE2ETests.cs`): a committed hit drives the real v2 pre ingress and real post ingress and dispatches exactly one `AfterDamage` with the same native id and authoritative snapshot; a veto and a viable pre proposal without a committed callback raise no post; a duplicate id is delivered once; a post-handler fault keeps the native commit `Ok` and later handlers run; OFF (one or both routes) and activation without the post route create no dispatcher, and the OFF legacy pre path is unchanged. Route-gating note: activation plus the `AfterDamage` route bit alone builds a dispatcher in the seam even without the `BeforeDamage` route; `GetGameEvents` hides that row and native startup refuses an explicit private-after request unless both appended callbacks exist, so it is unreachable through a valid handshake. The `SLFORGE_PRIVATE_AFTER_DAMAGE` env read itself is not exercised by the seam (routes are explicit). | POST-01/03/04/05; D-017 |
 | Scheduler: nested/callback/token/dispose | `Scheduler_NestedRunDue_IsNoOp_AndCallbackScheduledWorkRunsLaterInTheSamePass`, `Scheduler_EndRoundDuringCallback_RejectsRemainingRoundWork_NewWorkTargetsNewEpoch`, `Scheduler_UnloadDuringCallback_RevokesRemainingDueWork_ReportedAsStaleGeneration`, `Scheduler_CancelByToken_SubsetMatches_AndCombiningTokensRequiresAgreement`, `Scheduler_Repeating_SelfCancelDuringCallback_StopsFutureOccurrences`, `Scheduler_Dispose_IsIdempotent_ClosesPendingWork_AndRejectsNewWork` (`DeferredSchedulerTests.cs`) | PRE-06, POST-05 |
 | C#/Rust contract parity (static) | `ContractParity_*` tests (`ContractParityTests.cs`) | contract identity support |
 
@@ -306,20 +395,50 @@ does not mark tests ignored; it is **not** a behavioural comparison.
 - **No game/server integration.** The host bridge tests are in-process only:
   they call the real Greenfield `GameNotifications.BeforeDamage` and the real
   NextGen bridge, but they do not launch a game, server, network, loopback
-  Oracle, or assert native HP/state. There is **no production code registering
-  NextGen handlers yet**, so flag ON is a test/preview path that skips legacy
-  handlers; legacy/subscription semantics inside the actual game are not
-  exercised. No in-game double-dispatch/double-damage scenario is claimed.
+  Oracle, or assert native HP/state. Under D-017 the ON path is a single managed
+  pre-damage path (NextGen handlers, then the production `legacy-compat` row
+  once) and the host registers that row at startup; the tests load a real SDK
+  probe and prove both sides ran once. They do **not** prove in-game subscriber
+  behavior for arbitrary production plugins, nor that a real native hit lands.
+- **Native commit is not executed by tests.** The `AfterDamage` ingress tests
+  supply the native post callback's fields (applied amount, post-commit
+  revision, killed flag) and drive the production dispatcher. The host E2E
+  (`HostAfterDamageE2ETests.cs`) goes further: through the internal
+  `GameHost.ForTests(routes, activateNextGen)` seam and a real managed owner
+  session (`BeginStart`/`CompleteStart`, bound cost sink), it calls the real
+  unmanaged `GameIngress.BeforeDamageWithId` and `GameIngress.AfterDamage`
+  function pointers, including token, route, validation and owner-depth checks,
+  and the production host callback (`NextGenBeforeDamage` → `AfterDamage`).
+  It still does **not** perform a native health write or verify native HP: the
+  test declares the commit boundary by calling the post ingress with the
+  applied amount, post-commit revision and killed flag it would have computed.
+  That boundary is explicit: no test synthesizes a post event from the
+  before-damage bridge, and no test drives a live entity's HP.
+- **The `SLFORGE_PRIVATE_AFTER_DAMAGE` env read is review-covered, not
+  host-test-covered.** The public `GameHost` constructor has `Routes=None`, and
+  the test seam passes routes explicitly, so the env-gated activation path in
+  `WithNativeReads` is not executed by a test. Route/activation gating,
+  `AfterDamage` without a dispatcher, and the OFF pre path are tested directly.
+- **`AllowUnsafeBlocks` in the test project** exists only for the host E2E
+  function-pointer calls (`GameIngress` and the managed cost sink callback). It
+  is test-project configuration, not production code; the rest of the suite
+  stays managed. The first Q-03 build must confirm the unsafe callback
+  signature and the `GameHost.ForTests` seam still compile together.
 - **Host bridge tests depend on host internals.** They rely on
   `InternalsVisibleTo` for `SLForge.NextGen.Tests`, on
   `ManagedNotificationSession.Bind`, and on collectible-ALC loading of a probe
   plugin. Q-03 must prove those assumptions at runtime; until then the tests are
   prepared, not evidence.
-- **Differential fixtures are prepared, not executed.** 19 fixtures are on disk
+- **Differential fixtures are prepared, not executed.** 26 fixtures are on disk
   and the C# counterpart reads all of them; the Rust runner (`differential.rs`)
   and the C# test are both unrun. The fixtures deliberately exclude owner-thread,
   reentrancy, `PostDispatchTruncated` and dispatch-time revocation (README
   D1/D2/D8); those remain covered only by the runtime suites.
+- **Scheduler load scenarios are deterministic, not a stress measurement.** The
+  budget/load tests use many handles, generations, mixed due ticks and
+  zero-delay requeue chains on the virtual clock to prove bounded work, order
+  and no loss. They are in-memory and single-threaded; no throughput, latency or
+  sustained contention claim follows from them.
 - **No multi-thread contention or stress test.** Owner-thread rejection is
   exercised by calling from a foreign thread; there is no sustained concurrent
   load, race or performance test.
@@ -332,12 +451,15 @@ This audit classifies what the tests actually execute. It is a source-level
 review; Q-03 is still required to prove it at runtime.
 
 - **Production types exercised directly:** `EventBus`, `DamagePipeline`,
-  `ProposalOnlyBeforeDamageBridge`, `HostCombatantIdentity`, the Greenfield
+  `ProposalOnlyBeforeDamageBridge`, `NextGenAfterDamageDispatcher`,
+  `HostCombatantIdentity`, the Greenfield
   `GameHost`/`GameNotifications`/`PlayerNotifications` ingress path,
   `GameClock`/`DeferredScheduler`/`RoundEpochSource`, command processing, and
-  the lease/subscription lifecycle. The bridge and ingress tests use the real
-  host types (only the notification binding and the failure/cost callbacks are
-  supplied by the test), not a hand-rolled stand-in for the ingress.
+  the lease/subscription lifecycle. The bridge, ingress and post-dispatch tests
+  use the real host/runtime types (only the notification binding and the
+  failure/cost callbacks are supplied by the test), not hand-rolled stand-ins.
+  The scheduler load tests use the real `DeferredScheduler`, budget and virtual
+  clock, not a simulated scheduler.
 - **Deliberate test doubles:** `FakeDamageWorld` implements the `IDamageWorld`
   contract in memory and models the documented generation/revision/epoch/alive
   checks itself; it is a world adapter, not the production game world. The

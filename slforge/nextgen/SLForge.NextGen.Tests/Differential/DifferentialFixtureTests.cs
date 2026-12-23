@@ -114,6 +114,7 @@ public sealed class DifferentialFixtureTests
         var bus = new EventBus();
         var owners = new Dictionary<string, EventOwner>(StringComparer.Ordinal);
         var subscriptions = new List<EventSubscription>();
+        var captures = new CaptureState();
 
         foreach (HandlerSpec spec in fixture.Handlers)
         {
@@ -129,7 +130,7 @@ public sealed class DifferentialFixtureTests
                 HandlerSpec captured = spec;
                 subscriptions.Add(bus.SubscribeAfterDamage(
                     owner,
-                    (_, _) => RunAfterActions(captured),
+                    (_, args) => RunAfterActions(captured, args, captures),
                     spec.Priority,
                     spec.HandlerName));
             }
@@ -172,13 +173,14 @@ public sealed class DifferentialFixtureTests
         var pipeline = new DamagePipeline(bus, world);
         OperationOutcome<DamageOutcome> outcome = pipeline.ApplyDamage(BuildRequest(fixture));
 
-        AssertOutcome(fixture, outcome, world);
+        AssertOutcome(fixture, outcome, world, captures);
     }
 
     private static void AssertOutcome(
         Fixture fixture,
         OperationOutcome<DamageOutcome> outcome,
-        FakeDamageWorld world)
+        FakeDamageWorld world,
+        CaptureState captures)
     {
         Dictionary<string, string> expected = fixture.Expected;
 
@@ -233,6 +235,7 @@ public sealed class DifferentialFixtureTests
             expected);
 
         AssertWorld(fixture, world, value);
+        AssertPost(fixture, captures);
     }
 
     private static void ValidateExpectedKeys(Fixture fixture)
@@ -243,11 +246,21 @@ public sealed class DifferentialFixtureTests
                 || Array.IndexOf(AlwaysRequiredOutcomeFields, key) >= 0
                 || key.StartsWith("errorDetail.", StringComparison.Ordinal)
                 || key.StartsWith("world.", StringComparison.Ordinal)
+                || key.StartsWith("post.", StringComparison.Ordinal)
                 || TracePrefixes.Any(prefix => key.StartsWith(prefix, StringComparison.Ordinal));
             if (!known)
             {
                 throw new InvalidDataException($"[expected] contains an unsupported key '{key}'");
             }
+        }
+
+        // Post-event assertions are opt-in per fixture, but the capture count is
+        // the anchor for all of them: it distinguishes "no event" from "the last
+        // snapshot" and must be present whenever any other post.* field is used.
+        bool anyPostField = fixture.Expected.Keys.Any(key => key.StartsWith("post.", StringComparison.Ordinal));
+        if (anyPostField && !fixture.Expected.ContainsKey("post.count"))
+        {
+            throw new InvalidDataException("[expected] uses post.* fields without the required post.count anchor");
         }
 
         foreach (string required in AlwaysRequiredOutcomeFields)
@@ -380,6 +393,61 @@ public sealed class DifferentialFixtureTests
         }
     }
 
+    private static void AssertPost(Fixture fixture, CaptureState captures)
+    {
+        Dictionary<string, string> expected = fixture.Expected;
+        if (!expected.TryGetValue("post.count", out string? rawCount))
+        {
+            return;
+        }
+
+        int expectedCount = (int)ParseLong(rawCount, "post.count");
+        if (expectedCount < 0)
+        {
+            throw new InvalidDataException("post.count must not be negative");
+        }
+
+        string[] knownPostFields =
+        {
+            "post.count", "post.damageId", "post.victim", "post.attacker", "post.originalAmount",
+            "post.appliedAmount", "post.damageType", "post.victimRevision", "post.killed",
+        };
+        foreach (string key in expected.Keys)
+        {
+            if (key.StartsWith("post.", StringComparison.Ordinal) && Array.IndexOf(knownPostFields, key) < 0)
+            {
+                throw new InvalidDataException($"[expected] contains an unsupported post field '{key}'");
+            }
+        }
+
+        Assert.Equal(expectedCount, captures.Count, "post.count (capture invocations of the after handler)");
+        if (expectedCount == 0)
+        {
+            foreach (string key in expected.Keys)
+            {
+                if (key.StartsWith("post.", StringComparison.Ordinal) && key != "post.count")
+                {
+                    throw new InvalidDataException(
+                        $"'{key}' is set but post.count is 0; a fixture with no post event lists only post.count");
+                }
+            }
+
+            return;
+        }
+
+        AfterDamageArgs snapshot = captures.Last
+            ?? throw new AssertionException("post.count is non-zero but no AfterDamage snapshot was captured");
+
+        ExpectString(expected, "post.damageId", snapshot.DamageId, "post");
+        ExpectLong(expected, "post.victim", snapshot.Victim.Value, "post");
+        ExpectLong(expected, "post.attacker", snapshot.Attacker.Value, "post");
+        ExpectDouble(expected, "post.originalAmount", snapshot.OriginalAmount, "post");
+        ExpectDouble(expected, "post.appliedAmount", snapshot.AppliedAmount, "post");
+        ExpectString(expected, "post.damageType", snapshot.DamageType, "post");
+        ExpectLong(expected, "post.victimRevision", snapshot.VictimRevision, "post");
+        ExpectBool(expected, "post.killed", snapshot.Killed, "post");
+    }
+
     private static Action? BuildHook(Fixture fixture, FakeDamageWorld world)
     {
         return fixture.Hook switch
@@ -389,24 +457,41 @@ public sealed class DifferentialFixtureTests
             "advanceRound" => () => world.SetRoundEpoch(
                 fixture.WorldVictim, world.RoundEpochOf(fixture.WorldVictim) + 1),
             "killVictim" => () => world.Kill(fixture.WorldVictim),
+            "advanceGeneration" => () => world.SetGeneration(
+                fixture.WorldVictim, world.GenerationOf(fixture.WorldVictim) + 1),
             _ => throw new InvalidDataException($"unknown [hook] beforeApply value '{fixture.Hook}'"),
         };
     }
 
-    private static void RunAfterActions(HandlerSpec spec)
+    private static void RunAfterActions(HandlerSpec spec, AfterDamageArgs args, CaptureState captures)
     {
         if (spec.Actions.Length == 0 || spec.Actions == "none")
         {
             return;
         }
 
-        if (spec.Actions == "panic")
+        foreach (string rawAction in spec.Actions.Split(';'))
         {
-            throw new InvalidOperationException("fixture post-handler panic");
-        }
+            string action = rawAction.Trim();
+            if (action.Length == 0)
+            {
+                continue;
+            }
 
-        throw new InvalidDataException(
-            $"post-handler '{spec.HandlerName ?? "<unnamed>"}' only supports 'none' or 'panic', got '{spec.Actions}'");
+            switch (action)
+            {
+                case "none":
+                    break;
+                case "capture":
+                    captures.Record(args);
+                    break;
+                case "panic":
+                    throw new InvalidOperationException("fixture post-handler panic");
+                default:
+                    throw new InvalidDataException(
+                        $"post-handler '{spec.HandlerName ?? "<unnamed>"}' has an unsupported action '{action}'");
+            }
+        }
     }
 
     private static void RunBeforeActions(
@@ -783,4 +868,17 @@ public sealed class DifferentialFixtureTests
         int Priority,
         string? HandlerName,
         string Actions);
+
+    private sealed class CaptureState
+    {
+        public int Count { get; private set; }
+
+        public AfterDamageArgs? Last { get; private set; }
+
+        public void Record(AfterDamageArgs args)
+        {
+            Count++;
+            Last = args;
+        }
+    }
 }

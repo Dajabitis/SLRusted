@@ -16,11 +16,12 @@ public sealed class SchedulerHarness
         long initialTick = 0,
         long initialSession = 0,
         long initialRound = 0,
-        IDeferredTokenValidator? tokenValidator = null)
+        IDeferredTokenValidator? tokenValidator = null,
+        int maxEntriesPerTick = DeferredScheduler.DefaultMaxEntriesPerTick)
     {
         Clock = new VirtualGameClock(initialTick);
         Epochs = new RoundEpochSource(initialSession, initialRound);
-        Scheduler = new DeferredScheduler(Clock, Epochs);
+        Scheduler = new DeferredScheduler(Clock, Epochs, maxEntriesPerTick);
         Scheduler.TokenValidator = tokenValidator;
     }
 

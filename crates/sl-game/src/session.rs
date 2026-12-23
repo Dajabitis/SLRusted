@@ -557,6 +557,10 @@ pub struct Session {
     pub(crate) network: crate::resources::NetworkIds,
     /// Lifecycle ledger and generation used to reject stale prepared work.
     pub(crate) lifecycle: crate::resources::ResourceLifecycle,
+    /// Monotonic admission id for damage attempts in this session (never zero, never reused).
+    next_damage_id: u64,
+    /// Accepted-commit counter per victim, used as the authoritative post-damage revision.
+    damage_revisions: HashMap<ConnectionId, u64>,
     /// Process-wide identity of this world instance. Never reused, so work
     /// prepared against a previous `Session` is rejected even after a fast
     /// restart reuses the same connection ids.
@@ -962,6 +966,8 @@ impl Session {
                 lifecycle.record(crate::resources::LifecycleEvent::SessionCreated);
                 lifecycle
             },
+            next_damage_id: 0,
+            damage_revisions: HashMap::new(),
             world_id: crate::resources::next_world_id(),
             drawable_lines: crate::drawable_lines::DrawableLines::default(),
             display_canvases: Default::default(),
@@ -10111,13 +10117,39 @@ impl Session {
             },
             damage_multiplier,
         };
+        // One admission id per attempt, issued before the pre event and preserved
+        // across cancel/commit; the post event reuses it for correlation. Non-zero.
+        self.next_damage_id = self.next_damage_id.wrapping_add(1).max(1);
+        let damage_id = self.next_damage_id;
+        // Authoritative input amount for the post-commit report: the damage after
+        // native pre-processing but before any plugin BeforeDamage adjustment.
+        let original_amount = handler.damage;
+        // Identity snapshot at admission; the post event reports the same identities
+        // even when the commit removes or transforms the victim's gameplay state.
+        let victim_identity = players.get(victim).map(|handle| {
+            (
+                handle.net_id,
+                handle.player_id,
+                self.plugin_player_incarnation(victim),
+            )
+        });
+        let attacker_identity = attacker.and_then(|conn| {
+            players.get(conn).map(|handle| {
+                (
+                    handle.net_id,
+                    handle.player_id,
+                    self.plugin_player_incarnation(conn),
+                )
+            })
+        });
+        let (kind_tag, translation) = handler.plugin_tag();
         // A single canonical hook; adapters must not apply the damage themselves.
         // Like the native Hurting event it runs before the damage-modifier
         // death saves below, so plugins can cancel hits those would stop.
         let bus = server.plugin_events();
         if bus.has_handlers::<sl_plugin_api::BeforeDamage>() {
-            let (kind_tag, translation) = handler.plugin_tag();
             let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage)
+                .with_damage_id(damage_id)
                 .with_kind(kind_tag, translation)
                 // The public Role.IsScp predicate is team-based, unlike the physical
                 // body classifier above (which deliberately excludes SCP-079).
@@ -10184,6 +10216,15 @@ impl Session {
                 return (Outcome::Nothing, 0.0, false);
             }
         }
+        // Authoritative pre-commit health for the post-commit applied amount. Saves
+        // above return before this point and therefore never report a commit.
+        let pre_health = stats.health;
+        let pre_hume_shield = stats.hume_shield;
+        // 0.0/0 mean "no accepted commit"; only the accepted branches below set them,
+        // and only those branches bump the victim revision at the native commit.
+        let mut applied_amount = 0.0_f32;
+        let mut victim_revision = 0_u64;
+        let mut killed = false;
         let outcome = apply_damage_scoped(
             &mut handler,
             &mut stats,
@@ -10305,6 +10346,11 @@ impl Session {
                     }
                 }
                 self.health.insert(victim, stats);
+                // Revision and applied amount commit together with the health write.
+                applied_amount = health_dealt + hume_dealt;
+                let revision = self.damage_revisions.entry(victim).or_insert(0);
+                *revision = revision.saturating_add(1);
+                victim_revision = *revision;
                 self.send_health(victim, players, server, now);
                 true
             }
@@ -10322,11 +10368,53 @@ impl Session {
                     self.on_scp096_damaged(victim, attacker, players, world, server, now);
                 }
                 // PlayerDied dispatches inside kill_with_drops (all kill paths).
-                self.kill(victim, &handler, players, world, server, now)
+                let accepted_death = self.kill(victim, &handler, players, world, server, now);
+                let post = self.health.get(&victim).copied();
+                let post_health = post.map_or(pre_health, |value| value.health);
+                let post_hume_shield = post.map_or(pre_hume_shield, |value| value.hume_shield);
+                applied_amount = (pre_health - post_health).max(0.0)
+                    + (pre_hume_shield - post_hume_shield).max(0.0);
+                if accepted_death {
+                    // A fatal commit is one accepted commit. Bump the revision only
+                    // once kill() actually accepted it, so a refused kill (e.g. the
+                    // victim was no longer alive at admission) leaves no phantom
+                    // revision and produces no post event.
+                    let revision = self.damage_revisions.entry(victim).or_insert(0);
+                    *revision = revision.saturating_add(1);
+                    victim_revision = *revision;
+                    killed = true;
+                }
+                accepted_death
             }
         };
         if let Some(fall_damage) = metal_fall {
             self.metal_fall_area(victim, fall_damage, players, world, server, now);
+        }
+        if accepted {
+            // Exactly one post-commit report, only for a real Damage/Death commit and
+            // after every native side effect has been applied. The event is read-only:
+            // no handler can alter the committed outcome or trigger another apply.
+            let mut event = sl_plugin_api::AfterDamage {
+                damage_id,
+                victim,
+                victim_net_id: victim_identity.map_or(0, |identity| identity.0),
+                victim_player_id: victim_identity.map_or(0, |identity| identity.1),
+                victim_incarnation: victim_identity.map_or(0, |identity| identity.2),
+                attacker,
+                attacker_net_id: attacker_identity.map_or(0, |identity| identity.0),
+                attacker_player_id: attacker_identity.map_or(0, |identity| identity.1),
+                attacker_incarnation: attacker_identity.map_or(0, |identity| identity.2),
+                kind_tag,
+                translation,
+                original_amount,
+                applied_amount,
+                victim_revision,
+                killed,
+            };
+            let bus = server.plugin_events();
+            if bus.has_handlers::<sl_plugin_api::AfterDamage>() {
+                bus.dispatch(&mut event);
+            }
         }
         (outcome, handler.damage, accepted)
     }

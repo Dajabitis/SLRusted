@@ -26,15 +26,23 @@ public sealed partial class GameNotifications
     // BeforeDamage is a synchronous decision, not a notification. Each interested
     // generation gets a fresh event staged from the previous accepted proposal.
     //
-    // When the opt-in NextGen bridge is active it is the ONLY managed pre-damage
-    // handler: legacy SDK damage subscribers are skipped so the same native event
-    // never runs both handler models. The bridge is proposal-only (no commit, no
-    // AfterDamage) and returns a value the native side applies itself.
-    internal (double Damage, bool Cancelled) BeforeDamage(in BeforeDamageInput input, double damage, bool cancelled)
+    // When the opt-in NextGen bridge is active, ONE managed pre-damage path owns the
+    // event: NextGen handlers run first, then this method runs the authentic legacy
+    // SDK damage loop (the production "legacy-compat" row) exactly once with the
+    // resulting amount and sticky cancellation. ON therefore never silently drops a
+    // legacy subscriber, and ON with zero NextGen handlers still reaches legacy.
+    // The bridge is proposal-only (no commit, no AfterDamage); native applies once.
+    // The separate post-commit AfterDamage path is additive and reaches NextGen only
+    // through the native after callback when both NextGen and the private route are on.
+    internal (double Damage, bool Cancelled) BeforeDamage(
+        in BeforeDamageInput input,
+        double damage,
+        bool cancelled,
+        string? nativeDamageId = null)
     {
         if (nextGenBeforeDamage is not null)
         {
-            BeforeDamageProposalResult proposal;
+            BeforeDamageProposalResult? proposal = null;
             try
             {
                 // Identity mapping: durable identity fields first, connection id only as
@@ -51,24 +59,34 @@ public sealed partial class GameNotifications
                     attacker,
                     damage,
                     cancelled,
-                    ((DamageKind)input.KindTag).ToString());
+                    ((DamageKind)input.KindTag).ToString(),
+                    nativeDamageId);
             }
             catch (Exception error)
             {
+                // A bridge fault must not drop legacy subscribers. Discard the NextGen
+                // result, keep the original seed values, and run the authentic legacy
+                // loop below so the event still has exactly one managed decision path.
                 try { recordFailure("nextgen-before-damage", "before_damage", error); }
                 catch (Exception) { /* Diagnostics cannot change the decision. */ }
-                throw;
             }
 
-            if (proposal.Succeeded) return (proposal.Damage, proposal.Cancelled);
-
-            // A failed bridge must not look like a NextGen proposal: fail the ingress
-            // decision so native keeps its own proposal and applies it exactly once.
-            var failure = new InvalidOperationException(
-                $"NextGen BeforeDamage proposal failed ({proposal.Status}): {proposal.Error?.Message ?? "no detail"}");
-            try { recordFailure("nextgen-before-damage", "before_damage", failure); }
-            catch (Exception) { /* Diagnostics cannot change the decision. */ }
-            throw failure;
+            if (proposal is { Succeeded: true })
+            {
+                // The legacy-compat row always runs, even when NextGen cancelled: a veto is
+                // sticky, and legacy subscribers still observe the event with cancelled=true.
+                damage = proposal.Damage;
+                cancelled = proposal.Cancelled;
+            }
+            else if (proposal is not null)
+            {
+                // A failed bridge is not a NextGen proposal: keep the original seed and
+                // still invoke the legacy loop below (no skipped subscribers).
+                var failure = new InvalidOperationException(
+                    $"NextGen BeforeDamage proposal failed ({proposal.Status}): {proposal.Error?.Message ?? "no detail"}");
+                try { recordFailure("nextgen-before-damage", "before_damage", failure); }
+                catch (Exception) { /* Diagnostics cannot change the decision. */ }
+            }
         }
 
         const string operation = "before_damage";

@@ -48,8 +48,9 @@ FIELDS = (
 DRY_FIRE_CANONICAL_ID = "SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE"
 DRY_FIRE_DUPLICATE_ID = "SLF3.INVENTORY.DRYFIR_WEAPON.PRE"
 DRY_FIRE_CANONICAL_PUBLIC_NAME = "InventoryDryFiringWeapon"
-DRY_FIRE_DUPLICATE_PUBLIC_NAME = "ExiledInventoryDryFiringWeapon"
+DRY_FIRE_DUPLICATE_PUBLIC_NAME = "InventoryDryFireWeapon"
 DRY_FIRE_RETIRED_PUBLIC_NAME = "InventoryDryfiringWeapon"
+STAGE3_NAME_PROVENANCE_PREFIX = "stage3-d016-neutral-name:"
 
 _QUOTED = r'"(?:[^"\\]|\\.)*"'
 _CS_DESCRIPTOR_RE = re.compile(
@@ -380,8 +381,8 @@ def _dry_fire_provenance_errors(contract: dict) -> list[str]:
                 "duplicate dry-fire source.catalogPublicName must retain the raw catalog spelling "
                 f"{DRY_FIRE_RETIRED_PUBLIC_NAME!r}"
             )
-        if not str(duplicate.get("source", {}).get("publicNameSource", "")).startswith("stage2-dryfire-resolution:"):
-            errors.append("duplicate dry-fire source.publicNameSource does not record the Stage 2 resolution")
+        if not str(duplicate.get("source", {}).get("publicNameSource", "")).startswith(STAGE3_NAME_PROVENANCE_PREFIX):
+            errors.append("duplicate dry-fire source.publicNameSource does not record the Stage 3 D-016 neutral name")
     if duplicate is not None:
         for event in events:
             if event.get("id") == DRY_FIRE_DUPLICATE_ID:
@@ -670,6 +671,42 @@ def negative_drift_tests(csharp_text: str, rust_text: str, contract: dict) -> tu
             break
     mutations.append(
         ("contract source.catalogPublicName drift", csharp_text, rust_text, contract_provenance_drift)
+    )
+    # 14. C# drift back to the prior source-qualified neutral-collision name.
+    mutations.append(
+        (
+            "C# duplicate D-016 neutral-name drift",
+            mutate_cs(
+                DRY_FIRE_DUPLICATE_ID,
+                lambda line: line.replace('"InventoryDryFireWeapon"', '"ExiledInventoryDryFiringWeapon"', 1),
+            ),
+            rust_text,
+        )
+    )
+    # 15. Rust drift back to the prior source-qualified neutral-collision name.
+    mutations.append(
+        (
+            "Rust duplicate D-016 neutral-name drift",
+            csharp_text,
+            mutate_rs(
+                DRY_FIRE_DUPLICATE_ID,
+                lambda line: line.replace('public_name: "InventoryDryFireWeapon"', 'public_name: "ExiledInventoryDryFiringWeapon"', 1),
+            ),
+        )
+    )
+    # 16. Contract provenance drift back to the prior Stage 2 prefix.
+    contract_provenance_prefix_drift = json.loads(json.dumps(contract))
+    for event in contract_provenance_prefix_drift.get("events", []):
+        if event["id"] == DRY_FIRE_DUPLICATE_ID:
+            event["source"]["publicNameSource"] = "stage2-dryfire-resolution: drift"
+            break
+    mutations.append(
+        (
+            "contract duplicate publicNameSource prefix drift",
+            csharp_text,
+            rust_text,
+            contract_provenance_prefix_drift,
+        )
     )
 
     for item in mutations:

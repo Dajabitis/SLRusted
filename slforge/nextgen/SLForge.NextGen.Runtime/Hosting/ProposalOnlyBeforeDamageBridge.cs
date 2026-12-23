@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using SLForge.NextGen.Contracts;
 using SLForge.NextGen.Runtime.Events;
@@ -9,7 +10,10 @@ namespace SLForge.NextGen.Runtime.Hosting;
 
 /// <summary>
 /// Opt-in, proposal-only bridge between the native Greenfield BeforeDamage ingress
-/// and the NextGen <see cref="EventBus"/>.
+/// and the NextGen <see cref="EventBus"/>. It is also the production registration
+/// surface: the host and plugin bootstrap code register NextGen handlers through
+/// <see cref="Register"/> at startup, and the host registers its legacy compatibility
+/// row through <see cref="RegisterLegacyCompatibility"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -21,13 +25,14 @@ namespace SLForge.NextGen.Runtime.Hosting;
 /// There is no C# mirror of the world state and no second apply.
 /// </para>
 /// <para>
-/// <b>No post event.</b> The native side has no AfterDamage hook yet, so this
-/// bridge deliberately does not emit <c>AfterDamage</c>. A NextGen post event is
-/// only truthful after native code has applied the committed amount and can report
-/// authoritative values (applied amount, post-apply revision/health, killed flag).
-/// Emitting one here would fabricate post state. Host AfterDamage integration
-/// therefore requires a native post-apply callback; until then only the pre-phase
-/// is bridged.
+/// <b>No post event from this bridge.</b> This bridge never emits
+/// <c>AfterDamage</c>; a post event is only truthful after native code has applied
+/// the committed amount and can report authoritative values. Stage 3 adds a native
+/// post-commit hook that reports exactly those values; the host forwards that native
+/// report through <see cref="NextGenAfterDamageDispatcher"/>, which uses the native
+/// damage id for correlation and never synthesizes a second event. The post route is
+/// additive and default-off (<c>SLFORGE_PRIVATE_AFTER_DAMAGE=1</c> plus a successful
+/// NextGen activation); this bridge does not own it.
 /// </para>
 /// <para>
 /// <b>Failure policy.</b> Dispatch faults are already isolated per handler by the
@@ -35,19 +40,30 @@ namespace SLForge.NextGen.Runtime.Hosting;
 /// the remaining accepted proposal is returned. A depth overflow, an owner-thread
 /// violation, or a final amount a handler changed into an invalid value (not equal
 /// to the seed, outside [0, <see cref="MaxDamageAmount"/>], or non-finite) fails the
-/// bridge with a typed status. The host ingress maps a failed bridge to a non-Ok
-/// decision so the native side keeps its own proposal and applies it once.
+/// bridge with a typed status. The host ingress does not drop legacy subscribers on
+/// a failed bridge: it logs the failure, discards the failed NextGen result, keeps
+/// the original seed values and still runs the authentic legacy loop, so the native
+/// side receives one coherent decision and applies it once.
 /// </para>
 /// <para>
-/// <b>Activation status / deployment warning.</b> The Greenfield host creates this
-/// bridge when <c>SLFORGE_NEXTGEN_BEFORE_DAMAGE=1</c>, but no production code registers
-/// NextGen damage handlers on <see cref="Bus"/> yet; today only tests (and the future
-/// NextGen plugin host) can subscribe. With the flag ON and zero registered handlers,
-/// the dispatch completes with the native seed proposal unchanged (and any native
-/// seed cancellation preserved), the legacy SDK damage subscriber loop is skipped, and
-/// the native side applies the proposal exactly once. Do not enable the flag in
-/// production until the NextGen handler host is wired, or legacy pre-damage handlers
-/// will silently stop receiving events.
+/// <b>Activation and compatibility (Stage 3).</b> The Greenfield host creates this
+/// bridge when <c>SLFORGE_NEXTGEN_BEFORE_DAMAGE=1</c> and, at the same instant,
+/// registers the production <c>legacy-compat</c> row through
+/// <see cref="RegisterLegacyCompatibility"/>. The host then runs the NextGen
+/// pre-dispatch and, within the same managed pre-damage path, the existing legacy
+/// SDK damage loop with the resulting amount and cancellation. Thus:
+/// <list type="bullet">
+/// <item>ON never silently drops legacy damage subscribers;</item>
+/// <item>zero NextGen handlers under ON still reaches the legacy loop (no bypass);</item>
+/// <item>the native side applies exactly one final proposal once.</item>
+/// </list>
+/// <see cref="HandlerInventory"/> exposes both the legacy-compat row and every
+/// registered NextGen handler, with the registration source. A plugin that registers
+/// a NextGen handler should retire its legacy subscription for the same concern;
+/// registering both is an intentional double invocation, not a host bug.
+/// A bridge constructed directly without <see cref="RegisterLegacyCompatibility"/>
+/// (tests, future standalone hosts) has no legacy composition, and its
+/// <see cref="HandlerInventory"/> shows that plainly.
 /// </para>
 /// <para>
 /// <b>Identity.</b> The host maps victim/attacker through
@@ -79,6 +95,9 @@ public sealed class ProposalOnlyBeforeDamageBridge
     public const double MaxDamageAmount = 1_000_000d;
 
     private long _nextDamageId;
+    private readonly List<BeforeDamageHandlerInfo> _inventory = new();
+    private readonly List<string> _registrationLog = new();
+    private readonly object _gate = new();
 
     /// <summary>Creates the bridge over an existing bus.</summary>
     public ProposalOnlyBeforeDamageBridge(EventBus bus)
@@ -89,9 +108,98 @@ public sealed class ProposalOnlyBeforeDamageBridge
     /// <summary>
     /// The NextGen bus whose BeforeDamage channel is dispatched. Exposed so the
     /// NextGen plugin host (or tests) can register handlers with an
-    /// <see cref="IEventOwner"/>; the bridge itself never registers handlers.
+    /// <see cref="IEventOwner"/>; production registration should go through
+    /// <see cref="Register"/> so the handler appears in the inventory.
     /// </summary>
     public EventBus Bus { get; }
+
+    /// <summary>
+    /// Registers a NextGen BeforeDamage handler for the lifetime of <paramref name="owner"/>.
+    /// Intended to be called once at host/plugin startup. The call is logged and appears
+    /// in <see cref="HandlerInventory"/>; a plugin that registers here is expected to
+    /// retire its legacy BeforeDamage subscription for the same concern.
+    /// </summary>
+    /// <exception cref="ArgumentNullException">Owner or handler is null.</exception>
+    public void Register(
+        IEventOwner owner,
+        EventHandler<BeforeDamageArgs> handler,
+        int priority = 0,
+        string? handlerName = null,
+        string source = "plugin")
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(handler);
+        string name = string.IsNullOrWhiteSpace(handlerName) ? handler.Method.Name : handlerName!;
+        Bus.SubscribeBeforeDamage(owner, handler, priority, name);
+        string row = string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"{name} (plugin={owner.PluginId}, generation={owner.Generation}, priority={priority}, source={source})");
+        lock (_gate)
+        {
+            _inventory.Add(new BeforeDamageHandlerInfo(name, source, priority, BeforeDamageHandlerKind.NextGen, owner.PluginId, owner.Generation));
+            _registrationLog.Add("nextgen-handler: " + row);
+        }
+    }
+
+    /// <summary>
+    /// Registers the host's single legacy compatibility row. This does not subscribe
+    /// on the bus: the host runs the authentic legacy loop itself, after the NextGen
+    /// dispatch, through the same managed pre-damage path. The row is still recorded
+    /// so activation is never silent. Called by the host only after the bridge and its
+    /// registration have been created; a failed host registration falls back to the
+    /// direct legacy path.
+    /// </summary>
+    public void RegisterLegacyCompatibility(string handlerName = "legacy-compat")
+    {
+        if (string.IsNullOrWhiteSpace(handlerName)) throw new ArgumentException("A handler name is required.", nameof(handlerName));
+        lock (_gate)
+        {
+            foreach (BeforeDamageHandlerInfo entry in _inventory)
+            {
+                if (entry.Kind == BeforeDamageHandlerKind.LegacyCompatibility)
+                    throw new InvalidOperationException("The legacy compatibility handler is already registered.");
+            }
+            _inventory.Add(new BeforeDamageHandlerInfo(handlerName!, "host", int.MaxValue, BeforeDamageHandlerKind.LegacyCompatibility, "host", 0));
+            _registrationLog.Add("legacy-compat: " + handlerName);
+        }
+    }
+
+    /// <summary>
+    /// Snapshot of registered NextGen handlers and the host legacy-compat row.
+    /// The legacy row is always last (priority <see cref="int.MaxValue"/>), matching
+    /// its execution after the NextGen dispatch.
+    /// </summary>
+    public IReadOnlyList<BeforeDamageHandlerInfo> HandlerInventory
+    {
+        get { lock (_gate) return _inventory.ToArray(); }
+    }
+
+    /// <summary>Number of rows in <see cref="HandlerInventory"/>, including the legacy-compat row.</summary>
+    public int HandlerCount { get { lock (_gate) return _inventory.Count; } }
+
+    /// <summary>True when the host registered its single legacy compatibility row.</summary>
+    public bool HasLegacyCompatibility
+    {
+        get
+        {
+            lock (_gate)
+            {
+                foreach (BeforeDamageHandlerInfo entry in _inventory)
+                    if (entry.Kind == BeforeDamageHandlerKind.LegacyCompatibility) return true;
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Append-only registration log for startup diagnostics. It records every
+    /// NextGen registration and the legacy-compat registration so a plugin present
+    /// in both models is diagnosable; it is not an event history.
+    /// </summary>
+    public IReadOnlyList<string> RegistrationLog
+    {
+        get { lock (_gate) return _registrationLog.ToArray(); }
+    }
 
     /// <summary>
     /// Dispatches one pre-damage proposal and returns the handlers' decision.
@@ -226,4 +334,46 @@ public sealed class BeforeDamageProposalResult
     internal static BeforeDamageProposalResult Failed(
         OperationStatus status, OperationError error, double seedAmount, bool seedCancelled) =>
         new(false, seedAmount, seedCancelled, 0, 0, status, error);
+}
+
+/// <summary>Which handler model a <see cref="BeforeDamageHandlerInfo"/> row describes.</summary>
+public enum BeforeDamageHandlerKind
+{
+    /// <summary>A handler subscribed directly on the NextGen bus through <see cref="ProposalOnlyBeforeDamageBridge.Register"/>.</summary>
+    NextGen,
+
+    /// <summary>The host's single adapter for the authentic legacy SDK damage loop, executed after the NextGen dispatch.</summary>
+    LegacyCompatibility,
+}
+
+/// <summary>One visible registration row in <see cref="ProposalOnlyBeforeDamageBridge.HandlerInventory"/>.</summary>
+public sealed class BeforeDamageHandlerInfo
+{
+    internal BeforeDamageHandlerInfo(string name, string source, int priority, BeforeDamageHandlerKind kind, string ownerPluginId, long ownerGeneration)
+    {
+        Name = name;
+        Source = source;
+        Priority = priority;
+        Kind = kind;
+        OwnerPluginId = ownerPluginId;
+        OwnerGeneration = ownerGeneration;
+    }
+
+    /// <summary>Handler name (the bus registration name or the legacy-compat row name).</summary>
+    public string Name { get; }
+
+    /// <summary>Registration source; <c>host</c> for the legacy-compat row, otherwise the caller-supplied source.</summary>
+    public string Source { get; }
+
+    /// <summary>NextGen dispatch priority; the legacy-compat row uses <see cref="int.MaxValue"/> because it runs last.</summary>
+    public int Priority { get; }
+
+    /// <summary>Handler model represented by this row.</summary>
+    public BeforeDamageHandlerKind Kind { get; }
+
+    /// <summary>Owning plugin id for a NextGen handler; <c>host</c> for the legacy-compat row.</summary>
+    public string OwnerPluginId { get; }
+
+    /// <summary>Owner generation for a NextGen handler; 0 for the legacy-compat row.</summary>
+    public long OwnerGeneration { get; }
 }

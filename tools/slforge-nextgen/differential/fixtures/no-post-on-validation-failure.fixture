@@ -1,0 +1,53 @@
+# F25 - A post-admission validation failure emits no AfterDamage.
+[scenario]
+id = no-post-on-validation-failure
+description = Negative amount fails validation; after capture handler exists but never runs.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-no-post-invalid
+attacker = 1
+victim = 7
+generation = 2
+amount = -5
+damageType = generic
+
+[handlers]
+1 = after | alpha | 1 | 100 | capture | capture
+
+[expected]
+status = ValidationFailed
+errorCode = ValidationFailed
+isSuccess = false
+damageId = dmg-fixture-no-post-invalid
+damageType = generic
+originalAmount = -5
+appliedAmount = 0
+killed = false
+committed = false
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 3
+roundEpoch = 5
+postDispatchTruncated = false
+errorDetail.offendingInvariant = InvalidAmount
+errorDetail.damageId = dmg-fixture-no-post-invalid
+world.exists = true
+world.health = 100
+world.revision = 3
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 2
+world.applyCalls = 0
+world.committedCount = 0
+post.count = 0

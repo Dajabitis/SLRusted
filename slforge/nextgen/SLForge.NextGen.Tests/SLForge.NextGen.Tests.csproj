@@ -15,6 +15,9 @@
     <RootNamespace>SLForge.NextGen.Tests</RootNamespace>
     <IsPackable>false</IsPackable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- The host post-commit E2E test drives the real unmanaged ingress function
+         pointers with a token, so it needs function pointer syntax. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>

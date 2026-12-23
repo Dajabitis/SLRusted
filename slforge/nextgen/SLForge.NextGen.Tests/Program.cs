@@ -8,7 +8,8 @@ using SLForge.NextGen.Tests;
 //   dotnet run --project slforge/nextgen/SLForge.NextGen.Tests -- --filter Damage
 //   dotnet run --project slforge/nextgen/SLForge.NextGen.Tests -- --list
 //
-// Exit code: 0 only when at least one test ran and every test passed.
+// Exit code: 0 only when at least one test was discovered, every discovered test
+// was executed and recorded (no skipped/missing tests), and every test passed.
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;

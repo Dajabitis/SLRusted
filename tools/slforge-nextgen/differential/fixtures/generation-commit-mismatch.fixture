@@ -1,0 +1,55 @@
+# F26 - The victim slot is reused between validation and commit; no post event, no commit.
+[scenario]
+id = generation-commit-mismatch
+description = Generation advances before the world commit; commit returns stale generation and no post runs.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-gen-commit
+attacker = 1
+victim = 7
+generation = 2
+amount = 20
+damageType = generic
+
+[hook]
+beforeApply = advanceGeneration
+
+[handlers]
+1 = after | alpha | 1 | 100 | capture | capture
+
+[expected]
+status = Stale
+errorCode = StaleEntity
+isSuccess = false
+damageId = dmg-fixture-gen-commit
+damageType = generic
+originalAmount = 20
+appliedAmount = 0
+killed = false
+committed = false
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 3
+roundEpoch = 5
+postDispatchTruncated = false
+errorDetail.damageId = dmg-fixture-gen-commit
+world.exists = true
+world.health = 100
+world.revision = 3
+world.alive = true
+world.roundEpoch = 5
+world.generation = 3
+world.readCalls = 2
+world.applyCalls = 1
+world.committedCount = 0
+post.count = 0

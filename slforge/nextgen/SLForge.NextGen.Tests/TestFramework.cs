@@ -201,13 +201,32 @@ public sealed class TestRunSummary
 {
     public List<TestResult> Results { get; } = new();
 
+    /// <summary>Number of tests the reflection discovery produced for this run.</summary>
+    public int Discovered { get; internal set; }
+
+    /// <summary>Number of discovered tests the runner actually invoked (including failures).</summary>
+    public int Executed { get; internal set; }
+
     public int Passed => Results.Count(r => r.Passed);
 
     public int Failed => Results.Count(r => !r.Passed);
 
+    /// <summary>
+    /// Discovered tests that were not executed. The harness has no permitted skip
+    /// path, so this must be zero; a non-zero value fails the run.
+    /// </summary>
+    public int Skipped => Math.Max(0, Discovered - Executed);
+
     public int Total => Results.Count;
 
-    public bool Success => Results.Count > 0 && Failed == 0;
+    /// <summary>True only when every discovered test was executed and recorded.</summary>
+    public bool AccountingConsistent =>
+        Discovered > 0 &&
+        Executed == Discovered &&
+        Skipped == 0 &&
+        Results.Count == Executed;
+
+    public bool Success => AccountingConsistent && Failed == 0;
 }
 
 /// <summary>
@@ -266,9 +285,11 @@ public static class TestRunner
     {
         var summary = new TestRunSummary();
         var discovered = Discover(assembly, filter);
+        summary.Discovered = discovered.Count;
 
         foreach (var test in discovered)
         {
+            summary.Executed++;
             var started = DateTime.UtcNow;
             Exception? failure = null;
 
@@ -324,11 +345,20 @@ public static class TestRunner
         output.WriteLine("======================================================================");
         output.WriteLine($"TOTAL: {summary.Total}   PASSED: {summary.Passed}   FAILED: {summary.Failed}   " +
                          $"(status: {(summary.Success ? "PASS" : "FAIL")})");
+        output.WriteLine($"ACCOUNTING: discovered={summary.Discovered} executed={summary.Executed} " +
+                         $"passed={summary.Passed} failed={summary.Failed} skipped={summary.Skipped} " +
+                         $"(accounting: {(summary.AccountingConsistent ? "OK" : "MISMATCH")})");
         output.WriteLine("======================================================================");
 
         if (summary.Total == 0)
         {
             output.WriteLine("No tests were discovered. This is a failure, not an empty pass.");
+        }
+
+        if (!summary.AccountingConsistent)
+        {
+            output.WriteLine("Accounting mismatch: discovered != executed, a skip occurred, or results " +
+                             "do not cover every discovered test. This is a failure.");
         }
 
         return summary;

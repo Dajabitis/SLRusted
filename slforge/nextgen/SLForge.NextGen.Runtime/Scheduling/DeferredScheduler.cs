@@ -10,6 +10,15 @@ namespace SLForge.NextGen.Runtime.Scheduling;
 /// disjoint: every callback whose work was due is either executed, cancelled
 /// (already not pending), or rejected for exactly one staleness reason.
 /// </summary>
+/// <param name="Executed">Callbacks invoked (including callbacks that threw).</param>
+/// <param name="Cancelled">Queued entries whose handle was already cancelled when dequeued.</param>
+/// <param name="StaleGeneration">Queued entries rejected because their generation was no longer active (or was unloaded before the entry ran).</param>
+/// <param name="StaleEpoch">Queued entries rejected because their round epoch was no longer current.</param>
+/// <param name="InvalidToken">Queued entries rejected by the token validator.</param>
+/// <param name="NextDueTick">Earliest due tick among still-open handles, or -1 when none are open. When work was carried over because of the budget this is at or before the tick that just ran.</param>
+/// <param name="Faults">Isolated callback and validator exceptions recorded during the pass.</param>
+/// <param name="CarriedOver">Queued entries that were still due when the per-tick budget stopped this pass; zero unless the budget was exhausted. Such entries stay pending and are processed on a later tick in the same (due tick, sequence) order.</param>
+/// <param name="BudgetExhausted">True when this pass stopped because the per-tick budget was exhausted while due entries remained queued.</param>
 public readonly record struct DeferredRunResult(
     int Executed,
     int Cancelled,
@@ -17,7 +26,9 @@ public readonly record struct DeferredRunResult(
     int StaleEpoch,
     int InvalidToken,
     long NextDueTick,
-    IReadOnlyList<DeferredFault> Faults)
+    IReadOnlyList<DeferredFault> Faults,
+    int CarriedOver = 0,
+    bool BudgetExhausted = false)
 {
     /// <summary>An empty result with no pending work.</summary>
     public static DeferredRunResult Empty => new(0, 0, 0, 0, 0, -1, Array.Empty<DeferredFault>());
@@ -56,9 +67,30 @@ public sealed record DeferredFault(long HandleId, string? Label, Exception Excep
 /// schedule or cancel work. A callback that throws is isolated and reported in
 /// <see cref="DeferredRunResult.Faults"/>; remaining due work still runs. A
 /// nested <see cref="RunDue"/> from inside a callback is a no-op.</para>
+/// <para>Work budget (ADR D-018): one pass dequeues at most
+/// <see cref="MaxEntriesPerTick"/> queue entries. The consumed count belongs to
+/// the shared <see cref="IGameClock"/> tick and is reset only when the clock's
+/// tick actually changes; every <see cref="RunDue"/> call in the same tick
+/// shares the remaining budget, so the host cannot bypass the cap by calling
+/// RunDue repeatedly without advancing the clock. Dequeuing work that is
+/// rejected as cancelled, stale or invalid-token, and re-arming a repeating
+/// entry, each count as one budget unit; the budget therefore bounds the loop
+/// cost, not only callback invocations. Entries left due when the budget is
+/// exhausted are not modified: they stay in the priority queue with their due
+/// tick, sequence, pending handle and generation lease intact, and run on the
+/// next tick in the same (due tick, sequence) order. Nothing is dropped or
+/// duplicated. The order keeps an adversarial producer that keeps enqueuing
+/// work for an earlier due tick able to delay later-due work: the budget bounds
+/// per-tick cost, not queue growth. The default (<see cref="DefaultMaxEntriesPerTick"/>)
+/// is finite; pass <see cref="int.MaxValue"/> (or set
+/// <see cref="MaxEntriesPerTick"/> to it) to opt out explicitly and recover the
+/// Stage 2 unbounded pass.</para>
 /// </remarks>
 public sealed class DeferredScheduler : IDisposable
 {
+    /// <summary>Default per-tick budget: maximum queue entries dequeued by one tick's RunDue passes.</summary>
+    public const int DefaultMaxEntriesPerTick = 1024;
+
     private readonly object _gate = new();
     private readonly IGameClock _clock;
     private readonly RoundEpochSource _epochs;
@@ -69,6 +101,9 @@ public sealed class DeferredScheduler : IDisposable
     private long _nextSequence;
     private bool _disposed;
     private bool _running;
+    private int _maxEntriesPerTick;
+    private long _workedThisTick;
+    private long _budgetTick = long.MinValue;
 
     /// <summary>
     /// Creates a scheduler over <paramref name="clock"/> (a private
@@ -76,14 +111,67 @@ public sealed class DeferredScheduler : IDisposable
     /// <paramref name="epochs"/> (a private <see cref="RoundEpochSource"/> by
     /// default). Pass the host's own clock/epoch source to share them.
     /// </summary>
-    public DeferredScheduler(IGameClock? clock = null, RoundEpochSource? epochs = null)
+    /// <param name="clock">Clock that defines "now"; one is created when omitted.</param>
+    /// <param name="epochs">Round epoch source; one is created when omitted.</param>
+    /// <param name="maxEntriesPerTick">
+    /// Maximum queue entries dequeued per clock tick (default
+    /// <see cref="DefaultMaxEntriesPerTick"/>). Must be at least 1;
+    /// <see cref="int.MaxValue"/> disables the cap explicitly. See the type
+    /// remarks for the exact carry-over semantics.
+    /// </param>
+    public DeferredScheduler(
+        IGameClock? clock = null,
+        RoundEpochSource? epochs = null,
+        int maxEntriesPerTick = DefaultMaxEntriesPerTick)
     {
+        if (maxEntriesPerTick < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxEntriesPerTick),
+                maxEntriesPerTick,
+                "The per-tick work budget must be at least 1; use int.MaxValue to disable it.");
+        }
+
         _clock = clock ?? new GameClock();
         _epochs = epochs ?? new RoundEpochSource();
+        _maxEntriesPerTick = maxEntriesPerTick;
     }
 
     /// <summary>Clock that defines "now". Never read from the wall clock.</summary>
     public IGameClock Clock => _clock;
+
+    /// <summary>
+    /// Maximum queue entries dequeued during one clock tick. Counts executed
+    /// callbacks, cancelled/stale/invalid-token entries dequeued, and re-armed
+    /// repeating entries. Must be at least 1; <see cref="int.MaxValue"/> disables
+    /// the cap explicitly. Raising or lowering it takes effect for the remaining
+    /// budget of the current tick; it never drops or reschedules work.
+    /// </summary>
+    public int MaxEntriesPerTick
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _maxEntriesPerTick;
+            }
+        }
+        set
+        {
+            if (value < 1)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(value),
+                    value,
+                    "The per-tick work budget must be at least 1; use int.MaxValue to disable it.");
+            }
+
+            lock (_gate)
+            {
+                _maxEntriesPerTick = value;
+            }
+        }
+    }
 
     /// <summary>Round epoch source used to validate round-scoped work.</summary>
     public RoundEpochSource Epochs => _epochs;
@@ -246,18 +334,28 @@ public sealed class DeferredScheduler : IDisposable
     }
 
     /// <summary>
-    /// Runs every callback due at or before the current clock tick, in
-    /// (due tick, sequence) order. A callback that schedules or cancels work does
-    /// not disturb the current pass beyond what the queue already holds. Returns a
-    /// report of executed and rejected work. Callback exceptions are isolated and
-    /// reported in <see cref="DeferredRunResult.Faults"/>; a token validator that
-    /// throws is likewise treated as a token rejection, closes its handle, releases
-    /// its lease, and adds a fault. A call made while another pass is running
-    /// (including a nested call from inside a callback, or a call from a second
-    /// thread) returns <see cref="DeferredRunResult.Empty"/> without blocking.
-    /// Handles closed by work that ran earlier in the same pass are reported in the
-    /// bucket matching their close reason (Cancelled, or StaleGeneration for an
-    /// unloaded generation); they are never executed.
+    /// Runs callbacks due at or before the current clock tick, in (due tick,
+    /// sequence) order, within the per-tick work budget. A callback that schedules
+    /// or cancels work does not disturb the current pass beyond what the queue
+    /// already holds. Returns a report of executed and rejected work. Callback
+    /// exceptions are isolated and reported in <see cref="DeferredRunResult.Faults"/>;
+    /// a token validator that throws is likewise treated as a token rejection,
+    /// closes its handle, releases its lease, and adds a fault. A call made while
+    /// another pass is running (including a nested call from inside a callback, or
+    /// a call from a second thread) returns <see cref="DeferredRunResult.Empty"/>
+    /// without blocking. Handles closed by work that ran earlier in the same pass
+    /// are reported in the bucket matching their close reason (Cancelled, or
+    /// StaleGeneration for an unloaded generation); they are never executed.
+    /// <para>Budget: at most <see cref="MaxEntriesPerTick"/> queue entries are
+    /// dequeued per <see cref="IGameClock"/> tick. Executed callbacks, rejected
+    /// cancelled/stale entries, and re-armed repeats each count once. The consumed
+    /// count is shared by every RunDue call made at the same clock tick and resets
+    /// only when the clock tick changes; with the default <see cref="GameClock"/>
+    /// that happens only when the host advances it. When the budget is exhausted,
+    /// remaining due entries are left untouched in the queue and reported through
+    /// <see cref="DeferredRunResult.CarriedOver"/> and
+    /// <see cref="DeferredRunResult.BudgetExhausted"/>; they run on the next tick
+    /// without loss or duplication.</para>
     /// </summary>
     public DeferredRunResult RunDue()
     {
@@ -266,6 +364,8 @@ public sealed class DeferredScheduler : IDisposable
         var staleGeneration = 0;
         var staleEpoch = 0;
         var invalidToken = 0;
+        var carriedOver = 0;
+        var budgetExhausted = false;
         List<DeferredFault>? faults = null;
 
         lock (_gate)
@@ -276,6 +376,16 @@ public sealed class DeferredScheduler : IDisposable
             }
 
             _running = true;
+            var now = _clock.Tick;
+            if (_budgetTick != now)
+            {
+                // A new tick opens a new budget. The reset is keyed strictly to
+                // the shared clock: every RunDue call in the same tick shares
+                // what is left, so the cap cannot be bypassed without the host
+                // actually advancing time.
+                _budgetTick = now;
+                _workedThisTick = 0;
+            }
         }
 
         try
@@ -283,115 +393,129 @@ public sealed class DeferredScheduler : IDisposable
             while (true)
             {
                 Entry? entry;
+                var stop = false;
                 lock (_gate)
                 {
-                    if (_disposed || !_queue.TryPeek(out entry, out var _))
+                    if (_disposed || !_queue.TryPeek(out entry, out _))
                     {
                         entry = null;
+                        stop = true;
+                    }
+                    else if (entry.DueTick > _clock.Tick)
+                    {
+                        entry = null;
+                        stop = true;
+                    }
+                    else if (_workedThisTick >= _maxEntriesPerTick)
+                    {
+                        // Budget exhausted. Leave the entry, and everything behind
+                        // it, untouched: it stays pending with its due tick,
+                        // sequence and generation lease intact, and is carried to
+                        // the next tick in the same (due tick, sequence) order.
+                        entry = null;
+                        stop = true;
+                        budgetExhausted = true;
+                        carriedOver = CountDueLocked(_clock.Tick);
                     }
                     else
                     {
-                        if (entry.DueTick > _clock.Tick)
+                        _queue.Dequeue();
+                        _workedThisTick++;
+                        var handle = entry.Handle;
+                        if (!handle.IsPending || !_open.Remove(handle))
                         {
+                            // Closed after being queued (for example unloaded by a
+                            // callback that ran earlier in this pass): its pending
+                            // count was adjusted when it closed. Report the rejected
+                            // entry in the bucket that matches its close reason.
+                            var reason = handle.CloseReason;
+                            if (reason == DeferredCloseReason.Cancelled)
+                            {
+                                cancelled++;
+                            }
+                            else if (reason == DeferredCloseReason.GenerationUnloaded)
+                            {
+                                staleGeneration++;
+                            }
+
+                            entry = null;
+                        }
+                        else if (entry.Generation is { IsActive: false })
+                        {
+                            CloseLocked(handle, DeferredCloseReason.StaleGeneration, removeFromOpen: false);
+                            staleGeneration++;
+                            entry = null;
+                        }
+                        else if (entry.Scope == DeferredScope.Generation && entry.Epoch != _epochs.Current)
+                        {
+                            CloseLocked(handle, DeferredCloseReason.StaleEpoch, removeFromOpen: false);
+                            staleEpoch++;
                             entry = null;
                         }
                         else
                         {
-                            _queue.Dequeue();
-                            var handle = entry.Handle;
-                            if (!handle.IsPending || !_open.Remove(handle))
+                            var validator = _tokenValidator;
+                            var tokenRejected = false;
+                            Exception? validationFailure = null;
+                            if (validator is not null && !handle.Token.IsEmpty)
                             {
-                                // Closed after being queued (for example unloaded by a
-                                // callback that ran earlier in this pass): its pending
-                                // count was adjusted when it closed. Report the rejected
-                                // entry in the bucket that matches its close reason.
-                                var reason = handle.CloseReason;
-                                if (reason == DeferredCloseReason.Cancelled)
+                                try
                                 {
-                                    cancelled++;
+                                    tokenRejected = !validator.IsValid(handle.Token);
                                 }
-                                else if (reason == DeferredCloseReason.GenerationUnloaded)
+                                catch (Exception ex)
                                 {
-                                    staleGeneration++;
+                                    // A throwing validator is treated as a rejection
+                                    // and isolated like a throwing callback: the handle
+                                    // is still closed below (so it is never orphaned and
+                                    // its lease is released) and the exception is
+                                    // reported in the run result's Faults.
+                                    tokenRejected = true;
+                                    validationFailure = ex;
                                 }
+                            }
 
+                            if (validationFailure is not null)
+                            {
+                                faults ??= new List<DeferredFault>();
+                                faults.Add(new DeferredFault(handle.Id, handle.Label, validationFailure));
+                            }
+
+                            if (tokenRejected)
+                            {
+                                CloseLocked(handle, DeferredCloseReason.InvalidToken, removeFromOpen: false);
+                                invalidToken++;
                                 entry = null;
                             }
-                            else if (entry.Generation is { IsActive: false })
+                            else if (entry.PeriodTicks > 0)
                             {
-                                CloseLocked(handle, DeferredCloseReason.StaleGeneration, removeFromOpen: false);
-                                staleGeneration++;
-                                entry = null;
-                            }
-                            else if (entry.Scope == DeferredScope.Generation && entry.Epoch != _epochs.Current)
-                            {
-                                CloseLocked(handle, DeferredCloseReason.StaleEpoch, removeFromOpen: false);
-                                staleEpoch++;
-                                entry = null;
+                                // Repeating work stays pending; re-arm relative to
+                                // the tick observed now so a large clock jump does
+                                // not produce a catch-up burst.
+                                var nextDue = checked(_clock.Tick + entry.PeriodTicks);
+                                entry.DueTick = nextDue;
+                                handle.AdvanceDueTick(nextDue);
+                                _open.Add(handle);
+                                _queue.Enqueue(entry, (nextDue, entry.Sequence));
                             }
                             else
                             {
-                                var validator = _tokenValidator;
-                                var tokenRejected = false;
-                                Exception? validationFailure = null;
-                                if (validator is not null && !handle.Token.IsEmpty)
-                                {
-                                    try
-                                    {
-                                        tokenRejected = !validator.IsValid(handle.Token);
-                                    }
-                                    catch (Exception ex)
-                                    {
-                                        // A throwing validator is treated as a rejection
-                                        // and isolated like a throwing callback: the handle
-                                        // is still closed below (so it is never orphaned and
-                                        // its lease is released) and the exception is
-                                        // reported in the run result's Faults.
-                                        tokenRejected = true;
-                                        validationFailure = ex;
-                                    }
-                                }
-
-                                if (validationFailure is not null)
-                                {
-                                    faults ??= new List<DeferredFault>();
-                                    faults.Add(new DeferredFault(handle.Id, handle.Label, validationFailure));
-                                }
-
-                                if (tokenRejected)
-                                {
-                                    CloseLocked(handle, DeferredCloseReason.InvalidToken, removeFromOpen: false);
-                                    invalidToken++;
-                                    entry = null;
-                                }
-                                else if (entry.PeriodTicks > 0)
-                                {
-                                    // Repeating work stays pending; re-arm relative to
-                                    // the tick observed now so a large clock jump does
-                                    // not produce a catch-up burst.
-                                    var nextDue = checked(_clock.Tick + entry.PeriodTicks);
-                                    entry.DueTick = nextDue;
-                                    handle.AdvanceDueTick(nextDue);
-                                    _open.Add(handle);
-                                    _queue.Enqueue(entry, (nextDue, entry.Sequence));
-                                }
-                                else
-                                {
-                                    handle.MarkCompleted();
-                                    handle.ReleaseLease();
-                                }
+                                handle.MarkCompleted();
+                                handle.ReleaseLease();
                             }
                         }
                     }
                 }
 
+                if (stop)
+                {
+                    break;
+                }
+
                 if (entry is null)
                 {
-                    if (!HasDueWork())
-                    {
-                        break;
-                    }
-
+                    // The dequeued entry was rejected (closed tombstone, stale or
+                    // invalid token); the budget unit was already consumed.
                     continue;
                 }
 
@@ -428,7 +552,9 @@ public sealed class DeferredScheduler : IDisposable
             staleEpoch,
             invalidToken,
             nextDue,
-            (IReadOnlyList<DeferredFault>?)faults ?? Array.Empty<DeferredFault>());
+            (IReadOnlyList<DeferredFault>?)faults ?? Array.Empty<DeferredFault>(),
+            carriedOver,
+            budgetExhausted);
     }
 
     /// <summary>Cancels one handle. Returns true only when this call cancelled it.</summary>
@@ -696,17 +822,21 @@ public sealed class DeferredScheduler : IDisposable
         return next;
     }
 
-    private bool HasDueWork()
+    // Must be called with the scheduler lock held. Counts queued entries (live
+    // and tombstone alike) whose due tick is at or before the given tick. Used
+    // only for the CarriedOver telemetry when the per-tick budget stops a pass.
+    private int CountDueLocked(long tick)
     {
-        lock (_gate)
+        var count = 0;
+        foreach (var item in _queue.UnorderedItems)
         {
-            if (_disposed || !_queue.TryPeek(out var entry, out _))
+            if (item.Element.DueTick <= tick)
             {
-                return false;
+                count++;
             }
-
-            return entry.DueTick <= _clock.Tick;
         }
+
+        return count;
     }
 
     private sealed class Entry

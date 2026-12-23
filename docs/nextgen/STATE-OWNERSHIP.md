@@ -1,8 +1,15 @@
 # SLForge NextGen — State Ownership
 
-Status: **authoritative design rule for Stage 2** (static document; the C# host
-bridge is opt-in and proposal-only, and native remains the sole HP owner). See
-`STAGE2-PLAN.md` §"Hard invariants" and the differential fixture contract in
+Status: **authoritative design rule for Stage 3** (static document; no
+build/test executed). D-017 is implemented but not runtime-verified: with the
+flag ON the host runs one managed pre-damage path (NextGen handlers, then the
+production `legacy-compat` adapter invoking the legacy loop once); native
+remains the sole HP/damage owner and emits `AfterDamage` exactly once after an
+accepted commit; C# only dispatches that native-sourced event from the host
+post ingress, which is gated on NextGen activation plus
+`SLFORGE_PRIVATE_AFTER_DAMAGE=1`, and C# never commits. See
+`docs/nextgen/DECISIONS.md` D-017, `STAGE3-PLAN.md`, and the differential
+fixture contract in
 [`tools/slforge-nextgen/differential/README.md`](../../tools/slforge-nextgen/differential/README.md).
 
 ## 1. The rule
@@ -18,7 +25,7 @@ Read those three roles as separate, non-interchangeable things:
 | Actor | Role | Owns HP? | May mutate HP? | Wired into the live host? |
 |---|---|---|---|---|
 | Native Rust game session | Authoritative game state | **Yes — sole owner** | **Yes — exactly once per accepted action** | Yes (existing game) |
-| C# Greenfield host / NextGen runtime | Orchestration, ingress, callback dispatch, lifecycle | No | **No** | Yes — but only the proposal/pre-phase is in Stage 2 |
+| C# Greenfield host / NextGen runtime | Orchestration, ingress, callback dispatch, lifecycle | No | **No** | Yes — pre-phase, and (per D-017) post-commit dispatch from native ingress; never a commit or HP store |
 | Rust `slforge-nextgen-runtime` | Deterministic reference/test mirror of the damage slice | No | No (fake worlds only) | **No — must never be** |
 
 "Reference/test mirror" means it exists to be compared with the C# side by
@@ -30,31 +37,37 @@ fixtures and unit tests. It is not a library the host links, calls, or ships.
 |---|---|---|
 | Current HP value, alive/dead flag | Native Rust game session | Never cached as authority in C#; a C# snapshot is read-only coaching data. |
 | Applying damage (`min(amount, health)`, kill clamping, once) | Native session | The C# side must not call a mutating `IDamageWorld` from the bridge. |
-| Revision and round-epoch authority | Native session | C# may pin/compare the values it was given; it must not invent or advance the authoritative revision. |
+| Revision and round-epoch authority | Native session | C# may pin/compare the values it was given; it must not invent or advance the authoritative revision. The per-victim accepted-commit revision counter reported as `victimRevision` is native-owned. |
 | Compare-and-apply at commit | Native session | Native re-checks generation, alive, round, revision and amount against live state; a C# pre-check is advisory only. |
-| `BeforeDamage` proposal/pre-phase | C# NextGen runtime (host bridge) | This is the only phase the Stage 2 bridge may expose. It produces a proposal and hands it to native; it does not commit. |
+| `BeforeDamage` proposal/pre-phase | C# NextGen runtime (host bridge) | With ON, the bridge dispatches the NextGen pre-phase and then the production `legacy-compat` adapter runs the legacy loop once; the path produces a proposal and hands it to native. It does not commit. |
 | Calling the native commit | Native session / the thin bridge call that requests it | One action, one authoritative apply. |
-| `AfterDamage` emission | Native session, once, after a real commit | **The native post hook does not exist yet.** The C# bridge must not fabricate `AfterDamage` from a proposal or a mere return value. |
+| `AfterDamage` emission | Native session, once, after a real accepted commit | Native issues the non-zero `damage_id` at admission and reports the committed applied amount, victim revision and killed flag after the health write lands. C# only dispatches that native-supplied event from the host post ingress (`NextGenAfterDamageDispatcher`), gated on NextGen activation and `SLFORGE_PRIVATE_AFTER_DAMAGE=1`; it never synthesizes `AfterDamage` from a proposal. The native post-event handler is a read-only subscriber and cannot alter or repeat the commit. |
 | Damage handler subscription lifecycle in the host | C# NextGen runtime | Generation-safe owners; native owns its own state lifecycle. |
 | Subscription lifecycle in the parity mirror | Test harness only | Present to prove C#/Rust parity of the pure pipeline; no host consumer. |
 | Owner-thread admission | C# host/runtime boundary | The Rust mirror has no owner-thread guard by design (README D1); that is not a gap to close in the mirror. |
-| Damage correlation ids | The dispatching layer that admits the action | Generated ids are correlation metadata, not HP state. |
+| Damage correlation ids | Native ingress at admission (D-017) | The non-zero `damage_id` is issued by native; C# uses it for dispatch and duplicate protection only. It is correlation metadata, not HP state. |
 
 ## 3. Why this rule exists
 
 1. **No double application.** If C# also applied to an HP copy and native applied
    to session state, one action would deal damage twice and the two stores would
    diverge. Only native may apply.
-2. **No lying post-phase.** Native has no post-commit callback yet. Emitting
-   `AfterDamage` after only returning a proposal would report a commit that may
-   never happen (or may be rejected by native). Until a real native post hook
-   exists, only the pre/proposal phase is bridged.
+2. **No lying post-phase.** A post event is only truthful after native commits.
+   Native now emits exactly one read-only `AfterDamage` after an accepted
+   commit (never for cancel, validation failure, failed apply or No-Op). C#
+   dispatches only the native-supplied id and fields; it must never invent
+   `AfterDamage` from a proposal or a mere return value.
 3. **No split authority.** Two validators of record could disagree after an
    external actor changes revision/round between pre-phase and commit. Native is
    the final authority; C#'s decision is a proposal.
-4. **No double dispatch.** An action admitted with the NextGen bridge on runs
-   through exactly one pre-dispatch path (NextGen or legacy, never both). With
-   the bridge off, the legacy path is unchanged.
+4. **No split or double pre-dispatch.** With the flag OFF the legacy path is
+   unchanged. With it ON there is one managed pre-damage path: the NextGen
+   pre-phase runs, then the production `legacy-compat` adapter invokes the
+   legacy SDK loop exactly once with the proposal's amount and sticky
+   cancellation (legacy subscribers are not silently skipped). Native applies
+   the resulting proposal once. A plugin that deliberately registers both a
+   NextGen handler and a legacy subscription receives two deliveries; that is
+   visible in the handler inventory/diagnostics, never silent.
 
 ## 4. What "not wired into the host" forbids
 
@@ -69,9 +82,12 @@ These are review blockers, not stylistic preferences:
   source of truth for HP or alive state;
 - no C# commit, fallback commit, optimistic local HP write, or "apply if native
   is unavailable" path;
-- no synthetic `AfterDamage` from the bridge before a native post-commit hook
-  exists;
-- no second pre-dispatch for the same action;
+- no `AfterDamage` except one dispatched from the native post-commit ingress
+  per D-017; C# must not synthesize it from a proposal, replay it, or emit it
+  for a cancellation, validation failure, failed apply or No-Op outcome;
+- no second legacy loop and no second native apply for one action; with ON the
+  legacy loop runs once through the `legacy-compat` adapter, even when NextGen
+  cancels, and zero NextGen handlers still reach legacy;
 - no edits that make the mirror's parity fixtures depend on native patches to
   pass — fixture divergence is a review finding, not a reason to fork expected
   values.
@@ -98,24 +114,56 @@ not host state. See `tools/slforge-nextgen/differential/README.md` §2.
   re-enter dispatch; `postDispatchTruncated` is always `false` there (D2). The
   C# depth ceiling is a live-host concern and stays tested on the C# side.
 
-## 6. Current state of the repository (Stage 2)
+## 6. Current state of the repository (Stage 3, static; no build/test)
 
-- **Opt-in proposal-only bridge exists.** `GameHost` creates
-  `ProposalOnlyBeforeDamageBridge` only when
-  `SLFORGE_NEXTGEN_BEFORE_DAMAGE=1` (default OFF). It dispatches the NextGen
-  `BeforeDamage` pre-phase on its `EventBus` and returns a
-  `BeforeDamageProposalResult` to the native ingress. The bridge never reads a
-  health store, never calls an `IDamageWorld`, never commits, and never emits
-  `AfterDamage`. No production code registers handlers on its bus yet; only
-  tests and the future NextGen plugin host subscribe.
-- **One managed pre-dispatch path.** With the flag ON, the bridge is the only
-  managed pre-damage path (the legacy SDK subscriber loop is skipped); native
-  applies the resulting proposal once. With the flag OFF, the legacy path is
-  unchanged. With zero registered handlers the seed proposal passes through
-  unchanged.
-- **Deployment warning.** Do not enable the flag in production until the
-  NextGen handler host is wired: with zero handlers, legacy pre-damage
-  subscribers would silently stop receiving events.
+- **Production registration surface.** `ProposalOnlyBeforeDamageBridge` now
+  exposes `Register` (NextGen handlers), `RegisterLegacyCompatibility`, and a
+  handler inventory. `GameHost` creates the bridge only when
+  `SLFORGE_NEXTGEN_BEFORE_DAMAGE=1` (default OFF) and registers the production
+  `legacy-compat` row. If bridge/registry setup fails, activation fails closed:
+  the NextGen path is not entered, `NextGenBeforeDamage` remains null, and the
+  direct legacy path stays in charge with a diagnostic.
+- **One managed pre-damage path with ON.** NextGen handlers run through the
+  bridge; the lowest-priority `legacy-compat` adapter then runs the authentic
+  legacy SDK loop exactly once with the resulting amount and sticky
+  cancellation, and native applies the resulting proposal once. With the flag
+  OFF the legacy path is unchanged. This replaces the Stage 2 "ON with zero
+  NextGen handlers skips legacy" behavior per D-017; affected Stage 2 tests must
+  be updated consciously.
+- **Native post hook (landed, static).** The native session issues a non-zero
+  `damage_id` at admission and, only for an accepted `Outcome::Damaged` or
+  `Outcome::Death`, emits one read-only `sl_plugin_api::AfterDamage` after the
+  health/hume write and the victim's accepted-commit revision are final. The
+  event carries the native applied amount, victim revision, killed result and
+  correlation id; cancel, validation failure, failed apply and No-Op emit
+  nothing. The native wire probe forwards it as `AfterDamagePostV1` only when
+  the post route was negotiated and requested.
+- **Host post ingress (wired, static).** `GameHost` constructs
+  `NextGenAfterDamageDispatcher` only when the NextGen pre path activated
+  successfully and `SLFORGE_PRIVATE_AFTER_DAMAGE=1` was captured as an enabled
+  route; otherwise the dispatcher is null and no `after_damage` callback is
+  advertised to native. The host callback (`GameNotifications.AfterDamage`)
+  forwards the native `AfterDamagePostV1` payload — native `damage_id`,
+  victim/attacker identities, original/applied amounts, damage type, victim
+  revision and killed flag — to the dispatcher. The dispatcher invokes the
+  NextGen bus once with the native id, keeps a bounded duplicate-id guard,
+  isolates handler faults and never commits or reads HP; handler faults cannot
+  roll back or repeat the native commit.
+- **Deployment defaults.** Both flags stay OFF
+  (`SLFORGE_NEXTGEN_BEFORE_DAMAGE` and the private post route
+  `SLFORGE_PRIVATE_AFTER_DAMAGE`). With NextGen ON, legacy subscribers are
+  reached via the adapter, and the post callback is advertised only if
+  activation succeeded and the post route flag is on. This is static evidence
+  only; runtime activation and end-to-end behavior are not verified.
+- **Static implementation landmarks (Stage 3).** Native emission:
+  `crates/sl-game/src/session.rs:10393-10418`; native wire forwarding:
+  `crates/slrusted/src/slforge/greenfield/before_damage_probe.rs:203-258` with
+  startup gates in `startup.rs:274`, `371-380` and `608-611`; C# dispatcher
+  construction and route capture: `Hosting/GameHost.cs:60-67`, `112`; callback
+  advertisement: `Hosting/GetGameEvents.cs:86-88` and
+  `Runtime/ManagedEventOwner.cs:61-62`; host ingress:
+  `Events/Player/AfterDamageNotifications.cs:11-37`; dispatcher:
+  `slforge/nextgen/SLForge.NextGen.Runtime/Hosting/NextGenAfterDamageDispatcher.cs:51-83`.
 - The C# NextGen runtime still contains a self-contained **reference** damage
   pipeline whose `IDamageWorld` is exercised only through test fakes
   (`FakeDamageWorld`); the live bridge does not use that commit path. There is
@@ -124,31 +172,44 @@ not host state. See `tools/slforge-nextgen/differential/README.md` §2.
   of the same damage slice; the host and bridge do not reference it. Its tests
   use in-memory fakes with a shared hook.
 - The differential fixtures
-  (`tools/slforge-nextgen/differential/fixtures/*.fixture`) compare both
-  reference pipelines under identical inputs. They protect the *semantics* of
-  the pre-phase and envelope; they do not exercise host wiring. Bridge behavior
-  is covered by the C# `HostBridgeTests` and `BeforeDamageBridgeTests`.
+  (`tools/slforge-nextgen/differential/fixtures/*.fixture`, 26 files in Stage 3)
+  compare both reference pipelines under identical inputs. The Stage 3 set adds
+  post-event fields, no-post cases, explicit revision/round pins and a
+  generation-stale commit. They protect the *semantics* of the pre-phase, the
+  envelope and the post contract; they do not exercise host wiring. Bridge
+  behavior is covered by the C# host/bridge tests.
 
 ## 7. Remaining follow-ups for live bridge use
 
-1. Add a real native post-commit hook and an ABI to deliver it; until then the
-   bridge stays proposal-only and must not emit `AfterDamage` (D-011, Stage 2
-   plan).
-2. Wire the NextGen plugin host so production handlers can register on the
-   bridge bus, then decide whether the flag can default on. Keep it opt-in until
-   then (see the deployment warning in §6).
+1. Obtain runtime evidence for the landed D-017 path (build/test window): one
+   `AfterDamage` per accepted native commit with authoritative
+   applied/revision/killed fields and the native `damage_id`; none on cancel,
+   validation failure, failed apply or No-Op; the host route is advertised and
+   dispatches only when NextGen activation and
+   `SLFORGE_PRIVATE_AFTER_DAMAGE=1` are both on. Until then this document is a
+   static design record, not runtime verification.
+2. Wire the production NextGen plugin host so plugin handlers can register
+   through the bridge's `Register` at startup and appear in the inventory; keep
+   the flags opt-in until runtime/end-to-end proof exists.
 3. Prove single-flight end to end with at least one registered handler and the
-   native apply: one pre-dispatch and one apply per accepted action with the flag
-   on, no legacy dispatch, and an unchanged legacy path with it off. Current C#
-   bridge tests cover proposal propagation, failure mapping and zero-handler
-   passthrough.
-4. Re-run the C#↔Rust differential suite when a test window opens, and after any
-   change to the damage slice; keep fixtures language-neutral and report
-   mismatches instead of forking expectations.
+   native apply: one NextGen pre-dispatch, one legacy loop, one native commit,
+   and one post dispatch per accepted action; zero NextGen handlers still reach
+   legacy; a NextGen cancel still reaches legacy subscribers once with sticky
+   cancellation and emits no post; OFF is unchanged. Current C# bridge tests
+   cover proposal propagation, failure mapping, handler inventory and activation
+   fallback.
+4. Re-run the C#↔Rust differential suite when a test window opens (26 fixtures)
+   and after any change to the damage slice; keep fixtures language-neutral and
+   report mismatches instead of forking expectations. Re-run the static fixture
+   lint (`tools/slforge-nextgen/differential/lint_fixtures.py`) after editing
+   the fixture set.
 
 ## 8. References
 
-- Stage 2 invariants: `docs/nextgen/STAGE2-PLAN.md` §"Hard invariants".
+- Stage 3 plan and decisions: `docs/nextgen/STAGE3-PLAN.md`,
+  `docs/nextgen/DECISIONS.md` D-017 (safe activation, legacy compatibility and
+  additive native `AfterDamage`).
+- Stage 2 invariants (historical): `docs/nextgen/STAGE2-PLAN.md` §"Hard invariants".
 - Damage slice and lifecycle: `docs/nextgen/ARCHITECTURE.md`.
 - Parity boundary and fixture format:
   [`tools/slforge-nextgen/differential/README.md`](../../tools/slforge-nextgen/differential/README.md).

@@ -21,7 +21,7 @@ that the generated identity layer is reviewable without running a build.
 | Aliases | 806 (includes 792 qualified source-contract aliases) |
 | Implemented events | **2**: `BeforeDamage`, `AfterDamage` |
 | Catalog-only identities | 604 (`eventKind=null`, not executable yet) |
-| Existing C# SDK EventKind 1..77 | **unchanged** (hash-checked against the vendored snapshot) |
+| Existing C# SDK EventKind 1..77 | **unchanged** (parsed in order against the vendored snapshot); `AfterDamage = 78` is the only allowed additive suffix |
 
 ## Files
 
@@ -29,7 +29,7 @@ that the generated identity layer is reviewable without running a build.
 | --- | --- |
 | `slforge/nextgen/contracts/events.v3.json` | Single hand-edited source of truth (schemaVersion 3, contractVersion 3.0.0) |
 | `slforge/nextgen/contracts/source/target-catalog.json` | Vendored byte-identical Phase 3 research catalog (provenance) |
-| `slforge/nextgen/contracts/source/EventKind.cs` | Vendored byte-identical SDK enum snapshot (provenance) |
+| `slforge/nextgen/contracts/source/EventKind.cs` | Vendored pre-Stage-3 SDK enum snapshot for the frozen 1..77 kinds (provenance) |
 | `slforge/nextgen/contracts/event-identity.golden.json` | Golden identity snapshot: implemented/allocation tables and output hashes |
 | `tools/slforge-nextgen/seed_contracts.py` | Bootstrap from the vendored inputs; writes `events.v3.json` (re-running discards manual contract edits) |
 | `tools/slforge-nextgen/generate_contracts.py` | Deterministic stdlib-only generator; `--check` for freshness |
@@ -115,7 +115,7 @@ case-sensitive** in both generated languages (C# `StringComparer.Ordinal`, Rust
 4. Phase 3 target IDs (all 682 preserved verbatim, in catalog order).
 5. Phase 3 provisional public names, payload proposals and aliases.
 
-### D-NG01-008 — Case-insensitive dry-fire collision (resolved in Stage 2)
+### D-NG01-008 — Case-insensitive dry-fire collision (resolved; name fixed by D-016)
 
 The Phase 3 research catalog contains two distinct targets for the same native
 pre-commit dry-fire operation whose provisional public names differ only by
@@ -124,7 +124,7 @@ case:
 | Target ID | Raw catalog name | Resolved public name | Source alias | Disposition |
 | --- | --- | --- | --- | --- |
 | `SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE` | `InventoryDryFiringWeapon` | `InventoryDryFiringWeapon` | `labapi:PlayerEvents.DryFiringWeapon` | canonical |
-| `SLF3.INVENTORY.DRYFIR_WEAPON.PRE` | `InventoryDryfiringWeapon` | `ExiledInventoryDryFiringWeapon` | `exiled:Player.DryfiringWeapon` | deprecated duplicate |
+| `SLF3.INVENTORY.DRYFIR_WEAPON.PRE` | `InventoryDryfiringWeapon` | `InventoryDryFireWeapon` | `exiled:Player.DryfiringWeapon` | deprecated duplicate |
 
 **Resolution (lead decision stage2-01, approved):** preserve both target IDs and
 resolve the collision from source semantics rather than dropping or merging a
@@ -135,9 +135,21 @@ LabAPI `PlayerEvents.DryFiringWeapon` pre event. The EXILED
 `Player.DryfiringWeapon` target is the same pre-commit operation at the same
 native firearm dry-fire sites (`AutomaticActionModule.UpdateServer`,
 `DoubleActionModule.FireDry`; EXILED additionally patches
-`PumpActionModule.ShootOneBarrel`) and is retained under a source-qualified,
-deprecated name. `docs/SLFORGE.md` corroborates the LabAPI current pair and the
-legacy EXILED spelling.
+`PumpActionModule.ShootOneBarrel`) and is retained as a deprecated duplicate.
+`docs/SLFORGE.md` corroborates the LabAPI current pair and the legacy EXILED
+spelling.
+
+**Stage 3 update (lead decision D-016, approved):** the source-qualified
+placeholder `ExiledInventoryDryFiringWeapon` (payload
+`ExiledInventoryDryFiringWeaponArgs`) is replaced by the neutral,
+non-jurisdiction name `InventoryDryFireWeapon` (payload
+`InventoryDryFireWeaponArgs`). The new spelling states only the inventory
+dry-fire operation and does not collide case-insensitively with canonical
+`InventoryDryFiringWeapon`. This supersedes the public-name choice in D-014;
+D-014 remains historical. The target ID, aliases, deprecation status and raw
+provenance are unchanged, so source identity remains recoverable through the
+ID, `exiled:Player.DryfiringWeapon`, `source.catalogPublicName`,
+`sourceContracts` and `knownSourceConflicts`.
 
 The raw catalog spelling `InventoryDryfiringWeapon` is **not** retained as an
 alias, because it case-folds to the same key as canonical
@@ -148,7 +160,7 @@ owning targets. This is recorded in `events.v3.json` under
 public-name uniqueness across all 682 records and asserts the resolved names,
 both target IDs, both source aliases, the raw-catalog provenance and the
 approved rename allowlist. The only permitted public-name change is the
-duplicate's renamed `publicName` (and its matching payload type); all other 681
+duplicate's neutral `publicName` (and its matching payload type); all other 681
 public names must remain unchanged.
 
 ## JSON shape
@@ -216,7 +228,7 @@ Rust (`slforge-nextgen-contracts`, std only):
 python tools/slforge-nextgen/validate_contracts.py
 ```
 
-Result of the last run in this worktree: **334 checks, 0 failures, 0 warnings,
+Result of the last run in this worktree: **336 checks, 0 failures, 0 warnings,
 RESULT: PASS**. This is a static identity, uniqueness, provenance and
 generation-freshness check only. **No dotnet/cargo build, runtime test, game
 server or network check was run.**
@@ -225,14 +237,14 @@ The validator checks, among other things:
 
 - all 682 target IDs exactly match the vendored catalog, in order, with no missing/extra IDs;
 - public names are unique case-insensitively across all 682 records (the dry-fire collision is resolved); aliases are globally unique case-insensitively and never shadow public names/ids;
-- EventKind 1..77 preserved from the vendored snapshot and the live SDK `EventKind.cs` hash unchanged; `AfterDamage=78`; exactly two implemented events;
+- EventKind 1..77 preserved in order from the vendored snapshot, with the live SDK `EventKind.cs` adding exactly `AfterDamage = 78` and no other suffix; exactly two implemented events;
 - routes/public methods preserved against the catalog with one explicit allowlist exception for the approved dry-fire `publicName`/`payloadType` rename; the 83 legacy public methods also match the live SDK subscription source methods exactly; the six legacy routes without a kind are checked explicitly;
 - the dry-fire resolution evidence, both target IDs, both resolved names, both source aliases, the raw `source.catalogPublicName`, the resolution provenance and the approved rename allowlist;
 - the Stage 2 no-drift baseline for target IDs, ordered aliases, EventKind allocation, routes and public methods unchanged since `f826636f`, plus the fixed counts (682 events, 78 allocated kinds, 806 aliases);
 - every source contract has its qualified alias; every allocated event carries route + EventKind + publicMethod + aliases;
 - provenance hashes and the recorded resolved source conflict;
 - checked-in C#/Rust/golden outputs equal the generator output;
-- a strict generated C# ↔ Rust identity gate that parses **every** `EventKind` variant and **every** `EventDescriptor` line, then compares ids, kinds, public names, ordered aliases, routes, public methods, domains, phases, cancellable flags, payload types and implemented flags, plus both enum maps and counts, in order. It also checks the resolved dry-fire name and `source.catalogPublicName` provenance. The gate runs a negative drift self-test that mutates generated/contract inputs in memory and requires each mutation to be rejected (currently 13/13);
+- a strict generated C# ↔ Rust identity gate that parses **every** `EventKind` variant and **every** `EventDescriptor` line, then compares ids, kinds, public names, ordered aliases, routes, public methods, domains, phases, cancellable flags, payload types and implemented flags, plus both enum maps and counts, in order. It also checks the resolved dry-fire name and `source.catalogPublicName` provenance. The gate runs a negative drift self-test that mutates generated/contract inputs in memory and requires each mutation to be rejected (currently 16/16);
 - the golden snapshot matches current contract/generated hashes.
 
 The strict gate lives in `tools/slforge-nextgen/contract_identity_gate.py`; the
@@ -241,9 +253,10 @@ the earlier regex/token-based C#↔Rust parity checks.
 
 ## Provenance
 
-- Contract SHA-256: `3b458ce1ae97df45348cadcf66bf1e3c0dfedf0df3912fd7f5d2b4ae0b8f9ee4`
+- Contract SHA-256: `31fb8c6d224ec7fac1fbc3ce303f1eabc6f7ebda48e81200f9971164feac8e63`
 - Research catalog SHA-256: `547c1c24cc6655d7dde3b71e92a0b04bf2c95d1f711b18e7eaeb5d7356b480f9`
-- SDK EventKind snapshot SHA-256: `5dc18b86eacd1f5ed288764c97b78e79dfeff56513005ea3bcfdad192dafd033`
+- SDK EventKind snapshot SHA-256 (frozen 1..77 baseline): `5dc18b86eacd1f5ed288764c97b78e79dfeff56513005ea3bcfdad192dafd033`
+- Live SDK EventKind.cs SHA-256 (Stage 3, D-017-authorized additive `AfterDamage = 78`): `218e801b74c80e38fc1aa0f46796977264e17e3425cfd031508d14a73e43c9d9`
 - Source commit: `21c7007893e9b33ed832d0405c1264f962757b06`
 - Research base commit: `0ec0ca93e071311803cf750ba1f230bd3febbe85`
 - Stage 2 identity baseline commit: `f826636f2fafcb237035905b9840e8243fa89d52`
@@ -261,10 +274,11 @@ contract changes.
   identity-only; payload types and behavior for them remain future increments.
 - The six legacy no-kind routes are preserved as identities but have no
   EventKind, route contract change, or implementation here.
-- The dry-fire case collision is resolved under Stage 2 (see D-NG01-008): both
+- The dry-fire case collision is resolved (see D-NG01-008 and D-016): both
   target IDs are preserved, the LabAPI target owns `InventoryDryFiringWeapon`
-  and the EXILED duplicate is the source-qualified, deprecated
-  `ExiledInventoryDryFiringWeapon`. Both remain catalog-only until an
-  implementation increment allocates a kind, route or method.
+  and the EXILED duplicate is the deprecated, neutral
+  `InventoryDryFireWeapon` with source provenance retained. Both remain
+  catalog-only until an implementation increment allocates a kind, route or
+  method.
 - Phase 3 public names remain provisional; publication requires an ADR.
 - Do not edit generated files by hand; regenerate and re-run the validator.

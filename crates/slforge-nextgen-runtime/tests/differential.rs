@@ -19,21 +19,28 @@ use slforge_nextgen_contracts::EventKind;
 use slforge_nextgen_runtime::{
     AfterDamageArgs, BeforeDamageArgs, DamageCommit, DamageCommitRequest, DamageOutcome,
     DamagePipeline, DamageRequest, DamageSnapshot, DamageWorld, EntityId, ErrorCode, EventBus,
-    EventFault, EventOwner, HandlerInvocation, HandlerOutcome, OperationError, OperationResult,
-    OperationStatus, Revision, RevisionPrecondition, SubscriptionId,
+    EventFault, EventOwner, HandlerInvocation, HandlerOutcome, OperationError, OperationOutcome,
+    OperationResult, OperationStatus, Revision, RevisionPrecondition, SubscriptionId,
 };
 
 /// Every fixture that must exist. Adding a fixture means adding it here too so a
 /// silently missing file cannot make the suite pass with less coverage.
-const EXPECTED_FIXTURES: [&str; 19] = [
+const EXPECTED_FIXTURES: [&str; 26] = [
     "after-panic-commit-stands",
     "applied-basic",
     "commit-rejects-revision",
     "dead-victim-admission",
+    "generation-commit-mismatch",
     "invalid-amount",
     "kill-clamp",
     "lifecycle-revocation",
     "missing-victim",
+    "no-post-after-cancel",
+    "no-post-after-failed-commit",
+    "no-post-on-validation-failure",
+    "post-fields-after-pre-adjust",
+    "post-fields-explicit-pins",
+    "post-fields-kill-clamp",
     "pre-adjust-post-observe",
     "pre-cancel-no-reason",
     "pre-cancel-sticky",
@@ -101,6 +108,36 @@ fn revision_precondition_reports_expected_and_actual_details() {
         .is_none());
 }
 
+/// D5 guard: C# defines `IsSuccess` as "the error is null". The Rust mirror now
+/// uses the same definition for both result shapes instead of testing the status
+/// token, so a future change cannot silently diverge.
+#[test]
+fn success_predicate_matches_csharp_error_is_null_rule() {
+    let applied: OperationOutcome<u32> = OperationOutcome::success(1);
+    assert!(applied.is_success());
+    assert!(applied.error().is_none());
+
+    let cancelled: OperationOutcome<u32> = OperationOutcome::failure(
+        OperationStatus::Cancelled,
+        OperationError::new(ErrorCode::Cancelled, "cancelled"),
+        None,
+    );
+    assert!(!cancelled.is_success());
+    assert!(cancelled.error().is_some());
+
+    let commit = OperationResult::applied(1u32);
+    assert!(commit.is_success());
+    assert!(commit.error().is_none());
+
+    let rejected: OperationResult<u32> = OperationResult::failed(
+        OperationStatus::Rejected,
+        OperationError::new(ErrorCode::Rejected, "rejected"),
+    );
+    assert!(!rejected.is_success());
+    assert!(!rejected.is_applied());
+    assert!(rejected.error().is_some());
+}
+
 // ---------------------------------------------------------------------------
 // Fixture parsing
 // ---------------------------------------------------------------------------
@@ -130,7 +167,10 @@ impl Fixture {
         let mut current = String::new();
 
         for (line_number, raw) in text.lines().enumerate() {
-            let line = raw.trim();
+            // Tolerate a UTF-8 BOM so a BOM-prefixed comment cannot be mistaken
+            // for a malformed `key = value` line (the grammar still says UTF-8
+            // without BOM; this only makes the runner forgiving).
+            let line = raw.trim_start_matches('\u{feff}').trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
@@ -216,8 +256,10 @@ enum Action {
     Deny,
     Panic,
     AdvanceRound,
+    AdvanceGeneration,
     BumpRevision,
     KillVictim,
+    Capture,
 }
 
 fn parse_actions(spec: &str) -> Vec<Action> {
@@ -247,8 +289,10 @@ fn parse_actions(spec: &str) -> Vec<Action> {
                     "deny" => Action::Deny,
                     "panic" => Action::Panic,
                     "advanceRound" => Action::AdvanceRound,
+                    "advanceGeneration" => Action::AdvanceGeneration,
                     "bumpRevision" => Action::BumpRevision,
                     "killVictim" => Action::KillVictim,
+                    "capture" => Action::Capture,
                     other => panic!("unknown handler action {other:?}"),
                 }
             }
@@ -265,7 +309,45 @@ enum Hook {
     None,
     BumpRevision,
     AdvanceRound,
+    AdvanceGeneration,
     KillVictim,
+}
+
+/// Snapshot of the immutable AfterDamage payload taken by a `capture` handler
+/// action. Both harnesses record the same fields; these become the canonical
+/// `post.*` observables.
+#[derive(Debug, Clone)]
+struct PostSnapshot {
+    damage_id: String,
+    victim: u64,
+    attacker: u64,
+    original_amount: f64,
+    applied_amount: f64,
+    damage_type: String,
+    victim_revision: u64,
+    killed: bool,
+}
+
+impl PostSnapshot {
+    fn from_args(args: &AfterDamageArgs) -> Self {
+        PostSnapshot {
+            damage_id: args.damage_id().to_owned(),
+            victim: args.victim().value(),
+            attacker: args.attacker().value(),
+            original_amount: args.original_amount(),
+            applied_amount: args.applied_amount(),
+            damage_type: args.damage_type().to_owned(),
+            victim_revision: args.victim_revision(),
+            killed: args.killed(),
+        }
+    }
+}
+
+/// Shared post-event capture state for one fixture run.
+#[derive(Default)]
+struct PostCapture {
+    count: u64,
+    last: Option<PostSnapshot>,
 }
 
 #[derive(Debug)]
@@ -312,6 +394,7 @@ impl DamageWorld for SharedWorld {
         match state.hook {
             Hook::BumpRevision => state.revision = state.revision.next(),
             Hook::AdvanceRound => state.round_epoch += 1,
+            Hook::AdvanceGeneration => state.generation += 1,
             Hook::KillVictim => state.alive = false,
             Hook::None => {}
         }
@@ -393,6 +476,10 @@ fn run_before_actions(actions: &[Action], args: &mut BeforeDamageArgs, world: &S
                 let mut state = world.0.lock().expect("world lock");
                 state.round_epoch += 1;
             }
+            Action::AdvanceGeneration => {
+                let mut state = world.0.lock().expect("world lock");
+                state.generation += 1;
+            }
             Action::BumpRevision => {
                 let mut state = world.0.lock().expect("world lock");
                 state.revision = state.revision.next();
@@ -405,12 +492,21 @@ fn run_before_actions(actions: &[Action], args: &mut BeforeDamageArgs, world: &S
     }
 }
 
-fn run_after_actions(actions: &[Action]) {
+fn run_after_actions(
+    actions: &[Action],
+    args: &AfterDamageArgs,
+    capture: &Arc<Mutex<PostCapture>>,
+) {
     for action in actions {
         match action {
             Action::Noop => {}
             Action::Panic => panic!("differential fixture post-handler panic"),
-            _ => panic!("only none/panic actions are valid in after handlers"),
+            Action::Capture => {
+                let mut state = capture.lock().expect("post capture lock");
+                state.count += 1;
+                state.last = Some(PostSnapshot::from_args(args));
+            }
+            _ => panic!("only none/capture/panic actions are valid in after handlers"),
         }
     }
 }
@@ -487,6 +583,7 @@ fn run_fixture(path: &Path) {
         "none" => Hook::None,
         "bumpRevision" => Hook::BumpRevision,
         "advanceRound" => Hook::AdvanceRound,
+        "advanceGeneration" => Hook::AdvanceGeneration,
         "killVictim" => Hook::KillVictim,
         other => panic!("{id}: unknown beforeApply hook {other:?}"),
     };
@@ -526,6 +623,7 @@ fn run_fixture(path: &Path) {
     let mut bus = EventBus::new();
     let mut owners: Vec<EventOwner> = Vec::new();
     let mut subscriptions: BTreeMap<u32, SubscriptionId> = BTreeMap::new();
+    let post_capture: Arc<Mutex<PostCapture>> = Arc::new(Mutex::new(PostCapture::default()));
     for (index, spec) in &fixture.handlers {
         let actions = parse_actions(&spec.actions);
         let owner = EventOwner::new(spec.plugin_id.clone(), spec.generation);
@@ -544,16 +642,20 @@ fn run_fixture(path: &Path) {
             "after" => {
                 for action in &actions {
                     assert!(
-                        matches!(action, Action::Noop | Action::Panic),
-                        "{id}: after handlers only support none/panic actions"
+                        matches!(
+                            action,
+                            Action::Noop | Action::Panic | Action::Capture
+                        ),
+                        "{id}: after handlers only support none/capture/panic actions"
                     );
                 }
                 let action_list = actions.clone();
+                let capture = post_capture.clone();
                 bus.subscribe_after(
                     &owner,
                     spec.priority,
                     spec.name.as_deref(),
-                    move |_args: &AfterDamageArgs| run_after_actions(&action_list),
+                    move |args: &AfterDamageArgs| run_after_actions(&action_list, args, &capture),
                 )
             }
             other => panic!("{id}: unknown handler kind {other:?}"),
@@ -697,6 +799,32 @@ fn run_fixture(path: &Path) {
                 "world.generation".to_owned(),
                 state.generation.to_string(),
             );
+        }
+    }
+
+    // Post-event snapshot taken by any `capture` after handler. `post.count` is
+    // always observable so a fixture can prove that no AfterDamage was emitted.
+    {
+        let capture = post_capture.lock().expect("post capture lock");
+        actual.insert("post.count".to_owned(), capture.count.to_string());
+        if let Some(snapshot) = &capture.last {
+            actual.insert("post.damageId".to_owned(), snapshot.damage_id.clone());
+            actual.insert("post.victim".to_owned(), snapshot.victim.to_string());
+            actual.insert("post.attacker".to_owned(), snapshot.attacker.to_string());
+            actual.insert(
+                "post.originalAmount".to_owned(),
+                number_string(snapshot.original_amount),
+            );
+            actual.insert(
+                "post.appliedAmount".to_owned(),
+                number_string(snapshot.applied_amount),
+            );
+            actual.insert("post.damageType".to_owned(), snapshot.damage_type.clone());
+            actual.insert(
+                "post.victimRevision".to_owned(),
+                snapshot.victim_revision.to_string(),
+            );
+            actual.insert("post.killed".to_owned(), snapshot.killed.to_string());
         }
     }
 

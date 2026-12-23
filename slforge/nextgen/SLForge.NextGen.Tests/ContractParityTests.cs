@@ -68,16 +68,16 @@ public sealed class ContractParityTests
         }
     }
 
-    [Test("ContractParity_DryFireCollisionIsResolvedBySourceSemantics")]
-    public void ContractParity_DryFireCollisionIsResolvedBySourceSemantics()
+    [Test("ContractParity_DryFireCollisionHasNeutralResolution")]
+    public void ContractParity_DryFireCollisionHasNeutralResolution()
     {
         var canonical = EventCatalog.GetById("SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE");
         var duplicate = EventCatalog.GetById("SLF3.INVENTORY.DRYFIR_WEAPON.PRE");
 
         Assert.Equal("InventoryDryFiringWeapon", canonical.PublicName, "the source-confirmed LabAPI target keeps the canonical name");
-        Assert.Equal("ExiledInventoryDryFiringWeapon", duplicate.PublicName, "the EXILED duplicate is source-qualified");
+        Assert.Equal("InventoryDryFireWeapon", duplicate.PublicName, "the EXILED duplicate has the neutral D-016 name");
         Assert.Equal("InventoryDryFiringWeaponArgs", canonical.PayloadType, "canonical payload type is unchanged");
-        Assert.Equal("ExiledInventoryDryFiringWeaponArgs", duplicate.PayloadType, "duplicate payload type is source-qualified");
+        Assert.Equal("InventoryDryFireWeaponArgs", duplicate.PayloadType, "duplicate payload type has the neutral D-016 name");
         Assert.SequenceEqual(new[] { "labapi:PlayerEvents.DryFiringWeapon" }, canonical.Aliases, "canonical source alias is preserved");
         Assert.SequenceEqual(new[] { "exiled:Player.DryfiringWeapon" }, duplicate.Aliases, "duplicate source alias is preserved");
         Assert.Null(canonical.EventKind, "canonical dry-fire target allocates no EventKind");
@@ -90,6 +90,41 @@ public sealed class ContractParityTests
         Assert.False(duplicate.Implemented, "duplicate dry-fire target is not implemented");
         Assert.Throws<KeyNotFoundException>(() => EventCatalog.GetByPublicName("InventoryDryfiringWeapon"),
             "the retired raw catalog spelling is not a live public name");
+        Assert.Throws<KeyNotFoundException>(() => EventCatalog.GetByPublicName("ExiledInventoryDryFiringWeapon"),
+            "the prior source-qualified public name is no longer live");
+    }
+
+    [Test("ContractParity_DamagePayloadsCoverTheStage3VerticalSlice")]
+    public void ContractParity_DamagePayloadsCoverTheStage3VerticalSlice()
+    {
+        var before = new BeforeDamageArgs("dmg-correlation-1", new EntityId(42), new EntityId(7), 25d, "bullet");
+        Assert.Equal("dmg-correlation-1", before.DamageId, "pre payload correlates back to the native damageId");
+        Assert.Equal(42L, before.Victim.Value, "pre payload identifies the victim");
+        Assert.Equal(7L, before.Attacker.Value, "pre payload identifies the attacker");
+        Assert.Equal(25d, before.OriginalAmount, "pre payload keeps the original amount");
+        Assert.Equal(25d, before.Amount, "pre payload starts at the original proposal");
+        Assert.Equal("bullet", before.DamageType, "pre payload carries the damage type");
+        before.Amount = 18d;
+        before.DamageType = "fall";
+        Assert.Equal(18d, before.Amount, "pre payload exposes the current proposed amount");
+        Assert.Equal("fall", before.DamageType, "pre payload exposes a mutable damage type");
+        before.Cancel("blocked");
+        Assert.True(before.IsCancelled, "pre payload exposes cancellation state");
+        Assert.False(before.IsAllowed, "pre payload canonical allowed view reflects cancellation");
+        Assert.Equal("blocked", before.CancelReason, "pre payload preserves the cancel reason");
+        before.Cancel("second");
+        Assert.Equal("blocked", before.CancelReason, "the first accepted cancel reason remains sticky");
+
+        var after = new AfterDamageArgs(
+            "dmg-correlation-1", new EntityId(42), new EntityId(7), 25d, 18d, "bullet", 3, killed: true);
+        Assert.Equal("dmg-correlation-1", after.DamageId, "post payload correlates to the pre payload");
+        Assert.Equal(42L, after.Victim.Value, "post payload identifies the victim");
+        Assert.Equal(7L, after.Attacker.Value, "post payload identifies the attacker");
+        Assert.Equal(25d, after.OriginalAmount, "post payload keeps the original amount");
+        Assert.Equal(18d, after.AppliedAmount, "post payload carries the authoritative applied amount");
+        Assert.Equal("bullet", after.DamageType, "post payload carries the committed damage type");
+        Assert.Equal(3L, after.VictimRevision, "post payload carries the committed victim revision");
+        Assert.True(after.Killed, "post payload carries the committed killed flag");
     }
 
     [Test("ContractParity_CSharpAndRustGeneratedViewsMatchSource")]

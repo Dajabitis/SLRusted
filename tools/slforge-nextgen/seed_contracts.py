@@ -35,19 +35,21 @@ DAMAGE_PRE_ID = "SLF3.PLAYER.DAMAGE.PRE"
 DAMAGE_POST_ID = "SLF3.PLAYER.DAMAGE.POST"
 AFTER_DAMAGE_KIND = 78
 
-# Stage 2 dry-fire collision resolution. Both Phase 3 target IDs and all source
-# aliases/kinds/routes/methods are preserved; only the duplicate's provisional
-# public name and its derived payload proposal are source-qualified.
+# Stage 2 dry-fire collision resolution, with the Stage 3 D-016 neutral label.
+# Both Phase 3 target IDs and all source aliases/kinds/routes/methods are
+# preserved; only the duplicate's provisional public name and its derived payload
+# proposal are replaced with a non-jurisdiction-neutral spelling.
 DRY_FIRE_CANONICAL_ID = "SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE"
 DRY_FIRE_DUPLICATE_ID = "SLF3.INVENTORY.DRYFIR_WEAPON.PRE"
 DRY_FIRE_CANONICAL_PUBLIC_NAME = "InventoryDryFiringWeapon"
-DRY_FIRE_DUPLICATE_PUBLIC_NAME = "ExiledInventoryDryFiringWeapon"
-DRY_FIRE_DUPLICATE_PAYLOAD_TYPE = "ExiledInventoryDryFiringWeaponArgs"
+DRY_FIRE_DUPLICATE_PUBLIC_NAME = "InventoryDryFireWeapon"
+DRY_FIRE_DUPLICATE_PAYLOAD_TYPE = "InventoryDryFireWeaponArgs"
 
 # Identity baseline captured from commit f826636f before the Stage 2 edit.
 # These hashes cover only the fields that must not move: ids, aliases, EventKind
 # allocation, routes and public methods. Public names are deliberately excluded
-# because the dry-fire duplicate's provisional name is resolved in Stage 2.
+# because the dry-fire duplicate's provisional name was resolved in Stage 2 and
+# its neutral spelling was fixed by Stage 3 D-016.
 STAGE2_BASELINE_COMMIT = "f826636f2fafcb237035905b9840e8243fa89d52"
 STAGE2_BASELINE = {
     "targetIdsSha256": "33aed448da57b5b61b1402b3d641879fb5eb50c4f43fe3a117d63605ddc3c176",
@@ -161,12 +163,14 @@ def build_contract() -> dict:
             # EXILED Player.DryfiringWeapon and LabAPI PlayerEvents.DryFiringWeapon
             # describe the same pre-commit dry-fire operation. The source-confirmed
             # LabAPI target keeps the canonical public name; the EXILED duplicate
-            # retains its target ID and source alias but gets a source-qualified,
-            # canonically-spelled public name to end the case-insensitive collision.
+            # retains its target ID, source alias and raw catalog provenance but
+            # gets the neutral, non-jurisdiction D-016 public name to end the
+            # case-insensitive collision without embedding a source label.
             public_name = DRY_FIRE_DUPLICATE_PUBLIC_NAME
             public_name_source = (
-                "stage2-dryfire-resolution: source-qualified canonical spelling; "
-                "raw catalog name is source.catalogPublicName"
+                "stage3-d016-neutral-name: non-jurisdiction neutral spelling; "
+                "raw catalog name is source.catalogPublicName; source identity "
+                "is preserved by the target id, aliases and sourceContracts"
             )
         if target_id == DRY_FIRE_CANONICAL_ID:
             assert public_name == DRY_FIRE_CANONICAL_PUBLIC_NAME
@@ -292,12 +296,12 @@ def build_contract() -> dict:
             ),
             "namePolicy": (
                 "Existing EventKind names are frozen. BeforeDamage and AfterDamage are the explicit damage "
-                "public names. Stage 2 resolves the dry-fire collision: the source-confirmed LabAPI target "
+                "public names. Stage 2 resolved the dry-fire collision: the source-confirmed LabAPI target "
                 "SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE owns the operation's canonical public name "
-                "InventoryDryFiringWeapon; the EXILED duplicate SLF3.INVENTORY.DRYFIR_WEAPON.PRE keeps its "
-                "target id but is source-qualified as ExiledInventoryDryFiringWeapon. All other public names "
-                "are the provisional Phase 3 research names and require an ADR before being treated as "
-                "published ABI."
+                "InventoryDryFiringWeapon; the deprecated duplicate SLF3.INVENTORY.DRYFIR_WEAPON.PRE keeps "
+                "its target id, aliases and raw catalog provenance but uses the neutral, non-jurisdiction "
+                "public name InventoryDryFireWeapon (Stage 3 D-016). All other public names are the "
+                "provisional Phase 3 research names and require an ADR before being treated as published ABI."
             ),
             "aliasPolicy": (
                 "Aliases include old SLForge public methods/routes, renamed research public names, and "
@@ -373,7 +377,8 @@ def build_contract() -> dict:
                         "InventoryDryfiringWeapon",
                     ],
                     "origin": "Phase 3 research target-catalog.json",
-                    "resolutionStatus": "resolved-in-stage-2",
+                    "resolutionStatus": "resolved-in-stage-3",
+                    "nameDecision": "D-016",
                     "canonicalTargetId": DRY_FIRE_CANONICAL_ID,
                     "canonicalPublicName": DRY_FIRE_CANONICAL_PUBLIC_NAME,
                     "deprecatedTargetId": DRY_FIRE_DUPLICATE_ID,
@@ -398,7 +403,11 @@ def build_contract() -> dict:
                         "namingBasis": (
                             "The catalog operation is 'dry fire weapon' and the source-confirmed LabAPI event "
                             "spells it DryFiringWeapon, so DryFiring is the canonical word segmentation; "
-                            "EXILED's DryfiringWeapon is retained only through its source alias."
+                            "EXILED's DryfiringWeapon is retained only through its source alias. Stage 3 "
+                            "D-016 replaces the source-qualified duplicate public label with the neutral "
+                            "non-jurisdiction name InventoryDryFireWeapon and payload InventoryDryFireWeaponArgs; "
+                            "source identity remains in the target id, aliases, sourceContracts and "
+                            "source.catalogPublicName."
                         ),
                     },
                     "aliasPolicy": (
@@ -411,9 +420,10 @@ def build_contract() -> dict:
                     ),
                     "deprecation": (
                         "SLF3.INVENTORY.DRYFIR_WEAPON.PRE is kept for target-ID provenance and is marked a "
-                        "deprecated duplicate in documentation; its new public name is source-qualified. "
-                        "No EventKind, route, public method or implemented flag was allocated to either "
-                        "target, and no generated public type exists for either."
+                        "deprecated duplicate in documentation; its public name is the neutral D-016 spelling "
+                        "and its source identity remains in source.catalogPublicName and aliases. No EventKind, "
+                        "route, public method or implemented flag was allocated to either target, and no "
+                        "generated public type exists for either."
                     ),
                     "validator": (
                         "The strict validator now enforces case-insensitive public-name uniqueness over all "

@@ -395,12 +395,13 @@ Runtime `BeforeDamageEvent.cs` hash (unchanged). No ABI change was approved.
 | stage2-02 | MEDIUM | **CLOSED** | `SLForge.Testing` missing from the NextGen solution: lead added it with GUID `{A1B2C3D4-0004-4A04-9004-000000000004}`; verified in `SLForge.NextGen.sln` and built transitively by Tests. (A later testing-dx note saying it is intentionally not in the solution is stale against the final tree.) |
 | stage2-03 | HIGH | **CLOSED** | 10 bridge tests were in static classes. The runner discovers only non-abstract types with public instance methods (`TestFramework.cs:227,232,278`), so they would silently not run while the static inventory still looked fine. testing-dx converted `BeforeDamageBridgeTests` and `HostBridgeTests` to sealed instance classes; re-scan confirms 100/100 instance tests. |
 | stage2-04 | HIGH | **CLOSED** | Compile blocker at `HostCombatantIdentity.cs:58,65`: `ulong NonZero(...)` passed to `EntityId(long)` (CS0266). event-runtime changed both to `unchecked((long)NonZero(...))`; re-read at the final tree and confirmed both sites (`:58` fallback, `:66` durable-hash return). Q-02 remains the compile proof. |
-| stage2-05 | LOW (operational) | **OPEN, accepted with mitigation** | The native legacy witness harness does not clear the new `SLFORGE_NEXTGEN_BEFORE_DAMAGE` from its environment (`verify_before_damage_optin_586.py:74-78` only scrubs the older flags). If an ambient value is `"1"`, the legacy witness could take the ON path. Mitigation: run it with the new flag unset; documented in BUILD-SEQUENCE §7. Not an implementation defect. |
+| stage2-05 | LOW (operational) | **CLOSED (Stage 3)** | The native legacy witness harness did not clear `SLFORGE_NEXTGEN_BEFORE_DAMAGE` from its child environment (`verify_before_damage_optin_586.py` only scrubbed the older flags). Agent 6 added the new flag to the scrub list at `verify_before_damage_optin_586.py:76` (lead-approved, D-020); Python AST syntax check passes. The Rust witness file itself needs no change (it does not read the flag). |
 | stage2-06 | LOW (docs) | **OPEN, owner lead** | `docs/nextgen/BUILD-QUEUE.md` still carries Stage 1 counts (72 C#/12 Rust, 327/1 warning, three NextGen solution projects, Q-05=static) and conflicts with the final tree; it is outside this reviewer's write scope. The Stage 2 acceptance record must use `docs/nextgen/BUILD-SEQUENCE.md` and `ACCEPTANCE.md`, or the lead must refresh BUILD-QUEUE. |
 | stage2-07 | LOW (tooling, follow-up) | **OPEN, recommended follow-up** | `validate.ps1` counts `[Test]` attributes but does not fail when a test sits in a static class or on a static method; the runner reflects only public instance methods on non-abstract classes, so a static test is silently invisible. The 10 affected tests were converted (stage2-03) and the current tree is clean, but a static source guard would prevent recurrence. Recommended for testing-dx/lead after this acceptance, not a blocker for the current tree. |
 
-No open HIGH or CRITICAL finding remains. stage2-05/06/07 are
-operational/documentation/tooling follow-ups, not code defects.
+No open HIGH or CRITICAL finding remains. stage2-05 is closed in Stage 3;
+stage2-06/07 are operational/documentation/tooling follow-ups, not code defects
+(stage2-07 is addressed by D-019 in Stage 3).
 
 ### 7.5 PENDING and verdict
 
@@ -410,3 +411,220 @@ Host.Game → Host.Loader/Packages/SDK and restore of their packages), Q-03 the
 exists; Windows-only; not available on Linux). Static checks cannot accept
 runtime correctness. **Stage 2 verdict: NOT ACCEPTED pending Q-02..Q-05**, with
 no open high/critical findings and all static gates green at the final snapshot.
+
+## 8. Stage 3 addendum — native AfterDamage, safe activation, scheduler, identity, tooling
+
+### 8.1 Scope, frozen snapshot and method
+
+This addendum audits the Stage 3 work approved as D-016..D-021 in
+`docs/nextgen/STAGE3-PLAN.md` on branch `feature/slforge-nextgen`. The lead froze
+code and tests at 21:32 with Agent 2, 3 and 5 done. The Stage 3 work is uncommitted
+on top of `74de9019`; HEAD was not moved. The reviewer is independent of the
+implementation agents.
+
+Method: static source/document review plus execution of the static Q-01 gates
+only. No `dotnet`, `cargo`, test, game, server or network was used; no push, merge,
+commit or worktree switch; no Sem-tree edits. The reviewer's only code change is
+the lead-approved child-environment scrub extension in
+`slforge/greenfield/tests/verify_before_damage_optin_586.py` (also stage2-05).
+Execution was not available to the reviewer. "VERIFIED" below means static
+inspection plus, where stated, a green Q-01 check; it never means runtime evidence.
+
+Frozen inventory: **141 `[Test]` methods in 22 test-bearing files (26 `.cs` files
+in the tests project, including helpers)**, 15 Rust tests (12 `damage_slice` + 3
+`differential`), 26 differential fixtures. Stage 1 had 72 tests, Stage 2 added 28,
+Stage 3 added 41. This is inventory only; nothing was executed.
+
+### 8.2 Q-01 on the frozen tree
+
+| Check | Result |
+|---|---|
+| `validate_contracts.py` | **PASS** — 336 checks, 0 failures, 0 warnings, exit 0; includes additive SDK `EventKind` preservation and 682-identity/catalog checks |
+| `generate_contracts.py --check` | **PASS** — generated outputs up to date, exit 0 |
+| `contract_identity_gate.py --self-test` | **PASS** — strict C#↔Rust identity current; 16/16 negative-drift mutations rejected, exit 0 |
+| `validate.ps1` | **PASS** — 29 passed, 0 warnings, 0 failed, exit 0; test discovery guard + self-test pass (11 bad fixtures rejected, good fixture accepted, temp files removed); 141/22 inventory, 2 Rust test files |
+| Static only | No compilation, no test execution, no native run; runtime evidence remains absent |
+
+The Q-01 snapshot was taken after the freeze. Any later code/test/doc change
+requires a re-run; documentation-only changes here do not alter compiled sources,
+but the final tree must still be checked before sign-off.
+
+### 8.3 Decisions audited
+
+| Decision | Reviewer finding |
+|---|---|
+| D-016 — neutral dry-fire name | PASS (static). The canonical event name and 682 identities/kinds/routes are unchanged; the duplicate dry-fire catalog name is now neutral (`InventoryDryFireWeapon`) with provenance, and both C#/Rust views regenerate from the source. No new identity, kind or route was added. |
+| D-017 — safe activation, legacy compatibility, additive native AfterDamage | PASS (static), with the runtime limitation in §8.8. ON keeps exactly one legacy pass, now after the NextGen bridge; failures do not skip legacy; OFF preserves the old v1 path; the new wire surface is appended and size-negotiated. Details in §8.4–§8.5. |
+| D-018 — bounded scheduler work | PASS (static). Default 1024/tick is a shared budget; no-loss and nested/second-run empty behavior have prepared tests. |
+| D-019 — discovery/accounting integrity | PASS (static). Static guard, self-test and runner accounting are present and wired into `validate.ps1`; a green summary below 141 or with skipped/accounting mismatch is a failure. |
+| D-020 — witness env scrub | PASS (static). The legacy witness child environment now clears NextGen pre and post flags as well as the old private flags. Python syntax check passed. This is hygiene only, not ON evidence. |
+| D-021 — identity reuse / global work | PASS (static) at the implementation-review level. Durable fields are preferred, the fallback limit is explicit, and generation-owned vs global work is separated with prepared tests. No cross-generation HP/session ownership was introduced. The ADR's follow-up scope is outside this review. |
+
+### 8.4 Native/wire review (D-017)
+
+Native remains the sole HP/damage owner and the only source of the post event. I
+re-read the changed and adjacent code at the frozen tree:
+
+- **Correlation ID.** `session.rs:10122-10123` advances `next_damage_id`, wraps and
+  excludes 0, and uses that value for the admission and the v2 pre callback. The
+  post builds the same `damage_id`. The host and SDK share the text form
+  `"native-dmg-" + D20` (`BeforeDamageIngress.NativeDamageIdText`), so a pre ID
+  and post ID compare as the same string; the post side never invents one.
+- **Admission amount.** `session.rs:10126` snapshots `original_amount` before
+  plugin adjustment. The `AfterDamage.original_amount` doc in
+  `crates/sl-plugin-api/src/lib.rs` now agrees (admission/pre-plugin value). It is
+  not changed by a v2 proposal.
+- **Commit-only emission.** The post is inside `if accepted` at
+  `session.rs:10393-10418`, after the native application and after the accepted
+  death/revision handling. `accepted` is the outcome of the real native path
+  (`session.rs:10273`). A veto/cancel, validation failure, missing victim, refused
+  kill or other non-commit path does not reach the emission. The death revision and
+  `killed` are set only after `kill()` accepts the death
+  (`session.rs:10371-10386`), so a rejected death can no longer advance the
+  revision without a post event.
+- **Authoritative payload.** The event is filled from the committed values at
+  `session.rs:10397-10413` (applied amount, post-commit revision, killed, resolved
+  identities, kind/translation, original amount). It is dispatched read-only
+  through the native plugin event bus only when an `AfterDamage` subscriber exists
+  (`:10414-10417`). No handler can alter the commit or trigger another apply.
+- **Wire shape.** `wire.rs:1671-1675` appends `before_damage_with_id` at byte 672
+  and `after_damage` at byte 680 of a 688-byte `Events`; `BeforeDamageInputV2`
+  (`wire.rs:178`) is 72 bytes and `AfterDamagePostV1` (`wire.rs:60`) is 96 bytes.
+  The old fields and callback order are unchanged. `wire.rs:4` keeps `MAJOR = 1`;
+  negotiation is size-based, so old tables get the old surface and no version bump
+  is required. This is the approved additive scope.
+- **Downstream native probe.** `before_damage_probe.rs:203-262` subscribes once,
+  sends `AfterDamagePostV1` with the native ID and values, logs a managed refusal
+  code, and never retries. `startup.rs:371-381` requires a 688-byte table and both
+  new callbacks when the private AFTER route is requested, otherwise startup fails
+  closed; it subscribes only when the route was requested and the roster is not
+  sealed empty (existing pattern). The host cap check is therefore not just
+  advisory: a valid native AFTER request cannot run on the shorter table.
+- **Host representation.** `AfterDamageIngress.cs` validates the native ID
+  (non-zero), identity ranges, attacker flags, kind/translation range, killed 0/1,
+  finite/non-negative applied values and the route, and is read-only.
+  `AfterDamageNotifications.cs` forwards the exact native ID through the shared
+  text formatter and returns success without committing or synthesizing values.
+  `NextGenAfterDamageDispatcher.cs:51-82` suppresses duplicate IDs with a bounded
+  4096-entry history (the retained set matches the queue), calls only the bus
+  channel, maps owner-thread/depth failures to typed results, and never retries;
+  individual handler faults are isolated by the bus. A failed/dropped post cannot
+  roll back or duplicate the native commit. C# never turns a pre proposal into an
+  `AfterDamage`.
+- **No post on cancel.** The proposal-only bridge does not emit a post event; the
+  contract tests and seven post fixtures (capture/no-post) exercise that at the
+  managed boundary. This is not native proof until Q-05 exists.
+
+Remaining native limitation: no test runs this code path in process. The static
+invariants above and the managed ingress tests are the complete evidence today.
+An actual native ON witness is required before accepting native single application,
+native post correlation, or the real committed payload.
+
+### 8.5 Host activation, dual dispatch and route gating
+
+- `GameHost.cs:27-29` has an internal `ForTests(routes, activateNextGen)` seam used
+  by the host tests. Production activation remains default OFF and reads the exact
+  flag value. With activation, the host builds the bridge and registers the
+  production `legacy-compat` row; both rows are recorded in `RegistrationLog`
+  (`ProposalOnlyBeforeDamageBridge.cs:140,152-166,195-201`), so the dual
+  registration is visible, not silent. If bridge construction or registration
+  fails, ON is refused (fail-closed) and the failure is recorded; the direct legacy
+  path remains.
+- `PlayerNotifications.cs:29-131` is the ON path. It runs the NextGen proposal
+  first, catch-isolates bridge/diagnostic faults without dropping legacy, keeps the
+  seed on failure, then always runs the authentic legacy SDK damage loop exactly
+  once with the resulting amount and sticky cancellation. A NextGen veto is still
+  observed by legacy; zero NextGen handlers still reach legacy. This fixes the
+  Stage 2 "ON skips legacy" gap and removes any zero-handler bypass. The legacy
+  loop is not run twice: NextGen runs once, legacy once. The C# host E2E tests use
+  the real unmanaged v2 ingress + real legacy loop, so this is tested wiring.
+- **Route advertisement bug (stage3-01, fixed).** `GetGameEvents.cs` now clears the
+  generated default `AfterDamage` pointer and offers the v2 pre callback and the
+  post callback only when NextGen is active, the matching route is enabled, the
+  capacity is at least 688 and the relevant bridge/dispatcher exists
+  (`GetGameEvents.cs:74-91`). With OFF, the old v1 BeforeDamage surface is what is
+  offered. Before the fix, the generated default pointer was advertised even with
+  NextGen OFF; the current gate closes that path.
+- **Flag combination.** Valid use requires `SLFORGE_NEXTGEN_BEFORE_DAMAGE=1` and
+  the private BEFORE route for v2/pre; the post offers only with the AFTER route
+  too. The native side (`startup.rs:274,371-381`) reads the AFTER flag and fails
+  closed if the 688-byte table lacks either callback. The `validate.ps1` inventory
+  confirms these env names and their scrub/gating are present. The shipped
+  configuration therefore cannot turn on the post path with NextGen OFF, and a
+  mismatch between the flags fails at startup rather than silently using the wrong
+  table.
+- The host E2E tests use `ForTests` route flags, not the environment reader; the
+  seam can construct a dispatch with only the AFTER route bit and activation, but
+  the table advertises nothing in that case and valid native startup rejects it.
+  This edge is documented in `TESTING.md`; it is not reachable through a valid
+  handshake and is not an acceptance gap.
+
+### 8.6 Scheduler, identity and integrity checks
+
+- D-018 (`SchedulerBudgetTests` 8, `SchedulerLoadTests` 4) covers shared budget,
+  exhaustion/no-loss, nested/second-run empty, legacy unlimited, invalid options
+  and `RunNextDue` sharing. Static inspection found the default budget and per-tick
+  state consistent with the implementation; execution is pending.
+- D-021 (`LifecycleIdentityReuseTests` 7, `LifecycleGlobalTaskTests` 4) covers
+  durable identity preference, absence and the fallback; global unscoped work is
+  not revoked by a generation unload. These are test definitions only today.
+- D-019: the static discovery guard rejects non-public/static/abstract test
+  placements and has a self-test; the runner's accounting now makes skipped,
+  undiscovered or unrecorded tests a failure instead of a cosmetic count. The
+  reviewer checked `Program.cs`/`TestFramework.cs` and `RunnerAccountingTests`
+  (5) and found the invariant consistent with the frozen inventory.
+- D-020: the witness scrub was re-read in
+  `verify_before_damage_optin_586.py:74-77`; both `SLFORGE_NEXTGEN_BEFORE_DAMAGE`
+  and `SLFORGE_PRIVATE_AFTER_DAMAGE` are cleared for the child, alongside the old
+  flags. No native witness behavior was added by this change.
+
+### 8.7 Findings register (Stage 3)
+
+| ID | Severity | Status | Summary / independent verification |
+|---|---|---|---|
+| stage3-01 | MEDIUM | **CLOSED** | `AfterDamage` was still advertised from the generated/default provider when NextGen was OFF, and offers were not route-gated. Fixed by clearing the default and gating v2/post on activation, route and dispatcher/capacity (`GetGameEvents.cs:74-91`). Re-read on the frozen tree; host E2E route-off tests are prepared. |
+| stage3-02 | LOW | **CLOSED** | The death revision/`killed` could advance before a refused `kill()`, risking revision without a post. Now the death-accepted value is captured first and revision/`killed` are updated only for accepted deaths (`session.rs:10371-10386`); the emitted values come from that commit. Re-read. |
+| stage3-03 | LOW (gate) | **CLOSED** | The Q-01 frozen-hash check rejected the D-017-approved additive `AfterDamage=78` in the SDK enum. The validator now checks that 1..77 remain in order and exactly 78 is appended (`validate_contracts.py:196-240`), and the provenance note was updated. Result 336/0/0. No old enum value was renumbered. |
+| stage3-04 | LOW (coverage) | **CLOSED** | Host-level coverage for route gating and the real unmanaged v2/post ingress was missing. `HostAfterDamageE2ETests.cs` adds seven tests for committed hit, veto/no-commit, duplicate ID, handler fault, route-off and OFF legacy. Audited; they remain unrun and are not native evidence. |
+| stage3-05 | LOW (docs) | **CLOSED** | `TESTING.md` and `STATE-OWNERSHIP.md` were reconciled at the freeze, and the lead then refreshed `PROGRESS.md`, `PROJECT-STATE.md` and `BUILD-QUEUE.md` for Stage 3 (141/22/26; 15 Rust runtime tests + 2 prepared focused native checks; Q-05 = native host-witness; Q-02..Q-04 pending; Q-05 NOT RUN/NOT AVAILABLE). Re-read and verified: no stale Stage 2 count or "no native post hook" wording remains in the refreshed files; `BUILD-SEQUENCE.md` now lists the focused native checks with the vacuous-pass caveat. |
+| stage3-06 | INFO | **ACCEPTED AS DESIGN** | The generated `EventProvider` retains a default `AfterDamage` delegate; `GetGameEvents` must clear it before route gating. That is now explicit and tested at the host boundary; future wiring must not assume the default is an offer. |
+
+No open HIGH or CRITICAL finding. No open Stage 3 code, test or documentation
+finding at sign-off. stage3-05 and historical stage2-06 are now closed after the
+lead's refresh of `PROGRESS.md`, `PROJECT-STATE.md` and `BUILD-QUEUE.md`;
+stage2-07 was closed by D-019. The generated provider pointer caveat (stage3-06) is
+recorded so a later host refactor does not recreate stage3-01.
+
+### 8.8 PENDING, limitations and Stage 3 verdict
+
+PENDING and not evidence of PASS:
+
+1. **Q-02 C# build** — solution + Host.Game, transitive graph; 0 warnings/errors.
+2. **Q-03 C# tests** — 141 tests, accounting 141/141/0, exit 0.
+3. **Q-04 Rust tests** — 15 runtime tests across 12+3, all 26 fixtures, exit 0,
+   plus the two focused native D-017 checks now listed in `BUILD-SEQUENCE.md`
+   (`cargo test -p sl-plugin-api damage_id_correlates_pre_and_post_commit_events`;
+   `cargo test -p sl-game --test custom_items after_damage_is_emitted_once_for_accepted_commits_with_the_pre_id`).
+   The `custom_items` case uses `local_fixture()` and returns early when local
+   test data is absent, so its pass may be vacuous; it is not native game evidence
+   without a real fixture-backed run, and neither check is a native ON witness.
+4. **Q-05 native ON witness** — not available; no native ON scenario exists, and
+   this reviewer did not run the Windows-only harness. The scrubbed legacy witness,
+   the focused native checks and the managed host E2E are explicitly not native ON
+   evidence.
+5. **Runtime/native behavior** — no commit-boundary acceptance is possible from
+   static review; the native post path and native single-application claim remain
+   unexecuted.
+
+Honest coverage limits: the C# host E2E tests call the real unmanaged ingress
+functions but simulate the native commit by invoking the post callback; they do not
+apply ECS damage. Native pre+post wiring with a real NextGen handler needs a new
+Q-05 scenario. The differential suite is a mirror, not the game. The scheduler,
+identity and runner-accounting tests are prepared but unexecuted. None of these
+may be reported as "runtime verified".
+
+**Stage 3 verdict: IMPLEMENTED and STATICALLY VERIFIED; NOT ACCEPTED.**
+All statically checkable Stage 3 requirements are supported and Q-01 is green,
+with no open HIGH/CRITICAL or code-blocking findings and no open documentation
+finding. Acceptance remains blocked only on Q-02..Q-04 execution and on the
+unavailable native ON witness. The final acceptance decision belongs to the lead.

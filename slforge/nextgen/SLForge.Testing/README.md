@@ -1,34 +1,55 @@
 # SLForge.Testing
 
-Test-support library for NextGen scenarios. It is a **scaffold**, not a runtime
-component and not a test runner. All code here is static-reviewed only; the tests
-that use it are **UNRUN** until the build queue executes.
+Test-support library for NextGen scenarios. It is **test-only**, a member of
+`SLForge.NextGen.sln`, and not a runtime component or a test runner. All code
+here is static-reviewed only; the tests that use it are **UNRUN** until the build
+queue executes (Q-02/Q-03).
 
 ## Purpose
 
 Make deterministic scenarios read as scenario steps while keeping production
 semantics in the runtime:
 
-- `VirtualGameClock` (in `SLForge.Testing`) wraps the production
+- `VirtualGameClock` wraps the production
   `SLForge.NextGen.Runtime.Scheduling.GameClock` and adds "advance to absolute
   tick" plus move counters for assertions. Tick and monotonicity rules remain
   owned by the runtime clock; this type does not reimplement them.
-- `SchedulerHarness` (in `SLForge.Testing`) owns one clock, one
-  `RoundEpochSource` and one `DeferredScheduler`, and exposes:
+- `SchedulerHarness` owns one clock, one `RoundEpochSource` and one
+  `DeferredScheduler`, and exposes:
   - `Pulse()` — run whatever is due at the current tick;
   - `AdvanceFrame(delta)` — advance, then run one pass (no catch-up bursts);
   - `RunNextDue()` — jump to the next pending due tick and run one pass, or
     return `null` when idle;
   - `HasPending` — queue is non-empty.
+  Its optional `maxEntriesPerTick` constructor argument is passed to the
+  production scheduler (D-018); the default is `DeferredScheduler.DefaultMaxEntriesPerTick`.
+  **Budget caveat:** after a budget-exhausted pass, `RunNextDue()` sees a due tick
+  at or before the current tick, does not advance the clock, and shares that
+  tick's already-spent budget, so it reports exhaustion again without progress.
+  Carry-over needs `AdvanceFrame(1)`. This is pinned by a test in
+  `SchedulerLoadTests.cs`.
+- `DeterministicIds` is a monotonic, scenario-scoped id source (`kind-NNNN`). It
+  uses no clock, randomness or process state and is not thread-safe.
+- `FaultPlan` is invocation-counted fault injection: it names the 1-based calls
+  that throw, records calls and faults, can build an `Action` for a subscription,
+  and never uses randomness or timers. It is not thread-safe.
+- `AfterDamageIngressHarness` wraps the production
+  `NextGenAfterDamageDispatcher` over either a fresh or a shared `EventBus`. A
+  scenario registers post handlers, then calls `DispatchCommitted` with the
+  native post callback's arguments (the already-applied amount, post-commit
+  revision and killed flag are inputs, not derived). The harness does not commit,
+  read health or synthesize `AfterDamage`: it only drives the production
+  ingress, which owns duplicate suppression, dispatch and fault isolation.
 
-The harness never computes due ticks, order, staleness or cancellation itself. It
-only moves the injected clock and calls the production scheduler, so a harness
-test exercises real scheduling policy.
+The harnesses never compute due ticks, order, staleness or cancellation
+themselves. They only move the injected clock and call production primitives, so
+harness tests exercise real policy.
 
 ## Non-goals and ownership
 
-- No production runtime code, clock, epoch or scheduler policy lives here.
-  `slforge/nextgen/SLForge.NextGen.Runtime/**` remains owned by its module owner.
+- No production runtime code, clock, epoch, scheduler policy or event dispatch
+  lives here. `slforge/nextgen/SLForge.NextGen.Runtime/**` remains owned by its
+  module owner.
 - No third-party packages: only the .NET 8 base class library and the runtime
   project reference.
 - No wall clock, `Thread.Sleep`, `Task.Delay` or background threads. If a
@@ -39,25 +60,32 @@ test exercises real scheduling policy.
 
 ## Project wiring
 
-- `SLForge.NextGen.Tests.csproj` references this project (additive, test-only).
-- This project is **not yet added to `SLForge.NextGen.sln`** because solution
-  membership is outside the Stage 2 testing write scope. `dotnet build` of the
-  solution still builds it transitively through the Tests project. Add it to the
-  solution during integration so the build report names it explicitly.
+- `SLForge.NextGen.Tests.csproj` references this project (test-only).
+- The project is a member of `SLForge.NextGen.sln`, so a solution build names it
+  explicitly.
 
 ## Current coverage
 
-`SLForgeTestingHarnessTests.cs` in the tests project drives:
+Tests in `SLForge.NextGen.Tests` that drive this library:
 
-- frame stepping (not due / due boundary, tick accounting);
-- next-due stepping (`RunNextDue` order and idle `null`);
-- repeating work that re-arms without a catch-up burst.
+- `SlForgeTestingHarnessTests.cs` — frame stepping (not due / due boundary, tick
+  accounting), next-due stepping, repeating work that re-arms without a catch-up
+  burst;
+- `SchedulerLoadTests.cs` — breadth scenarios over the per-tick budget:
+  many generations and handles with mixed due ticks (ordering, cancellation,
+  carry-over), repeating intervals across generations, zero-delay requeue
+  chains, and the `RunNextDue` same-tick budget caveat;
+- `AfterDamageIngressTests.cs` — one post dispatch per committed callback with
+  native snapshot values, duplicate-id suppression, distinct ids, post-handler
+  fault isolation, and proof that the proposal-only before-damage bridge does not
+  raise `AfterDamage` before a committed callback.
+
+Owned by other test files: exact per-tick budget semantics
+(`SchedulerBudgetTests.cs`) and the lifecycle generation/reuse cases
+(`Lifecycle*Tests.cs`).
 
 ## Planned (not implemented)
 
-- Fixture loader for the cross-language differential set once its schema is
-  final; the C# differential test currently parses the fixture format directly
-  so the format stays visible in the test.
 - A host-bridge scenario harness only if the bridge exposes a deterministic
   "tick and dispatch" seam. The present integration tests call the real bridge
   entry point directly and mark native prerequisites explicitly.
@@ -66,6 +94,6 @@ test exercises real scheduling policy.
 
 ## Status
 
-**SCAFFOLD / UNBUILT / UNRUN.** No `dotnet` command has been executed against
-this project. If Q-02 surfaces a compile issue, fix the test-support code rather
-than weakening production APIs.
+**BUILT ONLY IN THE STATIC SENSE; UNRUN.** No `dotnet` command has been executed
+against this project as part of Stage 3. If Q-02 surfaces a compile issue, fix the
+test-support code rather than weakening production APIs.

@@ -46,13 +46,15 @@ IDENTITY_GATE_PATH = ROOT / "tools" / "slforge-nextgen" / "contract_identity_gat
 DRY_FIRE_CANONICAL_ID = "SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE"
 DRY_FIRE_DUPLICATE_ID = "SLF3.INVENTORY.DRYFIR_WEAPON.PRE"
 DRY_FIRE_CANONICAL_PUBLIC_NAME = "InventoryDryFiringWeapon"
-DRY_FIRE_DUPLICATE_PUBLIC_NAME = "ExiledInventoryDryFiringWeapon"
+DRY_FIRE_DUPLICATE_PUBLIC_NAME = "InventoryDryFireWeapon"
+DRY_FIRE_DUPLICATE_PAYLOAD_TYPE = "InventoryDryFireWeaponArgs"
 DRY_FIRE_RETIRED_PUBLIC_NAME = "InventoryDryfiringWeapon"
 
 # Stage 2 identity baseline from f826636f (see seed_contracts.py). These values
 # are duplicated here so the validator can detect a baseline-and-contract edit
 # that agrees with itself. Public names are excluded because the dry-fire
-# duplicate's provisional name is the single approved Stage 2 rename.
+# duplicate's provisional name was resolved in Stage 2 and fixed to the neutral
+# Stage 3 D-016 spelling.
 STAGE2_BASELINE = {
     "targetIdsSha256": "33aed448da57b5b61b1402b3d641879fb5eb50c4f43fe3a117d63605ddc3c176",
     "aliasesSha256": "f6ec6917bba28bcf69312b0128f1e7f132a8b85fe6482ac3eace55de411692e5",
@@ -146,7 +148,7 @@ def main() -> int:
     print(f"repository: {ROOT}")
     print("scope: static identity/uniqueness/provenance/generation checks only; no build or test is run")
 
-    for path in (CONTRACT_PATH, CATALOG_PATH, EVENTKIND_SNAPSHOT_PATH, GOLDEN_PATH, GENERATOR_PATH, IDENTITY_GATE_PATH):
+    for path in (CONTRACT_PATH, CATALOG_PATH, EVENTKIND_SNAPSHOT_PATH, GOLDEN_PATH, GENERATOR_PATH, IDENTITY_GATE_PATH, SDK_EVENTKIND_PATH):
         if not path.exists():
             print(f"FAIL  required input missing: {path}")
             return 1
@@ -227,10 +229,20 @@ def main() -> int:
         check("BeforeDamage route is BeforeDamage", before["route"] == "BeforeDamage", repr(before["route"]))
         check("BeforeDamage publicMethod is Hurting", before["publicMethod"] == "Hurting", repr(before["publicMethod"]))
         check("BeforeDamage alias Hurting present", "Hurting" in before["aliases"])
+    # D-017 (authorized additive native AfterDamage post-commit notification) adds
+    # exactly AfterDamage = 78 to the live SDK enum. The vendored snapshot remains the
+    # frozen 1..77 provenance baseline, so parse the live SDK in order and allow only
+    # that one appended suffix member; do not byte-hash the modified live SDK.
+    sdk_kinds = parse_event_kinds(SDK_EVENTKIND_PATH.read_text(encoding="utf-8"))
     check(
-        "SDK EventKind.cs unchanged from the frozen snapshot hash",
-        SDK_EVENTKIND_PATH.exists() and sha256_bytes(SDK_EVENTKIND_PATH.read_bytes()) == sha256_bytes(eventkind_snapshot_bytes),
-        "current SDK EventKind.cs differs from the vendored snapshot",
+        "SDK EventKind preserves the frozen snapshot 1..77 in order",
+        sdk_kinds[: len(snapshot_kinds)] == snapshot_kinds,
+        "current SDK EventKind.cs changes a pre-existing kind",
+    )
+    check(
+        "SDK EventKind adds exactly AfterDamage = 78 after the preserved 1..77",
+        sdk_kinds[len(snapshot_kinds) :] == [("AfterDamage", 78)],
+        f"additive suffix: {sdk_kinds[len(snapshot_kinds):]!r}",
     )
 
     section("Routes, public methods and aliases")
@@ -315,7 +327,7 @@ def main() -> int:
             legacy_errors.append(f"{raw['target_id']}: route lost {legacy_routes[0]} -> {event['route']}")
     check("existing routes/public methods/names preserved (one approved dry-fire publicName exception)", not legacy_errors, "; ".join(legacy_errors[:8]))
 
-    section("Stage 2 dry-fire collision resolution (lead decision stage2-01)")
+    section("Dry-fire collision resolution (stage2-01, Stage 3 D-016 neutral name)")
     canonical = by_id.get(DRY_FIRE_CANONICAL_ID)
     duplicate = by_id.get(DRY_FIRE_DUPLICATE_ID)
     canonical_source = (canonical or {}).get("source", {})
@@ -323,9 +335,13 @@ def main() -> int:
     check("canonical dry-fire target SLF3.INVENTORY.DRY_FIRE_WEAPON.PRE exists once", canonical is not None)
     check("duplicate dry-fire target SLF3.INVENTORY.DRYFIR_WEAPON.PRE exists once", duplicate is not None)
     check("canonical dry-fire target owns InventoryDryFiringWeapon", (canonical or {}).get("publicName") == DRY_FIRE_CANONICAL_PUBLIC_NAME)
-    check("duplicate dry-fire target is source-qualified as ExiledInventoryDryFiringWeapon", (duplicate or {}).get("publicName") == DRY_FIRE_DUPLICATE_PUBLIC_NAME)
+    check("duplicate dry-fire target owns the neutral D-016 name InventoryDryFireWeapon", (duplicate or {}).get("publicName") == DRY_FIRE_DUPLICATE_PUBLIC_NAME)
     check("canonical dry-fire payload type preserved", (canonical or {}).get("payloadType") == "InventoryDryFiringWeaponArgs")
-    check("duplicate dry-fire payload type is source-qualified", (duplicate or {}).get("payloadType") == "ExiledInventoryDryFiringWeaponArgs")
+    check("duplicate dry-fire payload type is the neutral D-016 type", (duplicate or {}).get("payloadType") == DRY_FIRE_DUPLICATE_PAYLOAD_TYPE)
+    check(
+        "neutral duplicate name does not collide case-insensitively with the canonical name",
+        DRY_FIRE_DUPLICATE_PUBLIC_NAME.casefold() != DRY_FIRE_CANONICAL_PUBLIC_NAME.casefold(),
+    )
     check(
         "dry-fire resolution changed no EventKind, route, publicMethod or implemented flag",
         all(
@@ -347,8 +363,8 @@ def main() -> int:
         duplicate_source.get("catalogPublicName") == DRY_FIRE_RETIRED_PUBLIC_NAME,
     )
     check(
-        "duplicate source.publicNameSource records the Stage 2 resolution",
-        str(duplicate_source.get("publicNameSource", "")).startswith("stage2-dryfire-resolution:"),
+        "duplicate source.publicNameSource records the Stage 3 D-016 neutral name",
+        str(duplicate_source.get("publicNameSource", "")).startswith("stage3-d016-neutral-name:"),
         repr(duplicate_source.get("publicNameSource")),
     )
     canonical_contracts = canonical_source.get("sourceContracts", [])
@@ -386,7 +402,9 @@ def main() -> int:
     check(
         "knownSourceConflicts records the dry-fire resolution and evidence",
         conflict is not None
-        and conflict.get("resolutionStatus") == "resolved-in-stage-2"
+        and conflict.get("resolutionStatus") == "resolved-in-stage-3"
+        and conflict.get("nameDecision") == "D-016"
+        and conflict.get("deprecatedPublicName") == DRY_FIRE_DUPLICATE_PUBLIC_NAME
         and conflict.get("canonicalTargetId") == DRY_FIRE_CANONICAL_ID
         and conflict.get("deprecatedTargetId") == DRY_FIRE_DUPLICATE_ID
         and bool(conflict.get("evidence"))

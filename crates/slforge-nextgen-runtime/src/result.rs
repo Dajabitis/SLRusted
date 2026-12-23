@@ -160,6 +160,13 @@ impl<T> OperationResult<T> {
         self.status.is_applied()
     }
 
+    /// True when the result carries no error, exactly like C#
+    /// `OperationResult.IsSuccess` (`Error is null`). On the result paths this
+    /// crate constructs, `is_success` and `is_applied` agree.
+    pub const fn is_success(&self) -> bool {
+        self.error.is_none()
+    }
+
     /// Borrows the success payload; always `None` for a failure.
     pub const fn value(&self) -> Option<&T> {
         self.value.as_ref()
@@ -206,9 +213,14 @@ impl<T> OperationOutcome<T> {
         self.status
     }
 
-    /// True only when the operation was applied.
+    /// True when the outcome carries no error, exactly like C#
+    /// `OperationOutcome.IsSuccess` (`Error is null`). The pipeline only
+    /// constructs success outcomes with status `Applied` and failures with an
+    /// error, so for every outcome it produces this is equivalent to
+    /// `status == Applied`; the predicate definition itself no longer differs
+    /// from C#.
     pub const fn is_success(&self) -> bool {
-        matches!(self.status, OperationStatus::Applied)
+        self.error.is_none()
     }
 
     /// Borrows the payload, if any.

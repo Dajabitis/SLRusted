@@ -11,14 +11,17 @@ public sealed partial class GameNotifications
     private readonly Action<string, string, long> recordCost;
     private readonly Action<string, string, Exception> recordFailure;
     private readonly ProposalOnlyBeforeDamageBridge? nextGenBeforeDamage;
+    private readonly NextGenAfterDamageDispatcher? nextGenAfterDamage;
 
     internal GameNotifications(PluginManager<Plugin> plugins, Action<string, string, long> recordCost,
-        Action<string, string, Exception> recordFailure, ProposalOnlyBeforeDamageBridge? nextGenBeforeDamage = null)
+        Action<string, string, Exception> recordFailure, ProposalOnlyBeforeDamageBridge? nextGenBeforeDamage = null,
+        NextGenAfterDamageDispatcher? nextGenAfterDamage = null)
     {
         this.plugins = plugins;
         this.recordCost = recordCost;
         this.recordFailure = recordFailure;
         this.nextGenBeforeDamage = nextGenBeforeDamage;
+        this.nextGenAfterDamage = nextGenAfterDamage;
     }
 
     private void Deliver<TState, TEvent>(TState state, Func<TState, TEvent> makePayload,

@@ -57,6 +57,49 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct AfterDamagePostV1 {
+    pub(crate) damage_id: u64,
+    pub(crate) victim_incarnation: u64,
+    pub(crate) attacker_incarnation: u64,
+    pub(crate) victim: i32,
+    pub(crate) victim_net_id: u32,
+    pub(crate) victim_player_id: i32,
+    pub(crate) attacker: i32,
+    pub(crate) attacker_net_id: u32,
+    pub(crate) attacker_player_id: i32,
+    pub(crate) has_attacker: i32,
+    pub(crate) kind_tag: i32,
+    pub(crate) translation: i32,
+    pub(crate) killed: i32,
+    pub(crate) reserved: i32,
+    pub(crate) original_amount: f64,
+    pub(crate) applied_amount: f64,
+    pub(crate) victim_revision: u64,
+}
+const _: () = {
+    assert!(core::mem::size_of::<AfterDamagePostV1>() == 96);
+    assert!(core::mem::align_of::<AfterDamagePostV1>() == 8);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, damage_id) == 0);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, victim_incarnation) == 8);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, attacker_incarnation) == 16);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, victim) == 24);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, victim_net_id) == 28);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, victim_player_id) == 32);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, attacker) == 36);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, attacker_net_id) == 40);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, attacker_player_id) == 44);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, has_attacker) == 48);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, kind_tag) == 52);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, translation) == 56);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, killed) == 60);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, reserved) == 64);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, original_amount) == 72);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, applied_amount) == 80);
+    assert!(core::mem::offset_of!(AfterDamagePostV1, victim_revision) == 88);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct AttachmentChangedPostV1 {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -128,6 +171,45 @@ const _: () = {
     assert!(core::mem::offset_of!(BeforeDamageInput, victim_role) == 52);
     assert!(core::mem::offset_of!(BeforeDamageInput, victim_is_scp) == 56);
     assert!(core::mem::offset_of!(BeforeDamageInput, victim_god_mode) == 60);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct BeforeDamageInputV2 {
+    pub(crate) victim_incarnation: u64,
+    pub(crate) attacker_incarnation: u64,
+    pub(crate) victim: i32,
+    pub(crate) victim_net_id: u32,
+    pub(crate) victim_player_id: i32,
+    pub(crate) attacker: i32,
+    pub(crate) attacker_net_id: u32,
+    pub(crate) attacker_player_id: i32,
+    pub(crate) has_attacker: i32,
+    pub(crate) kind_tag: i32,
+    pub(crate) translation: i32,
+    pub(crate) victim_role: i32,
+    pub(crate) victim_is_scp: i32,
+    pub(crate) victim_god_mode: i32,
+    pub(crate) damage_id: u64,
+}
+const _: () = {
+    assert!(core::mem::size_of::<BeforeDamageInputV2>() == 72);
+    assert!(core::mem::align_of::<BeforeDamageInputV2>() == 8);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, victim_incarnation) == 0);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, attacker_incarnation) == 8);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, victim) == 16);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, victim_net_id) == 20);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, victim_player_id) == 24);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, attacker) == 28);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, attacker_net_id) == 32);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, attacker_player_id) == 36);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, has_attacker) == 40);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, kind_tag) == 44);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, translation) == 48);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, victim_role) == 52);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, victim_is_scp) == 56);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, victim_god_mode) == 60);
+    assert!(core::mem::offset_of!(BeforeDamageInputV2, damage_id) == 64);
 };
 
 #[repr(C)]
@@ -1586,9 +1668,11 @@ pub(crate) struct Events {
     pub(crate) admin_toy_interacted: Option<unsafe extern "C" fn(*mut c_void, *const AdminToyInteractedPostV1) -> i32>,
     pub(crate) audio_log_playback_started: Option<unsafe extern "C" fn(*mut c_void, *const AudioLogPlaybackStartedPostV1) -> i32>,
     pub(crate) custom_effect_ticked: Option<unsafe extern "C" fn(*mut c_void, *const CustomEffectPostV1, *const u8) -> i32>,
+    pub(crate) before_damage_with_id: Option<unsafe extern "C" fn(*mut c_void, *const BeforeDamageInputV2, *mut BeforeDamageProposal) -> i32>,
+    pub(crate) after_damage: Option<unsafe extern "C" fn(*mut c_void, *const AfterDamagePostV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 672);
+    assert!(core::mem::size_of::<Events>() == 688);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1672,6 +1756,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, admin_toy_interacted) == 648);
     assert!(core::mem::offset_of!(Events, audio_log_playback_started) == 656);
     assert!(core::mem::offset_of!(Events, custom_effect_ticked) == 664);
+    assert!(core::mem::offset_of!(Events, before_damage_with_id) == 672);
+    assert!(core::mem::offset_of!(Events, after_damage) == 680);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {

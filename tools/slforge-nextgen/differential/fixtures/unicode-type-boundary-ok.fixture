@@ -1,4 +1,4 @@
-﻿# F19 — 64 non-BMP chars are exactly 128 UTF-16 code units, so the type is valid.
+# F19 — 64 non-BMP chars are exactly 128 UTF-16 code units, so the type is valid.
 # The request damageType placeholder is expanded to 64 U+1F600 chars by the fixture authoring step.
 [scenario]
 id = unicode-type-boundary-ok

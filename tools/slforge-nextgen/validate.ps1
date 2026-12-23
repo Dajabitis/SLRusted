@@ -58,6 +58,12 @@ $testsRoot = Join-Path $nextGenRoot 'SLForge.NextGen.Tests'
 $pythonValidator = Join-Path $RepoRoot 'tools\slforge-nextgen\validate_contracts.py'
 $testProject = Join-Path $testsRoot 'SLForge.NextGen.Tests.csproj'
 
+$discoveryGuardPath = Join-Path $PSScriptRoot 'test-discovery-guard.ps1'
+$discoveryGuardAvailable = Test-Path -LiteralPath $discoveryGuardPath
+if ($discoveryGuardAvailable) {
+    . $discoveryGuardPath
+}
+
 $script:checks = New-Object System.Collections.Generic.List[object]
 
 function Add-Check {
@@ -383,8 +389,10 @@ try {
         }
     }
 
+    $testBearingFiles = @($testFiles | Where-Object { (Read-TextFile -Path $_.FullName) -match '\[\s*Test\s*\("' })
+
     if ($declaredTests -gt 0) {
-        Add-Check 'tests' 'PASS' "Found $declaredTests [Test] method(s) across $($testFiles.Count) test file(s). This is a static inventory, not a test run."
+        Add-Check 'tests' 'PASS' "Found $declaredTests [Test] method(s) across $($testBearingFiles.Count) test-bearing file(s) ($($testFiles.Count) C# files in the tests project). This is a static inventory, not a test run."
     }
     else {
         Add-Check 'tests' 'FAIL' 'No [Test] methods found.'
@@ -395,6 +403,31 @@ try {
     }
     else {
         Add-Check 'tests' 'FAIL' "Suspicious test constructs: $(($suspicious | Select-Object -First 10) -join '; ')"
+    }
+
+    # Automatic discovery guard: a [Test] on a static/abstract class, a static or
+    # non-public method, a method with parameters or a non-void/async method is
+    # invisible to the reflection runner and would silently reduce the run. The
+    # guard also runs a self-test with deliberately malformed fixtures.
+    if ($discoveryGuardAvailable) {
+        $discoveryViolations = @(Get-TestDiscoveryViolations -TestsRoot $testsRoot -RepoRoot $RepoRoot)
+        if ($discoveryViolations.Count -eq 0) {
+            Add-Check 'tests' 'PASS' 'Discovery guard: every [Test] is a public instance void method on a non-abstract, non-static, non-interface type.'
+        }
+        else {
+            Add-Check 'tests' 'FAIL' "Discovery guard found $($discoveryViolations.Count) non-discoverable [Test] declaration(s): $(($discoveryViolations | Select-Object -First 10) -join '; ')"
+        }
+
+        $guardSelfTest = Invoke-TestDiscoveryGuardSelfTest
+        if ($guardSelfTest.Passed) {
+            Add-Check 'tests' 'PASS' "Discovery guard self-test: $($guardSelfTest.Detail). Temporary fixtures removed."
+        }
+        else {
+            Add-Check 'tests' 'FAIL' "Discovery guard self-test failed: $($guardSelfTest.Detail)"
+        }
+    }
+    else {
+        Add-Check 'tests' 'FAIL' "Discovery guard script not found: $discoveryGuardPath"
     }
 
     # Required damage-slice scenario markers. Each must appear in a test source
