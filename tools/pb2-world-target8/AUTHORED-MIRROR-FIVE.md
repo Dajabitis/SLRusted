@@ -12,3 +12,21 @@ These are authored prefab copies, not shipped Linux path IDs, runtime registered
 ## Sealed non-seasonal room ledger
 
 `authored_room_envelopes.py REFERENCE LEDGER PREVIOUS_FIVE NEW_PRIVATE_OUTPUT` accepts only the digest-bound 828-key source ledger and an exact SHA-256 set commitment for 396 keys across 75 non-seasonal room roots. 432 entries belonging to Christmas/Halloween root variants remain out of scope. The previous five rows are imported unchanged with explicit provenance (their sealed owner paths are checked); each of the 391 new entries resolves one specified identity and verifies its parent-linked native hierarchy back to its room root. No global scene/prefab discovery or neighbouring script bodies. Every eligible key must be represented or the entire export fails without a result. In the actual scoped dataset one authored AssetID maps to one room root, not to an individual child under that root; it is not the live spawn asset ID. An absent seasonal or unlisted source is not inferred to be absent in stock.
+
+## Authored component order (build 27538155)
+
+Run from this directory using the pinned reference and private inputs. Use fresh output names.
+
+    python -I -B room_script_order.py REFERENCE nonseasonal-room-mirror.json order02.json
+    ./room_slots.ps1 MANAGED Mono.Cecil.dll order02.json room-registration-07.json WINDOWS_WAVE5_JSON slots05b.json
+    python -I -B test_room_slots.py slots05b.json known-room-contract-memberships-wave3.json
+
+The pinned Mirror NetworkIdentity.InitializeNetworkBehaviours calls
+GetComponentsInChildren<NetworkBehaviour>(true). Traverse the object's native component
+list followed by transform children in order, including disabled scripts. Paths start at
+the owner. Keep nested identities visible and flag their parents for ownership review.
+The script checks Northwood type ancestry and treats UI, TextMeshPro and HDRP as
+presentation components. Legacy scripts and unbound types are flagged. Empty lists
+need individual review. Reserved IDs are candidates for the registration model only.
+The checks cover the authored order model and prior memberships, not runtime callbacks,
+custom payloads, SyncVar values, or parity with a live client.
