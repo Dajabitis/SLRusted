@@ -564,7 +564,7 @@ pub struct Scp953 {
     pub spawn_loadout_pending: bool,
     // Fox hunt (`Scp953FoxHuntAbility` + `SmoothBoolean`).
     hunt_target: bool,
-    hunt_progress: f64,
+    hunt_progress: f32,
     hunt_cooldown: AbilityCooldown,
     // Pounce (`Scp953PounceAbility`).
     pub pounce_state: u8,
@@ -669,7 +669,7 @@ impl Scp953 {
 
     pub fn init_unlocks(&mut self, p: &Scp953Params) {
         // `SmoothBoolean.Reset`: the transition starts complete at the off duration.
-        self.hunt_progress = f64::from(p.hunt_off_duration);
+        self.hunt_progress = p.hunt_off_duration;
         self.unlocked = p
             .disguises
             .iter()
@@ -711,18 +711,18 @@ impl Scp953 {
 
     /// `Scp953FoxHuntAbility.IsHunting.FullyTrue`.
     pub fn hunting_fully(&self, p: &Scp953Params) -> bool {
-        self.hunt_target && self.hunt_progress >= f64::from(p.hunt_on_duration)
+        self.hunt_target && self.hunt_progress >= p.hunt_on_duration
     }
 
     pub fn hunting_fully_false(&self, p: &Scp953Params) -> bool {
-        !self.hunt_target && self.hunt_progress >= f64::from(p.hunt_off_duration)
+        !self.hunt_target && self.hunt_progress >= p.hunt_off_duration
     }
 
     fn hunting_in_progress(&self, p: &Scp953Params) -> bool {
         if self.hunt_target {
-            self.hunt_progress < f64::from(p.hunt_on_duration)
+            self.hunt_progress < p.hunt_on_duration
         } else {
-            self.hunt_progress < f64::from(p.hunt_off_duration)
+            self.hunt_progress < p.hunt_off_duration
         }
     }
 
@@ -1474,7 +1474,7 @@ impl Scp953 {
         let dt64 = f64::from(dt);
         // Fox hunt smooth-boolean transition (+ hex on completion).
         let was_in_progress = self.hunting_in_progress(p);
-        self.hunt_progress += dt64;
+        self.hunt_progress += dt;
         if was_in_progress && self.hunting_fully(p) {
             // `ServerTriggerEffects`: hex enemies within 15 m with line of sight.
             for t in targets {
@@ -2408,6 +2408,38 @@ mod tests {
             "passive regen: {}",
             s.essence
         );
+    }
+
+    #[test]
+    fn fox_hunt_transition_accumulates_frame_deltas_at_authored_precision() {
+        let p = params();
+        let mut s = Scp953::spawn(0.0, p.reveal_index);
+        s.init_unlocks(&p);
+        s.essence = ESSENCE_MAX;
+        let mut out = Vec::new();
+        let dt = 1.0_f32 / 60.0;
+        let mut now = 2.0;
+        s.set_hunt_target(&p, true, now, &mut out);
+        for _ in 0..60 {
+            now += f64::from(dt);
+            s.update(&p, &ctx(now), &me(), &[], 0.0, dt, &mut out);
+            assert!(!s.hunting_fully(&p));
+            assert_eq!(s.speed_modifiers(&p, now).0, 1.0);
+        }
+        now += f64::from(dt);
+        s.update(&p, &ctx(now), &me(), &[], 0.0, dt, &mut out);
+        assert!(s.hunting_fully(&p));
+        assert_eq!(s.speed_modifiers(&p, now).0, p.hunt_speed_multiplier);
+
+        s.set_hunt_target(&p, false, now, &mut out);
+        for _ in 0..29 {
+            now += f64::from(dt);
+            s.update(&p, &ctx(now), &me(), &[], 0.0, dt, &mut out);
+            assert!(!s.hunting_fully_false(&p));
+        }
+        now += f64::from(dt);
+        s.update(&p, &ctx(now), &me(), &[], 0.0, dt, &mut out);
+        assert!(s.hunting_fully_false(&p));
     }
 
     #[test]
