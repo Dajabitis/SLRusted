@@ -1818,6 +1818,16 @@ fn build_round(
         }
     }
     doors.initialize_airlocks(world, &owners);
+    let release_file = config.world.data.join("world/emergency.json");
+    if release_file.try_exists()? {
+        let positions = facility_objects
+            .iter()
+            .map(|(id, _, pos, _, _)| (*id, *pos))
+            .collect();
+        let count =
+            doors.bind_releases(&std::fs::read(release_file)?, &source_owners, &positions)?;
+        log(format!("bound {count} emergency door releases"));
+    }
     let waypoints = Waypoints::from_net_ids(anchors);
     // ElevatorManager.SpawnAllChambers, once the map is generated.
     for w in elevators.spawn_chambers(
@@ -4125,6 +4135,23 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 &mut driver.mirror,
                                 now,
                             );
+                            continue;
+                        }
+                        if let Some(point) = doors.release_point(target, call.payload[4]) {
+                            if session.verify_release(conn, target, point) {
+                                let result = doors.press_release(
+                                    target,
+                                    &mut world,
+                                    &mut driver.mirror,
+                                    sl_game::roles::is_scp(role.role),
+                                    session.has_admin_flag(
+                                        conn,
+                                        sl_game::session::admin::admin_flag::BYPASS_MODE,
+                                    ),
+                                    now,
+                                );
+                                log(format!("connection {conn}: emergency release {result:?}"));
+                            }
                             continue;
                         }
                         let target_open = doors.interaction_target_state(&world, &call.payload);

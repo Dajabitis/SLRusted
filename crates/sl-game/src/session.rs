@@ -2313,7 +2313,7 @@ impl Session {
         self.elevators.handles(net_id)
     }
 
-    fn interactions_blocked(&self, conn: ConnectionId) -> bool {
+    pub(crate) fn interactions_blocked(&self, conn: ConnectionId) -> bool {
         self.scp953_grappled(conn) || self.rappelling(conn)
     }
 

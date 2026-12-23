@@ -16,6 +16,7 @@ use sl_proto::{ObjectTemplate, Schema};
 use crate::geometry::Vec3;
 
 // The roller evaluator is not yet connected to live collision ownership.
+mod emergency;
 #[cfg(test)]
 mod roller;
 
@@ -619,6 +620,7 @@ pub struct Doors {
     doors: HashMap<(u32, usize), Door>,
     colliders: HashMap<u32, Vec<Collider>>,
     templates: HashMap<u32, ObjectTemplate>,
+    releases: HashMap<u32, emergency::Release>,
     checkpoints: HashMap<(u32, usize), Checkpoint>,
     hash: u16,
     /// How many animation visits `update` has performed. Diagnostic for the idle regression test.
@@ -881,6 +883,7 @@ impl Doors {
             doors: HashMap::new(),
             colliders: HashMap::new(),
             templates: HashMap::new(),
+            releases: HashMap::new(),
             checkpoints: HashMap::new(),
             hash: function_hash(CMD_SERVER_INTERACT),
             door_update_steps: 0,
@@ -2841,6 +2844,7 @@ impl Doors {
     pub fn update(&mut self, world: &mut World, dt: f32) {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::DOORS);
+        self.tick_releases(world, dt);
         if !self.scheduled_unlocks.is_empty() {
             let mut due = Vec::new();
             self.scheduled_unlocks.retain(|&key, (remaining, flags)| {
@@ -3330,24 +3334,7 @@ impl Doors {
             }
             return Interaction::Locked(net_id);
         }
-        // AllowInteracting.
-        let free = |s: usize| {
-            self.doors
-                .get(&(net_id, s))
-                .is_some_and(|d| d.anim_cooldown <= 0.0)
-        };
-        let allowed = match kind {
-            Kind::Basic => free(component) && !destroyed,
-            // CheckpointDoor.AllowInteracting: idle, and every sub door free to move.
-            Kind::Checkpoint => {
-                !destroyed
-                    && self
-                        .checkpoints
-                        .get(&(net_id, component))
-                        .is_some_and(|c| c.sequence == IDLE && c.sub_doors.iter().all(|s| free(*s)))
-            }
-            Kind::NoInteraction => false,
-        };
+        let allowed = !destroyed && self.allows_activation((net_id, component));
         if !allowed {
             if interact_trace() {
                 eprintln!(
@@ -3571,6 +3558,55 @@ mod tests {
         world.get_mut(id).unwrap().components[0]
             .state_mut()
             .sync_vars = vars;
+    }
+
+    #[test]
+    fn pb2_emergency_release_binds_by_room_and_rearms_after_close() {
+        let (mut doors, mut world, id, key) = fixture();
+        // The synthetic TestDoor has no schema hierarchy.
+        doors.doors.get_mut(&key).unwrap().kind = Kind::Basic;
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let data =
+            br#"{"button":{"target":"door","door":0,"component":0,"timer":60.0,"collider":1}}"#;
+        let mut owners = HashMap::from([
+            ((3, "button".to_owned()), 999),
+            ((2, "door".to_owned()), id),
+        ]);
+        let positions = HashMap::from([(999, [1.0; 3])]);
+        assert!(doors.bind_releases(data, &owners, &positions).is_err());
+        owners.insert((3, "door".to_owned()), id);
+        assert_eq!(doors.bind_releases(data, &owners, &positions).unwrap(), 1);
+        assert!(doors.release_point(999, 0).is_none());
+        assert_eq!(doors.release_point(999, 1), Some([1.0; 3]));
+        doors.update(&mut world, 59.0);
+        assert_eq!(
+            doors.press_release(999, &mut world, &mut server, false, false, 59.0),
+            Interaction::Ignored
+        );
+        doors.update(&mut world, 1.0);
+        doors.change_lock(&mut world, id, lock::ADMIN_COMMAND, true);
+        assert_eq!(
+            doors.press_release(999, &mut world, &mut server, true, false, 60.0),
+            Interaction::Locked(id)
+        );
+        doors.change_lock(&mut world, id, lock::ADMIN_COMMAND, false);
+        assert_eq!(
+            doors.press_release(999, &mut world, &mut server, false, false, 60.0),
+            Interaction::Opened(id)
+        );
+        assert!(doors.target_state(&world, key));
+        doors.update(&mut world, 61.0);
+        doors.set_target_state(&mut world, key, false);
+        doors.update(&mut world, 10.0);
+        assert_eq!(
+            doors.press_release(999, &mut world, &mut server, false, false, 131.0),
+            Interaction::Ignored
+        );
+        doors.update(&mut world, 51.0);
+        assert_eq!(
+            doors.press_release(999, &mut world, &mut server, false, false, 182.0),
+            Interaction::Opened(id)
+        );
     }
 
     #[test]
