@@ -864,7 +864,12 @@ impl MirrorServer {
     }
 
     /// `NetworkConnectionToClient.Disconnect`.
+    #[track_caller]
     pub fn disconnect(&mut self, conn: ConnectionId) {
+        if self.connections.get(&conn).is_some_and(|c| !c.closing) {
+            let site = std::panic::Location::caller();
+            eprintln!("Mirror closing connection {conn} at {}:{}", site.file(), site.line());
+        }
         self.disconnect_inner(conn, None);
     }
 
@@ -1158,6 +1163,7 @@ impl MirrorServer {
                     return false;
                 };
                 if !self.registered.contains(&id) {
+                    eprintln!("Mirror connection {conn}: unregistered message id {id}");
                     return false;
                 }
                 ServerEvent::Message {

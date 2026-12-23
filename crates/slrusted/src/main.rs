@@ -2401,6 +2401,21 @@ fn pocket_teleport_radius(
     })
 }
 
+const VC_PRIVACY: &str = "VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage";
+
+// These have typed receive handlers below but are outside the ordinary gameplay export.
+fn register_client_reports(server: &mut MirrorServer) {
+    for name in [
+        VC_PRIVACY,
+        sl_game::sss::STATUS_REPORT,
+        sl_game::voice::MESSAGE,
+        sl_game::voice::GROUP_MUTE,
+        sl_game::session::landline::SELF_REPORT,
+    ] {
+        server.register(message_id(name));
+    }
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
     #[cfg(unix)]
     let shutdown_signal = {
@@ -2619,6 +2634,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             None
         }
     };
+    register_client_reports(&mut driver.mirror);
     for id in schema.game_message_ids() {
         driver.mirror.register(id);
     }
@@ -3756,7 +3772,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 ServerEvent::Message { conn, id, payload }
-                    if id == message_id("VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage") =>
+                    if id == message_id(VC_PRIVACY) =>
                 {
                     if !session.on_vc_privacy(conn, &payload, &players) {
                         driver.mirror.disconnect(conn);
@@ -5501,5 +5517,31 @@ mod elevator_command_tests {
         assert_eq!(super::round_seed(&fixed), 12345);
         let random = Config::parse("[world]\nseed = -1\n", "test").unwrap();
         assert!(super::round_seed(&random) >= 1);
+    }
+}
+
+#[test]
+fn pb2_client_reports_reach_dispatch_on_join_and_rejoin() {
+    let mut server = MirrorServer::new(ServerConfig::default());
+    register_client_reports(&mut server);
+    for conn in [1, 2] {
+        server.on_connected(conn, 0.0);
+        let _ = server.poll_event();
+        for name in [
+            "VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage",
+            "UserSettings.ServerSpecific.SSSUserStatusReport",
+            "VoiceChat.Networking.VoiceMessage",
+            "PlayerRoles.Voice.VoiceChatReceivePrefs+GroupMuteFlagsMessage",
+            "PlayerRoles.Voice.LandlinePhones.LandlineCallManager+SelfReportMessage",
+        ] {
+            let expected = message_id(name);
+            let mut batch = mirror_proto::Batcher::new(usize::MAX);
+            batch.add_message(&mirror_proto::pack(expected, &[0]), 0.0);
+            server.on_data(conn, &batch.take_batch().unwrap(), 0.0);
+            assert!(matches!(server.poll_event(), Some(ServerEvent::Message { id, .. }) if id == expected), "{name}");
+            assert_eq!(server.poll_disconnect(), None);
+        }
+        server.on_disconnected(conn);
+        let _ = server.poll_event();
     }
 }
