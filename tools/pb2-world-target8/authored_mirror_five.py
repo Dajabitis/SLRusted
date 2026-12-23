@@ -46,11 +46,10 @@ def envelope(tree, game_id, script_ptr):
     flag(tree['hasSpawned']) # serialized standard field; not a runtime spawn proof
     return {'authored_scene_id_hex':format(uint(tree['sceneId'],64),'016X'),'authored_asset_id':uint(tree['_assetId'],32),
             'authored_server_only':flag(tree['serverOnly']),'authored_visibility_raw':tree['visible'],'authored_enabled':flag(tree['m_Enabled'])}
-def export(reference,prior):
+def _open(reference):
     import UnityPy
     from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
     guard(UnityPy.__version__=='1.25.0' and importlib.metadata.version("TypeTreeGeneratorAPI")=='0.0.10',"Unexpected reader version")
-    prior_index={row['source_key']:row for row in json.loads(pinned(prior,ORIGIN))['rows']}
     inv=json.loads(pinned(reference/'inventory.json',INVENTORY))
     guard(int(inv['steamBuildId'])==27538155 and int(inv['steamAppId'])==996560,'Wrong Steam source')
     pins={}; loaded={}
@@ -73,28 +72,38 @@ def export(reference,prior):
         gen.load_dll(read('SCPSL_Data/Managed/'+name))
     node=gen.get_nodes_up('Mirror.dll','Mirror.NetworkIdentity')
     check_layout([(c.m_Type,c.m_Name) for c in node.m_Children])
+    return source,scripts,version,node,pins
+
+def _read(source,scripts,node,pathid):
+    obj=source.objects[pathid];guard(obj.type.name=='MonoBehaviour','Not an identity component')
+    head=obj.parse_monobehaviour_head();ptr=head.m_Script
+    guard(1<=ptr.m_FileID<=len(source.externals) and source.externals[ptr.m_FileID-1].path==META,'Not the expected MonoScript source')
+    sc=scripts.objects[ptr.m_PathID];guard(sc.type.name=='MonoScript','Not a MonoScript')
+    cls=sc.read()
+    guard(cls.m_AssemblyName in ('Mirror','Mirror.dll') and (cls.m_Namespace,cls.m_ClassName)==('Mirror','NetworkIdentity'),'Wrong explicitly requested class')
+    go_id=head.m_GameObject.m_PathID;go_key=f'{ROOM}:{go_id}'
+    guard(head.m_GameObject.m_FileID==0,'Wrong authored owner')
+    go=source.objects[go_id];guard(go.type.name=='GameObject','Wrong owner kind')
+    native=go.read()
+    guard(sum(x.component.m_FileID==0 and x.component.m_PathID==pathid for x in native.m_Component)==1,'Owner back-reference not unique')
+    from UnityPy.helpers.Tpk import get_typetree_node
+    native_mb=get_typetree_node(obj.class_id,obj.version)
+    guard(tuple((c.m_Type,c.m_Name) for c in native_mb.m_Children)==FIELDS[:4], 'Unity version header differs')
+    # UnityPy native MonoBehaviour prefix is authoritative for the exact file version.
+    # Generated prefix currently omits m_Enabled alignment; without this the script PPtr is wrong.
+    node.m_Children=list(native_mb.m_Children)+list(node.m_Children[4:])
+    fields=envelope(obj.read_typetree(nodes=node,check_read=True),go_id,(ptr.m_FileID,ptr.m_PathID))
+    return native,dict(script_assembly_declared=cls.m_AssemblyName,source_key=f'{ROOM}:{pathid}',game_object_key=go_key,**fields)
+
+def export(reference,prior):
+    prior_index={row['source_key']:row for row in json.loads(pinned(prior,ORIGIN))['rows']}
+    source,scripts,version,node,pins=_open(reference)
     rows=[]
     for pathid in KEYS:
-        key=f'{ROOM}:{pathid}'; old=prior_index[key]
-        obj=source.objects[pathid];guard(obj.type.name=='MonoBehaviour','Not an identity component')
-        head=obj.parse_monobehaviour_head();ptr=head.m_Script
-        guard(1<=ptr.m_FileID<=len(source.externals) and source.externals[ptr.m_FileID-1].path==META,'Not the expected MonoScript source')
-        sc=scripts.objects[ptr.m_PathID];guard(sc.type.name=='MonoScript','Not a MonoScript')
-        cls=sc.read()
-        guard(cls.m_AssemblyName in ('Mirror','Mirror.dll') and (cls.m_Namespace,cls.m_ClassName)==('Mirror','NetworkIdentity'),'Wrong explicitly requested class')
-        go_key=old['game_object_key'];go_id=head.m_GameObject.m_PathID
-        guard(head.m_GameObject.m_FileID==0 and go_key==f'{ROOM}:{go_id}','Wrong authored owner')
-        go=source.objects[go_id];guard(go.type.name=='GameObject','Wrong owner kind')
-        native=go.read()
-        guard(native.m_Name==old['object'] and sum(x.component.m_FileID==0 and x.component.m_PathID==pathid for x in native.m_Component)==1,'Owner back-reference not unique')
-        from UnityPy.helpers.Tpk import get_typetree_node
-        native_mb=get_typetree_node(obj.class_id,obj.version)
-        guard(tuple((c.m_Type,c.m_Name) for c in native_mb.m_Children)==FIELDS[:4], 'Unity version header differs')
-        # UnityPy native MonoBehaviour prefix is authoritative for the exact file version.
-        # Generated prefix currently omits m_Enabled alignment; without this the script PPtr is wrong.
-        node.m_Children=list(native_mb.m_Children)+list(node.m_Children[4:])
-        fields=envelope(obj.read_typetree(nodes=node,check_read=True),go_id,(ptr.m_FileID,ptr.m_PathID))
-        rows.append(dict(script_assembly_declared=cls.m_AssemblyName,source_key=key,game_object_key=go_key,root=old['prefab'],path=old['path'],**fields))
+        old=prior_index[f'{ROOM}:{pathid}']
+        native,row=_read(source,scripts,node,pathid)
+        guard(native.m_Name==old['object'] and row['game_object_key']==old['game_object_key'],'Sealed owner differs')
+        rows.append(dict(root=old['prefab'],path=old['path'],**row))
     return {'format':'pb2-ordinary-authored-mirror-five-v1','complete_runtime':False,'complete_templates':False,
         'steam_build':27538155,'scope':'Windows authored serialized Mirror.NetworkIdentity fields at five explicitly admitted source IDs; not Linux path IDs, runtime NetIDs, serialized behaviour tables/initial state or a full catalogue.',
         'source_cohort_sha256':ORIGIN,'inventory_sha256':INVENTORY,'unity_version':version,'inputs_sha256':pins,'rows':rows}

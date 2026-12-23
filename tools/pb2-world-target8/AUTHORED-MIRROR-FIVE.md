@@ -8,3 +8,7 @@ Run locally in the versioned Python environment with UnityPy 1.25.0 and TypeTree
     python -I -B test_authored_mirror_five.py -v
 
 These are authored prefab copies, not shipped Linux path IDs, runtime registered asset IDs, network object IDs, serialized initial states, ordered behaviour slots, spawned templates, input to the full runtime, or a full world certificate. Repeating an authored AssetID across different owned objects is not an alias resolution. The stock run, time and platform of any subsequent runtime comparison must be recorded separately. No stock data or original assets are checked in.
+
+## Sealed non-seasonal room ledger
+
+`authored_room_envelopes.py REFERENCE LEDGER PREVIOUS_FIVE NEW_PRIVATE_OUTPUT` accepts only the digest-bound 828-key source ledger and an exact SHA-256 set commitment for 396 keys across 75 non-seasonal room roots. 432 entries belonging to Christmas/Halloween root variants remain out of scope. The previous five rows are imported unchanged with explicit provenance (their sealed owner paths are checked); each of the 391 new entries resolves one specified identity and verifies its parent-linked native hierarchy back to its room root. No global scene/prefab discovery or neighbouring script bodies. Every eligible key must be represented or the entire export fails without a result. In the actual scoped dataset one authored AssetID maps to one room root, not to an individual child under that root; it is not the live spawn asset ID. An absent seasonal or unlisted source is not inferred to be absent in stock.
