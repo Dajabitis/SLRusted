@@ -938,7 +938,10 @@
         "doors::tests::pb2_emergency_release_binds_by_room_and_rearms_after_close",
         "inventory::pb2_fox_pickup_requires_known_rarity_and_allowed_flags",
         "scp330::pb2_selection_rejects_empty_and_out_of_capacity_slots",
-        "scp953::tests::pb2_shoot_launches_once_and_landing_starts_recovery"
+        "scp953::tests::pb2_shoot_launches_once_and_landing_starts_recovery",
+        "scp953::tests::pounce_recovery_clears_charge_after_both_landing_outcomes",
+        "session::view_yaw_tests::disconnect_without_target_identity_clears_observer_state",
+        "scp953::tests::fox_hunt_transition_accumulates_frame_deltas_at_authored_precision"
       ],
       "requires_game_data": [
         "effects::tests::additive_duration_extends_an_active_effect_instead_of_replacing_it",
