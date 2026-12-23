@@ -24,4 +24,16 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
     check(json.loads(Path(sys.argv[1]).read_bytes()))
-    print("Scene checks passed")
+    if len(sys.argv) > 2:
+        resources = json.loads(Path(sys.argv[2]).read_bytes())
+        assert not resources["complete_runtime"]
+        rows = resources["resources"]
+        assert len(rows) == 176 and sum(bool(r["known_slots"]) for r in rows) == 101
+        slots = {}
+        for row in rows:
+            for slot in row["known_slots"]:
+                assert not slot["registry_excluded"]
+                assert slots.setdefault(slot["component"], slot["authored"]) == slot["authored"]
+                assert set(slot["authored"]).isdisjoint(slot["absent"])
+        assert len(slots) == 107 and sum(map(len, slots.values())) == 194
+    print("Checks passed")

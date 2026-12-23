@@ -70,3 +70,10 @@ UnitNamingHud derives directly from UnityEngine.MonoBehaviour. AlphaWarheadContr
 has a trailing managed reference registry that the reader cannot resolve. Only the
 preceding fields are read and registry_excluded is set. Other selected components
 require exact byte consumption. No runtime callbacks or operator configuration run.
+
+    python -I -B resource_values.py REFERENCE catalog02.json scene-resources01.json WINDOWS_WAVE9_JSON resources09.json
+    python -I -B test_scene_values.py scene08.json resources09.json
+
+The resource report covers matching types only. It retains all source keys, including
+seasonal variants. A nested struct can have nonserialized members even when its
+outer field exists. In particular PickupSyncInfo._flags is absent from authored Info.

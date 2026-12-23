@@ -15,18 +15,18 @@ SCRIPTS = "89f2a65305357f74a4333470863ed80db5b1799f7e31e53dcf19979811e709d4"
 WAVE8 = "8d752df72536cf3fd6c603abf25dcd88a266971e7fcc7b1b19ad78c8c7918011"
 
 
-def export(ref, prior, scripts, contracts):
+def export(ref, prior, scripts, contracts, *, wave=WAVE8, asset="level2"):
     catalog = json.loads(e.pinned(prior, CATALOG))
     order = json.loads(e.pinned(scripts, SCRIPTS))["rows"]
-    contract = json.loads(e.pinned(contracts, WAVE8))
+    contract = json.loads(e.pinned(contracts, wave))
     types = {x["name"]: x for x in contract["contracts"]["behaviours"]}
-    rel = "SCPSL_Data/level2"
+    rel = "SCPSL_Data/" + asset
     source, = UnityPy.load(e.pinned(ref / rel, catalog["inputs"][rel])).files.values()
     gen = room_values.generator(ref, str(source.unity_version))
     scene = []
     for row in catalog["rows"]:
         key = row["source_key"]
-        if key not in catalog["scene_keys"]:
+        if not key.startswith(asset + ":"):
             continue
         slots = []
         for slot in order[key]:
@@ -39,7 +39,7 @@ def export(ref, prior, scripts, contracts):
             node.m_Children = list(native.m_Children) + list(node.m_Children[4:])
             registry = node.m_Children[-1].m_Type == "ManagedReferencesRegistry"
             if registry:
-                e.guard(name == "AlphaWarheadController", "Unexpected reference registry")
+                e.guard(name == "AlphaWarheadController", f"Unexpected reference registry {name}")
                 node.m_Children = list(node.m_Children[:-1])
             tree = obj.read_typetree(nodes=node, check_read=not registry)
             fields = room_values.declared(types, name)
@@ -49,7 +49,7 @@ def export(ref, prior, scripts, contracts):
                               absent=sorted(fields.keys() - tree.keys())))
         scene.append(dict(**row, known_slots=slots))
     return dict(complete_runtime=False, build=27538155, catalog_sha256=CATALOG,
-                scripts_sha256=SCRIPTS, contracts_sha256=WAVE8, scene=scene)
+                scripts_sha256=SCRIPTS, contracts_sha256=wave, scene=scene)
 
 
 if __name__ == "__main__":
