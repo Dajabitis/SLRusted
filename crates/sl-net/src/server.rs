@@ -868,7 +868,11 @@ impl MirrorServer {
     pub fn disconnect(&mut self, conn: ConnectionId) {
         if self.connections.get(&conn).is_some_and(|c| !c.closing) {
             let site = std::panic::Location::caller();
-            eprintln!("Mirror closing connection {conn} at {}:{}", site.file(), site.line());
+            eprintln!(
+                "Mirror closing connection {conn} at {}:{}",
+                site.file(),
+                site.line()
+            );
         }
         self.disconnect_inner(conn, None);
     }

@@ -1297,7 +1297,13 @@ impl Session {
             ) {
                 let mut actions = Vec::new();
                 scp953_jump = self.motors.get_mut(&conn).and_then(|motor| {
-                    state.try_trigger_pounce(p, &mut motor.vertical, camera.pitch, now, &mut actions)
+                    state.try_trigger_pounce(
+                        p,
+                        &mut motor.vertical,
+                        camera.pitch,
+                        now,
+                        &mut actions,
+                    )
                 });
                 if scp953_jump.is_none()
                     && state.pounce_state == crate::scp953::pounce_state::CHARGING
