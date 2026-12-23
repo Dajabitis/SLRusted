@@ -24,6 +24,16 @@ use sl_physics::{Filter, PhysicsWorld, Shape};
 use sl_proto::templates::DoorCompiledCurves;
 use sl_proto::{Schema, Templates};
 
+fn fixture_root() -> std::path::PathBuf {
+    match std::env::var_os("SLRUSTED_TEST_DATA") {
+        Some(root) => {
+            assert!(!root.is_empty(), "SLRUSTED_TEST_DATA must not be empty");
+            root.into()
+        }
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"),
+    }
+}
+
 /// A structure placed by hand, for tests that need a fixed number of copies of one prefab.
 fn synthetic(mapgen: &MapGenData, prefab: &str, position: [f32; 3]) -> SpawnedStructure {
     let template = mapgen
@@ -61,7 +71,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Option<Self> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let root = fixture_root();
         let paths = [
             root.join("schema/schema.json"),
             root.join("world/identities.json"),
@@ -83,7 +93,7 @@ impl Fixture {
     /// The facility plus exactly these structures, for tests that need known placements of one
     /// prefab rather than whatever the distributor happened to roll.
     fn with_structures(structures: Vec<SpawnedStructure>) -> Option<Self> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let root = fixture_root();
         let paths = [
             root.join("schema/schema.json"),
             root.join("world/identities.json"),
@@ -373,7 +383,7 @@ fn an_open_flap_does_not_stop_a_line_through_its_closed_pose() {
 /// gave both copies the first placement's group.
 #[test]
 fn two_pedestals_of_one_prefab_keep_their_own_flaps() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = fixture_root();
     if !locker_fixtures::available([root.join("world/mapgen.json").as_path()]) {
         return;
     }
@@ -464,7 +474,7 @@ fn two_pedestals_of_one_prefab_keep_their_own_flaps() {
 /// hinged leaves and the glass pane carried by the moving centre door.
 #[test]
 fn the_experimental_weapon_locker_colliders_follow_the_streamed_curves() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = fixture_root();
     let animation_path = root.join("world/locker_anim.json");
     if !locker_fixtures::available([
         root.join("world/mapgen.json").as_path(),
@@ -574,7 +584,7 @@ fn the_experimental_weapon_locker_colliders_follow_the_streamed_curves() {
 /// into one shared group.
 #[test]
 fn chambers_of_one_locker_have_separate_flaps() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = fixture_root();
     if !locker_fixtures::available([root.join("world/mapgen.json").as_path()]) {
         return;
     }
@@ -634,6 +644,51 @@ fn chambers_of_one_locker_have_separate_flaps() {
             !f.blocks_group(opened, *point),
             "{key}: group {opened} still blocks its closed pose at {path}"
         );
+    }
+}
+
+/// The LargeGunLocker lower drawer carries all three authored solid colliders as one chamber.
+#[test]
+fn large_gun_locker_drawer_carries_all_three_colliders() {
+    let root = fixture_root();
+    if !locker_fixtures::available([root.join("world/mapgen.json").as_path()]) {
+        return;
+    }
+    let mapgen = MapGenData::load(root.join("world/mapgen.json")).unwrap();
+    let prefab = "LargeGunLockerStructure";
+    let locker = synthetic(&mapgen, prefab, [1000.0, 100.0, 1000.0]);
+    let Some(mut f) = Fixture::with_structures(vec![locker]) else {
+        return;
+    };
+    let drawer_path = "LargeGunLockerStructure/LockerGFX/Chamber 9/Drawer";
+    let panel = f
+        .panels
+        .iter()
+        .find(|panel| panel.key == "structure:LargeGunLockerStructure" && panel.path == drawer_path)
+        .expect("the lower drawer must have a collision group");
+    let group = panel.group;
+    let delta = panel.motion.delta;
+    assert!(distance(delta, [0.0, 0.0, 0.5031547]) < 1e-3);
+    let closed: HashMap<_, _> = f
+        .physics
+        .group_panel_positions(group)
+        .into_iter()
+        .map(|(index, point, path)| {
+            assert_eq!(path, drawer_path);
+            (index, point)
+        })
+        .collect();
+    assert_eq!(closed.len(), 3, "mesh and both box colliders must move");
+    for progress in [0.25, 1.0, 0.0] {
+        f.physics.set_group_progress(group, progress);
+        let current = f.physics.group_panel_positions(group);
+        assert_eq!(current.len(), closed.len());
+        for (index, point, path) in current {
+            assert_eq!(path, drawer_path);
+            let start = closed[&index];
+            let expected = std::array::from_fn(|axis| start[axis] + delta[axis] * progress);
+            assert!(distance(point, expected) < 1e-3, "{path}: {progress}");
+        }
     }
 }
 
