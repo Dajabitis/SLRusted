@@ -516,6 +516,7 @@ fn strangle_holds_drains_and_interrupts() {
     let mut r = NetworkReader::new(&rpcs[0]);
     assert_eq!(r.read_u8().unwrap(), 0, "TargetResync");
     // The victim's health drains over the next frames.
+    assert!(f.session.effect_intensity(2, "Strangled") > 0);
     let before = f.session.health(2).unwrap().health;
     f.tick(11.2);
     f.tick(11.7);
@@ -528,6 +529,7 @@ fn strangle_holds_drains_and_interrupts() {
     let mut r = NetworkReader::new(rpcs.last().unwrap());
     assert_eq!(r.read_u8().unwrap(), 3, "AttackCancelled");
     // The victim's health stops draining.
+    assert_eq!(f.session.effect_intensity(2, "Strangled"), 0);
     let held = f.session.health(2).unwrap().health;
     f.tick(12.3);
     let later = f.session.health(2).unwrap().health;
