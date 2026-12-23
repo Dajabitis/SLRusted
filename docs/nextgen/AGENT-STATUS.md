@@ -12,7 +12,7 @@ Last update: 2026-12-23 (Europe/Moscow), after Stage 3 execution and bounded acc
 | 4 | `lifecycle-scheduler` | task-16 — zero-delay guard, per-tick budget, generation unload, id reuse | COMPLETE — D-018 budget default 1024, reentrancy/unload/identity checks; D-021 audit no semantic change; tests executed in Q-03 |
 | 5 | `testing-dx` | task-17 — stage2-07 guard, accounting, E2E, load tests | COMPLETE — discovery guard + self-test; **141 tests / 22 test-bearing files** (41 new); 7 HostE2E tests; 4 scheduler-load tests; docs reconciled; 141/141 C# tests passed on Windows and Linux in Q-03 |
 | 6 | `review-integration` | task-18 — independent audit, no double commit/event/subscriber loss, Windows/Linux gates | COMPLETE — review §8 and independent Q-06 PASS for bounded scope; re-ran Q-01; no open HIGH/CRITICAL or code/test defect; Q-05 documented as witness-only |
-| Lead | `lead` | scope, decisions D-016–D-021, integration, static gates, status docs, local checkpoint commit | COMPLETE — Q-01..Q-06 executed under the lead's single-heavy-slot rule; status docs report the bounded acceptance; no push/merge/release; Stage 3 changes remain uncommitted |
+| Lead | `lead` | scope, decisions D-016–D-021, integration, static gates, status docs, local checkpoint commit | COMPLETE — Q-01..Q-06 executed under the lead's single-heavy-slot rule; bounded acceptance recorded; no push/merge/release; Stage 3 acceptance saved as local commit `6a608dae`; Stage 4 is static-only with the heavy slot released to Sem |
 
 ### Finding register (carried into Stage 3)
 

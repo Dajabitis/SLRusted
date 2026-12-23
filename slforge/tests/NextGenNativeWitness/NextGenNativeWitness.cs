@@ -1,15 +1,16 @@
-using System.Collections;
-using System.Reflection;
 using System.Text.Json;
+using SLForge.NextGen.Contracts;
+using SLForge.NextGen.Runtime.Hosting;
 using SLForge.SDK.Events;
 using SLForge.SDK.Plugin;
 
 /// <summary>
-/// Q-05 witness-only fixture. It registers a real NextGen pre-damage handler and
-/// an after-damage observer on the live host, then preserves an authentic legacy
-/// Hurting subscriber. Registration goes through the host's existing public bridge;
-/// the fixture only uses reflection to find the live host, because plugins have no
-/// supported GameHost registration route yet. This is not production registration.
+/// Q-05 native ON witness fixture. It registers a NextGen pre-damage handler and
+/// an after-damage observer through the host-published
+/// <see cref="INextGenPluginRegistration"/> service, then keeps an authentic legacy
+/// Hurting subscriber. It does not discover the host, bridge, event bus or
+/// generation by reflection; the host binds both registrations to this plugin's
+/// generation and retires them with it.
 /// </summary>
 public sealed class NextGenNativeWitness : Plugin
 {
@@ -19,6 +20,14 @@ public sealed class NextGenNativeWitness : Plugin
     {
         try
         {
+            INextGenPluginRegistration nextGen = Context.Services.Get<INextGenPluginRegistration>();
+            if (!nextGen.BeforeDamageAvailable)
+                throw new InvalidOperationException(
+                    "Q-05 requires the host-published NextGen BeforeDamage route.");
+            if (!nextGen.AfterDamageAvailable)
+                throw new InvalidOperationException(
+                    "Q-05 requires the host-published NextGen AfterDamage route.");
+
             Events.Player.Hurting(hit =>
             {
                 double seen = hit.Damage;
@@ -31,7 +40,21 @@ public sealed class NextGenNativeWitness : Plugin
                 hit.Damage = 5f;
                 Emit(new { phase = "legacy", seed = 8.0, next = 5.0, seq = Next() });
             });
-            RegisterNativeSeam();
+
+            _ = nextGen.RegisterBeforeDamage(OnPre, 0, "q05-nextgen-pre");
+            _ = nextGen.RegisterAfterDamage(OnPost, 0, "q05-nextgen-after");
+
+            // The verifier requires this marker. It is emitted only after both
+            // handlers were accepted by the supported plugin registration service.
+            Emit(new
+            {
+                phase = "registration",
+                api = "SLForge.NextGen.Runtime.Hosting.INextGenPluginRegistration",
+                before = nextGen.BeforeDamageAvailable,
+                after = nextGen.AfterDamageAvailable,
+                seq = Next(),
+            });
+            Emit(new { phase = "ready", nextGen = true, after = true, seq = Next() });
         }
         catch (Exception ex)
         {
@@ -40,89 +63,13 @@ public sealed class NextGenNativeWitness : Plugin
         }
     }
 
-    private static void RegisterNativeSeam()
-    {
-        Assembly hostAssembly = AppDomain.CurrentDomain.GetAssemblies()
-            .FirstOrDefault(a => string.Equals(a.GetName().Name, "SLForge.Host.Game", StringComparison.Ordinal))
-            ?? throw new InvalidOperationException("witness-only seam: live SLForge.Host.Game assembly not found");
-        Type ownerType = hostAssembly.GetType("SLForge.Greenfield.Game.ManagedEventOwner", throwOnError: true)!;
-        FieldInfo ownersField = ownerType.GetField("owners", BindingFlags.Static | BindingFlags.NonPublic)
-            ?? throw new MissingFieldException(ownerType.FullName, "owners");
-        FieldInfo installedHostField = ownerType.GetField("installedHost", BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new MissingFieldException(ownerType.FullName, "installedHost");
-        object? owners = ownersField.GetValue(null)
-            ?? throw new InvalidOperationException("witness-only seam: no live owner dictionary on this thread");
-        PropertyInfo valuesProperty = owners.GetType().GetProperty("Values")
-            ?? throw new InvalidOperationException("witness-only seam: ManagedEventOwner.owners has no Values property");
-        IEnumerable? ownersView = valuesProperty.GetValue(owners) as IEnumerable
-            ?? throw new InvalidOperationException("witness-only seam: ManagedEventOwner.owners is not enumerable");
-
-        object? bridge = null;
-        object? after = null;
-        foreach (object owner in ownersView)
-        {
-            object? host = installedHostField.GetValue(owner);
-            if (host is null) continue;
-            Type hostType = host.GetType();
-            object? candidate = hostType.GetProperty("NextGenBeforeDamage", BindingFlags.Instance | BindingFlags.Public)?.GetValue(host);
-            if (candidate is null) continue;
-            bridge = candidate;
-            after = hostType.GetProperty("NextGenAfterDamage", BindingFlags.Instance | BindingFlags.Public)?.GetValue(host);
-            break;
-        }
-        if (bridge is null)
-            throw new InvalidOperationException("witness-only seam: SLFORGE_NEXTGEN_BEFORE_DAMAGE is not active on the live host");
-        if (after is null)
-            throw new InvalidOperationException("witness-only seam: the host has no NextGen AfterDamage route");
-
-        Type bridgeType = bridge.GetType();
-        Type eventOwnerType = bridgeType.Assembly.GetType("SLForge.NextGen.Runtime.Events.EventOwner", throwOnError: true)!;
-        object eventOwner = Activator.CreateInstance(eventOwnerType, new object[] { "q05-native-witness", 1L })
-            ?? throw new InvalidOperationException("witness-only seam: could not create the NextGen event owner");
-
-        MethodInfo register = bridgeType.GetMethods(BindingFlags.Instance | BindingFlags.Public)
-            .Single(method => method.Name == "Register" && method.GetParameters().Length == 5);
-        Type preDelegateType = register.GetParameters()[1].ParameterType;
-        Type preArgsType = preDelegateType.GetGenericArguments().Single();
-        Delegate pre = CreateHandler(preDelegateType, preArgsType, nameof(OnPre));
-        register.Invoke(bridge, new object?[] { eventOwner, pre, 0, "q05-nextgen-pre", "q05-witness" });
-
-        object bus = bridgeType.GetProperty("Bus", BindingFlags.Instance | BindingFlags.Public)?.GetValue(bridge)
-            ?? throw new InvalidOperationException("witness-only seam: the bridge has no NextGen bus");
-        MethodInfo subscribe = bus.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public)
-            .Single(method => method.Name == "SubscribeAfterDamage" && method.GetParameters().Length == 4);
-        Type postDelegateType = subscribe.GetParameters()[1].ParameterType;
-        Type postArgsType = postDelegateType.GetGenericArguments().Single();
-        Delegate post = CreateHandler(postDelegateType, postArgsType, nameof(OnPost));
-        subscribe.Invoke(bus, new object?[] { eventOwner, post, 0, "q05-nextgen-after" });
-
-        Emit(new { phase = "ready", nextGen = true, after = true, seq = Next() });
-    }
-
-    private static Delegate CreateHandler(Type delegateType, Type argsType, string methodName)
-    {
-        MethodInfo open = typeof(NextGenNativeWitness).GetMethod(methodName, BindingFlags.Static | BindingFlags.NonPublic)
-            ?? throw new MissingMethodException(typeof(NextGenNativeWitness).FullName, methodName);
-        return Delegate.CreateDelegate(delegateType, open.MakeGenericMethod(argsType))
-            ?? throw new InvalidOperationException($"witness-only seam: could not bind {methodName}");
-    }
-
-    private static void OnPre<T>(T args)
+    private static void OnPre(BeforeDamageArgs args)
     {
         try
         {
-            object value = args!;
-            Type type = value.GetType();
-            PropertyInfo amountProperty = type.GetProperty("Amount")
-                ?? throw new MissingMemberException(type.FullName, "Amount");
-            PropertyInfo originalProperty = type.GetProperty("OriginalAmount")
-                ?? throw new MissingMemberException(type.FullName, "OriginalAmount");
-            string damageId = type.GetProperty("DamageId")?.GetValue(value) as string ?? "";
-            double original = (double)(originalProperty.GetValue(value) ?? throw new InvalidOperationException("pre original missing"));
-            double seed = (double)(amountProperty.GetValue(value) ?? throw new InvalidOperationException("pre amount missing"));
-            if (Math.Abs(original - 10.0) > 1e-9 || Math.Abs(seed - 10.0) > 1e-9) return;
-            amountProperty.SetValue(value, 8.0);
-            Emit(new { phase = "pre", damageId, original, next = 8.0, seq = Next() });
+            if (Math.Abs(args.OriginalAmount - 10.0) > 1e-9 || Math.Abs(args.Amount - 10.0) > 1e-9) return;
+            args.Amount = 8.0;
+            Emit(new { phase = "pre", damageId = args.DamageId, original = args.OriginalAmount, next = 8.0, seq = Next() });
         }
         catch (Exception ex)
         {
@@ -131,18 +78,18 @@ public sealed class NextGenNativeWitness : Plugin
         }
     }
 
-    private static void OnPost<T>(T args)
+    private static void OnPost(AfterDamageArgs args)
     {
         try
         {
-            object value = args!;
-            Type type = value.GetType();
-            string damageId = type.GetProperty("DamageId")?.GetValue(value) as string ?? "";
-            double original = (double)(type.GetProperty("OriginalAmount")?.GetValue(value)
-                ?? throw new InvalidOperationException("post original missing"));
-            double applied = (double)(type.GetProperty("AppliedAmount")?.GetValue(value)
-                ?? throw new InvalidOperationException("post applied missing"));
-            Emit(new { phase = "post", damageId, original, applied, seq = Next() });
+            Emit(new
+            {
+                phase = "post",
+                damageId = args.DamageId,
+                original = args.OriginalAmount,
+                applied = args.AppliedAmount,
+                seq = Next(),
+            });
         }
         catch (Exception ex)
         {

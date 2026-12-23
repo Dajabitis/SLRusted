@@ -74,7 +74,7 @@ does not commit unless the Lead explicitly asks for a reviewed local commit.
 | S4-01 | Supported production registration | Agent 1 | Supported plugin-facing registration API and host binding that reaches the live NextGen bridge/generation without reflection; lifecycle-aware registration and removal; design notes and tests added but **not executed** | Windows and Linux build/test; registration through the supported path only; witness rerun; independent review |
 | S4-02 | Multi-plugin dispatch | Agent 2 | Deterministic ordering across distinct plugin owners, cancellation semantics, exception isolation, unload removal and generation safety in the runtime dispatch path; focused test sources | Windows and Linux runtime tests with at least two distinct owners, throw/cancel/unload matrices; legacy compatibility loop unchanged |
 | S4-03 | Linux native witness and cross-platform scenarios | Agent 3 | Cross-platform witness runner/scripts and a platform-neutral scenario manifest; Windows witness retained; Linux path prepared only | Linux native ON witness (Linux Q-05); Windows rerun; exact logs and provenance |
-| S4-04 | Real generated-plugin execution and lifecycle | Agent 4 | A host-level test path that loads an extracted generated plugin, executes enable, observes managed reload/unload, and prepares DX Q-DX-07; DX documentation and test sources | Q-DX-07 real host/loader execution and independent evidence; no claim before runtime |
+| S4-04 | Real generated-plugin execution, lifecycle and Linux DX | Agent 4 | A host-level test path that loads an extracted generated plugin, executes enable, observes managed reload/unload, and prepares DX Q-DX-07 and the Linux DX gate; DX documentation and test sources | Q-DX-07 real host/loader execution on Windows and Linux plus Linux DX evidence (CLI/Inspector/analyzer/template checks in their applicable scope), independently reviewed; no claim before runtime |
 | S4-05 | Benchmark Suite completion | Agent 5 | Remaining event, interop, scheduler and reporting harnesses/specs, raw-result validator; every case labelled `NOT RUN` with no numbers | Only after permission: build and measure; otherwise the suite remains NOT RUN / NOT READY |
 | S4-06 | Independent audit and acceptance matrix | Agent 6 | Complete acceptance matrix, evidence requirements, overclaim review and independent audit of Stage 4 implementation and records | Final audit only after all required runtime gates and logs exist |
 
@@ -102,9 +102,11 @@ multi-plugin native ON, DX Q-DX-07 and Linux DX remain open.
 - A gate is accepted only after its required Windows/Linux runtime evidence,
   independent audit and evidence labels are complete. Compile-only or static
   verification cannot produce a runtime pass.
-- A single-owner or reflection-driven witness cannot satisfy S4-01, S4-02 or
-  S4-03. A test must use the supported API and at least two distinct plugin
-  owners for S4-02 where that gate requires multi-plugin behavior.
+- A reflection-driven witness cannot satisfy S4-01, S4-02 or S4-03. A
+  single-owner witness cannot satisfy S4-02 or any multi-plugin native ON
+  claim. S4-01 and S4-03 may use one real plugin only if it registers through the
+  supported production path; S4-02 requires at least two distinct real plugin
+  owners through that path.
 - Benchmark results exist only as raw measured samples with the protocol and
   environment recorded. Missing, unrun or incomparable cases stay `NOT RUN` or
   `NOT COMPARABLE`; no synthetic number may be reported.

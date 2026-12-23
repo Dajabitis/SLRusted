@@ -134,11 +134,12 @@ single-plugin limit and other exclusions are recorded in `ACCEPTANCE.md`,
   activation; the flag remains OFF outside controlled tests.
 - Multi-plugin native ON, game-client launch, full workspace suite and Benchmark
   Suite.
-- Paths/changes were not pushed, merged, tagged or released; all Stage 3 changes
-  remain in the working tree on `feature/slforge-nextgen`.
+- Paths/changes were not pushed, merged, tagged or released; Stage 3 acceptance
+  was saved locally as `6a608dae` on `feature/slforge-nextgen`. Later Stage 4
+  static work is uncommitted until reviewed.
 
 Commands, expected output, gate labels and stop conditions: `BUILD-QUEUE.md` and `BUILD-SEQUENCE.md`. No game/server was started; no other process was stopped.
 
 ## Acceptance position
 
-**ACCEPTED — bounded Stage 3 scope (Q-01..Q-05); Q-05 witness-only.** Not accepted for production/public activation, Linux native Q-05, multi-plugin ON, full workspace or Benchmark. Stage 2 checkpoint `74de9019` and Stage 1 checkpoint `f826636f` remain intact; Stage 3 work is uncommitted.
+**ACCEPTED — bounded Stage 3 scope (Q-01..Q-05); Q-05 witness-only.** Not accepted for production/public activation, Linux native Q-05, multi-plugin ON, full workspace or Benchmark. Stage 2 checkpoint `74de9019` and Stage 1 checkpoint `f826636f` remain intact; the bounded Stage 3 acceptance was saved as local commit `6a608dae`.
