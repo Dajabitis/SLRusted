@@ -26,6 +26,7 @@
    place and can be taken, and its door does not push or trap players. Repeat after
    `mp modify loot add Medkit` and `mp modify chambers all permissions None`, and after dragging it.
    `mp create Workstation`: attachments can be changed there; with `isinteractable false` it stays dark.
+   Owner, 9697215e (23 December 2026): workstations work. Lockers and the decoration are pending.
 
 ## Player actions of plugins · pending (23 December 2026)
 

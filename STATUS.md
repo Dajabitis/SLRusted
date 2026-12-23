@@ -239,7 +239,8 @@ the workspace suite was not run. Not yet seen in the original client.
 Lockers and workstations (23 December 2026): `tests/map_editor_lockers.rs` places all 17 types through
 `Session` with the extracted prefabs: default and changed contents, permissions, starting open, moving
 flaps, moving and scaling with a refill, removal with everything inside, and a workstation that is
-only a decoration. Not yet seen in the original client.
+only a decoration. The owner confirmed in the original client that workstations work (9697215e);
+lockers have not been seen there yet.
 
 `config.yml` (23 December 2026): unit tests cover adding missing options, every event's actions, reloading
 changed files, world coordinates and separating schematic blocks. On an isolated release server an older
