@@ -46,3 +46,8 @@ doctest flags, and required features. New, removed, renamed and reconfigured tar
 the exact changed rows before any test build. Its JSON lists unenrolled native and documentation
 targets explicitly. This checks the target graph, **not** tests declared inside unenrolled
 harnesses or doctest snippets. Update the reviewed baseline when changing the Cargo graph.
+
+Explicit non-Core dispositions do not execute in this workflow. A manual benchmark preserves
+its libtest ignore flag; an isolated measurement has timing assumptions; a project-scope
+exclusion records policy, not a claim that the test necessarily connects to an external
+service. Catalog completeness counts these decisions, not tests passed.

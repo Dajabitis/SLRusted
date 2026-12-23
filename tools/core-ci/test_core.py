@@ -231,7 +231,9 @@ class CoreTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             result = d / "out.json"
-            row = self.row | {"source": "src/lib.rs"}
+            row = self.row | {"source": "src/lib.rs", "isolated_measurement": ["timed"],
+                              "excluded_by_project_scope": ["external"], "manual_benchmark": ["manual"],
+                              "ignored": ["manual"]}
             key = core.target_key(row)
             snapshots = []
 
@@ -239,11 +241,13 @@ class CoreTests(unittest.TestCase):
                 if str(argv[0]) == "git":
                     output = "test-source\n"
                 elif "--list" in argv:
-                    output = listing([]) if "--ignored" in argv else self.all
+                    output = listing(["manual"]) if "--ignored" in argv else listing(
+                        ["abc", "world", "child", "timed", "external", "manual"])
                 else:
                     self.assertIn("--exact", argv)
                     self.assertNotIn("world", argv)
                     self.assertNotIn("child", argv)
+                    self.assertTrue({"timed", "external", "manual"}.isdisjoint(argv))
                     self.assertEqual(env["SLRUSTED_STRICT_FIXTURES"], "1")
                     self.assertEqual(list(Path(env["SLRUSTED_TEST_DATA"]).iterdir()), [])
                     output = "test abc ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;\n"
@@ -257,6 +261,7 @@ class CoreTests(unittest.TestCase):
                 self.assertEqual(core.root_main(["run", "--out", str(result)]), 0)
             report = core.load(result)
             self.assertEqual(report["targets"][key]["passed"], 1)
+            self.assertEqual(report["targets"][key]["classes"]["excluded_by_project_scope"], ["external"])
             self.assertEqual(len(snapshots), 4)
 
 

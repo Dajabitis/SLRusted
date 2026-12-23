@@ -1676,17 +1676,16 @@
         "slforge::tests::public_api::warhead_post_boot::installed_stock_warhead_post_cohort",
         "slforge::tests::public_api::wave_spawned_named_fixture::installed_named_wave_counts_only_committed_roles"
       ],
-      "hold": {
-        "declarations": {
-          "count": 5,
-          "sha256": "ce53dc3a1f9d5a29db02e0cf45e490845ca9a1320dc8d243cb937abe690552e7"
-        },
-        "ignored": {
-          "count": 0,
-          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        }
-      },
-      "review": "Individually reviewed on 4599aed8; all other observed declarations are held, not treated as game-data tests. Reviewed case evidence ledger SHA-256: 0720dcd74b9451c91dfaa0b9c39a38adfe010528812fd90c673d989f46d12416. Additional case dispositions bind exact source blobs, lines and fixture dependencies (evidence SHA-256 908ac4c5ec931d0e88ad2cd32ac5b62a59f01cce3d789a9f8ea4607781a9ab66). Third ledger (sha256 7130d6bc552e48c46c5fcf240bc9bdc083466908450b8100c7d57a770c74751a) identifies local test setup and full/scoped inputs; external-data rows are not Core. Additional case-to-input evidence SHA-256: e4c7010444bc2de5208717685903b7ac361df40461861731b7ebf7783d6e972c."
+      "review": "Individually reviewed on 4599aed8; all other observed declarations are held, not treated as game-data tests. Reviewed case evidence ledger SHA-256: 0720dcd74b9451c91dfaa0b9c39a38adfe010528812fd90c673d989f46d12416. Additional case dispositions bind exact source blobs, lines and fixture dependencies (evidence SHA-256 908ac4c5ec931d0e88ad2cd32ac5b62a59f01cce3d789a9f8ea4607781a9ab66). Third ledger (sha256 7130d6bc552e48c46c5fcf240bc9bdc083466908450b8100c7d57a770c74751a) identifies local test setup and full/scoped inputs; external-data rows are not Core. Additional case-to-input evidence SHA-256: e4c7010444bc2de5208717685903b7ac361df40461861731b7ebf7783d6e972c. Final dispositions (not execution) follow project policy and isolated timing requirements; selector/source ledger SHA-256 fad2798b53a5680f3981616b94c5984226006cb635187a7caa565a44ecdc7f0b.",
+      "excluded_by_project_scope": [
+        "central_listing::tests::passcode_cache_keeps_destination_and_cleans_failed_replace",
+        "central_listing::tests::passcode_cache_replaces_complete_file_with_private_mode",
+        "central_listing::tests::registration_heartbeat_challenge_actions_and_revocations_round_trip",
+        "central_listing::tests::registration_is_opt_in_and_requires_online_mode"
+      ],
+      "isolated_measurement": [
+        "monitor_telemetry::tests::one_tick_instrumentation_is_well_below_a_millisecond"
+      ]
     }
   ]
 }
