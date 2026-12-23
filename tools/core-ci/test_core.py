@@ -195,6 +195,16 @@ class CoreTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "overlap"):
                 core.policy(path)
 
+    def test_libtest_should_panic_display_preserves_exact_selector_and_count(self):
+        label = "admin::command::tests::duplicate_alias_panics"
+        summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;\n"
+        line = f"test {label} - should panic ... ok\n"
+        core.verify_run(line + summary, "", [label])
+        for bad in (line + line + summary, line.replace("should panic", "should panic later") + summary,
+                    line.replace(label, "other") + summary, line.replace("... ok", "... FAILED") + summary):
+            with self.assertRaises(ValueError):
+                core.verify_run(bad, "", [label])
+
     def test_graph_binds_package_kind_source_and_a_successful_cargo_end(self):
         with tempfile.TemporaryDirectory() as d:
             repo = Path(d).resolve()

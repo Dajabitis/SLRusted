@@ -117,7 +117,9 @@ def selector_batches(names, budget=12000):
 
 
 def verify_run(output, errors, expected):
-    ok = re.findall(r"^test (.+?) \.\.\. ok$", output, re.M)
+    # libtest annotates a successful #[should_panic] case in the display name only.
+    displayed = re.findall(r"^test (.+?) \.\.\. ok$", output, re.M)
+    ok = [value.removesuffix(" - should panic") for value in displayed]
     summaries = re.findall(r"^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured;", output, re.M)
     require(sorted(ok) == sorted(expected) and summaries == [(str(len(expected)), "0", "0", "0")],
             "libtest did not explicitly pass every selected test exactly once")
