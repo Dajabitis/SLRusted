@@ -6,6 +6,7 @@ pub fn root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"))
 }
 
+#[allow(dead_code)]
 pub fn missing(reason: &str) {
     assert_ne!(
         std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),

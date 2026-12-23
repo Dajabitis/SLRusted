@@ -2,6 +2,7 @@
 //! (distressed → enraged → calming → docile), the slap kills a target, the charge damages and
 //! the state sync reaches both clients. Needs the extracted data (skipped otherwise).
 
+mod fixture_guard;
 mod scp_fixtures;
 use std::sync::Arc;
 
@@ -73,8 +74,8 @@ fn fixture() -> Option<Fixture> {
         root.join("world/mapgen.json"),
         root.join("world/roles.json"),
     ];
-    if paths.iter().any(|p| !p.exists()) {
-        scp_fixtures::missing("extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -90,7 +91,7 @@ fn fixture() -> Option<Fixture> {
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
     let Some(params) = Scp096Params::from_roles(&roles) else {
-        scp_fixtures::missing(
+        fixture_guard::missing(
             "regenerate roles.json with the SCP-096 head point and rage jump speed",
         );
         return None;
@@ -256,7 +257,7 @@ fn a_rage_target_adds_scp1853_danger() {
     let Some(mut f) = fixture() else { return };
     let items = scp_fixtures::root().join("world/items.json");
     if !items.exists() {
-        scp_fixtures::missing("extracted items.json missing");
+        fixture_guard::missing(items.display());
         return;
     }
     f.session.set_inventories(Inventories::new(

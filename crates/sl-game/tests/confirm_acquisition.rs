@@ -4,6 +4,8 @@
 //! its attachment code. Repeats and foreign serials do nothing; a malformed payload disconnects.
 //! Needs the extracted data (skipped otherwise).
 
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -33,8 +35,11 @@ impl Fixture {
         let schema_path = root.join("schema/schema.json");
         let identities_path = root.join("world/identities.json");
         let items_path = root.join("world/items.json");
-        if !schema_path.exists() || !identities_path.exists() || !items_path.exists() {
-            eprintln!("skipped: extracted data missing");
+        if let Some(path) = [&schema_path, &identities_path, &items_path]
+            .into_iter()
+            .find(|path| !path.exists())
+        {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&schema_path).unwrap());
