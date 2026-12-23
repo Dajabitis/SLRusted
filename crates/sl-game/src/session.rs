@@ -5973,9 +5973,7 @@ impl Session {
         // `ReferenceHub.OnPlayerRemoved` of the hidden set and the obfuscation permission.
         self.spectating.forget_hidden(conn);
         self.gameplay_data.remove(&conn);
-        if let Some(net_id) = net_id {
-            self.spectating.on_disconnected(conn, net_id);
-        }
+        self.spectating.on_disconnected(conn, net_id);
         let owned_victims: Vec<ConnectionId> = self
             .disarming
             .entries
@@ -11203,6 +11201,25 @@ mod view_yaw_tests {
         assert_eq!(session.ragdoll_velocity(conn), [4.0, 0.0, 0.0]);
         session.last_update = Some(10.26);
         assert_eq!(session.ragdoll_velocity(conn), [0.0; 3]);
+    }
+
+    #[test]
+    fn disconnect_without_target_identity_clears_observer_state() {
+        let mut session = test_session();
+        let observer = 1;
+        let other = 2;
+        session.on_player_added(observer);
+        session.on_player_added(other);
+        session.spectating.on_role_changed(observer, true);
+        session.spectating.on_role_changed(other, true);
+        assert_eq!(session.spectating.target_of(observer), Some(0));
+
+        session.on_disconnected(observer, None);
+        assert_eq!(session.spectating.target_of(observer), None);
+        assert_eq!(session.spectating.target_of(other), Some(0));
+
+        session.on_player_added(observer);
+        assert_eq!(session.spectating.target_of(observer), None);
     }
 
     #[test]

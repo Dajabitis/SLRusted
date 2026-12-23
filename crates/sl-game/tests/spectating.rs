@@ -574,7 +574,7 @@ fn role_changes_and_disconnects_clear_observer_and_target_links() {
             .set_target(4, role_state(role::SPECTATOR), 77, Some(true))
             .unwrap()
     );
-    assert_eq!(state.on_disconnected(5, 77), vec![4]);
+    assert_eq!(state.on_disconnected(5, Some(77)), vec![4]);
     assert_eq!(state.target_of(5), None);
     assert_eq!(state.target_of(4), Some(0));
     state.on_role_changed(4, false);
