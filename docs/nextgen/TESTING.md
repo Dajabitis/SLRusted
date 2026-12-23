@@ -66,14 +66,21 @@ Supporting files: `TestFramework.cs` (attribute, `Assert`, discovery, runner),
 `FakeDamageWorld.cs` (in-memory `IDamageWorld` with revision, generation, round
 and counter state used by the pipeline tests).
 
-Current static inventory (also checked by `validate.ps1`): **141 `[Test]` methods across 22 test-bearing files** (26 C# files in the tests project including the runner and support code). That is the Stage 1
-baseline of 72, plus 28 tests added in Stage 2, plus 41 tests added in Stage 3
-so far (runner accounting and discovery, scheduler budget/load, lifecycle,
-after-damage ingress, host post-commit E2E, and differential fixtures). All are
-public instance methods on non-abstract classes and are therefore discoverable
-by the runner; the `--list` count from a real Q-03 run must equal 141 (or the
-current `validate.ps1` count if later additions are landed) before this
-inventory is treated as executed evidence.
+Current static inventory (scan at HEAD `f0cd8f52` on 2026-12-23; also
+checked by `validate.ps1`): **159 `[Test]` methods across 26 test-bearing
+files** (30 C# files in the tests project including the runner and support
+code). The accepted Stage 3 baseline is 141 tests across 22 test-bearing files
+at `6a608dae`, the Stage 1 baseline of 72 plus 28 Stage 2 tests plus 41 Stage 3
+tests. There have been 18 additions since with no removals: 12 Stage 4
+registration/multi-plugin tests in `05d7cf6b`, one round-epoch regression in
+`91ed024b`, and five ADR-WP0-05 cancellation regressions in `3b232da1`. Only the
+141-test baseline has recorded C# execution evidence (Q-03); the 18 newer tests
+are NOT RUN. See
+[TEST-INVENTORY-REV-0602.md](reviews/TEST-INVENTORY-REV-0602.md) for the
+per-file and per-test reconciliation. All additions are public instance methods
+on non-abstract classes and pass the static discovery guard. A future `--list`
+count must equal the current static inventory (159 at the scan HEAD) before that
+run is treated as executed evidence.
 
 ## Test-support scaffold (`SLForge.Testing`)
 
@@ -245,9 +252,12 @@ dotnet run --project slforge/nextgen/SLForge.NextGen.Tests/SLForge.NextGen.Tests
 Executed: both OS runs printed `PASS` lines, a `TOTAL` summary and
 `ACCOUNTING: discovered=141 executed=141 passed=141 failed=0 skipped=0
 (accounting: OK)`; they exited `0`. The 141 count equals the `--list` output and
-the `validate.ps1` static inventory. If a future run's count is lower, or `ACCOUNTING` reports a
-mismatch or a non-zero skip, investigate static test classes, offline fixture
-discovery or the runner's discovery/execution set before calling the run passed.
+the `validate.ps1` static inventory at the Stage 3 accepted tree `6a608dae`.
+This is historical evidence for that tree, not the 159-test current tree. If a
+future run's count is lower than the current static inventory, or `ACCOUNTING`
+reports a mismatch or a non-zero skip, investigate static test classes, offline
+fixture discovery or the runner's discovery/execution set before calling the run
+passed.
 
 ### Q-04 — Rust contract and runtime tests
 
@@ -377,8 +387,10 @@ does not mark tests ignored; it is **not** a behavioural comparison.
 
 ## What is NOT covered
 
-- **Runtime execution is bounded.** The C# suite (141/141) and Rust runtime suite
-  (15/15) compiled and ran on Windows and Linux in the recorded execution.
+- **Runtime execution is bounded.** The C# suite (141/141 at the Stage 3 tree
+  `6a608dae`) and Rust runtime suite (15/15) compiled and ran on Windows and
+  Linux in the recorded execution; the 18 later C# tests in the current inventory
+  are NOT RUN.
   The native ON witness is Windows-only and witness-only; end-to-end game
   behavior, Linux Q-05, multi-plugin ON and the full workspace suite remain
   uncovered.
@@ -433,7 +445,8 @@ does not mark tests ignored; it is **not** a behavioural comparison.
 - **Host bridge tests depend on host internals.** They rely on
   `InternalsVisibleTo` for `SLForge.NextGen.Tests`, on
   `ManagedNotificationSession.Bind`, and on collectible-ALC loading of a probe
-  plugin. Q-03 proved those assumptions at runtime (141/141 tests passed). Q-05
+  plugin. Q-03 proved those assumptions at runtime (141/141 tests at
+  `6a608dae`). Q-05
   additionally used a reflection registration seam for the native witness; that
   is witness-only.
 - **Differential fixtures were executed.** 26 fixtures are on disk and the C#
