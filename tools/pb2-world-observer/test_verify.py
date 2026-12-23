@@ -51,4 +51,15 @@ class ObservationTests(unittest.TestCase):
                 with self.assertRaises(ValueError): v.validate_marker(log, RUN)
     def test_reject_unknown_registry(self):
         self.bad(sample().replace(b"room\t-123",b"player\t-123"))
+    def test_ready_registry_partition(self):
+        head="\t".join(("pb2-ready-world-v1",v.VERSION,"MapGenerated>WaitingForPlayers",RUN,v.READY[1],*MODULES,"linux"))
+        records=[head,v.COLUMNS,ROW,v.EXCLUDED,"excluded\troom\t1\tvalid_scene_not_loaded\t77","excluded\tdoor\t0\tpublic_door_prefab\t-","totals\t2\t1\t0\t0"]
+        def parse(lines):return v.read_rows(("\n".join(lines)+"\n").encode(),RUN,PROFILE,v.READY[1])
+        out=parse(records);self.assertEqual(out["loaded"]["room"],1);self.assertEqual(out["registered"]["room"],2)
+        for bad in ([*records[:-1],"totals\t3\t1\t0\t0"],[*records[:5],records[4],*records[5:]],
+                    [*records[:4],records[4].replace("\t77","\t-"),*records[5:]], [records[0].replace(">WaitingForPlayers",""),*records[1:]]):
+            with self.assertRaises(ValueError):parse(bad)
+        only=[head,v.COLUMNS,v.EXCLUDED,"excluded\troom\t0\tinvalid_scene\t-","totals\t1\t0\t0\t0"]
+        self.assertFalse(parse(only)["loaded_rooms_observed"])
+
 if __name__ == "__main__": unittest.main()

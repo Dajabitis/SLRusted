@@ -28,12 +28,13 @@ public sealed class WorldObserver : Plugin
 #endif
     private const string ApiModule = "6581733d-ea82-4e93-a4d3-9b7e9255341c";
     private bool subscribed;
+    private bool mapSeen;
     private Guid run;
     private string result = "";
     public override string Name => "PB2 generated world observer";
     public override string Description => "One passive sample of public LabAPI world registries at MapGenerated.";
     public override string Author => "SLRusted";
-    public override Version Version => new Version(1, 1, 0);
+    public override Version Version => new Version(1, 2, 0);
     public override Version RequiredApiVersion => new Version(2, 0, 0);
 
     public override void Enable()
@@ -58,81 +59,108 @@ public sealed class WorldObserver : Plugin
             Logger.Error("PB2 world capture refused: supply a new run GUID and an existing absolute local directory.");
             return;
         }
-        result = Path.Combine(output, "observed-world-" + run.ToString("D") + ".tsv");
+        result = Path.Combine(output, "ready-world-" + run.ToString("D") + ".tsv");
         if (File.Exists(result) || File.Exists(result + ".rejected"))
         {
             Logger.Error("PB2 world capture refused: result already exists.");
             return;
         }
         subscribed = true;
-        ServerEvents.MapGenerated += Capture;
+        mapSeen = false;
+        ServerEvents.MapGenerated += MarkMap;
+        ServerEvents.WaitingForPlayers += Capture;
     }
 
     public override void Disable()
     {
         if (subscribed)
-            ServerEvents.MapGenerated -= Capture;
+        {
+            ServerEvents.MapGenerated -= MarkMap;
+            ServerEvents.WaitingForPlayers -= Capture;
+        }
         subscribed = false;
     }
 
-    private void Capture(MapGeneratedEventArgs _)
+    private void MarkMap(MapGeneratedEventArgs _) { mapSeen = true; }
+
+    private void Capture()
     {
         Disable();
+        if (!mapSeen)
+        {
+            Logger.Error("PB2 world ready capture refused: WaitingForPlayers before MapGenerated; " + run.ToString("D"));
+            return;
+        }
         try
         {
             var rows = new List<string>();
             var seen = new Dictionary<string, bool>(StringComparer.Ordinal);
             var rejected = new List<string>();
-            int rooms = 0, doors = 0, lockers = 0, generators = 0, doorOrdinal = 0;
+            var excluded = new List<string>();
+            int rooms=0, doors=0, lockers=0, generators=0;
             foreach (Room item in Room.List)
             {
-                Observe(rejected, "room", rooms, () => Add(rows, seen, "room", item.Name.ToString(), item.GameObject, null));
-                rooms++;
+                int n=rooms++;
+                Observe(rejected, "room", n, () =>
+                {
+                    GameObject go=item.GameObject;
+                    if (Loaded(excluded,"room",n,go,false)) Add(rows,seen,"room",item.Name.ToString(),go,null);
+                });
             }
             if (rooms == 0) rejected.Add("room\t-\tempty_registry");
             foreach (Door item in Door.List)
             {
-                if (!item.IsPrefab)
+                int n=doors++;
+                Observe(rejected, "door", n, () =>
                 {
-                    Observe(rejected, "door", doorOrdinal, () => Add(rows, seen, "door", item.DoorName.ToString(), item.GameObject, item.Base.netIdentity));
-                    doors++;
-                }
-                doorOrdinal++;
+                    GameObject go=item.GameObject;
+                    if (Loaded(excluded,"door",n,go,item.IsPrefab)) Add(rows,seen,"door",item.DoorName.ToString(),go,item.Base.netIdentity);
+                });
             }
             foreach (Locker item in Locker.List)
             {
-                Observe(rejected, "locker", lockers, () => Add(rows, seen, "locker", item.SpawnableType.ToString(), item.Base.gameObject, item.Base.netIdentity));
-                lockers++;
+                int n=lockers++;
+                Observe(rejected, "locker", n, () =>
+                {
+                    GameObject go=item.Base.gameObject;
+                    if (Loaded(excluded,"locker",n,go,false)) Add(rows,seen,"locker",item.SpawnableType.ToString(),go,item.Base.netIdentity);
+                });
             }
             foreach (Generator item in Generator.List)
             {
-                Observe(rejected, "generator", generators, () => Add(rows, seen, "generator", "EmergencyGenerator", item.Base.gameObject, item.Base.netIdentity));
-                generators++;
+                int n=generators++;
+                Observe(rejected, "generator", n, () =>
+                {
+                    GameObject go=item.Base.gameObject;
+                    if (Loaded(excluded,"generator",n,go,false)) Add(rows,seen,"generator","EmergencyGenerator",go,item.Base.netIdentity);
+                });
             }
             if (rejected.Count != 0)
             {
                 string detail = String.Format(CultureInfo.InvariantCulture,
-                    "pb2-world-rejected-v1\t{0}\t{1}\t{2}\t{3}\nregistry\tordinal\treason\n", run.ToString("D"),
+                    "pb2-ready-world-rejected-v1\t{0}\t{1}\t{2}\t{3}\nregistry\tordinal\treason\n", run.ToString("D"),
                     typeof(WorldObserver).Module.ModuleVersionId.ToString("D"), Profile, rejected.Count);
                 WriteNew(result + ".rejected", detail + String.Join("\n", rejected) + "\n");
-                Logger.Error("PB2 public world capture rejected: " + run.ToString("D") + "; first=" + rejected[0].Replace('\t', ':') +
+                Logger.Error("PB2 ready world capture rejected: " + run.ToString("D") + "; first=" + rejected[0].Replace('\t', ':') +
                     "; count=" + rejected.Count.ToString(CultureInfo.InvariantCulture));
                 return;
             }
             rows.Sort(StringComparer.Ordinal);
             var data = new StringBuilder();
-            data.Append("pb2-public-world-v2\t").Append(GameVersion).Append("\tMapGenerated\t").Append(run.ToString("D"))
+            data.Append("pb2-ready-world-v1\t").Append(GameVersion).Append("\tMapGenerated>WaitingForPlayers\t").Append(run.ToString("D"))
                 .Append('\t').Append(typeof(WorldObserver).Module.ModuleVersionId.ToString("D")).Append('\t')
                 .Append(GameModule).Append('\t').Append(ApiModule).Append('\t').Append(VersionModule).Append('\t').Append(MirrorModule).Append('\t').Append(Profile).Append('\n');
             data.Append("kind\tunity_entity_id\ttype\tobject_name\tworld_x_f32\tworld_y_f32\tworld_z_f32\tmirror_identity\tasset_id_u32\tscene_id_u64\tnet_id_u32\n");
             foreach (string row in rows) data.Append(row).Append('\n');
+            data.Append("excluded\tkind\tregistry_ordinal\treason\tvalid_scene_handle\n");
+            foreach (string row in excluded) data.Append(row).Append('\n');
             data.AppendFormat(CultureInfo.InvariantCulture, "totals\t{0}\t{1}\t{2}\t{3}\n", rooms, doors, lockers, generators);
             WriteNew(result, data.ToString());
-            Logger.Info("PB2 public world capture complete: " + run.ToString("D"));
+            Logger.Info("PB2 ready world capture complete: " + run.ToString("D"));
         }
         catch (Exception ex)
         {
-            Logger.Error("PB2 public world capture failed: " + ex.GetType().Name);
+            Logger.Error("PB2 ready world capture failed: " + ex.GetType().Name);
         }
     }
 
@@ -161,6 +189,22 @@ public sealed class WorldObserver : Plugin
             if (rejected.Count >= 100000) throw new InvalidDataException("Too many rejected rows.");
             rejected.Add(kind + "\t" + ordinal.ToString(CultureInfo.InvariantCulture) + "\t" + error.Message);
         }
+    }
+
+    private static bool Loaded(List<string> excluded, string kind, int ordinal, GameObject go, bool publicPrefab)
+    {
+        string why, handle = "-";
+        if (publicPrefab) why = "public_door_prefab";
+        else if (go == null) why = "null_or_destroyed";
+        else if (!go.scene.IsValid()) why = "invalid_scene";
+        else if (!go.scene.isLoaded)
+        {
+            why = "valid_scene_not_loaded";
+            handle = Token(go.scene.handle.ToString(), "scene_handle");
+        }
+        else return true;
+        excluded.Add("excluded\t" + kind + "\t" + ordinal.ToString(CultureInfo.InvariantCulture) + "\t" + why + "\t" + handle);
+        return false;
     }
 
     private static void Add(List<string> rows, Dictionary<string, bool> seen, string kind, string type, GameObject go, Mirror.NetworkIdentity identity)

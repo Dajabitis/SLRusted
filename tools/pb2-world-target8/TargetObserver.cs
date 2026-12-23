@@ -28,12 +28,13 @@ public sealed class TargetObserver : Plugin
 #endif
     private const string ApiModule = "6581733d-ea82-4e93-a4d3-9b7e9255341c";
     private bool subscribed;
+    private bool mapSeen;
     private Guid run;
     private string result = "";
     public override string Name => "PB2 eight-path world observer";
     public override string Description => "Read-only observation of eight pinned ordinary authored hierarchy paths.";
     public override string Author => "SLRusted";
-    public override Version Version => new Version(1, 0, 0);
+    public override Version Version => new Version(1, 1, 0);
     public override Version RequiredApiVersion => new Version(2, 0, 0);
 
     public override void Enable()
@@ -58,26 +59,38 @@ public sealed class TargetObserver : Plugin
             Logger.Error("PB2 world capture refused: supply a new run GUID and an existing absolute local directory.");
             return;
         }
-        result = Path.Combine(output, "observed-target8-" + run.ToString("D") + ".tsv");
+        result = Path.Combine(output, "ready-target8-" + run.ToString("D") + ".tsv");
         if (File.Exists(result))
         {
             Logger.Error("PB2 world capture refused: result already exists.");
             return;
         }
         subscribed = true;
-        ServerEvents.MapGenerated += Capture;
+        mapSeen = false;
+        ServerEvents.MapGenerated += MarkMap;
+        ServerEvents.WaitingForPlayers += Capture;
     }
 
     public override void Disable()
     {
         if (subscribed)
-            ServerEvents.MapGenerated -= Capture;
+        {
+            ServerEvents.MapGenerated -= MarkMap;
+            ServerEvents.WaitingForPlayers -= Capture;
+        }
         subscribed = false;
     }
 
-    private void Capture(MapGeneratedEventArgs _)
+    private void MarkMap(MapGeneratedEventArgs _) { mapSeen = true; }
+
+    private void Capture()
     {
         Disable();
+        if (!mapSeen)
+        {
+            Logger.Error("PB2 target ready capture refused: WaitingForPlayers before MapGenerated; " + run.ToString("D"));
+            return;
+        }
         try
         {
             string plan = Environment.GetEnvironmentVariable("SLRUSTED_PB2_TARGET8_PLAN") ?? "";
@@ -95,17 +108,26 @@ public sealed class TargetObserver : Plugin
             var rows = new List<string>();
             int roomCount = Room.List.Count;
             if (roomCount == 0 || roomCount > 8192) throw new InvalidDataException("Unexpected registered room count.");
+            var roots = new List<GameObject>();
+            int destroyed=0, invalid=0, unloaded=0;
+            foreach (Room room in Room.List)
+            {
+                GameObject root=room.GameObject;
+                if (root == null) destroyed++;
+                else if (!root.scene.IsValid()) invalid++;
+                else if (!root.scene.isLoaded) unloaded++;
+                else roots.Add(root);
+            }
+            if (roots.Count + destroyed + invalid + unloaded != roomCount)
+                throw new InvalidDataException("Room registry changed during callback.");
             foreach (string line in targets)
             {
                 string[] fields = line.Split('\t');
                 if (fields.Length != 3) throw new InvalidDataException("Invalid target.");
                 string key = fields[0], wantedRoot = fields[1], subpath = fields[2];
                 int matches = 0;
-                foreach (Room room in Room.List)
+                foreach (GameObject root in roots)
                 {
-                    GameObject root = room.GameObject;
-                    if (root == null || !root.scene.IsValid() || !root.scene.isLoaded)
-                        throw new InvalidDataException("Invalid registered room instance.");
                     if (!ExactPath.MatchesRoot(root.name, wantedRoot)) continue;
                     matches++;
                     string outcome = ExactPath.Resolve(root.transform, subpath, t => t.childCount,
@@ -128,17 +150,21 @@ public sealed class TargetObserver : Plugin
                         obj.GetComponents<Interactables.Interobjects.BasicDoor>().Length,
                         obj.GetComponents<Interactables.Interobjects.PryableDoor>().Length));
                 }
-                if (matches == 0) rows.Add(key + "\t-\tno_matching_registered_room\t" + MissingValues);
+                if (matches == 0)
+                {
+                    string outcome = roots.Count == roomCount ? "no_matching_loaded_registered_room" : "no_match_in_loaded_subset";
+                    rows.Add(key + "\t-\t" + outcome + "\t" + MissingValues);
+                }
             }
             rows.Sort(StringComparer.Ordinal);
             var data = new StringBuilder();
-            data.Append("pb2-public-target8-v1\t").Append(GameVersion).Append("\tMapGenerated\t").Append(run.ToString("D"))
+            data.Append("pb2-ready-target8-v1\t").Append(GameVersion).Append("\tMapGenerated>WaitingForPlayers\t").Append(run.ToString("D"))
                 .Append('\t').Append(typeof(TargetObserver).Module.ModuleVersionId.ToString("D")).Append('\t').Append(GameModule)
                 .Append('\t').Append(ApiModule).Append('\t').Append(VersionModule).Append('\t').Append(MirrorModule)
                 .Append('\t').Append(Profile).Append('\t').Append(PlanHash).Append('\n');
             data.Append("target_reference_key\troom_entity_id\toutcome\ttarget_entity_id\tactive_in_hierarchy\tbox_colliders\tdoor_variants\temergency_generators\tnetwork_identities\tblast_doors\tbasic_doors\tpryable_doors\n");
             foreach (string row in rows) data.Append(row).Append('\n');
-            data.AppendFormat(CultureInfo.InvariantCulture,"totals\t8\t{0}\t{1}\n", roomCount, rows.Count);
+            data.AppendFormat(CultureInfo.InvariantCulture,"totals\t8\t{0}\t{1}\t{2}\t{3}\t{4}\t{5}\n", roomCount, rows.Count, roots.Count, destroyed, invalid, unloaded);
             string temp = result + "." + Guid.NewGuid().ToString("N") + ".partial";
             byte[] bytes = new UTF8Encoding(false,true).GetBytes(data.ToString());
             using (var writer = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -147,9 +173,9 @@ public sealed class TargetObserver : Plugin
                 writer.Flush(true);
             }
             File.Move(temp, result);
-            Logger.Info("PB2 exact world targets complete: " + run.ToString("D"));
+            Logger.Info("PB2 ready world targets complete: " + run.ToString("D"));
         }
-        catch (Exception ex) { Logger.Error("PB2 exact world targets failed: " + ex.GetType().Name); }
+        catch (Exception ex) { Logger.Error("PB2 ready world targets failed: " + ex.GetType().Name + (ex is InvalidDataException ? ": " + ex.Message : "")); }
     }
 
     private const string MissingValues = "-\t-\t-\t-\t-\t-\t-\t-\t-";

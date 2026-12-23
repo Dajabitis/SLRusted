@@ -32,4 +32,17 @@ class Checks(unittest.TestCase):
         v.marker(b"[INFO] "+mark+b"\n",RUN)
         for log in (mark+b"-different",mark+b"\n"+mark):
             with self.assertRaises(ValueError):v.marker(log,RUN)
+    def test_ready_subset_is_not_absence(self):
+        head="\t".join(("pb2-ready-target8-v1",v.VERSION,"MapGenerated>WaitingForPlayers",RUN,v.READY_MVID,*v.MODULES,"linux",v.PLAN))
+        rows=[x.replace("no_matching_registered_room","no_match_in_loaded_subset") for x in ROWS]
+        def parse(rows,footer):
+            return v.parse_rows(("\n".join([head,v.COLUMNS,*rows,footer])+"\n").encode(),KEYS,RUN)
+        total="totals\t8\t2\t8\t0\t0\t0\t2"
+        result=parse(rows,total);self.assertEqual(result["loaded_rooms"],0)
+        self.assertEqual(result["excluded_rooms"]["valid_scene_not_loaded"],2)
+        for badrows,badfoot in ((ROWS,total),(rows,total[:-1]+"1"),(rows,"totals\t8\t2\t8\t2\t0\t0\t0")):
+            with self.assertRaises(ValueError):parse(badrows,badfoot)
+        complete=[x.replace("no_match_in_loaded_subset","no_matching_loaded_registered_room") for x in rows]
+        self.assertEqual(parse(complete,"totals\t8\t2\t8\t2\t0\t0\t0")["loaded_rooms"],2)
+
 if __name__=="__main__": unittest.main()
