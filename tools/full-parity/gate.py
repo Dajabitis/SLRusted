@@ -179,6 +179,27 @@ def evaluate(args):
                         "native compound case membership differs or cases failed/skipped")
                 require(receipt["strict_fixtures"] is True and receipt["scope_conflicts"] == [],
                         "scope conflict, blocked case, or non-strict execution")
+                by_id = {identity(coverage.compound_key(row)): row for row in inventory}
+                observed = set()
+                raw_batches = set()
+                for batch in receipt["batches"]:
+                    ids = batch["case_ids"]
+                    require(isinstance(ids, list) and ids and len(ids) == len(set(ids)) and set(ids) <= required
+                            and not observed.intersection(ids), "duplicate, unknown or empty physical batch")
+                    cases = [by_id[i] for i in ids]
+                    same = {(r["package"], r["target"], tuple(r["target_kind"]), r.get("observed_kind")) for r in cases}
+                    require(len(same) == 1, "one physical batch claimed multiple harnesses")
+                    stdout = artifact(batch["stdout"])
+                    require(stdout.name not in raw_batches and artifact(batch["rc"]).read_text().strip() == "0",
+                            "reused physical output or nonzero exit")
+                    raw_batches.add(stdout.name)
+                    output = stdout.read_text(encoding="utf-8-sig")
+                    if cases[0].get("observed_kind") == "doc":
+                        output = output.replace("\\", "/")
+                    core.verify_run(output, artifact(batch["stderr"]).read_text(encoding="utf-8-sig"),
+                                    [r["name"] for r in cases])
+                    observed.update(ids)
+                require(observed == required, "one or more required cases have no physical batch proof")
                 report.setdefault("native_passed", {})[platform] = len(passed)
             else:
                 required = CLIENT if stage.endswith("_original_client") else LIFECYCLE
@@ -190,7 +211,8 @@ def evaluate(args):
                         "required client or lifecycle scenario missing/not passed")
             report["stages"][stage] = "PASS"
         report["full_parity"] = "PASS"
-        report["performance_parity"] = "NOT EVALUATED"; report["redistribution_authorized"] = False
+        report["performance_parity"] = "NOT EVALUATED"
+        report["redistribution_authorized"] = False
     except Blocked as err:
         report["stages"][stage] = "BLOCKED"
         report["reason"] = str(err)

@@ -11,7 +11,7 @@ gate certifies Northwood approval, performance parity, online services or redist
 
 Provide `--authority-root <independently-reviewed-root>` when available. `gate.py` invokes the
 candidate's existing `tools/private-data-admission/admit.py` on actual bytes in read-only mode.
-A previously saved “admitted” JSON is not input. Git content for candidate validation helpers
+A previously saved вЂњadmittedвЂќ JSON is not input. Git content for candidate validation helpers
 is verified before use. No CLI option trusts a new game-data authority or result manifest.
 Exit 2 = BLOCKED; exit 1 = invalid/failed check; exit 0 = independently reviewed evidence for
 every required stage matches. A complete stock installation, observed counts from one scene,
@@ -78,7 +78,8 @@ The admission fingerprint is compact canonical JSON SHA-256 over `version`, `ste
 Each `<platform>_<strict|native|lifecycle|original_client>.json` is bound to the exact
 candidate, build, data and executable, and references original hashed captures. Strict witness
 records include environment, actual code and stdout/stderr filenames. Native records include
-the unique `passed_case_ids`, transparent `policy_exclusions`, `failed`, `skipped`,
+the unique `passed_case_ids`, per-harness `batches` (nonoverlapping `case_ids` and filenames
+for physical stdout, stderr, and exit code), transparent `policy_exclusions`, `failed`, `skipped`,
 `scope_conflicts`, and `strict_fixtures`. Native membership must match the validated platform
 inventory minus only allowed exemptions. Lifecycle/client receipts record the exact scenario
 dispositions and loopback isolation; original-client receipts additionally bind client

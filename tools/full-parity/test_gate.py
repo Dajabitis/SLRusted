@@ -68,8 +68,14 @@ class GateTests(unittest.TestCase):
                 receipt.update(environment={"SLRUSTED_STRICT_FIXTURES": "1"}, exit=0,
                                stdout=stage + ".stdout", stderr=stage + ".stderr")
             elif stage.endswith("_native"):
-                receipt.update(passed_case_ids=[gate.identity(["sample"])], failed=0, skipped=0, strict_fixtures=True,
-                               scope_conflicts=[], policy_exclusions={})
+                case_ids = [gate.identity(["sample"])]
+                self.put(stage + ".stdout", b"test sample ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;\n")
+                self.put(stage + ".stderr", b"")
+                self.put(stage + ".rc", b"0")
+                batches = [{"case_ids": case_ids, "stdout": stage + ".stdout", "stderr": stage + ".stderr",
+                            "rc": stage + ".rc"}]
+                receipt.update(passed_case_ids=case_ids, failed=0, skipped=0, strict_fixtures=True,
+                               scope_conflicts=[], policy_exclusions={}, batches=batches)
             else:
                 receipt.update(loopback_only=True, original_unmodified_client=True, client_version=self.data["version"],
                                scenarios=dict.fromkeys(gate.CLIENT | gate.LIFECYCLE, "PASS"))
@@ -122,6 +128,10 @@ class GateTests(unittest.TestCase):
         self.change("windows_strict", environment={"SLRUSTED_STRICT_FIXTURES": "1"})
         self.change("windows_native", passed_case_ids=[])
         self.assertEqual(self.result()["full_parity"], "FAIL")
+
+    def test_claimed_pass_without_matching_native_stdout_fails(self):
+        self.put("windows_native.stdout", b"test other ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;\n")
+        self.assertEqual(self.result()["stages"]["windows_native"], "FAIL")
 
     def test_modified_admission_tool_is_not_executed(self):
         self.admit.write_text("raise SystemExit(17)")
