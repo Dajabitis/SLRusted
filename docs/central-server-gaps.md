@@ -64,8 +64,7 @@ Northwood контур с официальными учётными данным
 | Часть оригинала | Реализация | Проверка |
 |---|---|---|
 | `CentralServerKeyCache.MasterKey` | `schema.central_master_key_pem` (извлекается локально, не коммитится) | schema-extract |
-| `CentralServer.RefreshServerList` (`servers.php`, `;`-список, алфавитно-цифровые имена) | `sl_auth::central::fetch_server_list` / `parse_server_list` | юнит-тесты |
-| Выбор сервера: случайный из списка, `api` как запасной | `select_and_fetch_token_key` | юнит-тесты |
+| Выбор сервера: выделенный сервер 15.0 использует `api`, каталог `servers.php` читают только клиенты | `CentralConfig::dedicated` | юнит-тест |
 | `v5/publickey.php?major=14`, проверка подписи мастер-ключом, CRLF/LF-нюанс PEM | `fetch_token_key` / `parse_public_key_response` | тесты с throwaway-ключом; live-тест `--ignored` |
 | `CentralServerKeyCache.ReadCache/SaveCache` (кэш с повторной проверкой подписи) | `data/cache/central_token_key.json`, проверяется мастер-ключом при загрузке | юнит-тесты |
 | `ServerConsole.RefreshPublicKey` (цикл 6 минут) | фоновой поток `spawn_key_refresh`, backoff 30 s→6 min при ошибках, остановка по флагу shutdown | smoke |
@@ -118,9 +117,8 @@ Northwood контур с официальными учётными данным
 6. **`-cs:`/`-csd:`/`-cstest`/`testserver.txt`** — выбор сервера/домена/тестового режима из
    аргументов не перенесён (домен фиксирован `scpslgame.com`, список разрешённых доменов
    оригинала известен). Тестовый режим меняет проверку `TestSignature` токенов.
-7. **Кэш списка серверов** (`internal/CentralServers`) — у нас список не кэшируется между
-   запусками; при недоступности `servers.php` используется `api` (как в оригинале при пустом
-   кэше). Поведение при отказе совпадает, но холодный старт всегда ходит в сеть.
+7. **Кэш списка серверов** (`internal/CentralServers`) — не нужен: выделенный сервер 15.0 не
+   читает каталог, код выбора из 14.2.9 удалён.
 8. **`server_list_port_override`, `serverinfo_pastebin_id`, `forward_ports` (UPnP)** —
    ключи распознаются, но не применяются (листинг не используется; UPnP не перенесён).
 

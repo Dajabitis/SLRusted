@@ -19,7 +19,7 @@ use mirror_proto::{function_hash, message_id, pack};
 use rand::Rng;
 use sl_admin::{AdminData, AdminPaths};
 use sl_auth::auth::random_string;
-use sl_auth::central::{CentralConfig, REFRESH_INTERVAL, TokenKey, fetch_token_key};
+use sl_auth::central::{CentralConfig, TokenKey, fetch_token_key, refresh_delay};
 use sl_auth::preauth::{
     BanDetails, Decision, Preauth, PreauthConfig, Preauthenticated, ServerView,
 };
@@ -1597,7 +1597,6 @@ fn spawn_key_refresh(
     if let Err(e) = std::thread::Builder::new()
         .name("Central Server key refresh".into())
         .spawn(move || {
-            // Consecutive failures back off 30 s, 60 s, 120 s... up to REFRESH_INTERVAL.
             let mut failures: u32 = 0;
             loop {
                 let central = CentralConfig::dedicated();
@@ -1627,12 +1626,7 @@ fn spawn_key_refresh(
                         log(format!("getting the Central Server key failed: {e}"));
                     }
                 }
-                let delay = if failures == 0 {
-                    REFRESH_INTERVAL
-                } else {
-                    let backoff = Duration::from_secs(30u64 << failures.min(5));
-                    backoff.min(REFRESH_INTERVAL)
-                };
+                let delay = refresh_delay(failures);
                 // Sleep in short steps so a shutdown is noticed promptly.
                 let deadline = Instant::now() + delay;
                 while Instant::now() < deadline {

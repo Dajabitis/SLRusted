@@ -254,16 +254,20 @@ codes, force flags and `CentralAuthPreauthFlags`; key URL `v5/publickey.php?majo
 
 Differences:
 - 15.0 `CentralServer.Init` selects the fallback `api` for a dedicated server and never starts
-  the directory refresh. The key refresh now does the same (`CentralConfig::dedicated`) and no
-  longer requests `servers.php`; the discovery helpers stay in `sl-auth` unused by the binary.
-  The key is still verified against the master key. Not run against the real service.
+  the directory refresh. The key refresh does the same (`CentralConfig::dedicated`); the 14.2.9
+  discovery code is removed. The key is still verified against the master key.
 - `Version.PrivateBeta` is false for this `PublicBeta` build, so the Private Beta DLC
   ownership check in `ProcessAuthenticationResponse` is not ported (no effect here).
 - `-cs:`, `-csd:`, `-cstest` and `testserver.txt` (pinned or test Central Server) are not read.
 
-Open: real Steam sign-in through the Central Server (token issue, preauth, badge) has not been
-run and needs the owner's explicit scope. Vectors prove the encodings and checks, not
-acceptance by the real service or the original client.
+Update, 23 December 2026: with the owner's consent the server fetches the real token key from
+`api`, and the owner joins with `network.online = true` from the original client; the server logs
+carry their `@steam` user ID. After a failed key download the first retry comes after 30 s as
+intended (it was 60 s), then 60, 120, 240 and 360 s.
+
+Open: global bans, global mutes and global badges with a real affected account, sign-in with
+several players, and the public listing. Vectors prove the encodings and checks, not acceptance by
+the real service.
 
 ## Alpha 5 PB1 · Gate B native trace preparation · 17 December 2026
 

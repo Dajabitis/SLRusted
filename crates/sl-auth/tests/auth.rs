@@ -4,7 +4,7 @@
 use base64::Engine;
 use chrono::{DateTime, Duration, Utc};
 use sl_auth::auth::{AuthContext, AuthError, AuthResponse, authenticate};
-use sl_auth::central::{CentralConfig, select_and_fetch_token_key};
+use sl_auth::central::{CentralConfig, fetch_token_key};
 use sl_auth::token::{SignedToken, TokenError};
 use sl_crypto::{EcdhKeys, SigningKey};
 
@@ -467,8 +467,8 @@ fn live_central_server_token_key() {
     let master = schema["central_master_key_pem"]
         .as_str()
         .expect("master key in schema");
-    let mut config = CentralConfig::default();
-    let key = select_and_fetch_token_key(&mut config, master).expect("verified token key");
+    let config = CentralConfig::dedicated();
+    let key = fetch_token_key(&config, master).expect("verified token key");
     eprintln!(
         "central server {}, token key SHA-256: {}",
         config.server, key.sha256

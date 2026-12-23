@@ -6,11 +6,10 @@
 //! `{"key": "<PEM>", "signature": "<base64>"}`; the signature is checked against the master key
 //! embedded in the game (extracted locally by `tools/schema-extract`).
 //!
-//! A dedicated server of 15.0 uses the fallback `api` and never reads `servers.php`
-//! (`CentralServer.Init` -> `CentralServerSelector.SelectInitial(isDedicated)`; the directory
-//! refresh runs for clients only), so `CentralConfig::dedicated` is what the server uses. The
-//! signature covers the PEM with CRLF line endings; a copy with LF endings is accepted too. The
-//! `servers.php` discovery below is kept from 14.2.9 and is not used by the executable.
+//! A dedicated server of 15.0 uses the fallback `api` and never reads the server directory
+//! (`CentralServer.Init` -> `CentralServerSelector.SelectInitial(isDedicated)`), so
+//! `CentralConfig::dedicated` is the only choice. The signature covers the PEM with CRLF line
+//! endings; a copy with LF endings is accepted too.
 
 use std::{io::Read, path::Path, time::Duration};
 
@@ -20,7 +19,8 @@ use sl_crypto::PublicKey;
 
 /// How often the game refreshes the key (`Thread.Sleep(360000)`).
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(360);
-const MAX_SERVER_LIST_BYTES: usize = 16 * 1024;
+/// The first retry after a failed download; every further failure doubles it.
+const FIRST_RETRY: Duration = Duration::from_secs(30);
 /// Bound the on-disk response before parsing or allocating it.
 const MAX_TOKEN_KEY_CACHE_BYTES: u64 = 64 * 1024;
 
@@ -75,18 +75,15 @@ pub enum CentralError {
     MasterKey,
 }
 
-/// `CentralServer.CentralServerRegex`: server names are alphanumeric.
-fn valid_server_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 63 && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
-}
-
-/// Parses `servers.php` (`;`-separated names).
-pub fn parse_server_list(body: &str) -> Vec<String> {
-    body.split(';')
-        .map(str::trim)
-        .filter(|s| valid_server_name(s))
-        .map(str::to_owned)
-        .collect()
+/// How long to wait for the next download after this many failures in a row. The game waits a
+/// full interval after a failure too; a server without a key cannot let anyone in, so this
+/// one tries again sooner.
+pub fn refresh_delay(failures: u32) -> Duration {
+    match failures {
+        0 => REFRESH_INTERVAL,
+        // Capped long before the doubling could overflow.
+        _ => (FIRST_RETRY * 2u32.pow((failures - 1).min(8))).min(REFRESH_INTERVAL),
+    }
 }
 
 fn http_get(url: &str) -> Result<String, CentralError> {
@@ -97,18 +94,6 @@ fn http_get(url: &str) -> Result<String, CentralError> {
         .map_err(|e| CentralError::Http(e.to_string()))?
         .into_string()
         .map_err(|e| CentralError::Http(e.to_string()))
-}
-
-/// `RefreshServerList`: the central servers to use, from `api`.
-pub fn fetch_server_list(config: &CentralConfig) -> Result<Vec<String>, CentralError> {
-    let list = parse_server_list(&http_get(&format!(
-        "https://api.{}/servers.php",
-        config.domain
-    ))?);
-    if list.is_empty() {
-        return Err(CentralError::Response("empty server list".into()));
-    }
-    Ok(list)
 }
 
 /// The key that signs player tokens, verified against the master key.
@@ -190,62 +175,6 @@ pub fn fetch_token_key(config: &CentralConfig, master_pem: &str) -> Result<Token
     parse_public_key_response(&http_get(&config.public_key_url())?, &master)
 }
 
-/// Picks a central server like the game (random entry of `servers.php`, `api` if the list is
-/// unavailable) and downloads the token key from it.
-pub fn select_and_fetch_token_key(
-    config: &mut CentralConfig,
-    master_pem: &str,
-) -> Result<TokenKey, CentralError> {
-    config.server = select_server(fetch_server_list(config).ok().unwrap_or_default());
-    fetch_token_key(config, master_pem)
-}
-
-/// Refreshes discovery and keeps the last usable server list for a discovery outage. The
-/// cached names still resolve only in the configured domain, and every key is verified.
-pub fn select_and_fetch_cached_token_key(
-    config: &mut CentralConfig,
-    master_pem: &str,
-    cache: &Path,
-) -> Result<TokenKey, CentralError> {
-    let list = cached_server_list(fetch_server_list(config), cache);
-    config.server = select_server(list);
-    fetch_token_key(config, master_pem)
-}
-
-fn select_server(list: Vec<String>) -> String {
-    use rand::seq::IteratorRandom;
-    list.into_iter()
-        .choose(&mut rand::thread_rng())
-        .unwrap_or_else(|| "api".into())
-}
-
-fn cached_server_list(fresh: Result<Vec<String>, CentralError>, cache: &Path) -> Vec<String> {
-    if let Ok(list) = fresh
-        && list.join(";").len() <= MAX_SERVER_LIST_BYTES
-    {
-        // A single key-refresh worker owns the cache. A failed write leaves discovery usable.
-        if let Some(parent) = cache.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let temporary = cache.with_extension("tmp");
-        if std::fs::write(&temporary, list.join(";")).is_ok() {
-            let _ = std::fs::rename(temporary, cache);
-        }
-        return list;
-    }
-    let mut buffer = String::new();
-    if std::fs::File::open(cache).is_ok_and(|file| {
-        file.take(MAX_SERVER_LIST_BYTES as u64 + 1)
-            .read_to_string(&mut buffer)
-            .is_ok()
-    }) && buffer.len() <= MAX_SERVER_LIST_BYTES
-    {
-        parse_server_list(&buffer)
-    } else {
-        Vec::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,38 +207,10 @@ mod tests {
     }
 
     #[test]
-    fn discovery_uses_only_valid_cached_names_after_a_failed_refresh() {
-        let dir =
-            std::env::temp_dir().join(format!("slrusted-discovery-{}", rand::random::<u64>()));
-        let cache = dir.join("CentralServers");
-        let unavailable = || Err(CentralError::Http("test discovery unavailable".into()));
-        assert_eq!(
-            select_server(cached_server_list(unavailable(), &cache)),
-            "api"
-        );
-        let fresh = vec!["LOCAL1".to_owned()];
-        assert_eq!(cached_server_list(Ok(fresh.clone()), &cache), fresh);
-        assert_eq!(cached_server_list(unavailable(), &cache), fresh);
-        let updated = vec!["LOCAL2".to_owned()];
-        assert_eq!(cached_server_list(Ok(updated.clone()), &cache), updated);
-        assert_eq!(cached_server_list(unavailable(), &cache), updated);
-        std::fs::write(&cache, format!("in.valid;VALID;{}", "a".repeat(64))).unwrap();
-        assert_eq!(
-            select_server(cached_server_list(unavailable(), &cache)),
-            "VALID"
-        );
-        std::fs::write(&cache, "a".repeat(MAX_SERVER_LIST_BYTES + 1)).unwrap();
-        assert!(cached_server_list(unavailable(), &cache).is_empty());
-        std::fs::remove_file(cache).unwrap();
-        std::fs::remove_dir(dir).unwrap();
-    }
-
-    #[test]
-    fn server_list() {
-        assert_eq!(
-            parse_server_list("SBG1;GRA2;bad name;"),
-            vec!["SBG1", "GRA2"]
-        );
+    fn failed_downloads_are_retried_after_30_seconds_then_ever_later() {
+        let seconds: Vec<u64> = (0..7).map(|n| refresh_delay(n).as_secs()).collect();
+        assert_eq!(seconds, [360, 30, 60, 120, 240, 360, 360]);
+        assert_eq!(refresh_delay(u32::MAX), REFRESH_INTERVAL);
     }
 
     #[test]

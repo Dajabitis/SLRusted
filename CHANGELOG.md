@@ -1,5 +1,9 @@
 # Changelog
 
+## Central Server key retry · unpublished, 2026-12-23
+
+- After a failed download of the Central Server key the server tries again after 30 seconds; it waited 60. Without a cached key nobody can sign in until then. The unused 14.2.9 server directory code is removed.
+
 ## More player actions for SLForge plugins · unpublished, 2026-12-23
 
 - `Player.TryExplode`, `TryKill(reason)`, `TrySetFakeRole` / `TryResetFakeRole`, `TrySetGhost` and `IsGhost`. The game table's fingerprint changed: update the server, host and SDK together. Tried with a bot on an isolated server; not yet confirmed in the original client.
