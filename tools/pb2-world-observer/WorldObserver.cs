@@ -1,0 +1,148 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using LabApi.Events.Arguments.ServerEvents;
+using LabApi.Events.Handlers;
+using LabApi.Features.Wrappers;
+using LabApi.Loader.Features.Plugins;
+using UnityEngine;
+using Logger = LabApi.Features.Console.Logger;
+
+namespace SLRusted.Pb2Observations;
+
+public sealed class WorldObserver : Plugin
+{
+    private const string GameVersion = "15.0.0-public-beta-2-78f82a89";
+    private const string GameModule = "089a01e2-f047-4e00-bc30-fadd70a8a3f2";
+    private const string ApiModule = "6581733d-ea82-4e93-a4d3-9b7e9255341c";
+    private const string VersionModule = "92f0a68b-79b9-47b6-abec-f48465ad9158";
+    private bool subscribed;
+    private Guid run;
+    private string result = "";
+    public override string Name => "PB2 generated world observer";
+    public override string Description => "One passive sample of public LabAPI world registries at MapGenerated.";
+    public override string Author => "SLRusted";
+    public override Version Version => new Version(1, 0, 0);
+    public override Version RequiredApiVersion => new Version(2, 0, 0);
+
+    public override void Enable()
+    {
+        if (subscribed || Environment.GetEnvironmentVariable("SLRUSTED_PB2_WORLD_ENABLE") != "1")
+            return;
+        if (GameCore.Version.VersionString != GameVersion ||
+            typeof(MapGeneration.RoomIdentifier).Module.ModuleVersionId.ToString("D") != GameModule ||
+            typeof(Plugin).Module.ModuleVersionId.ToString("D") != ApiModule ||
+            typeof(GameCore.Version).Module.ModuleVersionId.ToString("D") != VersionModule)
+        {
+            Logger.Error("PB2 world capture refused: reference identity mismatch.");
+            return;
+        }
+        string output = Environment.GetEnvironmentVariable("SLRUSTED_PB2_WORLD_OUTPUT") ?? "";
+        if (!Guid.TryParseExact(Environment.GetEnvironmentVariable("SLRUSTED_PB2_WORLD_RUN"), "D", out run) ||
+            run == Guid.Empty || !Path.IsPathRooted(output) || output.StartsWith(@"\\", StringComparison.Ordinal) ||
+            output.StartsWith("//", StringComparison.Ordinal) || !Directory.Exists(output) ||
+            Path.GetFullPath(output) != output)
+        {
+            Logger.Error("PB2 world capture refused: supply a new run GUID and an existing absolute local directory.");
+            return;
+        }
+        result = Path.Combine(output, "observed-world-" + run.ToString("D") + ".tsv");
+        if (File.Exists(result))
+        {
+            Logger.Error("PB2 world capture refused: result already exists.");
+            return;
+        }
+        subscribed = true;
+        ServerEvents.MapGenerated += Capture;
+    }
+
+    public override void Disable()
+    {
+        if (subscribed)
+            ServerEvents.MapGenerated -= Capture;
+        subscribed = false;
+    }
+
+    private void Capture(MapGeneratedEventArgs _)
+    {
+        Disable();
+        try
+        {
+            var rows = new List<string>();
+            var seen = new Dictionary<string, bool>(StringComparer.Ordinal);
+            int rooms = 0, doors = 0, lockers = 0, generators = 0;
+            foreach (Room item in Room.List)
+            {
+                Add(rows, seen, "room", item.Name.ToString(), item.GameObject);
+                rooms++;
+            }
+            if (rooms == 0)
+                throw new InvalidDataException("MapGenerated returned no registered rooms.");
+            foreach (Door item in Door.List)
+            {
+                if (item.IsPrefab) continue;
+                Add(rows, seen, "door", item.DoorName.ToString(), item.GameObject);
+                doors++;
+            }
+            foreach (Locker item in Locker.List)
+            {
+                Add(rows, seen, "locker", item.SpawnableType.ToString(), item.Base.gameObject);
+                lockers++;
+            }
+            foreach (Generator item in Generator.List)
+            {
+                Add(rows, seen, "generator", "EmergencyGenerator", item.Base.gameObject);
+                generators++;
+            }
+            rows.Sort(StringComparer.Ordinal);
+            var data = new StringBuilder();
+            data.Append("pb2-public-world-v1\t").Append(GameVersion).Append("\tMapGenerated\t").Append(run.ToString("D"))
+                .Append('\t').Append(typeof(WorldObserver).Module.ModuleVersionId.ToString("D")).Append('\t')
+                .Append(GameModule).Append('\t').Append(ApiModule).Append('\t').Append(VersionModule).Append('\n');
+            data.Append("kind\tunity_entity_id\ttype\tobject_name\tworld_x_f32\tworld_y_f32\tworld_z_f32\n");
+            foreach (string row in rows) data.Append(row).Append('\n');
+            data.AppendFormat(CultureInfo.InvariantCulture, "totals\t{0}\t{1}\t{2}\t{3}\n", rooms, doors, lockers, generators);
+            string temp = result + "." + Guid.NewGuid().ToString("N") + ".partial";
+            byte[] bytes = new UTF8Encoding(false, true).GetBytes(data.ToString());
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(true);
+            }
+            File.Move(temp, result);
+            Logger.Info("PB2 public world capture complete: " + run.ToString("D"));
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("PB2 public world capture failed: " + ex.GetType().Name);
+        }
+    }
+
+    private static void Add(List<string> rows, Dictionary<string, bool> seen, string kind, string type, GameObject go)
+    {
+        if (go == null || !go.scene.IsValid() || !go.scene.isLoaded || rows.Count >= 100000)
+            throw new InvalidDataException("Unloaded or invalid generated object / row limit exceeded.");
+        string id = Token(go.GetEntityId().ToString());
+        string key = kind + "\t" + id;
+        if (seen.ContainsKey(key))
+            throw new InvalidDataException("Public registry repeated an object.");
+        seen.Add(key, true);
+        Vector3 p = go.transform.position;
+        rows.Add(key + "\t" + Token(type) + "\t" + Token(go.name) + "\t" + Bits(p.x) + "\t" + Bits(p.y) + "\t" + Bits(p.z));
+    }
+
+    private static string Token(string value)
+    {
+        if (String.IsNullOrEmpty(value) || value.Length > 1024 || value.IndexOfAny(new[] {'\t','\r','\n','\0'}) >= 0)
+            throw new InvalidDataException("Invalid world label.");
+        return value;
+    }
+
+    private static string Bits(float value)
+    {
+        if (float.IsNaN(value) || float.IsInfinity(value)) throw new InvalidDataException("Nonfinite position.");
+        return BitConverter.ToUInt32(BitConverter.GetBytes(value), 0).ToString("x8", CultureInfo.InvariantCulture);
+    }
+}
