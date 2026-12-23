@@ -292,14 +292,14 @@ fn airlock_switches_both_leaf_identities_and_parent_copies() {
         assert_eq!(doors.target_states(&world, leaves[1]), vec![!a]);
         assert_eq!(doors.target_states(&world, parent_id), vec![a, !a]);
     }
-    doors.warhead_event(&mut world, true, false, false);
+    doors.warhead_event(&mut world, true, false, false, |_| 0);
     assert_eq!(doors.target_states(&world, leaves[0]), vec![true]);
     assert_eq!(doors.target_states(&world, leaves[1]), vec![true]);
     assert_ne!(
         doors.locks(&world, leaves[0]) & sl_game::doors::lock::WARHEAD,
         0
     );
-    doors.warhead_event(&mut world, false, false, false);
+    doors.warhead_event(&mut world, false, false, false, |_| 0);
     assert_eq!(doors.target_states(&world, leaves[0]), vec![false]);
     assert_eq!(doors.target_states(&world, leaves[1]), vec![true]);
     assert_eq!(

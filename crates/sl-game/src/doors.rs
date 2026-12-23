@@ -81,7 +81,8 @@ pub mod damage_type {
     pub const PARTICLE_DISRUPTOR: u8 = 32;
 }
 
-/// `DoorEventOpenerExtension.OpenerEventType` (the warhead events are not ported yet).
+/// `DoorEventOpenerExtension.OpenerEventType` variants handled by `trigger_event`.
+/// The two warhead variants are driven separately by `warhead_event`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenerEvent {
     DeconEvac,
@@ -925,13 +926,15 @@ impl Doors {
         self.set_var(world, net_id, component, "_syncBitmask", vec![bitmask]);
     }
 
-    /// `DoorEventOpenerExtension.Trigger`: warhead events apply throughout the facility.
+    /// `DoorEventOpenerExtension.Trigger`: warhead events apply throughout the facility
+    /// except `WarheadStart`, which PB2 skips for doors in `FacilityZone.Surface`.
     pub fn warhead_event(
         &mut self,
         world: &mut World,
         start: bool,
         isolate: bool,
         lock_gates: bool,
+        zone_of: impl Fn([f32; 3]) -> i32,
     ) {
         let keys: Vec<_> = self
             .doors
@@ -946,6 +949,13 @@ impl Doors {
             if !start {
                 self.change_lock_of(world, key, lock::WARHEAD, false);
                 self.change_lock_of(world, key, lock::ISOLATION, false);
+                continue;
+            }
+            if self
+                .doors
+                .get(&key)
+                .is_some_and(|d| zone_of(d.position) == crate::zones::zone::SURFACE)
+            {
                 continue;
             }
             if isolate
@@ -3965,5 +3975,26 @@ mod tests {
         let mut trailing = NetworkWriter::new();
         trailing.write_u32(id).write_u8(0).write_u8(0);
         assert!(doors.pryable_gate(&world, trailing.as_bytes()).is_none());
+    }
+
+    /// `DoorEventOpenerExtension.Trigger`: `WarheadStart` skips doors in `FacilityZone.Surface`,
+    /// while `WarheadCancel` still clears the lock for every opener door.
+    #[test]
+    fn warhead_start_skips_surface_event_openers_only() {
+        use crate::zones::zone;
+
+        let (mut doors, mut world, id, key) = fixture();
+        doors.doors.get_mut(&key).unwrap().event_opener = true;
+
+        doors.warhead_event(&mut world, true, false, false, |_| zone::SURFACE);
+        assert_eq!(doors.target_states(&world, id), vec![false]);
+        assert_eq!(doors.locks(&world, id) & lock::WARHEAD, 0);
+
+        doors.warhead_event(&mut world, true, false, false, |_| zone::LIGHT_CONTAINMENT);
+        assert_eq!(doors.target_states(&world, id), vec![true]);
+        assert_ne!(doors.locks(&world, id) & lock::WARHEAD, 0);
+
+        doors.warhead_event(&mut world, false, false, false, |_| zone::SURFACE);
+        assert_eq!(doors.locks(&world, id) & lock::WARHEAD, 0);
     }
 }

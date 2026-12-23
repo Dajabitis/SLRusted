@@ -245,10 +245,24 @@ impl Session {
         for event in &events {
             match event {
                 Event::OpenDoors => {
-                    doors.warhead_event(world, true, config.isolate_checkpoints, config.lock_gates)
+                    let zone_of = |p| self.rooms.zone_at(p, self.physics.as_ref());
+                    doors.warhead_event(
+                        world,
+                        true,
+                        config.isolate_checkpoints,
+                        config.lock_gates,
+                        zone_of,
+                    )
                 }
                 Event::ReleaseDoors => {
-                    doors.warhead_event(world, false, config.isolate_checkpoints, config.lock_gates)
+                    let zone_of = |p| self.rooms.zone_at(p, self.physics.as_ref());
+                    doors.warhead_event(
+                        world,
+                        false,
+                        config.isolate_checkpoints,
+                        config.lock_gates,
+                        zone_of,
+                    )
                 }
                 Event::CloseBlastDoors => {
                     // `BlastDoor.ServerSetTargetState(false)`: the SyncVar drives the client
