@@ -3,6 +3,7 @@
 ## More player actions for SLForge plugins · unpublished, 2026-12-23
 
 - `Player.TryExplode`, `TryKill(reason)`, `TrySetFakeRole` / `TryResetFakeRole`, `TrySetGhost` and `IsGhost`. The game table's fingerprint changed: update the server, host and SDK together. Tried with a bot on an isolated server; not yet confirmed in the original client.
+- Plugin commands appear in the Remote Admin suggestions with their description, aliases and, for `IUsageProvider` commands, arguments. A player gets the list when the panel first opens, so a reloaded plugin's new commands show after reconnecting.
 - SLForge starts with a relative `-appdatapath`, such as `-appdatapath AppData`. It refused the path and loaded no plugins.
 - A plugin that sets a role in its own callback no longer logs `BeforeRoleChange: invalid managed response`. As before, plugins are not asked about such a change.
 

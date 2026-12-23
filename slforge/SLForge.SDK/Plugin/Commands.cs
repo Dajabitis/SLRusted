@@ -135,6 +135,8 @@ public interface IPluginCommands
     IDisposable RegisterQueued(string name, IEnumerable<string> aliases, Action<PluginCommandContext> handler, string? permission);
 }
 
+internal sealed record PluginCommandDescription(string Name, string[] Aliases, string Description, string[]? Usage);
+
 internal sealed class PluginCommandRegistry : IPluginCommands
 {
     readonly object gate = new();
@@ -147,7 +149,7 @@ internal sealed class PluginCommandRegistry : IPluginCommands
     internal PluginCommandRegistry(Func<Action, bool> enqueue) => this.enqueue = enqueue;
 
     sealed record Entry(long Claim, string Primary, string[] Names, Func<PluginCommandContext, string?> Handler, string? Permission,
-        Func<CommandSenderKind, bool>? Accepts = null);
+        Func<CommandSenderKind, bool>? Accepts = null, CommandSystem.ICommand? Command = null);
 
     static string Normalize(string name)
     {
@@ -190,7 +192,7 @@ internal sealed class PluginCommandRegistry : IPluginCommands
             {
                 context.Failed = !loaded.Command.Execute(context.Args.ToArray(), context, out var response);
                 return response;
-            }, null, builtInOnly: false, loaded.Accepts);
+            }, null, builtInOnly: false, loaded.Accepts, loaded.Command);
     }
 
     Func<PluginCommandContext, string?> QueueHandler(Action<PluginCommandContext> handler)
@@ -203,7 +205,7 @@ internal sealed class PluginCommandRegistry : IPluginCommands
 
     IDisposable RegisterCore(string name, IEnumerable<string> aliases,
         Func<PluginCommandContext, string?> handler, string? permission, bool builtInOnly,
-        Func<CommandSenderKind, bool>? accepts = null)
+        Func<CommandSenderKind, bool>? accepts = null, CommandSystem.ICommand? command = null)
     {
         ArgumentNullException.ThrowIfNull(handler);
         ArgumentNullException.ThrowIfNull(aliases);
@@ -225,7 +227,7 @@ internal sealed class PluginCommandRegistry : IPluginCommands
                 if (byName.ContainsKey(key))
                     throw new InvalidOperationException(
                         $"Command '{name}' or one of its aliases is already registered by this plugin");
-            entry = new Entry(checked(++nextClaim), primary, nameArray, handler, normalizedPermission, accepts);
+            entry = new Entry(checked(++nextClaim), primary, nameArray, handler, normalizedPermission, accepts, command);
             foreach (var key in nameArray) byName.Add(key, entry);
             ordered.Add(entry);
         }
@@ -276,6 +278,16 @@ internal sealed class PluginCommandRegistry : IPluginCommands
             for (int i = 0; i < names.Length; i++) names[i] = ordered[i].Primary;
             return names;
         }
+    }
+
+    /// <summary>What the Remote Admin suggestions show, in registration order.</summary>
+    internal PluginCommandDescription[] DescribeRemoteAdmin()
+    {
+        lock (gate)
+            return ordered.Where(entry => entry.Accepts?.Invoke(CommandSenderKind.RemoteAdmin) ?? true)
+                .Select(entry => new PluginCommandDescription(entry.Primary, entry.Names[1..],
+                    entry.Command?.Description ?? "", (entry.Command as CommandSystem.IUsageProvider)?.Usage))
+                .ToArray();
     }
 
     internal void Clear()

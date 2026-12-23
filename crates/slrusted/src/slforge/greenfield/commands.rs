@@ -1,8 +1,8 @@
 //! Unbound Greenfield Rust endpoint for the real native two-phase command path.
 //! No export, registration call site, wire layout or service slot is assigned.
 use sl_plugin_api::{
-    EventBus, PluginCommandAttempt, StickyCommandClaim, StickyCommandError, StickyCommandOffer,
-    SubscriptionId,
+    CommandListRequested, EventBus, PluginCommandAttempt, PluginCommandInfo, StickyCommandClaim,
+    StickyCommandError, StickyCommandOffer, SubscriptionId,
 };
 use slforge_host::callbacks::OwnerCallbacks;
 use std::num::NonZeroU64;
@@ -58,6 +58,65 @@ pub(super) fn subscribe_command_endpoint<T: ManagedCommandEndpoint>(
                 .map_err(|_| StickyCommandError::OwnerUnavailable)?
         }))
     })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct CommandDescription {
+    name: String,
+    aliases: Vec<String>,
+    description: String,
+    usage: Option<Vec<String>>,
+}
+
+fn parse_command_list(json: &[u8]) -> Result<Vec<PluginCommandInfo>, serde_json::Error> {
+    let list: Vec<CommandDescription> = serde_json::from_slice(json)?;
+    Ok(list
+        .into_iter()
+        .map(|command| PluginCommandInfo {
+            name: command.name,
+            aliases: command.aliases,
+            description: command.description,
+            usage: command.usage,
+        })
+        .collect())
+}
+
+const COMMAND_LIST_BYTES: usize = 1 << 20;
+
+/// Adds the plugins' commands to the Remote Admin suggestions. `describe` writes them as JSON
+/// and returns the length.
+pub(super) fn subscribe_command_list(
+    bus: &mut EventBus,
+    callbacks: &Arc<OwnerCallbacks>,
+    lifetime: Weak<()>,
+    describe: impl Fn(&mut [u8]) -> Result<usize, i32> + Send + Sync + 'static,
+) -> Result<SubscriptionId, sl_plugin_api::RegistrationExhausted> {
+    let owner = Arc::downgrade(callbacks);
+    bus.subscribe_scoped(
+        None,
+        0,
+        lifetime,
+        move |event: &mut CommandListRequested| {
+            // Plugin code can open the panel too, and the managed side is busy then.
+            let Some(callbacks) = owner.upgrade().filter(|c| c.ensure_idle().is_ok()) else {
+                return;
+            };
+            let mut output = vec![0; COMMAND_LIST_BYTES];
+            let list = match callbacks.with_call(|| describe(&mut output)) {
+                Ok(Ok(written)) => output
+                    .get(..written)
+                    .ok_or_else(|| "invalid length".to_owned())
+                    .and_then(|json| parse_command_list(json).map_err(|why| why.to_string())),
+                Ok(Err(status)) => Err(format!("status {status}")),
+                Err(why) => Err(why),
+            };
+            match list {
+                Ok(list) => event.commands.extend(list),
+                Err(why) => crate::log(format!("SLForge: no command list from the plugins: {why}")),
+            }
+        },
+    )
 }
 
 #[cfg(test)]

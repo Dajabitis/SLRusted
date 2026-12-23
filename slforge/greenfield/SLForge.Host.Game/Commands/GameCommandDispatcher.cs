@@ -54,6 +54,25 @@ internal sealed class GameCommandDispatcher(PluginManager<Plugin> plugins)
         return CommandClaimResult.Claimed;
     }
 
+    /// <summary>The Remote Admin commands of every plugin; the first loaded plugin keeps a shared name.</summary>
+    internal List<PluginCommandDescription> DescribeRemoteAdmin(Action<string, Exception> recordFailure)
+    {
+        using var active = plugins.EnterCallbacks();
+        var found = new List<(long Generation, PluginCommandDescription[] Commands)>();
+        for (int i = 0; i < active.Count; i++)
+        {
+            var candidate = active[i];
+            // Description and Usage are plugin code.
+            try { found.Add((candidate.Owner.Number, candidate.Instance.DescribeRemoteAdminCommands())); }
+            catch (Exception error) { recordFailure(candidate.Owner.Id, error); }
+        }
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        return found.OrderBy(entry => entry.Generation).SelectMany(entry => entry.Commands)
+            .Where(command => seen.Add(command.Name))
+            .Select(command => command with { Aliases = command.Aliases.Where(seen.Add).ToArray() })
+            .ToList();
+    }
+
     /// <summary>The native caller owns the permission verdict. Passing false also closes an abandoned claim.</summary>
     internal CommandExecutionResult Complete(long ticket, bool nativeAuthorized, out string? response)
     {

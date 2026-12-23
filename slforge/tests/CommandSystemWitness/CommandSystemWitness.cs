@@ -9,10 +9,11 @@ public sealed class CommandSystemWitness : Plugin
 }
 
 [CommandHandler(typeof(RemoteAdminCommandHandler))]
-public class AccountCommand : ICommand
+public class AccountCommand : ICommand, IUsageProvider
 {
     public string Command => "account";
-    public string[] Aliases => [];
+    public string[] Aliases => ["acc"];
+    public string[] Usage => ["%player%"];
     public string Description => "Shows a player's user ID";
 
     public bool Execute(ArraySegment<string> arguments, ICommandSender sender, out string response)

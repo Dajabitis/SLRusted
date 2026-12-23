@@ -116,6 +116,8 @@ public class HealCommand : ICommand
   `GameConsoleCommandHandler` the server console and `ClientCommandHandler` the player's `.command`.
 - A command without `CheckPermission` is open to everyone who can reach its handler.
 - `Player.TryGet(sender, out var player)` is the player who ran it.
+- Remote Admin suggests the command with its description. Implement `IUsageProvider` too to show the
+  arguments: `public string[] Usage => ["%player%", "amount"];`.
 - `ParentCommand` groups subcommands: call `RegisterCommand` in `LoadGeneratedCommands`, or mark the
   subcommand with `[CommandHandler(typeof(FunParentCommand))]`.
 - The command acts on the live game at once. Unlike LabAPI, `Player` is a struct, so use `TryGet`.

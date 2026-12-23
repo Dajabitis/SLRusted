@@ -660,6 +660,22 @@ pub struct WaitingForPlayersEntered {
     pub scene_id: u64,
 }
 
+/// A plugin command as the Remote Admin suggestions show it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginCommandInfo {
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub description: String,
+    /// `IUsageProvider.Usage`: one entry per argument.
+    pub usage: Option<Vec<String>>,
+}
+
+/// The server is about to send a player the Remote Admin command list; subscribers add theirs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandListRequested {
+    pub commands: Vec<PluginCommandInfo>,
+}
+
 /// A round started and its initial roles were assigned (after-only).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoundStarted {

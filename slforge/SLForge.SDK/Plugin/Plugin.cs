@@ -143,6 +143,8 @@ public abstract partial class Plugin
 
     internal string[] CommandNames => commands.PrimaryNames();
 
+    internal PluginCommandDescription[] DescribeRemoteAdminCommands() => commands.DescribeRemoteAdmin();
+
     internal void ClearCommandRegistrations() => commands.Clear();
 
     internal int ClearCustomItemRegistrations() => customItems.Clear();

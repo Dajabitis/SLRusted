@@ -2682,6 +2682,7 @@ dependencies = [
  "mirror-proto",
  "netcorehost",
  "rand 0.8.8",
+ "serde",
  "serde_json",
  "signal-hook",
  "sl-admin",

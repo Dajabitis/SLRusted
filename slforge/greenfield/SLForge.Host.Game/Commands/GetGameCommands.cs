@@ -25,6 +25,34 @@ public static unsafe partial class GameIngress
         finally { owner!.Exit(); }
     }
 
+    /// <summary>JSON array of the plugins' Remote Admin commands, for the client's suggestions.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int DescribeGameCommands(nint token, byte* output, nuint capacity, nuint* written)
+    {
+        if (written == null || output == null || capacity is 0 or > 1 << 20) return (int)CommandStatus.Invalid;
+        *written = 0;
+        try
+        {
+            if (ManagedEventOwner.EnterCommands(token, out var owner, out var commands) != GameOwnerStatus.Ok)
+                return (int)CommandStatus.Unavailable;
+            try
+            {
+                byte[] json = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                    commands!.DescribeRemoteAdmin((plugin, error) => LogError($"{plugin} command description", error)));
+                if ((nuint)json.Length > capacity) return (int)CommandStatus.ReplyTooLarge;
+                json.CopyTo(new Span<byte>(output, (int)capacity));
+                *written = (nuint)json.Length;
+                return (int)CommandStatus.Ok;
+            }
+            finally { owner!.Exit(); }
+        }
+        catch (Exception error)
+        {
+            LogError("command list", error);
+            return (int)CommandStatus.Unavailable;
+        }
+    }
+
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int QueryCommand(nint token, CommandRequest* request, CommandClaim* claim,
         byte* permission, uint capacity)

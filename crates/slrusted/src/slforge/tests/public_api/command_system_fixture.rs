@@ -12,6 +12,26 @@ fn installed_command_classes_use_the_live_game_and_reply_at_once() {
     let (mut f, _) = Harness::with_map_options(false);
     f.connect();
     f.session.set_nickname(PLAYER, "Witness".to_owned());
+    let mut list = sl_plugin_api::CommandListRequested::default();
+    f.server.plugin_events().dispatch(&mut list);
+    let info = |name: &str, aliases: &[&str], description: &str, usage: Option<Vec<String>>| {
+        sl_plugin_api::PluginCommandInfo {
+            name: name.to_owned(),
+            aliases: aliases.iter().map(|&alias| alias.to_owned()).collect(),
+            description: description.to_owned(),
+            usage,
+        }
+    };
+    let player = Some(vec!["%player%".to_owned()]);
+    list.commands.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(
+        list.commands,
+        [
+            info("account", &["acc"], "Shows a player's user ID", player),
+            info("wound", &[], "Sets the sender's health", None),
+        ],
+        "client console commands are not suggested"
+    );
     let manage = sl_admin::permissions::perm::PLAYERS_MANAGEMENT;
 
     assert_eq!(f.command(Sender::Console, "account Witness"), "none");

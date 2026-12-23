@@ -19,6 +19,14 @@ public interface ICommand
     bool Execute(ArraySegment<string> arguments, ICommandSender sender, out string response);
 }
 
+/// <summary>Optional for an <see cref="ICommand"/>: the arguments the Remote Admin suggestions show.</summary>
+public interface IUsageProvider
+{
+    /// <summary>One entry per argument. The client knows <c>%player%</c>, <c>%role%</c>, <c>%door%</c>
+    /// and <c>%item%</c> and fills in the choices.</summary>
+    string[] Usage { get; }
+}
+
 /// <summary>Who ran a command. <c>Player.TryGet(sender, out var player)</c> gives the live player.</summary>
 public interface ICommandSender
 {

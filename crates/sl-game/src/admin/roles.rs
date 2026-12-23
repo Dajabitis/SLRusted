@@ -708,7 +708,11 @@ fn set_remote_admin(ctx: &mut Ctx, conn: ConnectionId, open: bool) {
     });
     if first {
         let mut w = NetworkWriter::new();
-        ctx.handlers.remote_admin.write_command_list(&mut w);
+        let mut plugins = sl_plugin_api::CommandListRequested::default();
+        ctx.server.plugin_events().dispatch(&mut plugins);
+        ctx.handlers
+            .remote_admin
+            .write_command_list(&plugins.commands, &mut w);
         send_target_rpc(
             ctx,
             conn,

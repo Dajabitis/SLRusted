@@ -3,6 +3,7 @@
 //! follows it).
 
 use mirror_proto::NetworkWriter;
+use sl_plugin_api::PluginCommandInfo;
 
 use super::{COMMAND_DESCRIPTION_SYNC_MAX_LENGTH, Ctx, Sender};
 
@@ -150,32 +151,44 @@ impl Registry {
 
     /// `QueryProcessor.ParseCommandsToStruct` + the `TargetUpdateCommandList` payload
     /// (`CommandData[]`: command, usage, description, alias of, hidden).
-    pub fn write_command_list(&self, w: &mut NetworkWriter) {
+    /// Plugin commands follow the server's own, which win a shared name.
+    pub fn write_command_list(&self, plugins: &[PluginCommandInfo], w: &mut NetworkWriter) {
         // (command, usage, description, alias of, hidden)
         type Row<'a> = (
             &'a str,
-            Option<&'a [&'a str]>,
+            Option<Vec<&'a str>>,
             Option<String>,
             Option<&'a str>,
             bool,
         );
         let mut entries: Vec<Row> = Vec::new();
         for c in &self.commands {
-            let description = if c.description.trim().is_empty() {
-                None
-            } else if c.description.chars().count() > COMMAND_DESCRIPTION_SYNC_MAX_LENGTH {
-                let cut: String = c
-                    .description
-                    .chars()
-                    .take(COMMAND_DESCRIPTION_SYNC_MAX_LENGTH)
-                    .collect();
-                Some(cut + "...")
-            } else {
-                Some(c.description.to_owned())
-            };
-            entries.push((c.name, c.usage, description, None, c.hidden));
+            let usage = c.usage.map(<[&str]>::to_vec);
+            entries.push((
+                c.name,
+                usage,
+                synced_description(c.description),
+                None,
+                c.hidden,
+            ));
             for alias in c.aliases {
                 entries.push((alias, None, None, Some(c.name), c.hidden));
+            }
+        }
+        for c in plugins.iter().filter(|c| self.get(&c.name).is_none()) {
+            let usage = c
+                .usage
+                .as_ref()
+                .map(|usage| usage.iter().map(String::as_str).collect());
+            entries.push((
+                &c.name,
+                usage,
+                synced_description(&c.description),
+                None,
+                false,
+            ));
+            for alias in c.aliases.iter().filter(|alias| self.get(alias).is_none()) {
+                entries.push((alias, None, None, Some(&c.name), false));
             }
         }
         w.write_array_len(Some(entries.len()));
@@ -196,6 +209,20 @@ impl Registry {
             w.write_string(alias_of);
             w.write_bool(hidden);
         }
+    }
+}
+
+fn synced_description(text: &str) -> Option<String> {
+    if text.trim().is_empty() {
+        None
+    } else if text.chars().count() > COMMAND_DESCRIPTION_SYNC_MAX_LENGTH {
+        let cut: String = text
+            .chars()
+            .take(COMMAND_DESCRIPTION_SYNC_MAX_LENGTH)
+            .collect();
+        Some(cut + "...")
+    } else {
+        Some(text.to_owned())
     }
 }
 
@@ -234,9 +261,17 @@ mod tests {
         let mut r = Registry::new();
         r.register(PING);
         let mut w = NetworkWriter::new();
-        r.write_command_list(&mut w);
+        let plugin = |name: &str, aliases: &[&str]| PluginCommandInfo {
+            name: name.to_owned(),
+            aliases: aliases.iter().map(|&alias| alias.to_owned()).collect(),
+            description: "Launches.".to_owned(),
+            usage: Some(vec!["%player%".to_owned()]),
+        };
+        // The server's own `ping` and its alias keep their names.
+        let plugins = [plugin("rocket", &["p", "ro"]), plugin("ping", &["pi"])];
+        r.write_command_list(&plugins, &mut w);
         let mut expected = NetworkWriter::new();
-        expected.write_array_len(Some(2));
+        expected.write_array_len(Some(4));
         expected
             .write_string(Some("ping"))
             .write_array_len(Some(1))
@@ -249,6 +284,19 @@ mod tests {
             .write_array_len(None)
             .write_string(None)
             .write_string(Some("ping"))
+            .write_bool(false);
+        expected
+            .write_string(Some("rocket"))
+            .write_array_len(Some(1))
+            .write_string(Some("%player%"))
+            .write_string(Some("Launches."))
+            .write_string(None)
+            .write_bool(false);
+        expected
+            .write_string(Some("ro"))
+            .write_array_len(None)
+            .write_string(None)
+            .write_string(Some("rocket"))
             .write_bool(false);
         assert_eq!(w.as_bytes(), expected.as_bytes());
     }

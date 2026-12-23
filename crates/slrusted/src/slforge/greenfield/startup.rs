@@ -28,6 +28,7 @@ type Stop = unsafe extern "system" fn(isize) -> i32;
 type ChangePlugin = unsafe extern "system" fn(isize, *const u8, usize) -> i32;
 type DescribePlugins =
     unsafe extern "system" fn(isize, *const u8, usize, *mut u8, usize, *mut usize) -> i32;
+type DescribeCommands = unsafe extern "system" fn(isize, *mut u8, usize, *mut usize) -> i32;
 type CallService = unsafe extern "system" fn(isize, *mut ManagedServiceCallArgs) -> i32;
 type FlushInterest = unsafe extern "system" fn(isize) -> i32;
 type PollOwnerWork = unsafe extern "system" fn(isize, *mut i32) -> i32;
@@ -497,6 +498,33 @@ impl ManagedRuntime {
                 .map_err(|why| why.to_string())?,
             );
             self.command_endpoint = Some(endpoint);
+            let describe = *self
+                .loader
+                .get_function_with_unmanaged_callers_only::<DescribeCommands>(
+                    name,
+                    pdcstr!("DescribeGameCommands"),
+                )
+                .map_err(|why| format!("DescribeGameCommands: {why}"))?;
+            self.routes.push(
+                super::commands::subscribe_command_list(
+                    bus,
+                    self.callbacks.view(),
+                    scope.clone(),
+                    move |output| {
+                        let mut written = 0;
+                        // SAFETY: the live scope keeps this owner started; the buffer outlives the call.
+                        let status = unsafe {
+                            describe(id, output.as_mut_ptr(), output.len(), &mut written)
+                        };
+                        if status == 0 {
+                            Ok(written)
+                        } else {
+                            Err(status)
+                        }
+                    },
+                )
+                .map_err(|why| why.to_string())?,
+            );
         }
         // The exact managed owner has started and acknowledged its cost sink. Only a
         // positive proof that its roster is empty AND sealed can omit the managed route.
@@ -1010,7 +1038,8 @@ impl ManagedRuntime {
             self.routes.push(route);
         }
         if full_routes && !self.sealed_empty_roster {
-            let count = self.routes.len() - usize::from(self.command_endpoint.is_some());
+            // Commands take two routes that are not events: the calls and the list.
+            let count = self.routes.len() - 2 * usize::from(self.command_endpoint.is_some());
             if count != 82 {
                 return Err(format!(
                     "expected 82 Greenfield event routes, registered {count}"
