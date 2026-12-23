@@ -127,7 +127,8 @@ public sealed class PostDispatchDepthTests
 
         Assert.True(outcome.IsSuccess, "the action commits before the handler recurses");
         Assert.True(outcome.Value!.Committed, "the commit stands");
-        Assert.Equal(1, postCalls, "the top-level post handler ran once");
+        Assert.Equal(EventBus.MaxDispatchDepth, postCalls,
+            "the handler recurses at every admitted depth (1..32); the depth-33 dispatch is refused");
         Assert.NotNull(deepest, "the handler reached the depth-33 boundary");
         Assert.True(deepest!.DepthExceeded, "the manually nested depth-33 dispatch is refused");
         Assert.False(outcome.Value.PostDispatchTruncated,

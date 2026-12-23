@@ -65,7 +65,7 @@ public sealed class HostAfterDamageE2ETests
         double preSeed = -1d;
         EntityId preVictim = default;
         EntityId preAttacker = default;
-        host.NextGenBeforeDamage!.Register(owner, (_, args) =>
+        host.NextGenBeforeDamage!.Register(owner, args =>
         {
             preDamageId = args.DamageId;
             preSeed = args.Amount;
@@ -76,13 +76,13 @@ public sealed class HostAfterDamageE2ETests
 
         int postCalls = 0;
         AfterDamageArgs? post = null;
-        host.NextGenBeforeDamage.Bus.SubscribeAfterDamage(owner, (_, args) =>
+        host.NextGenBeforeDamage!.Bus.SubscribeAfterDamage(owner, args =>
         {
             postCalls++;
             post = args;
         }, 0, "post");
 
-        using var session = new NativeSession(host);
+        using var session = new NativeSession(host, expectedActivePlugins: 1);
         var input = new BeforeDamageInputV2
         {
             VictimIncarnation = VictimIncarnation,
@@ -144,16 +144,16 @@ public sealed class HostAfterDamageE2ETests
         Assert.NotNull(post, "a post handler observed the committed snapshot");
         Assert.Equal(DamageIdText, post!.DamageId, "pre and post correlate on the same native admission id");
         Assert.Equal(HostCombatantIdentity.FromHost(VictimConnection, VictimPlayerId, VictimNetId, VictimIncarnation),
-            post.Victim, "the post victim identity is mapped from the same durable fields");
+            post!.Victim, "the post victim identity is mapped from the same durable fields");
         Assert.Equal(HostCombatantIdentity.FromHost(AttackerConnection, AttackerPlayerId, AttackerNetId, AttackerIncarnation),
-            post.Attacker, "the post attacker identity is mapped from the same durable fields");
-        Assert.Equal(preVictim, post.Victim, "the post victim is the same identity the pre handler saw");
-        Assert.Equal(preAttacker, post.Attacker, "the post attacker is the same identity the pre handler saw");
-        Assert.Equal(SeedDamage, post.OriginalAmount, "the original amount is the native pre-adjust seed");
-        Assert.Equal(LegacyDamage, post.AppliedAmount, "the applied amount is the native committed result, not recomputed");
-        Assert.Equal("Firearm", post.DamageType, "the kind tag is carried as the documented damage type");
-        Assert.Equal(VictimRevision, post.VictimRevision, "the post-commit revision is carried");
-        Assert.False(post.Killed, "the native killed flag is carried; no fake kill was added");
+            post!.Attacker, "the post attacker identity is mapped from the same durable fields");
+        Assert.Equal(preVictim, post!.Victim, "the post victim is the same identity the pre handler saw");
+        Assert.Equal(preAttacker, post!.Attacker, "the post attacker is the same identity the pre handler saw");
+        Assert.Equal(SeedDamage, post!.OriginalAmount, "the original amount is the native pre-adjust seed");
+        Assert.Equal(LegacyDamage, post!.AppliedAmount, "the applied amount is the native committed result, not recomputed");
+        Assert.Equal("Firearm", post!.DamageType, "the kind tag is carried as the documented damage type");
+        Assert.Equal(VictimRevision, post!.VictimRevision, "the post-commit revision is carried");
+        Assert.False(post!.Killed, "the native killed flag is carried; no fake kill was added");
     }
 
     [Test("HostE2E_PreVeto_NoNativeCommit_NoAfterDamageSynthesized")]
@@ -165,14 +165,14 @@ public sealed class HostAfterDamageE2ETests
         var owner = new EventOwner("host-e2e", 1);
         int postCalls = 0;
         string? seenId = null;
-        host.NextGenBeforeDamage!.Register(owner, (_, args) =>
+        host.NextGenBeforeDamage!.Register(owner, args =>
         {
             seenId = args.DamageId;
             args.Cancel("host-e2e-veto");
         }, 0, "veto");
-        host.NextGenBeforeDamage.Bus.SubscribeAfterDamage(owner, (_, _) => postCalls++, 0, "post");
+        host.NextGenBeforeDamage!.Bus.SubscribeAfterDamage(owner, _ => postCalls++, 0, "post");
 
-        using var session = new NativeSession(host);
+        using var session = new NativeSession(host, expectedActivePlugins: 1);
         var input = PreInput();
         var proposal = new BeforeDamageProposal { Damage = SeedDamage, Cancelled = 0 };
         int preStatus = session.BeforeWithId(input, ref proposal);
@@ -198,10 +198,10 @@ public sealed class HostAfterDamageE2ETests
         host.Plugins.Load("legacy-probe", E2EProbeSource(typeof(LegacyDamageProbe)));
         var owner = new EventOwner("host-e2e", 1);
         int postCalls = 0;
-        host.NextGenBeforeDamage!.Register(owner, (_, args) => args.Amount = NextGenDamage, 0, "pre");
-        host.NextGenBeforeDamage.Bus.SubscribeAfterDamage(owner, (_, _) => postCalls++, 0, "post");
+        host.NextGenBeforeDamage!.Register(owner, args => args.Amount = NextGenDamage, 0, "pre");
+        host.NextGenBeforeDamage!.Bus.SubscribeAfterDamage(owner, _ => postCalls++, 0, "post");
 
-        using var session = new NativeSession(host);
+        using var session = new NativeSession(host, expectedActivePlugins: 1);
         var input = PreInput();
         var proposal = new BeforeDamageProposal { Damage = SeedDamage, Cancelled = 0 };
         int preStatus = session.BeforeWithId(input, ref proposal);
@@ -222,14 +222,14 @@ public sealed class HostAfterDamageE2ETests
         var owner = new EventOwner("host-e2e", 1);
         int postCalls = 0;
         AfterDamageArgs? post = null;
-        host.NextGenBeforeDamage!.Register(owner, (_, args) => args.Amount = NextGenDamage, 0, "pre");
-        host.NextGenBeforeDamage.Bus.SubscribeAfterDamage(owner, (_, args) =>
+        host.NextGenBeforeDamage!.Register(owner, args => args.Amount = NextGenDamage, 0, "pre");
+        host.NextGenBeforeDamage!.Bus.SubscribeAfterDamage(owner, args =>
         {
             postCalls++;
             post = args;
         }, 0, "post");
 
-        using var session = new NativeSession(host);
+        using var session = new NativeSession(host, expectedActivePlugins: 1);
         var input = PreInput();
         var proposal = new BeforeDamageProposal { Damage = SeedDamage, Cancelled = 0 };
         Assert.Equal((int)DecisionStatus.Ok, session.BeforeWithId(input, ref proposal), "pre proposal accepted");
@@ -244,7 +244,7 @@ public sealed class HostAfterDamageE2ETests
         Assert.Equal(1, postCalls, "the duplicate damage id is delivered to post handlers only once");
         Assert.NotNull(post, "the first snapshot was observed");
         Assert.Equal(DamageIdText, post!.DamageId, "the delivered snapshot is for the native admission id");
-        Assert.Equal(LegacyDamage, post.AppliedAmount, "the delivered snapshot is the committed amount");
+        Assert.Equal(LegacyDamage, post!.AppliedAmount, "the delivered snapshot is the committed amount");
     }
 
     [Test("HostE2E_PostHandlerFault_CommitStaysOk_LaterPostHandlerRuns")]
@@ -252,19 +252,20 @@ public sealed class HostAfterDamageE2ETests
     {
         GameHost host = GameHost.ForTests(
             GameRouteOptions.BeforeDamage | GameRouteOptions.AfterDamage, activateNextGen: true);
+        host.Plugins.Load("legacy-probe", E2EProbeSource(typeof(LegacyDamageProbe)));
         var owner = new EventOwner("host-e2e", 1);
         int observerCalls = 0;
         AfterDamageArgs? observed = null;
-        host.NextGenBeforeDamage!.Register(owner, (_, _) => { }, 0, "pre");
-        host.NextGenBeforeDamage.Bus.SubscribeAfterDamage(owner, (_, _) =>
+        host.NextGenBeforeDamage!.Register(owner, _ => { }, 0, "pre");
+        host.NextGenBeforeDamage!.Bus.SubscribeAfterDamage(owner, _ =>
             throw new InvalidOperationException("post handler fault"), 0, "throwing-post");
-        host.NextGenBeforeDamage.Bus.SubscribeAfterDamage(owner, (_, args) =>
+        host.NextGenBeforeDamage!.Bus.SubscribeAfterDamage(owner, args =>
         {
             observerCalls++;
             observed = args;
         }, 10, "observer");
 
-        using var session = new NativeSession(host);
+        using var session = new NativeSession(host, expectedActivePlugins: 1);
         var input = PreInput();
         var proposal = new BeforeDamageProposal { Damage = SeedDamage, Cancelled = 0 };
         Assert.Equal((int)DecisionStatus.Ok, session.BeforeWithId(input, ref proposal), "pre proposal accepted");
@@ -277,7 +278,7 @@ public sealed class HostAfterDamageE2ETests
         Assert.Equal(1, observerCalls, "the remaining post handler still runs after the fault");
         Assert.NotNull(observed, "the observer captured the committed snapshot");
         Assert.Equal(DamageIdText, observed!.DamageId, "the isolated handler still received the correct native id");
-        Assert.Equal(LegacyDamage, observed.AppliedAmount, "the isolated handler still received the committed amount");
+        Assert.Equal(LegacyDamage, observed!.AppliedAmount, "the isolated handler still received the committed amount");
     }
 
     [Test("HostE2E_AfterDamageRouteOff_NoDispatcher_AndLegacyPreStillAppliesSeed")]
@@ -288,7 +289,7 @@ public sealed class HostAfterDamageE2ETests
         Assert.Null(host.NextGenAfterDamage, "no post dispatcher exists without activation");
         host.Plugins.Load("legacy-probe", E2EProbeSource(typeof(LegacyDamageProbe)));
 
-        using var session = new NativeSession(host);
+        using var session = new NativeSession(host, expectedActivePlugins: 1);
         var input = PreInput();
         var proposal = new BeforeDamageProposal { Damage = SeedDamage, Cancelled = 0 };
         int preStatus = session.BeforeWithId(input, ref proposal);
@@ -310,7 +311,8 @@ public sealed class HostAfterDamageE2ETests
         GameHost postOnly = GameHost.ForTests(GameRouteOptions.AfterDamage, activateNextGen: false);
         Assert.Null(postOnly.NextGenBeforeDamage, "the post route alone does not activate the pre bridge");
         Assert.Null(postOnly.NextGenAfterDamage, "an inactive pre path never enables the post dispatcher");
-        Assert.False(postOnly.Notifications.AfterDamage(in UnsafePostWire()),
+        AfterDamagePostV1 postOnlyWire = UnsafePostWire();
+        Assert.False(postOnly.Notifications.AfterDamage(in postOnlyWire),
             "the managed post callback cannot dispatch when no dispatcher exists");
 
         GameHost bothRoutesOff = GameHost.ForTests(
@@ -318,7 +320,8 @@ public sealed class HostAfterDamageE2ETests
         Assert.Null(bothRoutesOff.NextGenBeforeDamage,
             "OFF keeps the legacy path even when both route bits are captured");
         Assert.Null(bothRoutesOff.NextGenAfterDamage, "OFF advertises/activates no NextGen post route");
-        Assert.False(bothRoutesOff.Notifications.AfterDamage(in UnsafePostWire()),
+        AfterDamagePostV1 bothOffWire = UnsafePostWire();
+        Assert.False(bothRoutesOff.Notifications.AfterDamage(in bothOffWire),
             "OFF never creates the post dispatcher");
 
         GameHost preOnly = GameHost.ForTests(GameRouteOptions.BeforeDamage, activateNextGen: true);
@@ -339,8 +342,9 @@ public sealed class HostAfterDamageE2ETests
             "the seam builds the dispatcher from activation plus the AfterDamage route bit alone");
         var owner = new EventOwner("host-e2e", 1);
         int calls = 0;
-        afterOnlyActivated.NextGenBeforeDamage!.Bus.SubscribeAfterDamage(owner, (_, _) => calls++, 0, "post");
-        Assert.True(afterOnlyActivated.Notifications.AfterDamage(in UnsafePostWire()),
+        afterOnlyActivated.NextGenBeforeDamage!.Bus.SubscribeAfterDamage(owner, _ => calls++, 0, "post");
+        AfterDamagePostV1 afterOnlyWire = UnsafePostWire();
+        Assert.True(afterOnlyActivated.Notifications.AfterDamage(in afterOnlyWire),
             "the managed post callback dispatches when the seam built the dispatcher");
         Assert.Equal(1, calls, "the dispatcher built from the AfterDamage route alone delivers a post");
     }
@@ -438,7 +442,7 @@ public sealed class HostAfterDamageE2ETests
         private bool started;
         private bool disposed;
 
-        public NativeSession(GameHost host)
+        public NativeSession(GameHost host, int expectedActivePlugins)
         {
             token = (nint)Interlocked.Increment(ref nextToken);
             var costs = new NativePluginCost();
@@ -452,8 +456,12 @@ public sealed class HostAfterDamageE2ETests
                         throw new InvalidOperationException("the test native cost sink was not bound: " + bound);
                     ManagedEventOwner owner = ManagedEventOwner.BeginStart(token, host, costs);
                     begun = true;
+                    // CompleteStart returns the live roster count by contract: each E2E test
+                    // seeds one real legacy probe, so the startup handshake must report it.
                     int active = owner.CompleteStart();
-                    if (active != 0) throw new InvalidOperationException("unexpected active plugins during test startup");
+                    if (active != expectedActivePlugins)
+                        throw new InvalidOperationException(
+                            $"unexpected active plugin count during test startup: {active}, expected {expectedActivePlugins}");
                     started = true;
                 }
             }
@@ -467,13 +475,19 @@ public sealed class HostAfterDamageE2ETests
         public unsafe int BeforeWithId(BeforeDamageInputV2 input, ref BeforeDamageProposal proposal)
         {
             BeforeDamageInputV2 copy = input;
-            return GameIngress.BeforeDamageWithId(token, &copy, &proposal);
+            BeforeDamageProposal result = proposal;
+            delegate* unmanaged[Cdecl]<nint, BeforeDamageInputV2*, BeforeDamageProposal*, int> ingress =
+                &GameIngress.BeforeDamageWithId;
+            int status = ingress(token, &copy, &result);
+            proposal = result;
+            return status;
         }
 
         public unsafe int After(AfterDamagePostV1 post)
         {
             AfterDamagePostV1 copy = post;
-            return GameIngress.AfterDamage(token, &copy);
+            delegate* unmanaged[Cdecl]<nint, AfterDamagePostV1*, int> ingress = &GameIngress.AfterDamage;
+            return ingress(token, &copy);
         }
 
         public void Dispose()

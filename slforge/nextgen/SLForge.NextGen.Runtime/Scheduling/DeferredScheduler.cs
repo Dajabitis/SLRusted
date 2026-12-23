@@ -492,11 +492,11 @@ public sealed class DeferredScheduler : IDisposable
                                 // Repeating work stays pending; re-arm relative to
                                 // the tick observed now so a large clock jump does
                                 // not produce a catch-up burst.
-                                var nextDue = checked(_clock.Tick + entry.PeriodTicks);
-                                entry.DueTick = nextDue;
-                                handle.AdvanceDueTick(nextDue);
+                                var rearmedDue = checked(_clock.Tick + entry.PeriodTicks);
+                                entry.DueTick = rearmedDue;
+                                handle.AdvanceDueTick(rearmedDue);
                                 _open.Add(handle);
-                                _queue.Enqueue(entry, (nextDue, entry.Sequence));
+                                _queue.Enqueue(entry, (rearmedDue, entry.Sequence));
                             }
                             else
                             {

@@ -2,6 +2,7 @@ using System.Runtime.Loader;
 using SLForge.Greenfield.Wire;
 using SLForge.Host.Game;
 using SLForge.Host.Loader;
+using SLForge.NextGen.Contracts;
 using SLForge.NextGen.Runtime.Events;
 using SLForge.NextGen.Runtime.Hosting;
 using SLForge.SDK.Events;
@@ -69,7 +70,7 @@ public sealed class HostBridgeTests
         double seedSeenByHandler = -1d;
         host.NextGenBeforeDamage.Register(
             owner,
-            (_, args) =>
+            args =>
             {
                 handlerCalls++;
                 seedSeenByHandler = args.Amount;
@@ -83,7 +84,7 @@ public sealed class HostBridgeTests
         Assert.True(host.NextGenBeforeDamage.HandlerInventory.Any(entry =>
                 entry.Kind == BeforeDamageHandlerKind.LegacyCompatibility && entry.Name == "legacy-compat"),
             "the legacy-compat row is visible in the startup inventory");
-        host.NextGenBeforeDamage.Bus.SubscribeAfterDamage(owner, (_, _) => afterCalls++, 0, "observe");
+        host.NextGenBeforeDamage.Bus.SubscribeAfterDamage(owner, _ => afterCalls++, 0, "observe");
 
         BeforeDamageInput input = NewInput();
         (double damage, bool cancelled) = host.Notifications.BeforeDamage(input, SeedDamage, false);
@@ -103,7 +104,7 @@ public sealed class HostBridgeTests
         GameHost host = NewHost(out _);
         host.Plugins.Load("legacy-veto-observer", ProbeSource(typeof(LegacyVetoObserverProbe)));
         var owner = new EventOwner("nextgen-probe", 1);
-        host.NextGenBeforeDamage!.Register(owner, (_, args) => args.Cancel("nextgen-veto"), 0, "veto");
+        host.NextGenBeforeDamage!.Register(owner, args => args.Cancel("nextgen-veto"), 0, "veto");
 
         BeforeDamageInput input = NewInput();
         (double damage, bool cancelled) = host.Notifications.BeforeDamage(input, SeedDamage, false);
@@ -120,7 +121,7 @@ public sealed class HostBridgeTests
         GameHost host = NewHost(out List<(string Id, string Operation, Exception Error)> failures);
         host.Plugins.Load("legacy-probe", ProbeSource(typeof(LegacyDamageProbe)));
         host.NextGenBeforeDamage!.Register(
-            new EventOwner("nextgen-probe", 1), (_, args) => args.Amount = double.NaN, 0, "poison");
+            new EventOwner("nextgen-probe", 1), args => args.Amount = double.NaN, 0, "poison");
         BeforeDamageInput input = NewInput();
 
         // The bridge reports the invalid proposal as a typed failure. The host
@@ -131,7 +132,7 @@ public sealed class HostBridgeTests
         Assert.Equal(LegacyDamage, damage,
             "the invalid NextGen amount is discarded and the legacy subscriber still runs");
         Assert.False(cancelled, "a failed proposal cannot invent a veto");
-        Assert.True(failures.Exists(f => f.Operation == "nextgen-before-damage"),
+        Assert.True(failures.Exists(f => f.Id == "nextgen-before-damage" && f.Operation == "before_damage"),
             "the failed proposal is reported through the host failure callback; no exception escapes the ingress");
         Assert.True(failures.Exists(f => f.Error.Message.Contains("NaN", StringComparison.Ordinal)
                 || f.Error.Message.Contains("ValidationFailed", StringComparison.Ordinal)
@@ -159,7 +160,7 @@ public sealed class HostBridgeTests
 
         bool handlerSawCancelled = false;
         host.NextGenBeforeDamage!.Register(
-            new EventOwner("nextgen-probe", 1), (_, args) => handlerSawCancelled = args.IsCancelled, 0, "observer");
+            new EventOwner("nextgen-probe", 1), args => handlerSawCancelled = args.IsCancelled, 0, "observer");
         (double observedDamage, bool observedCancelled) = host.Notifications.BeforeDamage(input, SeedDamage, true);
 
         Assert.True(handlerSawCancelled, "a NextGen handler sees that the native seed was already cancelled");
@@ -185,7 +186,7 @@ public sealed class HostBridgeTests
         GameHost host = NewHost(out _);
         EntityId? seenVictim = null;
         EntityId? seenAttacker = null;
-        host.NextGenBeforeDamage!.Register(new EventOwner("nextgen-probe", 1), (_, args) =>
+        host.NextGenBeforeDamage!.Register(new EventOwner("nextgen-probe", 1), args =>
         {
             seenVictim = args.Victim;
             seenAttacker = args.Attacker;
@@ -198,8 +199,8 @@ public sealed class HostBridgeTests
         input.HasAttacker = 0;
         host.Notifications.BeforeDamage(input, SeedDamage, false);
 
-        Assert.NotNull(seenVictim, "the handler observed the victim identity");
-        Assert.NotNull(seenAttacker, "the handler observed the attacker identity");
+        Assert.True(seenVictim.HasValue, "the handler observed the victim identity");
+        Assert.True(seenAttacker.HasValue, "the handler observed the attacker identity");
         Assert.Equal(durableA, seenVictim!.Value.Value,
             "the ingress maps durable victim fields, not the ephemeral connection id");
         Assert.Equal(EntityId.None.Value, seenAttacker!.Value.Value,

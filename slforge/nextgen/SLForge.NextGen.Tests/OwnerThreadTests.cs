@@ -45,15 +45,30 @@ public sealed class OwnerThreadTests
     {
         var guard = OwnerThreadGuard.Capture("assert-test");
         var ownerId = guard.OwnerThreadId;
+        var expectedWasCurrentOnForeignThread = true;
 
         var exception = Assert.Throws<OwnerThreadViolationException>(
-            () => Task.Run(() => guard.Assert("damage.apply")).GetAwaiter().GetResult(),
+            () => Task.Run(() =>
+            {
+                try
+                {
+                    guard.Assert("damage.apply");
+                }
+                catch (OwnerThreadViolationException caught)
+                {
+                    // IsCurrentThread is evaluated against the thread reading it, so
+                    // the foreign caller must observe this before the owner catches.
+                    expectedWasCurrentOnForeignThread = caught.Expected.IsCurrentThread;
+                    throw;
+                }
+            }).GetAwaiter().GetResult(),
             "Assert on a foreign thread throws a typed violation");
 
         Assert.Equal("damage.apply", exception.Operation, "violation names the guarded operation");
         Assert.Equal(ownerId, exception.Expected.ThreadId, "violation records the expected owner thread");
         Assert.NotEqual(ownerId, exception.ActualThreadId, "violation records the foreign caller thread");
-        Assert.False(exception.Expected.IsCurrentThread, "the exception's expectation is not the current thread");
+        Assert.False(expectedWasCurrentOnForeignThread,
+            "the exception's expectation is not the foreign caller's current thread");
     }
 
     [Test("AC-PRE-01 OwnerThread_TryRunDoesNotExecuteOffOwnerThread")]

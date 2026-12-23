@@ -374,7 +374,7 @@ impl EventBus {
             let sequence = entry.sequence;
             let handler_name = entry.name.clone();
 
-            let staged = baseline.clone();
+            let mut staged = baseline.clone();
             let was_cancelled = baseline.is_cancelled();
             let outcome = match &mut entry.handler {
                 Handler::Before(callback) => match catch_unwind(AssertUnwindSafe(|| callback(&mut staged))) {

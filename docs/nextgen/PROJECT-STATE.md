@@ -1,10 +1,10 @@
 # SLForge NextGen — Project State
 
-**Observed at:** 2026-12-23 (Europe/Moscow), Stage 3 final static tree
+**Observed at:** 2026-12-23 (Europe/Moscow), after Stage 3 execution and bounded acceptance
 **Source commit:** `21c7007893e9b33ed832d0405c1264f962757b06` (`integration/15.0-pb2`, clean at worktree creation)
 **Worktree / branch:** `D:\SLRusted-Coordination\SLForge-NextGen` / `feature/slforge-nextgen`
 **Control points:** Stage 1 `f826636f` / tag `stage1-checkpoint-f826636f`; Stage 2 `74de9019` / tag `stage2-checkpoint-74de9019` (both intact)
-**Status:** STAGE 3 IMPLEMENTED AND STATICALLY VERIFIED — **RUNTIME ACCEPTANCE PENDING / NOT ACCEPTED**. Builds and tests have never been run.
+**Status:** STAGE 3 **ACCEPTED — bounded Q-01..Q-05 scope** (Windows + Linux for Q-02..Q-04; Windows-only witness-only Q-05). Production activation, Linux Q-05, multi-plugin ON, game-client launch, full workspace suite and Benchmark are NOT RUN / not accepted.
 
 ## Scope of the completed vertical slice
 
@@ -37,13 +37,13 @@ Plugins execute on the owner thread inside the same CoreCLR process as the host,
 - Contract validator: **336 checks, 0 failures, 0 warnings**.
 - Strict generated C#↔Rust identity gate: **PASS**, **16/16** negative drift mutations rejected; generator `--check` current. The frozen SDK EventKind 1..77 snapshot is preserved and only the D-017 `AfterDamage = 78` additive member is allowed.
 - `validate.ps1`: **29 passed, 0 warnings, 0 failed**; **141 C# tests in 22 test-bearing files** (26 C# files total); discovery guard scan and self-test PASS; 26 fixtures; 15 Rust runtime tests.
-- Independent Stage 3 review: **IMPLEMENTED + STATIC VERIFIED**; no open HIGH/CRITICAL and no open Stage 3 code/test defects; remaining items are non-blocking harness gaps. See `reviews/INDEPENDENT-REVIEW.md` §8 and `ACCEPTANCE.md`.
-- Stage 3 host E2E tests use the real unmanaged v2 pre and post ingress with an explicitly simulated native commit boundary. They are not native game-state evidence; no native ON scenario exists.
-- **Q-02** (solution/Host.Game build), **Q-03** (141 C# tests), **Q-04** (15 Rust tests plus focused native AfterDamage checks), **Q-05** (native ON host witness; unavailable) and **Q-06** (final acceptance) remain **PENDING / NOT RUN**. Files are compile-unverified.
-- `SLForge.NextGen.sln` has four projects (Contracts, Runtime, Tests, Testing). Tests references `Host.Game`, so Q-02 transitively builds Host.Game → Host.Loader/Host.Packages/SDK and may require an offline restore.
+- Independent Stage 3 review: **IMPLEMENTED + STATIC VERIFIED** and later **Q-06 PASS for bounded scope**; no open HIGH/CRITICAL and no open Stage 3 code/test defects; remaining items are documented limits. See `reviews/INDEPENDENT-REVIEW.md` §8 and `ACCEPTANCE.md`.
+- Stage 3 host E2E tests use the real unmanaged v2 pre and post ingress with an explicitly simulated native commit boundary. They are not native game-state evidence. **Q-05** separately observed one native commit with a witness-only handler registration (health 100→95; pre 10→8; legacy 8→5; one correlated post).
+- **Q-02** PASS on Windows + Linux (0 warnings / 0 errors); **Q-03** PASS 141/141 with accounting OK; **Q-04** PASS 15 runtime tests + focused native checks on both OSes; **Q-05** PASS witness-only on Windows; **Q-06** PASS bounded. Evidence is in `D:\SLRusted-Coordination\SLForge-Acceptance-2026-12-23\stage3-windows\`.
+- `SLForge.NextGen.sln` has four projects (Contracts, Runtime, Tests, Testing). Tests references `Host.Game`, so Q-02 transitively builds Host.Game → Host.Loader/Host.Packages/SDK; the restore/build was verified in both OSes.
 
 See `AGENT-STATUS.md`, `PROGRESS.md`, `DECISIONS.md`, `HOST-INTEGRATION.md`, `STATE-OWNERSHIP.md`, `TESTING.md`, `BUILD-QUEUE.md`, `BUILD-SEQUENCE.md`, `ACCEPTANCE.md` and `reviews/INDEPENDENT-REVIEW.md`.
 
 ## Deliberate boundary of this increment
 
-This is an implementation and static-audit milestone, not a runtime acceptance. No cargo/dotnet build, test run, game launch or server start has occurred. No push, merge or release has occurred, and Sem's working tree remains untouched. Live acceptance requires Q-02..Q-04 output, a commissioned native ON witness if the unmanaged end-to-end claim is to be accepted, and final reviewer sign-off.
+This increment is now a bounded runtime acceptance, not a production release. Q-02..Q-04 ran on Windows and Linux; Q-05 ran on Windows at witness-only scope using a test-only reflection seam. No game-client launch or production server activation occurred. No push, merge or release occurred, and Sem's working tree remains untouched. Production plugin registration, Linux native Q-05, multi-plugin ON, full workspace suite and Benchmark remain out of scope and NOT RUN.

@@ -10086,9 +10086,7 @@ impl Session {
         }
         // Enemy calculation and the event use the same role snapshot. Avoid
         // a second player lookup; without either consumer, skip the team map.
-        let mut cached_team = None;
-        let mut victim_team =
-            || *cached_team.get_or_insert_with(|| self.team_for_role(victim_role));
+        let mut cached_team: Option<i32> = None;
         let info = Victim {
             role,
             is_attacker: if grenade {
@@ -10105,9 +10103,19 @@ impl Session {
                 handler
                     .attacker_role()
                     .and_then(|r| self.spawnpoints.team(r as i32))
-                    .is_none_or(|t| is_enemy(t, victim_team()))
+                    .is_none_or(|t| {
+                        is_enemy(
+                            t,
+                            *cached_team.get_or_insert_with(|| self.team_for_role(victim_role)),
+                        )
+                    })
             } else {
-                attacker.is_none_or(|a| is_enemy(self.team_of(a), victim_team()))
+                attacker.is_none_or(|a| {
+                    is_enemy(
+                        self.team_of(a),
+                        *cached_team.get_or_insert_with(|| self.team_for_role(victim_role)),
+                    )
+                })
             },
             role_armor: self.spawnpoints.stats(role as i32).and_then(|s| s.armor),
             body_armor: if is_scp(role) {
@@ -10148,12 +10156,13 @@ impl Session {
         // death saves below, so plugins can cancel hits those would stop.
         let bus = server.plugin_events();
         if bus.has_handlers::<sl_plugin_api::BeforeDamage>() {
+            let victim_team = *cached_team.get_or_insert_with(|| self.team_for_role(victim_role));
             let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage)
                 .with_damage_id(damage_id)
                 .with_kind(kind_tag, translation)
                 // The public Role.IsScp predicate is team-based, unlike the physical
                 // body classifier above (which deliberately excludes SCP-079).
-                .with_victim_state(role, victim_team() == i32::from(team::SCPS), god_mode);
+                .with_victim_state(role, victim_team == i32::from(team::SCPS), god_mode);
             if let Some(attacker_conn) = attacker
                 && let Some(attacker_handle) = players.get(attacker_conn)
             {
@@ -10369,9 +10378,14 @@ impl Session {
                 }
                 // PlayerDied dispatches inside kill_with_drops (all kill paths).
                 let accepted_death = self.kill(victim, &handler, players, world, server, now);
-                let post = self.health.get(&victim).copied();
-                let post_health = post.map_or(pre_health, |value| value.health);
-                let post_hume_shield = post.map_or(pre_hume_shield, |value| value.hume_shield);
+                let post = self.health.get(&victim).cloned();
+                let (post_health, post_hume_shield) = match post.as_ref() {
+                    Some(value) => (value.health, value.hume_shield),
+                    // An accepted fatal commit removes the remaining health entry;
+                    // that removal applies all pre-commit health and shield.
+                    None if accepted_death => (0.0, 0.0),
+                    None => (pre_health, pre_hume_shield),
+                };
                 applied_amount = (pre_health - post_health).max(0.0)
                     + (pre_hume_shield - post_hume_shield).max(0.0);
                 if accepted_death {

@@ -1,6 +1,6 @@
 # SLForge NextGen — Progress
 
-Status: **Stage 3 implemented and statically verified; runtime acceptance is NOT VERIFIED / NOT ACCEPTED.** No build, test, game or server has been run at any point. Static checks prove identity, consistency and static hygiene only.
+Status: **Stage 3 ACCEPTED for the bounded Q-01..Q-05 scope (2026-12-23).** Q-02..Q-04 were executed on Windows and Linux; Q-05 was executed on Windows only and is **witness-only** (test-harness reflection registration, not production plugin registration). Independent Q-06 returned PASS for the bounded scope. Linux Q-05, production activation, multi-plugin ON, game-client launch, full workspace suite and Benchmark remain NOT RUN. Evidence is in `D:\SLRusted-Coordination\SLForge-Acceptance-2026-12-23\stage3-windows\`.
 
 Local commits (not pushed):
 - `0acc4198` — Stage 1: NextGen contract foundation and damage vertical slice.
@@ -58,7 +58,7 @@ Local commits (not pushed):
 
 ## Stage 3 (2026-12-23 ~21:15+)
 
-**Outcome: IMPLEMENTED + STATIC VERIFIED. Runtime remains NOT VERIFIED / NOT ACCEPTED. No build or test was executed.**
+**Outcome: ACCEPTED — bounded runtime scope (Q-01..Q-05).** Windows and Linux builds and tests passed; Q-05 is a Windows-only witness-only native ON observation. The independent Q-06 review returned PASS with no code/test defect.
 
 ### Contracts and generated identity — task-13 (Agent 1)
 - D-016 applied: duplicate dry-fire public name is the neutral `InventoryDryFireWeapon` / `InventoryDryFireWeaponArgs`; ID, aliases, EventKind, counts and the canonical dry-fire target are unchanged. D-014 remains historical.
@@ -72,7 +72,7 @@ Local commits (not pushed):
 - Additive ABI/wire only: `BeforeDamageInputV2` (72 B, trailing `u64 damage_id`), optional `before_damage_id`, and appended `after_damage` callback (`AfterDamagePostV1`, 96 B); `Events` 672→688 with new callbacks at offsets 672/680. All old offsets/fields are unchanged; shorter tables never see the new callbacks. `AfterDamage` is advertised only when NextGen is active and its route is enabled; the v2 pre callback is likewise NextGen-gated. OFF leaves the legacy v1 path.
 - C# post ingress is read-only and never commits, retries or rolls back: `AfterDamageIngress` → `GameNotifications` → `NextGenAfterDamageDispatcher`, with a bounded 4096-entry duplicate guard and handler-fault isolation. Native startup subscribes only when requested and refuses an explicit private-after request without a supporting table.
 - Private gates: `SLFORGE_PRIVATE_BEFORE_DAMAGE=1` (native pre ingress) and `SLFORGE_PRIVATE_AFTER_DAMAGE=1` (native post ingress), default OFF, both captured at startup. `SLFORGE_NEXTGEN_BEFORE_DAMAGE=1` remains the host activation flag.
-- Focused native tests prepared in `crates/sl-game/tests/custom_items/damage_patch.rs` and `crates/sl-plugin-api` (pre/post id correlation, one post per accepted commit, cancel none, fatal once). C# host E2E tests are counted under task-17.
+- Focused native tests in `crates/sl-game/tests/custom_items/damage_patch.rs` and `crates/sl-plugin-api` (pre/post id correlation, one post per accepted commit, cancel none, fatal once) executed and passed 1/1 each on Windows and Linux in Q-04. C# host E2E tests are counted under task-17.
 
 ### Rust parity and fixtures — task-15 (Agent 3)
 - Closed the seven remaining partial behavioral divergences reviewed at Stage 2; success/error predicates aligned.
@@ -86,7 +86,7 @@ Local commits (not pushed):
 
 ### Tests and DX — task-17 (Agent 5)
 - D-019: automatic static-`[Test]` discovery guard wired into `validate.ps1`, with self-test rejecting static classes/undiscoverable methods; discovered-vs-executed accounting in the runner. stage2-07 closed.
-- Final inventory: **141 C# `[Test]` methods in 22 test-bearing files (26 C# files total)** = Stage 1: 72 + Stage 2: 28 + Stage 3: 41. **26 fixtures.** **15 Rust tests** in the runtime crate plus prepared native AfterDamage checks.
+- Final inventory: **141 C# `[Test]` methods in 22 test-bearing files (26 C# files total)** = Stage 1: 72 + Stage 2: 28 + Stage 3: 41. **26 fixtures.** **15 Rust tests** in the runtime crate plus 2 native AfterDamage checks. All executed and passed in Q-03/Q-04.
 - New host E2E: `HostAfterDamageE2ETests` (7) drives the real unmanaged v2 pre ingress and post ingress through `GameHost.ForTests` with the native id `native-dmg-00000000000000000042`, authoritative snapshot, veto/uncommitted no-post, duplicate suppression, handler-fault isolation, OFF/route gating. The native commit boundary is explicitly simulated. Separate `AfterDamageIngressTests` (5) cover the dispatcher; `SchedulerLoadTests` (4) cover scheduler broad load.
 - `HostBridgeTests` rewritten for D-017: ON NextGen then legacy once; zero NextGen still legacy; cancellation observed; false "legacy skipped" and typed failure propagation removed.
 - TESTING/README/SLForge.Testing docs reconciled to final inventory.
@@ -95,31 +95,49 @@ Local commits (not pushed):
 - `reviews/INDEPENDENT-REVIEW.md` §8, `ACCEPTANCE.md` (R37–R49), `BUILD-SEQUENCE.md` Stage 3, and the Stage 3 simulation/review baseline.
 - Audit findings: stage3-01 MEDIUM (AfterDamage advertised when NextGen OFF) fixed by clearing/gating the offer; stage3-02 LOW (death revision/killed before accepted kill) fixed; stage3-03 EventKind gate mismatch fixed; stage3-04 host gating/ingress coverage added. **No open HIGH/CRITICAL and no open Stage 3 code/test defects.**
 - stage2-05 closed (legacy witness scrub now clears both NextGen env flags); stage2-07 closed by D-019. stage3-05/stage2-06 (PROGRESS/BUILD-QUEUE stale wording) were lead-fixed at final sign-off.
-- Residual non-blocking static gap: no assertion of the exact `GetGameEvents` advertisement for the after-only route shape; that shape is unreachable through valid native startup. Q-05 (native ON scenario) remains unavailable.
+- Residual non-blocking static gap: no assertion of the exact `GetGameEvents` advertisement for the after-only route shape; that shape is unreachable through valid native startup. Q-05 (native ON scenario) was later executed at witness-only scope on Windows after the lead commissioned it.
 
 ## Static evidence (actually executed at the final tree)
 
 | Check | Result |
 |---|---|
-| `python tools/slforge-nextgen/validate_contracts.py` | PASS — 336 checks, 0 failures, 0 warnings |
-| `python tools/slforge-nextgen/contract_identity_gate.py --self-test` | PASS — strict identity, 16/16 negative drift mutations rejected |
-| `python tools/slforge-nextgen/generate_contracts.py --check` | PASS — outputs current |
+| `python -I -B tools/slforge-nextgen/validate_contracts.py` | PASS — 336 checks, 0 failures, 0 warnings |
+| `python -I -B tools/slforge-nextgen/contract_identity_gate.py --self-test` | PASS — strict identity, 16/16 negative drift mutations rejected |
+| `python -I -B tools/slforge-nextgen/generate_contracts.py --check` | PASS — outputs current |
 | `powershell -NoProfile -ExecutionPolicy Bypass -File tools/slforge-nextgen/validate.ps1` | PASS — 29 passed, 0 warnings, 0 failed; 141 tests / 22 test-bearing files (26 total); discovery guard scan and self-test PASS |
 | Differential fixture lint | PASS — 26/26 |
 | Independent Stage 3 audit | IMPLEMENTED + STATIC VERIFIED; no open HIGH/CRITICAL; no open code/test defects |
 
 These prove identity, consistency and static hygiene only. They do **not** prove compilation or runtime behaviour.
 
-## PENDING (not run, must not be reported as passed)
+## Runtime evidence (executed 2026-12-23)
 
-- Q-02 `dotnet build` of `SLForge.NextGen.sln` (four projects; Host.Game chain; may need restore).
-- Q-03 C# test harness — 141 tests / 22 test-bearing files, including the 7 host E2E tests.
-- Q-04 Rust — 15 runtime tests and the two focused native AfterDamage checks.
-- Q-05 native ON host-bridge witness — no native ON scenario exists in the current harness; not available.
-- Q-06 final acceptance after those results are attached.
+| Gate | Result | OS |
+|---|---|---|
+| Q-02 | **PASS** — solution and Host.Game build 0 warnings / 0 errors | Windows + Linux |
+| Q-03 | **PASS** — 141/141 C# tests; accounting OK; no skips; discovery equals PASS labels | Windows + Linux |
+| Q-04 | **PASS** — 15/15 runtime tests (12 + 3), 0 ignored; focused native checks 1/1 each; strict Windows custom-items provenance | Windows + Linux |
+| Q-05 | **PASS — WITNESS-ONLY** — native health 100→95; pre 10→8; legacy 8→5; one correlated post; 688-byte ON offer | Windows only |
+| Q-06 | **PASS — bounded scope** — independent audit; no blocking code/test defect | n/a |
 
-Commands, expected output, gate labels and stop conditions: `BUILD-QUEUE.md` and `BUILD-SEQUENCE.md`. No game/server was started; no other process was stopped. No push, merge or release was performed.
+Evidence logs and hashes: external archive
+`D:\SLRusted-Coordination\SLForge-Acceptance-2026-12-23\stage3-windows\`. The
+witness-only boundary, production-registration gap, Linux Q-05 non-execution,
+single-plugin limit and other exclusions are recorded in `ACCEPTANCE.md`,
+`BUILD-QUEUE.md` and `BUILD-SEQUENCE.md`.
+
+## Not run / out of scope
+
+- Linux Q-05 native ON witness.
+- Production plugin-facing NextGen registration (none exists) and production
+  activation; the flag remains OFF outside controlled tests.
+- Multi-plugin native ON, game-client launch, full workspace suite and Benchmark
+  Suite.
+- Paths/changes were not pushed, merged, tagged or released; all Stage 3 changes
+  remain in the working tree on `feature/slforge-nextgen`.
+
+Commands, expected output, gate labels and stop conditions: `BUILD-QUEUE.md` and `BUILD-SEQUENCE.md`. No game/server was started; no other process was stopped.
 
 ## Acceptance position
 
-**IMPLEMENTED + STATIC VERIFIED; RUNTIME NOT VERIFIED / NOT ACCEPTED.** Stage 3 is not accepted for runtime or release. Build and test evidence (Q-02..Q-04) has never been produced. Stage 2 checkpoint `74de9019` and Stage 1 checkpoint `f826636f` remain intact.
+**ACCEPTED — bounded Stage 3 scope (Q-01..Q-05); Q-05 witness-only.** Not accepted for production/public activation, Linux native Q-05, multi-plugin ON, full workspace or Benchmark. Stage 2 checkpoint `74de9019` and Stage 1 checkpoint `f826636f` remain intact; Stage 3 work is uncommitted.

@@ -595,7 +595,12 @@ lead's refresh of `PROGRESS.md`, `PROJECT-STATE.md` and `BUILD-QUEUE.md`;
 stage2-07 was closed by D-019. The generated provider pointer caveat (stage3-06) is
 recorded so a later host refactor does not recreate stage3-01.
 
-### 8.8 PENDING, limitations and Stage 3 verdict
+### 8.8 PENDING, limitations and initial Stage 3 verdict (historical)
+
+> This subsection is the initial **static** review snapshot. The gates listed as
+> pending were later executed and the independent Q-06 re-audit returned PASS for
+> the bounded scope; see §8.9. The static verdict below is not the current final
+> verdict.
 
 PENDING and not evidence of PASS:
 
@@ -623,8 +628,41 @@ Q-05 scenario. The differential suite is a mirror, not the game. The scheduler,
 identity and runner-accounting tests are prepared but unexecuted. None of these
 may be reported as "runtime verified".
 
-**Stage 3 verdict: IMPLEMENTED and STATICALLY VERIFIED; NOT ACCEPTED.**
-All statically checkable Stage 3 requirements are supported and Q-01 is green,
-with no open HIGH/CRITICAL or code-blocking findings and no open documentation
-finding. Acceptance remains blocked only on Q-02..Q-04 execution and on the
-unavailable native ON witness. The final acceptance decision belongs to the lead.
+**Initial Stage 3 verdict (static snapshot): IMPLEMENTED and STATICALLY VERIFIED;
+NOT ACCEPTED.** All statically checkable Stage 3 requirements were supported and
+Q-01 was green, with no open HIGH/CRITICAL or code-blocking findings and no open
+documentation finding. Acceptance was then blocked on Q-02..Q-04 execution and the
+native ON witness. The final acceptance decision belongs to the lead.
+
+### 8.9 Final Q-06 post-execution audit (2026-12-23)
+
+After the lead executed the heavy gates, the independent reviewer
+(`review-integration`) audited the final tree, diff, logs and provenance and
+re-ran the four Q-01 static checks. The reviewer's verdict, recorded here by the
+lead:
+
+**PASS / ACCEPT for the bounded Stage 3 Q-01..Q-05 scope. No blocking code or
+test defect.**
+
+- Q-01 on the current tree: contracts 336/0/0; identity 16/16; generator clean;
+  `validate.ps1` 29/0/0 with 141 tests. The reviewer noted the earlier Q-01 logs
+  were stale; the lead refreshed them after the Q-05 files landed (`q01-*-final.log`).
+- Q-02: solution + Host.Game builds 0 warnings / 0 errors on Windows and Linux.
+- Q-03: 141/141 tests on both OSes, accounting OK, no hidden skips; PASS label set
+  equals the discovery set.
+- Q-04: 15 runtime tests plus focused native checks pass on both OSes. The Windows
+  strict custom-items run records the data root and strict flag; the reviewer
+  accepted that provenance. `q04-lockprobe.log` is metadata and is not cited as a
+  test receipt.
+- Q-05: Windows-only native ON witness, witness-only registration; native health
+  100→95, pre 10→8, legacy 8→5, one correlated post. **Linux Q-05 is NOT RUN**;
+  there is no supported production plugin-facing NextGen registration path, no
+  multi-plugin ON and no game-client launch.
+- Review follow-ups were documentation/provenance only: refresh Q-01 evidence,
+  record Windows strict fixture provenance, avoid citing `q04-lockprobe.log`,
+  state witness-only boundaries, and update `ACCEPTANCE.md`, `BUILD-QUEUE.md` and
+  `BUILD-SEQUENCE.md`. All are closed in the current files.
+
+The current bounded acceptance is recorded in `ACCEPTANCE.md`. This addendum does
+not broaden Q-05 into production-registration or Linux evidence and does not
+authorize push, merge, tag, release or live game activation.

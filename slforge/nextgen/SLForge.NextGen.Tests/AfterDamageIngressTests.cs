@@ -1,6 +1,7 @@
 using SLForge.NextGen.Contracts;
 using SLForge.NextGen.Runtime.Events;
 using SLForge.NextGen.Runtime.Hosting;
+using SLForge.NextGen.Runtime.Results;
 using SLForge.Testing;
 
 namespace SLForge.NextGen.Tests;
@@ -23,7 +24,7 @@ public sealed class AfterDamageIngressTests
     {
         var harness = new AfterDamageIngressHarness();
         var observed = new List<AfterDamageArgs>();
-        harness.Subscribe(new EventOwner("post-probe", 1), (_, args) => observed.Add(args), 0, "capture");
+        harness.Subscribe(new EventOwner("post-probe", 1), args => observed.Add(args), 0, "capture");
 
         AfterDamageArgs committed = AfterDamageIngressHarness.CommittedArgs(
             "native-damage-1", Victim, Attacker, originalAmount: 40d, appliedAmount: 25d,
@@ -53,7 +54,7 @@ public sealed class AfterDamageIngressTests
     {
         var harness = new AfterDamageIngressHarness();
         int calls = 0;
-        harness.Subscribe(new EventOwner("post-probe", 1), (_, _) => calls++, 0, "capture");
+        harness.Subscribe(new EventOwner("post-probe", 1), _ => calls++, 0, "capture");
         AfterDamageArgs args = AfterDamageIngressHarness.CommittedArgs(
             "native-damage-dup", Victim, Attacker, 10d, 10d, "Blunt", 4, false);
 
@@ -73,7 +74,7 @@ public sealed class AfterDamageIngressTests
     {
         var harness = new AfterDamageIngressHarness();
         var ids = new List<string>();
-        harness.Subscribe(new EventOwner("post-probe", 1), (_, args) => ids.Add(args.DamageId), 0, "capture");
+        harness.Subscribe(new EventOwner("post-probe", 1), args => ids.Add(args.DamageId), 0, "capture");
         AfterDamageArgs first = AfterDamageIngressHarness.CommittedArgs(
             "native-damage-a", Victim, Attacker, 10d, 10d, "Blunt", 1, false);
         AfterDamageArgs second = AfterDamageIngressHarness.CommittedArgs(
@@ -93,9 +94,9 @@ public sealed class AfterDamageIngressTests
     {
         var harness = new AfterDamageIngressHarness();
         int observerCalls = 0;
-        harness.Subscribe(new EventOwner("post-probe", 1), (_, _) => throw new InvalidOperationException("post fault"),
+        harness.Subscribe(new EventOwner("post-probe", 1), _ => throw new InvalidOperationException("post fault"),
             0, "throwing-post");
-        harness.Subscribe(new EventOwner("post-probe", 1), (_, _) => observerCalls++, 10, "observer");
+        harness.Subscribe(new EventOwner("post-probe", 1), _ => observerCalls++, 10, "observer");
 
         // The post-event bus reports isolated handler exceptions as faults; a
         // configured failure callback is not exposed by the dispatcher, so assert the
@@ -119,8 +120,8 @@ public sealed class AfterDamageIngressTests
         var owner = new EventOwner("post-probe", 1);
         int preCalls = 0;
         int postCalls = 0;
-        bridge.Register(owner, (_, args) => { preCalls++; args.Amount = 8d; }, 0, "pre");
-        ingress.Subscribe(owner, (_, _) => postCalls++, 0, "post");
+        bridge.Register(owner, args => { preCalls++; args.Amount = 8d; }, 0, "pre");
+        ingress.Subscribe(owner, _ => postCalls++, 0, "post");
 
         BeforeDamageProposalResult proposal = bridge.Propose(
             Victim, Attacker, seedAmount: 10d, seedCancelled: false, damageType: "Bullet", damageId: "native-damage-e2e");

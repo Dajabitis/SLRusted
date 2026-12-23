@@ -34,7 +34,7 @@ public sealed class AfterDamageIngressHarness
     /// <summary>Subscribes a post handler through the ordinary production registration surface.</summary>
     public EventSubscription Subscribe(
         IEventOwner owner,
-        EventHandler<AfterDamageArgs> handler,
+        SLForge.NextGen.Runtime.Events.EventHandler<AfterDamageArgs> handler,
         int priority = 0,
         string? handlerName = null) =>
         Bus.SubscribeAfterDamage(owner, handler, priority, handlerName);

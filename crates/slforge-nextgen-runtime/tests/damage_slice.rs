@@ -2,6 +2,10 @@
 //! scenarios (PRE-01..06, POST-01..05) and contract parity for the damage results.
 //! They are not run in this harness (no build/test allowed); they are written to
 //! compile and run under `cargo test` for the crate.
+//!
+//! Fault isolation is covered explicitly: a panicking pre-handler rolls back its
+//! staged changes while later handlers continue, and a panicking post-handler
+//! leaves the commit final while later handlers still run.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -162,7 +166,7 @@ fn outcome_for<W: DamageWorld>(
     (status, code, outcome)
 }
 
-// PRE-06: exactly once, deterministic total order independent of subscription order.
+// PRE-06: exactly once, deterministic total order; subscription (registration) sequence breaks ties.
 #[test]
 fn pre_handlers_run_once_in_deterministic_total_order() {
     let mut bus = bus();
@@ -203,13 +207,14 @@ fn pre_handlers_run_once_in_deterministic_total_order() {
     let result = pipeline.apply_damage(&request());
 
     assert_eq!(result.status(), OperationStatus::Applied);
-    // priority 200 first; then 100 by pluginId, then generation, then sequence; then 50.
+    // priority 200 first; then 100 by pluginId, then generation, then sequence
+    // (registration order: a100-second was subscribed before a100-first); then 50.
     assert_eq!(
         *order.lock().unwrap(),
         vec![
             "a200".to_owned(),
-            "a100-first".to_owned(),
             "a100-second".to_owned(),
+            "a100-first".to_owned(),
             "b100".to_owned(),
             "c100".to_owned(),
             "z50".to_owned()
@@ -224,7 +229,7 @@ fn pre_handlers_run_once_in_deterministic_total_order() {
         .collect();
     assert_eq!(
         observed,
-        vec!["a200", "a100-first", "a100-second", "b100", "c100", "z50"]
+        vec!["a200", "a100-second", "a100-first", "b100", "c100", "z50"]
     );
     assert!(outcome.before_handlers().iter().all(|invocation| {
         invocation.outcome == slforge_nextgen_runtime::HandlerOutcome::Completed
@@ -479,7 +484,7 @@ fn owner_deactivate_and_revoke_stop_future_dispatch() {
     // cloned by the handle in this test is the same AtomicBool.
     assert!(!first.is_active());
     assert_eq!(pipeline.bus().subscription_count(), 2, "inactive first is skipped but not auto-revoked");
-    assert_eq!(pipeline.bus().revoke_inactive(), 1);
+    assert_eq!(pipeline.bus_mut().revoke_inactive(), 1);
     assert_eq!(pipeline.bus().subscription_count(), 1);
 
     // A deactivated generation cannot register new handlers.
@@ -598,8 +603,8 @@ fn zero_amount_is_valid_and_invalid_amount_or_type_never_commit() {
 
     // A pre-handler making the amount negative fails validation before commit.
     let mut event_bus = bus();
-    let owner = owner("alpha", 1);
-    subscribe_pre(&mut event_bus, &owner, 100, "negative", |args| args.set_amount(-1.0));
+    let negative_owner = owner("alpha", 1);
+    subscribe_pre(&mut event_bus, &negative_owner, 100, "negative", |args| args.set_amount(-1.0));
     let mut pipeline = DamagePipeline::new(event_bus, TestWorld::with_victim(100.0));
     let (status, code, outcome) = outcome_for(&mut pipeline, &request());
     assert_eq!(status, OperationStatus::ValidationFailed);
@@ -619,8 +624,8 @@ fn zero_amount_is_valid_and_invalid_amount_or_type_never_commit() {
 
     // A pre-handler clearing the damage type fails validation.
     let mut event_bus = bus();
-    let owner = owner("alpha", 1);
-    subscribe_pre(&mut event_bus, &owner, 100, "clear-type", |args| args.set_damage_type(""));
+    let clear_type_owner = owner("alpha", 1);
+    subscribe_pre(&mut event_bus, &clear_type_owner, 100, "clear-type", |args| args.set_damage_type(""));
     let mut pipeline = DamagePipeline::new(event_bus, TestWorld::with_victim(100.0));
     let (status, code, outcome) = outcome_for(&mut pipeline, &request());
     assert_eq!(status, OperationStatus::ValidationFailed);

@@ -1,11 +1,13 @@
 # SLForge NextGen — Build, Test and Acceptance Sequence (Stage 3)
 
-Status: **PREPARED — NOT RUN** for every build and test gate. Only the static
-Q-01 checks were executed by the independent reviewer at the current Stage 3 tree
-(evidence in §2). No `dotnet`, `cargo`, game or server command listed here was
-executed by Agent 6. No Stage 3 item may be quoted as PASS from this document;
-every run must have its real output, counts and exit codes attached to the
-acceptance record.
+Status: **EXECUTED — bounded Stage 3 acceptance (2026-12-23).** Q-01..Q-05 ran;
+Q-02..Q-04 on Windows and Linux, Q-05 on Windows only. Agent 6 independently
+re-ran Q-01 and returned Q-06 PASS for the bounded Q-01..Q-05 scope. The results
+are recorded in `ACCEPTANCE.md`; this file remains the command and expected-output
+reference. Q-05 was a **witness-only** native ON observation with test-harness
+reflection registration, not production plugin registration. No `dotnet`, `cargo`,
+game or server command listed here was executed by Agent 6 in the final audit, and
+no Stage 3 item is quoted as PASS without the corresponding execution evidence.
 
 Owner of acceptance: the lead; independent verification: Agent 6
 (`review-integration`). This file is descriptive, not an authorization to build.
@@ -43,18 +45,19 @@ Run from the repository root.
   or claim later gates. A failed gate is a blocking finding.
 
 Legend: **RUN** = executed with output attached; **NOT RUN** = no execution
-evidence. At the time of writing Q-02..Q-05 are **NOT RUN**.
+evidence. As executed on 2026-12-23: Q-01..Q-04 RUN on both OSes, Q-05 RUN on
+Windows only, Q-06 executed review.
 
 ## 1. Gate map
 
 | Gate | What it proves | Windows | Linux | Stage 3 status |
 |---|---|---|---|---|
-| Q-01 | contract identity, additive ABI, generated-file freshness, static source rules, test inventory/accounting rules | yes | yes (Python; `validate.ps1` needs `pwsh`) | **RUN — static only** (reviewer; §2) |
-| Q-02 | C# solution, `SLForge.Testing`, host bridge/post ingress and test harness compile | yes | yes | **NOT RUN** |
-| Q-03 | 141 C# tests (runtime, host bridge/post ingress, scheduler, differential, `SLForge.Testing`) | yes | yes | **NOT RUN** |
-| Q-04 | Rust contract + runtime tests (mirror semantics, 26 differential fixtures) | yes | yes | **NOT RUN** |
-| Q-05 | native host bridge witness (real Greenfield ingress, legacy + host-managed scenarios) | Windows only | **not supported by current harness** | **NOT RUN / no native ON scenario** (§7) |
-| Q-06 | acceptance review and sign-off | n/a | n/a | **NOT ACCEPTED** |
+| Q-01 | contract identity, additive ABI, generated-file freshness, static source rules, test inventory/accounting rules | yes | yes (Python; `validate.ps1` needs `pwsh`) | **RUN — static only** (fresh at final tree; §2) |
+| Q-02 | C# solution, `SLForge.Testing`, host bridge/post ingress and test harness compile | yes | yes | **RUN — PASS** (0 warnings / 0 errors) |
+| Q-03 | 141 C# tests (runtime, host bridge/post ingress, scheduler, differential, `SLForge.Testing`) | yes | yes | **RUN — PASS** (141/141, 0 skipped, accounting OK) |
+| Q-04 | Rust contract + runtime tests (mirror semantics, 26 differential fixtures) | yes | yes | **RUN — PASS** (15 runtime tests, 2 focused native checks) |
+| Q-05 | native host bridge witness (real Greenfield ingress, legacy + host-managed scenarios) | Windows only | **not supported by current harness** | **RUN — PASS, WITNESS-ONLY (Windows)** (§7) |
+| Q-06 | acceptance review and sign-off | n/a | n/a | **PASS — bounded scope** (Agent 6; `ACCEPTANCE.md`) |
 
 Steps must run in order. Q-03 follows Q-02; Q-04 is independent of the C# build
 and may run before or after it, but run the two toolchains one at a time to limit
@@ -230,7 +233,7 @@ A green run that reports fewer than 141 tests does not satisfy this gate.
 ```bash
 cargo test --locked -p slforge-nextgen-contracts
 cargo test --locked -p slforge-nextgen-runtime
-# D-017 focused native checks prepared in Stage 3 (additional to the 15 runtime tests):
+# D-017 focused native checks executed in Stage 3 (additional to the 15 runtime tests):
 cargo test -p sl-plugin-api damage_id_correlates_pre_and_post_commit_events
 cargo test -p sl-game --test custom_items after_damage_is_emitted_once_for_accepted_commits_with_the_pre_id
 ```
@@ -245,17 +248,17 @@ Windows: the same commands from PowerShell. Expected:
 - The runtime differential test enumerates **26 fixtures** by name under
   `tools/slforge-nextgen/differential/fixtures`; missing or extra fixtures fail
   the test.
-- Two focused native checks are expected to pass once the native game/plugin
-  crates build. They are **additional** to the 15 runtime tests and were not run
-  in Stage 3. `sl-plugin-api` holds the pre/post correlation check
+- Two focused native checks were executed in Stage 3 and passed (1/1 each on
+  Windows and Linux); they are **additional** to the 15 runtime tests. `sl-plugin-api`
+  holds the pre/post correlation check
   (`damage_id_correlates_pre_and_post_commit_events`). The `custom_items` case
   (`after_damage_is_emitted_once_for_accepted_commits_with_the_pre_id`, in
   `crates/sl-game/tests/custom_items/damage_patch.rs`) uses `local_fixture()` and
   returns early when local test data is absent; **a pass may therefore be
-  vacuous**. It must be inspected for a real fixture-backed run before it can
-  count as native game evidence. These checks do not create a native ON witness
-  and do not satisfy Q-05; they are not a substitute for the 141 C# or 15 Rust
-  counts.
+  vacuous**. The Windows strict run records the data root and
+  `SLRUSTED_STRICT_FIXTURES=1` (`q04-custom-items-strict.log`). The checks do not
+  create a native ON witness and do not satisfy Q-05; they are not a substitute
+  for the 141 C# or 15 Rust counts.
 
 Do not run the full workspace suite as part of this gate unless the lead
 explicitly widens scope. The two focused native checks above are the only
@@ -384,61 +387,58 @@ available; the static code is the review evidence today.
 
 ### 6g. Coverage limits that must be stated at acceptance
 
-- No test (C# or Rust) proves the native out-of-process path with the flag ON;
-  Q-05 has no native ON scenario (§7). The host E2E tests use the real unmanaged
-  ingress functions but simulate the native commit boundary by calling the post
-  callback directly. They prove the managed boundary, not native health application.
+- Q-05 now provides a **witness-only** native ON observation on Windows (§7); it
+  is not proof of production registration or a real game session. The host E2E
+  tests use the real unmanaged ingress functions but simulate the native commit
+  boundary by calling the post callback directly; they prove the managed boundary,
+  not native health application.
 - No test proves a native legacy subscriber and a native NextGen handler in the
-  same real game session end to end.
+  same real game session end to end; Q-05 observed one native commit with one
+  NextGen pre handler and the authentic legacy subscriber, using reflection
+  registration.
 - The C#↔Rust differential tests are a test mirror, not native game evidence.
 - Static validators do not prove compilation or test passage. The 141/15 counts
-  are inventory only until Q-02..Q-04 attach real output.
+  are backed here by the Q-02..Q-04 execution logs, not by the inventory alone.
 - Post-dispatch, dispatch-order, cancellation and revision claims in the managed
-  mirror rely on the already unrun Stage 2 tests plus the Stage 3 fixtures; a
-  subset of fixtures exercises `capture` post handlers, but the full suite must run
-  before POST-01..POST-05 acceptance.
+  mirror are covered by the Stage 2 and Stage 3 tests executed in Q-03; the
+  differential fixtures exercise a subset of capture/post-handler cases. The
+  suite ran on both OSes before POST-01..POST-05 acceptance.
 
-## 7. Q-05 — native host bridge scenarios (Windows, deferred/unavailable)
+## 7. Q-05 — native host bridge witness (Windows; executed, witness-only)
 
-These checks are **NOT RUN** and are **not possible on Linux** with the current
-harness (`nethost.dll`, Windows x64, PowerShell runners). Requirements not present
-in this repository: a Windows x64 build of the native host/test binary, a prebuilt
-`nethost.dll`, the offline pinned SCP:SL data tree, and pinned fixture packages.
+**Executed 2026-12-23: PASS at witness-only scope.** The lead commissioned a new
+Windows-only native ON scenario and its verifier. It remains impossible on Linux
+with the current harness (`nethost.dll`, Windows x64 PowerShell runners). Evidence:
+`q05-verify.log`, `q05-run-1/summary.json`, `q05-run-1/q05/stdout.log` under
+`D:\SLRusted-Coordination\SLForge-Acceptance-2026-12-23\stage3-windows\`.
 
-No native scenario with `SLFORGE_NEXTGEN_BEFORE_DAMAGE=1` and a production NextGen
-handler host exists. The pre-existing native BeforeDamage witness
-(`slforge/greenfield/tests/`, `docs/slforge-before-damage-optin-586.md`) exercises
-the **legacy managed** subscriber path with a pinned product and must not be cited
-as NextGen ON evidence. Its environment is inherited except for an explicit
-legacy-flag scrub list (now including the NextGen flag and post route flag), but
-for any legacy run make sure those flags are **unset** in the invoking shell as
-well (do not rely only on the script).
-
-The Stage 3 `AfterDamage` emission is statically present in `sl-game`, routed
-through the native `sl-plugin-api` event bus and the slrusted probe; its native
-end-to-end path remains unexecuted. Acceptance treatment: if the lead requires a
-native ON end-to-end witness, it must be built as a new scenario (managed NextGen
-handler registration plus native before/after routes) and must remain NOT
-RUN/NOT AVAILABLE until supplied. Until then, acceptance can cover only the
-managed ingress boundary and static native code, not native single application or
-the actual committed post event.
+Observed result: a real native commit applied 100→95 health with the NextGen pre
+handler (10→8), the authentic legacy subscriber loop (8→5), and exactly one
+correlated AfterDamage post (original 10, applied 5, revision 1); the managed
+markers were `ready`→`pre`→`legacy`→`post`, with one commit. The OFF native
+legacy witness remains scrubbed and is deliberately **not** ON evidence. The new
+fixture registers its NextGen handler through a test-only reflection seam; there
+is no supported production plugin-facing NextGen registration path. The witness
+does not establish `.sfpkg` loading, production deployment, multi-plugin ON, a
+game client or Linux native behavior. `SLFORGE_NEXTGEN_BEFORE_DAMAGE` stays OFF
+outside controlled tests.
 
 ## 8. Q-06 — acceptance record
 
-After all gates run:
+Executed for the bounded scope:
 
-1. Attach to `docs/nextgen/ACCEPTANCE.md`: OS, `dotnet --version`,
-   `rustc --version`, commit SHA, each command, its full output/counts, exit
-   codes and any skipped step. Include the `ACCOUNTING:` line from the C# runner.
-2. Agent 6 re-checks the final diff, the additive ABI surface, the OFF/ON dispatch
-   and both private route gates, the native emission invariants and the
-   test-run counts; the lead signs off. Record any post-review file change and the
-   re-run of Q-01.
-3. Only then may the overall status move from **NOT ACCEPTED** to ACCEPTED.
-   Until then the Stage 3 slice is **NOT ACCEPTED** regardless of individual
-   static gates. No RUNTIME VERIFIED/ACCEPTED claim may be added to any doc
-   without actual execution output attached.
+1. `ACCEPTANCE.md` records OS and toolchain versions, commands, counts, exit
+   codes, evidence file names and explicit exclusions. The C# runner's
+   `ACCOUNTING:` line is `discovered=141 executed=141 passed=141 failed=0
+   skipped=0 (accounting: OK)` on both OSes.
+2. Agent 6 independently re-checked the final diff, additive ABI surface, OFF/ON
+   dispatch, both private route gates, native emission invariants and test-run
+   evidence, re-ran the Q-01 static gates, and returned **PASS for bounded Stage 3
+   scope**. The lead signs off with the limitations recorded in `ACCEPTANCE.md`.
+3. The status moved from NOT ACCEPTED to **ACCEPTED — bounded Stage 3 scope**
+   only after the output above was attached. Q-05 remains witness-only, Linux
+   Q-05 is NOT RUN, production plugin registration is unavailable, and multi-plugin
+   ON, game-client launch, full workspace suite and Benchmark remain NOT RUN.
 
-Acceptance is **not** implied by this document. Stage 3's single-owner,
-no-double-apply, no-synthetic-post and OFF-parity claims remain statically argued
-until Q-03/Q-04 execute; native ON application requires a new Q-05 scenario.
+This acceptance does not authorize push, merge, tag, release, production
+activation or a live game client launch.

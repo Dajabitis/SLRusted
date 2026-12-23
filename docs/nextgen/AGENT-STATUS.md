@@ -1,18 +1,18 @@
 # SLForge NextGen — Agent Status
 
-Last update: 2026-12-23 (Europe/Moscow), Stage 3 final static tree. Stage 1 control point `f826636f` (tag `stage1-checkpoint-f826636f`) and Stage 2 control point `74de9019` (tag `stage2-checkpoint-74de9019`) remain intact. Stage 3 implementation and static audit are **COMPLETE**; no build or test has been executed at any point, and all execution-requiring checks are **NOT RUN**. Overall acceptance is **NOT ACCEPTED**.
+Last update: 2026-12-23 (Europe/Moscow), after Stage 3 execution and bounded acceptance. Stage 1 control point `f826636f` and Stage 2 control point `74de9019` remain intact. Stage 3 implementation, static audit, Windows/Linux Q-02..Q-04 gates, the Windows-only witness-only Q-05 run and independent Q-06 are **COMPLETE**. Overall acceptance is **ACCEPTED for the bounded Q-01..Q-05 scope**; Linux Q-05, production registration, multi-plugin ON, game-client launch, full workspace and Benchmark remain NOT RUN.
 
-## Stage 3 (complete — static only)
+## Stage 3 (complete — bounded runtime acceptance)
 
 | Agent | Name | Stage 3 mission | Result |
 |---|---|---|---|
 | 1 | `contracts-codegen` | task-13 — neutral dry-fire name, identity preservation, BeforeDamage/AfterDamage completeness, EventKind gate | COMPLETE — D-016 `InventoryDryFireWeapon`; contract identity preserved; validator **336/0/0**, identity **16/16**, generator current; additive D-017 `AfterDamage=78` allowed with frozen 1..77 preserved |
-| 2 | `event-runtime` | task-14 — production legacy compatibility, safe activation, native AfterDamage, C# post ingress | COMPLETE — D-017 OFF/ON activation, legacy runs once, native AfterDamage after accepted commit, read-only gated C# ingress; additive wire only; focused native tests prepared, UNRUN |
+| 2 | `event-runtime` | task-14 — production legacy compatibility, safe activation, native AfterDamage, C# post ingress | COMPLETE — D-017 OFF/ON activation, legacy runs once, native AfterDamage after accepted commit, read-only gated C# ingress; additive wire only; focused native checks executed 1/1 on Windows and Linux (Q-04) |
 | 3 | `commands-revision` | task-15 — remaining Rust parities, differential fixtures, state ownership | COMPLETE — seven partial divergences closed, **26 fixtures**, STATE-OWNERSHIP reconciled to D-017 |
-| 4 | `lifecycle-scheduler` | task-16 — zero-delay guard, per-tick budget, generation unload, id reuse | COMPLETE — D-018 budget default 1024, reentrancy/unload/identity checks; D-021 audit no semantic change; tests prepared, UNRUN |
-| 5 | `testing-dx` | task-17 — stage2-07 guard, accounting, E2E, load tests | COMPLETE — discovery guard + self-test; **141 tests / 22 test-bearing files** (41 new); 7 HostE2E tests; 4 scheduler-load tests; docs reconciled; UNRUN |
-| 6 | `review-integration` | task-18 — independent audit, no double commit/event/subscriber loss, Windows/Linux gates | COMPLETE (static) — review §8, ACCEPTANCE R37–R49, Stage 3 BUILD-SEQUENCE; no open HIGH/CRITICAL and no open Stage 3 code/test defects; Q-05 native witness unavailable |
-| Lead | `lead` | scope, decisions D-016–D-021, integration, static gates, status docs, local checkpoint commit | COMPLETE — final static gates green; no push/merge/release; Stage 3 local checkpoint follows |
+| 4 | `lifecycle-scheduler` | task-16 — zero-delay guard, per-tick budget, generation unload, id reuse | COMPLETE — D-018 budget default 1024, reentrancy/unload/identity checks; D-021 audit no semantic change; tests executed in Q-03 |
+| 5 | `testing-dx` | task-17 — stage2-07 guard, accounting, E2E, load tests | COMPLETE — discovery guard + self-test; **141 tests / 22 test-bearing files** (41 new); 7 HostE2E tests; 4 scheduler-load tests; docs reconciled; 141/141 C# tests passed on Windows and Linux in Q-03 |
+| 6 | `review-integration` | task-18 — independent audit, no double commit/event/subscriber loss, Windows/Linux gates | COMPLETE — review §8 and independent Q-06 PASS for bounded scope; re-ran Q-01; no open HIGH/CRITICAL or code/test defect; Q-05 documented as witness-only |
+| Lead | `lead` | scope, decisions D-016–D-021, integration, static gates, status docs, local checkpoint commit | COMPLETE — Q-01..Q-06 executed under the lead's single-heavy-slot rule; status docs report the bounded acceptance; no push/merge/release; Stage 3 changes remain uncommitted |
 
 ### Finding register (carried into Stage 3)
 
@@ -27,7 +27,7 @@ Last update: 2026-12-23 (Europe/Moscow), Stage 3 final static tree. Stage 1 cont
 | stage3-04 | coverage | **CLOSED** — 7 host E2E tests cover real ingress, veto, uncommitted, duplicate, fault, route gating |
 | stage3-05 | LOW (docs) | **CLOSED by lead** — PROGRESS/PROJECT-STATE/BUILD-QUEUE refreshed before final sign-off; reviewer verification recorded in ACCEPTANCE |
 
-Non-blocking residual gaps (not defects in reviewed code): Q-05 has no native ON scenario; the exact `GetGameEvents` advertisement for the after-only route shape is not directly asserted (unreachable through valid native startup); focused native `custom_items` test may return early without local test data and must be inspected before serving as evidence.
+Non-blocking residual gaps (not defects in reviewed code): Q-05 is witness-only and Windows-only, with no supported production plugin-facing registration; the exact `GetGameEvents` advertisement for the after-only route shape is not directly asserted (unreachable through valid native startup); the focused native `custom_items` check must be inspected for a real fixture-backed run before serving as evidence (the Windows strict run in `q04-custom-items-strict.log` records the data root and strict flag).
 
 ## Stage 2 (complete — static only, historical)
 
@@ -48,6 +48,6 @@ Non-blocking residual gaps (not defects in reviewed code): Q-05 has no native ON
 
 - Each agent owns its scoped paths; shared test files were carved out explicitly to avoid concurrent edits.
 - The lead owns stage/status docs, decisions, solution glue, static gates and local commits.
-- No agent commits, pushes, merges, switches worktrees, or runs builds/tests.
+- During the implementation phase, agents did not commit, push, merge, switch worktrees, or run builds/tests. The execution phase ran heavy gates sequentially under the lead's single-heavy-slot rule; no game client was launched.
 - Review findings are routed to the owning agent and re-checked before closure.
-- Evidence labels are exact: **IMPLEMENTED / STATIC VERIFIED / RUNTIME VERIFIED / ACCEPTED**. Stage 3 is IMPLEMENTED + STATIC VERIFIED; runtime is NOT VERIFIED and NOT ACCEPTED.
+- Evidence labels are exact: **IMPLEMENTED / STATIC VERIFIED / RUNTIME VERIFIED / ACCEPTED**. Stage 3 is ACCEPTED for the bounded Q-01..Q-05 scope; Q-05 is WITNESS-ONLY and Linux Q-05 is NOT RUN.

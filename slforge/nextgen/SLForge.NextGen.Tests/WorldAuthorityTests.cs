@@ -29,7 +29,7 @@ public sealed class WorldAuthorityTests
         var pipeline = new DamagePipeline(bus, world);
         var owner = new EventOwner("alpha", 1);
         var post = new List<AfterDamageArgs>();
-        bus.SubscribeAfterDamage(owner, (_, args) => post.Add(args), 0, "capture");
+        bus.SubscribeAfterDamage(owner, args => post.Add(args), 0, "capture");
 
         var outcome = pipeline.ApplyDamage(new DamageRequest
         {
@@ -52,7 +52,7 @@ public sealed class WorldAuthorityTests
         Assert.Equal(1, post.Count, "the post event is raised once after the authoritative commit");
         Assert.Equal(33.5d, post[0].AppliedAmount, "AfterDamage carries the applied amount from the commit");
         Assert.True(post[0].Killed, "AfterDamage carries the world's killed flag");
-        Assert.Equal(42L, post[0].Revision, "AfterDamage carries the committed revision");
+        Assert.Equal(42L, post[0].VictimRevision, "AfterDamage carries the committed revision");
     }
 
     [Test("LethalOverkill_UsesWorldClamp_AndRaisesPostOnce_ThenDeadVictimCannotBeHitAgain")]
@@ -63,7 +63,7 @@ public sealed class WorldAuthorityTests
         var pipeline = new DamagePipeline(bus, world);
         var owner = new EventOwner("alpha", 1);
         var post = new List<AfterDamageArgs>();
-        bus.SubscribeAfterDamage(owner, (_, args) => post.Add(args), 0, "capture");
+        bus.SubscribeAfterDamage(owner, args => post.Add(args), 0, "capture");
 
         var outcome = pipeline.ApplyDamage(new DamageRequest
         {

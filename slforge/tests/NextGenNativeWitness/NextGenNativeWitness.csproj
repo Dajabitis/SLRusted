@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SLForge.SDK">
+      <HintPath>$(WitnessSdkAssembly)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequirePinnedWitnessSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(WitnessSdkAssembly)' == '' or !Exists('$(WitnessSdkAssembly)')"
+           Text="WitnessSdkAssembly must be the exact SDK beside the pinned SLForge.Host.Game.dll." />
+  </Target>
+</Project>

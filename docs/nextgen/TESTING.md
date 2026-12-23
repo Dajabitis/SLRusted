@@ -1,11 +1,10 @@
 # SLForge NextGen — Testing Guide
 
-> **Status: PREPARED, NOT EXECUTED.** Every test listed here is written and
-> statically validated for presence, but **no build and no test run has been
-> performed** for this tree. The evidence entries in
-> [BUILD-QUEUE.md](BUILD-QUEUE.md) remain PENDING. Do not quote any item below as
-> PASS until the queued commands have actually run and their output is attached
-> to the review record.
+> **Status: EXECUTED, 2026-12-23.** Q-02..Q-04 passed on Windows and Linux, and
+> the Q-05 native ON witness passed on Windows at **witness-only** scope. See
+> [ACCEPTANCE.md](ACCEPTANCE.md) and [BUILD-QUEUE.md](BUILD-QUEUE.md) for actual
+> counts and evidence. Text below that describes expectations "until run" is
+> retained as command reference; the authoritative status is the execution record.
 
 This guide covers the C# damage-slice test harness, the Rust mirror tests, the
 static validators, the acceptance mapping, and the known coverage gaps.
@@ -101,8 +100,8 @@ policy and changes no runtime behaviour.
   from the committed action, never derived by the harness. It neither commits nor
   synthesizes an event; duplicate suppression and dispatch belong to the
   production dispatcher.
-- The project is a member of `SLForge.NextGen.sln`. It remains UNBUILT/UNRUN
-  until Q-02/Q-03 run.
+- The project is a member of `SLForge.NextGen.sln`. It was built in Q-02 and
+  executed in Q-03 on both OSes.
 
 ## Host bridge tests and identity mapping
 
@@ -199,10 +198,11 @@ The seven Stage 3 fixtures are: `post-fields-after-pre-adjust`,
 `generation-commit-mismatch`, `no-post-after-cancel`,
 `no-post-after-failed-commit` and `no-post-on-validation-failure`.
 
-## Commands (deferred — do not run while the build queue is closed)
+## Commands (executed; retained as reference)
 
-Run from the repository root, in this order, when the queue is opened. These are
-the exact entries in [BUILD-QUEUE.md](BUILD-QUEUE.md).
+Run from the repository root, in this order. These are the exact entries in
+[BUILD-QUEUE.md](BUILD-QUEUE.md); execution results and evidence names are there
+and in [ACCEPTANCE.md](ACCEPTANCE.md).
 
 ### Q-01 — static checks (already run; lightweight, not a build)
 
@@ -242,12 +242,10 @@ dotnet run --project slforge/nextgen/SLForge.NextGen.Tests/SLForge.NextGen.Tests
 dotnet run --project slforge/nextgen/SLForge.NextGen.Tests/SLForge.NextGen.Tests.csproj -c Release -- --list
 ```
 
-Expected (unverified until run): runner prints `PASS`/`FAIL` lines, a summary
-with `TOTAL`, and an `ACCOUNTING: discovered=... executed=... passed=... failed=... skipped=...`
-line; it exits `0` only with zero failures and consistent accounting. The count
-currently expected is **141**; it must equal the `--list` output and the
-`validate.ps1` static inventory. Record the printed counts and exit code in the
-review/acceptance record. If the count is lower, or `ACCOUNTING` reports a
+Executed: both OS runs printed `PASS` lines, a `TOTAL` summary and
+`ACCOUNTING: discovered=141 executed=141 passed=141 failed=0 skipped=0
+(accounting: OK)`; they exited `0`. The 141 count equals the `--list` output and
+the `validate.ps1` static inventory. If a future run's count is lower, or `ACCOUNTING` reports a
 mismatch or a non-zero skip, investigate static test classes, offline fixture
 discovery or the runner's discovery/execution set before calling the run passed.
 
@@ -266,8 +264,10 @@ and avoid concurrent compiler workloads.
 
 ### Q-06 — review and acceptance
 
-Only after Q-02..Q-05 have attached evidence may acceptance move from PENDING to
-ACCEPTED. See [BUILD-QUEUE.md](BUILD-QUEUE.md).
+Q-02..Q-05 attached their evidence and the independent Q-06 review returned PASS
+for the bounded scope; acceptance moved to **ACCEPTED — bounded**. The Linux Q-05
+witness, production plugin registration, multi-plugin ON, game-client launch and
+full workspace suite are NOT RUN. See [BUILD-QUEUE.md](BUILD-QUEUE.md).
 
 ## Acceptance mapping
 
@@ -302,7 +302,8 @@ document.
 
 ### Scenario → test matrix
 
-All rows are **UNRUN** (pending Q-02/Q-03).
+All rows were executed in Q-03 (Windows and Linux) and passed; see
+`ACCEPTANCE.md` for the run-level evidence.
 
 | Area | Test (class file) | AC |
 |---|---|---|
@@ -376,10 +377,11 @@ does not mark tests ignored; it is **not** a behavioural comparison.
 
 ## What is NOT covered
 
-- **No runtime execution yet.** No C# or Rust test has been compiled or run.
-  API names in tests were read from the source tree; the compiler may still
-  reveal overload or nullable issues. The first Q-03 run is the first execution
-  evidence.
+- **Runtime execution is bounded.** The C# suite (141/141) and Rust runtime suite
+  (15/15) compiled and ran on Windows and Linux in the recorded execution.
+  The native ON witness is Windows-only and witness-only; end-to-end game
+  behavior, Linux Q-05, multi-plugin ON and the full workspace suite remain
+  uncovered.
 - **C# runtime parity is a token scan, not behavioural parity.**
   `ContractParity_CSharpAndRustGeneratedViewsMatchSource` and related checks
   compare presence/identity against the contract and golden hashes. They do not
@@ -400,7 +402,7 @@ does not mark tests ignored; it is **not** a behavioural comparison.
   once) and the host registers that row at startup; the tests load a real SDK
   probe and prove both sides ran once. They do **not** prove in-game subscriber
   behavior for arbitrary production plugins, nor that a real native hit lands.
-- **Native commit is not executed by tests.** The `AfterDamage` ingress tests
+- **Managed tests do not execute the native commit.** The `AfterDamage` ingress tests
   supply the native post callback's fields (applied amount, post-commit
   revision, killed flag) and drive the production dispatcher. The host E2E
   (`HostAfterDamageE2ETests.cs`) goes further: through the internal
@@ -412,26 +414,31 @@ does not mark tests ignored; it is **not** a behavioural comparison.
   It still does **not** perform a native health write or verify native HP: the
   test declares the commit boundary by calling the post ingress with the
   applied amount, post-commit revision and killed flag it would have computed.
-  That boundary is explicit: no test synthesizes a post event from the
-  before-damage bridge, and no test drives a live entity's HP.
-- **The `SLFORGE_PRIVATE_AFTER_DAMAGE` env read is review-covered, not
-  host-test-covered.** The public `GameHost` constructor has `Routes=None`, and
-  the test seam passes routes explicitly, so the env-gated activation path in
-  `WithNativeReads` is not executed by a test. Route/activation gating,
-  `AfterDamage` without a dispatcher, and the OFF pre path are tested directly.
+  That boundary is explicit: no managed test synthesizes a post event from the
+  before-damage bridge, and no managed test drives a live entity's HP. The
+  separate Q-05 native ON witness did apply a real native commit (100→95) on
+  Windows, with witness-only reflection registration; it is not a managed-test
+  claim and not a production plugin-registration claim.
+- **The `SLFORGE_PRIVATE_AFTER_DAMAGE` env read is not managed-host-test-covered.**
+  The public `GameHost` constructor has `Routes=None`, and the test seam passes
+  routes explicitly, so the env-gated activation path in `WithNativeReads` is not
+  executed by the managed tests. The Q-05 native witness exercised the flags in
+  its native scenario. Route/activation gating, `AfterDamage` without a
+  dispatcher, and the OFF pre path are tested directly.
 - **`AllowUnsafeBlocks` in the test project** exists only for the host E2E
   function-pointer calls (`GameIngress` and the managed cost sink callback). It
   is test-project configuration, not production code; the rest of the suite
-  stays managed. The first Q-03 build must confirm the unsafe callback
-  signature and the `GameHost.ForTests` seam still compile together.
+  stays managed. The Q-02/Q-03 build and run confirmed the unsafe callback
+  signature and the `GameHost.ForTests` seam compile and execute together.
 - **Host bridge tests depend on host internals.** They rely on
   `InternalsVisibleTo` for `SLForge.NextGen.Tests`, on
   `ManagedNotificationSession.Bind`, and on collectible-ALC loading of a probe
-  plugin. Q-03 must prove those assumptions at runtime; until then the tests are
-  prepared, not evidence.
-- **Differential fixtures are prepared, not executed.** 26 fixtures are on disk
-  and the C# counterpart reads all of them; the Rust runner (`differential.rs`)
-  and the C# test are both unrun. The fixtures deliberately exclude owner-thread,
+  plugin. Q-03 proved those assumptions at runtime (141/141 tests passed). Q-05
+  additionally used a reflection registration seam for the native witness; that
+  is witness-only.
+- **Differential fixtures were executed.** 26 fixtures are on disk and the C#
+  counterpart reads all of them; the Rust runner (`differential.rs`) and the C#
+  test both passed in Q-03/Q-04. The fixtures deliberately exclude owner-thread,
   reentrancy, `PostDispatchTruncated` and dispatch-time revocation (README
   D1/D2/D8); those remain covered only by the runtime suites.
 - **Scheduler load scenarios are deterministic, not a stress measurement.** The

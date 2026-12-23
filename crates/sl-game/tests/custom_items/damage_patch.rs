@@ -239,6 +239,7 @@ fn after_damage_is_emitted_once_for_accepted_commits_with_the_pre_id() {
     assert!(f.server.plugin_events().unsubscribe(cancel));
 
     // A fatal commit is still one authoritative post event, with killed set.
+    let fatal_hp_before = f.session.health(1).unwrap().health;
     let (outcome, applied) = f.session.deal_damage(
         1,
         DamageHandler::universal(1000., translation::UNKNOWN),
@@ -254,7 +255,15 @@ fn after_damage_is_emitted_once_for_accepted_commits_with_the_pre_id() {
     assert_eq!(all.len(), 2, "fatal commit emits exactly one post event");
     let fatal = all[1];
     assert_eq!(fatal.0, pre.lock().unwrap()[2]);
-    assert_eq!(fatal.2, applied, "fatal applied_amount is authoritative");
+    // AfterDamage.applied_amount is the authoritative health actually removed by
+    // the commit, not the handler's requested damage (host-integration contract).
+    // For this lethal overkill hit it is the victim's pre-hit health, while
+    // deal_damage continues to return the requested 1000 damage.
+    assert_eq!(
+        fatal.2, fatal_hp_before,
+        "fatal applied_amount is the health actually removed by the lethal commit"
+    );
+    assert!(fatal.2 > 0., "the fatal event reports a positive amount actually removed");
     assert_eq!(fatal.3, first_revision + 1, "the accepted fatal commit advances the revision");
     assert!(fatal.4, "the fatal post reports killed");
 }

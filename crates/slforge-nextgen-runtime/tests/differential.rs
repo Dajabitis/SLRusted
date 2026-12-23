@@ -488,6 +488,9 @@ fn run_before_actions(actions: &[Action], args: &mut BeforeDamageArgs, world: &S
                 let mut state = world.0.lock().expect("world lock");
                 state.alive = false;
             }
+            Action::Capture => {
+                panic!("capture is a post-handler-only action and cannot run in a before handler")
+            }
         }
     }
 }

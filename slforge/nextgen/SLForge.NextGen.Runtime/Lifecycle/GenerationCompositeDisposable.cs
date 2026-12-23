@@ -70,7 +70,7 @@ public sealed class GenerationCompositeDisposable : IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
         var slot = new Slot(this, inner);
-        var child = new GenerationLease(kind, GenerationId.None, () => Remove(slot), _ => { });
+        var child = new GenerationLease(kind, default(GenerationId), () => Remove(slot), _ => { });
         lock (_gate)
         {
             if (_disposed)
