@@ -62,6 +62,7 @@ use sl_proto::{Schema, Templates};
 mod central_listing;
 mod monitor_telemetry;
 mod slforge;
+mod startup_profile_arg;
 mod tick_runtime;
 mod tps;
 
@@ -500,6 +501,10 @@ fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
         if arg == "--" {
             break;
         }
+        if let Some(path) = startup_profile_arg::take_startup_profile(&arg, &mut official)? {
+            requested_path = Some(path);
+            continue;
+        }
         if arg.starts_with("--") || !arg.starts_with('-') {
             ours.push(arg);
         } else if OFFICIAL_ARGS_WITH_VALUE.contains(&arg.as_str()) {
@@ -507,7 +512,6 @@ fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
         }
     }
     const KNOWN_VALUE_FLAGS: &[&str] = &[
-        "--config",
         "--bind",
         "--port",
         "--slots",
@@ -531,11 +535,7 @@ fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
         let value = it
             .next()
             .ok_or_else(|| format!("{arg} needs a value\n{USAGE}"))?;
-        if arg == "--config" {
-            requested_path = Some(PathBuf::from(value));
-        } else {
-            overrides.push((arg, value));
-        }
+        overrides.push((arg, value));
     }
     let create_if_missing = requested_path.is_none();
     let path = requested_path.unwrap_or_else(|| PathBuf::from("slrusted.toml"));
