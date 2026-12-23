@@ -1,0 +1,21 @@
+# PB2 6C/12T local performance profile. Build with --features rapier-parallel.
+# One owner, one physics coordinator, two Rapier and two preparation workers.
+# Keep the server at its configured tick rate between manual client joins.
+[idle]
+idle_mode_enabled = false
+
+[runtime]
+mode = "bounded_hybrid"
+workers = 2
+rapier_workers = 2
+packing_min_bytes = 65536
+packing_max_bytes = 4194304
+positions_min_entries = 128
+hitboxes_min_players = 8
+motor_min_players = 16
+physics_min_queries = 16
+
+[metrics]
+enabled = true
+report_interval = 0
+prometheus_bind = ""
