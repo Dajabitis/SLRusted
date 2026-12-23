@@ -3,8 +3,10 @@
   <!--
     Interop benchmark harness.
     Standalone console project: no PackageReference, no benchmark framework.
-    The reviewed legacy/NextGen interop pair is NOT COMPARABLE, so this release
-    emits NOT RUN evidence only. It never invokes the code under measurement.
+    The legacy ABI marshalling and framed-serialization cases measure the public
+    AbiWriter/AbiReader round-trip. The native ingress/service cases and all
+    NextGen requests have no standalone public counterpart and still emit
+    NOT RUN. No pair comparison is available.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -19,6 +21,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\shared\NotRunHarness.cs" Link="NotRunHarness.cs" />
+    <Compile Include="..\..\shared\BenchmarkSupport.cs" Link="BenchmarkSupport.cs" />
     <ProjectReference Include="..\..\..\slforge\SLForge.SDK\SLForge.SDK.csproj" />
   </ItemGroup>
 

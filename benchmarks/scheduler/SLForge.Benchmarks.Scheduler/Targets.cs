@@ -5,10 +5,10 @@ using SLForge.SDK.Plugin;
 namespace SLForge.Benchmarks.Scheduler;
 
 /// <summary>
-/// Real production scheduler types named by the scheduler cases. These are
-/// recorded as type identities only; no schedule, tick or unload is invoked
-/// by the prepared NOT COMPARABLE path. Legacy OwnerSchedule/OwnerQueue are
-/// internal and are named in the manifest as text, not referenced here.
+/// Real production scheduler types used by the scheduler harness. The NextGen
+/// lane invokes the public scheduler, clock and generation APIs. The legacy
+/// OwnerSchedule/OwnerQueue types are internal, have no public fixed-clock drain
+/// boundary, and are named in the manifest as text rather than referenced here.
 /// </summary>
 internal static class SchedulerTargets
 {

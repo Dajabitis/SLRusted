@@ -3,8 +3,9 @@
   <!--
     Scheduler benchmark harness.
     Standalone console project: no PackageReference, no benchmark framework.
-    The reviewed legacy/NextGen scheduler pair is NOT COMPARABLE, so this release
-    emits NOT RUN evidence only. It never invokes the code under measurement.
+    The NextGen lane measures the real DeferredScheduler on a fixed GameClock.
+    The legacy lane has no public fixed-clock drain boundary and still emits
+    NOT RUN. No pair comparison is available.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -19,6 +20,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\shared\NotRunHarness.cs" Link="NotRunHarness.cs" />
+    <Compile Include="..\..\shared\BenchmarkSupport.cs" Link="BenchmarkSupport.cs" />
     <ProjectReference Include="..\..\..\slforge\nextgen\SLForge.NextGen.Runtime\SLForge.NextGen.Runtime.csproj" />
     <ProjectReference Include="..\..\..\slforge\nextgen\SLForge.NextGen.Contracts\SLForge.NextGen.Contracts.csproj" />
     <ProjectReference Include="..\..\..\slforge\SLForge.SDK\SLForge.SDK.csproj" />
