@@ -1588,9 +1588,7 @@ ff_detector_window_ban_time: 1h
 
     #[test]
     fn restart_settings_that_are_not_read_are_reported_not_claimed() {
-        let yaml = YamlConfig::from_text(
-            "restart_after_rounds: 5\nfull_restart_rejoin_time: 40\n",
-        );
+        let yaml = YamlConfig::from_text("restart_after_rounds: 5\nfull_restart_rejoin_time: 40\n");
         let s = overlay(&Config::default(), &yaml, &HashSet::new());
         // Known keys (no "unknown" noise) but not applied by this server: the restart delay
         // is a fixed 25 s default and the round limit is not wired in.
@@ -1609,10 +1607,11 @@ ff_detector_window_ban_time: 1h
     fn default_team_respawn_queue_matches_pb2() {
         // RoleAssigner.OnRoundStarted: GetString("team_respawn_queue",
         // "4034134031441404134041434414") in build 78f82a89.
-        let s = overlay(&Config::default(), &YamlConfig::from_text(""), &HashSet::new());
-        assert_eq!(
-            s.config.roles.team_queue,
-            "4034134031441404134041434414"
+        let s = overlay(
+            &Config::default(),
+            &YamlConfig::from_text(""),
+            &HashSet::new(),
         );
+        assert_eq!(s.config.roles.team_queue, "4034134031441404134041434414");
     }
 }
