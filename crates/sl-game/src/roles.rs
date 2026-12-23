@@ -303,12 +303,15 @@ pub fn team_of(r: i8) -> u8 {
         | role::SCP_096
         | role::SCP_079
         | role::SCP_939
-        | role::SCP_3114 => team::SCPS,
-        role::FLAMINGO
-        | role::ALPHA_FLAMINGO
-        | role::ZOMBIE_FLAMINGO
-        | role::NTF_FLAMINGO
-        | role::CHAOS_FLAMINGO => team::FLAMINGOS,
+        | role::SCP_3114
+        | role::SCP_953
+        // `PlayerRolesUtils.IsFlamingo` lists `ZombieFlamingo` under `Team.SCPs`.
+        | role::ZOMBIE_FLAMINGO => team::SCPS,
+        // The other `Scp1507Role` prefabs carry their own `_team`: the plain and alpha
+        // variants are `Team.Flamingos`, the NTF and Chaos variants join their factions.
+        role::FLAMINGO | role::ALPHA_FLAMINGO => team::FLAMINGOS,
+        role::NTF_FLAMINGO => team::FOUNDATION_FORCES,
+        role::CHAOS_FLAMINGO => team::CHAOS_INSURGENCY,
         role::TUTORIAL | role::CUSTOM_ROLE => team::OTHER_ALIVE,
         _ => team::DEAD,
     }
@@ -652,6 +655,26 @@ mod tests {
         assert_eq!(parse_role("scp953"), Some(role::SCP_953));
         assert_eq!(parse_role("Janitor"), None);
         assert_eq!(role_name(role::CLASS_D), "ClassD");
+    }
+
+    #[test]
+    fn role_team_mapping_matches_pb2_role_templates() {
+        use crate::roles::team;
+        // `Scp953Role` is an `FpcStandardScp` (Team.SCPs) and was falling through to Dead.
+        assert_eq!(team_of(role::SCP_953), team::SCPS);
+        // `PlayerRolesUtils.IsFlamingo`: the 1507 family is split across four teams.
+        assert_eq!(team_of(role::FLAMINGO), team::FLAMINGOS);
+        assert_eq!(team_of(role::ALPHA_FLAMINGO), team::FLAMINGOS);
+        assert_eq!(team_of(role::ZOMBIE_FLAMINGO), team::SCPS);
+        assert_eq!(team_of(role::NTF_FLAMINGO), team::FOUNDATION_FORCES);
+        assert_eq!(team_of(role::CHAOS_FLAMINGO), team::CHAOS_INSURGENCY);
+        // Unchanged roles.
+        assert_eq!(team_of(role::SCP_173), team::SCPS);
+        assert_eq!(team_of(role::SCP_049_2), team::SCPS);
+        assert_eq!(team_of(role::CLASS_D), team::CLASS_D);
+        assert_eq!(team_of(role::NTF_CAPTAIN), team::FOUNDATION_FORCES);
+        assert_eq!(team_of(role::TUTORIAL), team::OTHER_ALIVE);
+        assert_eq!(team_of(role::SPECTATOR), team::DEAD);
     }
 
     #[test]
