@@ -95,7 +95,9 @@ struct Fixture {
 }
 
 fn fixture() -> Option<Fixture> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     fixture_at(&root)
 }
 

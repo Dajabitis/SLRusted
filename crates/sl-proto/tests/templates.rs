@@ -6,7 +6,9 @@ use mirror_proto::component::{Component, serialize_server};
 use sl_proto::{Schema, Templates};
 
 fn load() -> Option<(Schema, Templates)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     let (schema, identities) = (
         root.join("schema/schema.json"),
         root.join("world/identities.json"),
