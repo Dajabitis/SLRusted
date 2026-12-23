@@ -587,7 +587,7 @@ fn observe_locker_fixture(
         log_items("first_owner_tick", &observe(&session, &world), first.0[0].1);
         // Observe an actual intermediate translation, including the first tick if applicable.
         let middle_step = (1..=120)
-            .find_map(|frame| {
+            .find(|&frame| {
                 if frame > 1 {
                     advance(&mut session, &mut world, &mut server, frame, frame, 1.0);
                 }
@@ -600,12 +600,12 @@ fn observe_locker_fixture(
                     || distance(q, [0.0; 3]) <= 1e-3
                     || distance(q, delta) <= 1e-3
                 {
-                    return None;
+                    return false;
                 }
                 verify_motion(&middle, delta.map(|v| v * fraction));
                 log_panels(&session, "intermediate", &middle, Some(fraction));
                 log_items("intermediate", &observe(&session, &world), middle.0[0].1);
-                Some(frame)
+                true
             })
             .expect("witnessed intermediate drawer movement required");
         advance(
