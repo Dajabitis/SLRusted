@@ -58,6 +58,8 @@ impl Session {
         );
         let held = self.grenades.held.get(&conn).copied();
         let next = match (held, &request) {
+            // PB2 inspection is a serial-only notification, not a throw transition.
+            (_, Request::Inspect) => return true,
             (None, Request::Begin) => Held::Priming {
                 serial,
                 item,

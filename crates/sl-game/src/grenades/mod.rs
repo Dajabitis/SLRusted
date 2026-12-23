@@ -53,6 +53,7 @@ pub(crate) enum Request {
     Weak(ThrowPose),
     Full(ThrowPose),
     Cancel,
+    Inspect,
 }
 
 impl Request {
@@ -80,6 +81,7 @@ impl Request {
                 }
             }
             3 => Self::Cancel,
+            4 => Self::Inspect,
             _ => return None,
         };
         (r.remaining() == 0).then_some((serial, request))
@@ -91,6 +93,7 @@ impl Request {
             Self::Weak(_) => 1,
             Self::Full(_) => 2,
             Self::Cancel => 3,
+            Self::Inspect => 4,
         };
         let mut w = NetworkWriter::new();
         w.write_u16(serial).write_u8(code);
