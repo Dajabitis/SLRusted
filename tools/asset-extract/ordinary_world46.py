@@ -40,6 +40,7 @@ ROLES = {
     "MapGeneration.Distributors.EmergencyGenerator": "emergency generator",
     "RelativePositioning.NetIdWaypoint": "relative position waypoint",
     "Interactables.InteractableCollider": "interaction surface",
+    "Interactables.Interobjects.EmergencyDoorRelease": "emergency door release control",
 }
 NATIVE = {"Transform", "AudioSource", "BoxCollider", "MeshFilter", "SphereCollider", "Animator", "LODGroup"}
 IDENTITY = "Mirror.NetworkIdentity"
@@ -166,6 +167,7 @@ class AssetHeaders:
         check(path == ref["path"] and path.split("/")[0] == ref["root"]
               and m["object"] == go.m_Name and flag(go.m_IsActive) == ref["active_self"]
               and active == m["active"], "authored owner/path/active mismatch")
+        check(self.local(t.m_GameObject, "GameObject").path_id == obj.path_id, "wrong transform owner")
         native = Counter()
         known = []
         omitted = 0
@@ -195,7 +197,9 @@ class AssetHeaders:
                 native[kind] += 1
                 entry["type"] = kind
                 if kind in {"BoxCollider", "SphereCollider"}:
-                    entry.update(geometry(kind, component.read()))
+                    shape = component.read()
+                    check(self.local(shape.m_GameObject, "GameObject").path_id == obj.path_id, "wrong shape owner")
+                    entry.update(geometry(kind, shape))
             components.append(entry)
         check(marker == 1 and native == ref["known_native_counts"], "native inventory differs")
         earlier = ref["known_gameplay_headers"] + ref["known_container_headers"]
@@ -211,11 +215,44 @@ class AssetHeaders:
                 "unreviewed_mono_count": omitted}
 
 
+PREVIOUS_SHA = "997f8295ebe2bb760ddd4203338ac65d49ea183332a2dbc5692b929a1b8f104f"
+
+
+def refine(reader, reference_rows, previous):
+    check(previous["build"] == BUILD and previous["version"] == VERSION
+          and previous["format"] == "ordinary-world46-v1" and previous["complete_runtime"] is False,
+          "unexpected parent output scope")
+    index_by_id = index(previous["rows"])
+    seen = set(); result = []; reread = 0
+    for key, ref, m in reference_rows:
+        old = index_by_id[key]
+        check(key not in seen and old["room_key"] == ref["room_key"] and old["prefab"] == ref["root"]
+              and old["path"] == m["path"], "previous capture owner mismatch")
+        seen.add(key)
+        if "Interactables.InteractableCollider" in old["direct_roles"] and old["unreviewed_mono_count"] > 0:
+            row = reader.project(key, ref, m)
+            before = {k:v for k,v in old.items() if k not in {"components","direct_roles","unreviewed_mono_count"}}
+            check(all(row[k] == v for k,v in before.items()), "parent pose or ownership changed")
+            known = {c["source_key"]:c for c in row["components"]}
+            check(all(known.get(c["source_key"]) == c for c in old["components"]), "prior component changed")
+            new_roles = Counter(row["direct_roles"]) - Counter(old["direct_roles"])
+            check(set(new_roles) <= {"Interactables.Interobjects.EmergencyDoorRelease"}
+                  and row["unreviewed_mono_count"] + sum(new_roles.values()) == old["unreviewed_mono_count"],
+                  "unrelated script classification changed")
+            reread += 1
+        else:
+            row = old
+        result.append(row)
+    check(seen == set(index_by_id), "parent cohort differs")
+    return result, reread
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--derived", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--previous", type=Path, help="Reuse sealed v1 and revisit only unresolved interaction surfaces")
     args = parser.parse_args()
     check(args.output.name == "ordinary_world46.json" and not args.output.exists(), "fresh private output required")
     loaded = [read_pinned((args.reference if i < 2 else args.derived) / name, pin)
@@ -236,13 +273,20 @@ def main():
         check(file.name == name, "wrong Unity file")
         files.append(file)
     reader = AssetHeaders(*files)
-    rows = [reader.project(k, ref, m) for k, ref, m in cohort(ledger, classifier, mapping["rooms"])]
+    selected = cohort(ledger, classifier, mapping["rooms"])
+    if args.previous:
+        previous = read_pinned(args.previous, PREVIOUS_SHA)
+        rows, reread = refine(reader, selected, previous)
+        pins["previous/ordinary_world46.json"] = PREVIOUS_SHA
+    else:
+        rows = [reader.project(k, ref, m) for k, ref, m in selected]
+        reread = len(rows)
     check(len(rows) == 46, "not the PB2 opaque46 cohort")
     coverage = {"rows": len(rows), "rows_with_public_role": sum(bool(r["direct_roles"]) for r in rows),
                 "all_direct_scripts_recognized": sum(r["unreviewed_mono_count"] == 0 for r in rows),
                 "unreviewed_mono_count": sum(r["unreviewed_mono_count"] for r in rows),
                 "public_role_instances": dict(sorted(Counter(n for r in rows for n in r["direct_roles"]).items()))}
-    result = {"format": "ordinary-world46-v1", "complete_runtime": False, "build": BUILD,
+    result = {"reread_rows": reread, "format": "ordinary-world46-v2", "complete_runtime": False, "build": BUILD,
               "version": VERSION, "inputs": {**INPUT_PINS, **pins}, "unitypy": UnityPy.__version__,
               "coverage": coverage, "rows": rows}
     with args.output.open("x", encoding="utf-8", newline="\n") as f:
