@@ -212,8 +212,8 @@ e=$?; if [ "$e" -ne 0 ]; then exit "$e"; fi
 
 There is no `--filter` on a gate's full run. The suite's discovery and
 accounting guards make a filtered run inappropriate as the full-suite count.
-The static inventory is **159 [Test] methods** across 26 test-bearing files. The
-runtime `--list` result is authoritative; if it differs from 159, stop and report
+The static inventory is **162 [Test] methods** across 26 test-bearing files. The
+runtime `--list` result is authoritative; if it differs from 162, stop and report
 the count rather than adjusting expectations. The positive supported-registration
 cases for S4-01 are covered by the full run and by the two `NextGenRegistration_On_*`
 tests. A focused supplementary command is:
@@ -240,7 +240,7 @@ Expected S4-01 observations:
   .NET's "Build succeeded" text may be localized. Inspect warnings/errors and
   report any nonzero warning count.
 - The unfiltered run reports `status: PASS`, the accounting line
-  `ACCOUNTING: discovered=159 executed=159 passed=159 failed=0 skipped=0
+  `ACCOUNTING: discovered=162 executed=162 passed=162 failed=0 skipped=0
   (accounting: OK)`, and no `FAIL` line. The actual counts must match the
   `--list` count recorded for that platform.
 - The registration-focused run reports 3 discovered and 3 passed.
@@ -520,13 +520,13 @@ These are predictions for the first runtime attempt, not findings:
   `SLForge.NextGen.Runtime.dll`/`SLForge.NextGen.Contracts.dll` beside
   `SLForge.SDK.dll`, or the witness was built against a different host
   directory. Rebuild the host and witness from the same snapshot.
-- **Wrong test count:** the current source is statically 159 tests. If runtime
+- **Wrong test count:** the current source is statically 162 tests. If runtime
   discovery differs, preserve the log and report it; do not force a filter to
   make the accounting pass.
 - **S4-02 only synthetic tests passed:** that is not S4-02 evidence. The
   `TwoRealPlugins` tests must run and pass.
 - **Stage 3 references to 141 tests or to 8.0.25 as the Ubuntu nethost:** those
-  are stale references for this stage; the current static inventory is 159 and
+  are stale references for this stage; the current static inventory is 162 and
   the verified Ubuntu nethost is 8.0.34. Do not edit historical evidence.
 
 ## 9. Cleanup and closeout

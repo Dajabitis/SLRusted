@@ -176,3 +176,26 @@ be refreshed by its owner if the Stage 4 document is used for a later run.
 `tools/slforge-nextgen/validation-report.txt` was regenerated at the scan HEAD
 and reports 159 / 26 / 30; it is a static generated snapshot and has no SHA of
 its own, so use the scan SHA above when citing it.
+
+## Amendment — 2026-12-24 — scan at `19fc3457`
+
+The sections above remain the historical record for `f0cd8f52`. Task-90
+(`19fc3457`, "Scope command idempotency cache to the current round") added three
+tests to `slforge/nextgen/SLForge.NextGen.Tests/CommandIdempotencyTests.cs`:
+
+- `CommandIdempotency_AdvanceRound_SameCommandIdExecutesAgainInNewRound`
+- `CommandIdempotency_BeginGenerationSameGenerationNewRound_SameCommandIdExecutesAgain`
+- `CommandIdempotency_BeginGenerationSameGenerationAndRound_PreservesCache`
+
+Current static inventory at `19fc3457`: **162 `[Test]` methods across 26
+test-bearing files** (30 C# files in the tests project), with no test removals.
+That is **+3** over the `f0cd8f52` scan and **+21** over the accepted Stage 3
+baseline of 141 at `6a608dae`. `validate.ps1` reports 29 passed, 0 warnings,
+0 failed and a 162 / 26 / 30 test inventory; the contract validator reports
+336 checks, 0 failures, 0 warnings. `tools/slforge-nextgen/validation-report.txt`
+has been regenerated at this state.
+
+Executed evidence is unchanged: 141/141 C# tests at `6a608dae`, Windows and
+Linux; the 21 newer tests, including the three round-scope regressions, are
+**NOT RUN**. Stage 4 remains NOT ACCEPTED. `TESTING.md` and
+`STAGE4-RUNTIME-QUEUE.md` now carry the 162 count and the `19fc3457` scan SHA.

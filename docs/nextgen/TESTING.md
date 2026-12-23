@@ -66,21 +66,23 @@ Supporting files: `TestFramework.cs` (attribute, `Assert`, discovery, runner),
 `FakeDamageWorld.cs` (in-memory `IDamageWorld` with revision, generation, round
 and counter state used by the pipeline tests).
 
-Current static inventory (scan at HEAD `f0cd8f52` on 2026-12-23; also
-checked by `validate.ps1`): **159 `[Test]` methods across 26 test-bearing
+Current static inventory (scan at HEAD `19fc3457` on 2026-12-24; also
+checked by `validate.ps1`): **162 `[Test]` methods across 26 test-bearing
 files** (30 C# files in the tests project including the runner and support
 code). The accepted Stage 3 baseline is 141 tests across 22 test-bearing files
 at `6a608dae`, the Stage 1 baseline of 72 plus 28 Stage 2 tests plus 41 Stage 3
-tests. There have been 18 additions since with no removals: 12 Stage 4
+tests. There have been 21 additions since with no removals: 12 Stage 4
 registration/multi-plugin tests in `05d7cf6b`, one round-epoch regression in
-`91ed024b`, and five ADR-WP0-05 cancellation regressions in `3b232da1`. Only the
-141-test baseline has recorded C# execution evidence (Q-03); the 18 newer tests
-are NOT RUN. See
-[TEST-INVENTORY-REV-0602.md](reviews/TEST-INVENTORY-REV-0602.md) for the
-per-file and per-test reconciliation. All additions are public instance methods
-on non-abstract classes and pass the static discovery guard. A future `--list`
-count must equal the current static inventory (159 at the scan HEAD) before that
-run is treated as executed evidence.
+`91ed024b`, five ADR-WP0-05 cancellation regressions in `3b232da1`, and three
+round-scoped command idempotency regressions in `19fc3457`. Only the
+141-test baseline has recorded C# execution evidence (Q-03); the 21 newer tests
+are NOT RUN. The earlier 159-test scan at `f0cd8f52` remains recorded in
+[TEST-INVENTORY-REV-0602.md](reviews/TEST-INVENTORY-REV-0602.md), with a
+`19fc3457` amendment for the three additions; see that file for the per-file
+and per-test reconciliation. All additions are public instance
+methods on non-abstract classes and pass the static discovery guard. A future
+`--list` count must equal the current static inventory (162 at `19fc3457`) before
+that run is treated as executed evidence.
 
 ## Test-support scaffold (`SLForge.Testing`)
 
@@ -253,7 +255,7 @@ Executed: both OS runs printed `PASS` lines, a `TOTAL` summary and
 `ACCOUNTING: discovered=141 executed=141 passed=141 failed=0 skipped=0
 (accounting: OK)`; they exited `0`. The 141 count equals the `--list` output and
 the `validate.ps1` static inventory at the Stage 3 accepted tree `6a608dae`.
-This is historical evidence for that tree, not the 159-test current tree. If a
+This is historical evidence for that tree, not the 162-test current tree. If a
 future run's count is lower than the current static inventory, or `ACCOUNTING`
 reports a mismatch or a non-zero skip, investigate static test classes, offline
 fixture discovery or the runner's discovery/execution set before calling the run
