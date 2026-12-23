@@ -27,3 +27,10 @@ radio have custom registrations. The latter dispatches to an instance method mix
 written as SByte, a direct NetworkWriter.WriteByte call, and a UInt32 writer.
 These two bodies belong in custom_writer_evidence, not in generated_writers.
 The output is source/metadata evidence, not a packet capture or a server/client integration test.
+
+The next cohort includes workstation, laboratory machine, candy bowl, and landline apparatus
+type declarations. No phone call contents, player, live instance, or voice data is read. The
+decontamination announcement enum and the rotation Vector2 message use the same qualified
+registry, generated enum writer and sequential-layout paths as the earlier cohort. The Unity
+value writer check verifies the registered method name, typed WriteBlittable<T> call and the
+pinned Unity type's public instance field layout; it does not assert a live movement result.

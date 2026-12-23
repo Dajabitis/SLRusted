@@ -15,8 +15,9 @@ internal static partial class OrdinaryContracts
         FlashOwner = "InventorySystem.Items.ToggleableLights.FlashlightNetworkHandler", RadioOwner = "InventorySystem.Items.Radio.RadioMessages";
     static string Clr(string cecilName) => cecilName.Replace('/', '+');
     static readonly string[] Messages = ["DisplayKit.Messages.CanvasVisibilityMessage", "DisplayKit.Messages.DestroyCanvasMessage",
-        "LightContainmentZoneDecontamination.DecontaminationElapsedMessage", Seed, Influence, Flash, Radio];
-    static readonly HashSet<string> Primitive = new(StringComparer.Ordinal) { "System.Boolean","System.UInt16","System.Byte","System.Single","System.Int16","System.Int32","System.SByte","System.UInt32" };
+        "LightContainmentZoneDecontamination.DecontaminationElapsedMessage", Seed, Influence, Flash, Radio,
+        "LightContainmentZoneDecontamination.DecontaminationAnnouncementMessage","PlayerRoles.FirstPersonControl.NetworkMessages.FpcRotationOverrideMessage"];
+    static readonly HashSet<string> Primitive = new(StringComparer.Ordinal) { "System.Boolean","System.UInt16","System.Byte","System.Single","System.Int16","System.Int32","System.SByte","System.UInt32","System.String" };
     static readonly (string Platform,string Game,string Mirror,string Unity)[] Pins = [
         ("linux-x64","29352835DBF07B47942E42EBBA014D81FF4EA1BAB73517FB4A803A3D8AA077DB","319C9A576425AD890488CF53D670D77E6C46EA6106A374FA75F7E9AA2BFF941E","727FDE30763D4F96161B21358EE050DB79F5A6273884EA59F72D4DB88A3260D7"),
         ("windows-x64","06DDFA991973E17487E5382D1010C524A4D0E4200EBCE5D5A4064C8EE470E0F2","575C65FB0915C23CC5BA0A33FC3940340AAB01B655CA213A8E58CBD88B829DD1","2A208074A2131E4C376DECA069ECDD7CD16387658BD3CDD0B04BF9021786FB10") ];
@@ -39,7 +40,7 @@ internal static partial class OrdinaryContracts
         using var gstream=new MemoryStream(gameBytes,false);using var mstream=new MemoryStream(mirrorBytes,false);
         using var game=ModuleDefinition.ReadModule(gstream);using var mirror=ModuleDefinition.ReadModule(mstream);
         using var ustream=new MemoryStream(unityBytes,false);using var unity=ModuleDefinition.ReadModule(ustream);
-        var selected=Primitive.Concat(Messages).Append(Flags).Append(Faction).Append(Color).ToHashSet(StringComparer.Ordinal);
+        var selected=Primitive.Concat(Messages).Concat(Enums).Concat(Blittable.Keys).ToHashSet(StringComparer.Ordinal);
         var writerDefs=new Dictionary<string,MethodReference>(StringComparer.Ordinal);
         var writers=new SortedDictionary<string,string>(StringComparer.Ordinal);
         foreach(var mod in new[]{mirror,game})
@@ -54,7 +55,7 @@ internal static partial class OrdinaryContracts
                 Check(fld.Name=="write" && seen.Add(t) && ins.Previous?.OpCode==OpCodes.Newobj && ins.Previous.Previous?.OpCode==OpCodes.Ldftn,"unrecognized writer registration: "+t);
                 var w=(MethodReference)ins.Previous!.Previous!.Operand;
                 Check(w.Parameters.Count==2 && !w.HasThis && w.ReturnType.FullName=="System.Void" && w.Parameters[0].ParameterType.FullName=="Mirror.NetworkWriter" && w.Parameters[1].ParameterType.FullName==t,"unexpected writer signature: "+t);
-                var owner=(Primitive.Contains(t)||t==Color)?"Mirror.NetworkWriterExtensions":t switch { Flash=>FlashOwner, Radio=>RadioOwner, _=>Generated };
+                var owner=(Primitive.Contains(t)||Blittable.ContainsKey(t))?"Mirror.NetworkWriterExtensions":t switch { Flash=>FlashOwner, Radio=>RadioOwner, _=>Generated };
                 Check((t!=Flash || w.Name=="Serialize") && (t!=Radio || w.Name=="WriteRadioStatusMessage"),"unqualified custom registration: "+t);
                 Check(w.DeclaringType.FullName==owner && (!writers.TryGetValue(t,out var prior)||prior==Key(w)),"conflicting writer: "+t);
                 writers[t]=Key(w);writerDefs[t]=w;
@@ -64,7 +65,7 @@ internal static partial class OrdinaryContracts
         var generated=new SortedDictionary<string,List<WriteStep>>(StringComparer.Ordinal);
         // Keep custom serialization evidence separate from Weaver-generated bodies.
         var custom=new SortedDictionary<string,List<WriteStep>>(StringComparer.Ordinal);
-        foreach(var t in Messages.Append(Flags).Append(Faction))
+        foreach(var t in Messages.Concat(Enums.Order(StringComparer.Ordinal)))
         {
             var target=Type(game,t);var w=Type(game,writerDefs[t].DeclaringType.FullName).Methods.Single(m=>m.FullName==writerDefs[t].FullName);
             if(t==Radio)
@@ -77,7 +78,7 @@ internal static partial class OrdinaryContracts
             }
             var ins=w.Body.Instructions.Where(i=>i.OpCode!=OpCodes.Nop).ToArray();
             int pos=0; Instruction Next(OpCode op){Check(pos<ins.Length && ins[pos].OpCode==op,"unrecognized ordinary writer layout: "+t);return ins[pos++];}
-            if(t==Flags || t==Faction) {Check(target.IsEnum,"gameplay field not an enum");var baseType=target.Fields.Single(f=>f.Name=="value__").FieldType.FullName;
+            if(Enums.Contains(t)) {Check(target.IsEnum,"gameplay field not an enum");var baseType=target.Fields.Single(f=>f.Name=="value__").FieldType.FullName;
                 Next(OpCodes.Ldarg_0);Next(OpCodes.Ldarg_1);var call=(MethodReference)Next(OpCodes.Call).Operand;
                 Check(Primitive.Contains(baseType)&&call.FullName==writerDefs[baseType].FullName,"door flag writer mismatch");}
             else
@@ -91,7 +92,7 @@ internal static partial class OrdinaryContracts
                     if(t==Radio && f.Name=="Range"){
                         Check(ft==RadioOwner+"/RadioRangeLevel" && Type(game,ft).IsEnum,"unexpected radio range");
                         ft=Type(game,ft).Fields.Single(x=>x.Name=="value__").FieldType.FullName;Check(ft=="System.SByte","unexpected radio enum primitive");}
-                    Check(f.IsPublic && field.FullName==f.FullName && (Primitive.Contains(ft)||ft==Faction) &&
+                    Check(f.IsPublic && field.FullName==f.FullName && (Primitive.Contains(ft)||Enums.Contains(ft)||Blittable.ContainsKey(ft)) &&
                         (byteInstance ? ft=="System.Byte" && call.FullName=="System.Void Mirror.NetworkWriter::WriteByte(System.Byte)" :
                         call.FullName==writerDefs[ft].FullName),"nonordinary or unresolved message writer: "+t);}
             }
@@ -105,7 +106,7 @@ internal static partial class OrdinaryContracts
         var msgs=Messages.Select(n=>{var t=Type(game,n);Check(t.IsValueType && t.Interfaces.Any(i=>i.InterfaceType.FullName=="Mirror.NetworkMessage"),"not a Mirror.NetworkMessage: "+n);
             return new MessageInfo{Name=Clr(n),Assembly=game.Assembly.Name.Name,Id=unchecked((ushort)protocolId(Clr(n))),Writer=writers[n],WriteSteps=generated.GetValueOrDefault(Clr(n))??custom[Clr(n)],Fields=t.Fields.Where(f=>!f.IsStatic).Select(f=>new FieldInfo(f.Name,Clr(f.FieldType.FullName))).ToList()};}).ToList();
         Check(msgs.Select(m=>m.Id).Distinct().Count()==msgs.Count,"scoped message ID collision");
-        var colorFields=QualifyColor(unity,mirror,writerDefs[Color]);
+        var layouts=Blittable.Keys.ToDictionary(n=>n,n=>QualifyLayout(n,unity,mirror,writerDefs[n]));
         var acceptedRpcs=new HashSet<string>(StringComparer.Ordinal);var beh=new List<BehaviourInfo>();
         foreach(var (n,b) in Bases.OrderBy(p=>p.Key,StringComparer.Ordinal))
         {
@@ -116,9 +117,9 @@ internal static partial class OrdinaryContracts
             var defaults=initializers(t);
             foreach(var f in t.Fields.Where(sync))
             {
-                Check(off<64 && (Primitive.Contains(f.FieldType.FullName)||f.FieldType.FullName==Color) && writers.ContainsKey(f.FieldType.FullName),"unsupported SyncVar "+f.FullName);
+                Check(off<64 && (Primitive.Contains(f.FieldType.FullName)||Enums.Contains(f.FieldType.FullName)||Blittable.ContainsKey(f.FieldType.FullName)) && writers.ContainsKey(f.FieldType.FullName),"unsupported SyncVar "+f.FullName);
                 var hook=f.CustomAttributes.Single(a=>a.AttributeType.FullName=="Mirror.SyncVarAttribute").Fields.FirstOrDefault(a=>a.Name=="hook").Argument.Value as string;
-                entry.SyncVars.Add(new SyncVarInfo(f.Name,f.FieldType.FullName,hook,1UL<<off++,defaults.GetValueOrDefault(f.Name)));
+                entry.SyncVars.Add(new SyncVarInfo(f.Name,Clr(f.FieldType.FullName),hook,1UL<<off++,defaults.GetValueOrDefault(f.Name)));
             }
             foreach(var ctor in t.Methods.Where(m=>m.IsConstructor && m.HasBody))
                 foreach(var i in ctor.Body.Instructions)
@@ -142,7 +143,7 @@ internal static partial class OrdinaryContracts
               && acceptedRpcs.SetEquals(Rpcs),"Rust-consumed door/generator contract missing");
         var report=new { format="slrusted-ordinary-contracts-v1", complete_runtime=false, scope="ordinary-room-cohort-and-selected-messages", build_id=27538155, platform=pin.Platform,
             inputs=new[]{new {name=game.Name,sha256=gsha,mvid=game.Mvid},new{name=mirror.Name,sha256=msha,mvid=mirror.Mvid},new{name=unity.Name,sha256=usha,mvid=unity.Mvid}},
-            ordinary_layouts=new Dictionary<string,string[]>{{Color,colorFields}}, custom_writer_evidence=custom, contracts=new{ messages=msgs, behaviours=beh, writers=writers.ToDictionary(k=>Clr(k.Key),k=>k.Value), generated_writers=generated }};
+            ordinary_layouts=layouts, custom_writer_evidence=custom, contracts=new{ messages=msgs, behaviours=beh, writers=writers.ToDictionary(k=>Clr(k.Key),k=>k.Value), generated_writers=generated }};
         var json=JsonSerializer.SerializeToUtf8Bytes(report,new JsonSerializerOptions{PropertyNamingPolicy=JsonNamingPolicy.SnakeCaseLower,
             DefaultIgnoreCondition=JsonIgnoreCondition.WhenWritingNull,WriteIndented=true});
         using var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);output.Write(json);
