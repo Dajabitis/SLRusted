@@ -34,7 +34,7 @@ public sealed class RoundManager : Plugin<RoundManagerConfig>
         Log.Info("lab.round-manager enabled");
     }
 
-    protected override void OnPluginDisabled()
+    public override void OnDisabled()
         => Log.Info($"lab.round-manager disabled; starts={starts} ends={ends} statusReads={statusReads}");
 
     private void OnRoundStarted(RoundStartedEvent e)

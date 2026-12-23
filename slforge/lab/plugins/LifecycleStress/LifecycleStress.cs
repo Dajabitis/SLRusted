@@ -51,7 +51,7 @@ public sealed class LifecycleStress : Plugin<LifecycleStressConfig>
         Log.Info($"lab.lifecycle-stress enabled; start={starts} tickSeconds={seconds:0.##} background={Config.EnableBackgroundWork}");
     }
 
-    protected override void OnPluginDisabled()
+    public override void OnDisabled()
     {
         tickTimer?.Dispose();
         tickTimer = null;

@@ -31,7 +31,7 @@ public sealed class AdminTools : Plugin<AdminToolsConfig>
         Log.Info("lab.admin-tools enabled");
     }
 
-    protected override void OnPluginDisabled()
+    public override void OnDisabled()
         => Log.Info($"lab.admin-tools disabled; heals={heals} broadcasts={broadcasts} lockChanges={lockChanges}");
 
     private string OnHeal(PluginCommandContext command)

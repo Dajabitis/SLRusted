@@ -28,7 +28,7 @@ public sealed class WelcomePlugin : Plugin<WelcomeConfig>
         Log.Info($"lab.welcome enabled; message='{Config.Message}' duration={Config.DurationSeconds:0.0}s");
     }
 
-    protected override void OnPluginDisabled()
+    public override void OnDisabled()
     {
         Log.Info($"lab.welcome disabled; joins={joins} broadcasts={broadcasts}");
     }

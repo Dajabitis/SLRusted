@@ -41,7 +41,7 @@ public sealed class WorldController : Plugin<WorldControllerConfig>
         Log.Info("lab.world-controller enabled");
     }
 
-    protected override void OnPluginDisabled()
+    public override void OnDisabled()
     {
         scene = null;
         Log.Info($"lab.world-controller disabled; placed={placed} removed={removed}");

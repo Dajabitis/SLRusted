@@ -30,7 +30,7 @@ public sealed class CustomRoles : Plugin<CustomRolesConfig>
         Log.Info("lab.custom-roles enabled");
     }
 
-    protected override void OnPluginDisabled()
+    public override void OnDisabled()
         => Log.Info($"lab.custom-roles disabled; assignments={assignments} observedChanges={observedChanges}");
 
     private void OnRoleChanged(RoleChangedEvent e)

@@ -43,7 +43,7 @@ public sealed class FaultInjection : Plugin<FaultConfig>
         Log.Info("lab.fault-injection enabled; all faults require an explicit command");
     }
 
-    protected override void OnPluginDisabled()
+    public override void OnDisabled()
     {
         timer?.Dispose();
         timer = null;

@@ -114,14 +114,22 @@ foreach ($entry in $manifests) { $byId[$entry.Manifest.id] = $entry }
 foreach ($id in $requiredIds) {
     Check $byId.ContainsKey($id) "missing required manifest id: $id"
 }
+$slforgeRoot = Split-Path -Parent $labRoot
+$sharedSources = @{
+    'SLForge.Lab.Contracts.dll' = Join-Path (Join-Path $labRoot 'contracts\SLForge.Lab.Contracts') 'SLForge.Lab.Contracts.csproj'
+    'SLForge.NextGen.Runtime.dll' = Join-Path (Join-Path $slforgeRoot 'nextgen\SLForge.NextGen.Runtime') 'SLForge.NextGen.Runtime.csproj'
+    'SLForge.NextGen.Contracts.dll' = Join-Path (Join-Path $slforgeRoot 'nextgen\SLForge.NextGen.Contracts') 'SLForge.NextGen.Contracts.csproj'
+}
 foreach ($entry in $manifests) {
     foreach ($dependency in @($entry.Manifest.dependencies)) {
         Check $byId.ContainsKey($dependency) "$($entry.Folder): declared dependency '$dependency' has no manifest in this lab"
     }
     foreach ($shared in @($entry.Manifest.sharedAssemblies)) {
-        $sharedPath = Join-Path (Join-Path $labRoot 'contracts\SLForge.Lab.Contracts') $shared
-        # The contract project builds SLForge.Lab.Contracts.dll; source presence is the static proxy.
-        Check (Test-Path -LiteralPath (Join-Path (Join-Path $labRoot 'contracts\SLForge.Lab.Contracts') 'SLForge.Lab.Contracts.csproj')) "$($entry.Folder): shared assembly '$shared' has no source project"
+        # Only public source projects staged by the lab may appear in sharedAssemblies.
+        Check $sharedSources.ContainsKey([string]$shared) "$($entry.Folder): shared assembly '$shared' has no known public source project"
+        if ($sharedSources.ContainsKey([string]$shared)) {
+            Check (Test-Path -LiteralPath $sharedSources[[string]$shared]) "$($entry.Folder): shared assembly '$shared' source project is missing"
+        }
     }
 }
 

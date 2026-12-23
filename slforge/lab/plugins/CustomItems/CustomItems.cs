@@ -34,7 +34,7 @@ public sealed class CustomItemsPlugin : Plugin<CustomItemsConfig>
         Log.Info($"lab.custom-items enabled; typeId='{Config.TypeId}' registerOnBoot={Config.RegisterOnBoot}");
     }
 
-    protected override void OnPluginDisabled()
+    public override void OnDisabled()
     {
         customType = null;
         registrationFailed = false;

@@ -38,7 +38,7 @@ public sealed class DamageController : Plugin<DamageConfig>
                  $"nextGenRequested={Config.EnableNextGenRegistration} nextGenAvailable={nextGenAvailable}");
     }
 
-    protected override void OnPluginDisabled()
+    public override void OnDisabled()
     {
         nextGenRegistration?.Dispose();
         nextGenRegistration = null;

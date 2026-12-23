@@ -1,6 +1,6 @@
 {
   "schema": "slforge-lab-scenarios/v1",
-  "description": "Operator acceptance scenarios for the Stage 6 real plugin laboratory. Console steps can be driven by scripts/run-lab-operator.ps1; client steps need a stock client on loopback. This file is a specification, not evidence that it has been executed.",
+  "description": "Operator acceptance scenarios for the Stage 6 real plugin laboratory. Console steps can be driven by harness/run-lab-operator.py; client steps need a stock client on loopback. This file is a specification, not evidence that it has been executed.",
   "heavyRunAuthorized": false,
   "server": {
     "loopbackOnly": true,
