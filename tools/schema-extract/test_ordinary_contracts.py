@@ -43,7 +43,7 @@ def main():
             body = p["contracts"]
             msgs = {v["name"]: v for v in body["messages"]}
             beh = {v["name"]: v for v in body["behaviours"]}
-            must(len(msgs) == 9 and len(beh) == 45 and len(body["writers"]) == 28 and len(body["generated_writers"]) == 14, "cardinality")
+            must(len(msgs) == 9 and len(beh) == 46 and len(body["writers"]) == 31 and len(body["generated_writers"]) == 16, "cardinality")
             for name, message in msgs.items():
                 fields = [f["name"] for f in message["fields"]]
                 steps = body["generated_writers"].get(name, p["custom_writer_evidence"].get(name))
@@ -55,7 +55,7 @@ def main():
             must(faction == [{"call": "Mirror.NetworkWriterExtensions::WriteByte"}], "faction closure")
             radio = next(x for n, x in msgs.items() if n.endswith(".RadioStatusMessage"))
             must([s["call"].split("::")[-1] for s in radio["write_steps"]] == ["WriteSByte", "WriteByte", "WriteUInt"], "radio custom writer")
-            must(len(p["custom_writer_evidence"]) == 2 and not (set(p["custom_writer_evidence"]) & set(body["generated_writers"])), "custom is not generated")
+            must(len(p["custom_writer_evidence"]) == 3 and not (set(p["custom_writer_evidence"]) & set(body["generated_writers"])), "custom is not generated")
             door = beh["Interactables.Interobjects.DoorUtils.DoorVariant"]
             must([(v["name"], v["dirty_bit"]) for v in door["sync_vars"]] == [("TargetState", 1), ("ActiveLocks", 2), ("DoorId", 4)], "door dirty bits")
             broken = beh["Interactables.Interobjects.BreakableDoor"]
@@ -73,6 +73,10 @@ def main():
             must([x["type"] for x in beh["GameCore.RoundStart"]["sync_vars"]] == ["System.Int16", "System.Double"], "round clock")
             must("LightContainmentZoneDecontamination.DecontaminationStatus" in body["generated_writers"], "decontamination state")
             must(beh["MapGeneration.Distributors.Scp079Generator"]["base"] == gen["name"], "SCP-079 generator")
+            lists = beh["ServerConfigSynchronizer"]["sync_objects"]
+            must([x["name"] for x in lists] == ["CategoryLimits", "AmmoLimitsSync", "RemoteAdminPredefinedBanTemplates"], "sync list order")
+            ammo = p["custom_writer_evidence"]["ServerConfigSynchronizer+AmmoLimit"]
+            must([(s["field"], s["call"].split("::")[-1]) for s in ammo] == [("AmmoType", "WriteByte"), ("Limit", "WriteUShort")], "ammo limit writer")
             must(len(gen["sync_vars"]) == 4 and gen["sync_vars"][-1]["name"] == "_syncTime" and len(gen["remote_calls"]) == 1, "generator")
             must(beh["MapGeneration.Distributors.EmergencyGenerator"]["base"] == gen["name"], "generator inheritance")
             bodies.append(body)

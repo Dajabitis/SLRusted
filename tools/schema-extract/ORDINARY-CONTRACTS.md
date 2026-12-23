@@ -41,3 +41,8 @@ Double writer. The helicopter spawner and legacy scripts remain outside this con
 
 Wave 6 adds RoundStart, TeslaGateController, decontamination, two distributor
 classes and the elevator spawn handler hierarchy. It uses the declared status enum.
+
+Wave 7 checks the three SyncList registrations on ServerConfigSynchronizer in
+constructor order. Only type declarations and writer instructions are used.
+The AmmoLimit serializer narrows the item enum to a byte before writing the UInt16
+limit. No operator data, list contents or active server settings are read.

@@ -40,7 +40,7 @@ internal static partial class OrdinaryContracts
         using var gstream=new MemoryStream(gameBytes,false);using var mstream=new MemoryStream(mirrorBytes,false);
         using var game=ModuleDefinition.ReadModule(gstream);using var mirror=ModuleDefinition.ReadModule(mstream);
         using var ustream=new MemoryStream(unityBytes,false);using var unity=ModuleDefinition.ReadModule(ustream);
-        var selected=Primitive.Concat(Messages).Concat(Enums).Concat(Blittable.Keys).ToHashSet(StringComparer.Ordinal);
+        var selected=Primitive.Concat(Records).Concat(Messages).Concat(Enums).Concat(Blittable.Keys).ToHashSet(StringComparer.Ordinal);
         var writerDefs=new Dictionary<string,MethodReference>(StringComparer.Ordinal);
         var writers=new SortedDictionary<string,string>(StringComparer.Ordinal);
         foreach(var mod in new[]{mirror,game})
@@ -55,8 +55,8 @@ internal static partial class OrdinaryContracts
                 Check(fld.Name=="write" && seen.Add(t) && ins.Previous?.OpCode==OpCodes.Newobj && ins.Previous.Previous?.OpCode==OpCodes.Ldftn,"unrecognized writer registration: "+t);
                 var w=(MethodReference)ins.Previous!.Previous!.Operand;
                 Check(w.Parameters.Count==2 && !w.HasThis && w.ReturnType.FullName=="System.Void" && w.Parameters[0].ParameterType.FullName=="Mirror.NetworkWriter" && w.Parameters[1].ParameterType.FullName==t,"unexpected writer signature: "+t);
-                var owner=(Primitive.Contains(t)||Blittable.ContainsKey(t))?"Mirror.NetworkWriterExtensions":t switch { Flash=>FlashOwner, Radio=>RadioOwner, _=>Generated };
-                Check((t!=Flash || w.Name=="Serialize") && (t!=Radio || w.Name=="WriteRadioStatusMessage"),"unqualified custom registration: "+t);
+                var owner=(Primitive.Contains(t)||Blittable.ContainsKey(t))?"Mirror.NetworkWriterExtensions":t switch { ConfigSync+"/AmmoLimit"=>"AmmoLimitSerializer", Flash=>FlashOwner, Radio=>RadioOwner, _=>Generated };
+                Check((t!=Records[0] || w.Name=="WriteAmmoLimit") && (t!=Flash || w.Name=="Serialize") && (t!=Radio || w.Name=="WriteRadioStatusMessage"),"unqualified custom registration: "+t);
                 Check(w.DeclaringType.FullName==owner && (!writers.TryGetValue(t,out var prior)||prior==Key(w)),"conflicting writer: "+t);
                 writers[t]=Key(w);writerDefs[t]=w;
             }
@@ -65,7 +65,7 @@ internal static partial class OrdinaryContracts
         var generated=new SortedDictionary<string,List<WriteStep>>(StringComparer.Ordinal);
         // Keep custom serialization evidence separate from Weaver-generated bodies.
         var custom=new SortedDictionary<string,List<WriteStep>>(StringComparer.Ordinal);
-        foreach(var t in Messages.Concat(Enums.Order(StringComparer.Ordinal)))
+        foreach(var t in Messages.Concat(Records).Concat(Enums.Order(StringComparer.Ordinal)))
         {
             var target=Type(game,t);var w=Type(game,writerDefs[t].DeclaringType.FullName).Methods.Single(m=>m.FullName==writerDefs[t].FullName);
             if(t==Radio)
@@ -87,16 +87,19 @@ internal static partial class OrdinaryContracts
                 foreach(var f in fields){
                     Next(t==Radio?OpCodes.Ldarg_1:OpCodes.Ldarg_0);Next(t==Radio?OpCodes.Ldarg_0:OpCodes.Ldarg_1);
                     var field=(FieldReference)Next(OpCodes.Ldfld).Operand;
-                    bool byteInstance=t==Radio && f.Name=="Battery";var call=(MethodReference)Next(byteInstance?OpCodes.Callvirt:OpCodes.Call).Operand;
+                    bool ammoType=t==Records[0] && f.Name=="AmmoType";
+                    if(ammoType)Next(OpCodes.Conv_U1);
+                    bool byteInstance=ammoType || (t==Radio && f.Name=="Battery");
+                    var call=(MethodReference)Next(byteInstance?OpCodes.Callvirt:OpCodes.Call).Operand;
                     string ft=f.FieldType.FullName;
                     if(t==Radio && f.Name=="Range"){
                         Check(ft==RadioOwner+"/RadioRangeLevel" && Type(game,ft).IsEnum,"unexpected radio range");
                         ft=Type(game,ft).Fields.Single(x=>x.Name=="value__").FieldType.FullName;Check(ft=="System.SByte","unexpected radio enum primitive");}
                     Check(f.IsPublic && field.FullName==f.FullName && (Primitive.Contains(ft)||Enums.Contains(ft)||Blittable.ContainsKey(ft)) &&
-                        (byteInstance ? ft=="System.Byte" && call.FullName=="System.Void Mirror.NetworkWriter::WriteByte(System.Byte)" :
+                        (byteInstance ? ft==(ammoType?"InventorySystem.Items.ItemType":"System.Byte") && call.FullName=="System.Void Mirror.NetworkWriter::WriteByte(System.Byte)" :
                         call.FullName==writerDefs[ft].FullName),"nonordinary or unresolved message writer: "+t);}
             }
-            Next(OpCodes.Ret);Check(pos==ins.Length,"trailing writer instructions: "+t);(t==Flash||t==Radio?custom:generated).Add(Clr(t),steps(w));
+            Next(OpCodes.Ret);Check(pos==ins.Length,"trailing writer instructions: "+t);(t==Flash||t==Radio||t==Records[0]?custom:generated).Add(Clr(t),steps(w));
         }
         var idGetter=Type(mirror,"Mirror.NetworkMessageId`1").Methods.Single(m=>m.IsConstructor && m.IsStatic);
         var idBody=idGetter.Body.Instructions.Where(i=>i.OpCode!=OpCodes.Nop).ToArray();
@@ -125,7 +128,20 @@ internal static partial class OrdinaryContracts
                 foreach(var i in ctor.Body.Instructions)
                 {
                     if(i.Operand is not MethodReference call || (i.OpCode!=OpCodes.Call && i.OpCode!=OpCodes.Callvirt))continue;
-                    Check(call.Name!="InitSyncObject","unreviewed SyncObject: "+n);
+                    if(call.Name=="InitSyncObject")
+                    {
+                        int index=entry.SyncObjects.Count;
+                        Check(n==ConfigSync && index<ConfigLists.Length && call.DeclaringType.FullName==Network &&
+                            i.Previous?.OpCode==OpCodes.Ldfld && i.Previous.Operand is FieldReference,
+                            "unreviewed SyncObject: "+n);
+                        var field=(FieldReference)i.Previous!.Operand;
+                        string element=index==0?"System.SByte":Records[index-1];
+                        Check(field.DeclaringType.FullName==n && field.Name==ConfigLists[index] &&
+                            field.FieldType.FullName=="Mirror.SyncList`1<"+element+">" && writers.ContainsKey(element),
+                            "unexpected config list registration");
+                        entry.SyncObjects.Add(new FieldInfo(field.Name,Clr(field.FieldType.FullName)));
+                        continue;
+                    }
                     if(call.DeclaringType.FullName!="Mirror.RemoteCalls.RemoteProcedureCalls")continue;
                     var sigIns=i.Previous?.Previous?.Previous?.Previous;
                     Check(call.Name=="RegisterRpc" && sigIns?.OpCode==OpCodes.Ldstr && sigIns.Operand is string,"unreviewed registration: "+n);
@@ -136,6 +152,7 @@ internal static partial class OrdinaryContracts
                         rpc.Parameters.All(q=>writers.ContainsKey(q.ParameterType.FullName)),"unbound ordinary RPC "+sig);
                     entry.RemoteCalls.Add(new RemoteCallInfo{Kind="ClientRpc",Signature=sig,Hash=unchecked((ushort)protocolId(sig))});
                 }
+            if(n==ConfigSync)Check(entry.SyncObjects.Count==ConfigLists.Length,"missing config list");
             beh.Add(entry);
         }
         Check(beh.Single(x=>x.Name==Door).SyncVars.Any(v=>v.Name=="DoorId") && beh.Single(x=>x.Name==Door).SyncVars.Any(v=>v.Name=="ActiveLocks") &&

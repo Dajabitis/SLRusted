@@ -9,8 +9,11 @@ internal static partial class OrdinaryContracts
         Workstation="InventorySystem.Items.Firearms.Attachments.WorkstationController",
         Phone="PlayerRoles.Voice.LandlinePhones.LandlinePhone", Scp914="Scp914.Scp914Controller",
         Bowl="Interactables.Interobjects.Scp330Interobject";
+    const string ConfigSync = "ServerConfigSynchronizer";
+    static readonly string[] Records = [ConfigSync+"/AmmoLimit", ConfigSync+"/PredefinedBanTemplate"];
+    static readonly string[] ConfigLists = ["CategoryLimits", "AmmoLimitsSync", "RemoteAdminPredefinedBanTemplates"];
     static readonly HashSet<string> Enums = new(StringComparer.Ordinal)
-    { Flags, Faction, "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
+    { Flags, Faction, "InventorySystem.Items.ItemType", "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
     static readonly Dictionary<string,(string Writer,string[] Fields)> Blittable = new(StringComparer.Ordinal)
     { [Color]=("WriteColor",["r","g","b","a"]), [Vector2]=("WriteVector2",["x","y"]) };
     // Observed PB2 room, level2, and resource behaviour types plus
@@ -33,7 +36,7 @@ internal static partial class OrdinaryContracts
         ["MapGeneration.Distributors.Locker"]="MapGeneration.Distributors.BaseLocker",
         ["InventorySystem.Items.MicroHID.MicroHIDPedestal"]="MapGeneration.Distributors.Locker",
         ["EscapeBarrier"]=Network, [Inter+"EmergencyDoorRelease"]=Network,
-        ["GameCore.RoundStart"]=Network, ["TeslaGateController"]=Network,
+        [ConfigSync]=Network, ["GameCore.RoundStart"]=Network, ["TeslaGateController"]=Network,
         ["LightContainmentZoneDecontamination.DecontaminationController"]=Network,
 
         ["MapGeneration.Distributors.PersonnelLocker"]="MapGeneration.Distributors.BaseLocker",
