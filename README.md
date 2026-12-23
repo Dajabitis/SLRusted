@@ -12,7 +12,7 @@ An experimental independent dedicated server for SCP: Secret Laboratory, written
 
 ## Current development state
 
-The integration branch targets **SCP:SL 15.0.0 Public Beta** (Unity 6000.4.11f1), Cargo version `0.1.0-alpha.5`. It combines SCP-096/106, landlines, Phase 2 server fixes, opt-in SLForge managed ABI 3 and the sequential runtime. Generate private data locally, including `world/grapple-rig-v2.json` with `tools/asset-extract/grapple_rig.py`. **Phase 2 remains open.** The simulated SCP-953 frozen pose diverges from native capture. Original-client QA is pending. See [STATUS](STATUS.md) before testing.
+The integration branch targets **SCP:SL 15.0.0 Public Beta** (Unity 6000.4.11f1), Cargo version `0.1.0-alpha.5`. It combines SCP-096/106, landlines, Phase 2 server fixes, opt-in SLForge managed ABI 3 and the sequential runtime. Generate private data locally with `tools/asset-extract`. **Phase 2 remains open.** Original-client QA is pending. See [STATUS](STATUS.md) before testing.
 
 Regenerate `data/world/items.json` and `data/world/mapgen.json` with the `items` and `colliders` extractor targets. The latter also refreshes colliders, elevators and chopper data. The 15.0 map exposes nested Surface identifiers through `Facility::room_identifiers` while keeping one prefab owner. Historical elevator and decontamination tests need the matching private 14.2.9 `schema/schema.json` and `world/{identities,mapgen,elevators}.json` under `data/research/14.2.9/`. Never use that directory as the live server data root.
 

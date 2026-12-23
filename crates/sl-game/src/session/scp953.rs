@@ -44,34 +44,6 @@ pub(super) struct DepartedGrapple {
 }
 
 impl Session {
-    /// World transform of a live or frozen grapple root.
-    pub fn scp953_simulator_root(&self, serial: u16) -> Option<(Vec3, [f32; 4])> {
-        self.scp953_simulators.get(&serial)?.root()
-    }
-
-    pub(super) fn simulate_scp953(&mut self, elapsed: f64) {
-        if self.scp953_simulators.is_empty() {
-            return;
-        }
-        let mut simulators = std::mem::take(&mut self.scp953_simulators);
-        if let Some(prefab) = &self.scp953_prefab
-            && let Some(map) = self.physics.as_ref().and_then(|p| p.dynamics())
-        {
-            for (&serial, sim) in &mut simulators {
-                let actor = sim.owner.and_then(|owner| {
-                    let grapple = self.scp953.get(&owner)?.grapple.as_ref()?;
-                    if grapple.serial != serial {
-                        return None;
-                    }
-                    let state = self.role_with_live_yaw(owner);
-                    Some((state.position, crate::geometry::yaw_rotation(state.yaw)))
-                });
-                sim.simulate(prefab, map, actor, elapsed);
-            }
-        }
-        self.scp953_simulators = simulators;
-    }
-
     fn scp953_context(&self, now: f64) -> Context<'_> {
         Context {
             waypoints: &self.waypoints,
@@ -748,21 +720,8 @@ impl Session {
         };
         let attacker_net = players.get(owner).map_or(0, |h| h.net_id);
         let victim_net = players.get(victim).map_or(0, |h| h.net_id);
-        // SpawnNew starts at the living victim, facing the attacker's body forward.
-        self.scp953_simulators.remove(&serial);
-        if let Some(prefab) = &self.scp953_prefab
-            && let Some(map) = self.physics.as_ref()
-            && let Some(sim) = scp953::physics::Simulator::spawn(
-                prefab,
-                map,
-                owner,
-                vpos,
-                crate::geometry::yaw_rotation(self.role_with_live_yaw(owner).yaw),
-                self.simulation_now,
-            )
-        {
-            self.scp953_simulators.insert(serial, sim);
-        }
+        // The serial clock wraps around: the old simulator is no longer the one it names.
+        self.scp953_finished.retain(|&(old, _)| old != serial);
         // `SimulatorSpawnMessage` to every ready client (the attacker's own client
         // skips it in `ClientProcessMessage`).
         let mut w = NetworkWriter::new();
@@ -1099,10 +1058,8 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
-        if matches!(fate, scp953::fate::DISGUISED | scp953::fate::ABANDONED)
-            && let Some(sim) = self.scp953_simulators.get_mut(&serial)
-        {
-            sim.finish_drag(fate);
+        if matches!(fate, scp953::fate::DISGUISED | scp953::fate::ABANDONED) {
+            self.scp953_finished.push((serial, fate));
         }
         let mut w = NetworkWriter::new();
         w.write_u16(serial).write_u8(fate);
@@ -1290,15 +1247,18 @@ impl Session {
                 }
             }
         }
-        // A missing solver frame must never suppress unrelated active grapples.
+        // `Scp953GrapplePhysicsSimulator.Instances` keeps finished grapples until the scene ends.
         if send_collection {
-            for (&serial, sim) in &self.scp953_simulators {
-                if sim.write_terminal(serial, &self.waypoints, &mut collection) {
-                    let Some(next) = count.checked_add(1) else {
-                        return;
-                    };
-                    count = next;
-                }
+            for &(serial, fate) in &self.scp953_finished {
+                let Some(next) = count.checked_add(1) else {
+                    return;
+                };
+                count = next;
+                // `SpawnData` takes the simulator's serial for the ragdoll's.
+                collection
+                    .write_u16(serial)
+                    .write_u8(fate)
+                    .write_u16(serial);
             }
         }
         if send_collection && complete && count != 0 {

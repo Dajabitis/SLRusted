@@ -1,5 +1,10 @@
 # Changelog
 
+## SCP-953 grapple as in the current game · unpublished, 2026-12-23
+
+- The game no longer simulates a grappled victim's body, so the server's copy of that physics and its missing data file are gone, and with them the warning at start.
+- Players who join later are told about finished grapples, in the message layout of the current game.
+
 ## Quieter console · unpublished, 2026-12-23
 
 - A terminal shows only what an operator needs, with a short time and stronger colours. Every line goes to `ServerLogs/<port>/Console <start>.txt`; LocalAdmin and a redirected stdout still get all of them.

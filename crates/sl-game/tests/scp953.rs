@@ -104,16 +104,16 @@ fn require(f: Option<Fixture>) -> Option<Fixture> {
 }
 
 fn fixture() -> Option<Fixture> {
-    fixture_inner(true, true, true)
+    fixture_inner(true, true)
 }
 
 /// A fixture without the pre-assigned SCP-953/Class-D roles (flag tests assign
 /// their own), optionally without registering the SCP-953 params at all.
 fn fixture_bare(with_params: bool) -> Option<Fixture> {
-    fixture_inner(false, with_params, false)
+    fixture_inner(false, with_params)
 }
 
-fn fixture_inner(assign_roles: bool, with_params: bool, with_rig: bool) -> Option<Fixture> {
+fn fixture_inner(assign_roles: bool, with_params: bool) -> Option<Fixture> {
     let root = scp_fixtures::root();
     let paths = [
         root.join("schema/schema.json"),
@@ -159,11 +159,6 @@ fn fixture_inner(assign_roles: bool, with_params: bool, with_rig: bool) -> Optio
     );
     if with_params {
         session.set_scp953(params.clone());
-    }
-    if with_rig {
-        session
-            .load_scp953_rig(&root.join("world/grapple-rig-v2.json"))
-            .expect("extract the 15.0 grapple prefab");
     }
     session.set_ragdolls(Ragdolls::new(&roles, &templates));
     let items_json = std::fs::read_to_string(&paths[5]).unwrap();
@@ -456,7 +451,7 @@ fn spawn_disguised_slash_gated_until_reveal() {
 
 #[test]
 fn fox_hunt_ready_replays_active_state_and_cooldown_once_per_hub() {
-    let mut f = fixture_inner(true, true, false).expect("required extracted 15.0 server fixture");
+    let mut f = fixture_inner(true, true).expect("required extracted 15.0 server fixture");
     let hunt = f.params.fox_hunt;
     let owner = f.players.get(1).unwrap().player_id;
     let connect = |f: &mut Fixture, now: f64| {
@@ -1407,32 +1402,7 @@ fn abandoned_after_attacker_disconnect_new_ready_retains_the_terminal_simulator(
         sim,
         "newcomer stores sim serial; live fate stores corpse serial"
     );
-    let pos = RelativePosition::read(&mut r).unwrap();
-    assert_ne!(
-        pos.waypoint, 0,
-        "the controlled floor is near a real registered waypoint"
-    );
-    let _rot = sl_game::geometry::read_low_precision_quaternion(&mut r).unwrap();
     assert_eq!(r.remaining(), 0);
-    let (root, rotation) = f
-        .session
-        .scp953_simulator_root(sim)
-        .expect("live solver root");
-    assert_eq!(pos, f.session.waypoints.relative(root));
-    assert!(
-        root[1].is_finite() && root[1] >= 0.,
-        "root below floor {root:?}"
-    );
-    let world_rotation = f.session.waypoints.world_rotation(pos.waypoint, _rot);
-    let dot: f32 = rotation
-        .iter()
-        .zip(world_rotation)
-        .map(|(a, b)| a * b)
-        .sum();
-    assert!(
-        dot.abs() > 0.999,
-        "snapshot must carry full solver rotation"
-    );
     f.session
         .on_ready_client(newcomer, &f.players, &mut f.world, &mut f.server, t);
     f.server.flush(t);
@@ -1627,24 +1597,12 @@ fn grapple_hexed_victim_second(f: &mut Fixture, start: f64) -> (f64, u16) {
     (t, sim)
 }
 
-/// Without a rig the missing terminal record must never suppress active delivery.
+/// `NewConnectionSpawnMessage` lists every simulator of the round, finished ones too.
 #[test]
-fn ready_after_an_abandoned_terminal_still_snapshots_the_active_grapple() {
-    mixed_grapples(false);
-}
-
-#[test]
-fn ready_with_physics_includes_active_and_abandoned_once() {
-    mixed_grapples(true);
-}
-
-fn mixed_grapples(with_rig: bool) {
-    let mut f =
-        fixture_inner(true, true, with_rig).expect("required extracted 15.0 server fixture");
-    if with_rig {
-        // Force different simulator and corpse serials before this grapple.
-        seed_prior_corpse(&mut f);
-    }
+fn ready_includes_the_active_and_the_abandoned_grapple_once() {
+    let mut f = fixture().expect("required extracted 15.0 server fixture");
+    // Force different simulator and corpse serials before this grapple.
+    seed_prior_corpse(&mut f);
     let mut t = grapple_hexed_victim(&mut f, 3.0).expect("actual gameplay capture");
     let _ = f.messages(t);
     lethal_hit(&mut f, 1, 2, t);
@@ -1656,18 +1614,16 @@ fn mixed_grapples(with_rig: bool) {
             .any(|&(_, fate, _)| fate == sl_game::scp953::fate::ABANDONED),
         "first grapple must reach Abandoned: {fates:?}"
     );
-    if with_rig {
-        let corpse = fates
-            .iter()
-            .find(|(_, fate, _)| *fate == sl_game::scp953::fate::ABANDONED)
-            .unwrap()
-            .2;
-        assert_ne!(corpse, 0);
-        assert_ne!(
-            terminal_sim, corpse,
-            "fixture must distinguish the two serials"
-        );
-    }
+    let corpse = fates
+        .iter()
+        .find(|(_, fate, _)| *fate == sl_game::scp953::fate::ABANDONED)
+        .unwrap()
+        .2;
+    assert_ne!(corpse, 0);
+    assert_ne!(
+        terminal_sim, corpse,
+        "fixture must distinguish the two serials"
+    );
     let departed = f.players.get(1).unwrap().net_id;
     f.session.on_disconnected(1, Some(departed));
     f.players.on_disconnected(&mut f.world, &mut f.server, 1, t);
@@ -1727,26 +1683,17 @@ fn mixed_grapples(with_rig: bool) {
             .collect::<Vec<_>>()
     };
     let packets = ready(&mut f);
-    assert_eq!(
-        packets.len(),
-        1,
-        "new Ready gets exactly one collection (the active grapple)"
-    );
+    assert_eq!(packets.len(), 1, "new Ready gets exactly one collection");
     assert_eq!(packets[0].0, 5);
     let mut rd = NetworkReader::new(&packets[0].1);
-    assert_eq!(rd.read_u16().unwrap(), if with_rig { 2 } else { 1 });
+    assert_eq!(rd.read_u16().unwrap(), 2);
     assert_eq!(rd.read_u16().unwrap(), active_sim);
     assert_eq!(rd.read_u8().unwrap(), sl_game::scp953::fate::DRAGGED_ALIVE);
     assert_eq!(rd.read_u32().unwrap(), f.players.get(3).unwrap().net_id);
     assert_eq!(rd.read_u32().unwrap(), f.players.get(4).unwrap().net_id);
-    if with_rig {
-        assert_eq!(rd.read_u16().unwrap(), terminal_sim);
-        assert_eq!(rd.read_u8().unwrap(), sl_game::scp953::fate::ABANDONED);
-        assert_eq!(rd.read_u16().unwrap(), terminal_sim);
-        let pos = RelativePosition::read(&mut rd).unwrap();
-        assert_ne!(pos.waypoint, 0);
-        sl_game::geometry::read_low_precision_quaternion(&mut rd).unwrap();
-    }
+    assert_eq!(rd.read_u16().unwrap(), terminal_sim);
+    assert_eq!(rd.read_u8().unwrap(), sl_game::scp953::fate::ABANDONED);
+    assert_eq!(rd.read_u16().unwrap(), terminal_sim);
     assert_eq!(rd.remaining(), 0);
     assert!(
         ready(&mut f).is_empty(),

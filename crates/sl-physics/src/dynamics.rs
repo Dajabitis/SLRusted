@@ -7,7 +7,6 @@ mod contacts;
 mod free_fall;
 mod geometry;
 pub(crate) use geometry::shape_pose;
-pub mod grapple;
 mod parallel;
 
 use std::collections::{HashMap, HashSet};

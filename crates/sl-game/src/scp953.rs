@@ -10,7 +10,6 @@
 
 use std::collections::HashMap;
 
-pub mod physics;
 
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 use rand::seq::SliceRandom;

@@ -758,9 +758,9 @@ pub struct Session {
     scp953_admin_infinite_essence: bool,
     chaoscar_params: Option<crate::chaoscar::ChaosCarParams>,
     scp953: HashMap<ConnectionId, crate::scp953::Scp953>,
-    scp953_prefab: Option<crate::scp953::physics::GrapplePrefab>,
     scp953_serial_clock: u16,
-    scp953_simulators: std::collections::BTreeMap<u16, crate::scp953::physics::Simulator>,
+    /// Serial and final fate of the round's finished grapples, for players who join later.
+    scp953_finished: Vec<(u16, u8)>,
     scp953_snapshot_receivers: HashMap<ConnectionId, u32>,
     deferred_scp953_disguises: HashSet<ConnectionId>,
     /// Moved, not copied: an attacker death and its role change cannot enqueue twice.
@@ -1084,9 +1084,8 @@ impl Session {
             scp953_admin_infinite_essence: false,
             chaoscar_params: None,
             scp953: HashMap::new(),
-            scp953_prefab: None,
             scp953_serial_clock: 0,
-            scp953_simulators: Default::default(),
+            scp953_finished: Vec::new(),
             scp953_snapshot_receivers: HashMap::new(),
             deferred_scp953_disguises: HashSet::new(),
             scp953_pending_gone: VecDeque::new(),
@@ -1437,12 +1436,6 @@ impl Session {
     /// `pd_exit_count`: how many Pocket Dimension teleports let a captive out.
     pub fn set_pocket_exit_count(&mut self, count: usize) {
         self.pocket_dimension = crate::pocket_dimension::PocketDimension::new(count);
-    }
-
-    /// Load the grapple rig alongside the other extracted role data.
-    pub fn load_scp953_rig(&mut self, path: &std::path::Path) -> std::io::Result<()> {
-        self.scp953_prefab = Some(serde_json::from_slice(&std::fs::read(path)?)?);
-        Ok(())
     }
 
     /// Enables SCP-953's abilities.
@@ -7557,7 +7550,6 @@ impl Session {
         #[cfg(feature = "profiling")]
         let pickup_span = sl_profiling::begin(sl_profiling::scopes::PICKUP_DYNAMICS);
         self.update_pickup_dynamics(world, server, now, simulation_dt);
-        self.simulate_scp953(simulation_dt);
         self.publish_scp939_pickup_ripples(players, server);
         #[cfg(feature = "profiling")]
         drop(pickup_span);

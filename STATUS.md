@@ -202,8 +202,10 @@ or unported, none hidden:
   under two doors.
 - `owner_held_frontier_known_successor_reuses_lease_after_fragment_at_full_budget` (litenet):
   fails identically on `ff4702a6` without data, so it predates this change.
-- SCP-953 grapple physics: `grapple_rig.py` cannot read this build (the simulator lost
-  `RootRigidbody` and the rig fields); the terminal physics stays disabled.
+- SCP-953 grapple: this build has no rigid-body victim any more (`Scp953GrapplePhysicsSimulator` is an
+  animator that follows the attacker), so the solver and `grapple_rig.py` are gone. Late joiners get
+  every grapple of the round in the current `NewConnectionSpawnMessage` layout, read from the
+  installed DLL. Not yet seen in the original client.
 - Class-D cell doors, elevator doors and glass invisible on the client (fixed): the server sent the
   world pose of nested room objects; 15.0 sends the local pose (see CHANGELOG). Verified against
   a spawn dump of the original dedicated server on seed 4242 (458 nested objects identical in
