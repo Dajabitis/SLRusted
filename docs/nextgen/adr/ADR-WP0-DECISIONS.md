@@ -38,7 +38,7 @@ A4's task-67 text used `IsCancelled = !IsAllowed` with no reason. That wording i
 
 - It does not apply the 79..358 reservation to `events.v3.json` or regenerate contracts yet. The source patch must land with a compiled, tested change set once a compute slot is released.
 - It does not mark any WP-0 event IMPLEMENTED or enable a route.
-- It does not resolve the 275 remaining unresolved field types (151 events). Those must be resolved before payload generation for those events.
+- It does not resolve the 237 remaining unresolved field types (142 events) in the current proposal. Those must be resolved before payload generation for those events. The acceptance was written against an earlier 275/151 count; no EventKind, identity, ordering, route or public-name decision changed.
 
 ## Follow-up owners
 
