@@ -1461,6 +1461,9 @@
         "slforge::tests::token_registry_rejects_unknown_addresses",
         "slforge::world_api::tests::layout_and_no_context",
         "slforge::world_api::tests::validation",
+        "startup_profile_arg::tests::both_spellings_take_only_their_own_value",
+        "startup_profile_arg::tests::other_arguments_are_not_consumed",
+        "startup_profile_arg::tests::rejects_missing_or_empty_without_implicit_fallback",
         "tick_runtime::tests::busy_compute_phase_preserves_mandatory_work_on_the_owner",
         "tick_runtime::tests::deferral_reasons_count_tasks_separately_from_batches",
         "tick_runtime::tests::disabled_experiment_retains_worker_only_dispatch",
@@ -1676,7 +1679,7 @@
         "slforge::tests::public_api::warhead_post_boot::installed_stock_warhead_post_cohort",
         "slforge::tests::public_api::wave_spawned_named_fixture::installed_named_wave_counts_only_committed_roles"
       ],
-      "review": "Individually reviewed on 4599aed8; all other observed declarations are held, not treated as game-data tests. Reviewed case evidence ledger SHA-256: 0720dcd74b9451c91dfaa0b9c39a38adfe010528812fd90c673d989f46d12416. Additional case dispositions bind exact source blobs, lines and fixture dependencies (evidence SHA-256 908ac4c5ec931d0e88ad2cd32ac5b62a59f01cce3d789a9f8ea4607781a9ab66). Third ledger (sha256 7130d6bc552e48c46c5fcf240bc9bdc083466908450b8100c7d57a770c74751a) identifies local test setup and full/scoped inputs; external-data rows are not Core. Additional case-to-input evidence SHA-256: e4c7010444bc2de5208717685903b7ac361df40461861731b7ebf7783d6e972c. Final dispositions (not execution) follow project policy and isolated timing requirements; selector/source ledger SHA-256 fad2798b53a5680f3981616b94c5984226006cb635187a7caa565a44ecdc7f0b.",
+      "review": "Individually reviewed on 4599aed8; all other observed declarations are held, not treated as game-data tests. Reviewed case evidence ledger SHA-256: 0720dcd74b9451c91dfaa0b9c39a38adfe010528812fd90c673d989f46d12416. Additional case dispositions bind exact source blobs, lines and fixture dependencies (evidence SHA-256 908ac4c5ec931d0e88ad2cd32ac5b62a59f01cce3d789a9f8ea4607781a9ab66). Third ledger (sha256 7130d6bc552e48c46c5fcf240bc9bdc083466908450b8100c7d57a770c74751a) identifies local test setup and full/scoped inputs; external-data rows are not Core. Additional case-to-input evidence SHA-256: e4c7010444bc2de5208717685903b7ac361df40461861731b7ebf7783d6e972c. Final dispositions (not execution) follow project policy and isolated timing requirements; selector/source ledger SHA-256 fad2798b53a5680f3981616b94c5984226006cb635187a7caa565a44ecdc7f0b. Three startup_profile_arg::tests selectors are source-nominated on 78535859 from crates/slrusted/src/startup_profile_arg.rs (ordinary std-only argument parsing). The prior 4599 raw runs do not establish native binary execution of these new selectors: current CI must verify unfiltered/ignored listings and physical exact cases.",
       "excluded_by_project_scope": [
         "central_listing::tests::passcode_cache_keeps_destination_and_cleans_failed_replace",
         "central_listing::tests::passcode_cache_replaces_complete_file_with_private_mode",
