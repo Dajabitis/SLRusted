@@ -2211,6 +2211,123 @@ mod tests {
     }
 
     #[test]
+    fn pb2_scp953_authored_ordinary_transition_lifecycle() {
+        use sha2::{Digest, Sha256};
+
+        let root = std::path::PathBuf::from(
+            std::env::var_os("SLRUSTED_PB2_SESSION_DATA_ROOT")
+                .expect("explicit local PB2 session fixture root required"),
+        );
+        let verify = |relative: &str, digest: &str| {
+            let bytes = std::fs::read(root.join(relative)).expect("PB2 session fixture file");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                digest,
+                "{relative}"
+            );
+            bytes
+        };
+        let _ = verify(
+            "local-receipt.json",
+            "4ff277bf5c8e1d8acb42b09d1363c88ef6f3090b77d3a98a226eab9959875a2d",
+        );
+        let roles = verify(
+            "world/roles.json",
+            "99c56d6cecf7a888056937663ba627be7a42fbdc40ef0fb7159166ff64ffeb3c",
+        );
+        let disguises = verify(
+            "world/disguises.json",
+            "d473f74cae94f82a0cbb4f13e2c5e948cafe4609eac9433316c7e6f2671ecace",
+        );
+        let roles: Vec<HumanRoleData> = serde_json::from_slice(&roles).unwrap();
+        let disguises: serde_json::Value = serde_json::from_slice(&disguises).unwrap();
+        let disguises = serde_json::from_value(disguises["disguises"].clone()).unwrap();
+        let params = Scp953Params::from_roles(&roles, disguises).expect("PB2 SCP953 params");
+        assert_eq!(params.hunt_on_duration, 1.0);
+        assert_eq!(params.hunt_off_duration, 0.5);
+        assert_eq!(params.hunt_speed_multiplier, 1.3077);
+        assert_eq!(params.disguise_transition, 2.0);
+        assert_eq!(params.disguise_cooldown, 5.0);
+        assert_eq!(params.reveal_transition, 0.8);
+        assert_eq!(params.disguise_speed_limit, 4.2);
+
+        let mut state = Scp953::spawn(2.0, params.reveal_index);
+        state.init_unlocks(&params);
+        state.essence = ESSENCE_MAX;
+        let actor = me();
+        let mut actions = Vec::new();
+        assert!(state.hunting_fully_false(&params));
+        state.on_fox_hunt(&params, 2.0, &mut actions);
+        assert!(state.hunt_target);
+        state.update(&params, &ctx(2.25), &actor, &[], 2.25, 0.25, &mut actions);
+        assert!(!state.hunting_fully(&params));
+        assert_eq!(state.speed_modifiers(&params, 2.25).0, 1.0);
+        state.update(&params, &ctx(3.0), &actor, &[], 3.0, 0.75, &mut actions);
+        assert!(state.hunting_fully(&params));
+        assert_eq!(
+            state.speed_modifiers(&params, 3.0).0,
+            params.hunt_speed_multiplier
+        );
+        state.update(&params, &ctx(3.25), &actor, &[], 3.25, 0.25, &mut actions);
+        assert!(state.hunting_fully(&params));
+        state.on_fox_hunt(&params, 3.25, &mut actions);
+        assert!(!state.hunt_target);
+        state.update(&params, &ctx(3.5), &actor, &[], 3.5, 0.25, &mut actions);
+        assert!(!state.hunting_fully_false(&params));
+        assert_eq!(state.speed_modifiers(&params, 3.5).0, 1.0);
+        state.update(&params, &ctx(3.75), &actor, &[], 3.75, 0.25, &mut actions);
+        assert!(state.hunting_fully_false(&params));
+        assert!(!state.hunt_cooldown.is_ready(3.75));
+        assert_eq!(state.speed_modifiers(&params, 3.75).0, 1.0);
+
+        let mut state = Scp953::spawn(10.0, params.reveal_index);
+        state.init_unlocks(&params);
+        state.essence = ESSENCE_MAX;
+        let index = params
+            .disguise_of_role(i32::from(role::CLASS_D))
+            .expect("authored Class-D disguise");
+        assert!(params.default_disguises().contains(&index));
+        assert!(!params.disguise(index).unwrap().unlockable);
+        state.apply_disguise_resolved(
+            &params,
+            index,
+            disguise_request::NORMAL,
+            None,
+            false,
+            10.0,
+            &mut actions,
+        );
+        assert!(state.target_disguised(&params));
+        assert!(!state.fully_disguised(&params, 11.99));
+        assert_eq!(
+            state.speed_modifiers(&params, 11.99).1,
+            params.disguise_speed_limit
+        );
+        assert!(state.fully_disguised(&params, 12.0));
+        assert_eq!(state.speed_modifiers(&params, 12.0).1, f32::MAX);
+        let reveal_start = state.disguise_cooldown.next_use.max(13.0);
+        assert!(state.disguise_cooldown.is_ready(reveal_start));
+        state.apply_disguise_resolved(
+            &params,
+            params.reveal_index,
+            disguise_request::NORMAL,
+            None,
+            false,
+            reveal_start,
+            &mut actions,
+        );
+        let reveal_end = reveal_start + f64::from(params.reveal_transition);
+        assert!(!state.target_disguised(&params));
+        assert!(!state.fully_revealed(&params, reveal_end - 0.01));
+        assert_eq!(
+            state.speed_modifiers(&params, reveal_end - 0.01).1,
+            params.disguise_speed_limit
+        );
+        assert!(state.fully_revealed(&params, reveal_end));
+        assert_eq!(state.speed_modifiers(&params, reveal_end).1, f32::MAX);
+    }
+
+    #[test]
     #[ignore = "requires explicitly pinned private PB2 role and disguise assets"]
     fn pb2_scp953_authored_ordinary_pounce_outcomes() {
         use sha2::{Digest, Sha256};

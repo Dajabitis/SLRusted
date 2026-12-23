@@ -1033,6 +1033,7 @@
         "scp244::tests::fog_blocks_sight_only_when_grown_and_actually_in_the_way",
         "scp244::tests::tipped_jar_grows_then_its_destroyed_cloud_decays_and_expires",
         "scp953::tests::pb2_scp953_authored_ordinary_pounce_outcomes",
+        "scp953::tests::pb2_scp953_authored_ordinary_transition_lifecycle",
         "session::view_yaw_tests::scp953_owner_frame_elapsed_is_not_publication_gated",
         "translations::tests::installed_translations_load"
       ],
