@@ -11,7 +11,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 POLICY = Path(__file__).with_name("catalog.json")
-CLASSES = ("core", "requires_game_data", "requires_scoped_fixture", "helper_only")
+CLASSES = ("core", "requires_game_data", "requires_scoped_fixture", "helper_only",
+           "manual_benchmark", "isolated_measurement", "excluded_by_project_scope")
 IDENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_:]*\Z")
 
 
@@ -49,8 +50,11 @@ def policy(path):
                 f"overlap, duplicate or invalid test selector in {key}")
         reviewed_ignored = row.get("ignored", [])
         require(len(reviewed_ignored) == len(set(reviewed_ignored)) and
-                set(reviewed_ignored) <= set(row.get("requires_scoped_fixture", []) + row["requires_game_data"]),
-                f"{key}: ignored can only be an explicitly reviewed fixture case")
+                set(reviewed_ignored) <= set(row.get("requires_scoped_fixture", []) + row["requires_game_data"]
+                                             + row.get("manual_benchmark", [])),
+                f"{key}: ignored can only be an explicitly reviewed fixture or manual benchmark")
+        require(set(row.get("manual_benchmark", [])) <= set(reviewed_ignored),
+                f"{key}: manual benchmark must be explicitly ignored by libtest")
         targets[key] = row
     return targets
 

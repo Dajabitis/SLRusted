@@ -177,6 +177,24 @@ class CoreTests(unittest.TestCase):
             with patch.object(core, "run", side_effect=invoke):
                 self.assertEqual(core.cargo_graph({key: row}, {}, root)[key], (executable, root))
 
+    def test_manual_benchmark_cannot_be_an_ordinary_or_unignored_case(self):
+        row = self.row | {"source": "src/lib.rs", "review": "unit-test fixture", "manual_benchmark": ["timer"]}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "policy.json"
+            def write(r):
+                path.write_text(json.dumps({"version": 1, "targets": [r]}), encoding="utf-8")
+            write(row)
+            with self.assertRaisesRegex(ValueError, "benchmark"):
+                core.policy(path)
+            row["ignored"] = ["timer"]
+            write(row)
+            core.policy(path)
+            classes = core.classify(row, listing(["abc", "world", "child", "timer"]), listing(["timer"]))
+            self.assertNotIn("timer", classes["core"])
+            write(row | {"core": ["abc", "timer"]})
+            with self.assertRaisesRegex(ValueError, "overlap"):
+                core.policy(path)
+
     def test_graph_binds_package_kind_source_and_a_successful_cargo_end(self):
         with tempfile.TemporaryDirectory() as d:
             repo = Path(d).resolve()
