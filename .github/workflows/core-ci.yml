@@ -1,0 +1,39 @@
+name: Core CI
+
+on:
+  push:
+    branches: [main, "feat/**", "feature/**", "fix/**", "integration/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  fixture-free:
+    name: Core / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check fail-closed classifier
+        run: python -I -B tools/core-ci/test_core.py
+      - name: Run reviewed asset-independent tests
+        run: python -I -B tools/core-ci/core.py run --out target/core-ci/report.json
+      - name: Keep per-target decisions and dispositions
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-ci-${{ matrix.os }}
+          path: target/core-ci/report.json
+          if-no-files-found: error

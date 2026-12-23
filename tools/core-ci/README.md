@@ -1,0 +1,28 @@
+# Core CI (native, fixture-free tier)
+
+This is an independently runnable Windows/Linux check, not a substitute for the default workspace
+test job, the full-inventory coverage validator, or product acceptance with original PB2 data.
+The checked-in catalog makes explicit decisions for every declaration in its enrolled targets.
+A new test, missing test, duplicate, new ignore, unknown listing line or ambiguous Cargo target
+fails instead of being silently skipped. A new workspace target is not implicitly admitted to
+this bounded tier. Workspace-wide unclassified cases stay unverified in the separate inventory.
+
+`python -I -B tools/core-ci/core.py run --out target/core-ci/report.json`
+compiles the enrolled packages once (Cargo locked, jobs=2), binds each harness to a unique Cargo
+package/kind/name/source, asks libtest for its **unfiltered** catalog and ignored catalog, then
+runs only exact reviewed Core names. It verifies individual results and summary, while strict
+fixture mode points to an empty temporary data root. Product/game data is never downloaded.
+`inventory` performs discovery only. `classify --snapshot <json>` verifies a previously captured
+map keyed by `package/kind/name` with `list` and `ignored` strings. Neither of those modes can set
+test execution to PASS. Source revision in a live report is checkout metadata, not a signature.
+Raw snapshots supplied by a caller must have independent provenance before use as evidence.
+
+Currently enrolled: LiteNet library and its five virtual transport scenarios, Mirror primitive
+library, plugin API library, bot library and decoder-property suite. The bot multiplayer/keepalive
+scenarios require full game data and stay NOT RUN here; the helper runs only through its parent.
+Do not change a disposition based only on a name or to make a run green. Check source, dependencies
+and both platforms; update the catalog in the same reviewed change and retain negative tests.
+
+FullParity is always NOT RUN by this command. A separate local acceptance run needs the matching
+complete PB2 dataset and positive runtime/client scenarios. Missing input and a failing product
+assertion must remain distinguishable. Do not copy fixture manifests to production to satisfy CI.
