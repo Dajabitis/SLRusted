@@ -7,7 +7,7 @@ use std::{path::Path, sync::Arc};
 use mirror_proto::{
     Message, NetworkReader, component::serialize_server, function_hash, message_id, unbatch, unpack,
 };
-use sl_game::admin_toys::{AUDIO_MESSAGE, AdminToys, Pose, ToyKind};
+use sl_game::admin_toys::{AUDIO_MESSAGE, AdminToys, PlacedKind, PlacedToy, Pose, ToyKind};
 use sl_game::geometry::{euler, rotate};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
@@ -201,6 +201,72 @@ fn base_transform_smoothing_and_static_sync() {
         !f.toys
             .set_static(9999, true, &mut f.world, &mut f.waypoints)
     );
+}
+
+/// A client moves every toy that is not static in every frame, so blocks of a map are static
+/// except while they are being moved.
+#[test]
+fn placed_toys_rest_unless_they_move() {
+    let Some(mut f) = fixture() else { return };
+    let placed = |kind, is_static| PlacedToy {
+        kind,
+        position: [1.0, 2.0, 3.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+        smoothing: 60,
+        is_static,
+        room: [0; 3],
+    };
+    let cube = PlacedKind::Primitive {
+        shape: 3,
+        color: [1.0; 4],
+        flags: 3,
+    };
+    let waypoint = PlacedKind::Waypoint {
+        priority: 0.0,
+        visualize: false,
+    };
+    let toys = [placed(cube, false), placed(waypoint, false)];
+    let ids = f.toys.spawn_placed(
+        &toys,
+        None,
+        &mut f.world,
+        &mut f.waypoints,
+        &mut f.server,
+        0.0,
+    );
+    let ids: Vec<u32> = ids.into_iter().map(Result::unwrap).collect();
+    let is_static = |f: &Fixture| f.var(ids[0], ToyKind::PrimitiveObject, "IsStatic");
+    assert_eq!(is_static(&f), [1]);
+    assert_eq!(f.var(ids[1], ToyKind::Waypoint, "IsStatic"), [0]);
+    let shift = |f: &mut Fixture, x: f32, now: f64| {
+        assert!(f.toys.set_transform(
+            ids[0],
+            Some([x, 0.0, 0.0]),
+            None,
+            None,
+            &mut f.world,
+            &mut f.waypoints,
+            None,
+            &mut f.server,
+            now,
+        ));
+        f.toys.rest(&mut f.world, now);
+    };
+    shift(&mut f, 5.0, 10.0);
+    assert_eq!(is_static(&f), [0], "clients follow it");
+    shift(&mut f, 6.0, 10.8);
+    f.toys.rest(&mut f.world, 11.5);
+    assert_eq!(is_static(&f), [0], "it may still be gliding");
+    f.toys.rest(&mut f.world, 11.9);
+    assert_eq!(is_static(&f), [1]);
+    shift(&mut f, 7.0, 20.0);
+    assert_eq!(is_static(&f), [0]);
+    // Whoever sets the flag decides.
+    f.toys
+        .set_static(ids[0], false, &mut f.world, &mut f.waypoints);
+    f.toys.rest(&mut f.world, 30.0);
+    assert_eq!(is_static(&f), [0]);
 }
 
 #[test]

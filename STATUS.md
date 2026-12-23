@@ -251,6 +251,11 @@ Player blocker (23 December 2026): `tests/motor_timing.rs` walks a player into i
 facility: other roles stop, a named role passes and its client is told to hide the object. Layers for
 shots and items are checked with the game's masks. Not yet seen in the original client.
 
+Block cost (23 December 2026): release server, 120 TPS, one protocol bot, 20,000 standing blocks (half
+collidable), 10 s of process CPU time, old and new binary side by side: 660 against 523 thousandths of
+a core, with 526 and 505 on an empty map. Standing blocks are sent as static, which skips
+`AdminToyBase.LateUpdate` on clients; the gain in client frame rate has not been measured.
+
 ## Central Server auth against the installed 15.0 build · 22 December 2026
 
 Offline only: no request to the official Central Server was made. Source review of the

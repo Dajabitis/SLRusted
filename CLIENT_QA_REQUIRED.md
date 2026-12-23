@@ -31,6 +31,8 @@
 11. `mp create PlayerBlocker`, `mp modify roles add ClassD`: Class-D walks through without rubber-banding,
    other roles stop smoothly, and changing role while playing switches it. Shots and grenades pass, and
    stop with `bulletsallowed false` / `itemsallowed false`.
+12. Large schematic: frame rate against the previous build. Then move it with `mp position add` and
+   `mp position grab`: it glides, ends exactly where it should, and players who join meanwhile agree.
 
 ## Player actions of plugins · pending (23 December 2026)
 

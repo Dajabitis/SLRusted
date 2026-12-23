@@ -1,5 +1,10 @@
 # Changelog
 
+## Cheaper map editor blocks · unpublished, 2026-12-23
+
+- Blocks of a map are static for clients while they stand still, so a game client no longer updates each of them in every frame. They stop being static while they are moved.
+- The server only looks at objects that changed when it sends updates: 20,000 standing blocks at 120 TPS cost about 2 % of a core instead of 13 %.
+
 ## Map editor player blocker · unpublished, 2026-12-23
 
 - `PlayerBlocker`, in maps and schematics: an invisible wall that only chosen roles walk through. Shots and items can be let through or stopped separately.

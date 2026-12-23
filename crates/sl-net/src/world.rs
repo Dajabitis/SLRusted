@@ -33,6 +33,8 @@ pub struct NetObject {
     private_visual_recipient: Option<ConnectionId>,
     /// Connections it is kept from, see [`World::set_hidden_from`].
     hidden_from: BTreeSet<ConnectionId>,
+    /// It is in `World::touched`.
+    touched: bool,
 }
 
 impl NetObject {
@@ -50,6 +52,7 @@ impl NetObject {
             observers: BTreeSet::new(),
             private_visual_recipient: None,
             hidden_from: BTreeSet::new(),
+            touched: false,
         }
     }
 
@@ -346,6 +349,9 @@ pub struct ReplicationStats {
 #[derive(Default)]
 pub struct World {
     objects: BTreeMap<u32, NetObject>,
+    /// Objects that may have something to send: spawned or handed out for editing since they were
+    /// last clean. The send tick looks at these alone, not at every object of the map.
+    touched: Vec<u32>,
     next_net_id: u32,
     players: HashMap<ConnectionId, u32>,
     next_spawn_list_overrides: HashMap<u32, (usize, Vec<u8>)>,
@@ -627,7 +633,11 @@ impl World {
     }
 
     pub fn get_mut(&mut self, net_id: u32) -> Option<&mut NetObject> {
-        self.objects.get_mut(&net_id)
+        let object = self.objects.get_mut(&net_id)?;
+        if !std::mem::replace(&mut object.touched, true) {
+            self.touched.push(net_id);
+        }
+        Some(object)
     }
 
     /// Internal ownership mutation. Spawn uses it because the `SpawnMessage` itself carries the
@@ -720,6 +730,7 @@ impl World {
             .expect("net id space exhausted (u32 overflow)");
         let net_id = self.next_net_id;
         self.objects.insert(net_id, object);
+        self.get_mut(net_id);
         self.set_owner_internal(net_id, owner);
         if !self.objects[&net_id].force_hidden {
             // Reuse one list across spawns: a mass spawn must not allocate a connection vector
@@ -1128,7 +1139,12 @@ impl World {
             }
             return;
         }
-        let Self { objects, plan, .. } = self;
+        let Self {
+            objects,
+            plan,
+            touched,
+            ..
+        } = self;
         // Invalidate (rather than drop) slots: their Vec capacities are reused by the next tick.
         let mut retention = MAX_PACKED_CACHE_BYTES;
         for entry in &mut plan.entries {
@@ -1147,11 +1163,19 @@ impl World {
         // changes; `revision` covers every observer and ownership change.
         let previous_active = plan.active_count;
         let mut assignment_unchanged = true;
-        // Reuse the reference vector across objects: `serialize_server_with` needs a slice of
-        // trait objects, but the component storage must not be reallocated for every object.
-        let mut components: Vec<&mut dyn Component> = Vec::new();
         let mut slot = 0usize;
-        for (net_id, object) in objects.iter_mut() {
+        touched.sort_unstable();
+        touched.retain(|net_id| {
+            let Some(object) = objects.get_mut(net_id) else {
+                return false;
+            };
+            // Whatever the sync interval: a change still waiting for it must not be forgotten.
+            let pending =
+                |object: &NetObject| object.components.iter().any(|c| c.state().has_changes());
+            let keep = |object: &mut NetObject| {
+                object.touched = pending(object);
+                object.touched
+            };
             // `server_only` objects never spawn on clients (no Spawn is ever sent), so an
             // EntityState delta for them would reference an unknown net id. Skip them
             // exactly like the spawn path does; their dirty bits stay pending.
@@ -1159,15 +1183,9 @@ impl World {
                 || object.observers.is_empty()
                 || !object.components.iter().any(|c| c.state().is_dirty(now))
             {
-                continue;
+                return keep(object);
             }
-            components.clear();
-            components.extend(
-                object
-                    .components
-                    .iter_mut()
-                    .map(|c| &mut **c as &mut dyn Component),
-            );
+            let mut components = object.components_mut();
             if slot == plan.entries.len() {
                 plan.entries.push(TickEntry::new(*net_id));
             }
@@ -1182,7 +1200,7 @@ impl World {
             );
             if entry.owner_payload.is_empty() && entry.observers_payload.is_empty() {
                 entry.shared = false;
-                continue;
+                return keep(object);
             }
             if slot >= previous_active || previous_net_id != *net_id {
                 assignment_unchanged = false;
@@ -1190,7 +1208,8 @@ impl World {
             entry.activate(*net_id);
             plan.slot_by_id.insert(*net_id, slot);
             slot += 1;
-        }
+            keep(object)
+        });
         if slot != previous_active {
             assignment_unchanged = false;
         }
@@ -1711,6 +1730,40 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_change_made_before_the_sync_interval_or_an_observer_is_sent_later() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        ready_observers(&mut server, &mut world, 1);
+        let slow = |interval| {
+            let mut state = ComponentState::new(SyncVars::new(vec![1], vec![vec![0]]), 0);
+            state.sync_interval = interval;
+            NetObject::new(0, 7, vec![Box::new(state)])
+        };
+        let id = world.spawn(&mut server, slow(1.0), None, 0.0);
+        let still = world.spawn(&mut server, slow(0.0), None, 0.0);
+        let hidden = world.spawn(&mut server, slow(0.0), None, 0.0);
+        world.set_hidden_from(&mut server, hidden, 1, true, 0.0);
+        world.entity_states(1, 0.0);
+        assert!(world.touched.len() <= 1, "{:?}", world.touched);
+        let set = |world: &mut World, id| {
+            let object = world.get_mut(id).unwrap();
+            object.components[0].state_mut().sync_vars.set(0, vec![9]);
+        };
+        set(&mut world, id);
+        set(&mut world, hidden);
+        assert!(world.entity_states(1, 0.5).is_empty());
+        assert!(world.entity_states(1, 0.6).is_empty());
+        let sent = world.entity_states(1, 1.5);
+        assert!(matches!(&sent[..], [Message::EntityState { net_id, .. }] if *net_id == id));
+        assert!(world.entity_states(1, 3.0).is_empty());
+        assert!(!world.touched.contains(&still) && !world.touched.contains(&id));
+        assert_eq!(world.touched, [hidden], "nobody has seen its change");
+        world.set_hidden_from(&mut server, hidden, 1, false, 3.0);
+        world.entity_states(1, 4.0);
+        assert!(world.touched.is_empty());
     }
 
     #[test]

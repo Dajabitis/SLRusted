@@ -135,6 +135,7 @@ impl Session {
         self.run_teleports(server, now);
         self.move_map_objects(doors, world, server, now);
         self.fill_map_lockers(world, server, now);
+        self.admin_toys.rest(world, now);
         self.admin_toys
             .update_blockers(&self.roles, world, server, now);
         let warhead = self.warhead.as_ref();

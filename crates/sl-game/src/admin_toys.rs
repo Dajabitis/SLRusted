@@ -6,7 +6,7 @@
 //! carry (`_commandName`, `_targetName`, the cameras' constraints, the targets' bullseye and
 //! collider) are read from the identity's `settings`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use mirror_proto::component::ListChange;
@@ -277,6 +277,10 @@ struct Toy {
     smoothing: u8,
     /// `AdminToyBase.IsStatic`.
     is_static: bool,
+    /// Clients are told it is static while it stands still, see [`REST_AFTER`].
+    rests: bool,
+    /// When it last moved, until it rests.
+    moved: Option<f64>,
     /// The parent's net id (`AdminToyBase._clientParentId`'s server side), 0 for none.
     parent: u32,
     /// `WaypointToy._waypointId`.
@@ -331,6 +335,12 @@ pub fn role_bit(role: i8) -> u64 {
     let role = u32::try_from(role).ok();
     role.and_then(|r| 1u64.checked_shl(r)).unwrap_or(0)
 }
+
+/// Seconds after its last move until a toy that `rests` is static again. A client sets the
+/// position, rotation and scale of every other toy in every frame (`AdminToyBase.LateUpdate`),
+/// which thousands of blocks turn into lost frames. It needs this long to glide to the last pose
+/// it was sent.
+const REST_AFTER: f64 = 1.0;
 
 /// `PrimitiveObjectToy`'s replicated shape state.
 #[derive(Clone, Copy)]
@@ -482,6 +492,10 @@ pub struct AdminToys {
     toys: HashMap<u32, Toy>,
     /// The player blockers among them, with the roles they let through.
     blockers: HashMap<u32, u64>,
+    /// Toys that moved and do not rest yet.
+    moving: Vec<u32>,
+    /// Toys that have had a parent.
+    parented: HashSet<u32>,
     /// Physics-only colliders by handle id, spawned before the physics world arrived included.
     physics_only: HashMap<u32, PhysicsOnlyCollider>,
     physics_registry: PhysicsRegistryId,
@@ -1174,6 +1188,8 @@ impl AdminToys {
             scale: toy_scale,
             smoothing: placed.map_or(0, |toy| toy.smoothing),
             is_static: placed.is_some_and(|toy| toy.is_static),
+            rests: placed.is_some_and(PlacedToy::rests),
+            moved: None,
             parent: 0,
             waypoint,
             waypoint_priority,
@@ -1860,10 +1876,15 @@ impl AdminToys {
             toy.scale = s;
         }
         let (position, rotation, scale) = (toy.position, toy.rotation, toy.scale);
+        let wakes = toy.rests && toy.moved.replace(now).is_none();
         let waypoint = toy.waypoint;
         let is_static = toy.is_static;
         let priority = self.waypoint_priority(net_id);
         let size = self.waypoint_size(net_id);
+        if wakes {
+            self.moving.push(net_id);
+            self.set_var(net_id, "IsStatic", json!(false), world);
+        }
         self.set_var(net_id, "Position", vec3_json(position), world);
         self.set_var(net_id, "Rotation", quat_json(rotation), world);
         self.set_var(net_id, "Scale", vec3_json(scale), world);
@@ -1915,6 +1936,7 @@ impl AdminToys {
             return false;
         };
         toy.is_static = is_static;
+        toy.rests = false;
         if let Some(id) = toy.waypoint {
             let priority = self.waypoint_priority(net_id);
             waypoints.set_toy_waypoint_params(id, priority, is_static);
@@ -1958,6 +1980,7 @@ impl AdminToys {
             return true;
         }
         toy.parent = parent;
+        self.parented.insert(net_id);
         let component = toy.component;
         // The initial-state tail carries the parent id for late joiners.
         if let Some(object) = world.get_mut(net_id)
@@ -2007,8 +2030,9 @@ impl AdminToys {
     }
 
     fn mark_children_dirty(&mut self, parent: u32) {
-        for (&id, toy) in &self.toys {
-            if toy.parent == parent && !self.dirty_pose.contains(&id) {
+        for &id in &self.parented {
+            let child = self.toys.get(&id).is_some_and(|toy| toy.parent == parent);
+            if child && !self.dirty_pose.contains(&id) {
                 self.dirty_pose.push(id);
             }
         }
@@ -2478,6 +2502,23 @@ impl AdminToys {
         self.set_var(net_id, "PrimitiveFlags", json!(flags), world);
         self.rebuild_body(net_id, world, physics);
         true
+    }
+
+    /// Makes toys static again that have stood still for [`REST_AFTER`].
+    pub fn rest(&mut self, world: &mut World, now: f64) {
+        let mut moving = std::mem::take(&mut self.moving);
+        moving.retain(|&id| {
+            let Some(toy) = self.toys.get_mut(&id).filter(|toy| toy.rests) else {
+                return false;
+            };
+            if toy.moved.is_some_and(|moved| now - moved < REST_AFTER) {
+                return true;
+            }
+            toy.moved = None;
+            self.set_var(id, "IsStatic", json!(true), world);
+            false
+        });
+        self.moving = moving;
     }
 
     /// `PlayerBlockerObject.UpdateVisibility`: a client predicts its own movement, so a blocker

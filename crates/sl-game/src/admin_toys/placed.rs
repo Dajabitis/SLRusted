@@ -184,6 +184,16 @@ impl PlacedToy {
             && self.kind.valid()
     }
 
+    /// Whether it can be static while it stands still. A waypoint uses the flag itself, and a
+    /// camera turns.
+    pub(super) fn rests(&self) -> bool {
+        !self.is_static
+            && !matches!(
+                self.kind,
+                PlacedKind::Waypoint { .. } | PlacedKind::Camera { .. }
+            )
+    }
+
     /// A zero axis is a legal Unity scale but has no invertible collider transform.
     pub(super) fn spawn_scale(&self) -> Vec3 {
         match self.kind {
@@ -208,7 +218,7 @@ impl PlacedToy {
     pub(super) fn sync_vars(&self) -> Vec<(&'static str, Value)> {
         let mut vars = self.kind.sync_vars();
         vars.push(("MovementSmoothing", json!(self.smoothing)));
-        vars.push(("IsStatic", json!(self.is_static)));
+        vars.push(("IsStatic", json!(self.is_static || self.rests())));
         if matches!(self.kind, PlacedKind::Waypoint { .. }) {
             vars.push(("BoundsSize", vec3_json(self.bounds())));
         }

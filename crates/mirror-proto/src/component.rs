@@ -236,10 +236,14 @@ impl ComponentState {
             .fold(0, |m, (i, _)| m | 1 << i)
     }
 
+    /// Something changed, whether or not it is time to send it.
+    pub fn has_changes(&self) -> bool {
+        (self.sync_vars.dirty_bits() | self.list_dirty_bits()) != 0
+    }
+
     /// `NetworkBehaviour.IsDirty`: something changed and the sync interval has passed.
     pub fn is_dirty(&self, now: f64) -> bool {
-        (self.sync_vars.dirty_bits() | self.list_dirty_bits()) != 0
-            && now - self.last_sync_time >= self.sync_interval
+        self.has_changes() && now - self.last_sync_time >= self.sync_interval
     }
 
     /// `ClearAllDirtyBits`.
