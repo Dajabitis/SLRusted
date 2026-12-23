@@ -65,7 +65,8 @@ class GateTests(unittest.TestCase):
                 line = b"test strict_release_workspace_fixtures ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;\n"
                 self.put(stage + ".stdout", line)
                 self.put(stage + ".stderr", b"")
-                receipt.update(environment={"SLRUSTED_STRICT_FIXTURES": "1"}, exit=0,
+                self.put(stage + ".rc", b"0")
+                receipt.update(rc=stage + ".rc", environment={"SLRUSTED_STRICT_FIXTURES": "1"}, exit=0,
                                stdout=stage + ".stdout", stderr=stage + ".stderr")
             elif stage.endswith("_native"):
                 case_ids = [gate.identity(["sample"])]
@@ -103,6 +104,27 @@ class GateTests(unittest.TestCase):
     def test_synthetic_complete_graph_and_unreviewed_bundle(self):
         self.assertEqual(self.result()["full_parity"], "PASS")
         self.assertEqual(self.result(False)["full_parity"], "BLOCKED")
+
+    def test_structured_evidence_and_native_header_consumed_once(self):
+        manifest = self.ev / "result-manifest.json"
+        manifest.write_text(json.dumps(self.bundle))
+        pin = gate.digest(manifest)
+        observed = {manifest: 0, self.ev / "linux_native.json": 0,
+                    self.ev / "test-linux.bin": 0, self.ev / "linux-inventory.json": 0}
+        original_open = Path.open
+
+        def counted_open(path, *args, **kwargs):
+            if path in observed:
+                observed[path] += 1
+            return original_open(path, *args, **kwargs)
+
+        with patch.object(Path, "open", counted_open), patch.object(gate, "REVIEWED_RESULT_MANIFESTS", {pin}):
+            self.assertEqual(gate.evaluate(self.args)["full_parity"], "PASS")
+        self.assertEqual(set(observed.values()), {1}, observed)
+
+    def test_nonzero_strict_process_rc_is_not_a_pass(self):
+        self.put("windows_strict.rc", b"1")
+        self.assertEqual(self.result()["stages"]["windows_strict"], "FAIL")
 
     def test_other_revision_or_platform_cannot_satisfy_linux(self):
         self.change("linux_native", candidate="0" * 40)

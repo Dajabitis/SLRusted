@@ -1,12 +1,14 @@
 """Private PB2 FullParity decision gate. Never starts a server, contacts services, or uploads data."""
 import argparse
 import hashlib
+import io
 import importlib.util
 import json
 from pathlib import Path
 import re
 import subprocess
 import sys
+import types
 
 BUILD = "27538155"
 SCOPE = "PB2 default native workspace and doctests, isolated server, original client"
@@ -56,13 +58,26 @@ def verified_source(checkout, revision, relative):
     file = checkout / relative
     need(file.is_file(), "candidate is missing a required validation tool/source")
     expected = subprocess.check_output(["git", "show", revision + ":" + relative], cwd=checkout, timeout=30)
-    require(file.read_bytes().replace(b"\r\n", b"\n") == expected.replace(b"\r\n", b"\n"),
+    raw = file.read_bytes()
+    require(raw.replace(b"\r\n", b"\n") == expected.replace(b"\r\n", b"\n"),
             "candidate validation tool/source differs from committed bytes")
-    return file
+    return raw
 
 
-def binary_platform(path):
-    with path.open("rb") as stream:
+def unique_object(pairs):
+    out = {}
+    for key, value in pairs:
+        require(key not in out, "duplicate JSON key")
+        out[key] = value
+    return out
+
+
+def parsed(raw):
+    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_object)
+
+
+def binary_platform(header_bytes):
+    with io.BytesIO(header_bytes) as stream:
         first = stream.read(64)
         if len(first) == 64 and first[:6] == b"\x7fELF\x02\x01" and first[18:20] == b"\x3e\x00":
             return "linux"
@@ -85,12 +100,12 @@ def evaluate(args):
     try:
         # Run the existing authoritative pin/shape gate itself. A handwritten admission JSON is not input.
         admission_tool = verified_source(checkout, source, "tools/private-data-admission/admit.py")
-        cmd = [sys.executable, "-I", "-B", str(admission_tool), "--inventory", str(args.inventory.resolve()),
+        cmd = [sys.executable, "-I", "-B", "-", "--inventory", str(args.inventory.resolve()),
                "--ordinary-root", str(args.ordinary_root.resolve())]
         if args.authority_root:
             cmd += ["--authority-root", str(args.authority_root.resolve())]
-        call = subprocess.run(cmd, check=False, capture_output=True, timeout=180, cwd=checkout)
-        a = json.loads(call.stdout)
+        call = subprocess.run(cmd, check=False, capture_output=True, input=admission_tool, timeout=180, cwd=checkout)
+        a = parsed(call.stdout)
         if call.returncode == 2 and a.get("status") == "BLOCKED":
             report["unadmitted"] = a["unadmitted"]
             raise Blocked("no independently admitted same-build runtime pair")
@@ -104,24 +119,45 @@ def evaluate(args):
         evidence = args.evidence.resolve(strict=True)
         manifest_path = evidence / "result-manifest.json"
         need(manifest_path.is_file(), "no private result manifest")
-        need(digest(manifest_path) in REVIEWED_RESULT_MANIFESTS, "private results have not been independently reviewed")
-        bundle = json.loads(manifest_path.read_bytes())
+        require(manifest_path.resolve(strict=True).parent == evidence, "result manifest outside evidence directory")
+        manifest_raw = manifest_path.read_bytes()
+        need(hashlib.sha256(manifest_raw).hexdigest() in REVIEWED_RESULT_MANIFESTS,
+             "private results have not been independently reviewed")
+        bundle = parsed(manifest_raw)
         require(bundle["candidate"] == source and bundle["steam_build"] == BUILD and bundle["data_identity"] == fingerprint
                 and bundle["scope"] == SCOPE and bundle["no_central"] is True and bundle["no_listing"] is True,
                 "reviewed result manifest candidate/data/scope mismatch")
 
-        def artifact(name):
+        def artifact(name, keep=None):
+            # Hash and retain bytes from the same open stream. A renamed or rewritten file can
+            # never contribute unverified content to the decision. Opaque captures need no RAM.
             require(isinstance(name, str) and re.fullmatch(r"[a-zA-Z0-9._-]+", name)
                     and name not in {".", ".."}, "invalid evidence filename")
             path = evidence / name
-            require(path.resolve(strict=True).parent == evidence and path.is_file()
-                    and digest(path) == bundle["files"][name], "private evidence digest mismatch")
-            return path
+            require(path.resolve(strict=True).parent == evidence and path.is_file(), "invalid evidence location")
+            h, data = hashlib.sha256(), bytearray()
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    h.update(chunk)
+                    if keep is None:
+                        data.extend(chunk)
+                    elif len(data) < keep:
+                        data.extend(chunk[:keep - len(data)])
+            actual = h.hexdigest()
+            require(actual == bundle["files"][name], "private evidence digest mismatch")
+            return bytes(data), actual
 
-        coverage = load_module("coverage_check", verified_source(checkout, source, "tools/ci-test-coverage.py"))
-        windows, wh = coverage.read_bound_json(artifact("windows-inventory.json"))
-        linux, lh = coverage.read_bound_json(artifact("linux-inventory.json"))
-        manifest = coverage.read_json(artifact("coverage-manifest.json"))
+        def text_file(name):
+            return artifact(name)[0].decode("utf-8-sig").replace("\r\n", "\n")
+
+        # Execute exactly the committed bytes that were checked, never a later reopening.
+        coverage = types.ModuleType("coverage_check")
+        compiler = verified_source(checkout, source, "tools/ci-test-coverage.py")
+        exec(compile(compiler, "ci-test-coverage.py", "exec"), coverage.__dict__)
+        win_bytes, wh = artifact("windows-inventory.json")
+        linux_bytes, lh = artifact("linux-inventory.json")
+        windows, linux = parsed(win_bytes), parsed(linux_bytes)
+        manifest = parsed(artifact("coverage-manifest.json")[0])
         require(manifest["commit"] == source and manifest["scope"] == SCOPE and bool(manifest["rows"]),
                 "not the complete nominated workspace scope/revision")
         c = coverage.validate(windows, linux, manifest, {"windows": wh, "linux": lh})
@@ -129,19 +165,19 @@ def evaluate(args):
                 "workspace inventory coverage drift or unresolved declarations")
         report["stages"][stage] = "INVENTORY VERIFIED"
         core = load_module("core_accept", Path(__file__).resolve().parents[1] / "core-ci/core.py")
-        enrolled = json.loads(verified_source(checkout, source, "tools/core-ci/catalog.json").read_bytes())["targets"]
+        enrolled = parsed(verified_source(checkout, source, "tools/core-ci/catalog.json"))["targets"]
         policy_exclusions = {(r["package"], r["kind"], r["name"], n): cat for r in enrolled
                              for cat in ("helper_only", "excluded_by_project_scope", "manual_benchmark")
                              for n in r.get(cat, [])}
         binaries = {}
         for os_name in ("windows", "linux"):
-            path = artifact(bundle["server_executables"][os_name])
-            require(binary_platform(path) == os_name, "server artifact platform mismatch")
-            binaries[os_name] = digest(path)
+            header, binary_sha = artifact(bundle["server_executables"][os_name], keep=16 * 1024 * 1024 + 26)
+            require(binary_platform(header) == os_name, "server artifact platform mismatch")
+            binaries[os_name] = binary_sha
         require(len(set(binaries.values())) == 2, "one artifact cannot substantiate both platforms")
         primary_captures = set()
         for stage in STEPS[2:]:
-            receipt = json.loads(artifact(stage + ".json").read_bytes())
+            receipt = parsed(artifact(stage + ".json")[0])
             require(receipt["candidate"] == source and receipt["steam_build"] == BUILD
                     and receipt["data_identity"] == fingerprint and receipt["stage"] == stage
                     and receipt["status"] == "PASS", "required stage not passed on this candidate and data")
@@ -151,17 +187,18 @@ def evaluate(args):
                     "wrong platform or server artifact for this witness")
             primary = receipt["primary_capture"]
             require(primary in receipt["raw_evidence"], "no primary event capture")
-            primary_digest = digest(artifact(primary))
+            _, primary_digest = artifact(primary, keep=0)
             require(primary_digest not in primary_captures, "one witness cannot prove independent stages")
             primary_captures.add(primary_digest)
             require(bool(receipt["raw_evidence"]), "missing primary receipt")
             for name in receipt["raw_evidence"]:
-                artifact(name)
+                if name != primary:
+                    artifact(name, keep=0)
             if stage.endswith("_strict"):
                 require(receipt["environment"]["SLRUSTED_STRICT_FIXTURES"] == "1"
-                        and receipt["exit"] == 0, "strict preflight was not physically executed in required mode")
-                core.verify_run(artifact(receipt["stdout"]).read_text(encoding="utf-8-sig"),
-                                artifact(receipt["stderr"]).read_text(encoding="utf-8-sig"),
+                        and receipt["exit"] == 0 and text_file(receipt["rc"]).strip() == "0", "strict preflight was not physically executed in required mode")
+                core.verify_run(text_file(receipt["stdout"]),
+                                text_file(receipt["stderr"]),
                                 ["strict_release_workspace_fixtures"])
             elif stage.endswith("_native"):
                 platform = stage.split("_")[0]
@@ -189,14 +226,14 @@ def evaluate(args):
                     cases = [by_id[i] for i in ids]
                     same = {(r["package"], r["target"], tuple(r["target_kind"]), r.get("observed_kind")) for r in cases}
                     require(len(same) == 1, "one physical batch claimed multiple harnesses")
-                    stdout = artifact(batch["stdout"])
-                    require(stdout.name not in raw_batches and artifact(batch["rc"]).read_text().strip() == "0",
+                    stdout = batch["stdout"]
+                    require(stdout not in raw_batches and text_file(batch["rc"]).strip() == "0",
                             "reused physical output or nonzero exit")
-                    raw_batches.add(stdout.name)
-                    output = stdout.read_text(encoding="utf-8-sig")
+                    raw_batches.add(stdout)
+                    output = text_file(stdout)
                     if cases[0].get("observed_kind") == "doc":
                         output = output.replace("\\", "/")
-                    core.verify_run(output, artifact(batch["stderr"]).read_text(encoding="utf-8-sig"),
+                    core.verify_run(output, text_file(batch["stderr"]),
                                     [r["name"] for r in cases])
                     observed.update(ids)
                 require(observed == required, "one or more required cases have no physical batch proof")

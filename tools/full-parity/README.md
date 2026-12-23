@@ -91,3 +91,5 @@ See `test_gate.py` for **synthetic protocol controls only**, never for release d
 This private decision gate does not run from an Internet-hosted CI job. For development CI
 run `python -I -B tools/full-parity/test_gate.py` separately. Those unit controls never
 claim a positive FullParity result for a real candidate.
+
+For each structured evidence file, parse the same bytes whose digest was verified. Opaque captures are hashed as streams; native executable headers are retained during that same pass. The strict fixture stage requires the raw process return-code file as well as stdout and stderr.
