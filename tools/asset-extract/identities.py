@@ -10,6 +10,7 @@ are what a freshly instantiated object holds before server code changes them.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 from mapgen import _mul, _trs
@@ -110,6 +111,15 @@ def _alarm_trigger_settings(ex, go):
         return {}
     return {marker: True for script, marker in ALARM_TRIGGERS.items()
             if scripts.count(script) == 1}
+
+
+def _open_on_prying(tree, script: str, path: str) -> bool:
+    if script == "Interactables.Interobjects.PryableDoor" and "_openOnPrying" not in tree:
+        print(
+            f"warning: {script} at {path!r} lacks _openOnPrying; retaining false default",
+            file=sys.stderr,
+        )
+    return bool(tree.get("_openOnPrying", False))
 
 
 def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
@@ -308,7 +318,7 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                         # PryableDoor: SCP-096's gate pry checks these serialized fields.
                         "pry_block_mask": tree.get("_blockPryingMask", 0),
                         "pry_anim_duration": tree.get("_pryAnimDuration", 0.0),
-                        "open_on_prying": bool(tree.get("_openOnPrying", False)),
+                        "open_on_prying": _open_on_prying(tree, script, path),
                         "prevented_roles": [int(v) for v in (tree.get("_preventedRoles") or [])],
                         "pry_positions": len(tree.get("PryPositions") or []),
                     }

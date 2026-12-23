@@ -1,4 +1,5 @@
 """Synthetic local projection checks; no game files are loaded."""
+import io
 import sys
 import unittest
 from pathlib import Path
@@ -9,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from identities import (LOCAL_LIGHT, SCRIPT_IDENTITY, LOCAL_CHECKPOINT, LOCAL_DRIVER_PREFIX,
                         LOCAL_ELEVATORS, LOCAL_SUPPLEMENT, LOCAL_NEXT_SUPPLEMENT, _local_door_motion, _local_composite_gaps,
                         _local_supplement_settings, local_supplement_cohort, local_residual_cohort, extract_local_gameplay,
-                        local_classifier_cohort, classify_local_headers, _classifier_prior)
+                        local_classifier_cohort, classify_local_headers, _classifier_prior, _open_on_prying)
 
 
 def component(script, tree=None):
@@ -22,6 +23,19 @@ def room_row(path_id, label):
             "object": label, "local_position": [0, 0, 0], "local_rotation": [0, 0, 0, 1],
             "local_scale": [1, 1, 1], "active": True, "active_self": True}
 
+
+
+class PryOpenProvenanceTests(unittest.TestCase):
+    def test_exact_pryable_door_reports_missing_field_without_changing_value(self):
+        script = "Interactables.Interobjects.PryableDoor"
+        for tree, expected, missing in (({}, False, True), ({"_openOnPrying": False}, False, False),
+                                        ({"_openOnPrying": True}, True, False)):
+            with self.subTest(tree=tree), patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                self.assertIs(_open_on_prying(tree, script, "GateDoor"), expected)
+                self.assertEqual("lacks _openOnPrying" in stderr.getvalue(), missing)
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            self.assertIs(_open_on_prying({}, "Interactables.Interobjects.BasicDoor", "Door"), False)
+            self.assertEqual(stderr.getvalue(), "")
 
 class LocalProjectionTests(unittest.TestCase):
     def setUp(self):
