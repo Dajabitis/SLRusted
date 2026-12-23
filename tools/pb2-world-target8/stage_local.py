@@ -8,8 +8,26 @@ sys.path.insert(0, str(HERE.parent / "private-data-admission"))
 import admit
 
 
+PAIR = {
+    admit.IDS: "3f9084fa9f9b201ecfa8ff7b722ca76800c155a2e86abec3418afd8e642c0420",
+    admit.SCHEMA: "72e46e7cb2b67cd48f02a1ad46abb63837ce11f799b70689429afd34d9d3f6d7",
+}
+
+
+def check_pair(candidate):
+    """Regression pins for the boot-tested local pair, not independent admission."""
+    for name, digest in PAIR.items():
+        admit.require(admit.digest_file(candidate / name)["sha256"] == digest, "Changed PB2 pair: " + name)
+    validate_slots(candidate)
+
+
 def stage(root, inventory, candidate):
     proof = admit.admit(root, inventory)
+    check_pair(candidate)
+    copy_world(root, candidate, proof)
+
+
+def validate_slots(candidate):
     for name in (admit.SCHEMA, admit.IDS):
         admit.inspect_pair(candidate / name, name)
     schema = json.loads((candidate / admit.SCHEMA).read_bytes())
@@ -19,6 +37,9 @@ def stage(root, inventory, candidate):
         for owner in world[kind]:
             for slot in owner["behaviours"]:
                 admit.require(slot["script"] in types and slot.get("typetree", True), "Unknown or unread slot")
+
+
+def copy_world(root, candidate, proof):
     for scope, (_, names) in admit.ORDINARY.items():
         for name in names:
             src = root / scope / name
@@ -34,4 +55,14 @@ def stage(root, inventory, candidate):
 
 
 if __name__ == "__main__":
-    stage(*map(Path, sys.argv[1:]))
+    if len(sys.argv) == 3 and sys.argv[1] == "--check":
+        candidate = Path(sys.argv[2])
+        check_pair(candidate)
+        receipt = json.loads((candidate / "local-receipt.json").read_bytes())
+        expected = set(PAIR).union(*(names for _, names in admit.ORDINARY.values()))
+        admit.require(receipt["build"] == 27538155 and set(receipt["files"]) == expected, "Unexpected runtime")
+        for name in sorted(expected):
+            admit.require(admit.digest_file(candidate / name) == receipt["files"][name], "Changed " + name)
+        print(len(expected), "runtime files verified")
+    else:
+        stage(*map(Path, sys.argv[1:]))
