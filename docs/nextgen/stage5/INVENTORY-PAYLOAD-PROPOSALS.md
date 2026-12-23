@@ -51,7 +51,7 @@ public bool IsAllowed { get; set; }   // false cancels; true never un-cancels
 public void Cancel(string? reason = null)
 ```
 
-Semantics: sticky cancellation; the first accepted reason wins; a veto prevents mutation commit, post dispatch and world-state change. Each handler runs against a staged copy and its changes commit only if the handler succeeds. Exceptions discard that handler’s stage. `SLF3.INVENTORY.AIM_WEAPON.PRE` is the one pre event with `cancellation_supported: false` and `cancel_control: none`; it exposes no cancel surface (see G5).
+Semantics: sticky cancellation; the first non-empty reason wins; a veto prevents mutation commit, post dispatch and world-state change. Each handler runs against a staged copy and its changes commit only if the handler succeeds. Exceptions discard that handler’s stage. `SLF3.INVENTORY.AIM_WEAPON.PRE` is the one pre event with `cancellation_supported: false` and `cancel_control: none`; it exposes no cancel surface (see G5).
 
 Pre `Clone()` / `CopyFrom(...)` copy only the catalog-mutable data fields, matching the existing damage staging pattern. Post/state snapshots do not have clone/copy surfaces.
 
