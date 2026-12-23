@@ -1,6 +1,6 @@
 # SLForge NextGen — Progress
 
-Status: **Stage 3 ACCEPTED for the bounded Q-01..Q-05 scope (2026-12-23); Stage 4 prepared, static phase only.** Q-02..Q-04 were executed on Windows and Linux; Q-05 was executed on Windows only and is **witness-only** (test-harness reflection registration, not production plugin registration). Independent Q-06 returned PASS for the bounded scope. Linux Q-05, production activation, multi-plugin ON, game-client launch, full workspace suite and Benchmark remain NOT RUN. Evidence is in `D:\SLRusted-Coordination\SLForge-Acceptance-2026-12-23\stage3-windows\`. Stage 4 is described in [STAGE4-PLAN.md](STAGE4-PLAN.md); its gates remain NOT RUN and the heavy slot is released to Sem.
+Status: **Stage 3 ACCEPTED for the bounded Q-01..Q-05 scope (2026-12-23); Stage 4 static preparation committed, all Stage 4 runtime gates NOT RUN.** Q-02..Q-04 were executed on Windows and Linux; Q-05 was executed on Windows only and is **witness-only** (test-harness reflection registration, not production plugin registration). Independent Q-06 returned PASS for the bounded scope. Linux Q-05, production registration runtime, multi-plugin native ON, game-client launch, full workspace suite and Linux DX/DX host runtime gates remain NOT RUN. Evidence is in `D:\SLRusted-Coordination\SLForge-Acceptance-2026-12-23\stage3-windows\`. Stage 4 is described in [STAGE4-PLAN.md](STAGE4-PLAN.md); its gates remain NOT RUN, the heavy slot is released to Sem, and no Stage 4 gate is accepted.
 
 Local commits (not pushed):
 - `0acc4198` — Stage 1: NextGen contract foundation and damage vertical slice.
@@ -9,6 +9,9 @@ Local commits (not pushed):
 - `74de9019` — Stage 2 checkpoint (tag `stage2-checkpoint-74de9019`), preserved.
 - `27a03f93` — Stage 2→3 checkpoint (tag `stage3-checkpoint-27a03f93`), preserved.
 - `6a608dae` — Stage 3 acceptance: runtime fixes, witness files and acceptance records; local commit only, no push, merge or release.
+- `e630e41e` — Stage 4 plan and acceptance boundaries.
+- `05d7cf6b` — Stage 4 static: supported plugin registration service and multi-owner tests.
+- `b69b6885` — Stage 4 static: supported-registration native witness, cross-platform launcher and acceptance records.
 
 ## Baseline
 
@@ -130,13 +133,15 @@ single-plugin limit and other exclusions are recorded in `ACCEPTANCE.md`,
 ## Not run / out of scope
 
 - Linux Q-05 native ON witness.
-- Production plugin-facing NextGen registration (none exists) and production
-  activation; the flag remains OFF outside controlled tests.
-- Multi-plugin native ON, game-client launch, full workspace suite and Benchmark
-  Suite.
+- Runtime use of the now-statically-implemented supported plugin-facing NextGen
+  registration; production activation remains unverified and the flag stays OFF
+  outside controlled tests.
+- Multi-plugin native ON, game-client launch, full workspace suite, DX Q-DX-07,
+  Linux DX and Benchmark measurements.
 - Paths/changes were not pushed, merged, tagged or released; Stage 3 acceptance
-  was saved locally as `6a608dae` on `feature/slforge-nextgen`. Later Stage 4
-  static work is uncommitted until reviewed.
+  was saved locally as `6a608dae`, and Stage 4 static preparation as `05d7cf6b`
+  and `b69b6885` on `feature/slforge-nextgen`. No Stage 4 runtime gate is
+  accepted.
 
 Commands, expected output, gate labels and stop conditions: `BUILD-QUEUE.md` and `BUILD-SEQUENCE.md`. No game/server was started; no other process was stopped.
 

@@ -1,6 +1,21 @@
 # SLForge NextGen — Agent Status
 
-Last update: 2026-12-23 (Europe/Moscow), after Stage 3 execution and bounded acceptance. Stage 1 control point `f826636f` and Stage 2 control point `74de9019` remain intact. Stage 3 implementation, static audit, Windows/Linux Q-02..Q-04 gates, the Windows-only witness-only Q-05 run and independent Q-06 are **COMPLETE**. Overall acceptance is **ACCEPTED for the bounded Q-01..Q-05 scope**; Linux Q-05, production registration, multi-plugin ON, game-client launch, full workspace and Benchmark remain NOT RUN.
+Last update: 2026-12-23 (Europe/Moscow), after Stage 3 execution and bounded acceptance, and after Stage 4 static preparation was reviewed and committed. Stage 1 control point `f826636f` and Stage 2 control point `74de9019` remain intact. Stage 3 implementation, static audit, Windows/Linux Q-02..Q-04 gates, the Windows-only witness-only Q-05 run and independent Q-06 are **COMPLETE**. Overall acceptance is **ACCEPTED for the bounded Q-01..Q-05 scope**; Linux Q-05, production registration runtime, multi-plugin native ON, DX Q-DX-07, Linux DX, game-client launch, full workspace and Benchmark remain NOT RUN.
+
+## Stage 4 — Production Integration (static preparation committed; runtime NOT RUN)
+
+Stage 4 static preparation was independently reviewed and committed locally. No compile, test, witness or benchmark was run in this phase. S4-01..S4-06 are **IMPLEMENTED / PREPARED and STATIC VERIFIED** only; all remain **NOT ACCEPTED**, and the heavy slot stays released to Sem.
+
+| Gate | Delivered static preparation | Evidence state |
+|---|---|---|
+| S4-01 | Public `INextGenPluginRegistration` context service with generation-bound revoke/cleanup; plugin obtains it from `Context.Services`; absent service when NextGen is OFF; registration tests in `NextGenPluginRegistrationTests.cs` | Build and runtime NOT RUN; NOT ACCEPTED |
+| S4-02 | `TwoRealPluginRegistrationTests.cs`: two distinct real SDK plugins per scenario, registered only through the supported service, covering order, veto, fault rollback/isolation, unload/reload and post-route isolation; synthetic-owner work retained only as supplementary tests | Build and multi-plugin native ON NOT RUN; NOT ACCEPTED |
+| S4-03 | Q-05 witness migrated to supported registration with no host/bridge reflection; verifier requires five managed phases and admitted shared runtime/contracts assemblies; cross-platform launcher added | Build and Windows/Linux runtime NOT RUN; NOT ACCEPTED |
+| S4-04 | Q-DX-07 generated-plugin host witness over real load/reload/unload, Linux DX gate launcher, and disclosed registration seam | Build, Q-DX-07 and Linux DX NOT RUN; NOT ACCEPTED |
+| S4-05 | Four benchmark manifests, 23 cases, shared NOT RUN harness, reporting tool with synthetic-only tests | No case measured or compared; NOT READY / NOT ACCEPTED |
+| S4-06 | Acceptance matrix and independent static review; findings F-6..F-9 closed statically, F-10 disclosed | Final runtime audit NOT RUN; NOT ACCEPTED |
+
+Local commits: `e630e41e` (Stage 4 plan), `05d7cf6b` (supported registration and multi-owner tests), `b69b6885` (native witness, launcher and Stage 4 records). No push, merge, release or tag replacement.
 
 ## Stage 3 (complete — bounded runtime acceptance)
 
