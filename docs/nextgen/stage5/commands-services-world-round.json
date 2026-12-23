@@ -25,7 +25,7 @@
     "D-2: every action maps to an existing public SDK game action; no new game behavior",
     "D-3: entity-target actions require an exact revision precondition; creates and whole-facility bulk use scope and native validation",
     "D-4: full (session, round) and world generation are authoritative; the existing CommandEnvelope.RoundEpoch long is not the full scope; A3 prefers one shared full-scope key in the envelope, validated and included in the cache key, with scope-namespaced ids as the adapter-only fallback",
-    "D-5: reuse OperationResult/OperationStatus; ActionReceipt represents accepted-but-deferred native effects; requires a cross-surface rule that Applied means handled/accepted while commit observation lives in the receipt",
+    "D-5: reuse OperationResult/OperationStatus; ActionReceipt represents accepted-but-deferred native effects; under the accepted shared convention (O-16), Applied means handled/accepted and commit observation lives only in the receipt",
     "D-6: no admin action service, no ban/kick/config/reload command, no SDK admin query",
     "D-7: ADR-WP0-05 cancellation is event-dispatch state; action OperationStatus.Cancelled is a separate layer",
     "D-8: snapshots are immutable data and never authority",
@@ -346,7 +346,7 @@
   ],
   "status_rules": [
     {"situation": "applied immediate", "status": "Applied", "receipt_commit_observed": true},
-    {"situation": "accepted pending native effect", "status": "Applied", "receipt_commit_observed": false, "caveat": "requires A3's cross-surface convention that Applied means handled/accepted; commit observation belongs solely to CommitObserved"},
+    {"situation": "accepted pending native effect", "status": "Applied", "receipt_commit_observed": false, "status_convention": "O-16 accepted: Applied means accepted/handled; commit observation belongs solely to CommitObserved"},
     {"situation": "malformed command or invalid args", "status": "ValidationFailed", "receipt_commit_observed": false},
     {"situation": "entity action without exact revision", "status": "ValidationFailed", "error": "MissingRevision"},
     {"situation": "entity does not exist in current scope", "status": "NotFound"},
@@ -377,7 +377,7 @@
     "replay": "After and CurrentRevision from the original receipt are historical, not current on replay",
     "native_request_id": "optional opaque correlation; never an idempotency key",
     "unknown_state": "leave After and CurrentRevision null when authoritative post-action state cannot be observed",
-    "status_convention": "requires A3 to make explicit cross-surface rule: Applied means handled/accepted; commit observation belongs solely to CommitObserved; task-70 currently uses Applied for committed"
+    "status_convention": "O-16 accepted: Applied means handled/accepted at the command boundary; commit observation belongs solely to CommitObserved; see COMMANDS-SERVICES-INVENTORY.md section 6"
   },
   "cancellation": {
     "standard": "ADR-WP0-05 accepted at 75cc2859",

@@ -33,7 +33,7 @@ cancellation fields.
 | D-2 | Every action maps to a **currently public SDK game action**. No new game behaviour is proposed. New native reads or revisions required to expose the action safely are listed as API/native gaps, not silently assumed. |
 | D-3 | Entity-target actions require an **exact revision precondition**. Creates and the whole-facility bulk action use scope and native validation because no target revision exists. |
 | D-4 | Scopes use the **full round identity** and a **world generation**. The existing `CommandEnvelope.RoundEpoch` is a single `long`; it is not treated as the authoritative scope. A3's reviewed preference is to extend the envelope with one shared full-scope key that is validated and included in the processor cache key; an adapter-only fallback must scope-namespace command ids. See §7.2. |
-| D-5 | Actions reuse `OperationResult`, `OperationStatus`, `OperationError`, `RevisionPrecondition` and the A3 command processor's idempotency rules. No new `OperationStatus` is introduced. Deferred native effects are represented by an **action receipt**, not by claiming the later effect happened. This requires one explicit cross-surface rule: `Applied` means handled/accepted, and commit observation lives only in the receipt (reconciling task-70's commit-only use). |
+| D-5 | Actions reuse `OperationResult`, `OperationStatus`, `OperationError`, `RevisionPrecondition` and the A3 command processor's idempotency rules. No new `OperationStatus` is introduced. Deferred native effects are represented by an **action receipt**, not by claiming the later effect happened. Under the accepted shared convention (O-16), `Applied` means handled/accepted and commit observation lives only in the receipt. |
 | D-6 | No `INextGenAdminActionService`, no ban/kick/config/reload command and no SDK admin query are proposed. The 23 `server_admin` events are observations; admin authority remains the open U7 decision. Admin toys are world objects controlled by plugin capability, not by an admin permission. |
 | D-7 | Cancellation follows ADR-WP0-05 exactly: sticky stored `IsCancelled`, first non-empty `CancelReason`, `Cancel(string? reason = null)`, writable `IsAllowed` only on catalog-marked pre events. Action-level `OperationStatus.Cancelled` is a different layer and does not expose those fields. |
 | D-8 | Snapshots are immutable values, never authority. A reference remains usable only while its plugin generation, round, world generation and entity generation are current and, for writes, its revision precondition holds. |
@@ -316,12 +316,14 @@ public sealed record ActionReceipt<TAfter>(
   replayed receipt are historical values from the original execution; they
   must not be presented or treated as current. Read current state and revision
   again if the caller needs them.
-- **Cross-surface status rule (required before adoption):** `Applied` must mean
-  "handled/accepted", not "committed", on this action surface, with commit
-  observation belonging solely to `CommitObserved`. Existing task-70 semantics
-  use `Applied` for a committed effect. A3 owns the shared convention and must
-  make that rule explicit across surfaces; until then this pending-action use of
-  `Applied` is a proposal, not an approved status meaning.
+- **Accepted shared status convention (O-16):** `OperationStatus.Applied` means
+  the typed operation was accepted or handled successfully at the command
+  boundary. Whether an authoritative state change was observed is carried only
+  by the surface's result/receipt (`CommitObserved` on this surface), not
+  inferred from `Applied` alone. See `COMMANDS-SERVICES-INVENTORY.md` §6. The
+  synchronous inventory surface uses `Applied` only for observed success; this
+  deferred surface may use `Applied` with `CommitObserved=false`. No new
+  `OperationStatus` is introduced.
 - `NativeRequestId` is an optional opaque correlation value, not an idempotency
   key. If the native action has no correlatable id, the field is null and the
   implementation must not invent one. If authoritative post-action state cannot
