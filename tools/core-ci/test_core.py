@@ -154,6 +154,29 @@ class CoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "overlong"):
             list(core.selector_batches(["longname"], budget=5))
 
+    def test_bin_graph_requests_named_test_harness(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            executable = root / "target/debug/deps/server"
+            executable.parent.mkdir(parents=True)
+            executable.write_bytes(b"fixture")
+            row = self.row | {"kind": "bin", "name": "server", "source": "src/main.rs"}
+            target = {"kind": ["bin"], "name": "server", "src_path": str(root / "src/main.rs")}
+            pkg = {"id": "workspace-pkg", "name": row["package"], "manifest_path": str(root / "Cargo.toml"),
+                   "targets": [target]}
+            meta = {"workspace_members": [pkg["id"]], "packages": [pkg], "target_directory": str(root / "target")}
+            result = {"reason": "compiler-artifact", "profile": {"test": True}, "executable": str(executable),
+                      "package_id": pkg["id"], "target": target}
+            def invoke(cmd, cwd, env, timeout):
+                if "metadata" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(meta))
+                self.assertEqual(cmd[cmd.index("--bin") + 1], "server")
+                return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(map(json.dumps, [
+                    result, {"reason": "build-finished", "success": True}])))
+            key = core.target_key(row)
+            with patch.object(core, "run", side_effect=invoke):
+                self.assertEqual(core.cargo_graph({key: row}, {}, root)[key], (executable, root))
+
     def test_graph_binds_package_kind_source_and_a_successful_cargo_end(self):
         with tempfile.TemporaryDirectory() as d:
             repo = Path(d).resolve()
