@@ -2,6 +2,8 @@
 //! neck snap from behind kills (spectator with a death screen, a ragdoll, a hitmarker). Needs the
 //! extracted data (skipped otherwise).
 
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -84,19 +86,6 @@ struct Scp173Fixture {
     hit_sound_distance: f32,
 }
 
-/// Under `SLRUSTED_STRICT_FIXTURES=1` missing/invalid extracted data fails
-/// the test instead of silently skipping it (same guard as `scp953.rs`).
-fn require(f: Option<Scp173Fixture>) -> Option<Scp173Fixture> {
-    if f.is_none() {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing SCP-173 fixtures"
-        );
-    }
-    f
-}
-
 /// The SCP-173/Class-D pair both tests drive: conn 1 as SCP-173 (role 0),
 /// conn 2 as Class-D, traffic drained at 0.5. `None` when extracted data is
 /// missing (or `roles.json` predates the subroutine data).
@@ -112,8 +101,8 @@ fn scp173_fixture_at(root: &Path, rng: &mut impl rand::Rng) -> Option<Scp173Fixt
         root.join("world/mapgen.json"),
         root.join("world/roles.json"),
     ];
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -124,7 +113,7 @@ fn scp173_fixture_at(root: &Path, rng: &mut impl rand::Rng) -> Option<Scp173Fixt
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
     let Some(params) = Scp173Params::from_roles(&roles) else {
-        eprintln!("skipped: roles.json predates the subroutine data");
+        fixture_guard::missing("roles.json predates the subroutine data");
         return None;
     };
     let spawnpoints = RoleSpawnpoints::new(&roles, &facility, rng);
@@ -192,7 +181,7 @@ fn scp173_fixture_at(root: &Path, rng: &mut impl rand::Rng) -> Option<Scp173Fixt
 #[test]
 fn observed_then_snapped() {
     let mut rng = rand::thread_rng();
-    let Some(f) = require(scp173_fixture(&mut rng)) else {
+    let Some(f) = scp173_fixture(&mut rng) else {
         return;
     };
     let Scp173Fixture {
@@ -307,7 +296,7 @@ fn observed_then_snapped() {
 #[test]
 fn observer_cleared_on_role_change_and_disconnect() {
     let mut rng = rand::thread_rng();
-    let Some(f) = require(scp173_fixture(&mut rng)) else {
+    let Some(f) = scp173_fixture(&mut rng) else {
         return;
     };
     let Scp173Fixture {

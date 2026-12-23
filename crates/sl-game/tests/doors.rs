@@ -1,5 +1,7 @@
 //! Door interactions on a generated facility (skipped without the extracted data).
 
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -20,12 +22,13 @@ fn command(net_id: u32, collider: u8) -> Vec<u8> {
 #[test]
 fn breakable_door_damage_honors_ignored_sources_and_repairs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-    if !root.join("world/identities.json").exists() {
+    let identities = root.join("world/identities.json");
+    if !identities.exists() {
+        fixture_guard::missing(identities.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
-    let templates =
-        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let templates = sl_proto::Templates::load(&schema, &identities).unwrap();
     let eligible_sources = [
         sl_game::doors::damage_type::GRENADE,
         sl_game::doors::damage_type::WEAPON,
@@ -117,12 +120,13 @@ fn breakable_door_damage_honors_ignored_sources_and_repairs() {
 #[test]
 fn interaction_target_state_reads_the_door_for_requester_specific_permissions() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-    if !root.join("world/identities.json").exists() {
+    let identities = root.join("world/identities.json");
+    if !identities.exists() {
+        fixture_guard::missing(identities.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
-    let templates =
-        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let templates = sl_proto::Templates::load(&schema, &identities).unwrap();
     let template = templates
         .nested
         .values()
@@ -174,11 +178,7 @@ fn airlock_fixture(timing: Option<(f32, f32)>) -> Option<AirlockFixture> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     if !root.join("world/identities.json").exists() {
-        assert!(
-            std::env::var_os("SLRUSTED_STRICT_FIXTURES").is_none(),
-            "extracted LCZ airlock fixture required"
-        );
-        eprintln!("skipped: missing LCZ airlock fixture");
+        fixture_guard::missing(root.join("world/identities.json").display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
@@ -441,8 +441,8 @@ fn doors_open_close_and_deny() {
         root.join("world/identities.json"),
         root.join("world/mapgen.json"),
     ];
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
