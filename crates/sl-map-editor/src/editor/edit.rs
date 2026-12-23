@@ -350,7 +350,7 @@ impl MapEditor {
     /// The room containing a point: its id, which of its kind it is, and its frame.
     fn room(&self, room: Option<usize>) -> (String, i32, Transform) {
         match room.and_then(|i| Some((i, self.rooms.get(i)?))) {
-            Some((i, room)) if !room.is_outside() => {
+            Some((i, room)) if !room.is_outside() && !self.config.use_always_global_coordinates => {
                 let same = |r: &&RoomFrame| r.id == room.id;
                 let index = self.rooms[..i].iter().filter(same).count() as i32;
                 (room.id.clone(), index, room.frame)
@@ -456,7 +456,7 @@ impl MapEditor {
         };
         self.record(user, change);
         if let Some(user) = user
-            && self.auto_select
+            && self.config.auto_select
         {
             self.user(user).grab = None;
             self.user(user).selected = Some(id.to_owned());

@@ -27,6 +27,12 @@ impl Drop for Folder {
     }
 }
 
+const STARTED: Round = Round {
+    started: true,
+    decontaminating: false,
+    warhead: false,
+    detonated: false,
+};
 const NO_TURN: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 fn rooms() -> Vec<RoomFrame> {
@@ -98,8 +104,8 @@ fn floor(point: Vec3, room: Option<usize>) -> Surface {
 /// Runs every pending tick, giving toys and pickups increasing ids.
 fn settle(editor: &mut MapEditor, next: &mut u32) -> (Vec<Placement>, Vec<u32>) {
     let (mut placed, mut removed) = (Vec::new(), Vec::new());
-    while !editor.is_idle(false) {
-        let work = editor.work(false, 0.0);
+    while !editor.is_idle(Round::default()) {
+        let work = editor.work(Round::default(), 0.0);
         removed.extend(&work.remove_toys);
         removed.extend(&work.remove_pickups);
         placed.extend(work.placements().cloned());
@@ -228,7 +234,7 @@ fn unloading_drops_objects_that_have_not_spawned() {
     );
     let mut editor = open(&folder);
     editor.load("items").unwrap();
-    let work = editor.work(false, 0.0);
+    let work = editor.work(Round::default(), 0.0);
     assert_eq!(work.placements().count(), SPAWN_BUDGET);
     editor.unload("items");
     // The batch in flight when the map went away is removed as soon as it lands.
@@ -253,14 +259,14 @@ fn configured_actions_load_maps() {
          on_round_started:\n- wait:500\n- load:other||other\n- dance:1\n",
     );
     let mut editor = open(&folder);
-    editor.work(false, 0.0);
+    editor.work(Round::default(), 0.0);
     assert_eq!(
         editor.maps.keys().collect::<Vec<_>>(),
         ["event_a", "event_b"]
     );
-    editor.work(true, 1.0);
+    editor.work(STARTED, 1.0);
     assert!(!editor.maps.contains_key("other"));
-    editor.work(true, 1.6);
+    editor.work(STARTED, 1.6);
     assert!(editor.maps.contains_key("other"));
     assert!(editor.messages.iter().any(|m| m.contains("dance")));
 }
@@ -318,7 +324,7 @@ fn moving_keeps_the_toy_and_recoloring_replaces_it() {
     editor
         .transform(ME, TransformPart::Position, Some(([0.0, 2.0, 0.0], true)))
         .unwrap();
-    let work = editor.work(false, 0.0);
+    let work = editor.work(Round::default(), 0.0);
     assert_eq!(work.placements().count() + work.remove_toys.len(), 0);
     assert_eq!(work.moves.len(), 1);
     assert_eq!(
@@ -344,7 +350,7 @@ fn a_door_moves_as_one_object_and_respawns_when_it_changes() {
     editor
         .transform(ME, TransformPart::Position, Some(([1.0, 0.0, 0.0], true)))
         .unwrap();
-    let work = editor.work(false, 0.0);
+    let work = editor.work(Round::default(), 0.0);
     assert_eq!((work.moves.len(), work.remove_toys.len()), (1, 0));
     editor.finish(work, Vec::new());
 
@@ -728,4 +734,155 @@ fn a_locker_is_filled_and_locked_from_commands_and_survives_a_save() {
     editor.modify(ME, &["lockertype", "Medkit"]).unwrap();
     let other = locker(&mut editor, &mut next);
     assert_eq!((other.kind, other.loot, other.chambers), (4, None, None));
+}
+
+#[test]
+fn a_config_gets_the_options_it_lacks_and_keeps_its_own() {
+    let folder = Folder::new();
+    folder.write(
+        "config.yml",
+        "# mine\nauto_select: false\non_round_started:\n- wait:1\naction_enabled: false",
+    );
+    let editor = open(&folder);
+    assert!(!editor.config.auto_select);
+    assert_eq!(editor.config.on_round_started, ["wait:1"]);
+    assert!(editor.messages.iter().any(|m| m.contains("action_enabled")));
+    let path = folder.0.join("config.yml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("# mine\nauto_select: false\n"));
+    assert_eq!(text.matches("auto_select:").count(), 1);
+    assert!(text.contains("\non_warhead_detonated: []\n"));
+    open(&folder);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+    let new = Folder::new();
+    assert!(open(&new).messages.is_empty());
+    assert!(new.0.join("config.yml").exists());
+}
+
+#[test]
+fn events_run_their_actions_once_each() {
+    let folder = Folder::new();
+    folder.write("Maps/a.yml", "primitives:\n  p:\n    index: -1\n");
+    folder.write(
+        "config.yml",
+        "on_lcz_decontamination_started:\n- \"load:a,console:/bc 5 Run, now: go\"\n- console:lost: text\n\
+         on_warhead_started:\n- console:start\non_warhead_stopped:\n- cs:stop\n\
+         on_warhead_detonated:\n- unload:*\n- console:boom\n",
+    );
+    let mut editor = open(&folder);
+    assert!(editor.messages.iter().any(|m| m.contains("in quotes")));
+    let mut round = STARTED;
+    let mut at = |editor: &mut MapEditor, change: &dyn Fn(&mut Round)| {
+        change(&mut round);
+        editor.work(round, 0.0);
+        editor.work(round, 0.0);
+        editor.take_commands()
+    };
+    assert!(at(&mut editor, &|_| ()).is_empty());
+    let said = at(&mut editor, &|r| r.decontaminating = true);
+    assert_eq!(said, ["/bc 5 Run, now: go"]);
+    assert!(editor.maps.contains_key("a"));
+    assert_eq!(at(&mut editor, &|r| r.warhead = true), ["start"]);
+    assert_eq!(at(&mut editor, &|r| r.warhead = false), ["stop"]);
+    assert_eq!(at(&mut editor, &|r| r.warhead = true), ["start"]);
+    let said = at(&mut editor, &|r| (r.warhead, r.detonated) = (false, true));
+    assert_eq!(said, ["boom"]);
+    assert!(editor.maps.is_empty());
+}
+
+#[test]
+fn a_changed_map_file_is_loaded_again_unless_it_has_unsaved_changes() {
+    let folder = Folder::new();
+    folder.write("config.yml", "enable_file_system_watcher: true\n");
+    let write = |x: u32, age: u64| {
+        folder.write(
+            "Maps/a.yml",
+            &format!("primitives:\n  p:\n    position: ({x}, 0, 0)\n"),
+        );
+        let file = std::fs::File::options()
+            .write(true)
+            .open(folder.0.join("Maps/a.yml"))
+            .unwrap();
+        file.set_modified(SystemTime::now() - std::time::Duration::from_secs(age))
+            .unwrap();
+    };
+    let position = |editor: &MapEditor| {
+        let (_, _, entry) = editor.object("p").unwrap();
+        entry.get("position").unwrap().text().unwrap().to_owned()
+    };
+    write(1, 60);
+    let mut editor = open(&folder);
+    editor.load("a").unwrap();
+    editor.work(STARTED, 0.0);
+    write(2, 30);
+    editor.work(STARTED, 0.5);
+    assert_eq!(position(&editor), "(1, 0, 0)");
+    editor.work(STARTED, 1.5);
+    assert_eq!(position(&editor), "(2, 0, 0)");
+
+    let look = look_at([0.0; 3], 0);
+    editor.select(ME, Some("p"), &look).unwrap();
+    editor.modify(ME, &["color", "blue"]).unwrap();
+    write(3, 0);
+    editor.work(STARTED, 3.0);
+    assert_eq!(position(&editor), "(2, 0, 0)");
+    assert!(editor.messages.iter().any(|m| m.contains("unsaved")));
+}
+
+#[test]
+fn global_coordinates_ignore_the_room() {
+    let folder = Folder::new();
+    folder.write("config.yml", "use_always_global_coordinates: true\n");
+    let mut editor = open(&folder);
+    let at = floor([18.0, 100.0, 0.0], Some(0));
+    let (id, _) = editor.create(None, "Light", &at).unwrap();
+    let (_, _, entry) = editor.object(&id).unwrap();
+    let room = entry.get("room").unwrap().text();
+    assert_eq!(room, Some("Surface_Undefined_Outside"));
+    let position = entry.get("position").unwrap().text().unwrap();
+    assert!(position.starts_with("(18.000, 100"), "{position}");
+}
+
+#[test]
+fn backward_compatibility_separates_blocks_where_they_were() {
+    let folder = Folder::new();
+    folder.write("config.yml", "backward_compatibility: true\n");
+    let block = |id: u32, kind: u32, x: u32| {
+        format!(
+            r#"{{"Name":"Thing","ObjectId":{id},"ParentId":1,"BlockType":{kind},
+            "Position":{{"x":{x},"y":0,"z":0}},"Rotation":{{"x":0,"y":30,"z":0}},
+            "Scale":{{"x":1,"y":1,"z":1}},"Properties":{{"DoorType":1,"LockerType":3}}}}"#
+        )
+    };
+    folder.write(
+        "Schematics/S/S.json",
+        &format!(
+            r#"{{"RootObjectId":1,"Blocks":[{},{},{}]}}"#,
+            block(2, 30, 1),
+            block(3, 7, 2),
+            block(4, 1, 3).replace("DoorType\":1", "PrimitiveType\":3"),
+        ),
+    );
+    let mut editor = open(&folder);
+    let mut next = 0;
+    let at = floor([18.0, 100.0, 0.0], Some(0));
+    editor.create(None, "S", &at).unwrap();
+    let (mut before, _) = settle(&mut editor, &mut next);
+    assert_eq!(before.len(), 3);
+    editor.save("m").unwrap();
+    let saved = editor.library.read_map("m").unwrap();
+    assert!(saved.get("doors").unwrap().get("Thing").is_some());
+    assert!(saved.get("lockers").unwrap().get("Thing_2").is_some());
+    let (mut after, _) = settle(&mut editor, &mut next);
+    let order = |p: &Placement| (p.position[0] * 100.0 + p.position[2] * 1000.0) as i32;
+    before.sort_by_key(order);
+    after.sort_by_key(order);
+    assert_eq!(after.len(), 3, "each block is there once");
+    for (a, b) in before.iter().zip(&after) {
+        assert_eq!(a.content, b.content);
+        assert!((0..3).all(|i| (a.position[i] - b.position[i]).abs() < 2e-3));
+        let same: f32 = a.rotation.iter().zip(b.rotation).map(|(a, b)| a * b).sum();
+        assert!(same.abs() > 0.9999, "{:?} {:?}", a.rotation, b.rotation);
+    }
 }

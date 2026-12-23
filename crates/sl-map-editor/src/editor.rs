@@ -12,14 +12,16 @@ pub(crate) mod tool_gun;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use rand::Rng;
 
+use crate::files::config::Config;
 use crate::files::library::{Library, checked};
 use crate::files::map::{self, Body};
+use crate::files::obj;
 use crate::files::yaml::Yaml;
-use crate::files::{obj, values};
-use crate::math::{Vec3, add};
+use crate::math::{Vec3, add, conjugate, euler_angles, multiply};
 use crate::object::{Catalog, Content, Placement, SMOOTHING};
 use live::{Live, Part, Spawned, Spawner, Work};
 use notes::{Notes, Shown};
@@ -60,8 +62,23 @@ pub type User = i32;
 struct LoadedMap {
     data: Yaml,
     dirty: bool,
+    /// Of the file it was loaded from.
+    time: Option<SystemTime>,
     live: Vec<Live>,
 }
+
+/// What `config.yml` has actions for, as it is now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Round {
+    pub started: bool,
+    pub decontaminating: bool,
+    /// The warhead counts down.
+    pub warhead: bool,
+    pub detonated: bool,
+}
+
+/// Seconds between looks at the files of loaded maps.
+const LOOK_INTERVAL: f64 = 1.0;
 
 #[derive(Debug, Default)]
 pub struct MapEditor {
@@ -78,65 +95,35 @@ pub struct MapEditor {
     /// Who stands in which teleport: object id and room.
     inside: HashSet<(String, usize, User)>,
     teleported: HashMap<(String, User), f64>,
-    auto_select: bool,
-    /// `config.yml`.
-    on_waiting: Vec<String>,
-    on_round_started: Vec<String>,
+    config: Config,
+    /// When map files are looked at again.
+    next_look: f64,
+    /// Console commands of actions, for the server to run.
+    commands: Vec<String>,
     steps: VecDeque<String>,
     resume_at: f64,
-    round_started: bool,
+    seen: Round,
     opened: bool,
     /// Why spawns failed, with counts, until reported.
     failures: BTreeMap<String, usize>,
     messages: Vec<String>,
 }
 
-const CONFIG: &str = "\
-# Actions of the built-in map editor. Each is `load:<map>` or `unload:<map>`: `*` and `?` match
-# parts of names, `a||b` picks one at random, `,` separates several, `wait:<ms>` pauses.
-on_waiting_for_players: []
-on_round_started: []
-# Whether an object made with the ToolGun or paste is selected right away.
-auto_select: true
-";
-
 impl MapEditor {
     /// Opens (and creates) the editor's folder. Problems are reported by the first update.
     pub fn open(root: PathBuf) -> Self {
         let library = Library::new(root);
-        let mut editor = Self {
-            auto_select: true,
-            ..Self::default()
-        };
-        let config = library.root.join("config.yml");
+        let mut editor = Self::default();
         let ready = std::fs::create_dir_all(library.maps())
             .and_then(|()| std::fs::create_dir_all(library.schematics()))
-            .and_then(|()| {
-                if !config.exists() {
-                    std::fs::write(&config, CONFIG)?;
-                }
-                std::fs::read_to_string(&config)
-            })
             .map_err(|e| e.to_string())
-            .and_then(|text| Yaml::parse(&text));
+            .and_then(|()| Config::open(&library.root.join("config.yml")));
         match ready {
-            Ok(config) => {
-                let list = |key: &str| {
-                    config
-                        .get(key)
-                        .map(Yaml::items)
-                        .unwrap_or_default()
-                        .iter()
-                        .filter_map(|item| Some(item.text()?.to_owned()))
-                        .collect()
-                };
-                editor.on_waiting = list("on_waiting_for_players");
-                editor.on_round_started = list("on_round_started");
-                editor.auto_select = config
-                    .get("auto_select")
-                    .and_then(Yaml::text)
-                    .and_then(values::boolean)
-                    .unwrap_or(true);
+            Ok((config, problems)) => {
+                editor.config = config;
+                let problems = problems.into_iter();
+                let messages = problems.map(|p| format!("map editor: config.yml: {p}"));
+                editor.messages.extend(messages);
             }
             Err(e) => editor
                 .messages
@@ -185,8 +172,18 @@ impl MapEditor {
     }
 
     pub fn load(&mut self, name: &str) -> Result<String, String> {
+        let time = self.library.map_time(name);
         let data = self.library.read_map(name)?;
         self.unload(name);
+        // Its schematics look for the objects separated from them.
+        self.maps.insert(
+            name.to_owned(),
+            LoadedMap {
+                data: data.clone(),
+                time,
+                ..LoadedMap::default()
+            },
+        );
         let mut notes = Notes::default();
         for (section, objects) in data.entries() {
             if !map::SECTIONS.contains(&section.as_str()) && !objects.entries().is_empty() {
@@ -201,9 +198,6 @@ impl MapEditor {
                 }
             }
         }
-        let map = self.maps.entry(name.to_owned()).or_default();
-        map.data = data;
-        map.dirty = false;
         Ok(format!("{name} map has been loaded!{notes}"))
     }
 
@@ -258,7 +252,14 @@ impl MapEditor {
                 }
                 Body::Schematic(_) => schematic.as_ref().expect("read above").place(
                     at,
-                    &mut placements,
+                    |name, placement| {
+                        let separate = self.config.backward_compatibility
+                            && map::separate(&placement.content).is_some()
+                            && self.object(name).is_some();
+                        if !separate {
+                            placements.push(placement);
+                        }
+                    },
                     &mut shown.skipped,
                 ),
                 Body::PlayerSpawn { .. } | Body::Teleport { .. } => {}
@@ -359,12 +360,78 @@ impl MapEditor {
         if name.eq_ignore_ascii_case(UNTITLED) {
             return Err("This map name is reserved for internal use!".to_owned());
         }
+        if self.config.backward_compatibility {
+            self.separate_blocks(name);
+        }
         let data = self.merged(name)?;
         self.library.write_map(name, &data)?;
         self.unload(UNTITLED);
         self.rename_history(UNTITLED, name, None);
         self.load(name)?;
         Ok(format!("Map named {name} has been successfully saved!"))
+    }
+
+    /// `MapUtils.SaveMap` with `BackwardCompatibility`: blocks of new schematics that the
+    /// original plugin cannot have there become objects with the block's name.
+    fn separate_blocks(&mut self, target: &str) {
+        let Some(schematics) = self
+            .maps
+            .get(UNTITLED)
+            .and_then(|map| map.data.get("schematics"))
+            .cloned()
+        else {
+            return;
+        };
+        let saved = self.library.read_map(target).unwrap_or_default();
+        let mut taken: HashSet<String> = saved
+            .entries()
+            .iter()
+            .chain(self.maps.values().flat_map(|map| map.data.entries()))
+            .flat_map(|(_, objects)| objects.entries())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for (_, entry) in schematics.entries() {
+            let Ok((anchor, Body::Schematic(name))) = map::object("schematics", entry) else {
+                continue;
+            };
+            let Ok(schematic) = self.library.read_schematic(&name) else {
+                continue;
+            };
+            let Some(room) = frames(&anchor, &self.rooms).into_iter().next() else {
+                continue;
+            };
+            let mut blocks = Vec::new();
+            schematic.place(
+                room.child(anchor.position, anchor.rotation, anchor.scale),
+                |name, placement| blocks.push((name.to_owned(), placement)),
+                &mut BTreeMap::new(),
+            );
+            for (name, block) in blocks {
+                let Some((section, fields)) = map::separate(&block.content) else {
+                    continue;
+                };
+                let turn = multiply(conjugate(room.rotation), block.rotation);
+                let anchor = map::Anchor {
+                    room: anchor.room.clone(),
+                    index: anchor.index,
+                    position: room.inverse_point_unscaled(block.position),
+                    rotation: euler_angles(turn),
+                    scale: block.scale,
+                };
+                let mut object = map::new_entry(&anchor, None);
+                for (key, value) in fields {
+                    object.set(key, value);
+                }
+                let mut id = name.clone();
+                let mut copy = 2;
+                while !taken.insert(id.clone()) {
+                    id = format!("{name}_{copy}");
+                    copy += 1;
+                }
+                let untitled = self.maps.entry(UNTITLED.to_owned()).or_default();
+                untitled.data.section_mut(section).push((id, object));
+            }
+        }
     }
 
     /// What `mp save` would write.
@@ -502,14 +569,34 @@ impl MapEditor {
     }
 
     /// Runs the configured actions that are due, then hands out this tick's work.
-    pub fn work(&mut self, round_started: bool, now: f64) -> Work {
-        if !std::mem::replace(&mut self.opened, true) {
-            let actions = self.on_waiting.clone();
-            self.queue_actions(&actions);
-        }
-        if round_started && !std::mem::replace(&mut self.round_started, true) {
-            let actions = self.on_round_started.clone();
-            self.queue_actions(&actions);
+    pub fn work(&mut self, round: Round, now: f64) -> Work {
+        let seen = std::mem::replace(&mut self.seen, round);
+        let happened = [
+            !std::mem::replace(&mut self.opened, true),
+            round.started && !seen.started,
+            round.decontaminating && !seen.decontaminating,
+            round.warhead && !seen.warhead,
+            seen.warhead && !round.warhead && !round.detonated,
+            round.detonated && !seen.detonated,
+        ];
+        let config = &self.config;
+        let actions = [
+            &config.on_waiting_for_players,
+            &config.on_round_started,
+            &config.on_lcz_decontamination_started,
+            &config.on_warhead_started,
+            &config.on_warhead_stopped,
+            &config.on_warhead_detonated,
+        ];
+        let due = happened.into_iter().zip(actions);
+        let due: Vec<_> = due
+            .filter(|(happened, _)| *happened)
+            .flat_map(|(_, actions)| actions.clone())
+            .collect();
+        self.queue_actions(&due);
+        if self.config.enable_file_system_watcher && now >= self.next_look {
+            self.next_look = now + LOOK_INTERVAL;
+            self.reload_changed_files();
         }
         while now >= self.resume_at
             && let Some(step) = self.steps.pop_front()
@@ -519,10 +606,37 @@ impl MapEditor {
         self.spawner.take(&self.maps)
     }
 
+    /// `ProjectMER.OnMapFileChanged`.
+    fn reload_changed_files(&mut self) {
+        let library = &self.library;
+        let changed: Vec<_> = self
+            .maps
+            .iter_mut()
+            .filter_map(|(name, map)| {
+                let time = map.time.and_then(|_| library.map_time(name))?;
+                (map.time.replace(time) != Some(time)).then(|| (name.clone(), map.dirty))
+            })
+            .collect();
+        for (name, dirty) in changed {
+            let message = if dirty {
+                format!("{name}.yml changed, but the map has unsaved changes and was not reloaded")
+            } else {
+                self.load(&name).unwrap_or_else(|e| e)
+            };
+            self.messages.push(format!("map editor: {message}"));
+        }
+    }
+
+    /// Console commands the actions asked for.
+    pub fn take_commands(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.commands)
+    }
+
     /// Whether [`MapEditor::work`] has anything to do.
-    pub fn is_idle(&self, round_started: bool) -> bool {
+    pub fn is_idle(&self, round: Round) -> bool {
         self.opened
-            && (self.round_started || !round_started)
+            && self.seen == round
+            && !self.config.enable_file_system_watcher
             && self.steps.is_empty()
             && self.spawner.is_idle()
             && self.messages.is_empty()
@@ -548,7 +662,28 @@ impl MapEditor {
     fn queue_actions(&mut self, actions: &[String]) {
         for action in actions {
             let mut verb = String::new();
-            for part in action.split(',') {
+            let mut rest = Some(action.as_str());
+            while let Some(text) = rest {
+                let first = text.split_once(':').map_or("", |(verb, _)| verb.trim());
+                if ["console", "cs"]
+                    .iter()
+                    .any(|v| first.eq_ignore_ascii_case(v))
+                {
+                    // A command may have commas and colons of its own.
+                    let (_, command) = text.split_once(':').unwrap_or_default();
+                    self.steps.push_back(format!("console:{}", command.trim()));
+                    break;
+                }
+                let part = match text.split_once(',') {
+                    Some((part, after)) => {
+                        rest = Some(after);
+                        part
+                    }
+                    None => {
+                        rest = None;
+                        text
+                    }
+                };
                 // `load:A,B` repeats the verb for B.
                 let argument = match part.split_once(':') {
                     Some((v, argument)) => {
@@ -593,6 +728,7 @@ impl MapEditor {
                     }
                 }
             }
+            "console" => self.commands.push(argument.to_owned()),
             "wait" | "w" if argument.parse::<u32>().is_ok() => {
                 let ms = argument.parse::<u32>().unwrap_or(0);
                 self.resume_at = now + f64::from(ms) / 1000.0;

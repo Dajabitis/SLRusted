@@ -112,6 +112,11 @@ impl Library {
         names
     }
 
+    pub fn map_time(&self, name: &str) -> Option<SystemTime> {
+        let file = self.map_path(name).metadata();
+        file.and_then(|m| m.modified()).ok()
+    }
+
     pub fn read_map(&self, name: &str) -> Result<Yaml, String> {
         let text = std::fs::read_to_string(self.map_path(checked(name)?)).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {

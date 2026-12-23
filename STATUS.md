@@ -241,6 +241,11 @@ Lockers and workstations (23 December 2026): `tests/map_editor_lockers.rs` place
 flaps, moving and scaling with a refill, removal with everything inside, and a workstation that is
 only a decoration. Not yet seen in the original client.
 
+`config.yml` (23 December 2026): unit tests cover adding missing options, every event's actions, reloading
+changed files, world coordinates and separating schematic blocks. On an isolated release server an older
+file kept its values, and its actions created a locker and a workstation and sent a broadcast. The
+decontamination and warhead actions were not run in a live round.
+
 ## Central Server auth against the installed 15.0 build · 22 December 2026
 
 Offline only: no request to the official Central Server was made. Source review of the

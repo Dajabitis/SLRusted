@@ -9,7 +9,7 @@ use crate::admin_toys::PlacedToy;
 use crate::doors::Doors;
 use crate::geometry::Vec3;
 use sl_map_editor::{
-    Catalog, Content, Look, MapEditor, PlacedKind, Pose, RoomFrame, Spawned, Surface,
+    Catalog, Content, Look, MapEditor, PlacedKind, Pose, RoomFrame, Round, Spawned, Surface,
 };
 
 /// How far the tools look.
@@ -135,11 +135,19 @@ impl Session {
         self.run_teleports(server, now);
         self.move_map_objects(doors, world, server, now);
         self.fill_map_lockers(world, server, now);
-        let round_started = self.round_started();
-        if self.map_editor.is_idle(round_started) {
+        let warhead = self.warhead.as_ref();
+        let round = Round {
+            started: self.round_started(),
+            decontaminating: self
+                .decontamination()
+                .is_some_and(|d| d.is_decontaminating()),
+            warhead: warhead.is_some_and(|w| w.in_progress()),
+            detonated: warhead.is_some_and(|w| w.detonated()),
+        };
+        if self.map_editor.is_idle(round) {
             return Vec::new();
         }
-        let work = self.map_editor().work(round_started, now);
+        let work = self.map_editor().work(round, now);
         if !work.remove_toys.is_empty() {
             let (gone, toys): (Vec<u32>, Vec<u32>) = work
                 .remove_toys

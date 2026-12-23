@@ -50,6 +50,22 @@ pub fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
+/// `Quaternion.eulerAngles`, each from -180 to 180.
+pub fn euler_angles(q: [f32; 4]) -> Vec3 {
+    let forward = rotate(q, [0.0, 0.0, 1.0]);
+    let right = rotate(q, [1.0, 0.0, 0.0]);
+    let up = rotate(q, [0.0, 1.0, 0.0]);
+    let level = forward[0].hypot(forward[2]);
+    let x = (-forward[1]).atan2(level);
+    // Looking straight up or down, turning and rolling are the same.
+    let (y, z) = if level > 1e-5 {
+        (forward[0].atan2(forward[2]), right[1].atan2(up[1]))
+    } else {
+        ((-right[2]).atan2(right[0]), 0.0)
+    };
+    [x, y, z].map(f32::to_degrees)
+}
+
 /// `Quaternion.Euler(x, y, z)` in degrees: z, then x, then y.
 pub fn euler(x: f32, y: f32, z: f32) -> [f32; 4] {
     let axis = |a: f32, i: usize| {

@@ -285,6 +285,60 @@ pub fn new_entry(anchor: &Anchor, schematic: Option<&str>) -> Yaml {
     Yaml::Map(entry)
 }
 
+/// The section and properties of a schematic's block as an object of its own, for what
+/// `backward_compatibility` separates from schematics.
+pub fn separate(content: &Content) -> Option<(&'static str, Vec<(&'static str, Yaml)>)> {
+    let name = |names: &[(&'static str, i32)], value: i32| {
+        let found = names.iter().find(|(_, v)| *v == value);
+        found.map_or_else(|| Yaml::plain(value.to_string()), |(n, _)| Yaml::plain(*n))
+    };
+    let flag = |value: bool| Yaml::plain(value.to_string());
+    let target = |kind| {
+        let fields = vec![("target_type", name(values::TARGET_TYPES, kind))];
+        Some(("shooting_targets", fields))
+    };
+    match content {
+        Content::Door(door) => {
+            let permissions = values::door_permissions_text(door.permissions);
+            let fields = vec![
+                ("door_type", name(values::DOOR_TYPES, door.kind)),
+                ("is_open", flag(door.open)),
+                ("is_locked", flag(door.locked)),
+                ("required_permissions", Yaml::plain(permissions)),
+                ("require_all", flag(door.require_all)),
+            ];
+            Some(("doors", fields))
+        }
+        Content::Workstation { interactable } => Some((
+            "workstations",
+            vec![("is_interactable", flag(*interactable))],
+        )),
+        Content::Locker(spec) => {
+            let mut fields = vec![("locker_type", name(values::LOCKER_TYPES, spec.kind))];
+            if let Some(loot) = &spec.loot {
+                fields.push(("loot", locker::loot_yaml(loot)));
+            }
+            if let Some(chambers) = &spec.chambers {
+                fields.push(("chambers", locker::chambers_yaml(chambers)));
+            }
+            Some(("lockers", fields))
+        }
+        Content::Tesla(_) => Some(("tesla_gates", Vec::new())),
+        Content::Toy(PlacedKind::Camera { variant, label }) => {
+            let fields = vec![
+                ("camera_type", name(values::CAMERA_TYPES, *variant)),
+                ("label", Yaml::string(label)),
+            ];
+            Some(("scp079_cameras", fields))
+        }
+        Content::Toy(PlacedKind::Capybara { .. }) => Some(("capybaras", Vec::new())),
+        Content::Toy(PlacedKind::SportTarget) => target(0),
+        Content::Toy(PlacedKind::DboyTarget) => target(1),
+        Content::Toy(PlacedKind::BinaryTarget) => target(2),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

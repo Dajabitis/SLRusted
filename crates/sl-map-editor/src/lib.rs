@@ -21,7 +21,7 @@ pub use editor::gameplay::Teleported;
 pub use editor::live::{Pose, Spawned, Work};
 pub use editor::rooms::RoomFrame;
 pub use editor::tool_gun::{Hud, Mode, SCHEMATIC_SETTING, Setting, settings};
-pub use editor::{MapEditor, UNTITLED, User};
+pub use editor::{MapEditor, Round, UNTITLED, User};
 pub use files::map::CREATABLE;
 pub use files::values::{LOCKER_TYPES, parse_html_color};
 pub use object::placed::PlacedKind;

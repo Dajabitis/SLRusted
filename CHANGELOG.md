@@ -1,5 +1,9 @@
 # Changelog
 
+## Map editor config · unpublished, 2026-12-23
+
+- `ProjectMER/config.yml` has ProjectMER's options: reloading changed map files, world coordinates, compatibility with the original plugin, actions for decontamination and the warhead, and `console:` commands in actions. Options an existing file lacks are added to it.
+
 ## Map editor lockers and workstations · unpublished, 2026-12-23
 
 - `mp create Locker` places any of ProjectMER's 17 lockers and `mp create Workstation` a workstation, in maps and in schematics. `mp modify loot` and `mp modify chambers` set what a locker holds, how likely, and who opens it.

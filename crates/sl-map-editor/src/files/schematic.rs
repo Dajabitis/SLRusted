@@ -35,6 +35,8 @@ struct Block {
     #[serde(default)]
     parent_id: i64,
     #[serde(default)]
+    name: String,
+    #[serde(default)]
     animator_name: Option<String>,
     #[serde(default)]
     position: Vector,
@@ -129,12 +131,12 @@ impl Schematic {
             .map_err(|e| e.to_string())
     }
 
-    /// The blocks in world space under `root`. Blocks this server cannot make are counted in
+    /// Hands `out` the named blocks in world space under `root`. Blocks this server cannot make are counted in
     /// `skipped`; their children still appear where they belong.
     pub fn place(
         &self,
         root: Transform,
-        out: &mut Vec<Placement>,
+        mut out: impl FnMut(&str, Placement),
         skipped: &mut BTreeMap<&'static str, usize>,
     ) {
         let mut children: HashMap<i64, Vec<&Block>> = HashMap::new();
@@ -168,7 +170,7 @@ impl Schematic {
                         let smoothing = properties
                             .number("MovementSmoothing")
                             .map_or(object::SMOOTHING, |v| v.clamp(0.0, 255.0) as u8);
-                        out.push(Placement {
+                        let placement = Placement {
                             content,
                             position: transform.position,
                             rotation: transform.rotation,
@@ -180,7 +182,8 @@ impl Schematic {
                             },
                             smoothing: if is_static { 0 } else { smoothing },
                             is_static,
-                        });
+                        };
+                        out(&block.name, placement);
                     }
                     Some(None) => {}
                     None => *skipped.entry(block::name(block.block_type)).or_default() += 1,
@@ -365,7 +368,7 @@ mod tests {
         let schematic = Schematic::parse(JSON).unwrap();
         let root = Transform::new([10.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
         let (mut out, mut skipped) = (Vec::new(), BTreeMap::new());
-        schematic.place(root, &mut out, &mut skipped);
+        schematic.place(root, |_, p| out.push(p), &mut skipped);
         assert_eq!(skipped, BTreeMap::from([("PlayerBlocker", 1)]));
         assert_eq!(out.len(), 10);
         for content in [

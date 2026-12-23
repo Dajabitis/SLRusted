@@ -14,11 +14,28 @@ ProjectMER/Maps/<map>.yml
 ProjectMER/Schematics/<name>/<name>.json     (subfolders are searched too)
 ```
 
-`config.yml` runs actions on `on_waiting_for_players` and `on_round_started`. Each is
-`load:<map>` or `unload:<map>`; `*` and `?` match parts of names, `a||b` picks one at random,
-`,` separates several and `wait:<ms>` pauses. `auto_select: false`
-stops created and pasted objects from being selected. A new round starts without custom maps unless an
-action loads them. Changes to `config.yml` apply from the next round.
+## config.yml
+
+The options of ProjectMER's own `config.yml`; one that is missing is added to the file with its default.
+Changes apply from the next round. Maps are not loaded by themselves: a new round starts without them
+unless an action loads them.
+
+| Option | Default | Effect |
+|---|---|---|
+| `enable_file_system_watcher` | `false` | Reloads a loaded map when its file changes (looked at once a second), unless it has unsaved changes |
+| `auto_select` | `true` | Created and pasted objects are selected |
+| `use_always_global_coordinates` | `false` | New objects use world coordinates instead of a room's |
+| `backward_compatibility` | `false` | Saving a map turns the doors, lockers, workstations, cameras, targets, capybaras and Tesla gates of new schematics into objects of the map |
+| `on_waiting_for_players`, `on_round_started`, `on_lcz_decontamination_started`, `on_warhead_started`, `on_warhead_stopped`, `on_warhead_detonated` | `[]` | Actions for the event |
+
+Actions: `load:<map>` and `unload:<map>`, where `*` and `?` match parts of names, `a||b` picks one at
+random and `,` separates several; `wait:<ms>` pauses; `console:<command>` runs a server console command,
+or a Remote Admin command after `/`. A command runs to the end of its line, commas included. YAML needs
+quotes around a text with `: ` in it.
+
+Not used: `use_client_side_static_toys`, `light_disabling_radius_scp2176`, `action_enabled` and
+`banned_commands_for_actions` belong to features this server lacks (the first three are reported when
+set), and the `triangle_*` layout is known.
 
 ## Commands
 

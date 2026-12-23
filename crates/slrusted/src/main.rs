@@ -4790,6 +4790,9 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             {
                 log(message);
             }
+            for command in session.map_editor().take_commands() {
+                admin::console_command(&mut admin_ctx!(now), &command);
+            }
             for pass in 0..2 {
                 let changed = doors.take_changed(&world);
                 for &(door, open) in &changed {
