@@ -82,30 +82,44 @@ plugin outside this repository, through `slforge reload` and `softrestart`.
 
 ### Commands
 
-A `[Command]` method of the plugin is a command. It runs at once with the live game, and the sender gets
-the string it returns:
+Write commands as in LabAPI and EXILED plugins: one class each, registered by its attribute.
 
 ```csharp
-[Command("heal", "Heals players", Permission = nameof(AdminPermission.PlayersManagement), Aliases = ["hp"])]
-string Heal(IReadOnlyList<Player> players, float health = 100)
-{
-    foreach (var player in players) player.SetHealth(health);
-    return $"Healed {players.Count} players";
-}
+using CommandSystem;
+using SLForge.SDK.Features.Players;
 
-[Command("fun where", "Shows your room", Everyone = true)]
-string Where([Sender] Player me) =>
-    me.CurrentRoom?.ToString() ?? throw new CommandException("You are not in a room");
+[CommandHandler(typeof(RemoteAdminCommandHandler))]
+public class HealCommand : ICommand
+{
+    public string Command => "healplayer";
+    public string[] Aliases => ["hp"];
+    public string Description => "Heals a player";
+
+    public bool Execute(ArraySegment<string> arguments, ICommandSender sender, out string response)
+    {
+        if (!sender.CheckPermission(PlayerPermissions.PlayersManagement, out response)) return false;
+
+        if (arguments.Count != 1 || !Player.TryGet(arguments.At(0), out var player))
+        {
+            response = "Usage: healplayer <player>";
+            return false;
+        }
+
+        player.SetHealth(100);
+        response = $"Healed {player.Nickname}";
+        return true;
+    }
+}
 ```
 
-- SLForge finds the players, converts and checks the arguments, checks the permission and answers wrong
-  input with the usage: `Usage: heal <players> [health] - Heals players`.
-- Parameters: `Player`, `IReadOnlyList<Player>` (`all` or `2.5.7`), `string` (the last one takes the rest
-  of the line), `bool`, numbers, enums and `TimeSpan` (`30s`, `10m`, `2h`, `7d`).
-- Every command needs `Permission` or `Everyone = true`; a plugin with neither is refused at load.
-- Two words make a subcommand with its own permission. The first word alone lists the group.
-- For commands in other classes call `Commands.RegisterFrom(new FunCommands(this))` in `OnPluginEnabled`.
-- The server's `help` command does not list plugin commands.
+- `RemoteAdminCommandHandler` is the Remote Admin panel and `/command` in the server console,
+  `GameConsoleCommandHandler` the server console and `ClientCommandHandler` the player's `.command`.
+- A command without `CheckPermission` is open to everyone who can reach its handler.
+- `Player.TryGet(sender, out var player)` is the player who ran it.
+- `ParentCommand` groups subcommands: call `RegisterCommand` in `LoadGeneratedCommands`, or mark the
+  subcommand with `[CommandHandler(typeof(FunParentCommand))]`.
+- The command acts on the live game at once. Unlike LabAPI, `Player` is a struct, so use `TryGet`.
+- Server commands win over plugin commands of the same name. `help` does not list plugin commands.
 
 HelloPlugin demonstrates the live gameplay API. Its source is an example, not
 a new installed-runtime acceptance result for a particular game build.

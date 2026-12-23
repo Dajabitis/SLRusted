@@ -40,7 +40,7 @@ internal sealed class GameCommandDispatcher(PluginManager<Plugin> plugins)
         {
             var candidate = active[i];
             if (generation is long earlier && earlier < candidate.Owner.Number) continue;
-            if (!candidate.Instance.TryGetCommandClaim(name, args, out long claim, out string? policy)) continue;
+            if (!candidate.Instance.TryGetCommandClaim(name, sender, out long claim, out string? policy)) continue;
             generation = candidate.Owner.Number;
             registration = claim;
             required = policy;

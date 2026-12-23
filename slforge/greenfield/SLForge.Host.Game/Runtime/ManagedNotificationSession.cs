@@ -75,7 +75,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
             services.Registering = true;
             try
             {
-                plugin.Commands.RegisterFrom(plugin);
+                plugin.RegisterCommandHandlers();
                 if (policies is null) plugin.OnEnabled();
                 else policies.Enable(owner, plugin);
             }

@@ -1,8 +1,0 @@
-{
-  "id": "witness.declared-commands",
-  "entryAssembly": "DeclaredCommandWitness.dll",
-  "entryType": "DeclaredCommandWitness",
-  "apiVersion": 2,
-  "dependencies": [],
-  "sharedAssemblies": []
-}

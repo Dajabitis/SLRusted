@@ -1,9 +1,9 @@
-//! `[Command]` methods through native permissions and an installed plugin; no sockets.
+//! `CommandSystem.ICommand` classes through native command routing and an installed plugin; no sockets.
 use super::*;
 
 #[test]
-#[ignore = "requires the current managed host and the built DeclaredCommandWitness as the only fixture package"]
-fn installed_declared_commands_use_the_live_game_and_reply_at_once() {
+#[ignore = "requires the current managed host and the built CommandSystemWitness as the only fixture package"]
+fn installed_command_classes_use_the_live_game_and_reply_at_once() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     assert_eq!(
         std::env::var("SLFORGE_PRIVATE_GREENFIELD_COMMANDS").as_deref(),
@@ -22,8 +22,8 @@ fn installed_declared_commands_use_the_live_game_and_reply_at_once() {
     }
 
     assert_eq!(
-        f.command(Sender::Player(PLAYER), "wound all 40"),
-        "You do not have permission to execute this command."
+        f.command(Sender::Player(PLAYER), "wound 40"),
+        "You don't have permission to use this command! (PlayersManagement)"
     );
     f.session.set_role(
         PLAYER,
@@ -37,23 +37,21 @@ fn installed_declared_commands_use_the_live_game_and_reply_at_once() {
     let before = f.health();
     assert_ne!(before, 40.0);
     assert_eq!(
-        f.command_with_permissions(Sender::Player(PLAYER), "wound all 40", manage),
-        "1 40"
+        f.command_with_permissions(Sender::Player(PLAYER), "wound 40", manage),
+        "Witness 40"
     );
     assert_eq!(f.health(), 40.0, "the command ran before it replied");
     assert!(!f.runtime.has_pending_work());
 
     assert_eq!(
-        f.command(Sender::Player(PLAYER), "whoami"),
-        format!("Witness {PLAYER}")
+        f.command_with_permissions(Sender::Console, "wound 40", manage),
+        "not a player"
     );
+    assert_eq!(f.command(Sender::Console, "account nobody"), "no player");
     assert_eq!(
-        f.command(Sender::Console, "whoami"),
-        "Only a player can use this command."
-    );
-    assert_eq!(
-        f.command(Sender::Console, "account nobody"),
-        "No single player matches 'nobody'."
+        f.command(Sender::Player(PLAYER), "client-only"),
+        "Unknown command!",
+        "a client console command is not a Remote Admin command"
     );
     f.runtime.shutdown_with_bus(f.server.plugin_events());
 }

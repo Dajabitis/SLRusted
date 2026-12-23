@@ -50,6 +50,16 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
 
     public static Player? Find(string? query) => TryGet(query, out var player) ? player : null;
 
+    /// <summary>The player who ran a command; false for the server console.</summary>
+    public static bool TryGet(CommandSystem.ICommandSender sender, out Player player)
+    {
+        player = default;
+        return sender is SLForge.SDK.Plugin.PluginCommandContext context && context.TryGetPlayer(out player);
+    }
+
+    /// <summary>The player who ran a command, or null for the server console.</summary>
+    public static Player? Get(CommandSystem.ICommandSender sender) => TryGet(sender, out var player) ? player : null;
+
     public static Player Get(EntityHandle handle) => Players.Get(handle);
     public static Player GetByConnectionId(int connectionId) => Players.GetByConnectionId(connectionId);
     public static bool TryGet(EntityHandle handle, out Player player) => Players.TryGet(handle, out player);

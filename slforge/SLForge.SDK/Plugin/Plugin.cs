@@ -122,12 +122,6 @@ public abstract partial class Plugin
         {
             return commands.TryDispatch(context, claim, out response);
         }
-        catch (CommandException refusal)
-        {
-            context.Failed = true;
-            response = refusal.Message;
-            return true;
-        }
         catch (Exception error)
         {
             Log.Error($"Command '{context.Name}' handler failed: {error}");
@@ -140,8 +134,12 @@ public abstract partial class Plugin
     internal bool TryGetCommandPermission(string name, out string? permission) =>
         commands.TryGetPermission(name, out permission);
 
-    internal bool TryGetCommandClaim(string name, IReadOnlyList<string> args, out long claim, out string? permission) =>
-        commands.TryGetClaim(name, args, out claim, out permission);
+    internal bool TryGetCommandClaim(string name, CommandSenderKind sender, out long claim, out string? permission) =>
+        commands.TryGetClaim(name, sender, out claim, out permission);
+
+    /// <summary>Registers the plugin assembly's <see cref="CommandSystem.CommandHandlerAttribute"/> classes.</summary>
+    internal void RegisterCommandHandlers() =>
+        commands.RegisterHandlers(CommandSystem.CommandLoader.TypesOf(GetType().Assembly));
 
     internal string[] CommandNames => commands.PrimaryNames();
 

@@ -78,6 +78,7 @@ mod cassie_queue_named_fixture;
 ))]
 mod cassie_radio_installed_case;
 mod command_queue_fixture;
+mod command_system_fixture;
 mod connection_closed_named_boot;
 mod connection_opened_named_boot;
 #[cfg(all(
@@ -87,7 +88,6 @@ mod connection_opened_named_boot;
 ))]
 mod connection_opening_boot;
 mod cosmetic_fixture;
-mod declared_command_fixture;
 #[cfg(all(
     feature = "greenfield-game-interop",
     target_arch = "x86_64",

@@ -1,8 +1,8 @@
 # Changelog
 
-## Declared commands in SLForge plugins · unpublished, 2026-12-23
+## LabAPI-style commands in SLForge plugins · unpublished, 2026-12-23
 
-- A `[Command]` method is a command: SLForge resolves players, converts arguments, checks the permission, prints the usage and handles subcommands. See `slforge/README.md`.
+- Plugins write commands as in LabAPI and EXILED: `ICommand` classes with `[CommandHandler]`, `ParentCommand` and `sender.CheckPermission`. See `slforge/README.md`.
 - Plugin commands can use the live game while they run and answer the sender at once. Refusals and failures are shown as errors. Update the server, host and SDK together.
 
 ## SLForge on .NET 10 · unpublished, 2026-12-23

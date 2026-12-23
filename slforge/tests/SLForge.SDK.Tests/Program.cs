@@ -183,7 +183,7 @@ internal static unsafe partial class Program
             GenerationReuse();
             PluginTests();
             CommandsV2Tests();
-        DeclaredCommandTests();
+        CommandSystemTests();
             AudioLogPlaybackTests();
             OwnerScheduleTests();
             PrivatePointLightCapabilityTests();
@@ -1322,7 +1322,7 @@ internal static unsafe partial class Program
     }
 }
 
-class CountingPlugin : Plugin
+sealed class CountingPlugin : Plugin
 {
     public override void OnEnabled() { }
     public override void OnDisabled() { }
