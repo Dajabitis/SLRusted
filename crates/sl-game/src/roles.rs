@@ -131,7 +131,7 @@ pub fn role_display_name(r: i8) -> &'static str {
 
 /// `CassieScpTerminationAnnouncement.ConvertSCP`: splits `PlayerRoleBase.RoleName` on '-' and
 /// takes its second part, then spaces every character for TTS. The translations are not
-/// extracted, so the SCP number comes from the `RoleTypeId` name (`Scp173` → `SCP-173`).
+/// extracted, so the SCP number comes from the `RoleTypeId` name (`Scp173` в†’ `SCP-173`).
 /// Zombies use `SCP-049-2`, which the native split shortens to `049`.
 pub fn cassie_scp_number(r: i8) -> (&'static str, &'static str) {
     match r {
@@ -504,7 +504,7 @@ pub fn write_role_pack(
 }
 
 /// Default `team_respawn_queue`.
-pub const DEFAULT_TEAM_QUEUE: &str = "4014314031441404134041434414";
+pub const DEFAULT_TEAM_QUEUE: &str = "4034134031441404134041434414";
 /// `ScpSpawner.MaxSpawnableScps`: the ISpawnableScp roles.
 const MAX_SPAWNABLE_SCPS: usize = 7;
 
@@ -722,13 +722,13 @@ mod tests {
             crate::seasonal::holiday::NONE,
             &mut rng,
         );
-        // Queue 4,0,1: one SCP, then humans for the two others from 4,1 (ClassD, guard).
+        // Queue 4,0,3: one SCP, then humans for the two others from 4,3 (ClassD, scientist).
         assert_eq!(three.scp_slots, 1);
         assert_eq!(three.roles.len(), 3);
         assert!(is_scp(three.roles[0].1));
         let mut humans: Vec<i8> = three.roles[1..].iter().map(|(_, r)| *r).collect();
         humans.sort();
-        assert_eq!(humans, vec![role::CLASS_D, role::FACILITY_GUARD]);
+        assert_eq!(humans, vec![role::CLASS_D, role::SCIENTIST]);
     }
 
     #[test]

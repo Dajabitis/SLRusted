@@ -41,7 +41,7 @@ seed = 0
 # Facility generation: "vanilla" (default) builds the seeded facility. "disabled" sends the
 # SeedSynchronizer generation-disabled seed (-1) and builds no vanilla facility; the world is
 # then supplied by plugins and world/custom-spawnpoints.json (required in the data folder).
-# Note: a negative seed alone still means "random" — disabling is this separate setting.
+# Note: a negative seed alone still means "random" вЂ” disabling is this separate setting.
 generation = "vanilla"
 
 [lobby]
@@ -52,8 +52,8 @@ player_list_title = "<color=red>SL: Rusted</color>"
 
 [roles]
 # Teams handed out at round start, one digit per player: 0 SCPs, 1 Foundation Forces,
-# 3 Scientists, 4 Class-D (team_respawn_queue).
-team_queue = "4014314031441404134041434414"
+# 3 Scientists, 4 Class-D (team_respawn_queue; PB2 default queue).
+team_queue = "4034134031441404134041434414"
 # More SCP slots than there are SCPs (allow_scp_overflow).
 allow_scp_overflow = false
 # Seconds after the round start during which joining players still spawn (late_join_time).
@@ -279,7 +279,7 @@ pub struct Roles {
 impl Default for Roles {
     fn default() -> Self {
         Self {
-            team_queue: "4014314031441404134041434414".into(),
+            team_queue: "4034134031441404134041434414".into(),
             allow_scp_overflow: false,
             late_join_time: 0.0,
         }
@@ -540,7 +540,7 @@ pub struct RuntimeSettings {
     /// Inclusive total entity-state payload sizes eligible for worker packing. Zero max disables it.
     pub packing_min_bytes: usize,
     pub packing_max_bytes: usize,
-    /// Minimum recipient × target pairs for worker movement packet encoding. Zero disables it.
+    /// Minimum recipient Г— target pairs for worker movement packet encoding. Zero disables it.
     pub positions_min_entries: usize,
     /// Minimum players for worker locomotion classification. Zero disables it.
     pub hitboxes_min_players: usize,

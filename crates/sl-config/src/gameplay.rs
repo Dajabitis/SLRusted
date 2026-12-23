@@ -27,7 +27,7 @@ use sl_admin::bans::relative_time_to_seconds;
 use crate::{Config, ConfigError};
 
 /// The game's default team queue (`RoleAssigner.DefaultQueue`).
-const DEFAULT_TEAM_QUEUE: &str = "4014314031441404134041434414";
+const DEFAULT_TEAM_QUEUE: &str = "4034134031441404134041434414";
 
 /// `ConfigFile.GetConfigPath("config_gameplay")`: the per-port game config, copied from the
 /// installation's `ConfigTemplates` when missing. `config_folder` overrides the per-port
@@ -1602,6 +1602,17 @@ ff_detector_window_ban_time: 1h
         assert!(
             s.unsupported_used
                 .contains(&"full_restart_rejoin_time".to_owned())
+        );
+    }
+
+    #[test]
+    fn default_team_respawn_queue_matches_pb2() {
+        // RoleAssigner.OnRoundStarted: GetString("team_respawn_queue",
+        // "4034134031441404134041434414") in build 78f82a89.
+        let s = overlay(&Config::default(), &YamlConfig::from_text(""), &HashSet::new());
+        assert_eq!(
+            s.config.roles.team_queue,
+            "4034134031441404134041434414"
         );
     }
 }
