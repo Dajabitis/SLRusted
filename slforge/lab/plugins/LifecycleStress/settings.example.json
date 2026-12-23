@@ -1,0 +1,6 @@
+{
+  "TickSeconds": 1.0,
+  "BackgroundDelayMilliseconds": 250,
+  "EnableTimer": true,
+  "EnableBackgroundWork": true
+}

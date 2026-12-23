@@ -1,0 +1,8 @@
+{
+  "id": "lab.custom-items",
+  "entryAssembly": "CustomItems.dll",
+  "entryType": "SLForge.Lab.CustomItems.CustomItemsPlugin",
+  "apiVersion": 2,
+  "dependencies": [],
+  "sharedAssemblies": []
+}

@@ -1,0 +1,220 @@
+{
+  "schema": "slforge-lab-scenarios/v1",
+  "description": "Operator acceptance scenarios for the Stage 6 real plugin laboratory. Console steps can be driven by scripts/run-lab-operator.ps1; client steps need a stock client on loopback. This file is a specification, not evidence that it has been executed.",
+  "heavyRunAuthorized": false,
+  "server": {
+    "loopbackOnly": true,
+    "exe": "slrusted.exe",
+    "args": "--offline --bind 127.0.0.1 --port 7777 --tickrate 120 --config slrusted.toml --data data -appdatapath AppData",
+    "readyHint": "Wait for the server to be listening on 127.0.0.1:7777 before submitting slforge commands."
+  },
+  "packageOrder": [
+    "WelcomePlugin",
+    "AdminTools",
+    "CustomItems",
+    "DamageController",
+    "RoundManager",
+    "CustomRoles",
+    "WorldController",
+    "PluginCommunication",
+    "PluginCommunicationConsumer",
+    "LifecycleStress",
+    "FaultInjection",
+    "CustomItemsCompetitor"
+  ],
+  "plugins": [
+    { "id": "lab.welcome", "folder": "WelcomePlugin" },
+    { "id": "lab.admin-tools", "folder": "AdminTools" },
+    { "id": "lab.custom-items", "folder": "CustomItems" },
+    { "id": "lab.damage-controller", "folder": "DamageController" },
+    { "id": "lab.round-manager", "folder": "RoundManager" },
+    { "id": "lab.custom-roles", "folder": "CustomRoles" },
+    { "id": "lab.world-controller", "folder": "WorldController" },
+    { "id": "lab.plugin-communication", "folder": "PluginCommunication" },
+    { "id": "lab.plugin-communication-consumer", "folder": "PluginCommunicationConsumer", "requires": ["lab.plugin-communication"] },
+    { "id": "lab.lifecycle-stress", "folder": "LifecycleStress" },
+    { "id": "lab.fault-injection", "folder": "FaultInjection" },
+    { "id": "lab.custom-items-competitor", "folder": "CustomItemsCompetitor", "expectedEnableFailure": "duplicate custom item type" }
+  ],
+  "scenarios": [
+    {
+      "id": "LAB-LOAD-01",
+      "title": "Load all lab packages",
+      "requiresClient": false,
+      "steps": [
+        { "console": "slforge list", "expect": "empty or no lab manifests before loading" },
+        { "console": "slforge load WelcomePlugin", "expect": "list includes lab.welcome" },
+        { "console": "slforge load AdminTools", "expect": "list includes lab.admin-tools" },
+        { "console": "slforge load CustomItems", "expect": "list includes lab.custom-items; logs the custom item registration result" },
+        { "console": "slforge load DamageController", "expect": "list includes lab.damage-controller; logs NextGen registration available or unavailable without failing enable" },
+        { "console": "slforge load RoundManager", "expect": "list includes lab.round-manager" },
+        { "console": "slforge load CustomRoles", "expect": "list includes lab.custom-roles" },
+        { "console": "slforge load WorldController", "expect": "list includes lab.world-controller" },
+        { "console": "slforge load PluginCommunication", "expect": "list includes lab.plugin-communication" },
+        { "console": "slforge load PluginCommunicationConsumer", "expect": "list includes lab.plugin-communication-consumer and logs successful ILabBus resolution" },
+        { "console": "slforge load LifecycleStress", "expect": "list includes lab.lifecycle-stress" },
+        { "console": "slforge load FaultInjection", "expect": "list includes lab.fault-injection" },
+        { "console": "slforge list", "expect": "all ten required ids plus the consumer are active; no production plugin was touched" }
+      ]
+    },
+    {
+      "id": "LAB-BUS-01",
+      "title": "Cross-plugin service contract, dependency and indirection",
+      "requiresClient": false,
+      "steps": [
+        { "console": "lab-bus-publish lab.test hello world", "expect": "lab-bus-publish ok topic='lab.test' sequence>=1" },
+        { "console": "lab-bus-read lab.test", "expect": "payload='hello world'" },
+        { "console": "lab-bus-consumer-read lab.test", "expect": "consumer payload='hello world'" },
+        { "console": "lab-bus-consumer-status", "expect": "available=True" },
+        { "console": "slforge unload lab.plugin-communication", "expect": "the provider retirement is refused or deferred while its declared consumer is active; no partial unload" },
+        { "console": "slforge unload lab.plugin-communication-consumer", "expect": "consumer retires; lab-bus-consumer-status is no longer available" },
+        { "console": "slforge unload lab.plugin-communication", "expect": "provider retires and IServiceAccess drops the registration" },
+        { "console": "slforge load PluginCommunication", "expect": "new provider generation starts with its topic store empty" },
+        { "console": "slforge load PluginCommunicationConsumer", "expect": "new consumer resolves the new service generation" },
+        { "console": "lab-bus-publish lab.test after-reload", "expect": "lab-bus-publish ok" },
+        { "console": "lab-bus-consumer-read lab.test", "expect": "payload='after-reload'" }
+      ]
+    },
+    {
+      "id": "LAB-CANCEL-01",
+      "title": "Damage scaling, cancellation, and staged-callback fault rollback",
+      "requiresClient": true,
+      "steps": [
+        { "console": "lab-damage-status", "expect": "Scale=0.5 CancelAtOrAbove=0 nextGen=... (available is host-dependent)" },
+        { "client": "Join a living player on the loopback server; a default damage of 20 should arrive as 10 if nothing else changes damage." },
+        { "console": "lab-fault-arm-hurting", "expect": "armed; the next damage decision callback throws" },
+        { "client": "Damage the player once.", "expect": "host logs the injected fault and rolls back only that handler's staged decision; the player's damage is unchanged by the throwing handler" },
+        { "console": "lab-fault-status", "expect": "hurting=1" },
+        { "console": "lab-damage-status", "expect": "command still works; the faulting handler did not tear down this plugin" },
+        { "console": "lab-fault-arm-hurting", "expect": "armed again" },
+        { "client": "Damage the player with a normally non-lethal hit.", "expect": "damage still applies through DamageController (scale 0.5) after the fault; the staged pipeline remains usable" }
+      ],
+      "operatorNote": "To exercise the cancellation branch, edit the plugin's settings.json to CancelAtOrAbove>0 (for example 15), reload lab.damage-controller, then deal a hit at or above that value. The veto must be sticky and must preserve Damage == 0 and Damage == -1 (instant-kill sentinel). The stock lab does not ship a second cancellation-plugin conflict fixture; rollback and order are covered by the SDK contract tests."
+    },
+    {
+      "id": "LAB-NEXTGEN-01",
+      "title": "NextGen BeforeDamage registration when the NextGen host is present",
+      "requiresClient": true,
+      "steps": [
+        { "console": "lab-damage-status", "expect": "nextGenAvailable=true and a registered handler count of 1 when the host advertises INextGenPluginRegistration" },
+        { "console": "slforge reload lab.damage-controller", "expect": "old generation's handler is retired and the new generation registers once; no duplicate handler" },
+        { "client": "Deal a non-lethal hit to a player.", "expect": "NextGenScale applies once; the fault-free pipeline remains stable" }
+      ],
+      "operatorNote": "If slforge/damage-controller did not capture the server host reference, the provider must be loaded before the host starts. The lab no longer snapshots that provider reference (it resolves INextGenPluginRegistration from the public SDK at enable time)."
+    },
+    {
+      "id": "LAB-ROUND-01",
+      "title": "Round lifecycle callbacks and queued round actions",
+      "requiresClient": false,
+      "steps": [
+        { "console": "lab-round-status", "expect": "started=... summary=... locked=... elapsed=..." },
+        { "console": "lab-round-lock on", "expect": "queued; the next status shows locked=True" },
+        { "console": "lab-round-lock off", "expect": "queued; the next status shows locked=False" },
+        { "console": "lab-round-wave ntf", "expect": "wave request queued; the server logs or accepts the wave request" },
+        { "client": "Start and finish a round, then finish the summary screen.", "expect": "lab.round-manager logs transitions for RoundStarted, RoundEnded, RoundRestartRequested and RoundRestarted exactly once per event" },
+        { "console": "lab-round-cancel-ending", "expect": "cancellation request is queued without touching the live round from the console thread" }
+      ],
+      "operatorNote": "The manager only queues live calls through TryPostToOwner; the event callbacks are observations and perform no game mutation."
+    },
+    {
+      "id": "LAB-ROLES-01",
+      "title": "Role changes and custom role command",
+      "requiresClient": true,
+      "steps": [
+        { "client": "Join a living player and note the player query/nickname." },
+        { "console": "lab-role Guard <player>", "expect": "role change queued; lab.custom-roles logs the RoleChanged transition and broadcasts it" },
+        { "console": "lab-role NotARole <player>", "expect": "usage/validation message; no queued mutation" },
+        { "console": "lab-roles-status", "expect": "status includes tracked change count" },
+        { "console": "lab-role Guard all", "expect": "queued role change for each currently resolved player; no handle is retained across the queue boundary" }
+      ],
+      "operatorNote": "RoleTypeId names come from the public SDK enum; validation uses Enum.TryParse and Enum.IsDefined. CustomRolesConfig.AllowForcedChanges can be set false in settings.json to test the refusal path."
+    },
+    {
+      "id": "LAB-WORLD-01",
+      "title": "Owned admin toy placement and generation cleanup",
+      "requiresClient": false,
+      "steps": [
+        { "console": "lab-world marker place 0 1 0", "expect": "queued; logs one primitive spawned" },
+        { "console": "lab-world marker status", "expect": "marker present=true" },
+        { "console": "lab-world marker remove", "expect": "queued; logs the owned primitive destroyed" },
+        { "console": "lab-world marker status", "expect": "marker present=false" },
+        { "console": "lab-world marker place 0 1 0", "expect": "queued; one primitive spawned" },
+        { "console": "slforge reload lab.world-controller", "expect": "old generation retires and the host sweeps its tracked primitive; marker present=False after the new generation enables" },
+        { "console": "lab-world marker place 1 1 1", "expect": "new generation can place exactly one primitive" },
+        { "console": "lab-world marker place nan 1 1", "expect": "validation error; no primitive spawned" }
+      ]
+    },
+    {
+      "id": "LAB-ITEMS-01",
+      "title": "Custom item registration, use callback, and duplicate-type conflict",
+      "requiresClient": true,
+      "steps": [
+        { "console": "lab-item-status", "expect": "registered=True type='lab:field-medkit' and generation/attempt details without throwing" },
+        { "client": "Join a living player." },
+        { "console": "lab-item-spawn all", "expect": "queued; the player receives one lab:field-medkit instance" },
+        { "client": "Use the lab medkit.", "expect": "ItemUseCompleted is observed and the queued heal runs on the owner thread; the item instance is destroyed by the game after use" },
+        { "console": "slforge load CustomItemsCompetitor", "expect": "the competitor fails to enable because the custom item type id is already registered; lab.custom-items remains active and usable" },
+        { "console": "lab-item-status", "expect": "still registered=True after the conflict" },
+        { "console": "slforge reload lab.custom-items", "expect": "the old generation's registration retires and the new generation registers the type exactly once" }
+      ],
+      "operatorNote": "CustomItemsCompetitor is the same CustomItems binary staged with a different manifest id. Its manifest declares the same entry type and default type id on purpose. If the loader refuses duplicate entry types before enable, record that instead; either outcome must leave the first plugin healthy."
+    },
+    {
+      "id": "LAB-STRESS-01",
+      "title": "Repeating timers, queued work, background cancellation and reload",
+      "requiresClient": false,
+      "steps": [
+        { "console": "lab-stress-status", "expect": "starts=1 ticks rises over time queued=1 background rises tickTaskCompleted=False" },
+        { "console": "slforge reload lab.lifecycle-stress", "expect": "old generation cancels LifetimeToken and disposes its timer/subscription; logs OnDisabled counters" },
+        { "console": "lab-stress-status", "expect": "starts=1 for the new generation; no two generations keep ticking the old counters" },
+        { "console": "slforge unload lab.lifecycle-stress", "expect": "retires cleanly; logs disabled with final counters" }
+      ]
+    },
+    {
+      "id": "LAB-FAULT-01",
+      "title": "Contained command, owner-work and timer exceptions",
+      "requiresClient": false,
+      "steps": [
+        { "console": "slforge reload lab.fault-injection", "expect": "starts a fresh generation" },
+        { "console": "lab-fault-command", "expect": "host contains the thrown command exception and logs a fault; lab.fault-injection remains loaded" },
+        { "console": "lab-fault-owner", "expect": "queued; the owner drain throws but the host remains healthy and the server tick continues" },
+        { "console": "lab-fault-timer", "expect": "scheduled; after TimerDelaySeconds the timer callback throws and is contained" },
+        { "console": "lab-fault-status", "expect": "command=1 owner=1 timer=1 while the plugin still responds" },
+        { "console": "slforge reload lab.fault-injection", "expect": "reload succeeds despite earlier command/owner/timer faults" }
+      ]
+    },
+    {
+      "id": "LAB-FAULT-02",
+      "title": "Contained event and disable exceptions",
+      "requiresClient": true,
+      "steps": [
+        { "console": "lab-fault-arm-disable", "expect": "armed" },
+        { "console": "slforge unload lab.fault-injection", "expect": "OnDisabled throws; the host records incomplete retirement and still finalizes the retirement on the owner thread. Other plugins remain active." },
+        { "console": "slforge reload lab.fault-injection", "expect": "a new generation can be loaded after retirement completes" },
+        { "console": "lab-fault-arm-event", "expect": "armed" },
+        { "client": "Join a new player.", "expect": "the Joined callback throws once and is contained; other Joined subscribers (welcome and bus) still run" },
+        { "console": "lab-fault-status", "expect": "event=1; plugin still responds" }
+      ]
+    },
+    {
+      "id": "LAB-UNLOAD-01",
+      "title": "Dependency ordered unload and clean state after all lab plugins unload",
+      "requiresClient": false,
+      "steps": [
+        { "console": "slforge unload lab.plugin-communication-consumer", "expect": "consumer retired" },
+        { "console": "slforge unload lab.plugin-communication", "expect": "provider retired" },
+        { "console": "slforge unload lab.welcome", "expect": "retired" },
+        { "console": "slforge unload lab.admin-tools", "expect": "retired" },
+        { "console": "slforge unload lab.custom-items", "expect": "retired; any spawned custom item generation handle is stale" },
+        { "console": "slforge unload lab.damage-controller", "expect": "retired; its damage and NextGen registrations are removed" },
+        { "console": "slforge unload lab.round-manager", "expect": "retired" },
+        { "console": "slforge unload lab.custom-roles", "expect": "retired" },
+        { "console": "slforge unload lab.world-controller", "expect": "retired; its tracked admin toy is gone" },
+        { "console": "slforge unload lab.lifecycle-stress", "expect": "retired; its background task has been cancelled" },
+        { "console": "slforge unload lab.fault-injection", "expect": "retired" },
+        { "console": "slforge list", "expect": "no lab ids active; no stale command answers lab-* commands" },
+        { "console": "lab-welcome", "expect": "unknown command or no lab provider; not a throw from retired code" }
+      ]
+    }
+  ]
+}

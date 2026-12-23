@@ -1,0 +1,5 @@
+{
+  "TypeId": "lab:field-medkit",
+  "HealAmount": 35.0,
+  "RegisterOnBoot": true
+}

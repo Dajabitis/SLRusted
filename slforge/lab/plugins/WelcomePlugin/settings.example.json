@@ -1,0 +1,5 @@
+{
+  "Message": "Welcome to the SLForge lab, {name}.",
+  "DurationSeconds": 5.0,
+  "AnnounceReconnect": false
+}
