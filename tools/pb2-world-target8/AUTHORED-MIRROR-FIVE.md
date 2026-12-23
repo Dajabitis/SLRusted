@@ -71,8 +71,8 @@ has a trailing managed reference registry that the reader cannot resolve. Only t
 preceding fields are read and registry_excluded is set. Other selected components
 require exact byte consumption. No runtime callbacks or operator configuration run.
 
-    python -I -B resource_values.py REFERENCE catalog02.json scene-resources01.json WINDOWS_WAVE10_JSON resources10.json
-    python -I -B test_scene_values.py scene08.json resources10.json
+    python -I -B resource_values.py REFERENCE catalog02.json scene-resources01.json WINDOWS_WAVE11_JSON resources11.json
+    python -I -B test_scene_values.py scene08.json resources11.json
 
 The resource report covers matching types only. It retains all source keys, including
 seasonal variants. A nested struct can have nonserialized members even when its

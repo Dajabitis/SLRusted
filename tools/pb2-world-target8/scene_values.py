@@ -22,7 +22,8 @@ def export(ref, prior, scripts, contracts, *, wave=WAVE8, asset="level2"):
     types = {x["name"]: x for x in contract["contracts"]["behaviours"]}
     rel = "SCPSL_Data/" + asset
     source, = UnityPy.load(e.pinned(ref / rel, catalog["inputs"][rel])).files.values()
-    gen = room_values.generator(ref, str(source.unity_version))
+    extra = ("Unity.RenderPipelines.HighDefinition.Runtime.dll", "Unity.RenderPipelines.Core.Runtime.dll")
+    gen = room_values.generator(ref, str(source.unity_version), extra if asset == "resources.assets" else ())
     scene = []
     for row in catalog["rows"]:
         key = row["source_key"]

@@ -23,13 +23,13 @@ def declared(types, name):
     return fields
 
 
-def generator(ref, version):
+def generator(ref, version, extra=()):
     gen = sync.TypeTreeGenerator(version)
     inventory = json.loads(e.pinned(ref / 'inventory.json', e.INVENTORY))
     pins = {f["path"]: f["sha256"].lower() for f in inventory["files"]}
     for dll in (*e.REFS, "UnityEngine.PhysicsModule.dll", "UnityEngine.AudioModule.dll",
                 "UnityEngine.AnimationModule.dll",
-                "UnityEngine.ParticleSystemModule.dll", "UnityEngine.UI.dll", "Unity.TextMeshPro.dll", "UnityEngine.UIModule.dll", "Northwood.SCPSL.dll"):
+                "UnityEngine.ParticleSystemModule.dll", "UnityEngine.UI.dll", "Unity.TextMeshPro.dll", "UnityEngine.UIModule.dll", *extra, "Northwood.SCPSL.dll"):
         path = "SCPSL_Data/Managed/" + dll
         gen.load_dll(e.pinned(ref / path, pins[path]))
     return gen

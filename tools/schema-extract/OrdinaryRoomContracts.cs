@@ -26,7 +26,7 @@ internal static partial class OrdinaryContracts
         [Toy+"TextToy"]=[("Arguments",["System.String"])]
     };
     static readonly HashSet<string> Enums = new(StringComparer.Ordinal)
-    { Flags, Faction, Inter+"ElevatorGroup", Toy+"PrimitiveToyType", Toy+"PrimitiveFlags", Toy+"InvisibleInteractableToy/ColliderShape", Items+"Usables.Scp330.CandyKindID", Items+"Jailbird.JailbirdWearState", "RoundSummary/LeadingTeam", "InventorySystem.Items.ItemType", "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
+    { Flags, Faction, "UnityEngine.LightType", "UnityEngine.LightShadows", "UnityEngine.LightShape", Inter+"ElevatorGroup", Toy+"PrimitiveToyType", Toy+"PrimitiveFlags", Toy+"InvisibleInteractableToy/ColliderShape", Items+"Usables.Scp330.CandyKindID", Items+"Jailbird.JailbirdWearState", "RoundSummary/LeadingTeam", "InventorySystem.Items.ItemType", "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
     static readonly Dictionary<string,(string Writer,string[] Fields)> Blittable = new(StringComparer.Ordinal)
     { ["UnityEngine.Vector3"]=("WriteVector3",["x","y","z"]), ["UnityEngine.Quaternion"]=("WriteQuaternion",["x","y","z","w"]),
       [Color]=("WriteColor",["r","g","b","a"]), [Vector2]=("WriteVector2",["x","y"]) };
@@ -34,6 +34,14 @@ internal static partial class OrdinaryContracts
     // declared parents. These are type memberships, not proof of complete attached components.
     static readonly Dictionary<string,string> Bases = new(StringComparer.Ordinal)
     {
+        [Toy+"Scp079CameraToy"]=ToyBase, [Toy+"LightSourceToy"]=ToyBase, [Toy+"ShootingTarget"]=ToyBase,
+        ["Hazards.TantrumEnvironmentalHazard"]="Hazards.TemporaryHazard",
+        ["PlayerRoles.PlayableScps.Scp939.Scp939AmnesticCloudInstance"]="Hazards.TemporaryHazard",
+        [BasicRagdoll]=Network, [DynamicRagdoll]=BasicRagdoll, ["PlayerRoles.Ragdolls.AutoHumanRagdoll"]=DynamicRagdoll,
+        ["PlayerRoles.PlayableScps.Scp3114.Scp3114Ragdoll"]=DynamicRagdoll,
+        ["PlayerRoles.PlayableScps.Scp1507.Scp1507Ragdoll"]=DynamicRagdoll,
+        ["PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.NtfHelicopter.HelicopterSequenceSpawner"]=
+            "PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.SpawnSequenceHandlerBase",
         [ToyBase]=Network, [Toy+"WaypointToy"]=ToyBase, [Toy+"TextToy"]=ToyBase,
         [Toy+"CapybaraToy"]=ToyBase, [Toy+"SpeakerToy"]=ToyBase, [Toy+"PrimitiveObjectToy"]=ToyBase,
         [Toy+"InvisibleInteractableToy"]=ToyBase, [Toy+"SpawnableCullingParent"]=Network,
@@ -84,6 +92,12 @@ internal static partial class OrdinaryContracts
     };
     static readonly HashSet<string> Rpcs = new(StringComparer.Ordinal)
     {
+        TargetData, "System.Void AdminToys.ShootingTarget::RpcSendInfo(System.Int32,System.Int32)",
+        "System.Void Hazards.TantrumEnvironmentalHazard::RpcDespawn(System.Boolean)",
+        "System.Void PlayerRoles.PlayableScps.Scp939.Scp939AmnesticCloudInstance::RpcPlayCreateSound()",
+        "System.Void PlayerRoles.Ragdolls.BasicRagdoll::ClientFreezeRpc()",
+        "System.Void PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.NtfHelicopter.HelicopterSequenceSpawner::RpcDeployPlayerDummy(ReferenceHub,System.Byte,System.Byte)",
+        "System.Void PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.NtfHelicopter.HelicopterSequenceSpawner::RpcCleanupRemainingDummies()",
         "System.Void "+ToyBase+"::RpcChangeParent(System.UInt32)",
         "System.Void "+Chamber+"::ServerSetDestinationInstantly(System.Int32)",
         "System.Void "+Inter+"ElevatorSquish::PlaySquishSound(UnityEngine.Vector3)",

@@ -59,3 +59,8 @@ generated field sequences. These checks cover serialization declarations only.
 Wave 10 covers the elevator family, additional locker types, hazards and toys.
 Sync collections are validated in constructor order against declared generic types
 and registered element writers. Quaternion and Vector3 use the pinned Unity layouts.
+
+Wave 11 adds ragdolls, camera and light toys, shooting targets, hazards and
+the helicopter spawner. Resource dispatch entries are call sites in method
+order, including conditional paths. They are not linear packet definitions.
+TargetRpc routing excludes the connection argument from payload writers.
