@@ -154,6 +154,30 @@ Treat the optional Central listing verification file `verkey.txt` as a credentia
 
 Use actual matching local data; check fixture availability before claiming pass. Tests are grouped by crate and integration scenario. `SLRUSTED_STRICT_FIXTURES=1` enables strict guards where implemented; required fixture absence must fail, optional skips must be recorded. A successful process exit does not prove a skipped test executed.
 
+### Release acceptance levels
+
+GitHub CI is intended to qualify self-contained synthetic tests, formatting, Clippy,
+builds and managed SDK checks without proprietary game data. Until every discovered
+test has a reviewed classification, the existing workspace test step remains
+unchanged. The separate CI inventory captures the default Cargo harness listing
+with the actual source revision, tool versions and exit status; it is not a test
+result or an exhaustive all-targets/doctest classification. Unclassified or
+unlisted cases must remain pending, not silently excluded.
+
+Full Parity is a separate mandatory release gate in a controlled local environment
+with the complete trusted dataset for the exact game build. Run the existing full
+workspace command with `SLRUSTED_STRICT_FIXTURES=1`:
+
+```text
+cargo test --locked --workspace --jobs 2 --no-fail-fast
+```
+
+Record source, toolchain, platform, matching data provenance and actual test
+results independently for Windows and Linux. Required fixture absence is BLOCKED,
+not PASS; genuine test failures remain failures. Record ignored and internally
+skipped tests separately and execute any required explicit installed scenarios.
+No synthetic CI result replaces Full Parity or authorizes a release.
+
 ```powershell
 $env:SLRUSTED_STRICT_FIXTURES = '1'
 $env:SLRUSTED_TEST_DATA = (Resolve-Path .\data).Path
