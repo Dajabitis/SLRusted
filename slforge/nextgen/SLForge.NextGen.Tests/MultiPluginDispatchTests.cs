@@ -8,6 +8,7 @@ using SLForge.NextGen.Runtime.Hosting;
 using SLForge.NextGen.Runtime.Lifecycle;
 using SLForge.NextGen.Runtime.Results;
 using SLForge.SDK.Plugin;
+using PluginGeneration = SLForge.NextGen.Runtime.Lifecycle.PluginGeneration;
 
 namespace SLForge.NextGen.Tests;
 
