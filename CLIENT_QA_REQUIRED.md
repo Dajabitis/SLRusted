@@ -23,6 +23,11 @@
    `mp create Generator`: unlock, open and engage it. `mp create TeslaGate`: it idles, shocks and kills;
    repeat after moving it. All three are solid without rubber-banding.
 
+## Soft restart · pending (23 December 2026)
+
+With two players on the server run `sr`: both see the delayed-connection screen and return by
+themselves, without a "disconnected" message. The server console stays usable.
+
 ## Alpha 5 PB1 · follow-up to 604e4f70 (17 December 2026)
 
 The owner reported 26 PASS, 2 FAIL and 4 SKIP; the private archive is

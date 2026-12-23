@@ -851,3 +851,57 @@ fn query_permissions_are_enforced() {
     let _ = std::fs::remove_dir_all(&app);
     let _ = std::fs::remove_file(&config);
 }
+
+/// `softrestart` outside LocalAdmin: players are told to come back and leave by themselves
+/// before anyone is disconnected, and the same process serves them again.
+#[cfg(unix)]
+#[test]
+fn soft_restart_brings_the_server_and_its_players_back() {
+    let _serial = server_ops_guard();
+    let Some(data) = data_present() else {
+        eprintln!("skipped: extracted data missing");
+        return;
+    };
+    let (mut server, config, app, port) = start(&data, "", None);
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    for _ in 0..2 {
+        let (mut client, _, _) = join(address, &data);
+        writeln!(server.0.stdin.as_mut().unwrap(), "sr").unwrap();
+        let restart = message_id("RoundRestarting.RoundRestartMessage");
+        let mut told = None;
+        let quiet = client
+            .run_until(
+                Duration::from_secs(10),
+                Duration::from_millis(5),
+                |_, event| match event {
+                    Event::Receive { data, .. } => {
+                        for message in unbatch(&data).unwrap().1 {
+                            let (id, payload) = unpack(message).unwrap();
+                            if id == restart {
+                                told = Some((Instant::now(), payload.to_vec()));
+                            }
+                        }
+                        None
+                    }
+                    Event::Disconnected { .. } => {
+                        let (at, payload) = told.take().expect("told before the disconnect");
+                        Some((at.elapsed(), payload))
+                    }
+                    _ => None,
+                },
+            )
+            .unwrap();
+        let (quiet, payload) = quiet.expect("those who stay are disconnected");
+        // `ServerRebootRestart` and the seconds to wait.
+        assert_eq!(payload[0], 1);
+        assert!((1..=60).contains(&payload[1]), "{payload:?}");
+        assert!(quiet > Duration::from_millis(400), "{quiet:?}");
+    }
+    let (client, _, _) = join(address, &data);
+    drop(client);
+    assert!(server.0.try_wait().unwrap().is_none(), "still running");
+    writeln!(server.0.stdin.as_mut().unwrap(), "quit").unwrap();
+    assert!(server.0.wait().unwrap().success(), "quit still quits");
+    let _ = std::fs::remove_dir_all(app);
+    let _ = std::fs::remove_file(config);
+}

@@ -77,11 +77,9 @@ const REGULAR_RESTART: u8 = 0;
 const SERVER_REBOOT_RESTART: u8 = 1;
 /// `RoundRestartType.RedirectRestart`: a u16 port and a delay byte follow.
 const REDIRECT_RESTART: u8 = 2;
-/// `full_restart_rejoin_time`: seconds clients wait before rejoining a restarted server
-/// (`RoundRestart` sends `_bootupTime ?? 25f` with the reboot restart message).
-const FULL_RESTART_REJOIN_TIME: f32 = 25.0;
+/// `Shutdown.InternalShutdown`: the game quits after six waits of 100 ms.
+const QUIT_DELAY: Duration = Duration::from_millis(600);
 
-/// `RoundRestartMessage.WriteSelf`: reconnect delay as one ceiling byte in [0, 255].
 /// `unity_version` of the extractor's `world_manifest.json`, when the file is present.
 fn data_unity_version(manifest: &Path) -> Option<String> {
     let text = std::fs::read_to_string(manifest).ok()?;
@@ -98,6 +96,56 @@ fn disconnect_players(driver: &mut NetDriver) {
     let _ = driver.flush();
 }
 
+/// Players told to come back leave by themselves (`ClientRoundRestartOperation.InitOperation`).
+/// A disconnect that overtakes that would end their reconnecting, so only those still here
+/// after [`QUIT_DELAY`] are disconnected.
+fn let_players_leave(driver: &mut NetDriver) {
+    struct Leaving;
+    impl NetHandler for Leaving {
+        fn connection_request(&mut self, _: SocketAddr, _: &[u8], _: usize) -> RequestAnswer {
+            RequestAnswer::Ignore
+        }
+    }
+    let deadline = Instant::now() + QUIT_DELAY;
+    while driver.mirror.connections().next().is_some() && Instant::now() < deadline {
+        if driver.flush().is_err() || driver.poll_receive(&mut Leaving).is_err() {
+            break;
+        }
+        #[cfg(not(feature = "network-thread-experiment"))]
+        while driver.poll_owner_event().is_some() {}
+        #[cfg(feature = "network-thread-experiment")]
+        while driver.mirror.poll_owner_event().is_some() {}
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    disconnect_players(driver);
+}
+
+/// Why the server stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exit {
+    Quit,
+    /// Start the server again: LocalAdmin does it for the servers it runs.
+    Restart,
+}
+
+/// Runs the server again with the same arguments and console. `program` is resolved at startup,
+/// so a build that replaced the file since then is the one that starts.
+fn start_again(program: &Path) -> std::io::Error {
+    let mut command = std::process::Command::new(program);
+    command.args(std::env::args_os().skip(1));
+    #[cfg(unix)]
+    {
+        std::os::unix::process::CommandExt::exec(&mut command)
+    }
+    // Windows cannot replace a process: wait, so that the console stays with the server.
+    #[cfg(not(unix))]
+    match command.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(error) => error,
+    }
+}
+
+/// `RoundRestartMessage.WriteSelf`: reconnect delay as one ceiling byte in [0, 255].
 fn restart_delay_byte(delay: f32) -> u8 {
     delay.clamp(0.0, 255.0).ceil() as u8
 }
@@ -1629,10 +1677,18 @@ fn main() {
     }
     #[cfg(feature = "profiling")]
     sl_profiling::mark_counting_allocator_installed();
-    if let Err(e) = run() {
-        eprintln!("slrusted: {e}");
-        std::process::exit(1);
-    }
+    let started = Instant::now();
+    let program = std::env::current_exe();
+    let error: Box<dyn Error> = match run(started) {
+        Ok(Exit::Quit) => return,
+        Ok(Exit::Restart) => match program {
+            Ok(program) => start_again(&program).into(),
+            Err(error) => error.into(),
+        },
+        Err(error) => error,
+    };
+    eprintln!("slrusted: {error}");
+    std::process::exit(1);
 }
 
 /// Data that does not change between rounds. Parsing it on every fast restart blocks the
@@ -2419,7 +2475,7 @@ fn pocket_teleport_radius(
     })
 }
 
-fn run() -> Result<(), Box<dyn Error>> {
+fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
     #[cfg(unix)]
     let shutdown_signal = {
         let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2955,6 +3011,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut last_tick = Instant::now();
     let mut measured_tps = tps::TickRate::default();
     let mut last_gameplay_simulation_time = 0.0;
+    // `RoundRestart._bootupTime`.
+    let bootup_time = started.elapsed();
     log(format!(
         "listening on UDP {} ({} slots, tickrate {})",
         bind, config.network.slots, config.network.tickrate
@@ -3276,7 +3334,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     now,
                 );
             }
-            return Ok(());
+            return Ok(Exit::Quit);
         }
 
         // QueryServer: commands run on the game loop as their own sender; the replies go
@@ -4731,7 +4789,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             ) {
                 log(l);
             }
-            for message in session.update_map_editor(&mut world, &mut driver.mirror, &mut doors, now) {
+            for message in
+                session.update_map_editor(&mut world, &mut driver.mirror, &mut doors, now)
+            {
                 log(message);
             }
             for pass in 0..2 {
@@ -4999,7 +5059,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     now,
                 );
             }
-            return Ok(());
+            return Ok(Exit::Quit);
         }
         if take_admin_round_restart_request(
             &mut requests.restart_round,
@@ -5045,7 +5105,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let payload = if restart {
                     vec![
                         SERVER_REBOOT_RESTART,
-                        restart_delay_byte(FULL_RESTART_REJOIN_TIME),
+                        restart_delay_byte(bootup_time.as_secs_f32()),
                     ]
                 } else if port != 0 {
                     log(format!("Redirecting players to port {port}..."));
@@ -5061,7 +5121,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                 for conn in connections {
                     driver.mirror.send_packed(conn, &msg, RELIABLE, now);
                 }
-                disconnect_players(&mut driver);
+                if restart || port != 0 {
+                    let_players_leave(&mut driver);
+                } else {
+                    disconnect_players(&mut driver);
+                }
                 if let Ok(lines) = admin_data.logs.flush() {
                     forward_query_logs(query_server.as_ref(), &lines);
                 }
@@ -5081,7 +5145,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                         now,
                     );
                 }
-                return Ok(());
+                return Ok(if restart && !console.is_local_admin() {
+                    Exit::Restart
+                } else {
+                    Exit::Quit
+                });
             }
             let msg = pack(message_id(ROUND_RESTART_MESSAGE), &[REGULAR_RESTART]);
             let connections: Vec<_> = driver.mirror.connections().collect();

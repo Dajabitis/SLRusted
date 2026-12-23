@@ -148,6 +148,8 @@ If restricted Query roles are needed, set `query_hardened_delegation: true` in t
 
 AppData follows shared/per-port vanilla-style stores and configuration. See `sl-config` for `KNOWN_KEYS` versus the actually applied `supported()` subset. Configuration reload validates a candidate then applies live changes; restart-required changes include bind, port, online, data and AppData location. A malformed config must leave running settings intact. Query is separately configured; bind it locally and protect credentials. Never expose passwords in logs. Historical supported-key specifics and query behaviour were documented in `server-operations.md` (archived). SLForge configuration is described in [SLForge](SLFORGE.md).
 
+`softrestart` and `restartnextround` start the server again with the same arguments: on Unix in the same process (same PID), on Windows as a child the first process waits for. A binary rebuilt in the meantime is the one that starts. Under LocalAdmin (`-console<port>`) the server exits and LocalAdmin restarts it.
+
 Treat the optional Central listing verification file `verkey.txt` as a credential. Keep AppData and its ancestors under trusted filesystem ownership and use a local filesystem with atomic replacement. New cache files are staged exclusively with owner-only permissions on Unix before replacement. Windows inherits the configured directory ACL; the server does not set or audit Windows ACLs. Existing cache files are still read for compatibility; verify restrictions on earlier files separately instead of assuming they were hardened. Do not copy this credential into releases, fixtures or logs.
 
 ## 4. Tests and fixture policy
