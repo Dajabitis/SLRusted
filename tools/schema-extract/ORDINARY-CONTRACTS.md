@@ -38,3 +38,6 @@ pinned Unity type's public instance field layout; it does not assert a live move
 The fifth cohort adds 18 room types including locker inheritance, emergency releases,
 warhead panels, Tesla and intercom declarations. It binds the Tesla trigger enum and
 Double writer. The helicopter spawner and legacy scripts remain outside this contract.
+
+Wave 6 adds RoundStart, TeslaGateController, decontamination, two distributor
+classes and the elevator spawn handler hierarchy. It uses the declared status enum.

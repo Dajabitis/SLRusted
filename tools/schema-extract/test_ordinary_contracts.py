@@ -43,7 +43,7 @@ def main():
             body = p["contracts"]
             msgs = {v["name"]: v for v in body["messages"]}
             beh = {v["name"]: v for v in body["behaviours"]}
-            must(len(msgs) == 9 and len(beh) == 38 and len(body["writers"]) == 27 and len(body["generated_writers"]) == 13, "cardinality")
+            must(len(msgs) == 9 and len(beh) == 45 and len(body["writers"]) == 28 and len(body["generated_writers"]) == 14, "cardinality")
             for name, message in msgs.items():
                 fields = [f["name"] for f in message["fields"]]
                 steps = body["generated_writers"].get(name, p["custom_writer_evidence"].get(name))
@@ -70,6 +70,9 @@ def main():
             gen = beh["MapGeneration.Distributors.GeneratorBase"]
             must(beh["InventorySystem.Items.MicroHID.MicroHIDPedestal"]["base"] == "MapGeneration.Distributors.Locker", "pedestal hierarchy")
             must(len(beh["TeslaGate"]["remote_calls"]) == 4 and "TeslaGate+TriggerReason" in body["generated_writers"], "Tesla RPC closure")
+            must([x["type"] for x in beh["GameCore.RoundStart"]["sync_vars"]] == ["System.Int16", "System.Double"], "round clock")
+            must("LightContainmentZoneDecontamination.DecontaminationStatus" in body["generated_writers"], "decontamination state")
+            must(beh["MapGeneration.Distributors.Scp079Generator"]["base"] == gen["name"], "SCP-079 generator")
             must(len(gen["sync_vars"]) == 4 and gen["sync_vars"][-1]["name"] == "_syncTime" and len(gen["remote_calls"]) == 1, "generator")
             must(beh["MapGeneration.Distributors.EmergencyGenerator"]["base"] == gen["name"], "generator inheritance")
             bodies.append(body)

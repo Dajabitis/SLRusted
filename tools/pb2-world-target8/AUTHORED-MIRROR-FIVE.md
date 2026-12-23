@@ -55,3 +55,9 @@ across the six levels, six shared asset files and resources. Grouping by authore
 ID preserves every source. It includes seasonal content and 220 menu-background copies
 in sharedassets5 for accounting. Do not select the first copy as a registered template.
 An asset group is not proof of registration.
+
+    python -I -B catalog_scripts.py REFERENCE catalog02.json scene-resources01.json
+
+This inventory preserves native order for level2 and resources, including local
+MonoScript references. Null references stay null and blank names remain unresolved.
+It makes no assertion about behaviour inheritance or live activation.

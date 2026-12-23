@@ -10,10 +10,10 @@ internal static partial class OrdinaryContracts
         Phone="PlayerRoles.Voice.LandlinePhones.LandlinePhone", Scp914="Scp914.Scp914Controller",
         Bowl="Interactables.Interobjects.Scp330Interobject";
     static readonly HashSet<string> Enums = new(StringComparer.Ordinal)
-    { Flags, Faction, "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
+    { Flags, Faction, "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
     static readonly Dictionary<string,(string Writer,string[] Fields)> Blittable = new(StringComparer.Ordinal)
     { [Color]=("WriteColor",["r","g","b","a"]), [Vector2]=("WriteVector2",["x","y"]) };
-    // Exact associated behaviour types in the separately verified 396-entry PB2 room cohort plus
+    // Observed PB2 room, level2, and resource behaviour types plus
     // declared parents. These are type memberships, not proof of complete attached components.
     static readonly Dictionary<string,string> Bases = new(StringComparer.Ordinal)
     {
@@ -32,7 +32,15 @@ internal static partial class OrdinaryContracts
         ["PocketDimensionTeleport"]=Network, ["MapGeneration.Distributors.BaseLocker"]=Structure,
         ["MapGeneration.Distributors.Locker"]="MapGeneration.Distributors.BaseLocker",
         ["InventorySystem.Items.MicroHID.MicroHIDPedestal"]="MapGeneration.Distributors.Locker",
-        ["EscapeBarrier"]=Network, [Inter+"EmergencyDoorRelease"]=Network
+        ["EscapeBarrier"]=Network, [Inter+"EmergencyDoorRelease"]=Network,
+        ["GameCore.RoundStart"]=Network, ["TeslaGateController"]=Network,
+        ["LightContainmentZoneDecontamination.DecontaminationController"]=Network,
+
+        ["MapGeneration.Distributors.PersonnelLocker"]="MapGeneration.Distributors.BaseLocker",
+        ["MapGeneration.Distributors.Scp079Generator"]=GeneratorBase,
+        ["PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.SpawnSequenceHandlerBase"]=Network,
+        ["PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.ElevatorSpawnSequenceHandler"]=
+            "PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.SpawnSequenceHandlerBase"
     };
     static readonly HashSet<string> Rpcs = new(StringComparer.Ordinal)
     {

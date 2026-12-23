@@ -11,7 +11,7 @@ import authored_mirror_five as e
 ROOM = 'dcb6ef47c057fea18b8c59ae028c9172147110f81945313a252ce0f89d94f4c0'
 
 
-def scan(source, scripts, owner):
+def scan(source, scripts, owner, *, record_missing=False):
     seen = set()
     rows = []
     geometry = {}
@@ -36,9 +36,16 @@ def scan(source, scripts, owner):
                 head = obj.parse_monobehaviour_head()
                 e.guard(local(head.m_GameObject) is go, 'Component owner disagreement')
                 ptr = head.m_Script
-                e.guard(1 <= ptr.m_FileID <= len(source.externals)
-                        and source.externals[ptr.m_FileID - 1].path == e.META, 'Unknown script source')
-                script = scripts.objects[ptr.m_PathID]
+                if record_missing and not ptr.m_FileID and not ptr.m_PathID:
+                    attachments[obj.path_id] = dict(path=path, enabled=bool(head.m_Enabled))
+                    rows.append([obj.path_id, None, None])
+                    continue
+                if not ptr.m_FileID and ptr.m_PathID:
+                    script = source.objects[ptr.m_PathID]
+                else:
+                    e.guard(1 <= ptr.m_FileID <= len(source.externals)
+                        and source.externals[ptr.m_FileID - 1].path == e.META, f'Unknown script source {path} {ptr.m_FileID} {ptr.m_PathID}')
+                    script = scripts.objects[ptr.m_PathID]
                 e.guard(script.type.name == 'MonoScript', 'Missing script')
                 cls = script.read()
                 attachments[obj.path_id] = dict(path=path, enabled=bool(head.m_Enabled))
