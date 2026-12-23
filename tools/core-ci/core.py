@@ -134,7 +134,22 @@ def store(path, value):
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def cargo_graph(targets, env, root):
+def test_build_args(rows, release=False):
+    rows = list(rows)
+    args = ["cargo", "test", "--locked", "--jobs", "2", "--no-run", "--message-format=json"]
+    if release:
+        args.append("--release")
+    for package in sorted({row["package"] for row in rows}):
+        args += ["-p", package]
+    if any(row["kind"] == "lib" for row in rows):
+        args.append("--lib")
+    for kind in ("bin", "test"):
+        for name in sorted({row["name"] for row in rows if row["kind"] == kind}):
+            args += ["--" + kind, name]
+    return args
+
+
+def cargo_graph(targets, env, root, release=False):
     meta = json.loads(run(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
                           root, env, 120).stdout)
     selected = {}
@@ -147,15 +162,7 @@ def cargo_graph(targets, env, root):
         require(Path(target["src_path"]).resolve() == (root / row["source"]).resolve(),
                 f"unexpected source for {key}")
         selected[key] = (pkg, target)
-    args = ["cargo", "test", "--locked", "--jobs", "2", "--no-run", "--message-format=json"]
-    for pkg in sorted({p["name"] for p, _ in selected.values()}):
-        args += ["-p", pkg]
-    if any(t["kind"] == ["lib"] for _, t in selected.values()):
-        args.append("--lib")
-    for binary in sorted(t["name"] for _, t in selected.values() if t["kind"] == ["bin"]):
-        args += ["--bin", binary]
-    for test in sorted(t["name"] for _, t in selected.values() if t["kind"] == ["test"]):
-        args += ["--test", test]
+    args = test_build_args(targets.values(), release=release)
     built = run(args, root, env, 1800)
     msgs = list(map(json.loads, built.stdout.splitlines()))
     require([m["success"] for m in msgs if m["reason"] == "build-finished"] == [True],

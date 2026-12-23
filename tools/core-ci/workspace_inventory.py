@@ -75,7 +75,7 @@ def stage_outside(rows, enrolled, queue, blobs):
     if set(queue) - (native - enrolled):
         raise ValueError("staging must name only distinct, unenrolled, native workspace targets")
     per_target = {}
-    categories = {"core", "requires_scoped_fixture", "requires_game_data"}
+    categories = {"core", "requires_scoped_fixture", "requires_game_data", "requires_isolated_loopback"}
     expected = {"windows": 0, "linux": 0}
     for key in sorted(native):
         if key in enrolled:
@@ -93,6 +93,8 @@ def stage_outside(rows, enrolled, queue, blobs):
                     or not case["reason"].strip() or not isinstance(case["line"], int) or case["line"] < 1
                     or not re.fullmatch(r"[0-9a-f]{40}", case["blob"])):
                 raise ValueError(f"{key}: malformed/duplicate source candidate {name}")
+            if category == "requires_isolated_loopback" and case.get("source_ignored") is not True:
+                raise ValueError(f"{key}: isolated case is missing its source ignore disposition")
             names.add(name)
             counts[category] = counts.get(category, 0) + 1
             if blobs.get(source) != case["blob"]:
@@ -134,6 +136,7 @@ def main():
         result["inspected_git_revision"] = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=checkout, timeout=15, text=True).strip()
         paths = {case["source"] for cases in staged.values() for case in cases}
+        result["excluded_optional_features"] = source_queue.get("excluded_optional_features", {})
         result["case_coverage"] = stage_outside(r, enrolled, staged, committed_blobs(checkout, paths))
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as err:
         result["status"] = "FAIL"

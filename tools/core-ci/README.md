@@ -69,3 +69,14 @@ and ignored listings, complete exact batch logs and individual success lines. Mi
 does not promote a candidate: no terminal receipt returns NOT RUN (exit 2), an active run
 returns HOLD, and a mismatch or failed run returns FAIL. It does not execute product code or
 independently authenticate where the nomination and raw logs came from.
+
+For staged targets, generate a platform-specific plan without compiling or executing code:
+
+    python -I -B tools/core-ci/source_plan.py --platform linux --checkout <checkout> --harness sl-net/lib/sl_net --out <plan.json>
+
+Repeat `--harness` for compatible targets in one cohort. Only after a build slot is granted,
+add `--capture` on that native OS: the command builds once with default features, locked,
+release, Cargo offline and jobs=2, selects each exact Cargo compiler artifact, hashes it and
+collects both complete libtest lists. Selection mismatches fail; other declarations remain HOLD.
+Neither plan nor capture executes cases. Feature-only declarations are not default tests.
+The two project-isolated networking cases are deliberately not ordinary Core cases.
