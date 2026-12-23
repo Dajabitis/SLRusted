@@ -102,16 +102,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let mut scene = Vec::new();
     let mut prefabs = Vec::new();
+    let mut nested = Vec::new();
+    let mut resources = Vec::new();
     for row in data["owners"].as_object().ok_or("owners")?.values() {
         let player = row["object"] == "Player";
-        if !player
-            && !row["source_key"]
-                .as_str()
-                .ok_or("key")?
-                .starts_with("level2:")
-        {
-            continue;
-        }
+        let is_scene = row["source_key"]
+            .as_str()
+            .ok_or("key")?
+            .starts_with("level2:");
         let mut r = row.clone();
         r["scene_id"] = row["authored_scene_id_hex"].clone();
         r["asset_id"] = row["authored_asset_id"].clone();
@@ -124,12 +122,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if player {
             prefabs.push(r);
-        } else {
+        } else if is_scene {
             scene.push(r);
+        } else if row["parent_transform_id"] == 0 {
+            resources.push(r);
+        } else {
+            nested.push(r);
         }
     }
     assert_eq!((scene.len(), prefabs.len()), (8, 1));
-    let input = serde_json::json!({"complete_runtime":false,"scene":scene,"prefabs":prefabs});
+    assert_eq!((resources.len(), nested.len()), (167, 404));
+    let path = probe.with_file_name("environment-load-probe.json");
+    let environment = serde_json::json!({"complete_runtime":false,"scene":scene,"prefabs":resources,"nested":nested});
+    serde_json::to_writer(std::fs::File::create_new(&path)?, &environment)?;
+    let templates = sl_proto::Templates::load(&schema, &path)?;
+    assert_eq!(templates.scene.len(), 8);
+    assert_eq!(templates.prefabs.len(), 167);
+    assert_eq!(templates.nested_by_source.len(), 404);
+    assert_eq!(templates.nested.len(), 383);
+    let mut slots = 0;
+    for row in &nested {
+        let template =
+            &templates.nested_by_source[row["source_key"].as_str().ok_or("source key")?];
+        assert_eq!(template.object, row["object"]);
+        let expected = row["behaviours"].as_array().ok_or("behaviours")?;
+        assert_eq!(template.behaviours.len(), expected.len());
+        for (parsed, original) in template.behaviours.iter().zip(expected) {
+            assert_eq!(parsed.script, original["script"]);
+            assert_eq!(parsed.enabled, original["enabled"]);
+            slots += 1;
+        }
+    }
+    println!(
+        "environment: 8 scene, 167 resource roots, 404 nested by source, 383 path keys, {slots} nested slots"
+    );
+    resources.extend(prefabs);
+    let input = serde_json::json!({"complete_runtime":false,"scene":scene,"prefabs":resources,"nested":nested});
     serde_json::to_writer(std::fs::File::create_new(probe)?, &input)?;
     match sl_proto::Templates::load(&schema, probe) {
         Err(sl_proto::templates::TemplateError::UnknownBehaviour { object, script })

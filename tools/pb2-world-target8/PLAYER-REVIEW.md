@@ -17,7 +17,8 @@ The join expects the original private receipt directory names and checks Wave 15
 against both platforms. It preserves all 24 indices in all_slots. known_slots is
 only a gameplay projection. Never use that projection as a spawn order. The
 diagnostic checks the unchanged Rust encoder, then exercises the real Templates
-loader using all eight scene envelopes and all Player slots. Its expected result
+loader with eight scene envelopes, 167 resource roots and 404 nested entries.
+The separate all-owner check adds Player with all 24 original slots. Its expected result
 is an UnknownBehaviour error at slot 7. A successful diagnostic does not establish
 a successful server launch.
 
