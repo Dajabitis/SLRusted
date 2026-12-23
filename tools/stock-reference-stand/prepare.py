@@ -94,7 +94,7 @@ def prepare(source,profile,manifest,port,min_free):
     for name in ("config_sharing","config_remoteadmin","config_gameplay"):
         check(f"ConfigTemplates/{name}.template.txt" in manifest,"Missing official config template")
     # Exclusive creation; a failed preparation is retained for diagnosis, never reused for launch.
-    profile.mkdir()
+    profile.mkdir(mode=0o700)
     with (profile/"PREPARING").open("x"):pass
     payload=profile/"payload";payload.mkdir()
     for rel in manifest:
@@ -107,7 +107,7 @@ def prepare(source,profile,manifest,port,min_free):
         (destination/(name+".txt")).write_bytes(configure(raw) if name=="config_gameplay" else raw)
     lab=cfg/"LabAPI";(lab/"plugins"/str(port)).mkdir(parents=True)
     (lab/f"LabApi-{port}.yml").write_bytes(b"dependency_paths:\n- $port\nplugin_paths:\n- $port\nload_unsupported_plugins: false\n")
-    (profile/"deps").mkdir();(profile/"output").mkdir()
+    (profile/"deps").mkdir();(profile/"inputs").mkdir();(profile/"output").mkdir()
     (profile/"PREPARING").unlink()
 
 def main():
