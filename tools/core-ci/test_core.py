@@ -71,20 +71,20 @@ class CoreTests(unittest.TestCase):
     def test_classify_entrypoint_and_no_runtime_claim(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            targets = core.policy(core.POLICY)
-            fixture = {k: {"list": listing([n for cl in core.CLASSES for n in v[cl]]),
-                           "ignored": listing([])} for k, v in targets.items()}
+            key = core.target_key(self.row)
+            fixture = {key: {"list": self.all, "ignored": listing([])}}
             path, result = d / "input.json", d / "out.json"
-            args = [sys.executable, "-I", "-B", HERE / "core.py", "classify", "--snapshot", path, "--out", result]
+            args = ["classify", "--snapshot", str(path), "--out", str(result)]
             path.write_text(json.dumps(fixture), encoding="utf-8")
-            self.assertEqual(subprocess.run(args, capture_output=True).returncode, 0)
+            with patch.object(core, "policy", return_value={key: self.row}):
+                self.assertEqual(core.root_main(args), 0)
             report = core.load(result)
             self.assertEqual(report["status"], "INVENTORY VERIFIED")
             self.assertEqual(report["full_parity"], "NOT RUN")
             self.assertTrue(all(v["test_execution"] == "NOT RUN" for v in report["targets"].values()))
-            fixture.pop(next(iter(fixture)))
-            path.write_text(json.dumps(fixture), encoding="utf-8")
-            self.assertNotEqual(subprocess.run(args, capture_output=True).returncode, 0)
+            # The real CLI does not accept a replacement policy or a truncated catalog.
+            self.assertNotEqual(subprocess.run([sys.executable, "-I", "-B", HERE / "core.py", *args],
+                                              capture_output=True).returncode, 0)
             self.assertEqual(core.load(result)["status"], "FAIL")
 
     def test_invalid_policy_yields_failure_receipt(self):
@@ -118,6 +118,33 @@ class CoreTests(unittest.TestCase):
                 output = Path(d) / "out.json"
                 self.assertEqual(core.root_main(["run", "--out", str(output)]), 1)
                 self.assertEqual(core.load(output)["status"], "FAIL")
+
+    def test_explicit_mixed_hold_is_not_a_fixture_class(self):
+        row = dict(self.row, hold={"declarations": core.membership(["unknown"]),
+                                  "ignored": core.membership(["unknown"])})
+        mixed = listing(["abc", "world", "child", "unknown"])
+        cls = core.classify(row, mixed, listing(["unknown"]))
+        self.assertNotIn("unknown", cls["requires_game_data"])
+        self.assertEqual(cls["unreviewed_hold"]["declarations"]["count"], 1)
+        with self.assertRaisesRegex(ValueError, "drift"):
+            core.classify(row, listing(["abc", "world", "child", "renamed"]), listing(["renamed"]))
+        with self.assertRaisesRegex(ValueError, "drift"):
+            core.classify(row, mixed, listing([]))
+
+    def test_enrollment_audit_exits_hold_without_execution(self):
+        with tempfile.TemporaryDirectory() as d:
+            row = self.row | {"source": "src/lib.rs", "hold": {
+                "declarations": core.membership(["unknown"]), "ignored": core.membership([])}}
+            key = core.target_key(row)
+            out = Path(d) / "out.json"
+            snap = Path(d) / "snapshot.json"
+            snap.write_text(json.dumps({key: {"list": listing(["abc","world","child","unknown"]),
+                                              "ignored": listing([])}}), encoding="utf-8")
+            with patch.object(core, "policy", return_value={key: row}):
+                self.assertEqual(core.root_main(["audit", "--snapshot", str(snap), "--out", str(out)]), 2)
+            result = core.load(out)
+            self.assertEqual(result["targets"][key]["test_execution"], "NOT RUN")
+            self.assertEqual(result["unreviewed_declarations"], 1)
 
     def test_graph_binds_package_kind_source_and_a_successful_cargo_end(self):
         with tempfile.TemporaryDirectory() as d:

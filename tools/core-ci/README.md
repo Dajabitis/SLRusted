@@ -2,7 +2,9 @@
 
 This is an independently runnable Windows/Linux check, not a substitute for the default workspace
 test job, the full-inventory coverage validator, or product acceptance with original PB2 data.
-The checked-in catalog makes explicit decisions for every declaration in its enrolled targets.
+The checked-in catalog gives a reviewed disposition to known cases. Mixed targets separately pin
+the count and SHA-256 of all remaining declaration and ignored-name sets, without treating them
+as fixture-dependent. The report shows their count under HOLD.
 A new test, missing test, duplicate, new ignore, unknown listing line or ambiguous Cargo target
 fails instead of being silently skipped. A new workspace target is not implicitly admitted to
 this bounded tier. Workspace-wide unclassified cases stay unverified in the separate inventory.
@@ -27,3 +29,12 @@ and both platforms; update the catalog in the same reviewed change and retain ne
 FullParity is always NOT RUN by this command. A separate local acceptance run needs the matching
 complete PB2 dataset and positive runtime/client scenarios. Missing input and a failing product
 assertion must remain distinguishable. Do not copy fixture manifests to production to satisfy CI.
+
+For sl-game/slrusted only reviewed ordinary case names may execute. The stored SHA is over
+UTF-8 names in sorted order joined by LF without a trailing newline. Both Windows and Linux
+unfiltered physical listings agreed on the baseline. Unchanged held names remain explicitly
+unclassified; a new name, removal, rename or ignore change fails admission. Use
+`audit --snapshot <full-enrolled-snapshot> --out <report>` for the *classification* gate: it exits
+2/HOLD if any enrolled declaration lacks source-backed classification. The ordinary execution
+gate may pass only its explicitly named Core subset and never reports FullParity. The scope of
+this audit is the enrolled native harnesses, not all workspace declarations or doctests.

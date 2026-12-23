@@ -11,7 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 POLICY = Path(__file__).with_name("catalog.json")
-CLASSES = ("core", "requires_game_data", "helper_only")
+CLASSES = ("core", "requires_game_data", "requires_scoped_fixture", "helper_only")
 IDENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_:]*\Z")
 
 
@@ -42,11 +42,15 @@ def policy(path):
     targets = {}
     for row in obj["targets"]:
         key = target_key(row)
-        require(key not in targets and row["kind"] in {"lib", "test"}, f"bad target {key}")
+        require(key not in targets and row["kind"] in {"lib", "bin", "test"}, f"bad target {key}")
         require(bool(row["review"].strip()) and bool(row["core"]), f"unreviewed or empty {key}")
-        names = [name for kind in CLASSES for name in row[kind]]
+        names = [name for kind in CLASSES for name in row.get(kind, [])]
         require(len(names) == len(set(names)) and all(IDENT.fullmatch(n) for n in names),
                 f"overlap, duplicate or invalid test selector in {key}")
+        reviewed_ignored = row.get("ignored", [])
+        require(len(reviewed_ignored) == len(set(reviewed_ignored)) and
+                set(reviewed_ignored) <= set(row.get("requires_scoped_fixture", []) + row["requires_game_data"]),
+                f"{key}: ignored can only be an explicitly reviewed fixture case")
         targets[key] = row
     return targets
 
@@ -67,13 +71,28 @@ def declarations(output):
     return set(names)
 
 
+def membership(names):
+    ordered = sorted(names)
+    return {"count": len(ordered), "sha256": hashlib.sha256("\n".join(ordered).encode()).hexdigest()}
+
+
 def classify(row, listing, ignored):
     found, ignored_names = declarations(listing), declarations(ignored)
-    expected = {name for kind in CLASSES for name in row[kind]}
+    classes = {kind: sorted(row.get(kind, [])) for kind in CLASSES}
+    expected = {name for names in classes.values() for name in names}
     key = target_key(row)
-    require(found == expected, f"{key}: unreviewed={sorted(found-expected)}, missing={sorted(expected-found)}")
-    require(not ignored_names, f"{key}: unreviewed ignored declarations: {sorted(ignored_names)}")
-    return {kind: sorted(row[kind]) for kind in CLASSES}
+    require(expected <= found and ignored_names <= found, f"{key}: missing={sorted(expected-found)}")
+    if row.get("hold") is None:
+        require(found == expected, f"{key}: unreviewed={sorted(found-expected)}")
+    else:
+        # Captured, but not classified. Pin both memberships; never guess from test names.
+        held = found - expected
+        held_ignored = held & ignored_names
+        require(membership(held) == row["hold"]["declarations"] and
+                membership(held_ignored) == row["hold"]["ignored"], f"{key}: unreviewed inventory drift")
+        classes["unreviewed_hold"] = {"declarations": membership(held), "ignored": membership(held_ignored)}
+    require(ignored_names & expected == set(row.get("ignored", [])), f"{key}: ignored disposition drift")
+    return classes
 
 
 def verify_run(output, errors, expected):
@@ -112,6 +131,8 @@ def cargo_graph(targets, env, root):
         args += ["-p", pkg]
     if any(t["kind"] == ["lib"] for _, t in selected.values()):
         args.append("--lib")
+    for binary in sorted(t["name"] for _, t in selected.values() if t["kind"] == ["bin"]):
+        args += ["--bin", binary]
     for test in sorted(t["name"] for _, t in selected.values() if t["kind"] == ["test"]):
         args += ["--test", test]
     built = run(args, root, env, 1800)
@@ -133,7 +154,7 @@ def cargo_graph(targets, env, root):
 
 def root_main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("mode", choices=["run", "inventory", "classify"])
+    ap.add_argument("mode", choices=["run", "inventory", "classify", "audit"])
     ap.add_argument("--out", type=Path, required=True, help="result JSON including exclusions and status")
     ap.add_argument("--snapshot", type=Path, help="read saved declarations; cannot execute tests")
     args = ap.parse_args(argv)
@@ -142,8 +163,8 @@ def root_main(argv=None):
     try:
         report["catalog_sha256"] = hashlib.sha256(POLICY.read_bytes()).hexdigest()
         targets = policy(POLICY)
-        require((args.mode == "classify") == (args.snapshot is not None),
-                "--snapshot required only for classify")
+        require(args.mode != "classify" or args.snapshot is not None, "classify requires --snapshot")
+        require(args.mode in {"classify", "audit"} or args.snapshot is None, "--snapshot is read-only")
         if args.snapshot:
             snapshot = load(args.snapshot)
             require(set(snapshot) == set(targets), "snapshot has unknown/missing target")
@@ -164,6 +185,10 @@ def root_main(argv=None):
                     ignored = run([exe, "--list", "--ignored"], cwd, env, 60).stdout
                 classes = classify(row, normal, ignored)
                 report["targets"][key] = {"classes": classes, "test_execution": "NOT RUN"}
+            held = sum(r["classes"].get("unreviewed_hold", {}).get("declarations", {}).get("count", 0)
+                       for r in report["targets"].values())
+            report["unreviewed_declarations"] = held
+            report["enrolled_classification"] = "HOLD" if held else "COMPLETE"
             # Admission is atomic across targets: do not run early targets before drift checks finish.
             if args.mode == "run":
                 for key, row in sorted(targets.items()):
@@ -177,6 +202,9 @@ def root_main(argv=None):
                     result.update(test_execution="PASS", passed=len(selectors),
                                   executable_sha256=hashlib.sha256(exe.read_bytes()).hexdigest())
         report["status"] = "CORE PASS" if args.mode == "run" else "INVENTORY VERIFIED"
+        if args.mode == "audit" and held:
+            report["status"] = "HOLD"
+            report["reason"] = "enrolled test declarations lack source-backed classification"
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as err:
         report["status"] = "FAIL"
         report["error"] = str(err)
@@ -187,7 +215,7 @@ def root_main(argv=None):
     if report["status"] == "FAIL":
         print(report["error"], file=sys.stderr)
         return 1
-    return 0
+    return 2 if report["status"] == "HOLD" else 0
 
 
 if __name__ == "__main__":
