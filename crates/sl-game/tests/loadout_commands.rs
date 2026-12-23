@@ -4,6 +4,7 @@
 //! `forcerole` must apply `AssignInventory` and `UseSpawnpoint` independently. Needs the
 //! extracted data.
 
+mod fixture_guard;
 #[path = "loadout_commands/sticky_commands.rs"]
 mod sticky_commands;
 
@@ -65,14 +66,9 @@ fn fixture_at(start_round: bool, root: &Path) -> Option<Fixture> {
         "world/items.json",
     ];
     let paths: Vec<_> = names.iter().map(|n| root.join(n)).collect();
-    if paths.iter().any(|p| !p.exists()) {
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
         // Strict mode must fail, never silently pass the whole file.
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "required extracted data missing under SLRUSTED_STRICT_FIXTURES=1"
-        );
-        eprintln!("skipped: extracted data missing");
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
