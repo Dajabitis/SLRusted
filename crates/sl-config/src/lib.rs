@@ -41,7 +41,7 @@ seed = 0
 # Facility generation: "vanilla" (default) builds the seeded facility. "disabled" sends the
 # SeedSynchronizer generation-disabled seed (-1) and builds no vanilla facility; the world is
 # then supplied by plugins and world/custom-spawnpoints.json (required in the data folder).
-# Note: a negative seed alone still means "random" вЂ” disabling is this separate setting.
+# Note: a negative seed alone still means "random" — disabling is this separate setting.
 generation = "vanilla"
 
 [lobby]
@@ -540,7 +540,7 @@ pub struct RuntimeSettings {
     /// Inclusive total entity-state payload sizes eligible for worker packing. Zero max disables it.
     pub packing_min_bytes: usize,
     pub packing_max_bytes: usize,
-    /// Minimum recipient Г— target pairs for worker movement packet encoding. Zero disables it.
+    /// Minimum recipient × target pairs for worker movement packet encoding. Zero disables it.
     pub positions_min_entries: usize,
     /// Minimum players for worker locomotion classification. Zero disables it.
     pub hitboxes_min_players: usize,

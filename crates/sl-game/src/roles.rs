@@ -131,7 +131,7 @@ pub fn role_display_name(r: i8) -> &'static str {
 
 /// `CassieScpTerminationAnnouncement.ConvertSCP`: splits `PlayerRoleBase.RoleName` on '-' and
 /// takes its second part, then spaces every character for TTS. The translations are not
-/// extracted, so the SCP number comes from the `RoleTypeId` name (`Scp173` в†’ `SCP-173`).
+/// extracted, so the SCP number comes from the `RoleTypeId` name (`Scp173` → `SCP-173`).
 /// Zombies use `SCP-049-2`, which the native split shortens to `049`.
 pub fn cassie_scp_number(r: i8) -> (&'static str, &'static str) {
     match r {
