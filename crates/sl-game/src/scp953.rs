@@ -463,6 +463,8 @@ impl Scp953Params {
 /// What the session does for SCP-953.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    /// StandardSubroutine.ServerSendRpcToView
+    ViewRpc { index: u8, payload: Vec<u8> },
     Rpc {
         index: u8,
         payload: Vec<u8>,
@@ -569,6 +571,7 @@ pub struct Scp953 {
     pounce_held: bool,
     pounce_held_time: f32,
     pounce_requested: bool,
+    pounce_airborne: bool,
     pounce_recovery: AbilityCooldown,
     pub pounce_pitch: f32,
     /// Previous position for the motor overlap detection (session-maintained).
@@ -624,6 +627,7 @@ impl Scp953 {
             pounce_held: false,
             pounce_held_time: 0.0,
             pounce_requested: false,
+            pounce_airborne: false,
             pounce_recovery: AbilityCooldown::default(),
             pounce_pitch: 0.0,
             pounce_prev_pos: [0.0, 0.0, 0.0],
@@ -911,7 +915,10 @@ impl Scp953 {
         let mut w = NetworkWriter::new();
         w.write_u8(error);
         self.disguise_cooldown.write(&mut w);
-        self.rpc(p.polymorphic, w.into_bytes(), Recipients::All)
+        Action::ViewRpc {
+            index: p.polymorphic,
+            payload: w.into_bytes(),
+        }
     }
 
     fn bewitch_rpc(&self, p: &Scp953Params, jumpscare_only: bool) -> Action {
@@ -1119,11 +1126,17 @@ impl Scp953 {
     pub fn try_trigger_pounce(
         &mut self,
         p: &Scp953Params,
+        vertical: &mut crate::motor::Vertical,
         pitch: f32,
         now: f64,
         out: &mut Vec<Action>,
     ) -> Option<f32> {
-        if self.pounce_trigger_ready(p, now) {
+        if vertical.grounded
+            && (vertical.wants_jump || self.pounce_requested)
+            && self.pounce_trigger_ready(p, now)
+        {
+            vertical.wants_jump = true;
+            self.pounce_airborne = false;
             self.pounce_pitch = pitch;
             self.pounce_requested = false;
             self.set_pounce_state(p, pounce_state::TRIGGERED, out);
@@ -1483,6 +1496,15 @@ impl Scp953 {
                 }
             }
         }
+        // The launch frame may still report ground contact. Only a return
+        // from flight without a hit counts as a miss.
+        if self.is_pouncing() {
+            if !me.grounded {
+                self.pounce_airborne = true;
+            } else if self.pounce_airborne {
+                self.set_pounce_state(p, pounce_state::LAND_MISS, out);
+            }
+        }
         // Pounce key time and state machine.
         if self.pounce_held {
             self.pounce_held_time += dt;
@@ -1507,7 +1529,7 @@ impl Scp953 {
             }
             _ => {}
         }
-        if !self.pounce_trigger_ready(p, now) {
+        if !me.grounded || !self.pounce_trigger_ready(p, now) {
             self.pounce_requested = false;
         }
         // Bewitch hold activation.
@@ -1809,6 +1831,7 @@ impl Scp953 {
         }
         // `Scp953PolymorphicAbility.OnDisguiseChanged`: the disguise cooldown.
         self.disguise_cooldown.trigger(p.disguise_cooldown, now);
+        out.push(self.polymorphic_rpc(p, disguise_error::NONE));
     }
 
     /// `Scp953EssenceController.OnDamaged`.
@@ -1899,10 +1922,6 @@ impl Scp953 {
             limit = limit.min(p.bewitch_speed_limit);
         }
         (mul, limit)
-    }
-
-    pub fn pounce_requested_flag(&self) -> bool {
-        self.pounce_requested
     }
 
     pub fn pounce_held_time_value(&self) -> f32 {
@@ -2075,6 +2094,32 @@ mod tests {
             round_start_disguised_damage_scale: 0.5,
             unit_named_roles: vec![4, 11, 12, 13, 18, 19, 20],
         }
+    }
+
+    #[test]
+    fn pb2_shoot_launches_once_and_landing_starts_recovery() {
+        let p = params();
+        let mut s = Scp953::spawn(0.0, p.reveal_index);
+        let mut out = Vec::new();
+        let mut v = crate::motor::Vertical::default();
+        s.pounce_held = true;
+        s.update(&p, &ctx(3.0), &me(), &[], 0.0, p.pounce_charge_duration, &mut out);
+        s.pounce_requested = true;
+        assert_eq!(s.try_trigger_pounce(&p, &mut v, 0.0, 3.0, &mut out), None);
+        v.grounded = true;
+        assert_eq!(s.try_trigger_pounce(&p, &mut v, 0.0, 3.0, &mut out), Some(4.5));
+        assert!(v.wants_jump);
+        assert_eq!(s.try_trigger_pounce(&p, &mut v, 0.0, 3.0, &mut out), None);
+        s.pounce_held = false;
+        s.update(&p, &ctx(3.1), &me(), &[], 0.0, 0.1, &mut out);
+        assert!(s.is_pouncing());
+        let mut actor = me();
+        actor.grounded = false;
+        s.update(&p, &ctx(3.2), &actor, &[], 0.0, 0.1, &mut out);
+        s.update(&p, &ctx(3.3), &me(), &[], 0.0, 0.1, &mut out);
+        assert_eq!(s.pounce_state, pounce_state::NONE);
+        assert!(!s.pounce_recovery.is_ready(3.4));
+        assert!(s.pounce_recovery.is_ready(4.2));
     }
 
     fn me() -> Me {

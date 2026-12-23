@@ -1287,12 +1287,7 @@ impl Session {
         // `Scp953Motor.UpdateGrounded`: jump input (or the shoot request) at full
         // charge triggers the pounce; jump is suppressed while charging.
         let mut scp953_jump = None;
-        let mut scp953_speed_gate = false;
         if role == crate::roles::role::SCP_953 {
-            let wants_grounded_jump = self
-                .motors
-                .get(&conn)
-                .is_some_and(|motor| motor.vertical.grounded && motor.vertical.wants_jump);
             let role_state = self.roles.get(&conn).copied();
             let camera = role_state.map(|r| self.camera(conn, &r));
             if let (Some(p), Some(state), Some(camera)) = (
@@ -1301,20 +1296,15 @@ impl Session {
                 camera,
             ) {
                 let mut actions = Vec::new();
-                let trigger = (wants_grounded_jump || state.pounce_requested_flag())
-                    && state.pounce_trigger_ready(p, now);
-                if trigger {
-                    if let Some(speed) =
-                        state.try_trigger_pounce(p, camera.pitch, now, &mut actions)
-                    {
-                        scp953_jump = Some(speed);
-                    }
-                } else if state.pounce_state == crate::scp953::pounce_state::CHARGING
+                scp953_jump = self.motors.get_mut(&conn).and_then(|motor| {
+                    state.try_trigger_pounce(p, &mut motor.vertical, camera.pitch, now, &mut actions)
+                });
+                if scp953_jump.is_none()
+                    && state.pounce_state == crate::scp953::pounce_state::CHARGING
                     && state.pounce_held_time_value() > 0.0
                 {
                     scp953_jump = Some(0.0);
                 }
-                scp953_speed_gate = state.is_pouncing();
                 for a in actions {
                     if let crate::scp953::Action::Rpc { index, payload, to } = a {
                         self.send_subroutine(conn, index, payload, &to, players, server, now);
@@ -1551,7 +1541,6 @@ impl Session {
         } else {
             f32::MAX
         };
-        let _ = scp953_speed_gate;
         let max_horiz_speed = if lock_grace || strangle_locked {
             0.0
         } else {

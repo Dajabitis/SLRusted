@@ -413,7 +413,7 @@ fn pb1_scp953_outline_and_disguise_follow_roles_for_peers_and_late_join() {
 
 #[test]
 fn spawn_disguised_slash_gated_until_reveal() {
-    let Some(mut f) = require(fixture()) else {
+    let Some(mut f) = require(fixture_inner(true, true, false)) else {
         return;
     };
     place(&mut f.session, 1, 0.0, 0);
@@ -438,6 +438,18 @@ fn spawn_disguised_slash_gated_until_reveal() {
     assert!(f.essence_synced(1.6), "essence stat sync expected");
     // Fund essence via disguised damage, then reveal.
     let t = f.reveal(2.0);
+    let mut recipients = Vec::new();
+    for (to, packet) in f.messages(t) {
+        let (kind, body) = unpack(&packet).unwrap();
+        if kind == message_id(sl_game::subroutines::SUBROUTINE_MESSAGE) {
+            let rpc = SubroutineMessage::read(&mut NetworkReader::new(body)).unwrap();
+            if rpc.role == role::SCP_953 && rpc.index == f.params.polymorphic {
+                assert_eq!(rpc.payload[0], sl_game::scp953::disguise_error::NONE);
+                recipients.push(to);
+            }
+        }
+    }
+    assert_eq!(recipients, [1], "the victim is not spectating the fox");
     // Revealed slash lands for BaseDamage (30) on an unarmored Class-D.
     let before = f.session.health(2).unwrap().health;
     f.command(

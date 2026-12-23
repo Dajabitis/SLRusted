@@ -479,6 +479,26 @@ impl Session {
                 self.send_subroutine(owner, index, payload, &to, players, server, now);
                 Vec::new()
             }
+            Action::ViewRpc { index, payload } => {
+                if let Some(handle) = players.get(owner) {
+                    let viewers = self
+                        .order
+                        .iter()
+                        .copied()
+                        .filter(|&c| c == owner || self.spectating.is_spectating(c, handle.net_id))
+                        .collect();
+                    self.send_subroutine(
+                        owner,
+                        index,
+                        payload,
+                        &Recipients::Only(viewers),
+                        players,
+                        server,
+                        now,
+                    );
+                }
+                Vec::new()
+            }
             Action::DisguiseRpc { index, payload } => {
                 // The native OnDisguiseChanged swaps the controller and calls
                 // OnModelApplied before the disguise RPC is enqueued.
