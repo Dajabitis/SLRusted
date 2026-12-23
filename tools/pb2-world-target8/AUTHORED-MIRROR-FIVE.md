@@ -61,3 +61,12 @@ An asset group is not proof of registration.
 This inventory preserves native order for level2 and resources, including local
 MonoScript references. Null references stay null and blank names remain unresolved.
 It makes no assertion about behaviour inheritance or live activation.
+
+    python -I -B scene_values.py REFERENCE catalog02.json scene-resources01.json WINDOWS_WAVE8_JSON scene08.json
+    python -I -B test_scene_values.py scene08.json
+
+The scene join uses seven observed behaviours. RespawnManager has one identity and
+UnitNamingHud derives directly from UnityEngine.MonoBehaviour. AlphaWarheadController
+has a trailing managed reference registry that the reader cannot resolve. Only the
+preceding fields are read and registry_excluded is set. Other selected components
+require exact byte consumption. No runtime callbacks or operator configuration run.

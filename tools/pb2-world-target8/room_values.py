@@ -23,11 +23,7 @@ def declared(types, name):
     return fields
 
 
-def export(ref, prior, contracts):
-    data = json.loads(e.pinned(prior, SYNC))
-    contract = json.loads(e.pinned(contracts, CONTRACT))
-    types = {x["name"]: x for x in contract["contracts"]["behaviours"]}
-    source, _, version, _, _ = e._open(ref)
+def generator(ref, version):
     gen = sync.TypeTreeGenerator(version)
     inventory = json.loads(e.pinned(ref / 'inventory.json', e.INVENTORY))
     pins = {f["path"]: f["sha256"].lower() for f in inventory["files"]}
@@ -36,6 +32,15 @@ def export(ref, prior, contracts):
                 "UnityEngine.ParticleSystemModule.dll", "UnityEngine.UI.dll", "Unity.TextMeshPro.dll", "UnityEngine.UIModule.dll", "Northwood.SCPSL.dll"):
         path = "SCPSL_Data/Managed/" + dll
         gen.load_dll(e.pinned(ref / path, pins[path]))
+    return gen
+
+
+def export(ref, prior, contracts):
+    data = json.loads(e.pinned(prior, SYNC))
+    contract = json.loads(e.pinned(contracts, CONTRACT))
+    types = {x["name"]: x for x in contract["contracts"]["behaviours"]}
+    source, _, version, _, _ = e._open(ref)
+    gen = generator(ref, version)
     cache = {}
     values = {}
     for row in data["rows"]:
