@@ -34,6 +34,7 @@ internal static partial class OrdinaryContracts
     // declared parents. These are type memberships, not proof of complete attached components.
     static readonly Dictionary<string,string> Bases = new(StringComparer.Ordinal)
     {
+        ["SqueakSpawner"]=Network,
         [Toy+"Scp079CameraToy"]=ToyBase, [Toy+"LightSourceToy"]=ToyBase, [Toy+"ShootingTarget"]=ToyBase,
         ["Hazards.TantrumEnvironmentalHazard"]="Hazards.TemporaryHazard",
         ["PlayerRoles.PlayableScps.Scp939.Scp939AmnesticCloudInstance"]="Hazards.TemporaryHazard",
@@ -92,6 +93,7 @@ internal static partial class OrdinaryContracts
     };
     static readonly HashSet<string> Rpcs = new(StringComparer.Ordinal)
     {
+        "System.Void SqueakSpawner::TargetHitMouse(Mirror.NetworkConnection)",
         TargetData, "System.Void AdminToys.ShootingTarget::RpcSendInfo(System.Int32,System.Int32)",
         "System.Void Hazards.TantrumEnvironmentalHazard::RpcDespawn(System.Boolean)",
         "System.Void PlayerRoles.PlayableScps.Scp939.Scp939AmnesticCloudInstance::RpcPlayCreateSound()",

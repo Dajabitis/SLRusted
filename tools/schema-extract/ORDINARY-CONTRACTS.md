@@ -2,7 +2,7 @@
 
 Run the offline `tools/schema-extract` executable with
 `--ordinary-contracts <exact PB2 Dedicated Managed> <fresh directory>/ordinary-contracts.json`.
-This mode opens only the original game, Mirror and Unity core assemblies as data. It requires a matched set
+This mode opens only Northwood.SCPSL, Assembly-CSharp, Mirror and Unity core assemblies as data. It requires a matched set
 of build-27538155 Windows/Linux hashes, uses no resolver, does not execute game code, never
 starts a server and never opens a Central/authentication module. It cannot emit schema.json.
 
@@ -69,3 +69,6 @@ Wave 12 adds message_catalog, a separate index of 96 game and 16 Mirror message
 types, CLR names, IDs, field declarations and registered writers. The nine entries
 in contracts.messages have additional writer checks. A registration alone does not
 prove the payload layout. Generic definitions and protected channels are out of scope.
+
+Wave 13 adds the separately pinned Assembly-CSharp component SqueakSpawner and
+its targeted notification. A cross-platform mixture of this module is rejected.

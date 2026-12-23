@@ -36,7 +36,14 @@ internal static partial class OrdinaryContracts
         var gsha=Digest(gameBytes);var msha=Digest(mirrorBytes);var usha=Digest(unityBytes);
         var pin=Pins.SingleOrDefault(p=>p.Game==gsha && p.Mirror==msha && p.Unity==usha);
         Check(pin.Platform!=null,"unqualified or mixed stock build/platform");
-        // No resolver is used; only the three explicitly pinned in-memory snapshots are opened.
+        var legacyBytes=File.ReadAllBytes(Path.Combine(managed,"Assembly-CSharp.dll"));
+        var lsha=Digest(legacyBytes);
+        Check(lsha==(pin.Platform=="linux-x64"
+            ?"FB2EAAC5D9E63D17AEA769E0EB8DD1807F16FE505F7C76E9B446EF7ECD9A217C"
+            :"8391ED6C2908040FECF4438E8EF01030DBD168C4A24CDAFCF6DEB11AB8521356"),
+            "mixed legacy component module");
+        using var lstream=new MemoryStream(legacyBytes,false);
+        using var legacy=ModuleDefinition.ReadModule(lstream);
         using var gstream=new MemoryStream(gameBytes,false);using var mstream=new MemoryStream(mirrorBytes,false);
         using var game=ModuleDefinition.ReadModule(gstream);using var mirror=ModuleDefinition.ReadModule(mstream);
         using var ustream=new MemoryStream(unityBytes,false);using var unity=ModuleDefinition.ReadModule(ustream);
@@ -125,8 +132,8 @@ internal static partial class OrdinaryContracts
         var acceptedRpcs=new HashSet<string>(StringComparer.Ordinal);var beh=new List<BehaviourInfo>();
         foreach(var (n,b) in Bases.OrderBy(p=>p.Key,StringComparer.Ordinal))
         {
-            var t=Type(game,n);Check(t.BaseType.FullName==b,"unexpected ordinary base "+n);
-            var entry=new BehaviourInfo{Name=n,Assembly=game.Assembly.Name.Name,Base=b,IsAbstract=t.IsAbstract,
+            var t=Type(n=="SqueakSpawner"?legacy:game,n);Check(t.BaseType.FullName==b,"unexpected ordinary base "+n);
+            var entry=new BehaviourInfo{Name=n,Assembly=t.Module.Assembly.Name.Name,Base=b,IsAbstract=t.IsAbstract,
                 OverridesOnSerialize=t.Methods.Any(m=>m.IsVirtual && m.Name=="OnSerialize"), OverridesSerializeSyncVars=t.Methods.Any(m=>m.IsVirtual && m.Name=="SerializeSyncVars")};
             int off=0;for(string p=b;p!=Network;p=Bases[p])off+=Type(game,p).Fields.Count(sync);
             var collections=Collections.GetValueOrDefault(n) ?? [];
@@ -162,7 +169,7 @@ internal static partial class OrdinaryContracts
                     var sig=(string)sigIns!.Operand;
                     Check(Rpcs.Contains(sig) && acceptedRpcs.Add(sig),"unreviewed/duplicate ordinary RPC: "+sig);
                     var rpc=t.Methods.Single(m=>m.FullName==sig);
-                    bool targeted=sig==TargetData;
+                    bool targeted=sig==TargetData || n=="SqueakSpawner";
                     string kind=targeted?"TargetRpc":"ClientRpc";
                     Check(rpc.CustomAttributes.Any(a=>a.AttributeType.FullName=="Mirror."+kind+"Attribute") &&
                         (!targeted || rpc.Parameters.First().ParameterType.FullName=="Mirror.NetworkConnection") &&
@@ -176,7 +183,7 @@ internal static partial class OrdinaryContracts
               beh.Single(x=>x.Name==GeneratorBase).SyncVars.Any(v=>v.Name=="_totalActivationTime") && beh.Single(x=>x.Name==GeneratorBase).SyncVars.Any(v=>v.Name=="_syncTime")
               && acceptedRpcs.SetEquals(Rpcs),"Rust-consumed door/generator contract missing");
         var report=new { format="slrusted-ordinary-contracts-v1", complete_runtime=false, scope="ordinary-room-cohort-and-selected-messages", build_id=27538155, platform=pin.Platform,
-            inputs=new[]{new {name=game.Name,sha256=gsha,mvid=game.Mvid},new{name=mirror.Name,sha256=msha,mvid=mirror.Mvid},new{name=unity.Name,sha256=usha,mvid=unity.Mvid}},
+            inputs=new[]{new {name=legacy.Name,sha256=lsha,mvid=legacy.Mvid},new {name=game.Name,sha256=gsha,mvid=game.Mvid},new{name=mirror.Name,sha256=msha,mvid=mirror.Mvid},new{name=unity.Name,sha256=usha,mvid=unity.Mvid}},
             message_catalog=catalog, resource_writer_dispatch=dispatch, pickup_writer_evidence=pickups, scene_writer_evidence=conditional, ordinary_layouts=layouts, custom_writer_evidence=custom, contracts=new{ messages=msgs, behaviours=beh, writers=writers.ToDictionary(k=>Clr(k.Key),k=>k.Value), generated_writers=generated }};
         var json=JsonSerializer.SerializeToUtf8Bytes(report,new JsonSerializerOptions{PropertyNamingPolicy=JsonNamingPolicy.SnakeCaseLower,
             DefaultIgnoreCondition=JsonIgnoreCondition.WhenWritingNull,WriteIndented=true});

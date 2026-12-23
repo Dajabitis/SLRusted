@@ -37,7 +37,7 @@ def main():
             p = json.loads(raw)
             must(p["build_id"] == 27538155 and p["platform"] == label and p["complete_runtime"] is False, "scope")
             must(set(p["contracts"]) == {"messages", "behaviours", "writers", "generated_writers"}, "family shape")
-            must(set(i["name"] for i in p["inputs"]) == {"Northwood.SCPSL.dll", "Mirror.dll", "UnityEngine.CoreModule.dll"}, "sources")
+            must(set(i["name"] for i in p["inputs"]) == {"Assembly-CSharp.dll", "Northwood.SCPSL.dll", "Mirror.dll", "UnityEngine.CoreModule.dll"}, "sources")
             for i in p["inputs"]:
                 must(i["sha256"].lower() == hashlib.sha256((src / i["name"]).read_bytes()).hexdigest(), "input hash")
             body = p["contracts"]
@@ -54,7 +54,7 @@ def main():
                 must(all(msg[k] == by_name[msg["name"]][k] for k in ("writer", "id", "fields")), "qualified catalog join")
             msgs = {v["name"]: v for v in body["messages"]}
             beh = {v["name"]: v for v in body["behaviours"]}
-            must(len(msgs) == 9 and len(beh) == 105 and len(body["writers"]) == 54 and len(body["generated_writers"]) == 27, "cardinality")
+            must(len(msgs) == 9 and len(beh) == 106 and len(body["writers"]) == 54 and len(body["generated_writers"]) == 27, "cardinality")
             for name, message in msgs.items():
                 fields = [f["name"] for f in message["fields"]]
                 steps = body["generated_writers"].get(name, p["custom_writer_evidence"].get(name))
@@ -71,7 +71,7 @@ def main():
             must([(v["name"], v["dirty_bit"]) for v in door["sync_vars"]] == [("TargetState", 1), ("ActiveLocks", 2), ("DoorId", 4)], "door dirty bits")
             broken = beh["Interactables.Interobjects.BreakableDoor"]
             must([(v["name"], v["dirty_bit"]) for v in broken["sync_vars"]] == [("_destroyed", 8), ("_restrict106WhileLocked", 16)], "inherited SyncVar offsets")
-            must(len([r for b in beh.values() for r in b["remote_calls"]]) == 43, "registered ordinary RPCs")
+            must(len([r for b in beh.values() for r in b["remote_calls"]]) == 44, "registered ordinary RPCs")
             must(p["ordinary_layouts"]["UnityEngine.Color"] == [x + ":System.Single" for x in "rgba"], "room lighting layout")
             must(beh["RoomLightController"]["sync_vars"][1]["type"] == "UnityEngine.Color", "room lighting field")
             must(p["ordinary_layouts"]["UnityEngine.Vector2"] == ["x:System.Single", "y:System.Single"], "rotation shape")
@@ -103,6 +103,9 @@ def main():
             base = beh["InventorySystem.Items.Pickups.ItemPickupBase"]
             must(base["sync_objects"] == [{"name": "PhysicsModuleSyncData", "type": "Mirror.SyncList`1<System.Byte>"}], "pickup physics data")
             must(beh["InventorySystem.Items.Firearms.Ammo.AmmoPickup"]["sync_vars"][0]["dirty_bit"] == 2, "pickup inherited bit")
+            mouse = beh["SqueakSpawner"]
+            must(mouse["assembly"] == "Assembly-CSharp" and mouse["sync_vars"][0]["name"] == "syncSpawn", "legacy room behaviour")
+            must(mouse["remote_calls"][0]["kind"] == "TargetRpc", "mouse RPC routing")
             dispatch = p["resource_writer_dispatch"]
             must(len(dispatch["PlayerRoles.Ragdolls.RagdollData"]) == 9, "ragdoll dispatch")
             must({r["kind"] for r in beh["AdminToys.ShootingTarget"]["remote_calls"]} == {"TargetRpc", "ClientRpc"}, "shooting target routing")
@@ -121,6 +124,10 @@ def main():
         out = mixed / "ordinary-contracts.json"
         invoke(mixed, out, 1)
         must(not out.exists(), "accepted mixed stock inputs")
+        (mixed / "Mirror.dll").write_bytes((o.linux_managed / "Mirror.dll").read_bytes())
+        (mixed / "Assembly-CSharp.dll").write_bytes((o.windows_managed / "Assembly-CSharp.dll").read_bytes())
+        invoke(mixed, out, 1)
+        must(not out.exists(), "accepted mixed legacy assembly")
     print(json.dumps({"result": "PASS", "cases": records}, indent=2))
 
 
