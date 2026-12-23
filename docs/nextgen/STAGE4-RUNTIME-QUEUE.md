@@ -127,7 +127,7 @@ Execute serially:
 4. S4-02 Linux real-owner tests.
 5. Q-05 Windows native ON witness.
 6. Q-05 Linux native ON witness.
-7. S4-04 Windows Q-DX-07 host witness (currently blocked on pwsh 7).
+7. S4-04 Windows Q-DX-07 host witness under Windows PowerShell 5.1.
 8. S4-04 Linux DX gate.
 
 The Q-05 run is single-plugin evidence for S4-01 and S4-03. It does not replace
@@ -432,25 +432,34 @@ not Stage 4 evidence.
 This gate exercises the DX generated-plugin host witness and Linux DX gates. It
 does not prove NextGen registration, two-owner dispatch, or the native bridge.
 Run only after the lock is released and S4-01..S4-03 evidence is recorded. The
-Windows run is currently blocked on PowerShell 7.
+Windows run uses Windows PowerShell 5.1; PowerShell 7 is optional.
 
 ### Windows
+
+The DX script commit `fb769693` has `#requires -Version 5.1`. Use Windows
+PowerShell 5.1 as the primary path:
 
 ```powershell
 $stage4 = 'D:\SLRusted-Coordination\Night-Coordination\Evidence\SDK\stage4'
 Set-Location 'D:\SLRusted-Coordination\SLForge-DX'
 New-Item -ItemType Directory -Force "$stage4\s4-04\windows" | Out-Null
+git rev-parse HEAD | Tee-Object "$stage4\s4-04\windows\dx-head.txt"
+$PSVersionTable.PSVersion.ToString() | Tee-Object "$stage4\s4-04\windows\powershell-version.txt"
 $work = "$stage4\s4-04\windows\qdx07-work-1"
 if (Test-Path $work) { throw "DX work directory already exists: $work" }
-pwsh -NoProfile -File slforge\tests\GeneratedPluginHostWitness\run-sample.ps1 `
+powershell.exe -NoProfile -ExecutionPolicy Bypass `
+  -File slforge\tests\GeneratedPluginHostWitness\run-sample.ps1 `
   -WorkDirectory $work 2>&1 |
   Tee-Object "$stage4\s4-04\windows\qdx07-run.log"
 if ($LASTEXITCODE -ne 0) { throw 'Q-DX-07 Windows host witness failed' }
 ```
 
-The script generates a fresh hello-world plugin, builds it Release, extracts and
-pins the package, builds the host witness, and runs it. It never starts a
-game or server. Success requires exit 0 and the
+`powershell.exe` resolves to the installed Windows PowerShell 5.1. If
+PowerShell 7 is later installed, `pwsh -NoProfile -File ...` may be used as an
+optional alternative, but it is not required for S4-04 and must not be used to
+replace a required 5.1 run. The script generates a fresh hello-world plugin,
+builds it Release, extracts and pins the package, builds the host witness, and
+runs it. It never starts a game or server. Success requires exit 0 and the
 `QDX07_HOST_WITNESS_OK` marker in the raw output. It does not cover NextGen.
 
 ### Linux
@@ -483,9 +492,11 @@ historical references only; record the current output.
 
 These are predictions for the first runtime attempt, not findings:
 
-- **Windows S4-04:** `run-sample.ps1` cannot start under PowerShell 5.1 because
-  of `#requires -Version 7.0`. Blocked until `pwsh` 7 is installed. Do not
-  patch the DX script during this queue.
+- **Windows S4-04 PowerShell failure:** the current DX script requires only
+  PowerShell 5.1. If a version-gate error appears, check that you are running
+  the `fb769693`-or-newer script and record its HEAD; do not patch the DX script
+  during this queue. Do not install PowerShell 7 as a workaround without Lead
+  approval; it is optional.
 - **Rust/cargo not found:** add
   `$env:USERPROFILE\.cargo\bin` (Windows) or `/root/.cargo/bin` (Ubuntu) to
   `PATH`; cargo exists in both.
