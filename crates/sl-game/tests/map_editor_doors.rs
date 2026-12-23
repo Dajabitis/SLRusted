@@ -226,7 +226,7 @@ fn a_door_follows_its_settings_and_its_place() {
         game.session.map_editor().modify(ME, &[key, value]).unwrap();
     }
     game.run(3.0);
-    let door = game.net_id();
+    let mut door = game.net_id();
     assert_eq!(game.blocked([0.0; 3], 1.2), None, "made open");
     let near = [0.0, 1.0, 1.0];
     assert_eq!(game.interact(door, near, 0), Interaction::Denied(door));
@@ -234,7 +234,7 @@ fn a_door_follows_its_settings_and_its_place() {
     game.run(3.0);
     assert_eq!(game.blocked([0.0; 3], 1.2), Some(door));
 
-    // Moved: the same object, built anew by the client, solid only at its new place.
+    // Moved: built anew by the client under a new net id, solid only at its new place.
     game.session
         .map_editor()
         .transform(
@@ -248,7 +248,9 @@ fn a_door_follows_its_settings_and_its_place() {
         let message = message_id(&format!("Mirror.{name}"));
         assert_eq!(got.iter().filter(|m| **m == message).count(), 1, "{name}");
     }
-    assert_eq!(game.net_id(), door);
+    let old = std::mem::replace(&mut door, game.net_id());
+    assert_ne!(old, door);
+    assert!(game.world.get(old).is_none());
     assert_eq!(game.blocked([0.0; 3], 1.2), None);
     assert_eq!(game.blocked([20.0, 0.0, 0.0], 1.2), Some(door));
     assert_eq!(
@@ -271,7 +273,7 @@ fn a_door_follows_its_settings_and_its_place() {
         )
         .unwrap();
     game.run(3.0);
-    assert_eq!(game.blocked([20.0, 0.0, 0.0], 4.0), Some(door));
+    assert_eq!(game.blocked([20.0, 0.0, 0.0], 4.0), Some(game.net_id()));
 
     game.session
         .map_editor()
@@ -300,4 +302,62 @@ fn door_anchors_are_numbered_like_the_clients_number_them() {
         "the last door is built anew, which makes clients count again"
     );
     assert_eq!(anchors(&game)[1..], [33, 34]);
+}
+
+/// A client that gets `ObjectDestroy` and `Spawn` for one net id in the same frame keeps the old
+/// copy for good, so an object that is dragged must have a new one at every step.
+#[test]
+fn a_dragged_generator_leaves_nothing_behind() {
+    let Some(mut game) = game() else { return };
+    let surface = game.session.editor_point([0.0; 3]);
+    let editor = game.session.map_editor();
+    let (id, _) = editor.create(Some(ME), "Generator", &surface).unwrap();
+    editor.modify(ME, &["isunlocked", "true"]).unwrap();
+    game.run(2.0 * DT);
+    let ids = |game: &mut Game| -> Vec<u32> {
+        let world: Vec<u32> = game.world.objects().map(|(id, _)| id).collect();
+        let editor = game.session.map_editor();
+        let owned = |net_id: &u32| editor.owner_of(*net_id) == Some(id.as_str());
+        world.into_iter().filter(owned).collect()
+    };
+    let mut seen = ids(&mut game);
+    assert_eq!(seen.len(), 1);
+    let first = seen[0];
+    let count = game.world.objects().count();
+    for step in 0..60 {
+        let to = [step as f32 * 0.1 + 0.1, 0.0, 0.0];
+        let part = sl_map_editor::TransformPart::Position;
+        game.session
+            .map_editor()
+            .transform(ME, part, Some((to, false)))
+            .unwrap();
+        game.run(DT);
+        let now = ids(&mut game);
+        assert_eq!(now.len(), 1, "one copy, known to the editor");
+        assert_eq!(game.world.objects().count(), count);
+        if seen.last() != now.first() {
+            assert!(!seen.contains(&now[0]), "a net id is used once");
+            seen.push(now[0]);
+        }
+    }
+    assert!((9..=12).contains(&seen.len()), "{seen:?}");
+    game.run(0.2);
+    let last = ids(&mut game)[0];
+    assert!((game.world.get(last).unwrap().position[0] - 6.0).abs() < 1e-3);
+    let (_, unlocked, _) = game.session.generators().state_flags(last);
+    assert!(unlocked, "it keeps its state");
+    assert!(!game.session.generators().handles(first));
+    let physics = game.session.physics().unwrap();
+    for gone in &seen {
+        assert_eq!(physics.body_pose(*gone).is_some(), *gone == last);
+    }
+
+    // Deleted while a step is still due.
+    let part = sl_map_editor::TransformPart::Position;
+    let editor = game.session.map_editor();
+    editor.transform(ME, part, Some(([9.0; 3], false))).unwrap();
+    game.run(DT);
+    game.session.map_editor().delete(Some(ME), &id).unwrap();
+    game.run(0.3);
+    assert_eq!(game.world.objects().count(), count - 1);
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Dragged map objects leave no copies · unpublished, 2026-12-23
+
+- Moving a door, generator, tesla gate, locker or workstation no longer leaves copies on the client. It was built anew under its old net id, which the client then forgot; now it gets a new one at each step, as in ProjectMER.
+
 ## SCP-953 grapple as in the current game · unpublished, 2026-12-23
 
 - The game no longer simulates a grappled victim's body, so the server's copy of that physics and its missing data file are gone, and with them the warning at start.

@@ -3398,6 +3398,10 @@ impl Session {
         Ok((net_id, serial))
     }
 
+    pub fn generators(&self) -> &crate::generators::Generators {
+        &self.generators
+    }
+
     pub fn lockers(&self) -> &Lockers {
         &self.lockers
     }

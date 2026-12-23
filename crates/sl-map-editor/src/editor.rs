@@ -642,6 +642,14 @@ impl MapEditor {
             && self.messages.is_empty()
     }
 
+    /// An object was spawned again under another net id.
+    pub fn renumbered(&mut self, old: u32, new: u32) {
+        let mut live = self.maps.values_mut().flat_map(|map| &mut map.live);
+        live.any(|live| live.body.renumber(old, new) || live.marks.renumber(old, new));
+        // One that was deleted meanwhile is only in the queue.
+        self.spawner.renumber(old, new);
+    }
+
     /// Records the outcome of every placement of `work`, in order. Returns console messages.
     pub fn finish(&mut self, work: Work, results: Vec<Spawned>) -> Vec<String> {
         for ((job, _), result) in work.jobs.into_iter().zip(results) {

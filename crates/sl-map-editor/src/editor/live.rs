@@ -58,6 +58,11 @@ impl Group {
     pub fn has(&self, toy: u32) -> bool {
         self.toys.iter().any(|(_, id)| *id == toy)
     }
+
+    pub fn renumber(&mut self, old: u32, new: u32) -> bool {
+        let toy = self.toys.iter_mut().find(|(_, id)| *id == old);
+        toy.map(|(_, id)| *id = new).is_some()
+    }
 }
 
 /// A map object in the world.
@@ -183,6 +188,18 @@ impl Spawner {
     pub fn retire(&mut self, map: &str, mut live: Live) {
         self.clear(map, &live.id, Part::Body, &mut live.body);
         self.clear(map, &live.id, Part::Marks, &mut live.marks);
+    }
+
+    /// What is still queued for an object goes to its new net id.
+    pub fn renumber(&mut self, old: u32, new: u32) {
+        if let Some(pose) = self.moves.remove(&old) {
+            self.moves.insert(new, pose);
+        }
+        self.move_order
+            .iter_mut()
+            .chain(&mut self.remove_toys)
+            .filter(|id| **id == old)
+            .for_each(|id| *id = new);
     }
 
     pub fn is_idle(&self) -> bool {

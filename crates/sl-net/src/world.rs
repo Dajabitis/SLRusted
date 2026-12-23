@@ -972,9 +972,11 @@ impl World {
 
     /// `NetworkServer.Destroy`: observers get `ObjectDestroyMessage`.
     pub fn destroy(&mut self, server: &mut MirrorServer, net_id: u32, now: f64) {
-        let Some(object) = self.objects.remove(&net_id) else {
-            return;
-        };
+        self.take(server, net_id, now);
+    }
+
+    fn take(&mut self, server: &mut MirrorServer, net_id: u32, now: f64) -> Option<NetObject> {
+        let mut object = self.objects.remove(&net_id)?;
         self.lifecycle_epoch = self.lifecycle_epoch.wrapping_add(1);
         // An in-flight send tick must not emit a state for an object that no longer exists.
         // Invalidating the slot drops the cached bytes without shifting other slots, so no later
@@ -993,11 +995,12 @@ impl World {
             let writer = &mut self.control_writer;
             writer.clear();
             Message::ObjectDestroy { net_id }.encode_into(writer);
-            for conn in object.observers {
+            for conn in std::mem::take(&mut object.observers) {
                 server.send_packed(conn, writer.as_bytes(), RELIABLE, now);
             }
         }
         self.players.retain(|_, id| *id != net_id);
+        Some(object)
     }
 
     /// `NetworkConnectionToClient.RemoveFromObserving` and `AddToObserving`: keeps an object from
@@ -1023,21 +1026,15 @@ impl World {
         }
     }
 
-    /// `NetworkServer.UnSpawn` and `Spawn` of the same object: its observers build it anew.
-    pub fn respawn(&mut self, server: &mut MirrorServer, net_id: u32, now: f64) {
-        let Some(object) = self.objects.get_mut(&net_id) else {
-            return;
-        };
-        let observers = std::mem::take(&mut object.observers);
-        for &conn in &observers {
-            let writer = &mut self.control_writer;
-            writer.clear();
-            Message::ObjectDestroy { net_id }.encode_into(writer);
-            server.send_packed(conn, writer.as_bytes(), RELIABLE, now);
-        }
-        for conn in observers {
-            self.add_observer(server, net_id, conn, now, None);
-        }
+    /// `NetworkServer.UnSpawn` and `Spawn`: clients build the object anew, under a new net id.
+    /// It must not keep its old one. A client destroys the old copy at the end of its frame, and
+    /// `NetworkIdentity.OnDestroy` then forgets whatever has that id: a new copy that came in the
+    /// same frame could never be removed again.
+    pub fn respawn(&mut self, server: &mut MirrorServer, net_id: u32, now: f64) -> Option<u32> {
+        let mut object = self.take(server, net_id, now)?;
+        let owner = object.owner.take();
+        object.touched = false;
+        Some(self.spawn(server, object, owner, now))
     }
 
     /// `OnTransportDisconnected` → `DestroyPlayerForConnection`: owned objects are destroyed and
@@ -1764,6 +1761,25 @@ mod tests {
         world.set_hidden_from(&mut server, hidden, 1, false, 3.0);
         world.entity_states(1, 4.0);
         assert!(world.touched.is_empty());
+    }
+
+    #[test]
+    fn a_respawned_object_gets_a_new_net_id() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        ready_observers(&mut server, &mut world, 1);
+        let state = ComponentState::new(SyncVars::new(vec![1], vec![vec![0]]), 0);
+        let object = NetObject::new(0, 7, vec![Box::new(state)]);
+        let old = world.spawn(&mut server, object, None, 0.0);
+        let new = world.respawn(&mut server, old, 0.0).unwrap();
+        assert!(new > old && world.get(old).is_none());
+        assert_eq!(world.respawn(&mut server, old, 0.0), None);
+        // Changes to the new one still go out.
+        world.entity_states(1, 0.0);
+        let object = world.get_mut(new).unwrap();
+        object.components[0].state_mut().sync_vars.set(0, vec![9]);
+        let sent = world.entity_states(1, 1.0);
+        assert!(matches!(&sent[..], [Message::EntityState { net_id, .. }] if *net_id == new));
     }
 
     #[test]

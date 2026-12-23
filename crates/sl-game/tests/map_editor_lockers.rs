@@ -297,13 +297,14 @@ fn a_map_chooses_what_is_inside_and_who_opens_it() {
 fn a_moved_and_scaled_locker_is_filled_again_at_its_new_place() {
     let Some(mut game) = game() else { return };
     let (id, pedestal) = game.place("Locker", &[]);
-    let inside = |game: &Game| {
-        let pickup = game.session.lockers().chambers(pedestal)[0].2.clone();
+    let inside = |game: &mut Game| {
+        let locker = game.net_id(&id)?;
+        let pickup = game.session.lockers().chambers(locker)[0].2.clone();
         let views = game.session.pickup_views(&game.world);
         let view = views.iter().find(|v| Some(&v.net_id) == pickup.first());
         view.map(|v| (v.net_id, v.position))
     };
-    let (first, before) = inside(&game).unwrap();
+    let (first, before) = inside(&mut game).unwrap();
     let editor = game.session.map_editor();
     let place = sl_map_editor::TransformPart::Position;
     let size = sl_map_editor::TransformPart::Scale;
@@ -312,11 +313,13 @@ fn a_moved_and_scaled_locker_is_filled_again_at_its_new_place() {
         .unwrap();
     editor.transform(ME, size, Some(([2.0; 3], false))).unwrap();
     game.run(0.3);
-    assert!(inside(&game).is_none(), "it stays empty while it moves");
+    assert!(inside(&mut game).is_none(), "it stays empty while it moves");
     assert!(game.world.get(first).is_none());
     game.run(1.0);
-    assert_eq!(game.net_id(&id), Some(pedestal));
-    let (_, after) = inside(&game).unwrap();
+    let moved = game.net_id(&id).unwrap();
+    assert_ne!(moved, pedestal);
+    assert!(!game.session.lockers().handles(pedestal));
+    let (_, after) = inside(&mut game).unwrap();
     for axis in 0..3 {
         let start = AT[axis] + if axis == 0 { 10.0 } else { 0.0 };
         let expected = start + 2.0 * (before[axis] - AT[axis]);
@@ -326,7 +329,7 @@ fn a_moved_and_scaled_locker_is_filled_again_at_its_new_place() {
         );
     }
     game.hold(item::KEYCARD_O5);
-    assert!(is_open(&game.open(pedestal, 0)));
+    assert!(is_open(&game.open(moved, 0)));
 }
 
 #[test]

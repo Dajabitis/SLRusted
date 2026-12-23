@@ -413,9 +413,10 @@ impl Session {
     }
 
     /// After a locker was spawned again at its new place.
-    pub(super) fn moved_map_locker(&mut self, id: u32, pose: &Pose, now: f64) {
-        if let Some(placed) = self.map_objects.lockers.placed.get_mut(&id) {
+    pub(super) fn moved_map_locker(&mut self, old_id: u32, id: u32, pose: &Pose, now: f64) {
+        if let Some(mut placed) = self.map_objects.lockers.placed.remove(&old_id) {
             placed.fill_at = Some(now + REFILL_DELAY);
+            self.map_objects.lockers.placed.insert(id, placed);
             self.settle_map_locker(id, pose);
         }
     }

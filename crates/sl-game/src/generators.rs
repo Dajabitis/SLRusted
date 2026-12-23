@@ -123,16 +123,18 @@ fn place_colliders(
 }
 
 impl Generators {
-    /// Moves a generator, which keeps its state and progress.
+    /// Moves a generator that was spawned again, which keeps its state and progress.
     pub fn move_to(
         &mut self,
+        old_id: u32,
         net_id: u32,
         template: &ObjectTemplate,
         position: [f32; 3],
         rotation: [f32; 4],
     ) {
-        if let Some(g) = self.entries.get_mut(&net_id) {
+        if let Some(mut g) = self.entries.remove(&old_id) {
             g.colliders = place_colliders(template, position, rotation);
+            self.entries.insert(net_id, g);
         }
     }
 

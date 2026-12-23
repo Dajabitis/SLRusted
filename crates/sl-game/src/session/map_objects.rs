@@ -76,6 +76,8 @@ pub(super) struct MapObjects {
     /// By net id, the order of `NetIdWaypoint`s.
     placed: BTreeMap<u32, MapObject>,
     lockers: lockers::Lockers,
+    /// Old and new net ids of objects that were moved, for the editor.
+    moved: Vec<(u32, u32)>,
 }
 
 impl MapObjects {
@@ -299,7 +301,7 @@ impl Session {
                 moved_at: now,
             },
         );
-        self.settle_map_object(net_id, pose, doors, now);
+        self.settle_map_object(net_id, None, pose, doors, now);
         net_id
     }
 
@@ -369,8 +371,16 @@ impl Session {
         Ok(net_id)
     }
 
-    /// Puts what the server itself keeps of an object at its pose.
-    fn settle_map_object(&mut self, net_id: u32, pose: &Pose, doors: &mut Doors, now: f64) {
+    /// Puts what the server itself keeps of an object at its pose. One that was moved had another
+    /// net id before.
+    fn settle_map_object(
+        &mut self,
+        net_id: u32,
+        old_id: Option<u32>,
+        pose: &Pose,
+        doors: &mut Doors,
+        now: f64,
+    ) {
         let Some(placed) = self.map_objects.placed.get_mut(&net_id) else {
             return;
         };
@@ -399,9 +409,9 @@ impl Session {
             }
             Kind::Generator => {
                 let scaled = scaled();
-                if self.generators.handles(net_id) {
+                if let Some(old_id) = old_id {
                     self.generators
-                        .move_to(net_id, &scaled, pose.position, pose.rotation);
+                        .move_to(old_id, net_id, &scaled, pose.position, pose.rotation);
                 } else if !self
                     .generators
                     .add(net_id, &scaled, pose.position, pose.rotation, now)
@@ -463,9 +473,7 @@ impl Session {
         room: Option<usize>,
         doors: &mut Doors,
     ) {
-        doors.remove(net_id);
         doors.add(net_id, template, pose.position, pose.rotation);
-        self.door_states.remove(&net_id);
         let Some(room) = room else { return };
         doors.set_room(net_id, room);
         let name = self.rooms.room_name(room);
@@ -524,11 +532,45 @@ impl Session {
                 object.rotation = pose.rotation;
                 object.scale = pose.scale;
             }
-            world.respawn(server, id, now);
-            self.settle_map_object(id, &pose, doors, now);
-            self.moved_map_locker(id, &pose, now);
+            let Some(new_id) = world.respawn(server, id, now) else {
+                continue;
+            };
+            if let Some(object) = self.map_objects.placed.remove(&id) {
+                match object.kind {
+                    Kind::Door => self.forget_map_door(id, doors),
+                    Kind::Tesla => self.teslas.remove(id),
+                    Kind::Workstation { .. } => self.workstations.remove(id),
+                    Kind::Locker => self.lockers.remove(id),
+                    // It goes on under its new id.
+                    Kind::Generator => {}
+                }
+                self.map_objects.placed.insert(new_id, object);
+            }
+            self.remove_map_body(id);
+            self.settle_map_object(new_id, Some(id), &pose, doors, now);
+            self.moved_map_locker(id, new_id, &pose, now);
+            self.map_objects.moved.push((id, new_id));
         }
         self.anchor_map_doors(world);
+    }
+
+    /// The old and new net ids of the objects moved since the last call.
+    pub(super) fn take_moved_map_objects(&mut self) -> Vec<(u32, u32)> {
+        std::mem::take(&mut self.map_objects.moved)
+    }
+
+    fn forget_map_door(&mut self, id: u32, doors: &mut Doors) {
+        doors.remove(id);
+        self.door_states.remove(&id);
+        self.pry_gates.retain(|(gate, _), _| *gate != id);
+    }
+
+    fn remove_map_body(&mut self, id: u32) {
+        if let Some(physics) = self.physics.as_mut() {
+            physics.remove_body(id);
+            physics.set_group_enabled(id, true);
+            physics.set_group_trigger(id, false);
+        }
     }
 
     pub(super) fn destroy_map_objects(
@@ -548,11 +590,7 @@ impl Session {
                 first_anchor = Some(first_anchor.map_or(id, |first: u32| first.min(id)));
             }
             match door.kind {
-                Kind::Door => {
-                    doors.remove(id);
-                    self.door_states.remove(&id);
-                    self.pry_gates.retain(|(gate, _), _| *gate != id);
-                }
+                Kind::Door => self.forget_map_door(id, doors),
                 Kind::Tesla => self.teslas.remove(id),
                 Kind::Locker => self.remove_map_locker(id, world, server, now),
                 Kind::Workstation { .. } => self.workstations.remove(id),
@@ -564,11 +602,7 @@ impl Session {
                     }
                 }
             }
-            if let Some(physics) = self.physics.as_mut() {
-                physics.remove_body(id);
-                physics.set_group_enabled(id, true);
-                physics.set_group_trigger(id, false);
-            }
+            self.remove_map_body(id);
             world.destroy(server, id, now);
         }
         let Some(first) = first_anchor else { return };
@@ -578,11 +612,17 @@ impl Session {
         let later = self
             .map_objects
             .placed
-            .range(first..)
-            .rfind(|(_, door)| door.template.net_id_waypoint)
-            .map(|(id, _)| *id);
-        if let Some(id) = later {
-            world.respawn(server, id, now);
+            .range_mut(first..)
+            .rfind(|(_, door)| door.template.net_id_waypoint);
+        if let Some((id, door)) = later
+            && let Some(object) = world.get(*id)
+        {
+            door.next.get_or_insert(Pose {
+                position: object.position,
+                rotation: object.rotation,
+                scale: object.scale,
+            });
+            door.moved_at = f64::NEG_INFINITY;
         }
     }
 }

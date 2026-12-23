@@ -134,6 +134,9 @@ impl Session {
         self.update_tool_guns(server, now);
         self.run_teleports(server, now);
         self.move_map_objects(doors, world, server, now);
+        for (old, new) in self.take_moved_map_objects() {
+            self.map_editor.renumbered(old, new);
+        }
         self.fill_map_lockers(world, server, now);
         self.admin_toys.rest(world, now);
         self.admin_toys
