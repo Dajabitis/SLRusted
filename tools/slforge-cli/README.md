@@ -306,7 +306,11 @@ Current result: **58 tests, 2 skipped** (the two symlink tests skip on Windows
 when the host cannot create symlinks without elevation), all others passing;
 the hardlink test passes on Windows.
 Test fixtures live in `tests/fixtures/templates/` and are not shipped product
-templates.
+templates. Apart from the `info` smoke test reading the shipped catalog, these
+tests use synthetic directories and the fixture templates; none renders the
+shipped `templates/plugins/*` projects or compiles a generated plugin. Real
+generated-template build and host-load evidence remains a separate runtime gate
+(Q-DX-07), not CLI test coverage.
 
 ## Limitations and non-goals
 
@@ -321,6 +325,12 @@ templates.
 - `new`/templates do not compile; `build` requires a locally installed .NET SDK
   and is a thin wrapper. Real compilation was not exercised in this change
   window.
+- This checkout provides no `dotnet pack` package target or `.nupkg` for the
+  SDK. Generated projects reference `slforge/SLForge.SDK/SLForge.SDK.csproj`
+  through a relative project reference (override with `--sdk`), and
+  `SLForge.NextGen.Runtime`/`SLForge.NextGen.Contracts` remain separate
+  non-packable projects. Package-based plugin authoring is not a supported
+  path yet.
 - `pack` does not discover binaries in `bin/`; the caller places the entry DLL
   and other payload files in a flat directory first.
 - Deterministic archives deliberately drop wall-clock timestamps and host

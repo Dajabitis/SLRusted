@@ -35,10 +35,12 @@ on the old Q-DX-06 scratch directory.
 
 ## Future runtime gate
 
-Run from the `SLForge-DX` repository root, only when a runtime slot is approved:
+Run from the `SLForge-DX` repository root, only when a runtime slot is approved.
+Windows PowerShell 5.1 is sufficient and is the prepared Windows runner
+(no PowerShell 7 install is required):
 
 ```powershell
-pwsh -NoProfile -File slforge/tests/GeneratedPluginHostWitness/run-sample.ps1
+powershell.exe -NoProfile -File slforge/tests/GeneratedPluginHostWitness/run-sample.ps1
 ```
 
 The script generates `qdx07.hello` from the ready `hello-world` template into a
