@@ -50,6 +50,8 @@ Use the pinned toolchain and the existing compatible Cargo cache:
 cargo build --locked --release -p slrusted --jobs 2
 ```
 
+With [rust-script](https://rust-script.org), `./slrusted.rs build-run --release` builds and starts it; see `./slrusted.rs help`.
+
 Generate private schema/world data from your own matching game installation; it is not distributed as part of public release artifacts. This supplied archive is a private working copy, not a complete Git checkout: the original workspace lists `fuzz` but the folder is absent in the supplied archive. Restore it from the real checkout before attempting a workspace build. Do not remove members or change the version to make the documentation snapshot compile.
 
 ## Design
