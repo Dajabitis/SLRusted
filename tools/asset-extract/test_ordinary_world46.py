@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ordinary_world46 import AssetHeaders, IDENTITY, ROOM_ASSET, BUILD, VERSION, cohort, digest, flag, geometry, read_pinned, refine
+from ordinary_world46 import AssetHeaders, IDENTITY, ROOM_ASSET, BUILD, VERSION, cohort, digest, flag, geometry, read_pinned, refine, refinement_roles, approved_parent
 
 
 def ptr(i):
@@ -128,6 +128,21 @@ class OrdinaryWorldTests(unittest.TestCase):
             refine(reader,self.sources(),prev)
         unrelated=dict(old,direct_roles=[])
         self.assertEqual(refine(None,self.sources(),dict(prev,rows=[unrelated])),([unrelated],0))
+
+    def test_shelter_refinement_requires_exact_source_and_owner(self):
+        old = {"source_key":"sharedassets2.assets:413480", "prefab":"EZ_Shelter",
+               "path":"EZ_Shelter/Mice","unreviewed_mono_count":1,"direct_roles":[]}
+        self.assertEqual(refinement_roles(old), {"SqueakSpawner"})
+        for key in ("source_key","prefab","path"):
+            self.assertEqual(refinement_roles(dict(old, **{key:"other"})), set())
+        self.assertEqual(refinement_roles(dict(old, unreviewed_mono_count=0)), set())
+
+    def test_refinement_rejects_an_unpinned_parent(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)/"test.json"
+            p.write_text('{"format":"ordinary-world46-v2"}',encoding="utf-8")
+            with self.assertRaisesRegex(ValueError,"unverified refinement parent"):
+                approved_parent(p)
 
     def test_changed_input_fails_before_parse(self):
         with tempfile.TemporaryDirectory() as td:

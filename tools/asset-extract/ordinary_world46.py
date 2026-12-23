@@ -34,6 +34,7 @@ ROLES = {
     "AlphaWarheadOutsitePanel": "outside warhead panel",
     "AlphaWarheadActivationPanel": "warhead activation panel",
     "BlastDoor": "moving blast door",
+    "SqueakSpawner": "shelter mouse spawner",
     "PocketDimensionTeleport": "pocket dimension exit candidate",
     "PlayerRoles.Voice.Intercom": "intercom",
     "PlayerRoles.Voice.IntercomDisplay": "intercom display",
@@ -218,9 +219,33 @@ class AssetHeaders:
 PREVIOUS_SHA = "997f8295ebe2bb760ddd4203338ac65d49ea183332a2dbc5692b929a1b8f104f"
 
 
+PREVIOUS_V2_SHA = "75c6058dd2501c190d023fea4d7f9619db200f85d7ec46b84c1edc6894859e54"
+
+
+def approved_parent(path):
+    raw = path.read_bytes()
+    pin = hashlib.sha256(raw).hexdigest()
+    allowed = {PREVIOUS_SHA: "ordinary-world46-v1", PREVIOUS_V2_SHA: "ordinary-world46-v2"}
+    check(pin in allowed, "unverified refinement parent")
+    result = json.loads(raw)
+    check(result["format"] == allowed[pin], "parent format differs")
+    return result, pin
+
+
+def refinement_roles(old):
+    if old["unreviewed_mono_count"] == 0:
+        return set()
+    if (old["source_key"] == "sharedassets2.assets:413480" and old["prefab"] == "EZ_Shelter"
+            and old["path"] == "EZ_Shelter/Mice"):
+        return {"SqueakSpawner"}
+    if "Interactables.InteractableCollider" in old["direct_roles"]:
+        return {"Interactables.Interobjects.EmergencyDoorRelease"}
+    return set()
+
+
 def refine(reader, reference_rows, previous):
     check(previous["build"] == BUILD and previous["version"] == VERSION
-          and previous["format"] == "ordinary-world46-v1" and previous["complete_runtime"] is False,
+          and previous["format"] in {"ordinary-world46-v1", "ordinary-world46-v2"} and previous["complete_runtime"] is False,
           "unexpected parent output scope")
     index_by_id = index(previous["rows"])
     seen = set(); result = []; reread = 0
@@ -229,14 +254,15 @@ def refine(reader, reference_rows, previous):
         check(key not in seen and old["room_key"] == ref["room_key"] and old["prefab"] == ref["root"]
               and old["path"] == m["path"], "previous capture owner mismatch")
         seen.add(key)
-        if "Interactables.InteractableCollider" in old["direct_roles"] and old["unreviewed_mono_count"] > 0:
+        allowed = refinement_roles(old)
+        if allowed:
             row = reader.project(key, ref, m)
             before = {k:v for k,v in old.items() if k not in {"components","direct_roles","unreviewed_mono_count"}}
             check(all(row[k] == v for k,v in before.items()), "parent pose or ownership changed")
             known = {c["source_key"]:c for c in row["components"]}
             check(all(known.get(c["source_key"]) == c for c in old["components"]), "prior component changed")
             new_roles = Counter(row["direct_roles"]) - Counter(old["direct_roles"])
-            check(set(new_roles) <= {"Interactables.Interobjects.EmergencyDoorRelease"}
+            check(set(new_roles) <= allowed
                   and row["unreviewed_mono_count"] + sum(new_roles.values()) == old["unreviewed_mono_count"],
                   "unrelated script classification changed")
             reread += 1
@@ -252,7 +278,7 @@ def main():
     parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--derived", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--previous", type=Path, help="Reuse sealed v1 and revisit only unresolved interaction surfaces")
+    parser.add_argument("--previous", type=Path, help="Reuse sealed v1/v2 and revisit only reviewed, unresolved sources")
     args = parser.parse_args()
     check(args.output.name == "ordinary_world46.json" and not args.output.exists(), "fresh private output required")
     loaded = [read_pinned((args.reference if i < 2 else args.derived) / name, pin)
@@ -275,9 +301,9 @@ def main():
     reader = AssetHeaders(*files)
     selected = cohort(ledger, classifier, mapping["rooms"])
     if args.previous:
-        previous = read_pinned(args.previous, PREVIOUS_SHA)
+        previous, previous_sha = approved_parent(args.previous)
         rows, reread = refine(reader, selected, previous)
-        pins["previous/ordinary_world46.json"] = PREVIOUS_SHA
+        pins["previous/ordinary_world46.json"] = previous_sha
     else:
         rows = [reader.project(k, ref, m) for k, ref, m in selected]
         reread = len(rows)
@@ -286,7 +312,7 @@ def main():
                 "all_direct_scripts_recognized": sum(r["unreviewed_mono_count"] == 0 for r in rows),
                 "unreviewed_mono_count": sum(r["unreviewed_mono_count"] for r in rows),
                 "public_role_instances": dict(sorted(Counter(n for r in rows for n in r["direct_roles"]).items()))}
-    result = {"reread_rows": reread, "format": "ordinary-world46-v2", "complete_runtime": False, "build": BUILD,
+    result = {"reread_rows": reread, "format": "ordinary-world46-v3", "complete_runtime": False, "build": BUILD,
               "version": VERSION, "inputs": {**INPUT_PINS, **pins}, "unitypy": UnityPy.__version__,
               "coverage": coverage, "rows": rows}
     with args.output.open("x", encoding="utf-8", newline="\n") as f:
