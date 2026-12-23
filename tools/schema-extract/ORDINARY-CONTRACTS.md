@@ -51,3 +51,7 @@ Wave 8 binds the round summary, last human tracker and warhead declarations.
 The warhead writer is conditional. The two scenario bytes are present only when
 StartTime is nonzero. The nullable vector dispatch and conditional writer evidence
 remain separate from linear generated steps.
+
+Wave 9 adds pickup and projectile inheritance, the byte sync list and six RPCs.
+The pickup serializer and physics segment dispatch are checked separately from
+generated field sequences. These checks cover serialization declarations only.

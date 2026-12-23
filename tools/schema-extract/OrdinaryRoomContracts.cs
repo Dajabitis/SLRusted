@@ -9,17 +9,33 @@ internal static partial class OrdinaryContracts
         Workstation="InventorySystem.Items.Firearms.Attachments.WorkstationController",
         Phone="PlayerRoles.Voice.LandlinePhones.LandlinePhone", Scp914="Scp914.Scp914Controller",
         Bowl="Interactables.Interobjects.Scp330Interobject";
+    const string Items="InventorySystem.Items.", PickupBase=Items+"Pickups.ItemPickupBase",
+        Collision=Items+"Pickups.CollisionDetectionPickup", Projectile=Items+"ThrowableProjectiles.",
+        Thrown=Projectile+"ThrownProjectile", Timed=Projectile+"TimeGrenade", Effect=Projectile+"EffectGrenade",
+        Flyby=Projectile+"FlybyDetectorProjectile", Trajectory=Projectile+"SingleTrajectoryProjectile",
+        PickupInfo=Items+"Pickups.PickupSyncInfo", Segment="System.ArraySegment`1<System.Byte>";
     const string ConfigSync = "ServerConfigSynchronizer";
     static readonly string[] Records = [ConfigSync+"/AmmoLimit", ConfigSync+"/PredefinedBanTemplate", "RoundSummary/SumInfo_ClassList"];
     static readonly string[] ConfigLists = ["CategoryLimits", "AmmoLimitsSync", "RemoteAdminPredefinedBanTemplates"];
     static readonly HashSet<string> Enums = new(StringComparer.Ordinal)
-    { Flags, Faction, "RoundSummary/LeadingTeam", "InventorySystem.Items.ItemType", "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
+    { Flags, Faction, Items+"Usables.Scp330.CandyKindID", Items+"Jailbird.JailbirdWearState", "RoundSummary/LeadingTeam", "InventorySystem.Items.ItemType", "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
     static readonly Dictionary<string,(string Writer,string[] Fields)> Blittable = new(StringComparer.Ordinal)
     { [Color]=("WriteColor",["r","g","b","a"]), [Vector2]=("WriteVector2",["x","y"]) };
     // Observed PB2 room, level2, and resource behaviour types plus
     // declared parents. These are type memberships, not proof of complete attached components.
     static readonly Dictionary<string,string> Bases = new(StringComparer.Ordinal)
     {
+        [PickupBase]=Network, [Collision]=PickupBase, [Items+"Armor.BodyArmorPickup"]=PickupBase,
+        [Items+"Firearms.Ammo.AmmoPickup"]=PickupBase, [Items+"Firearms.FirearmPickup"]=Collision,
+        [Items+"MicroHID.MicroHIDPickup"]=Collision, [Items+"Keycards.KeycardPickup"]=Collision,
+        [Items+"Radio.RadioPickup"]=Collision, [Items+"Jailbird.JailbirdPickup"]=Collision,
+        [Items+"Scp1509.Scp1509Pickup"]=Collision, [Items+"Usables.Scp330.Scp330Pickup"]=Collision,
+        [Items+"Usables.Scp1576.Scp1576Pickup"]=Collision, [Items+"Usables.Scp244.Scp244DeployablePickup"]=Collision,
+        [Thrown]=Collision, [Timed]=Thrown, [Effect]=Timed, [Trajectory]=Thrown, [Flyby]=Trajectory,
+        [Projectile+"TimedGrenadePickup"]=Collision, [Projectile+"Scp018Projectile"]=Timed,
+        [Projectile+"Scp2176Projectile"]=Effect, [Projectile+"ExplosionGrenade"]=Effect,
+        [Projectile+"FlashbangGrenade"]=Effect, [Projectile+"SnowballProjectile"]=Flyby,
+        [Projectile+"Scp2536Projectile"]=Flyby,
         [Door]=Network, [Generator]=GeneratorBase, [GeneratorBase]=Structure, [Structure]=Network,
         [Basic]=Door, [Inter+"BreakableDoor"]=Basic, [Checkpoint]=Door, [Pryable]=Basic, [Elevator]=Basic,
         [Inter+"BasicNonInteractableDoor"]=Basic, [Inter+"DiagonalCargoElevatorDoor"]=Elevator,
@@ -48,6 +64,11 @@ internal static partial class OrdinaryContracts
     };
     static readonly HashSet<string> Rpcs = new(StringComparer.Ordinal)
     {
+        "System.Void "+PickupBase+"::SendPhysicsModuleRpc("+Segment+")",
+        "System.Void "+Projectile+"Scp018Projectile::SendPhysicsModuleRpc("+Segment+")",
+        "System.Void "+Projectile+"Scp018Projectile::RpcPlayBounce(System.Single)",
+        "System.Void "+Projectile+"Scp2176Projectile::RpcMakeSound()",
+        "System.Void "+Flyby+"::RpcStopProjectile()", "System.Void "+Projectile+"SnowballProjectile::RpcBonk()",
         "System.Void AlphaWarheadController::RpcDetonate(System.Boolean)",
         "System.Void RoundSummary::RpcShowRoundSummary(RoundSummary/SumInfo_ClassList,RoundSummary/SumInfo_ClassList,RoundSummary/LeadingTeam,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)",
         "System.Void RoundSummary::RpcHideRoundSummary()", "System.Void RoundSummary::RpcDimScreen()",
