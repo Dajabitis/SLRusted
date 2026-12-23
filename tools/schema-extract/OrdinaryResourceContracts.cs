@@ -8,6 +8,8 @@ internal static partial class OrdinaryContracts
     static readonly Dictionary<string,(string Owner,string Method,string[] Calls)> ResourceWriters = new(StringComparer.Ordinal)
     {
         ["RecyclablePlayerId"]=("RecyclablePlayerIdReaderWriter","WriteRecyclablePlayerId",["WriteByte"]),
+        [CommandData+"[]"]=(Generated,"_Write_"+CommandData+"[]",["WriteArray"]),
+        ["System.String[]"]=(Generated,"_Write_System.String[]",["WriteArray"]),
         [ItemId+"[]"]=(Generated,"_Write_"+ItemId+"[]",["WriteArray"]),
         ["System.UInt16[]"]=(Generated,"_Write_System.UInt16[]",["WriteArray"]),
         ["PlayerRoles.RoleTypeId"]=("PlayerRoles.PlayerRoleEnumsReadersWriters","WriteRoleType",["WriteSByte"]),

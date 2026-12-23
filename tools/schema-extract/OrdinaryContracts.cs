@@ -110,7 +110,7 @@ internal static partial class OrdinaryContracts
                     if(t==Radio && f.Name=="Range"){
                         Check(ft==RadioOwner+"/RadioRangeLevel" && Type(game,ft).IsEnum,"unexpected radio range");
                         ft=Type(game,ft).Fields.Single(x=>x.Name=="value__").FieldType.FullName;Check(ft=="System.SByte","unexpected radio enum primitive");}
-                    Check(f.IsPublic && field.FullName==f.FullName && (Primitive.Contains(ft)||Enums.Contains(ft)||Blittable.ContainsKey(ft)) &&
+                    Check(f.IsPublic && field.FullName==f.FullName && (Primitive.Contains(ft)||Enums.Contains(ft)||Blittable.ContainsKey(ft)||(t==CommandData && ft=="System.String[]")) &&
                         (byteInstance ? ft==(ammoType?"InventorySystem.Items.ItemType":"System.Byte") && call.FullName=="System.Void Mirror.NetworkWriter::WriteByte(System.Byte)" :
                         call.FullName==writerDefs[ft].FullName),"nonordinary or unresolved message writer: "+t);}
             }
@@ -136,15 +136,16 @@ internal static partial class OrdinaryContracts
             var entry=new BehaviourInfo{Name=n,Assembly=t.Module.Assembly.Name.Name,Base=b,IsAbstract=t.IsAbstract,
                 OverridesOnSerialize=t.Methods.Any(m=>m.IsVirtual && m.Name=="OnSerialize"), OverridesSerializeSyncVars=t.Methods.Any(m=>m.IsVirtual && m.Name=="SerializeSyncVars")};
             int off=0;for(string p=b;p!=Network;p=Bases[p])off+=Type(game,p).Fields.Count(sync);
+            if(Services.Contains(n))Check(!t.Fields.Any(f=>f.FieldType.FullName.StartsWith("Mirror.Sync",StringComparison.Ordinal)), "unreviewed service collection");
             var collections=Collections.GetValueOrDefault(n) ?? [];
-            var defaults=initializers(t);
+            var defaults=Services.Contains(n)?new Dictionary<string,object?>():initializers(t);
             foreach(var f in t.Fields.Where(sync))
             {
                 Check(off<64 && (ResourceWriters.ContainsKey(f.FieldType.FullName)||f.FieldType.FullName is ItemId or PickupInfo or Warhead or NullablePosition || Primitive.Contains(f.FieldType.FullName)||Enums.Contains(f.FieldType.FullName)||Blittable.ContainsKey(f.FieldType.FullName)) && writers.ContainsKey(f.FieldType.FullName),"unsupported SyncVar "+f.FullName);
                 var hook=f.CustomAttributes.Single(a=>a.AttributeType.FullName=="Mirror.SyncVarAttribute").Fields.FirstOrDefault(a=>a.Name=="hook").Argument.Value as string;
                 entry.SyncVars.Add(new SyncVarInfo(f.Name,Clr(f.FieldType.FullName),hook,1UL<<off++,defaults.GetValueOrDefault(f.Name)));
             }
-            foreach(var ctor in t.Methods.Where(m=>m.IsConstructor && m.HasBody))
+            foreach(var ctor in t.Methods.Where(m=>m.IsConstructor && m.HasBody && (!Services.Contains(n) || m.IsStatic)))
                 foreach(var i in ctor.Body.Instructions)
                 {
                     if(i.Operand is not MethodReference call || (i.OpCode!=OpCodes.Call && i.OpCode!=OpCodes.Callvirt))continue;

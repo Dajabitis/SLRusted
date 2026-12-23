@@ -9,6 +9,10 @@ internal static partial class OrdinaryContracts
         Workstation="InventorySystem.Items.Firearms.Attachments.WorkstationController",
         Phone="PlayerRoles.Voice.LandlinePhones.LandlinePhone", Scp914="Scp914.Scp914Controller",
         Bowl="Interactables.Interobjects.Scp330Interobject";
+    const string CommandData="RemoteAdmin.QueryProcessor/CommandData";
+    // Declaration and generated registration metadata only. Never read service instance values.
+    static readonly HashSet<string> Services = new(StringComparer.Ordinal)
+    { "ServerRoles", "RemoteAdmin.QueryProcessor", "GameConsoleTransmission", "CheaterReport", "VersionCheck", "PlayerIpOverride" };
     const string ItemId="InventorySystem.Items.Identifiers.ItemIdentifier";
     const string Toy="AdminToys.", ToyBase=Toy+"AdminToyBase", Chamber=Inter+"ElevatorChamber";
     const string Items="InventorySystem.Items.", PickupBase=Items+"Pickups.ItemPickupBase",
@@ -17,7 +21,7 @@ internal static partial class OrdinaryContracts
         Flyby=Projectile+"FlybyDetectorProjectile", Trajectory=Projectile+"SingleTrajectoryProjectile",
         PickupInfo=Items+"Pickups.PickupSyncInfo", Segment="System.ArraySegment`1<System.Byte>";
     const string ConfigSync = "ServerConfigSynchronizer";
-    static readonly string[] Records = [ConfigSync+"/AmmoLimit", ConfigSync+"/PredefinedBanTemplate", "RoundSummary/SumInfo_ClassList", ItemId];
+    static readonly string[] Records = [ConfigSync+"/AmmoLimit", ConfigSync+"/PredefinedBanTemplate", "RoundSummary/SumInfo_ClassList", ItemId, CommandData];
     static readonly Dictionary<string,(string Name,string[] Arguments)[]> Collections = new(StringComparer.Ordinal)
     {
         ["PlayerEffectsController"]=[("_syncEffectsIntensity",["System.Byte"])],
@@ -28,7 +32,7 @@ internal static partial class OrdinaryContracts
         [Toy+"TextToy"]=[("Arguments",["System.String"])]
     };
     static readonly HashSet<string> Enums = new(StringComparer.Ordinal)
-    { Flags, Faction, "PlayerInfoArea", "UnityEngine.KeyCode", "Broadcast/BroadcastFlags", "UnityEngine.LightType", "UnityEngine.LightShadows", "UnityEngine.LightShape", Inter+"ElevatorGroup", Toy+"PrimitiveToyType", Toy+"PrimitiveFlags", Toy+"InvisibleInteractableToy/ColliderShape", Items+"Usables.Scp330.CandyKindID", Items+"Jailbird.JailbirdWearState", "RoundSummary/LeadingTeam", "InventorySystem.Items.ItemType", "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
+    { Flags, Faction, "ServerRoles/BadgePreferences", "ServerRoles/BadgeVisibilityPreferences", "PlayerInfoArea", "UnityEngine.KeyCode", "Broadcast/BroadcastFlags", "UnityEngine.LightType", "UnityEngine.LightShadows", "UnityEngine.LightShape", Inter+"ElevatorGroup", Toy+"PrimitiveToyType", Toy+"PrimitiveFlags", Toy+"InvisibleInteractableToy/ColliderShape", Items+"Usables.Scp330.CandyKindID", Items+"Jailbird.JailbirdWearState", "RoundSummary/LeadingTeam", "InventorySystem.Items.ItemType", "LightContainmentZoneDecontamination.DecontaminationStatus", "TeslaGate/TriggerReason", Phone+"/PhoneState", "Scp914.Scp914KnobSetting", "LightContainmentZoneDecontamination.AnnouncementType" };
     static readonly Dictionary<string,(string Writer,string[] Fields)> Blittable = new(StringComparer.Ordinal)
     { ["UnityEngine.Vector3"]=("WriteVector3",["x","y","z"]), ["UnityEngine.Quaternion"]=("WriteQuaternion",["x","y","z","w"]),
       [Color]=("WriteColor",["r","g","b","a"]), [Vector2]=("WriteVector2",["x","y"]) };
@@ -36,6 +40,8 @@ internal static partial class OrdinaryContracts
     // declared parents. These are type memberships, not proof of complete attached components.
     static readonly Dictionary<string,string> Bases = new(StringComparer.Ordinal)
     {
+        ["ServerRoles"]=Network, ["RemoteAdmin.QueryProcessor"]=Network, ["GameConsoleTransmission"]=Network,
+        ["CheaterReport"]=Network, ["VersionCheck"]=Network, ["PlayerIpOverride"]=Network,
         ["CharacterClassManager"]=Network, ["PlayerEffectsController"]=Network, ["NicknameSync"]=Network,
         ["Hints.HintDisplay"]=Network, ["AmbientSoundPlayer"]=Network, ["BloodDrawer"]=Network,
         ["Broadcast"]=Network, ["ServerTime"]=Network, ["ReferenceHub"]=Network, ["AspectRatioSync"]=Network,
@@ -101,6 +107,15 @@ internal static partial class OrdinaryContracts
     };
     static readonly HashSet<string> Rpcs = new(StringComparer.Ordinal)
     {
+        "System.Void CheaterReport::CmdReport(System.UInt32,System.String,System.Byte[],System.Boolean)",
+        "System.Void VersionCheck::TargetCheckVersion(Mirror.NetworkConnection,System.Byte,System.Byte,System.Byte)",
+        "System.Void VersionCheck::TargetCheckExactVersion(Mirror.NetworkConnection,System.String)",
+        "System.Void ServerRoles::TargetSetHiddenRole(Mirror.NetworkConnection,System.String)",
+        "System.Void ServerRoles::RpcResetFixed()",
+        "System.Void ServerRoles::CmdSetLocalTagPreferences(ServerRoles/BadgePreferences,ServerRoles/BadgeVisibilityPreferences,ServerRoles/BadgeVisibilityPreferences,System.Boolean)",
+        "System.Void ServerRoles::TargetSetRemoteAdmin(System.Boolean)",
+        "System.Void RemoteAdmin.QueryProcessor::TargetUpdateCommandList("+CommandData+"[])",
+        "System.Void RemoteAdmin.QueryProcessor::TargetSyncGameplayData(Mirror.NetworkConnection,System.Boolean)",
         "System.Void CharacterClassManager::TargetChangeCmdBinding(UnityEngine.KeyCode,System.String)",
         "System.Void CharacterClassManager::RpcRoundStarted()",
         "System.Void PlayerEffectsController::TargetRpcReceivePulse(Mirror.NetworkConnection,System.Byte)",

@@ -76,3 +76,8 @@ its targeted notification. A cross-platform mixture of this module is rejected.
 Wave 14 binds 15 ordinary Player behaviours. Seven gameplay commands must register
 with authority required. Only a TargetRpc with an explicit initial NetworkConnection
 omits that parameter from its payload. The remaining Player slots are not inferred.
+
+Wave 15 adds declarations for six service slots. It checks generated registration
+metadata and does not read their instance values or constructor defaults. In
+particular, no badges, signatures, credentials or operator settings are exported.
+Authentication, encryption and rate-limit behaviour definitions remain excluded.

@@ -54,7 +54,7 @@ def main():
                 must(all(msg[k] == by_name[msg["name"]][k] for k in ("writer", "id", "fields")), "qualified catalog join")
             msgs = {v["name"]: v for v in body["messages"]}
             beh = {v["name"]: v for v in body["behaviours"]}
-            must(len(msgs) == 9 and len(beh) == 121 and len(body["writers"]) == 63 and len(body["generated_writers"]) == 31, "cardinality")
+            must(len(msgs) == 9 and len(beh) == 127 and len(body["writers"]) == 68 and len(body["generated_writers"]) == 34, "cardinality")
             for name, message in msgs.items():
                 fields = [f["name"] for f in message["fields"]]
                 steps = body["generated_writers"].get(name, p["custom_writer_evidence"].get(name))
@@ -71,7 +71,7 @@ def main():
             must([(v["name"], v["dirty_bit"]) for v in door["sync_vars"]] == [("TargetState", 1), ("ActiveLocks", 2), ("DoorId", 4)], "door dirty bits")
             broken = beh["Interactables.Interobjects.BreakableDoor"]
             must([(v["name"], v["dirty_bit"]) for v in broken["sync_vars"]] == [("_destroyed", 8), ("_restrict106WhileLocked", 16)], "inherited SyncVar offsets")
-            must(len([r for b in beh.values() for r in b["remote_calls"]]) == 61, "registered ordinary RPCs")
+            must(len([r for b in beh.values() for r in b["remote_calls"]]) == 70, "registered ordinary RPCs")
             must(p["ordinary_layouts"]["UnityEngine.Color"] == [x + ":System.Single" for x in "rgba"], "room lighting layout")
             must(beh["RoomLightController"]["sync_vars"][1]["type"] == "UnityEngine.Color", "room lighting field")
             must(p["ordinary_layouts"]["UnityEngine.Vector2"] == ["x:System.Single", "y:System.Single"], "rotation shape")
@@ -105,11 +105,16 @@ def main():
             must(beh["InventorySystem.Items.Firearms.Ammo.AmmoPickup"]["sync_vars"][0]["dirty_bit"] == 2, "pickup inherited bit")
             calls = [r for b in beh.values() for r in b["remote_calls"]]
             commands = [r for r in calls if r["kind"] == "Command"]
-            must(len(commands) == 7 and all(r["requires_authority"] is True for r in commands), "command authority")
+            must(len(commands) == 9 and all(r["requires_authority"] is True for r in commands), "command authority")
             must(len({r["hash"] for r in calls}) == len(calls), "RPC collision")
             must(beh["PlayerEffectsController"]["sync_objects"][0]["name"] == "_syncEffectsIntensity", "effects list")
             must(len(beh["InventorySystem.Inventory"]["sync_vars"]) == 5, "inventory fields")
             must("CentralAuth.PlayerAuthenticationManager" not in beh and "EncryptedChannelManager" not in beh, "scope")
+            for service in ("GameConsoleTransmission", "PlayerIpOverride"):
+                must(not any(beh[service][k] for k in ("sync_vars", "sync_objects", "remote_calls")), "stateless declaration")
+            must(len(beh["ServerRoles"]["sync_vars"]) == 5, "role declaration count")
+            must(len(beh["RemoteAdmin.QueryProcessor"]["sync_vars"]) == 1, "operator toggle declaration")
+            must("Security.PlayerRateLimitHandler" not in beh, "security boundary")
             mouse = beh["SqueakSpawner"]
             must(mouse["assembly"] == "Assembly-CSharp" and mouse["sync_vars"][0]["name"] == "syncSpawn", "legacy room behaviour")
             must(mouse["remote_calls"][0]["kind"] == "TargetRpc", "mouse RPC routing")
