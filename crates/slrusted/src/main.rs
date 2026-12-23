@@ -1379,7 +1379,14 @@ static LOGGER: OnceLock<Logger> = OnceLock::new();
 static CONSOLE_FEED: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 
 fn log(text: impl AsRef<str>) {
-    log_color(text, ConsoleColor::Gray);
+    let text = text.as_ref();
+    match LOGGER.get() {
+        Some(logger) if log_style::is_detail(text) => {
+            monitor_telemetry::note_log(text);
+            logger.detail(text, log_style::default_color(text));
+        }
+        _ => log_color(text, ConsoleColor::Gray),
+    }
 }
 
 fn log_color(text: impl AsRef<str>, color: ConsoleColor) {
@@ -2586,6 +2593,13 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         config.admin.app_folder = PathBuf::from(path);
     }
     game_settings.settings.config = config.clone();
+    if let Some(logger) = LOGGER.get() {
+        let paths = AdminPaths::new(&config.admin.app_folder, config.network.port);
+        match logger.open_file(&paths.server_logs) {
+            Ok(path) => log(format!("full log: {}", path.display())),
+            Err(e) => log(format!("could not write the console's log file: {e}")),
+        }
+    }
     let effective_gameplay = effective_gameplay_values(
         &game_settings.settings,
         &game_settings.toml_keys,
@@ -2827,6 +2841,8 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         );
     }
     let mut physics_settled = false;
+    // Taken when the first round's collision world is in: players can move from then on.
+    let mut starting = Some(started);
     let mut scene_load_progress = SceneLoadProgress::default();
     let mut collision_build_started = Instant::now();
     let monotonic_now = Instant::now();
@@ -4737,6 +4753,10 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     ));
                 }
                 physics_settled = true;
+                if let Some(started) = starting.take() {
+                    let time = log_style::seconds_and_millis(started.elapsed());
+                    log(format!("Server started in {time}"));
+                }
             }
         }
         scene_load_progress.update(

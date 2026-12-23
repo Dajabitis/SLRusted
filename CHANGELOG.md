@@ -1,5 +1,10 @@
 # Changelog
 
+## Quieter console · unpublished, 2026-12-23
+
+- A terminal shows only what an operator needs, with a short time and stronger colours. Every line goes to `ServerLogs/<port>/Console <start>.txt`; LocalAdmin and a redirected stdout still get all of them.
+- The server says how long it took to start.
+
 ## Cheaper map editor blocks · unpublished, 2026-12-23
 
 - Blocks of a map are static for clients while they stand still, so a game client no longer updates each of them in every frame. They stop being static while they are moved.

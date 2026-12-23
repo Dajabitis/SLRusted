@@ -1,7 +1,9 @@
 //! `ServerConsole` input and output: one place the server logs through and reads console
 //! commands from, whether it runs under LocalAdmin (`-console<port>`) or on its own.
 
+use std::fs::File;
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
@@ -28,7 +30,35 @@ struct LoggerInner {
     print_control_messages: bool,
     echo_stdout: AtomicBool,
     ansi: AtomicBool,
+    /// Someone reads stdout on a screen: the time is short and [`Logger::detail`] stays off it.
+    screen: bool,
+    file: Mutex<LogFile>,
     outputs: Mutex<Vec<ConsoleOutput>>,
+}
+
+/// The console's own log file, which has every line.
+enum LogFile {
+    /// Not opened yet: the lines so far, at most [`EARLY_LINES`].
+    Waiting(Vec<String>),
+    Open(File),
+    /// It could not be written.
+    Off,
+}
+
+const EARLY_LINES: usize = 1000;
+
+impl LogFile {
+    fn write(&mut self, line: String) {
+        match self {
+            Self::Waiting(lines) if lines.len() < EARLY_LINES => lines.push(line),
+            Self::Open(file) => {
+                if file.write_all((line + "\n").as_bytes()).is_err() {
+                    *self = Self::Off;
+                }
+            }
+            Self::Waiting(_) | Self::Off => {}
+        }
+    }
 }
 
 /// A cloneable, thread-safe logging handle (`ServerConsole.AddLog` and
@@ -46,13 +76,16 @@ impl Logger {
         // https://no-color.org: any non-empty value turns colours off.
         let supported = !cfg!(windows) || std::env::var_os("WT_SESSION").is_some();
         let unwanted = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
-        let ansi = echo && stdout.is_terminal() && supported && !unwanted;
+        let screen = echo && stdout.is_terminal();
+        let ansi = screen && supported && !unwanted;
         Self {
             inner: Arc::new(LoggerInner {
                 tcp,
                 print_control_messages,
                 echo_stdout: AtomicBool::new(echo),
                 ansi: AtomicBool::new(ansi),
+                screen,
+                file: Mutex::new(LogFile::Waiting(Vec::new())),
                 outputs: Mutex::new(Vec::new()),
             }),
         }
@@ -76,7 +109,39 @@ impl Logger {
     /// (`PrintFormattedString`), each piece goes to LocalAdmin or stdout, and the raw line goes
     /// to the extra outputs (`PrintOnOutputs`).
     pub fn log(&self, text: &str, color: ConsoleColor) {
-        self.print(text, color);
+        self.print(text, color, true);
+        self.print_on_outputs(text, color);
+    }
+
+    /// A line that is only worth reading when something is being looked into. A screen does not
+    /// show it; the log file, LocalAdmin, a redirected stdout and the extra outputs get it.
+    pub fn detail(&self, text: &str, color: ConsoleColor) {
+        self.print(text, color, !self.inner.screen);
+        self.print_on_outputs(text, color);
+    }
+
+    /// Starts the log file `Console <start>.txt` in `dir`, with the lines logged so far.
+    pub fn open_file(&self, dir: &Path) -> io::Result<PathBuf> {
+        let started = chrono::Local::now().format("%Y-%m-%d %H.%M.%S");
+        let path = dir.join(format!("Console {started}.txt"));
+        let opened = std::fs::create_dir_all(dir)
+            .and_then(|()| File::options().create(true).append(true).open(&path));
+        let mut log = self.inner.file.lock().unwrap_or_else(|e| e.into_inner());
+        match opened {
+            Ok(file) => {
+                if let LogFile::Waiting(lines) = std::mem::replace(&mut *log, LogFile::Open(file)) {
+                    lines.into_iter().for_each(|line| log.write(line));
+                }
+                Ok(path)
+            }
+            Err(error) => {
+                *log = LogFile::Off;
+                Err(error)
+            }
+        }
+    }
+
+    fn print_on_outputs(&self, text: &str, color: ConsoleColor) {
         let outputs = self.inner.outputs.lock().unwrap_or_else(|e| e.into_inner());
         for output in outputs.iter() {
             output(text, color);
@@ -85,7 +150,7 @@ impl Logger {
 
     /// `ServerConsole.AddLog(q, color, hideFromOutputs: true)`: not sent to the extra outputs.
     pub fn log_hidden(&self, text: &str, color: ConsoleColor) {
-        self.print(text, color);
+        self.print(text, color, true);
     }
 
     /// `ServerConsole.AddOutputEntry` with a control entry. Without LocalAdmin it is dropped,
@@ -122,12 +187,18 @@ impl Logger {
         self.inner.ansi.store(ansi, Ordering::Relaxed);
     }
 
-    fn print(&self, text: &str, color: ConsoleColor) {
-        let echo = self.inner.echo_stdout.load(Ordering::Relaxed);
+    fn print(&self, text: &str, color: ConsoleColor, echo: bool) {
+        let echo = echo && self.inner.echo_stdout.load(Ordering::Relaxed);
+        let now = chrono::Local::now().fixed_offset();
         for (piece, color) in format_segments(text, color) {
             if piece.trim().is_empty() {
                 continue;
             }
+            self.inner
+                .file
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .write(timestamped_line(&now, &piece));
             if let Some(tcp) = &self.inner.tcp {
                 tcp.add_log(&piece, color);
             }
@@ -138,9 +209,15 @@ impl Logger {
     }
 
     fn write_stdout(&self, text: &str, color: ConsoleColor) {
-        let line = timestamped_line(&chrono::Local::now().fixed_offset(), text);
+        let now = chrono::Local::now().fixed_offset();
+        let stamp = if self.inner.screen {
+            now.format("%H:%M:%S").to_string()
+        } else {
+            full_stamp(&now)
+        };
+        let line = stamped_line(&stamp, text);
         let line = if self.inner.ansi.load(Ordering::Relaxed) {
-            colored_line(&line, color)
+            colored_line(&stamp, &line, color)
         } else {
             line
         };
@@ -152,7 +229,14 @@ impl Logger {
 /// `[yyyy-MM-dd HH:mm:ss.fff zzz] `, with continuation lines indented under the text. The game
 /// itself adds no timestamp; LocalAdmin does, so stdout looks like LocalAdmin's output.
 pub fn timestamped_line(now: &chrono::DateTime<chrono::FixedOffset>, text: &str) -> String {
-    let stamp = format!("[{}]", now.format("%Y-%m-%d %H:%M:%S%.3f %:z"));
+    stamped_line(&full_stamp(now), text)
+}
+
+fn full_stamp(now: &chrono::DateTime<chrono::FixedOffset>) -> String {
+    format!("[{}]", now.format("%Y-%m-%d %H:%M:%S%.3f %:z"))
+}
+
+fn stamped_line(stamp: &str, text: &str) -> String {
     // Nicknames and other client text end up here: an escape sequence in one could otherwise
     // recolour, retitle or clear the operator's terminal.
     let text: String = text
@@ -164,13 +248,15 @@ pub fn timestamped_line(now: &chrono::DateTime<chrono::FixedOffset>, text: &str)
     format!("{stamp} {}", text.replace('\n', &indent))
 }
 
-/// A [`timestamped_line`] with a dimmed timestamp and coloured text.
-fn colored_line(line: &str, color: ConsoleColor) -> String {
-    let (stamp, text) = line
-        .find("] ")
-        .map_or(("", line), |end| line.split_at(end + 2));
+/// A stamped line with a dimmed time and coloured text; errors, warnings and headlines are bold.
+fn colored_line(stamp: &str, line: &str, color: ConsoleColor) -> String {
+    let (stamp, text) = line.split_at(stamp.len());
+    let bold = match color {
+        ConsoleColor::Red | ConsoleColor::Yellow | ConsoleColor::White => "1;",
+        _ => "",
+    };
     format!(
-        "\x1b[{}m{stamp}\x1b[{}m{text}\x1b[0m",
+        "\x1b[{}m{stamp}\x1b[{bold}{}m{text}\x1b[0m",
         ConsoleColor::DarkGray.ansi_code(),
         color.ansi_code()
     )
@@ -401,9 +487,31 @@ mod tests {
     #[test]
     fn colored_lines_dim_the_timestamp() {
         assert_eq!(
-            colored_line("[12:00] a [b] c", ConsoleColor::Red),
-            "\x1b[90m[12:00] \x1b[91ma [b] c\x1b[0m"
+            colored_line("12:00", "12:00 a [b] c", ConsoleColor::Red),
+            "\x1b[90m12:00\x1b[1;91m a [b] c\x1b[0m"
         );
+        assert_eq!(
+            colored_line("12:00", "12:00 a", ConsoleColor::Green),
+            "\x1b[90m12:00\x1b[92m a\x1b[0m"
+        );
+    }
+
+    #[test]
+    fn the_log_file_has_every_line_from_the_first_one() {
+        let dir = std::env::temp_dir().join(format!("sl-console-log-{}", std::process::id()));
+        let logger = Logger::stdout();
+        logger.set_stdout_echo(false);
+        logger.detail("before the file", ConsoleColor::Gray);
+        let path = logger.open_file(&dir.join("7777")).unwrap();
+        logger.log("<color=red>red</color>", ConsoleColor::Gray);
+        logger.detail("a detail", ConsoleColor::DarkGray);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .map(|line| line.split_once("] ").unwrap().1)
+            .collect();
+        assert_eq!(lines, ["before the file", "red", "a detail"]);
     }
 
     #[test]

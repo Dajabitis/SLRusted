@@ -559,7 +559,7 @@ fn with_query_startup<T>(
     initialize: impl FnOnce(QueryStartupPlan, Logger) -> Option<T>,
 ) -> Option<T> {
     if !settings.enabled {
-        logger.log("Query port disabled in config!", ConsoleColor::Gray);
+        logger.detail("Query port disabled in config!", ConsoleColor::Gray);
         return None;
     }
     let red = ConsoleColor::Red;

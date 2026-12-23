@@ -44,6 +44,7 @@ const WARNINGS: &[&str] = &[
 
 const READY: &[&str] = &[
     "listening on ",
+    "server started in ",
     "waiting for players",
     "new lobby ready",
     "configuration reloaded",
@@ -63,6 +64,69 @@ const LIFECYCLE: &[&str] = &[
 
 /// Startup details, and what players do minute by minute.
 const DETAILS: &[&str] = &["config ", "metrics", "rapier", "worker runtime", "door "];
+
+/// Lines for the log file only: how the server was put together, and every packet's outcome.
+const FILE_ONLY: &[&str] = &[
+    "app folder: ",
+    "cached central server token key",
+    "collision world: ",
+    "config ",
+    "config files loaded from ",
+    "created ",
+    "door ",
+    "door panels: ",
+    "explicit toml settings ",
+    "generated ",
+    "hitbox locomotion captures ",
+    "loaded ",
+    "no translations/",
+    "preauthenticated ",
+    "rapier",
+    "round restart removed ",
+    "slforge cost ",
+    "slforge: greenfield managed routes",
+    "spawned ",
+    "translations loaded from ",
+    "world data extracted ",
+];
+
+/// Counts of what the map has, such as "974 CASSIE lines".
+const FILE_ONLY_COUNTS: &[&str] = &[
+    " admin toy prefabs",
+    " cassie lines",
+    " elevator chambers",
+    " firearms",
+    " relative positioning waypoints",
+    " speakers",
+    " throwable grenades",
+];
+
+/// Whether a line is a detail that the screen does without. Errors never are.
+pub fn is_detail(text: &str) -> bool {
+    // A player's name must not hide their line.
+    if text.contains(" authenticated as ") || is_join(text) {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    if default_color(text) == ConsoleColor::Red || lower.contains("invalid value") {
+        return false;
+    }
+    if lower.starts_with("rejected connection") {
+        return lower.ends_with("(reason 13)");
+    }
+    if let Some(rest) = lower.strip_prefix("connection ") {
+        let left = rest.ends_with(" disconnected") || rest.contains(" kicked ");
+        return !left && !rest.contains("malformed") && !rest.contains("invalid ");
+    }
+    FILE_ONLY.iter().any(|start| lower.starts_with(start))
+        || lower.starts_with(|c: char| c.is_ascii_digit())
+            && FILE_ONLY_COUNTS.iter().any(|end| lower.ends_with(end))
+}
+
+/// How long the server took to start, for people: "1 s 234 ms".
+pub fn seconds_and_millis(time: std::time::Duration) -> String {
+    format!("{} s {} ms", time.as_secs(), time.subsec_millis())
+}
 
 pub fn default_color(text: &str) -> ConsoleColor {
     // Lines with a nickname come first: a player's name must not choose the colour.
@@ -166,6 +230,52 @@ mod tests {
         ] {
             assert_eq!(default_color(line), color, "{line}");
         }
+    }
+
+    #[test]
+    fn the_screen_keeps_what_an_operator_needs() {
+        for line in [
+            "slrusted 0.1.0-alpha.5 (0387a46c)",
+            "map seed 651661062",
+            "offline mode: players are not authenticated",
+            "listening on UDP 0.0.0.0:7777 (20 slots, tickrate 60)",
+            "Server started in 0 s 621 ms",
+            "player 2 joined on connection 1 (net id 838)",
+            "7656@steam authenticated as \"door 5 from\" (connection 1)",
+            "connection 1 (7656@steam) disconnected",
+            "connection 1 kicked for being AFK",
+            "connection 1: malformed SSSClientResponse (3 bytes), disconnecting",
+            "rejected connection from 127.0.0.1:1 (reason 6)",
+            "config reload failed, keeping the current settings: x",
+            "collision world not loaded: no such file",
+            "config_gameplay.txt: invalid value for 'max_players', using the default",
+            "SCP-953 terminal physics unavailable: x. Run tools/x.py",
+            "map editor: demo map has been loaded! (9 objects)",
+        ] {
+            assert!(!is_detail(line), "{line}");
+        }
+        for line in [
+            "config map_seed: 0 (source: slrusted.toml)",
+            "collision world: 13603 colliders, 451694 triangles (468 ms)",
+            "974 CASSIE lines",
+            "12 keycards, 14 firearms",
+            "20 elevator chambers",
+            "generated 118 rooms, spawned 597 map objects",
+            "preauthenticated 7656@steam from 127.0.0.1:1",
+            "connection 1 from 127.0.0.1:1",
+            "connection 1: elevator rejected",
+            "connection 1: door interaction Ignored",
+            "connection 1 holds item 15 (serial 172)",
+            "rejected connection from 127.0.0.1:1 (reason 13)",
+        ] {
+            assert!(is_detail(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn start_time_is_in_seconds_and_milliseconds() {
+        let time = std::time::Duration::from_micros(1_034_900);
+        assert_eq!(seconds_and_millis(time), "1 s 34 ms");
     }
 
     #[test]
