@@ -43,11 +43,19 @@ def main():
             body = p["contracts"]
             msgs = {v["name"]: v for v in body["messages"]}
             beh = {v["name"]: v for v in body["behaviours"]}
-            must(len(msgs) == 3 and len(beh) == 4 and len(body["writers"]) == 10 and len(body["generated_writers"]) == 4, "cardinality")
+            must(len(msgs) == 7 and len(beh) == 4 and len(body["writers"]) == 17 and len(body["generated_writers"]) == 7, "cardinality")
             for name, message in msgs.items():
                 fields = [f["name"] for f in message["fields"]]
-                must(fields == [s["field"] for s in body["generated_writers"][name]], "field order")
+                steps = body["generated_writers"].get(name, p["custom_writer_evidence"].get(name))
+                must(steps and fields == [s["field"] for s in steps], "field order")
                 must(message["writer"] == body["writers"][name], "registered message")
+            seed = msgs["MapGeneration.SeedSynchronizer+SeedMessage"]
+            must(seed["fields"] == [{"name": "Value", "type": "System.Int32"}], "qualified nested seed")
+            faction = body["generated_writers"]["PlayerRoles.Faction"]
+            must(faction == [{"call": "Mirror.NetworkWriterExtensions::WriteByte"}], "faction closure")
+            radio = next(x for n, x in msgs.items() if n.endswith(".RadioStatusMessage"))
+            must([s["call"].split("::")[-1] for s in radio["write_steps"]] == ["WriteSByte", "WriteByte", "WriteUInt"], "radio custom writer")
+            must(len(p["custom_writer_evidence"]) == 2 and not (set(p["custom_writer_evidence"]) & set(body["generated_writers"])), "custom is not generated")
             door = beh["Interactables.Interobjects.DoorUtils.DoorVariant"]
             must([(v["name"], v["dirty_bit"]) for v in door["sync_vars"]] == [("TargetState", 1), ("ActiveLocks", 2), ("DoorId", 4)], "door dirty bits")
             gen = beh["MapGeneration.Distributors.GeneratorBase"]

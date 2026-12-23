@@ -17,3 +17,11 @@ For the reproducible cross-input test:
 `python tools/schema-extract/test_ordinary_contracts.py --extractor <absolute built schema-extract.dll> --linux-managed <dir> --windows-managed <dir> --scratch-root <private writable dir>`.
 The test uses temporary inputs, validates source hashes and equal payloads, and rejects mixed
 platforms, overwrite and the production filename. It does not need a stock game process.
+
+The second group covers the nested map seed, respawn influence, radio status and flashlight state.
+Nested metadata names use CLR "+" for message IDs and keys, not Cecil "/".
+Generated enum writers are followed to their actual registered primitive writer. Flashlight and
+radio have custom registrations. The latter dispatches to an instance method mixing an enum
+written as SByte, a direct NetworkWriter.WriteByte call, and a UInt32 writer.
+These two bodies belong in custom_writer_evidence, not in generated_writers.
+The output is source/metadata evidence, not a packet capture or a server/client integration test.
