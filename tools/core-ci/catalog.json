@@ -932,7 +932,13 @@
         "workstations::tests::workstation_access_boot_and_upkeep_follow_server_states",
         "zones::tests::grid_cells_round_halves_to_even",
         "zones::tests::last_known_zone_survives_unknown_cells",
-        "zones::tests::room_indices_and_names"
+        "zones::tests::room_indices_and_names",
+        "collision::gate_b_root_tests::gate_b_accepts_pb2_without_mixing_authored_roots",
+        "damage::pb2_empty_ahp_is_positive_zero",
+        "doors::tests::pb2_emergency_release_binds_by_room_and_rearms_after_close",
+        "inventory::pb2_fox_pickup_requires_known_rarity_and_allowed_flags",
+        "scp330::pb2_selection_rejects_empty_and_out_of_capacity_slots",
+        "scp953::tests::pb2_shoot_launches_once_and_landing_starts_recovery"
       ],
       "requires_game_data": [
         "effects::tests::additive_duration_extends_an_active_effect_instead_of_replacing_it",
@@ -1049,7 +1055,7 @@
         "session::scp914::gameplay_tests::scp914_post_stock_trajectory_matches_phase_and_actor",
         "systems::benchmark::registry_and_pure_computation_cost"
       ],
-      "review": "Individually reviewed on 4599aed8; all other observed declarations are held, not treated as game-data tests. Reviewed case evidence ledger SHA-256: 0720dcd74b9451c91dfaa0b9c39a38adfe010528812fd90c673d989f46d12416. Additional case dispositions bind exact source blobs, lines and fixture dependencies (evidence SHA-256 908ac4c5ec931d0e88ad2cd32ac5b62a59f01cce3d789a9f8ea4607781a9ab66). Third ledger (sha256 7130d6bc552e48c46c5fcf240bc9bdc083466908450b8100c7d57a770c74751a) identifies local test setup and full/scoped inputs; external-data rows are not Core. Additional case-to-input evidence SHA-256: 094c8180cefc58d27d8694b888a5154265e30ad511f58cacb6da130715228440. Additional case-to-input evidence SHA-256: 7f5e6dddfd6149db02ea456824618b7bafca64c7904e44168a64cf6cdf4a88a4. Additional case-to-input evidence SHA-256: 899045416f9fae2c4146b027cef66006a11262ff6910b4f4c8585fb2a93b3669. Additional case-to-input evidence SHA-256: 571ce6baf91aa98da5e47efc4f5c0b72557325b384223a7f93ac37dfcdc8d182. All 848 declarations covered. Isolated manual benchmark receipt: 80fc3fb19acd5c3049a76f9c7112db561c9431d29e5220ceb1704b8afe1f9101.",
+      "review": "Individually reviewed on 4599aed8; all other observed declarations are held, not treated as game-data tests. Reviewed case evidence ledger SHA-256: 0720dcd74b9451c91dfaa0b9c39a38adfe010528812fd90c673d989f46d12416. Additional case dispositions bind exact source blobs, lines and fixture dependencies (evidence SHA-256 908ac4c5ec931d0e88ad2cd32ac5b62a59f01cce3d789a9f8ea4607781a9ab66). Third ledger (sha256 7130d6bc552e48c46c5fcf240bc9bdc083466908450b8100c7d57a770c74751a) identifies local test setup and full/scoped inputs; external-data rows are not Core. Additional case-to-input evidence SHA-256: 094c8180cefc58d27d8694b888a5154265e30ad511f58cacb6da130715228440. Additional case-to-input evidence SHA-256: 7f5e6dddfd6149db02ea456824618b7bafca64c7904e44168a64cf6cdf4a88a4. Additional case-to-input evidence SHA-256: 899045416f9fae2c4146b027cef66006a11262ff6910b4f4c8585fb2a93b3669. Additional case-to-input evidence SHA-256: 571ce6baf91aa98da5e47efc4f5c0b72557325b384223a7f93ac37dfcdc8d182. All 848 declarations covered. Isolated manual benchmark receipt: 80fc3fb19acd5c3049a76f9c7112db561c9431d29e5220ceb1704b8afe1f9101. PB2 through 8d7a356e adds six self-contained cases for Gate B, AHP, releases, inventory, candy slots and pounce.",
       "manual_benchmark": [
         "systems::benchmark::registry_and_pure_computation_cost"
       ]
@@ -1486,7 +1492,8 @@
         "tick_runtime::tests::unknown_task_kinds_do_not_index_outside_cost_cache",
         "tps::tests::active_ticks_are_counted_in_a_sliding_real_second",
         "tps::tests::idle_ticks_use_real_time_without_simulation_scaling",
-        "tps::tests::overload_and_stalls_reduce_the_observed_rate"
+        "tps::tests::overload_and_stalls_reduce_the_observed_rate",
+        "pb2_client_reports_reach_dispatch_on_join_and_rejoin"
       ],
       "requires_game_data": [
         "slforge::tests::facility_paired::elevator_fixture::real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint",
@@ -1566,7 +1573,8 @@
         "slforge::tests::public_api::waiting_for_players_fixture::waiting_for_players_entered_reaches_coreclr_once_and_retires",
         "slforge::tests::public_api::waiting_for_players_fixture::waiting_for_players_stock_named_synchronous_start_and_replacement",
         "slforge::tests::public_api::warhead_post_boot::installed_stock_warhead_post_cohort",
-        "slforge::tests::public_api::wave_spawned_named_fixture::installed_named_wave_counts_only_committed_roles"
+        "slforge::tests::public_api::wave_spawned_named_fixture::installed_named_wave_counts_only_committed_roles",
+        "pb2_room_spawns_keep_parent_local_pose_and_world_physics"
       ],
       "requires_scoped_fixture": [
         "slforge::tests::glow_palette::embedded_glow_palette_reaches_rust_from_negotiated_csharp",
@@ -1677,9 +1685,10 @@
         "slforge::tests::public_api::waiting_for_players_fixture::waiting_for_players_entered_reaches_coreclr_once_and_retires",
         "slforge::tests::public_api::waiting_for_players_fixture::waiting_for_players_stock_named_synchronous_start_and_replacement",
         "slforge::tests::public_api::warhead_post_boot::installed_stock_warhead_post_cohort",
-        "slforge::tests::public_api::wave_spawned_named_fixture::installed_named_wave_counts_only_committed_roles"
+        "slforge::tests::public_api::wave_spawned_named_fixture::installed_named_wave_counts_only_committed_roles",
+        "pb2_room_spawns_keep_parent_local_pose_and_world_physics"
       ],
-      "review": "Individually reviewed on 4599aed8; all other observed declarations are held, not treated as game-data tests. Reviewed case evidence ledger SHA-256: 0720dcd74b9451c91dfaa0b9c39a38adfe010528812fd90c673d989f46d12416. Additional case dispositions bind exact source blobs, lines and fixture dependencies (evidence SHA-256 908ac4c5ec931d0e88ad2cd32ac5b62a59f01cce3d789a9f8ea4607781a9ab66). Third ledger (sha256 7130d6bc552e48c46c5fcf240bc9bdc083466908450b8100c7d57a770c74751a) identifies local test setup and full/scoped inputs; external-data rows are not Core. Additional case-to-input evidence SHA-256: e4c7010444bc2de5208717685903b7ac361df40461861731b7ebf7783d6e972c. Final dispositions (not execution) follow project policy and isolated timing requirements; selector/source ledger SHA-256 fad2798b53a5680f3981616b94c5984226006cb635187a7caa565a44ecdc7f0b. Three startup_profile_arg::tests selectors are source-nominated on 78535859 from crates/slrusted/src/startup_profile_arg.rs (ordinary std-only argument parsing). The prior 4599 raw runs do not establish native binary execution of these new selectors: current CI must verify unfiltered/ignored listings and physical exact cases.",
+      "review": "Individually reviewed on 4599aed8; all other observed declarations are held, not treated as game-data tests. Reviewed case evidence ledger SHA-256: 0720dcd74b9451c91dfaa0b9c39a38adfe010528812fd90c673d989f46d12416. Additional case dispositions bind exact source blobs, lines and fixture dependencies (evidence SHA-256 908ac4c5ec931d0e88ad2cd32ac5b62a59f01cce3d789a9f8ea4607781a9ab66). Third ledger (sha256 7130d6bc552e48c46c5fcf240bc9bdc083466908450b8100c7d57a770c74751a) identifies local test setup and full/scoped inputs; external-data rows are not Core. Additional case-to-input evidence SHA-256: e4c7010444bc2de5208717685903b7ac361df40461861731b7ebf7783d6e972c. Final dispositions (not execution) follow project policy and isolated timing requirements; selector/source ledger SHA-256 fad2798b53a5680f3981616b94c5984226006cb635187a7caa565a44ecdc7f0b. Three startup_profile_arg::tests selectors are source-nominated on 78535859 from crates/slrusted/src/startup_profile_arg.rs (ordinary std-only argument parsing). The prior 4599 raw runs do not establish native binary execution of these new selectors: current CI must verify unfiltered/ignored listings and physical exact cases. PB2 through 8d7a356e adds fixture-free report dispatch and an ignored local runtime room transform case.",
       "excluded_by_project_scope": [
         "central_listing::tests::passcode_cache_keeps_destination_and_cleans_failed_replace",
         "central_listing::tests::passcode_cache_replaces_complete_file_with_private_mode",
