@@ -66,6 +66,13 @@ jobs:
         id: slforge_sdk
         run: dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests
 
+      - name: Build benchmark projects
+        run: |
+          dotnet build -c Release --nologo benchmarks/event/SLForge.Benchmarks.Event/SLForge.Benchmarks.Event.csproj
+          dotnet build -c Release --nologo benchmarks/interop/SLForge.Benchmarks.Interop/SLForge.Benchmarks.Interop.csproj
+          dotnet build -c Release --nologo benchmarks/scheduler/SLForge.Benchmarks.Scheduler/SLForge.Benchmarks.Scheduler.csproj
+          dotnet build -c Release --nologo benchmarks/lifecycle/SLForge.Benchmarks.Lifecycle/SLForge.Benchmarks.Lifecycle.csproj
+
       - name: Build release
         id: build
         run: cargo build --locked --release -p slrusted --jobs 2
