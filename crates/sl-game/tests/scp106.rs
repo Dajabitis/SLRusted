@@ -2,6 +2,7 @@
 //! stalk submerges and drains vigor, the vigor stat syncs, and the pocket decay kills a captive.
 //! Needs the extracted data (skipped otherwise).
 
+mod fixture_guard;
 mod scp_fixtures;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -91,7 +92,7 @@ fn fixture_with_config(config: SessionConfig) -> Option<Fixture> {
         root.join("world/roles.json"),
     ];
     if paths.iter().any(|p| !p.exists()) {
-        scp_fixtures::missing("extracted data missing");
+        fixture_guard::missing("extracted data missing");
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -107,7 +108,7 @@ fn fixture_with_config(config: SessionConfig) -> Option<Fixture> {
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
     let Some(params) = Scp106Params::from_roles(&roles) else {
-        scp_fixtures::missing("roles.json predates the SCP-106 stalk speed");
+        fixture_guard::missing("roles.json predates the SCP-106 stalk speed");
         return None;
     };
     let mut rng = rand::thread_rng();
@@ -432,7 +433,7 @@ fn pocket_exit_preserves_carried_item_and_clears_corrosion() {
     let root = scp_fixtures::root();
     let items = root.join("world/items.json");
     if !items.exists() {
-        scp_fixtures::missing("items.json");
+        fixture_guard::missing("items.json");
         return;
     }
     let data =
@@ -494,7 +495,7 @@ fn pocket_decay_drops_the_carried_item_and_clears_corrosion() {
     let root = scp_fixtures::root();
     let items = root.join("world/items.json");
     if !items.exists() {
-        scp_fixtures::missing("items.json");
+        fixture_guard::missing("items.json");
         return;
     }
     let schema = sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap();
@@ -888,7 +889,7 @@ fn scp106_spawn_position_survives_the_relative_encoding() {
     let anchors: Vec<(u32, [f32; 3])> = match fixture_waypoint_anchors() {
         Some(a) => a,
         None => {
-            scp_fixtures::missing("waypoints");
+            fixture_guard::missing("waypoints");
             return;
         }
     };
@@ -950,7 +951,7 @@ fn dist(a: &[f32; 3], b: [f32; 3]) -> f32 {
 #[test]
 fn scp106_spawn_waypoint_table_is_not_saturated() {
     let Some(anchors) = fixture_waypoint_anchors() else {
-        scp_fixtures::missing("fixture_waypoint_anchors");
+        fixture_guard::missing("fixture_waypoint_anchors");
         return;
     };
     // NetIdWaypoint ids start at 32 and the table holds 255 entries, so at most 223 anchors
@@ -975,14 +976,14 @@ fn scp106_spawn_keeps_him_on_the_floor_over_the_first_ticks() {
     let Some(mut f) = fixture() else { return };
     // Real collision world, built the way the server builds it from colliders.json.
     let Some(physics) = fixture_physics() else {
-        scp_fixtures::missing("fixture_physics");
+        fixture_guard::missing("fixture_physics");
         return;
     };
     f.session.set_physics(physics, &f.world);
     f.session.waypoints = match fixture_waypoint_anchors() {
         Some(a) => Waypoints::from_net_ids(a),
         None => {
-            scp_fixtures::missing("waypoints");
+            fixture_guard::missing("waypoints");
             return;
         }
     };
@@ -1106,7 +1107,7 @@ fn scp106_spawns_at_the_hcz106_spawnpoint_not_the_void() {
 fn pocket_exit_lands_next_to_a_connector_of_the_capture_zone() {
     let Some(mut f) = fixture() else { return };
     let Some(physics) = fixture_physics() else {
-        scp_fixtures::missing("fixture_physics");
+        fixture_guard::missing("fixture_physics");
         return;
     };
     f.session.set_physics(physics, &f.world);

@@ -2,6 +2,7 @@
 //! acceleration, travel, the shaft transfer and the stop, and grenade throws before, during and
 //! after that transfer. Needs the extracted data (skipped otherwise).
 
+mod fixture_guard;
 mod scp_fixtures;
 
 use std::collections::HashMap;
@@ -90,8 +91,8 @@ impl Fixture {
             root.join("world/items.json"),
             root.join("world/roles.json"),
         ];
-        if paths.iter().any(|p| !p.exists()) {
-            scp_fixtures::missing("extracted data missing");
+        if let Some(path) = paths.iter().find(|p| !p.exists()) {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -140,7 +141,7 @@ impl Fixture {
             && matches!(group, group::NUKE_01 | group::NUKE_02 | group::SERVER_ROOM)
         {
             let Some((template, position, rotation)) = custom_door else {
-                eprintln!("skipped: no elevator door template for group {group}");
+                fixture_guard::missing(format!("elevator door template for group {group}"));
                 return None;
             };
             let position = add(position, [0.0, 10.0, 0.0]);
