@@ -137,11 +137,11 @@ def root_main(argv=None):
     ap.add_argument("--out", type=Path, required=True, help="result JSON including exclusions and status")
     ap.add_argument("--snapshot", type=Path, help="read saved declarations; cannot execute tests")
     args = ap.parse_args(argv)
-    targets = policy(POLICY)
     report = {"scope": "enrolled native targets only", "status": "RUNNING",
-              "mode": args.mode, "full_parity": "NOT RUN", "targets": {},
-              "catalog_sha256": hashlib.sha256(POLICY.read_bytes()).hexdigest()}
+              "mode": args.mode, "full_parity": "NOT RUN", "targets": {}}
     try:
+        report["catalog_sha256"] = hashlib.sha256(POLICY.read_bytes()).hexdigest()
+        targets = policy(POLICY)
         require((args.mode == "classify") == (args.snapshot is not None),
                 "--snapshot required only for classify")
         if args.snapshot:
@@ -163,9 +163,13 @@ def root_main(argv=None):
                     normal = run([exe, "--list"], cwd, env, 60).stdout
                     ignored = run([exe, "--list", "--ignored"], cwd, env, 60).stdout
                 classes = classify(row, normal, ignored)
-                report["targets"][key] = result = {"classes": classes, "test_execution": "NOT RUN"}
-                if args.mode == "run":
-                    selectors = classes["core"]
+                report["targets"][key] = {"classes": classes, "test_execution": "NOT RUN"}
+            # Admission is atomic across targets: do not run early targets before drift checks finish.
+            if args.mode == "run":
+                for key, row in sorted(targets.items()):
+                    exe, cwd = binaries[key]
+                    result = report["targets"][key]
+                    selectors = result["classes"]["core"]
                     per_target = dict(env, PROPTEST_CASES="64" if row["name"] == "loopback" else "256")
                     tested = run([exe, "--exact", *selectors, "--test-threads=1", "--show-output"],
                                  cwd, per_target, 600)

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("core", HERE / "core.py")
@@ -86,8 +87,39 @@ class CoreTests(unittest.TestCase):
             self.assertNotEqual(subprocess.run(args, capture_output=True).returncode, 0)
             self.assertEqual(core.load(result)["status"], "FAIL")
 
+    def test_invalid_policy_yields_failure_receipt(self):
+        with tempfile.TemporaryDirectory() as d:
+            output = Path(d) / "report.json"
+            with patch.object(core, "policy", side_effect=ValueError("broken policy")):
+                self.assertEqual(core.root_main(["inventory", "--out", str(output)]), 1)
+            self.assertEqual(core.load(output)["error"], "broken policy")
+
+    def test_late_target_drift_blocks_all_execution(self):
+        with tempfile.TemporaryDirectory() as d:
+            row1 = self.row | {"source": "src/lib.rs"}
+            row2 = row1 | {"package": "second"}
+            targets = {core.target_key(row): row for row in (row1, row2)}
+            binaries = {key: (Path(key.split("/")[0]), Path(d)) for key in targets}
+            calls = []
+            def invoke(args, *_):
+                calls.append(args)
+                if str(args[0]) == "git":
+                    value = "synthetic-commit"
+                elif "--ignored" in args:
+                    value = listing([])
+                elif "--list" in args:
+                    value = self.all if str(args[0]) == "example" else listing(["new"])
+                else:
+                    self.fail("no product tests should have run")
+                return subprocess.CompletedProcess(args, 0, stdout=value)
+            with patch.object(core, "policy", return_value=targets), \
+                 patch.object(core, "cargo_graph", return_value=binaries), \
+                 patch.object(core, "run", side_effect=invoke):
+                output = Path(d) / "out.json"
+                self.assertEqual(core.root_main(["run", "--out", str(output)]), 1)
+                self.assertEqual(core.load(output)["status"], "FAIL")
+
     def test_graph_binds_package_kind_source_and_a_successful_cargo_end(self):
-        from unittest.mock import patch
         with tempfile.TemporaryDirectory() as d:
             repo = Path(d).resolve()
             exe = repo / "target/debug/deps/sample"
@@ -120,7 +152,6 @@ class CoreTests(unittest.TestCase):
 
     def test_actual_execution_entrypoint_via_synthetic_child(self):
         """Use an ordinary child process in place of Cargo, checking selection vs non-core names."""
-        from unittest.mock import patch
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             result = d / "out.json"

@@ -17,8 +17,9 @@ map keyed by `package/kind/name` with `list` and `ignored` strings. Neither of t
 test execution to PASS. Source revision in a live report is checkout metadata, not a signature.
 Raw snapshots supplied by a caller must have independent provenance before use as evidence.
 
-Currently enrolled: LiteNet library and its five virtual transport scenarios, Mirror primitive
-library, plugin API library, bot library and decoder-property suite. The bot multiplayer/keepalive
+Enrolled targets include the LiteNet library and five virtual transport scenarios, Mirror primitives,
+plugin API, bot library, decoder properties, scheduler, multirate, metrics and worker-pool suites.
+The 12 scheduler/multirate/metrics/pool targets contain 164 tests verified on both platforms. The bot multiplayer/keepalive
 scenarios require full game data and stay NOT RUN here; the helper runs only through its parent.
 Do not change a disposition based only on a name or to make a run green. Check source, dependencies
 and both platforms; update the catalog in the same reviewed change and retain negative tests.
