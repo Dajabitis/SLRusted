@@ -41,13 +41,20 @@ def read_rows(raw, run):
     check(counts["room"] > 0 and lines[-1].split("\t") == ["totals", *(str(n) for n in counts.values())], "Empty room registry or mismatched totals")
     return counts
 
+def validate_marker(log, run):
+    marker = ("PB2 public world capture complete: " + run).encode("ascii")
+    matches = [line for line in log.splitlines() if marker in line]
+    check(len(matches) == 1 and matches[0].count(marker) == 1 and matches[0].endswith(marker),
+          "Missing, duplicate or malformed completion line for this run")
+    prefix = matches[0][:-len(marker)]
+    check(not prefix or prefix.endswith((b" ", b"\t")), "Invalid completion message boundary")
+
 def admit(run, raw, plugin, compile_raw, log):
     meta = json.loads(compile_raw)
     check(meta["scope"] == "compile-only" and meta["version"] == VERSION and meta["steam_build"] == 27538155
           and meta["observer_mvid"] == MODULE and meta["observer_sha256"].lower() == BINARY and sha(plugin) == BINARY, "Wrong observer binary or receipt")
     counts = read_rows(raw, run)
-    marker = ("PB2 public world capture complete: " + run).encode("ascii")
-    check(log.count(marker) == 1, "Missing or duplicate run marker")
+    validate_marker(log, run)
     return {"scope":"Four ordinary public registries at one MapGenerated; requires independent launcher/isolation provenance",
             "build":27538155,"version":VERSION,"run":run,"complete_runtime":False,"counts":counts,
             "capture_sha256":sha(raw),"server_log_sha256":sha(log),"observer_sha256":BINARY,"build_receipt_sha256":sha(compile_raw)}

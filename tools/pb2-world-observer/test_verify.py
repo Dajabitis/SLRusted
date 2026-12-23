@@ -29,6 +29,12 @@ class ObservationTests(unittest.TestCase):
     def test_identity_phase_and_fields(self):
         for old,new in ((b"MapGenerated",b"RoundStarted"), (b"fixture",b"one\ttwo"), (b"fixture",b""), (v.MODULE.encode(),RUN.encode()),(RUN.encode(),v.MODULE.encode())):
             with self.subTest(old=old): self.bad(sample().replace(old,new))
+    def test_completion_log_exact_line(self):
+        marker = ("PB2 public world capture complete: " + RUN).encode("ascii")
+        v.validate_marker(b"[INFO] " + marker + b"\r\n", RUN)
+        for log in (marker+b"-different\n",marker+b"\n"+marker+b"\n",b"prefix"+marker,marker+b" "+marker, marker+b"-x\n"+marker+b"\n"):
+            with self.subTest(log=log):
+                with self.assertRaises(ValueError): v.validate_marker(log, RUN)
     def test_reject_unknown_registry(self):
         self.bad(sample().replace(b"room\t-123",b"player\t-123"))
 if __name__ == "__main__": unittest.main()
