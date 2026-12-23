@@ -1,0 +1,8 @@
+//! The editor's files: ProjectMER maps (`.yml`) and schematics (`.json`), and `.obj` models.
+
+pub(crate) mod library;
+pub(crate) mod map;
+pub(crate) mod obj;
+pub(crate) mod schematic;
+pub(crate) mod values;
+pub(crate) mod yaml;

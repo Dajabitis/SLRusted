@@ -3,10 +3,10 @@
 use rand::Rng;
 
 use super::indicators::look;
-use super::map::Body;
-use super::math::{Vec3, conjugate, rotate};
-use super::transform::Transform;
 use super::{MapEditor, User};
+use crate::files::map::Body;
+use crate::math::transform::Transform;
+use crate::math::{Vec3, conjugate, rotate};
 
 /// A player's capsule: half its height without the caps, and its radius.
 const HALF_HEIGHT: f32 = 0.7;

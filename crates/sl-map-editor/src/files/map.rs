@@ -1,10 +1,10 @@
 //! ProjectMER maps: `<name>.yml`, sections of named objects anchored to rooms.
 
-use super::values;
-use super::yaml::Yaml;
-use super::{Content, DoorSpec, GeneratorSpec, TEXT_SIZE, TeslaSpec, target};
+use crate::files::values;
+use crate::files::yaml::Yaml;
 use crate::math::Vec3;
-use crate::placed::PlacedKind;
+use crate::object::placed::PlacedKind;
+use crate::object::{Content, DoorSpec, GeneratorSpec, TEXT_SIZE, TeslaSpec, target};
 
 /// The sections this server spawns, in ProjectMER's spawn order.
 pub const SECTIONS: [&str; 15] = [

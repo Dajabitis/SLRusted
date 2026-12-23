@@ -1,5 +1,7 @@
 //! The vector math of Unity's transforms (left-handed, y up).
 
+pub(crate) mod transform;
+
 pub type Vec3 = [f32; 3];
 
 pub fn add(a: Vec3, b: Vec3) -> Vec3 {

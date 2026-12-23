@@ -1,9 +1,10 @@
 //! `IIndicatorDefinition`: visible stand-ins for objects that cannot be seen.
 
-use super::map::Body;
-use super::math::{Vec3, add, euler, rotate};
-use super::transform::Transform;
-use super::{Catalog, Content, PlacedKind, Placement, SMOOTHING};
+use crate::files::map::Body;
+use crate::math::transform::Transform;
+use crate::math::{Vec3, add, euler, rotate};
+use crate::object::placed::PlacedKind;
+use crate::object::{Catalog, Content, Placement, SMOOTHING};
 
 /// `PrimitiveType` and `PrimitiveFlags.Visible`.
 const SPHERE: i32 = 0;

@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use super::obj;
-use super::schematic::Schematic;
-use super::yaml::Yaml;
+use crate::files::obj;
+use crate::files::schematic::Schematic;
+use crate::files::yaml::Yaml;
 
 /// The largest mesh or material file `mp objimport` reads.
 const MAX_MESH_BYTES: u64 = 64 << 20;

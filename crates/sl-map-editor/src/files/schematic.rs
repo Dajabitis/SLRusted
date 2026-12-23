@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::transform::Transform;
-use super::values::{self, BAD_COLOR};
-use super::{Content, DoorSpec, GeneratorSpec, Placement, TeslaSpec};
+use crate::files::values::{self, BAD_COLOR};
 use crate::math::Vec3;
-use crate::placed::PlacedKind;
+use crate::math::transform::Transform;
+use crate::object::placed::PlacedKind;
+use crate::object::{self, Content, DoorSpec, GeneratorSpec, Placement, TeslaSpec};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 struct Vector {
@@ -165,7 +165,7 @@ impl Schematic {
                         let is_static = properties.boolean("Static").unwrap_or(false);
                         let smoothing = properties
                             .number("MovementSmoothing")
-                            .map_or(super::SMOOTHING, |v| v.clamp(0.0, 255.0) as u8);
+                            .map_or(object::SMOOTHING, |v| v.clamp(0.0, 255.0) as u8);
                         out.push(Placement {
                             content,
                             position: transform.position,
@@ -285,7 +285,7 @@ impl Block {
                     size.and_then(|v| v.get(key)?.as_f64())
                         .map(|v| v as f32 * 20.0)
                 };
-                let [x, y] = super::TEXT_SIZE;
+                let [x, y] = object::TEXT_SIZE;
                 PlacedKind::Text {
                     format: p.text("Text").unwrap_or_default(),
                     display_size: [axis("x").unwrap_or(x), axis("y").unwrap_or(y)],
@@ -300,7 +300,7 @@ impl Block {
                 priority: p.number("Priority").unwrap_or(0.0),
                 visualize: false,
             },
-            block::SHOOTING_TARGET => super::target(p.choice("TargetType", values::TARGET_TYPES)?),
+            block::SHOOTING_TARGET => object::target(p.choice("TargetType", values::TARGET_TYPES)?),
             block::CAPYBARA => PlacedKind::Capybara {
                 collisions: p.boolean("Collidable").unwrap_or(true),
             },
@@ -402,7 +402,7 @@ mod tests {
             quad.content,
             Content::Toy(PlacedKind::Primitive { flags: 2, .. })
         ));
-        assert_eq!(quad.smoothing, crate::SMOOTHING);
+        assert_eq!(quad.smoothing, object::SMOOTHING);
         let text = toy(|k| matches!(k, PlacedKind::Text { .. }));
         assert_eq!(
             text.content,

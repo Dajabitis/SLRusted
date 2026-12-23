@@ -591,8 +591,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::schematic::Schematic;
-    use crate::transform::Transform;
+    use crate::files::schematic::Schematic;
+    use crate::math::transform::Transform;
     use crate::{Content, PlacedKind};
 
     const OPTIONS: Options = Options {

@@ -2,9 +2,10 @@
 
 use super::edit::{Look, size_text};
 use super::fields::{self, STEP_NAMES};
-use super::map::CREATABLE;
-use super::yaml::Yaml;
-use super::{MapEditor, UNTITLED, User, values};
+use super::{MapEditor, UNTITLED, User};
+use crate::files::map::CREATABLE;
+use crate::files::values;
+use crate::files::yaml::Yaml;
 
 const MUTED: &str = "#8A8A8A";
 const ACCENT: &str = "#5AC8FA";

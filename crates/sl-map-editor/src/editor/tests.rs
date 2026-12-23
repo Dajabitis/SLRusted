@@ -1,5 +1,6 @@
 use super::live::SPAWN_BUDGET;
 use super::*;
+use crate::{DoorSpec, Look, Mode, Surface, TransformPart, settings};
 
 /// A fresh folder, removed when the test ends.
 struct Folder(PathBuf);

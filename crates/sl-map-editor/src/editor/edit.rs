@@ -5,11 +5,16 @@ use std::collections::VecDeque;
 use rand::Rng;
 
 use super::fields::{self, Field, STEP_NAMES};
-use super::map::{self, Anchor, CREATABLE, SECTIONS, vector_text};
-use super::math::{Vec3, add, conjugate, rotate};
-use super::transform::Transform;
-use super::yaml::Yaml;
-use super::{Live, LoadedMap, MapEditor, Notes, OUTSIDE, UNTITLED, User, checked, frames, values};
+use super::live::Live;
+use super::notes::Notes;
+use super::rooms::{OUTSIDE, RoomFrame, frames};
+use super::{LoadedMap, MapEditor, UNTITLED, User};
+use crate::files::library::checked;
+use crate::files::map::{self, Anchor, CREATABLE, SECTIONS, vector_text};
+use crate::files::values;
+use crate::files::yaml::Yaml;
+use crate::math::transform::Transform;
+use crate::math::{Vec3, add, conjugate, rotate};
 
 const MAX_UNDO: usize = 50;
 const GRID_SIZES: [f32; 5] = [0.05, 0.1, 0.25, 0.5, 1.0];
@@ -346,7 +351,7 @@ impl MapEditor {
     fn room(&self, room: Option<usize>) -> (String, i32, Transform) {
         match room.and_then(|i| Some((i, self.rooms.get(i)?))) {
             Some((i, room)) if !room.is_outside() => {
-                let same = |r: &&super::RoomFrame| r.id == room.id;
+                let same = |r: &&RoomFrame| r.id == room.id;
                 let index = self.rooms[..i].iter().filter(same).count() as i32;
                 (room.id.clone(), index, room.frame)
             }

@@ -1,9 +1,9 @@
 //! The editable properties of map objects, by section.
 
-use super::Catalog;
-use super::map::vector_text;
-use super::values;
-use super::yaml::Yaml;
+use crate::files::map::vector_text;
+use crate::files::values;
+use crate::files::yaml::Yaml;
+use crate::object::Catalog;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {

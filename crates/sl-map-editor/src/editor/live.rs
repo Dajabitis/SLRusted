@@ -3,11 +3,13 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
-use super::map::Body;
-use super::math::Vec3;
-use super::transform::Transform;
-use super::{LoadedMap, PlacedKind, Placement};
+use super::LoadedMap;
 use crate::Content;
+use crate::files::map::Body;
+use crate::math::Vec3;
+use crate::math::transform::Transform;
+use crate::object::Placement;
+use crate::object::placed::PlacedKind;
 
 /// Spawned per tick: fast to appear, without stalling the tick or flooding the connections.
 pub const SPAWN_BUDGET: usize = 128;
@@ -194,7 +196,7 @@ impl Spawner {
         self.jobs.is_empty()
     }
 
-    pub fn take(&mut self, maps: &BTreeMap<String, LoadedMap>) -> Work {
+    pub(super) fn take(&mut self, maps: &BTreeMap<String, LoadedMap>) -> Work {
         let mut work = Work::default();
         let count = |len: usize, budget: usize| len.min(budget);
         let n = count(self.remove_toys.len(), REMOVE_BUDGET);
@@ -219,7 +221,12 @@ impl Spawner {
     }
 
     /// Files a spawned placement under its object, or removes it again when that is gone.
-    pub fn landed(&mut self, maps: &mut BTreeMap<String, LoadedMap>, job: &Job, result: Spawned) {
+    pub(super) fn landed(
+        &mut self,
+        maps: &mut BTreeMap<String, LoadedMap>,
+        job: &Job,
+        result: Spawned,
+    ) {
         let group = maps
             .get_mut(&*job.map)
             .and_then(|map| map.live.iter_mut().find(|live| *live.id == *job.object))

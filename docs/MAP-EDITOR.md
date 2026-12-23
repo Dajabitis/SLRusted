@@ -127,7 +127,10 @@ Using the gun and its keys requires `FacilityManagement`, whoever picked it up.
 
 ## Implementation
 
-`crates/sl-map-editor` holds formats, hierarchy and state and knows nothing about the game. In
+`crates/sl-map-editor` holds formats, hierarchy and state and knows nothing about the game:
+`editor/` has the loaded maps, editing, the Tool Gun and what is in the world, `files/` the map,
+schematic and `.obj` formats, `object/` what the game is asked to place and `math/` Unity's
+transforms. In
 `crates/sl-game`, `session/map_editor.rs` connects rooms, commands, teleports and spawning,
 `session/tool_gun.rs` the gun, its settings and HUD, and
 `session/map_objects.rs` the doors, generators and Tesla gates, and
