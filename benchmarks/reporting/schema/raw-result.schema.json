@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://slforge.local/bench/schema/raw-result.schema.json",
+  "title": "SLForge benchmark raw result envelope",
+  "description": "One benchmark cell: (caseId, lane, phase). Static structural schema. The semantic guards (canonical inputs digest, NOT RUN empty samples, MEASURED repetition count and pair equality) are enforced by benchmarks/reporting/bench_report.py, not by this schema alone.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "suite",
+    "caseId",
+    "domain",
+    "lane",
+    "phase",
+    "status",
+    "inputs",
+    "inputsDigest",
+    "environment",
+    "warmupOps",
+    "measuredOps",
+    "batchOps",
+    "repetitions",
+    "samples"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "suite": { "const": "slforge-bench" },
+    "caseId": { "type": "string", "minLength": 1 },
+    "domain": { "enum": ["event", "interop", "scheduler", "lifecycle"] },
+    "lane": { "enum": ["legacy", "nextgen"] },
+    "phase": { "enum": ["cold", "warm"] },
+    "status": { "enum": ["MEASURED", "INVALID", "NOT RUN"] },
+    "notRunReason": { "type": "string", "minLength": 1 },
+    "invalidReason": { "type": "string", "minLength": 1 },
+    "comparability": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" },
+        "summary": { "type": "string" },
+        "evidence": { "type": "array", "items": { "type": "string" } },
+        "notComparableAction": { "type": "string" }
+      }
+    },
+    "inputs": { "type": "object" },
+    "inputsDigest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "sha256 of the canonical JSON of inputs: keys sorted, separators (',', ':'), UTF-8, non-ASCII unescaped."
+    },
+    "environment": {
+      "type": "object",
+      "required": ["os", "arch", "runtime", "processorCount"],
+      "properties": {
+        "os": { "type": "string" },
+        "arch": { "type": "string" },
+        "processArch": { "type": "string" },
+        "runtime": { "type": "string" },
+        "processorCount": { "type": "integer", "minimum": 1 },
+        "processId": { "type": "integer" },
+        "commandLine": { "type": "array", "items": { "type": "string" } },
+        "jit": { "type": "object" },
+        "gc": { "type": "object" }
+      }
+    },
+    "targets": { "type": "object" },
+    "recordedProductionTypes": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "warmupOps": { "type": "integer", "minimum": 0 },
+    "measuredOps": { "type": "integer", "minimum": 1 },
+    "batchOps": { "type": "integer", "minimum": 1 },
+    "repetitions": { "type": "integer", "minimum": 1 },
+    "samples": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["ops", "elapsedNs", "allocatedBytes"],
+        "additionalProperties": false,
+        "properties": {
+          "ops": { "type": "integer", "minimum": 1 },
+          "elapsedNs": { "type": "integer", "minimum": 1 },
+          "allocatedBytes": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "allocationsKind": {
+      "enum": ["thread-net", "process-total", null]
+    },
+    "notes": { "type": "string" },
+    "synthetic": {
+      "type": "boolean",
+      "description": "True only for tooling test fixtures. Synthetic envelopes are rejected by the reporting CLI unless explicitly opted in, and can never be compared as performance evidence."
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "NOT RUN" } }, "required": ["status"] },
+      "then": {
+        "required": ["notRunReason"],
+        "properties": {
+          "notRunReason": { "minLength": 1 },
+          "samples": { "maxItems": 0 }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "INVALID" } }, "required": ["status"] },
+      "then": {
+        "required": ["invalidReason"],
+        "properties": { "invalidReason": { "minLength": 1 } }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "MEASURED" } }, "required": ["status"] },
+      "then": {
+        "required": ["allocationsKind"],
+        "properties": {
+          "allocationsKind": { "enum": ["thread-net", "process-total"] },
+          "samples": { "minItems": 1 }
+        }
+      }
+    }
+  ],
+  "additionalProperties": true
+}

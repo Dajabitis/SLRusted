@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Scheduler benchmark harness.
+    Standalone console project: no PackageReference, no benchmark framework.
+    The reviewed legacy/NextGen scheduler pair is NOT COMPARABLE, so this release
+    emits NOT RUN evidence only. It never invokes the code under measurement.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>SLForge.Benchmarks.Scheduler</AssemblyName>
+    <RootNamespace>SLForge.Benchmarks.Scheduler</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\shared\NotRunHarness.cs" Link="NotRunHarness.cs" />
+    <ProjectReference Include="..\..\..\slforge\nextgen\SLForge.NextGen.Runtime\SLForge.NextGen.Runtime.csproj" />
+    <ProjectReference Include="..\..\..\slforge\nextgen\SLForge.NextGen.Contracts\SLForge.NextGen.Contracts.csproj" />
+    <ProjectReference Include="..\..\..\slforge\SLForge.SDK\SLForge.SDK.csproj" />
+  </ItemGroup>
+
+</Project>
