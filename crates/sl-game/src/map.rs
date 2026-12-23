@@ -43,6 +43,23 @@ pub struct MapObject {
 /// Room objects first (rooms in generation order), then connectors, like the server spawns them.
 /// Objects without a template are reported in the second list.
 pub fn map_objects(facility: &Facility, templates: &Templates) -> (Vec<MapObject>, Vec<String>) {
+    collect_map_objects(facility, templates, true)
+}
+
+/// PB2 build 27538155 keeps room identities under their authored parents.
+/// StaticBaker.OnGenerationStage does not run ExtractType in this build.
+pub fn pb2_map_objects(
+    facility: &Facility,
+    templates: &Templates,
+) -> (Vec<MapObject>, Vec<String>) {
+    collect_map_objects(facility, templates, false)
+}
+
+fn collect_map_objects(
+    facility: &Facility,
+    templates: &Templates,
+    static_baking: bool,
+) -> (Vec<MapObject>, Vec<String>) {
     let mut objects = Vec::new();
     let mut missing = Vec::new();
     for (room_index, room) in facility.rooms.iter().enumerate() {
@@ -84,7 +101,7 @@ pub fn map_objects(facility: &Facility, templates: &Templates) -> (Vec<MapObject
             object.asset_id = identity.asset_id;
             // StaticBaker moved extracted objects (doors, lockers...) to a root container
             // keeping their world pose; the others keep their place under their parent.
-            if identity.extracted {
+            if static_baking && identity.extracted {
                 object.position = identity.position;
                 object.rotation = identity.rotation;
                 // Reparented to a scale-1 root, the spawn localScale is the accumulated (lossy)

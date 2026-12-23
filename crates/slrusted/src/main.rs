@@ -37,7 +37,7 @@ use sl_game::elevators::{ElevatorData, Elevators};
 use sl_game::idle::{IdleMode, Settings as IdleSettings, Transition as IdleTransition};
 use sl_game::inventory::{Inventories, ItemData};
 use sl_game::lockers::LockerInteraction;
-use sl_game::map::{apply_spawn_state, map_objects};
+use sl_game::map::{apply_spawn_state, pb2_map_objects};
 use sl_game::objects::{SceneConfig, spawn_scene_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
@@ -1736,7 +1736,7 @@ fn build_round(
     for warning in &facility.warnings {
         log(format!("map generation: {warning}"));
     }
-    let (mut map, missing) = map_objects(&facility, templates);
+    let (mut map, missing) = pb2_map_objects(&facility, templates);
     for m in &missing {
         log(format!("WARNING: no template for map object {m}"));
     }
@@ -3771,9 +3771,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                         Err(_) => driver.mirror.disconnect(conn),
                     }
                 }
-                ServerEvent::Message { conn, id, payload }
-                    if id == message_id(VC_PRIVACY) =>
-                {
+                ServerEvent::Message { conn, id, payload } if id == message_id(VC_PRIVACY) => {
                     if !session.on_vc_privacy(conn, &payload, &players) {
                         driver.mirror.disconnect(conn);
                     }
@@ -5538,10 +5536,48 @@ fn pb2_client_reports_reach_dispatch_on_join_and_rejoin() {
             let mut batch = mirror_proto::Batcher::new(usize::MAX);
             batch.add_message(&mirror_proto::pack(expected, &[0]), 0.0);
             server.on_data(conn, &batch.take_batch().unwrap(), 0.0);
-            assert!(matches!(server.poll_event(), Some(ServerEvent::Message { id, .. }) if id == expected), "{name}");
+            assert!(
+                matches!(server.poll_event(), Some(ServerEvent::Message { id, .. }) if id == expected),
+                "{name}"
+            );
             assert_eq!(server.poll_disconnect(), None);
         }
         server.on_disconnected(conn);
         let _ = server.poll_event();
     }
+}
+
+#[test]
+#[ignore = "requires the local PB2 build 27538155 runtime"]
+fn pb2_room_spawns_keep_parent_local_pose_and_world_physics() {
+    let root = std::path::PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").unwrap());
+    let schema = Schema::load(&root.join("schema/schema.json")).unwrap();
+    let templates = Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let data = MapGenData::load(root.join("world/mapgen.json")).unwrap();
+    let facility = MapGenerator::new(&data).unwrap().generate(210010996);
+    let (objects, missing) = pb2_map_objects(&facility, &templates);
+    assert!(missing.is_empty(), "{missing:?}");
+    assert_eq!(objects.len(), 592);
+    let mut changed = 0;
+    for o in objects {
+        if let Some(room) = facility.rooms.get(o.instance) {
+            let identity = room
+                .identities
+                .iter()
+                .find(|i| i.source_key == o.source_key)
+                .unwrap();
+            assert_eq!(o.object.position, o.template.local_position, "{}", o.path);
+            assert_eq!(o.object.rotation, o.template.local_rotation);
+            assert_eq!(o.object.scale, o.template.local_scale);
+            assert_eq!(o.world_position, identity.position);
+            assert_eq!(o.world_rotation, identity.rotation);
+            assert_eq!(o.world_scale, identity.scale);
+            if identity.extracted && o.object.position != identity.position {
+                changed += 1;
+            }
+        } else {
+            assert_eq!(o.object.position, o.world_position);
+        }
+    }
+    assert!(changed >= 20);
 }
