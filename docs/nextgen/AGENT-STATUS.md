@@ -12,7 +12,7 @@ Last update: 2026-12-23 ~21:15 (Europe/Moscow). Stage 1 control point `f826636f`
 | 4 | `lifecycle-scheduler` | task-10 — scheduler/lifecycle reentrancy, epoch, unload, token regressions | Scheduling/Lifecycle/Threading, their tests | COMPLETE — closed-tombstone fix, 6 scheduler regression tests |
 | 5 | `testing-dx` | task-11 — PostDispatchTruncated test, host integration scenarios, SLForge.Testing virtual clock | tests, SLForge.Testing, TESTING.md, README | COMPLETE — 100 C# tests / 19 files; static-class discovery trap fixed; 10 bridge tests now discoverable |
 | 6 | `review-integration` | task-12 — independent audit, dependency/ABI/state duplication, Windows+Linux build sequence | reviews, ACCEPTANCE.md, BUILD-SEQUENCE.md | COMPLETE — stage2-01..04 closed, no open HIGH/CRITICAL; LOW 05, follow-up 07 |
-| Lead | `lead` | scope/invariants, integration decisions, static gates, commits, final report | stage docs, solution glue | COMPLETE — static gates green, Stage 2 docs closed out, local commit next |
+| Lead | `lead` | scope/invariants, integration decisions, static gates, commits, final report | stage docs, solution glue | COMPLETE — static gates green, Stage 2 committed locally at `53b93980`, no push |
 
 Findings register: stage2-01 dry-fire collision (closed), stage2-02 `SLForge.Testing` solution membership (closed — lead fixed), stage2-03 static test classes (closed), stage2-04 `ulong`→`long` compile blocker (closed), stage2-05 native legacy witness does not scrub the new flag (open LOW; run with it unset), stage2-06 stale BUILD-QUEUE (resolved by lead), stage2-07 static guard against static `[Test]` classes (recommended follow-up only).
 

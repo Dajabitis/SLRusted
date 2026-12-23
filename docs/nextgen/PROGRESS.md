@@ -5,7 +5,7 @@ Status: **Stage 2 implemented, committed and statically audited; build/test acce
 Local commits (not pushed):
 - `0acc4198` — Stage 1: NextGen contract foundation and damage vertical slice.
 - `f826636f` — Stage 1 checkpoint (tag `stage1-checkpoint-f826636f`).
-- Stage 2 integration — see `git log` on `feature/slforge-nextgen`; the Stage 2 closeout commit follows the implementation commit. No push, merge or release.
+- `53b93980` — Stage 2: opt-in NextGen before-damage bridge, parity fixtures, strict identity gate. No push, merge or release.
 
 ## Baseline
 
