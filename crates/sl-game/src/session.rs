@@ -297,6 +297,7 @@ mod movement;
 mod objectives;
 mod outlines;
 mod pit_death;
+mod plugin_players;
 mod pocket_dimension;
 mod scp021_j;
 mod scp049;
@@ -857,6 +858,7 @@ pub struct Session {
     /// `QueryProcessor.GameplayData`, mirrored so the role sync can obfuscate `Overwatch`
     /// without the admin state.
     gameplay_data: std::collections::HashSet<ConnectionId>,
+    plugin_players: plugin_players::PluginPlayers,
     pub(crate) ragdolls: Ragdolls,
     /// `BasicRagdoll` objects still spawned, with their `Info.CreationTime`.
     pub(crate) ragdolls_alive: Vec<(u32, f64)>,
@@ -1140,6 +1142,7 @@ impl Session {
             mute_flags: HashMap::new(),
             noclip_permitted: Default::default(),
             gameplay_data: Default::default(),
+            plugin_players: Default::default(),
             ragdolls: Ragdolls::default(),
             ragdolls_alive: Vec::new(),
             ragdoll_records: HashMap::new(),
@@ -4996,7 +4999,9 @@ impl Session {
                 && listener_fpc
                 && self.rooms.zone_at(listener.position, self.physics.as_ref())
                     == crate::zones::zone::SURFACE;
-            let proximity_visible = if listener.role == role::SCP_079 {
+            let proximity_visible = if self.is_ghost(conn) {
+                false
+            } else if listener.role == role::SCP_079 {
                 // The drone hears proximity within 110 m of its current camera.
                 self.scp079
                     .get(&target)
@@ -6000,6 +6005,7 @@ impl Session {
         // `ReferenceHub.OnPlayerRemoved` of the hidden set and the obfuscation permission.
         self.spectating.forget_hidden(conn);
         self.gameplay_data.remove(&conn);
+        self.forget_plugin_appearance(conn);
         if let Some(net_id) = net_id {
             self.spectating.on_disconnected(conn, net_id);
         }
@@ -7681,7 +7687,8 @@ impl Session {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::FPC_DISTRIBUTION);
         self.refresh_scp106_sync_damage(players, now);
-        let hidden = self.scp106_hidden_pairs(players, now);
+        let mut hidden = self.scp106_hidden_pairs(players, now);
+        self.add_ghost_pairs(&mut hidden);
         let targets = &mut self.runtime.position_targets;
         targets.clear();
         targets.extend(self.order.iter().copied().filter_map(|conn| {
@@ -8064,6 +8071,7 @@ impl Session {
         // against the previous role must be rejected at commit.
         self.player_meta.touch(conn);
         self.facility.forget(conn);
+        self.end_plugin_appearance(conn, players, server, now);
         self.forget_dummy_keys(conn);
         if self.is_disarmed(conn) && conn >= 0 {
             self.pending_world_events
@@ -9364,6 +9372,8 @@ impl Session {
                     data: Vec::new(),
                 }],
             )),
+            // `CustomReasonDamageHandler` starts with an empty `CassieAnnouncement`.
+            Kind::CustomReason { .. } => None,
             Kind::Universal { cassie: None, .. } => Some((
                 cassie_death::DEFAULT_ANNOUNCEMENT,
                 vec![Part {
@@ -10000,7 +10010,7 @@ impl Session {
     ) -> (Outcome, f32) {
         // PlayerStats.DealDamage: god mode takes nothing.
         let god_mode = self.has_admin_flag(victim, admin::admin_flag::GOD_MODE);
-        if god_mode {
+        if god_mode || self.is_ghost(victim) {
             return (Outcome::Nothing, 0.0);
         }
         let Some(mut stats) = self.health.get(&victim).cloned() else {
@@ -10924,17 +10934,24 @@ impl Session {
         for message in self.unit_names.messages() {
             server.send_packed(conn, &message, RELIABLE, now);
         }
-        let list: Vec<(u32, PlayerRole)> = self
-            .order
-            .iter()
-            .filter_map(|c| Some((players.get(*c)?.net_id, self.role_with_live_yaw(*c))))
-            .collect();
+        let mut list: Vec<(u32, PlayerRole)> = Vec::with_capacity(self.order.len());
+        let mut zombie_health: HashMap<u32, (u16, bool)> = HashMap::new();
+        for &c in &self.order {
+            let Some(handle) = players.get(c) else {
+                continue;
+            };
+            let state = self.role_with_live_yaw(c);
+            let (state, zombie) = if c == conn {
+                (state, self.zombie_health.get(&c).copied())
+            } else {
+                self.role_for_others(c, state)
+            };
+            list.push((handle.net_id, state));
+            if let Some(zombie) = zombie {
+                zombie_health.insert(handle.net_id, zombie);
+            }
+        }
         let mut w = NetworkWriter::new();
-        let zombie_health: HashMap<u32, (u16, bool)> = self
-            .order
-            .iter()
-            .filter_map(|c| Some((players.get(*c)?.net_id, *self.zombie_health.get(c)?)))
-            .collect();
         write_role_pack(
             &mut w,
             &list,

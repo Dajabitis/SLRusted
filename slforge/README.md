@@ -227,7 +227,11 @@ numeric player ID takes precedence over a unique exact nickname, then a unique p
 per loop; listings include the host and may include players who are not yet
 authenticated or ready, but omit dummies. `player.Heal(amount)` / `player.Damage(amount)`
 are gameplay operations, not direct `player.Health = value` assignment; `Damage`
-reports whether the target died. `Server.Broadcast("Round starts soon", 5)` or
+reports whether the target died. `player.TryKill("reason")` shows its own death text,
+`player.TryExplode()` sets off a frag grenade on the player, `player.TrySetFakeRole(role)`
+changes only what the others see, and `player.TrySetGhost(true)` hides the player from them
+(no body, nearby voice, damage or Tesla reaction). A fake role and a ghost end with the next
+role change. A role set by plugin code does not raise `BeforeRoleChange`. `Server.Broadcast("Round starts soon", 5)` or
 `Server.TryBroadcast` reaches everyone; `Server.Players` takes the same snapshot as
 `Player.List` and `Server.PlayerCount` is **not** the number of active players.
 

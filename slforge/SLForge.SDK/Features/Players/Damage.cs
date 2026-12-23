@@ -29,6 +29,7 @@ public enum DamageKind
     Marshmallow = 19,
     Scp956 = 20,
     Scp3114 = 21,
+    CustomReason = 22,
 }
 
 /// <summary>

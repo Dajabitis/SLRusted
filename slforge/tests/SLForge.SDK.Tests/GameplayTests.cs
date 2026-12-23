@@ -31,7 +31,7 @@ internal static unsafe partial class Program
         Check(!default(Item).Exists && !default(Item).IsCurrent && !default(Item).TryDrop(), "unassigned item needs no capability");
         Check(!default(Firearm).TryRead(out _) && !default(Firearm).TrySetAttachments(1, out var absentCode)
             && absentCode == 0, "unassigned firearm needs no capability");
-        Check(sizeof(GameplayApiNative) == 75 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 80 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
@@ -83,6 +83,8 @@ internal static unsafe partial class Program
             CustomEffectUnregisterType = &GEffectUnregisterType, CustomEffectApply = &GEffectApply,
             CustomEffectRemove = &GEffectRemove, CustomEffectInfo = &GEffectInfo,
             CustomEffectSetState = &GEffectState, CustomEffectUpdateParams = &GEffectUpdate, CustomEffectList = &GEffectList,
+            PlayerExplode = &GSimple, PlayerKillReason = &GKillReason, PlayerSetFakeRole = &GFakeRole,
+            PlayerSetGhost = &GGhostSet, PlayerGhost = &GGhostRead,
         };
 
     static void CheckGameplayApi()
@@ -174,6 +176,11 @@ internal static unsafe partial class Program
         Expect<ArgumentOutOfRangeException>(() => p.TrySetAdminFlag(AdminFlag.GodMode | AdminFlag.BypassMode, true));
         Check(p.TrySetMuteFlags(VoiceMuteFlags.GlobalRegular) && p.TryGetMuteFlags(out var muteFlags) && muteFlags == VoiceMuteFlags.GlobalRegular, "mute flags round trip");
         Check(p.TryDisarm() && p.TryRelease(), "disarm/release delegate");
+        Check(p.TryExplode() && p.TryKill("Zażółć") && killReason == "Zażółć", "explode and kill with a reason");
+        Expect<ArgumentException>(() => p.TryKill(""));
+        Check(p.TrySetFakeRole(RoleTypeId.Scp173) && fakeRole == 0 && !p.TrySetFakeRole(RoleTypeId.None)
+            && fakeRole == 0 && p.TryResetFakeRole() && fakeRole == -1, "fake role");
+        Check(!p.IsGhost && p.TrySetGhost(true) && p.IsGhost && p.TrySetGhost(false) && !p.IsGhost, "ghost");
         // Carried item actions preserve both the serial and its insertion identity.
         Check(p.Inventory.GetItem(17).TryDrop() && lastDropSerial == 17u, "item facade forwards exact serial");
         p.Inventory.GetItem(18).Drop();
@@ -291,6 +298,15 @@ internal static unsafe partial class Program
     static int GRemove(IntPtr c, EntityHandle h, int item) { int s = GPlayer(h); return s != 0 ? s : item == 14 ? 0 : 2; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GSimple(IntPtr c, EntityHandle h) => GPlayer(h);
+    static string? killReason; static int fakeRole = -1; static int ghost;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GKillReason(IntPtr c, EntityHandle h, byte* p, int len) { killReason = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); return GPlayer(h); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GFakeRole(IntPtr c, EntityHandle h, int role) { fakeRole = role; return GPlayer(h); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GGhostSet(IntPtr c, EntityHandle h, int on) { ghost = on; return GPlayer(h); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GGhostRead(IntPtr c, EntityHandle h, int* value) { *value = ghost; return GPlayer(h); }
     static bool GName(byte* p, int len)
     {
         var name = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len));

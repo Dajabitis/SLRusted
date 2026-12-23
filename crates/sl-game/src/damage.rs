@@ -30,6 +30,7 @@ const SCP_DAMAGE_HANDLER: u8 = 4;
 const SCP096_DAMAGE_HANDLER: u8 = 5;
 const SCP049_DAMAGE_HANDLER: u8 = 6;
 const MICRO_HID_DAMAGE_HANDLER: u8 = 7;
+const CUSTOM_REASON_DAMAGE_HANDLER: u8 = 8;
 const EXPLOSION_DAMAGE_HANDLER: u8 = 9;
 const SCP018_DAMAGE_HANDLER: u8 = 10;
 const DISRUPTOR_DAMAGE_HANDLER: u8 = 11;
@@ -284,6 +285,8 @@ pub enum Kind {
         starting_ragdoll: bool,
         replaced: Option<Box<DamageHandler>>,
     },
+    /// `CustomReasonDamageHandler`: the death screen and the ragdoll show this text.
+    CustomReason { reason: String },
 }
 
 /// `Vector3Extensions.NormalizeIgnoreY`.
@@ -501,6 +504,18 @@ impl DamageHandler {
             Kind::Marshmallow => (19, unknown),
             Kind::Scp956 { .. } => (20, unknown),
             Kind::Scp3114 { .. } => (21, unknown),
+            Kind::CustomReason { .. } => (22, unknown),
+        }
+    }
+
+    /// `new CustomReasonDamageHandler(customReason)`: an instant kill.
+    pub fn custom_reason_kill(reason: &str) -> Self {
+        Self {
+            attacker: None,
+            damage: KILL,
+            kind: Kind::CustomReason {
+                reason: reason.to_owned(),
+            },
         }
     }
 
@@ -740,6 +755,7 @@ impl DamageHandler {
             Kind::Scp1507 => SCP1507_DAMAGE_HANDLER,
             Kind::Marshmallow => MARSHMALLOW_DAMAGE_HANDLER,
             Kind::Scp956 { .. } => SCP956_DAMAGE_HANDLER,
+            Kind::CustomReason { .. } => CUSTOM_REASON_DAMAGE_HANDLER,
         });
         if let Kind::CustomReasonFirearm { translation, .. } = self.kind {
             w.write_u8(translation);
@@ -813,6 +829,9 @@ impl DamageHandler {
             | Kind::Scp1507
             | Kind::Marshmallow
             | Kind::Scp956 { .. } => {}
+            Kind::CustomReason { reason } => {
+                w.write_string(Some(reason));
+            }
             Kind::Scp { translation } | Kind::Universal { translation, .. } => {
                 w.write_u8(*translation);
             }

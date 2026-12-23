@@ -1,5 +1,10 @@
 # Changelog
 
+## More player actions for SLForge plugins · unpublished, 2026-12-23
+
+- `Player.TryExplode`, `TryKill(reason)`, `TrySetFakeRole` / `TryResetFakeRole`, `TrySetGhost` and `IsGhost`. The game table's fingerprint changed: update the server, host and SDK together. Tried with a bot on an isolated server; not yet confirmed in the original client.
+- A plugin that sets a role in its own callback no longer logs `BeforeRoleChange: invalid managed response`. As before, plugins are not asked about such a change.
+
 ## LabAPI-style commands in SLForge plugins · unpublished, 2026-12-23
 
 - Plugins write commands as in LabAPI and EXILED: `ICommand` classes with `[CommandHandler]`, `ParentCommand` and `sender.CheckPermission`. See `slforge/README.md`.

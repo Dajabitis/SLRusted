@@ -88,6 +88,11 @@ game_tables! {
         pub custom_effect_set_state: unsafe extern "C" fn(*mut (), Handle, u64, u64, *const u8, i32) -> i32,
         pub custom_effect_update_params: unsafe extern "C" fn(*mut (), Handle, u64, u64, f32, f32, f32) -> i32,
         pub custom_effect_list: unsafe extern "C" fn(*mut (), Handle, u64, *const u8, i32, *mut u64, i32, *mut i32) -> i32,
+        pub player_explode: unsafe extern "C" fn(*mut (), Handle) -> i32,
+        pub player_kill_reason: unsafe extern "C" fn(*mut (), Handle, *const u8, i32) -> i32,
+        pub player_set_fake_role: unsafe extern "C" fn(*mut (), Handle, i32) -> i32,
+        pub player_set_ghost: unsafe extern "C" fn(*mut (), Handle, i32) -> i32,
+        pub player_ghost: unsafe extern "C" fn(*mut (), Handle, *mut i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

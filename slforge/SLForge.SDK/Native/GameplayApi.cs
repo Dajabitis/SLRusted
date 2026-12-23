@@ -382,6 +382,41 @@ public static unsafe partial class SlForgeGame
         return Accepted(gameplayApi.PlayerSetAdminFlag(Api.Ctx, h, (uint)flag, on ? 1 : 0));
     }
 
+    internal static bool PlayerExplode(EntityHandle h)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.PlayerExplode(Api.Ctx, h));
+    }
+
+    internal static bool PlayerKill(EntityHandle h, string reason)
+    {
+        EnsureGameplayApi();
+        byte[] bytes = BroadcastText(reason);
+        fixed (byte* p = bytes)
+            return Accepted(gameplayApi.PlayerKillReason(Api.Ctx, h, p, bytes.Length));
+    }
+
+    internal static bool PlayerSetFakeRole(EntityHandle h, RoleTypeId role)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.PlayerSetFakeRole(Api.Ctx, h, (int)role));
+    }
+
+    internal static bool PlayerSetGhost(EntityHandle h, bool on)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.PlayerSetGhost(Api.Ctx, h, on ? 1 : 0));
+    }
+
+    internal static bool TryPlayerGhost(EntityHandle h, out bool ghost)
+    {
+        EnsureGameplayApi();
+        int raw = 0;
+        bool ok = Accepted(gameplayApi.PlayerGhost(Api.Ctx, h, &raw));
+        ghost = ok && raw != 0;
+        return ok;
+    }
+
     internal static bool TryPlayerMuteFlags(EntityHandle h, out VoiceMuteFlags flags)
     {
         EnsureGameplayApi();

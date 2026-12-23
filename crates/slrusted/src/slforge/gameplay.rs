@@ -1112,6 +1112,95 @@ unsafe extern "C" fn player_set_admin_flag(
     })
 }
 
+unsafe extern "C" fn player_explode(ctx: *mut (), handle: Handle) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_explode(
+            conn,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn player_kill_reason(
+    ctx: *mut (),
+    handle: Handle,
+    reason: *const u8,
+    reason_len: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(reason) = broadcast_text(reason, reason_len) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_kill(
+            conn,
+            &reason,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+/// `role` -1 (`RoleTypeId.None`) ends the disguise.
+unsafe extern "C" fn player_set_fake_role(ctx: *mut (), handle: Handle, role: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Ok(role) = i8::try_from(role) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_set_fake_role(
+            conn,
+            (role != sl_game::roles::role::NONE).then_some(role),
+            &*api.players,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn player_set_ghost(ctx: *mut (), handle: Handle, on: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if !(0..=1).contains(&on) {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_set_ghost(
+            conn,
+            on != 0,
+            &*api.players,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn player_ghost(ctx: *mut (), handle: Handle, out: *mut i32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        out.write(i32::from((&*api.session).is_ghost(conn)));
+        0
+    })
+}
+
 unsafe extern "C" fn player_mute_flags(ctx: *mut (), handle: Handle, out: *mut i32) -> i32 {
     with_player_api(ctx, false, |api| unsafe {
         if out.is_null() {
@@ -1863,6 +1952,11 @@ pub(super) fn table() -> GameplayApiV1 {
         custom_effect_set_state,
         custom_effect_update_params,
         custom_effect_list,
+        player_explode,
+        player_kill_reason,
+        player_set_fake_role,
+        player_set_ghost,
+        player_ghost,
     }
 }
 
@@ -1875,7 +1969,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            75 * std::mem::size_of::<usize>()
+            80 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);

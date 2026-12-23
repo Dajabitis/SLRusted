@@ -58,6 +58,10 @@ pub(super) unsafe fn subscribe(
         let (Some(_table), Some(callbacks)) = (table.upgrade(), callbacks.upgrade()) else {
             return;
         };
+        // A role set by plugin code: the managed side takes no decision inside its own callback.
+        if callbacks.ensure_idle().is_err() {
+            return;
+        }
         let reason = event.change_reason().as_bytes();
         if event.connection_id() < 0 || reason.len() > 4096 {
             return;
@@ -155,6 +159,48 @@ mod tests {
         let full = bind(&table).unwrap();
         assert!(admit(true, &full).unwrap());
         assert!(!admit(false, &full).unwrap());
+    }
+
+    #[test]
+    fn a_role_set_by_a_plugin_is_not_put_to_the_plugins() {
+        unsafe extern "C" fn decision(
+            _: *mut c_void,
+            _: *const PlayerIdentityV1,
+            _: i32,
+            _: *const u8,
+            _: i32,
+            proposal: *mut BeforeRoleChangeProposal,
+        ) -> i32 {
+            // SAFETY: the subscriber lends a live proposal for this call.
+            unsafe { (*proposal).cancelled = 1 };
+            0
+        }
+        let owned = slforge_host::callbacks::OwnedCallbacks::on_current_thread();
+        let callbacks = owned.view().clone();
+        let table = Arc::new(Events {
+            before_role_change: Some(decision),
+            ..Events::default()
+        });
+        let lifetime = Arc::new(());
+        let mut bus = EventBus::default();
+        // SAFETY: the callback ignores the owner token and every borrow outlives the dispatches.
+        unsafe {
+            subscribe(
+                &mut bus,
+                &callbacks,
+                &table,
+                std::ptr::null_mut(),
+                Arc::downgrade(&lifetime),
+            )
+        }
+        .unwrap();
+        let mut dispatch = || {
+            let mut event = BeforeRoleChange::new(1, 2, 3, 4, 5, 6, 0, "test".into());
+            bus.dispatch(&mut event);
+            event.is_cancelled()
+        };
+        assert!(dispatch());
+        assert!(!callbacks.with_call(&mut dispatch).unwrap());
     }
 
     #[test]

@@ -1,0 +1,278 @@
+//! What plugins do to players: a death text of their own, a role only the others are told, and
+//! ghosts. Needs the extracted data.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use mirror_proto::{NetworkReader, message_id, unbatch, unpack};
+use sl_game::damage::{DamageHandler, Outcome, translation};
+use sl_game::fpc::{FPC_POSITION, read_player_id};
+use sl_game::player::{PlayerConfig, PlayerFactory};
+use sl_game::players::Players;
+use sl_game::roles::{ROLE_SYNC_INFO, role};
+use sl_game::session::spectating::SPECTATABLE_VISIBILITY_MESSAGE;
+use sl_game::session::{Session, SessionConfig};
+use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+use sl_game::waypoints::Waypoints;
+use sl_mapgen::{MapGenData, MapGenerator};
+use sl_net::world::World;
+use sl_net::{MirrorServer, ServerConfig};
+
+struct Game {
+    session: Session,
+    players: Players,
+    world: World,
+    server: MirrorServer,
+    ready: Vec<(i32, String)>,
+    now: f64,
+}
+
+impl Game {
+    /// Three players: a Class-D, a scientist and a spectator.
+    fn new() -> Option<Self> {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let paths = [
+            "schema/schema.json",
+            "world/identities.json",
+            "world/mapgen.json",
+            "world/roles.json",
+        ]
+        .map(|file| data.join(file));
+        if paths.iter().any(|path| !path.exists()) {
+            assert!(
+                std::env::var_os("SLRUSTED_STRICT_FIXTURES").is_none(),
+                "extracted data missing"
+            );
+            eprintln!("skipped: extracted data missing");
+            return None;
+        }
+        let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
+        let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
+        let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
+            .unwrap()
+            .generate(1_337);
+        let roles: Vec<HumanRoleData> =
+            serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        let factory =
+            PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
+        let mut players = Players::new(factory, "plugin-players-test".into());
+        players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+        let spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rand::thread_rng());
+        let session = Session::new(
+            SessionConfig::default(),
+            schema,
+            spawnpoints,
+            Waypoints::default(),
+            None,
+            20,
+        );
+        let mut game = Self {
+            session,
+            players,
+            world,
+            server,
+            ready: Vec::new(),
+            now: 0.0,
+        };
+        for conn in 1..=3 {
+            game.join(conn);
+        }
+        game.update();
+        game.set_role(1, role::CLASS_D);
+        game.set_role(2, role::SCIENTIST);
+        game.set_role(3, role::SPECTATOR);
+        game.update();
+        game.messages("");
+        Some(game)
+    }
+
+    fn join(&mut self, conn: i32) {
+        self.server.on_connected(conn, self.now);
+        self.players
+            .on_add_player(&mut self.world, &mut self.server, conn, self.now)
+            .unwrap()
+            .unwrap();
+        self.server.set_ready(conn);
+        self.session.on_player_added(conn);
+        self.ready.push((conn, format!("ID_Offline_{conn}")));
+    }
+
+    fn update(&mut self) {
+        self.now += 1.0;
+        self.session.update(
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            &self.ready,
+            self.now,
+        );
+    }
+
+    fn set_role(&mut self, conn: i32, role: i8) {
+        self.session.set_role(
+            conn,
+            role,
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            self.now,
+            &mut rand::thread_rng(),
+        );
+    }
+
+    fn fake_role(&mut self, conn: i32, fake: Option<i8>) -> bool {
+        self.session
+            .plugin_set_fake_role(conn, fake, &self.players, &mut self.server, self.now)
+    }
+
+    fn ghost(&mut self, conn: i32, on: bool) -> bool {
+        self.session
+            .plugin_set_ghost(conn, on, &self.players, &mut self.server, self.now)
+    }
+
+    /// Everything sent since the last call, as `(receiver, payload)` of one message type.
+    fn messages(&mut self, name: &str) -> Vec<(i32, Vec<u8>)> {
+        // Past the send interval, so the batches go out.
+        self.now += 1.0;
+        self.server.broadcast(self.now, |_| vec![]);
+        let mut out = Vec::new();
+        while let Some(transmit) = self.server.poll_transmit() {
+            for message in unbatch(&transmit.data).unwrap().1 {
+                let (id, payload) = unpack(message).unwrap();
+                if id == message_id(name) {
+                    out.push((transmit.conn, payload.to_vec()));
+                }
+            }
+        }
+        out
+    }
+
+    /// `(receiver, role)` of every `RoleSyncInfo` about `target`.
+    fn told_roles(&mut self, target: i32) -> Vec<(i32, i8)> {
+        let net_id = self.players.get(target).unwrap().net_id;
+        self.messages(ROLE_SYNC_INFO)
+            .into_iter()
+            .filter_map(|(conn, payload)| {
+                let mut reader = NetworkReader::new(&payload);
+                (reader.read_u32().unwrap() == net_id).then(|| (conn, reader.read_i8().unwrap()))
+            })
+            .collect()
+    }
+
+    /// Whether `receiver` is sent the position of `target`.
+    fn sees(&mut self, receiver: i32, target: i32) -> bool {
+        self.messages("");
+        self.update();
+        let player_id = self.players.get(target).unwrap().player_id;
+        let sent = self.messages(FPC_POSITION);
+        assert!(sent.iter().any(|(conn, _)| *conn == receiver));
+        // The only bodies are players 1 and 2, so the list has at most the other one.
+        sent.iter()
+            .filter(|(conn, _)| *conn == receiver)
+            .any(|(_, payload)| {
+                let mut reader = NetworkReader::new(payload);
+                reader.read_u16().unwrap() > 0 && read_player_id(&mut reader).unwrap() == player_id
+            })
+    }
+}
+
+#[test]
+fn only_the_others_are_told_a_fake_role_until_the_role_changes() {
+    let Some(mut game) = Game::new() else { return };
+    assert!(game.fake_role(1, Some(role::SCP_173)));
+    let mut told = game.told_roles(1);
+    told.sort_unstable();
+    assert_eq!(told, [(2, role::SCP_173), (3, role::SCP_173)]);
+    assert_eq!(game.session.role(1).unwrap().role, role::CLASS_D);
+
+    assert!(game.fake_role(1, None));
+    let mut told = game.told_roles(1);
+    told.sort_unstable();
+    assert_eq!(told, [(2, role::CLASS_D), (3, role::CLASS_D)]);
+
+    assert!(game.fake_role(1, Some(role::SCP_173)));
+    game.messages("");
+    game.set_role(1, role::SCIENTIST);
+    assert!(
+        game.told_roles(1)
+            .iter()
+            .all(|(_, told)| *told == role::SCIENTIST)
+    );
+}
+
+#[test]
+fn a_fake_role_needs_a_body_and_a_known_role() {
+    let Some(mut game) = Game::new() else { return };
+    assert!(!game.fake_role(3, Some(role::SCP_173)));
+    assert!(!game.fake_role(1, Some(role::NONE)));
+    assert!(!game.fake_role(1, Some(100)));
+    assert!(!game.fake_role(99, Some(role::SCP_173)));
+}
+
+#[test]
+fn a_ghost_is_hidden_and_unhurt_until_it_ends() {
+    let Some(mut game) = Game::new() else { return };
+    assert!(game.sees(2, 1));
+    game.messages("");
+    assert!(game.ghost(1, true));
+    let hidden = game.messages(SPECTATABLE_VISIBILITY_MESSAGE);
+    assert!(hidden.iter().any(|(conn, payload)| {
+        let mut reader = NetworkReader::new(payload);
+        *conn == 3 && read_player_id(&mut reader).is_ok() && reader.read_bool().unwrap()
+    }));
+    assert!(!game.sees(2, 1));
+    assert!(game.sees(1, 2), "the ghost still sees the others");
+    let hurt = |game: &mut Game| {
+        game.session
+            .deal_damage(
+                1,
+                DamageHandler::universal(10.0, translation::UNKNOWN),
+                None,
+                &game.players,
+                &mut game.world,
+                &mut game.server,
+                game.now,
+            )
+            .0
+    };
+    assert_eq!(hurt(&mut game), Outcome::Nothing);
+    assert!(game.ghost(1, false));
+    assert!(game.sees(2, 1));
+    assert_ne!(hurt(&mut game), Outcome::Nothing);
+
+    assert!(game.ghost(1, true));
+    game.set_role(1, role::SCIENTIST);
+    assert!(!game.session.is_ghost(1));
+    assert!(game.sees(2, 1));
+    assert!(!game.ghost(3, true), "a spectator has no body to hide");
+}
+
+#[test]
+fn a_kill_shows_its_own_text() {
+    let Some(mut game) = Game::new() else { return };
+    let reason = "Poleciał w kosmos.";
+    assert!(game.session.plugin_kill(
+        1,
+        reason,
+        &game.players,
+        &mut game.world,
+        &mut game.server,
+        game.now,
+    ));
+    let net_id = game.players.get(1).unwrap().net_id;
+    let sent = game.messages(ROLE_SYNC_INFO);
+    let screen = sent
+        .iter()
+        .find(|(conn, payload)| *conn == 1 && payload[..4] == net_id.to_le_bytes())
+        .expect("the dead player's new role");
+    // Net id, role, spawn flags; SpectatorSpawnReason.Other, no killer; handler 8, velocity, text.
+    let mut reader = NetworkReader::new(&screen.1[4 + 1 + 1 + 1 + 4..]);
+    assert_eq!(reader.read_u8().unwrap(), 8, "CustomReasonDamageHandler");
+    for _ in 0..3 {
+        reader.read_i16().unwrap();
+    }
+    assert_eq!(reader.read_string().unwrap().as_deref(), Some(reason));
+    assert_eq!(reader.remaining(), 0);
+}

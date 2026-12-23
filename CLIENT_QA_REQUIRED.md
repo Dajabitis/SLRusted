@@ -23,6 +23,12 @@
    `mp create Generator`: unlock, open and engage it. `mp create TeslaGate`: it idles, shocks and kills;
    repeat after moving it. All three are solid without rubber-banding.
 
+## Player actions of plugins · pending (23 December 2026)
+
+With two players: a fake role shows the other player that model with working movement and goes back on
+reset; a ghost is invisible, silent nearby, missing from the spectator list and unhurt, and returns with
+the same role, items and health; an explosion is seen and heard, and the death screen shows its text.
+
 ## Soft restart · partly accepted (23 December 2026)
 
 PASS (owner, one player, 720cf28d): after `sr` the client returned by itself. Pending: the same with two

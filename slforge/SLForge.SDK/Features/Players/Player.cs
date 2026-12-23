@@ -184,6 +184,20 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
 
     public bool TryHeal(float amount, float maxHealthFraction = 1) => Stats.TryHeal(amount, maxHealthFraction);
     public bool TryKill() => Stats.TryKill();
+    /// <summary>Kills the player; the death screen and the body show <paramref name="reason"/>.
+    /// False when the player is not alive or takes no damage (god mode, ghost).</summary>
+    public bool TryKill(string reason) => SlForgeGame.PlayerKill(Handle, reason);
+    /// <summary>A frag grenade goes off where the player stands and hurts everyone near it.</summary>
+    public bool TryExplode() => SlForgeGame.PlayerExplode(Handle);
+    /// <summary>The others see the player as <paramref name="role"/>; the player keeps the real
+    /// role. Ends with <see cref="TryResetFakeRole"/> or the next role change.</summary>
+    public bool TrySetFakeRole(RoleTypeId role) =>
+        role != RoleTypeId.None && SlForgeGame.PlayerSetFakeRole(Handle, role);
+    public bool TryResetFakeRole() => SlForgeGame.PlayerSetFakeRole(Handle, RoleTypeId.None);
+    /// <summary>A ghost is invisible to the others and to spectators, is not heard nearby, takes
+    /// no damage and does not set off Tesla gates. Ends with the next role change.</summary>
+    public bool TrySetGhost(bool on) => SlForgeGame.PlayerSetGhost(Handle, on);
+    public bool IsGhost => SlForgeGame.TryPlayerGhost(Handle, out var ghost) && ghost;
     public Inventory Inventory => new(this);
 
     /// <summary>Reads state and inventory during this owner command; false for an unavailable or inconsistent player.</summary>

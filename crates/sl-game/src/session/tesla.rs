@@ -74,6 +74,9 @@ impl Session {
         }
         let mut active = Vec::with_capacity(self.order.len());
         for &conn in &self.order {
+            if self.is_ghost(conn) {
+                continue;
+            }
             let Some(state) = self.roles.get(&conn) else {
                 continue;
             };
