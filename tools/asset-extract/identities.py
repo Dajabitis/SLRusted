@@ -359,7 +359,9 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                         for p in phases or []
                     ]
                 if script == SCRIPT_EFFECTS:
-                    entry["effects"] = _effects(ex, ex.pptr(reader, tree["effectsGameObject"]).read())
+                    effects_root = ex.pptr(reader, tree["effectsGameObject"]).read()
+                    entry["effects"] = (ex.player_effects(effects_root) if hasattr(ex, "player_effects")
+                                        else _effects(ex, effects_root))
             result.append(entry)
         transform = _transform(go)
         if transform is None:
