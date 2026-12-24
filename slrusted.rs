@@ -78,6 +78,10 @@ fn run() -> Result<()> {
                 .unwrap_or(Profile::Release);
             start(&root, profile, &args.server)
         }
+        "clean" => {
+            println!("{}", "SLRusted clean".bold().cyan());
+            clean(&root)
+        }
         _ => {
             help();
             Ok(())
@@ -97,7 +101,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args> {
             "--release" | "-r" | "release" => parsed.profile = Some(Profile::Release),
             "--debug" | "-d" | "debug" => parsed.profile = Some(Profile::Debug),
             "help" | "--help" | "-h" => parsed.command = "help".into(),
-            "build" | "build-run" | "run" if parsed.command.is_empty() => parsed.command = arg,
+            "build" | "build-run" | "run" | "clean" if parsed.command.is_empty() => {
+                parsed.command = arg;
+            }
             _ => bail!("Unknown argument {arg:?}, see ./slrusted.rs help"),
         }
     }
@@ -110,6 +116,7 @@ fn help() {
         ("build", "build the server"),
         ("build-run", "build the server, then start it"),
         ("run", "start the server that was built last time"),
+        ("clean", "delete the files of tests and debug builds"),
     ] {
         println!(
             "  {} {}",
@@ -158,6 +165,21 @@ fn build(root: &Path, profile: Profile) -> Result<()> {
         started.elapsed().as_secs_f32(),
         format!("{} ({})", path.display(), human(size.len())).dimmed()
     );
+    Ok(())
+}
+
+/// The release server stays.
+fn clean(root: &Path) -> Result<()> {
+    let output = Command::new("cargo")
+        .current_dir(root)
+        .args(["clean", "--profile", "dev"])
+        .output()
+        .context("Failed to run cargo")?;
+    let text = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        bail!("{}", text.trim());
+    }
+    done(text.trim());
     Ok(())
 }
 

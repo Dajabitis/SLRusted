@@ -1,5 +1,9 @@
 # Changelog
 
+## Smaller test builds · unpublished, 2026-12-23
+
+- Debug and test builds keep only line numbers as debug info and no incremental files, and `./slrusted.rs clean` deletes them without touching the release server.
+
 ## Dragged map objects leave no copies · unpublished, 2026-12-23
 
 - Moving a door, generator, tesla gate, locker or workstation no longer leaves copies on the client. It was built anew under its old net id, which the client then forgot; now it gets a new one at each step, as in ProjectMER.
