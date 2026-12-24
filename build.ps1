@@ -51,5 +51,12 @@ if ($E2E) {
     if ($E2EData) { $pipelineArgs += "--e2e-data"; $pipelineArgs += $E2EData }
 }
 
+# Windows PowerShell 5.1 turns native stderr into a terminating error when
+# $ErrorActionPreference is Stop. Keep stderr visible but let Python decide the
+# result; the pipeline exit code is the only success signal.
+$previousPreference = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 & $python -I $pipeline @pipelineArgs
-exit $LASTEXITCODE
+$code = $LASTEXITCODE
+$ErrorActionPreference = $previousPreference
+exit $code
