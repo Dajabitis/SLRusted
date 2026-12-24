@@ -1,4 +1,4 @@
-#requires -Version 7.0
+#requires -Version 5.1
 <#
 .SYNOPSIS
 Build and package SLRusted and SLForge from one Git revision on Windows.
