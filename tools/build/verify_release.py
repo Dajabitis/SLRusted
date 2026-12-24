@@ -30,7 +30,7 @@ DIST = ROOT / "dist"
 
 # Share the server runtime manifest checks with the single-kit verifier.
 sys.path.insert(0, str(ROOT / "tools" / "release"))
-from package import PLATFORMS, RIDS, verify_embedded_runtime
+from package import PLATFORMS, RIDS, verify_embedded_runtime, verify_packaged_slforge_config
 
 DENIED_PARTS = {"data", "appdata", "benchmarks", "bench", "lab", "experiments",
                 "fixtures", "obj", "bin"}
@@ -183,12 +183,7 @@ def verify_server(archive: Path, sidecar: dict, version: str, commit: str,
         fail("server binary digest differs from the manifest")
     verify_embedded_runtime(stage, inner, os_name)
 
-    example = (stage / "slrusted.example.toml").read_text(encoding="utf-8")
-    for needle in ("enabled = true", 'host = "slforge/host/SLForge.Host.Game.dll"',
-                   f'nethost = "slforge/{"nethost.dll" if os_name == "windows" else "libnethost.so"}"',
-                   'plugins = "slforge/plugins"'):
-        if needle not in example:
-            fail(f"example configuration does not enable the embedded runtime: missing {needle}")
+    verify_packaged_slforge_config(stage, os_name)
     archive_info = sidecar["archive"]
     return {"kind": "server", "target": inner["target"], "name": name,
             "sha256": archive_info["sha256"], "size": archive_info["size"],

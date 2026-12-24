@@ -16,4 +16,4 @@ refresh_keys = false
 enabled = true
 host = "slforge/host/SLForge.Host.Game.dll"
 nethost = "slforge/@NETHOST@"
-plugins = "slforge/plugins"
+# Plugins use the standard AppData/SLForge/plugins/global and per-port scopes.

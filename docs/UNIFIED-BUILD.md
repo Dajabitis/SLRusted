@@ -112,7 +112,7 @@ E2E на упакованном SDK. Clean-folder приёмка и незави
 
 1. `SLRusted-v<ver>-windows-x86_64.zip`
    — `slrusted.exe`, `slforge/` (host payload для win-x64, `nethost.dll`,
-   `plugins/README.md`, `payload-manifest.json`), launcher,
+   `plugins/README.md` (только документация; плагины в штатных AppData scopes), `payload-manifest.json`), launcher,
    `slrusted.example.toml` (с включённым `[slforge]`), `INSTALLATION.md`,
    `CHANGELOG.md`, `LICENSE-NOTICE.txt`, `THIRD-PARTY-NOTICES/`,
    `release-manifest.json` (секция `slforge` с ABI и версией).

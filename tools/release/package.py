@@ -357,6 +357,20 @@ def project_runtime_manifest(metadata: dict, slforge: Path, os_name: str,
     return result
 
 
+def verify_packaged_slforge_config(stage: Path, os_name: str) -> None:
+    """The portable package uses the host's default AppData managed scopes."""
+    import tomllib
+
+    example = stage / "slrusted.example.toml"
+    try:
+        settings = tomllib.loads(example.read_text(encoding="utf-8"))["slforge"]
+    except (OSError, KeyError, ValueError) as error:
+        raise SystemExit("missing or malformed packaged SLForge configuration") from error
+    if (not isinstance(settings, dict) or settings.get("enabled") is not True or
+            settings.get("host") != "slforge/host/SLForge.Host.Game.dll" or
+            settings.get("nethost") != f"slforge/{NETHOST[os_name]}" or "plugins" in settings):
+        raise SystemExit("packaged SLForge configuration must enable the host and use default AppData plugin scopes")
+
 def verify_embedded_runtime(stage: Path, manifest: dict, os_name: str) -> None:
     """Verify the embedded runtime's own provenance and complete file inventory."""
     runtime = manifest.get("slforge", {})
@@ -544,8 +558,11 @@ def main() -> None:
             (slforge / "plugins").mkdir(parents=True, exist_ok=True)
             (slforge / "plugins" / "README.md").write_text(
                 "# SLForge plugins\n\n"
-                "Install plugin packages (plugin.json + assemblies) in this directory.\n"
-                "This directory is empty in a fresh server kit.\n",
+                "This directory is documentation only, not a managed plugin scope.\n"
+                "For the default launcher, install plugin packages (plugin.json + assemblies)\n"
+                "in AppData/SLForge/plugins/global or AppData/SLForge/plugins/<port>.\n"
+                "With a custom app data directory, use its SLForge/plugins scopes instead.\n"
+                "No plugins are shipped in a fresh server kit.\n",
                 encoding="utf-8", newline="\n",
             )
             manifest["slforge"] = {

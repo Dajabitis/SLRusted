@@ -92,7 +92,7 @@ server's working directory. The packaged layout is:
 ```
 slforge/host/SLForge.Host.Game.dll   (+ all managed dependencies)
 slforge/nethost.dll                  (linux-x64: slforge/libnethost.so)
-slforge/plugins/                     (plugin directory)
+slforge/plugins/README.md            (documentation only, not a plugin scope)
 ```
 
 ```toml
@@ -100,7 +100,6 @@ slforge/plugins/                     (plugin directory)
 enabled = true
 host = "slforge/host/SLForge.Host.Game.dll"
 nethost = "slforge/nethost.dll"      # Linux: "slforge/libnethost.so"
-plugins = "slforge/plugins"
 ```
 
 `enabled` must be `true`; an unset/disabled installation does not activate the
@@ -108,6 +107,13 @@ managed host. `host` and `nethost` are required. The native boundary rejects a
 host assembly whose file name is not exactly `SLForge.Host.Game.dll`.
 `SLForge/slforge.toml` is the embedded runtime's separate generated config, not
 the kit's server configuration.
+Do not set a relative legacy `[slforge] plugins` override: the host requires
+explicit legacy scopes to be local absolute paths. Without an override, the
+server creates its ordinary `SLForge/plugins/global` and per-port scopes
+under the effective app data directory. Both included launchers pass an
+absolute kit-local `AppData` path, so install plugin packages in
+`AppData/SLForge/plugins/global` or `AppData/SLForge/plugins/<port>` after
+startup. The shipped `slforge/plugins/README.md` is a guide only.
 
 For a manual deployment, place the payload as above, for example:
 

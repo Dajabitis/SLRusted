@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 
 # Running Python with -I removes the script directory from imports.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from package import PLATFORMS, RELEASE_DOCS, check_no_forbidden, sha256, write_json, verify_embedded_runtime
+from package import PLATFORMS, RELEASE_DOCS, check_no_forbidden, sha256, write_json, verify_embedded_runtime, verify_packaged_slforge_config
 from smoke_profile import check_facility, copy_data, load_profile
 
 
@@ -88,6 +88,7 @@ def verify(archive: Path, manifest_file: Path, destination: Path) -> tuple[dict,
         raise SystemExit("inner and outer manifests differ")
     if inner.get("slforge", {}).get("included"):
         verify_embedded_runtime(stage, inner, os_name)
+        verify_packaged_slforge_config(stage, os_name)
     if describe(stage / binary) != inner["binary"]:
         raise SystemExit("binary digest differs from the release manifest")
     if os_name == "linux" and b"\r" in (stage / "start-server.sh").read_bytes():

@@ -447,6 +447,28 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(complete["kit_set_status"], "COMPLETE_STRUCTURAL")
         self.assertEqual(complete["missing_kits"], [])
 
+    def test_packaged_slforge_default_scope_and_absolute_launcher_appdata(self):
+        template = (package.DIST_FILES / "slrusted.example.toml").read_text(encoding="utf-8")
+        for os_name in ("windows", "linux"):
+            with self.subTest(os_name=os_name), tempfile.TemporaryDirectory() as tmp:
+                stage = Path(tmp)
+                config = template.replace("@NETHOST@", package.NETHOST[os_name])
+                path = stage / "slrusted.example.toml"
+                path.write_text(config, encoding="utf-8")
+                package.verify_packaged_slforge_config(stage, os_name)
+                for override in ('plugins = "slforge/plugins"', 'plugins = "/absolute/plugin/path"'):
+                    path.write_text(config + "\n" + override + "\n", encoding="utf-8")
+                    with self.assertRaisesRegex(SystemExit, "default AppData plugin scopes"):
+                        package.verify_packaged_slforge_config(stage, os_name)
+        windows = (package.DIST_FILES / "start-server.cmd").read_text(encoding="utf-8")
+        self.assertIn('pushd "%~dp0"', windows)
+        self.assertIn('-appdatapath "%CD%\\AppData" %*', windows)
+        self.assertNotIn('-appdatapath AppData ', windows)
+        linux = (package.DIST_FILES / "start-server.sh").read_text(encoding="utf-8")
+        self.assertIn('cd -- "$(dirname -- "$0")"', linux)
+        self.assertIn('-appdatapath "$(pwd -P)/AppData" "$@"', linux)
+        self.assertNotIn('-appdatapath AppData ', linux)
+
     def test_single_and_combined_verifier_accept_runtime_only_kit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -461,9 +483,9 @@ class PackageTests(unittest.TestCase):
                 (stage / file).write_bytes(b"synthetic file")
             (stage / "THIRD-PARTY-NOTICES").mkdir()
             (stage / "THIRD-PARTY-NOTICES/INDEX.txt").write_text("synthetic notices")
+            example = (package.DIST_FILES / "slrusted.example.toml").read_text(encoding="utf-8")
             (stage / "slrusted.example.toml").write_text(
-                'enabled = true\nhost = "slforge/host/SLForge.Host.Game.dll"\n'
-                'nethost = "slforge/nethost.dll"\nplugins = "slforge/plugins"\n')
+                example.replace("@NETHOST@", "nethost.dll"), encoding="utf-8")
             manifest.update(version="1.0.0", target="x86_64-pc-windows-msvc",
                             build_method="cargo_build_locked", binary={
                                 "name": "slrusted.exe", "size": (stage / "slrusted.exe").stat().st_size,

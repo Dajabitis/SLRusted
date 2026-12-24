@@ -34,8 +34,12 @@ private .NET installation.
 
 Plugin projects must build against the exported SLForge SDK from the matching
 kit and manifest apiVersion 2. Do not install a private SDK copy with a plugin
-and do not mix assemblies produced from different revisions. Install plugins in
-`slforge/plugins/`.
+and do not mix assemblies produced from different revisions. The included
+launchers use an absolute kit-local AppData directory. After first startup,
+install plugin packages in `AppData/SLForge/plugins/global` or the chosen
+port scope (`AppData/SLForge/plugins/7777` for the example port). A custom
+app data directory uses the same SLForge layout under that directory. The
+shipped `slforge/plugins/README.md` is documentation only, not a plugin root.
 
 Enable the host only after its complete payload and the game data have passed
 validation. The installed host must register the complete expected event
