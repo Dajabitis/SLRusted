@@ -4358,8 +4358,6 @@ impl Session {
         world: &mut World,
     ) -> bool {
         self.custom_zones.forget_applied(conn);
-        self.map_editor.forget_user(conn);
-        self.tool_guns.forget(conn);
         crate::environment::set_player_fog(&mut self.effects, conn, fog, now, players, world)
     }
 
@@ -6097,6 +6095,8 @@ impl Session {
         self.spectating.forget_hidden(conn);
         self.gameplay_data.remove(&conn);
         self.forget_plugin_appearance(conn);
+        self.map_editor.forget_user(conn);
+        self.tool_guns.forget(conn);
         self.spectating.on_disconnected(conn, net_id);
         let owned_victims: Vec<ConnectionId> = self
             .disarming
