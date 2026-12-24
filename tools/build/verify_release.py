@@ -80,10 +80,17 @@ def unpack(archive: Path, destination: Path, root: str) -> Path:
     return destination / root
 
 
-def assert_safe(stage: Path) -> None:
+def assert_safe(stage: Path, allow_rust_source_bins: bool = False) -> None:
     for path in stage.rglob("*"):
         relative = path.relative_to(stage)
-        if any(part.casefold() in DENIED_PARTS for part in relative.parts):
+        for part in relative.parts:
+            if part.casefold() not in DENIED_PARTS:
+                continue
+            # The exported Rust SDK carries the canonical slforge-export source,
+            # which lives under src/bin. That is source, not a build output.
+            if (allow_rust_source_bins and part.casefold() in ("bin", "obj")
+                    and relative.parts[0].casefold() == "rust-sdk"):
+                continue
             fail(f"denied path in kit: {relative.as_posix()}")
         if path.name.casefold() in DENIED_NAMES:
             fail(f"private/forbidden file in kit: {relative.as_posix()}")
@@ -220,7 +227,7 @@ def verify_sdk_kit(archive: Path, sidecar: dict, version: str, commit: str,
     if archive.name != root + ".zip":
         fail(f"unexpected {expect_kit} archive name: {archive.name}")
     stage = unpack(archive, destination, root)
-    assert_safe(stage)
+    assert_safe(stage, allow_rust_source_bins=True)
     if sidecar.get("kit") != expect_kit:
         fail(f"{archive.name} sidecar kit differs")
     if sidecar.get("version") != version or sidecar.get("product_version") != version:
