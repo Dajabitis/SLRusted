@@ -2675,6 +2675,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "slforge-nextgen-contracts"
+version = "0.1.0-alpha.5"
+
+[[package]]
+name = "slforge-nextgen-runtime"
+version = "0.1.0-alpha.5"
+dependencies = [
+ "slforge-nextgen-contracts",
+]
+
+[[package]]
 name = "slrusted"
 version = "0.1.0-alpha.5"
 dependencies = [

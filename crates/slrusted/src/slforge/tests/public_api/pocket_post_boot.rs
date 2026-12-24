@@ -436,7 +436,7 @@ fn installed_stock_pocket_post_cohort() {
             f.server.plugin_events().subscribe::<sl_plugin_api::$event>(move |row| {
                 let value = format!("{};{};{};{};{}", $id, row.connection_id, row.net_id,
                     row.player_id, row.player_incarnation);
-                $(let value = value + &format!(";{}", row.$field);)*
+                $(let value = { let mut value = value; value.push_str(&format!(";{}", row.$field)); value };)*
                 rows.lock().unwrap().push(value);
             }).unwrap()
         }};

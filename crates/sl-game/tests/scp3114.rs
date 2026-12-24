@@ -95,7 +95,9 @@ struct Fixture {
 }
 
 fn fixture() -> Option<Fixture> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     fixture_at(&root)
 }
 
@@ -323,6 +325,14 @@ fn disguise_steals_a_ragdoll_and_syncs_to_everyone() {
     assert!(f.session.scp3114_disguised(1));
     assert_eq!(f.session.scp3114_stolen_role(1), Some(role::SCIENTIST));
     for conn in [1, 2] {
+        let conversion = subroutines(&messages, conn, f.params.ragdoll_converter);
+        let mut expected = NetworkWriter::new();
+        expected.write_u32(ragdoll_id).write_u8(0);
+        assert_eq!(
+            conversion,
+            vec![expected.into_bytes()],
+            "bone conversion to {conn}"
+        );
         let rpcs = subroutines(&messages, conn, f.params.identity);
         assert!(!rpcs.is_empty(), "identity RPC to {conn}");
         let mut r = NetworkReader::new(rpcs.last().unwrap());
@@ -445,9 +455,39 @@ fn slap_damages_and_hit_rewards_hume_shield() {
 fn strangle_holds_drains_and_interrupts() {
     let Some(mut f) = fixture() else { return };
     f.spawn_roles(0.5);
+    // Put SCP-3114 next to a starting ragdoll.
+    let (ragdoll_id, info) = f
+        .session
+        .ragdoll_infos()
+        .find(|(_, i)| i.role == role::SCIENTIST)
+        .map(|(id, i)| (id, i.clone()))
+        .expect("scientist ragdoll");
+    let pos = info.position;
+    // Move the SCP-3114 onto the ragdoll via a position update.
+    let rel = f.session.waypoints_relative(pos);
+    let data = SyncData {
+        movement_state: 2,
+        position: Some(rel),
+        rotation: Some((0, 32768)),
+        custom: false,
+    };
+    let mut w = NetworkWriter::new();
+    data.write(&mut w);
+    assert!(f.session.on_fpc_from_client(1, w.as_bytes()));
+    f.tick(0.6);
+
+    // Begin the disguise: WriteNetworkBehaviour(ragdoll).
+    let mut payload = NetworkWriter::new();
+    payload.write_u32(ragdoll_id).write_u8(0);
+    f.send(1, f.params.disguise, payload.into_bytes(), 2.7);
+    f.tick(7.8);
+    assert!(f.session.scp3114_disguised(1));
+    f.send(1, f.params.reveal, Vec::new(), 8.0);
+    f.tick(8.1);
+    assert!(!f.session.scp3114_disguised(1));
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 1.0, 32768);
-    f.tick(0.6);
+    f.tick(8.6);
     // Strangle request: target id, target position, attacker position.
     let mut payload = NetworkWriter::new();
     write_player_id(&mut payload, f.players.get(2).unwrap().player_id);
@@ -467,30 +507,41 @@ fn strangle_holds_drains_and_interrupts() {
         out_of_range: false,
     }
     .write(&mut payload);
-    f.send(1, f.params.strangle_index, payload.into_bytes(), 2.7);
-    let messages = received(&mut f.server, 2.7);
+    let request = payload.into_bytes();
+    f.send(1, f.params.strangle_index, request.clone(), 10.7);
+    let messages = received(&mut f.server, 10.7);
     // TargetResync RPC with the hold.
     let rpcs = subroutines(&messages, 2, f.params.strangle_index);
     assert!(!rpcs.is_empty());
     let mut r = NetworkReader::new(&rpcs[0]);
     assert_eq!(r.read_u8().unwrap(), 0, "TargetResync");
     // The victim's health drains over the next frames.
+    assert!(f.session.effect_intensity(2, "Strangled") > 0);
     let before = f.session.health(2).unwrap().health;
-    f.tick(3.2);
-    f.tick(3.7);
+    f.tick(11.2);
+    f.tick(11.7);
     let after = f.session.health(2).unwrap().health;
     assert!(after < before, "{before} -> {after}");
     // Release: an empty command ends the hold with AttackCancelled.
-    f.send(1, f.params.strangle_index, Vec::new(), 3.8);
-    let messages = received(&mut f.server, 3.8);
+    f.send(1, f.params.strangle_index, Vec::new(), 11.8);
+    let messages = received(&mut f.server, 11.8);
     let rpcs = subroutines(&messages, 2, f.params.strangle_index);
     let mut r = NetworkReader::new(rpcs.last().unwrap());
     assert_eq!(r.read_u8().unwrap(), 3, "AttackCancelled");
     // The victim's health stops draining.
+    assert_eq!(f.session.effect_intensity(2, "Strangled"), 0);
     let held = f.session.health(2).unwrap().health;
-    f.tick(4.3);
+    f.tick(12.3);
     let later = f.session.health(2).unwrap().health;
     assert!((held - later).abs() < 0.01, "{held} -> {later}");
+    f.tick(21.0);
+    f.send(1, f.params.strangle_index, request, 21.1);
+    let expired = received(&mut f.server, 21.1);
+    assert!(
+        subroutines(&expired, 2, f.params.strangle_index)
+            .iter()
+            .all(|msg| msg.first() != Some(&0))
+    );
 }
 
 #[test]
@@ -619,6 +670,33 @@ fn reveal_and_role_change_drop_the_inventory_and_clear_the_disguise() {
     payload.write_u32(ragdoll_id).write_u8(0);
     f.send(1, f.params.disguise, payload.into_bytes(), 2.7);
     f.tick(7.8);
+    assert!(f.session.scp3114_disguised(1));
+    // A voluntary drop must work before the automatic cleanup on reveal.
+    let dropped = f
+        .session
+        .inventories_mut()
+        .unwrap()
+        .give(
+            1,
+            sl_game::inventory::item::MEDKIT,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            7.81,
+        )
+        .unwrap();
+    let mut drop = NetworkWriter::new();
+    drop.write_u16(dropped).write_bool(false);
+    assert!(f.session.on_drop(
+        1,
+        drop.as_bytes(),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        7.85
+    ));
+    assert!(f.session.inventories().unwrap().items(1).is_empty());
     assert!(f.session.scp3114_disguised(1));
     // Give the disguised SCP-3114 an item, then reveal: it is dropped.
     let serial = {

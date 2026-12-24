@@ -140,9 +140,12 @@ impl Spectating {
         self.hidden.remove(&conn);
     }
 
-    /// Forget a connection both as an observer and as a target.
-    pub fn on_disconnected(&mut self, conn: i32, net_id: u32) -> Vec<i32> {
+    /// Forget a connection as an observer and, when known, as a target.
+    pub fn on_disconnected(&mut self, conn: i32, net_id: Option<u32>) -> Vec<i32> {
         self.targets.remove(&conn);
+        let Some(net_id) = net_id else {
+            return Vec::new();
+        };
         let mut observers: Vec<_> = self
             .targets
             .iter()

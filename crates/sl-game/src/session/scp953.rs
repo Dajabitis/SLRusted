@@ -451,6 +451,26 @@ impl Session {
                 self.send_subroutine(owner, index, payload, &to, players, server, now);
                 Vec::new()
             }
+            Action::ViewRpc { index, payload } => {
+                if let Some(handle) = players.get(owner) {
+                    let viewers = self
+                        .order
+                        .iter()
+                        .copied()
+                        .filter(|&c| c == owner || self.spectating.is_spectating(c, handle.net_id))
+                        .collect();
+                    self.send_subroutine(
+                        owner,
+                        index,
+                        payload,
+                        &Recipients::Only(viewers),
+                        players,
+                        server,
+                        now,
+                    );
+                }
+                Vec::new()
+            }
             Action::DisguiseRpc { index, payload } => {
                 // The native OnDisguiseChanged swaps the controller and calls
                 // OnModelApplied before the disguise RPC is enqueued.
@@ -749,11 +769,18 @@ impl Session {
     /// `Scp953InventoryAbility`: open-inventory/grab blocked while the current
     /// disguise has no inventory (reveal form and SCP disguises).
     pub(super) fn scp953_inventory_blocked(&self, conn: ConnectionId) -> bool {
-        let (Some(p), Some(s)) = (&self.scp953_params, self.scp953.get(&conn)) else {
+        if !self
+            .roles
+            .get(&conn)
+            .is_some_and(|r| r.role == role::SCP_953)
+        {
             return false;
+        }
+        let (Some(p), Some(s)) = (&self.scp953_params, self.scp953.get(&conn)) else {
+            return true;
         };
-        p.disguise(s.disguise)
-            .is_some_and(|d| !scp953::disguise_inventory_enabled(p, d))
+        !p.disguise(s.disguise)
+            .is_some_and(|d| scp953::disguise_inventory_enabled(p, d))
     }
 
     /// Resolves the stolen identity for a disguise application
@@ -1119,25 +1146,44 @@ impl Session {
         }
     }
 
-    /// Send only the deferred disguise snapshots, after the recipient's RoleSyncInfoPack.
-    pub(super) fn send_scp953_disguises(
+    /// Rebuild the snapshot after RoleSyncInfoPack, using only live owners.
+    /// The one-shot grapple collection is independent of role subroutines.
+    pub(super) fn send_scp953_roles(
         &self,
         conn: ConnectionId,
         players: &Players,
         server: &mut MirrorServer,
         now: f64,
+        include_hunt: bool,
     ) {
         let Some(p) = &self.scp953_params else { return };
-        if !server.is_ready(conn) {
+        if !server.is_ready(conn) || players.get(conn).is_none() {
             return;
         }
         let to = Recipients::Only(vec![conn]);
         for &owner in &self.order {
-            if let Some(s) = self.scp953.get(&owner) {
+            let Some(s) = self.scp953.get(&owner) else {
+                continue;
+            };
+            if !self
+                .roles
+                .get(&owner)
+                .is_some_and(|r| r.role == role::SCP_953)
+            {
+                continue;
+            }
+            for (index, payload) in [
+                (p.disguise_controller, s.disguise_rpc_payload()),
+                (p.essence_controller, s.essence_rpc_payload()),
+                (p.registry, s.registry_rpc_payload(p)),
+            ] {
+                self.send_subroutine(owner, index, payload, &to, players, server, now);
+            }
+            if include_hunt {
                 self.send_subroutine(
                     owner,
-                    p.disguise_controller,
-                    s.disguise_rpc_payload(),
+                    p.fox_hunt,
+                    s.fox_hunt_rpc_payload(),
                     &to,
                     players,
                     server,
@@ -1156,12 +1202,8 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
-        let Some(p) = &self.scp953_params else { return };
-        // SubroutineMessage.Apply discards a confirmation if the source hub's
-        // current role does not match. Wait for the first role pack to install SCP-953.
-        let defer_disguises = self.pending_pack.contains(&conn);
-        if defer_disguises {
-            self.deferred_scp953_disguises.insert(conn);
+        if self.scp953_params.is_none() {
+            return;
         }
         // Native sends a single counted collection on PlayerAdded, not one packet per
         // SCP. A repeated Ready for the same hub is not another PlayerAdded.
@@ -1171,6 +1213,17 @@ impl Session {
             && players.get(conn).is_some_and(|hub| {
                 self.scp953_snapshot_receivers.insert(conn, hub.net_id) != Some(hub.net_id)
             });
+        if self.pending_pack.contains(&conn) {
+            self.deferred_scp953_roles
+                .entry(conn)
+                .and_modify(|first| *first |= send_collection)
+                .or_insert(send_collection);
+        } else {
+            self.send_scp953_roles(conn, players, server, now, send_collection);
+        }
+        if !send_collection {
+            return;
+        }
         let mut collection = NetworkWriter::new();
         let mut count = 0u16;
         let mut complete = true;
@@ -1180,45 +1233,6 @@ impl Session {
             let Some(s) = self.scp953.get(&owner) else {
                 continue;
             };
-            if !defer_disguises {
-                self.send_subroutine(
-                    owner,
-                    p.disguise_controller,
-                    s.disguise_rpc_payload(),
-                    &Recipients::Only(vec![conn]),
-                    players,
-                    server,
-                    now,
-                );
-            }
-            for (index, payload) in [
-                (p.essence_controller, s.essence_rpc_payload()),
-                (p.registry, s.registry_rpc_payload(p)),
-            ] {
-                self.send_subroutine(
-                    owner,
-                    index,
-                    payload,
-                    &Recipients::Only(vec![conn]),
-                    players,
-                    server,
-                    now,
-                );
-            }
-            if !send_collection {
-                continue;
-            }
-            // Scp953FoxHuntAbility subscribes its targeted RPC to OnPlayerAdded,
-            // independently of whether a grapple simulator exists.
-            self.send_subroutine(
-                owner,
-                p.fox_hunt,
-                s.fox_hunt_rpc_payload(),
-                &Recipients::Only(vec![conn]),
-                players,
-                server,
-                now,
-            );
             if let Some(g) = &s.grapple {
                 if matches!(
                     g.fate_sent,
@@ -1248,20 +1262,18 @@ impl Session {
             }
         }
         // `Scp953GrapplePhysicsSimulator.Instances` keeps finished grapples until the scene ends.
-        if send_collection {
-            for &(serial, fate) in &self.scp953_finished {
-                let Some(next) = count.checked_add(1) else {
-                    return;
-                };
-                count = next;
-                // `SpawnData` takes the simulator's serial for the ragdoll's.
-                collection
-                    .write_u16(serial)
-                    .write_u8(fate)
-                    .write_u16(serial);
-            }
+        for &(serial, fate) in &self.scp953_finished {
+            let Some(next) = count.checked_add(1) else {
+                return;
+            };
+            count = next;
+            // `SpawnData` takes the simulator's serial for the ragdoll's.
+            collection
+                .write_u16(serial)
+                .write_u8(fate)
+                .write_u16(serial);
         }
-        if send_collection && complete && count != 0 {
+        if complete && count != 0 {
             let mut out = NetworkWriter::new();
             out.write_u16(count).write_bytes(collection.as_bytes());
             let packed = pack(

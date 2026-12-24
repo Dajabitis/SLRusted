@@ -3,6 +3,18 @@
 //! server used to leave them at the authored closed pose, so an opened locker still blocked the
 //! player and the items behind it. Needs the extracted data (skipped otherwise).
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 mod locker_fixtures;
 
 use std::collections::HashMap;
@@ -23,6 +35,16 @@ use sl_physics::math::Affine;
 use sl_physics::{Filter, PhysicsWorld, Shape};
 use sl_proto::templates::DoorCompiledCurves;
 use sl_proto::{Schema, Templates};
+
+fn fixture_root() -> std::path::PathBuf {
+    match std::env::var_os("SLRUSTED_TEST_DATA") {
+        Some(root) => {
+            assert!(!root.is_empty(), "SLRUSTED_TEST_DATA must not be empty");
+            root.into()
+        }
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"),
+    }
+}
 
 /// A structure placed by hand, for tests that need a fixed number of copies of one prefab.
 fn synthetic(mapgen: &MapGenData, prefab: &str, position: [f32; 3]) -> SpawnedStructure {
@@ -61,7 +83,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Option<Self> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let root = fixture_root();
         let paths = [
             root.join("schema/schema.json"),
             root.join("world/identities.json"),
@@ -83,7 +105,7 @@ impl Fixture {
     /// The facility plus exactly these structures, for tests that need known placements of one
     /// prefab rather than whatever the distributor happened to roll.
     fn with_structures(structures: Vec<SpawnedStructure>) -> Option<Self> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let root = fixture_root();
         let paths = [
             root.join("schema/schema.json"),
             root.join("world/identities.json"),
@@ -206,6 +228,7 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 #[test]
 fn a_closed_flap_blocks_where_the_open_one_does_not() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let closed = f.centres();
@@ -255,6 +278,7 @@ fn a_closed_flap_blocks_where_the_open_one_does_not() {
 #[test]
 fn the_flap_moves_between_the_endpoints_and_the_rigid_body_follows() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let closed = f.centres();
@@ -293,6 +317,7 @@ fn the_flap_moves_between_the_endpoints_and_the_rigid_body_follows() {
 #[test]
 fn an_open_flap_does_not_stop_a_line_through_its_closed_pose() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     // The largest panel collider of the group, so a doorway-sized pane rather than a bolt.
@@ -373,8 +398,9 @@ fn an_open_flap_does_not_stop_a_line_through_its_closed_pose() {
 /// gave both copies the first placement's group.
 #[test]
 fn two_pedestals_of_one_prefab_keep_their_own_flaps() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = fixture_root();
     if !locker_fixtures::available([root.join("world/mapgen.json").as_path()]) {
+        strict_fixture_missing!();
         return;
     }
     let mapgen = MapGenData::load(root.join("world/mapgen.json")).unwrap();
@@ -389,6 +415,7 @@ fn two_pedestals_of_one_prefab_keep_their_own_flaps() {
         [1004.0, 100.0, 1000.0],
     );
     let Some(mut f) = Fixture::with_structures(vec![a, b]) else {
+        strict_fixture_missing!();
         return;
     };
     let key = "structure:Scp268PedestalStructure Variant";
@@ -464,18 +491,20 @@ fn two_pedestals_of_one_prefab_keep_their_own_flaps() {
 /// hinged leaves and the glass pane carried by the moving centre door.
 #[test]
 fn the_experimental_weapon_locker_colliders_follow_the_streamed_curves() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = fixture_root();
     let animation_path = root.join("world/locker_anim.json");
     if !locker_fixtures::available([
         root.join("world/mapgen.json").as_path(),
         animation_path.as_path(),
     ]) {
+        strict_fixture_missing!();
         return;
     }
     let mapgen = MapGenData::load(root.join("world/mapgen.json")).unwrap();
     let prefab = "Experimental Weapon Locker";
     let structure = synthetic(&mapgen, prefab, [1000.0, 100.0, 1000.0]);
     let Some(mut f) = Fixture::with_structures(vec![structure]) else {
+        strict_fixture_missing!();
         return;
     };
     let key = format!("structure:{prefab}");
@@ -574,13 +603,15 @@ fn the_experimental_weapon_locker_colliders_follow_the_streamed_curves() {
 /// into one shared group.
 #[test]
 fn chambers_of_one_locker_have_separate_flaps() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = fixture_root();
     if !locker_fixtures::available([root.join("world/mapgen.json").as_path()]) {
+        strict_fixture_missing!();
         return;
     }
     let mapgen = MapGenData::load(root.join("world/mapgen.json")).unwrap();
     let locker = synthetic(&mapgen, "LargeGunLockerStructure", [1000.0, 100.0, 1000.0]);
     let Some(mut f) = Fixture::with_structures(vec![locker]) else {
+        strict_fixture_missing!();
         return;
     };
     let key = "structure:LargeGunLockerStructure";
@@ -637,11 +668,59 @@ fn chambers_of_one_locker_have_separate_flaps() {
     }
 }
 
+/// The LargeGunLocker lower drawer carries all three authored solid colliders as one chamber.
+#[test]
+fn large_gun_locker_drawer_carries_all_three_colliders() {
+    let root = fixture_root();
+    if !locker_fixtures::available([root.join("world/mapgen.json").as_path()]) {
+        strict_fixture_missing!();
+        return;
+    }
+    let mapgen = MapGenData::load(root.join("world/mapgen.json")).unwrap();
+    let prefab = "LargeGunLockerStructure";
+    let locker = synthetic(&mapgen, prefab, [1000.0, 100.0, 1000.0]);
+    let Some(mut f) = Fixture::with_structures(vec![locker]) else {
+        strict_fixture_missing!();
+        return;
+    };
+    let drawer_path = "LargeGunLockerStructure/LockerGFX/Chamber 9/Drawer";
+    let panel = f
+        .panels
+        .iter()
+        .find(|panel| panel.key == "structure:LargeGunLockerStructure" && panel.path == drawer_path)
+        .expect("the lower drawer must have a collision group");
+    let group = panel.group;
+    let delta = panel.motion.delta;
+    assert!(distance(delta, [0.0, 0.0, 0.5031547]) < 1e-3);
+    let closed: HashMap<_, _> = f
+        .physics
+        .group_panel_positions(group)
+        .into_iter()
+        .map(|(index, point, path)| {
+            assert_eq!(path, drawer_path);
+            (index, point)
+        })
+        .collect();
+    assert_eq!(closed.len(), 3, "mesh and both box colliders must move");
+    for progress in [0.25, 1.0, 0.0] {
+        f.physics.set_group_progress(group, progress);
+        let current = f.physics.group_panel_positions(group);
+        assert_eq!(current.len(), closed.len());
+        for (index, point, path) in current {
+            assert_eq!(path, drawer_path);
+            let start = closed[&index];
+            let expected = std::array::from_fn(|axis| start[axis] + delta[axis] * progress);
+            assert!(distance(point, expected) < 1e-3, "{path}: {progress}");
+        }
+    }
+}
+
 /// Lockers built into a room are separate placements too: two wall medkits or two medkits in one
 /// room must not share a chamber group, and opening one must leave the other solid.
 #[test]
 fn room_lockers_in_one_room_have_separate_flaps() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let mut by_key: std::collections::HashMap<String, Vec<u32>> = std::collections::HashMap::new();

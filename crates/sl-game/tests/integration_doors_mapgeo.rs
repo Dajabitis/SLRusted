@@ -6,6 +6,8 @@
 //! doors' panel motions registered, so a fix undoing another fails here. Needs the extracted
 //! data (skipped otherwise).
 
+mod fixture_guard;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -47,8 +49,8 @@ impl Fixture {
             root.join("world/mapgen.json"),
             root.join("world/colliders.json"),
         ];
-        if paths.iter().any(|p| !p.exists()) {
-            eprintln!("skipped: extracted data missing");
+        if let Some(path) = paths.iter().find(|p| !p.exists()) {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -655,8 +657,11 @@ fn scp914_interaction_colliders_survive_the_door_animation_merge() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let schema_path = root.join("schema/schema.json");
     let identities_path = root.join("world/identities.json");
-    if !schema_path.exists() || !identities_path.exists() {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = [&schema_path, &identities_path]
+        .into_iter()
+        .find(|path| !path.exists())
+    {
+        fixture_guard::missing(path.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&schema_path).unwrap());
@@ -706,8 +711,8 @@ fn breakable_windows_spawn_with_their_own_scale_and_keep_colliders() {
         root.join("world/mapgen.json"),
         root.join("world/colliders.json"),
     ];
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -778,7 +783,7 @@ fn probuilder_walls_present_and_seasonal_colliders_absent() {
     assert_eq!(seasonal, 0, "{seasonal} seasonal colliders in the world");
     // ProBuilder walls: HCZ_939's Architecture/Wall* colliders exist and are solid.
     let Some(room) = f.facility.rooms.iter().find(|r| r.prefab == "HCZ_939") else {
-        eprintln!("skipped: HCZ_939 not on this seed");
+        fixture_guard::missing("HCZ_939 on seed 12345");
         return;
     };
     let walls: Vec<_> = f
@@ -830,7 +835,7 @@ fn pickups_rest_on_probuilder_floors() {
     let items_path = root.join("world/items.json");
     let schema_path = root.join("schema/schema.json");
     if !items_path.exists() {
-        eprintln!("skipped: items.json missing");
+        fixture_guard::missing(items_path.display());
         return;
     }
     let db = sl_world::ItemDatabase::load(&items_path, &schema_path).unwrap();
@@ -843,7 +848,7 @@ fn pickups_rest_on_probuilder_floors() {
         .expect("flashlight pickup asset");
     let mut physics = f.physics;
     if physics.dynamics().is_none() {
-        eprintln!("skipped: no rigid-body data; regenerate colliders.json");
+        fixture_guard::missing("rigid-body data in colliders.json");
         return;
     }
     let mask = physics.layers().mask(&["Default"]);

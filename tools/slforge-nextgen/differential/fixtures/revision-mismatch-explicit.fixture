@@ -1,0 +1,51 @@
+# F09 — explicit expected revision mismatch at admission.
+[scenario]
+id = revision-mismatch-explicit
+description = Request expects revision 1; world is at revision 3.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-rev-mismatch
+attacker = 1
+victim = 7
+generation = 2
+amount = 25
+damageType = generic
+expectedRevision = 1
+
+[expected]
+status = RevisionMismatch
+errorCode = RevisionMismatch
+isSuccess = false
+damageId = dmg-fixture-rev-mismatch
+damageType = generic
+originalAmount = 25
+appliedAmount = 0
+killed = false
+committed = false
+wasCancelled = false
+cancelReason = -
+expectedRevision = 1
+revision = 3
+roundEpoch = 5
+postDispatchTruncated = false
+errorDetail.expectedRevision = 1
+errorDetail.actualRevision = 3
+errorDetail.damageId = dmg-fixture-rev-mismatch
+world.exists = true
+world.health = 100
+world.revision = 3
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 1
+world.applyCalls = 0
+world.committedCount = 0

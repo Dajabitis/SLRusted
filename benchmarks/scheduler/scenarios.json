@@ -1,0 +1,251 @@
+{
+  "schemaVersion": 1,
+  "suite": "slforge-bench",
+  "domain": "scheduler",
+  "status": "NOT RUN",
+  "notRunReason": "Heavy slot was not open while the scheduler package was prepared. The NextGen scheduler is callable, but the legacy scheduler lane has no public fixed-clock drain entry point, so every pair is NOT COMPARABLE and no measurements were taken.",
+  "comparability": {
+    "status": "NOT COMPARABLE",
+    "summary": "NextGen exposes a public deterministic DeferredScheduler driven by an injectable clock (Schedule, ScheduleAt, ScheduleRepeating, RunDue, Cancel, CancelGeneration, CancelAll). The legacy scheduler's OwnerSchedule/OwnerQueue and drain path are internal, Plugin.RunEvery/RunOnce are protected, and OwnerSchedule waits on Task.Delay with only an internal injection seam. No public legacy entry point can be tied to the same fixed tick clock without a production change.",
+    "evidence": [
+      "slforge/nextgen/SLForge.NextGen.Runtime/Scheduling/DeferredScheduler.cs:89-322 - public DeferredScheduler with Schedule/ScheduleAt/ScheduleRepeating and RunDue/Cancel surfaces.",
+      "slforge/nextgen/SLForge.NextGen.Runtime/Scheduling/GameClock.cs:11-40 - public deterministic tick clock and injectable IGameClock.",
+      "slforge/nextgen/SLForge.NextGen.Runtime/Lifecycle/PluginGeneration.cs and GenerationLeaseRegistry.cs - generation ownership and lease revocation on unload.",
+      "slforge/SLForge.SDK/Plugin/OwnerSchedule.cs:4 - internal sealed OwnerSchedule.",
+      "slforge/SLForge.SDK/Plugin/OwnerQueue.cs:5 - internal sealed OwnerQueue; DrainOne/Stop are internal owner-thread operations.",
+      "slforge/SLForge.SDK/Plugin/Plugin.cs:269,281 - RunEvery/RunOnce are protected and require a loaded plugin generation plus the host owner drain.",
+      "slforge/SLForge.SDK - InternalsVisibleTo covers only SLForge.SDK.Tests and SLForge.Host.Game; exposing internals to benchmarks would require a production change, forbidden by D-B-003."
+    ],
+    "notComparableAction": "No comparison, speedup or regression verdict may be computed from these cases. A future comparison requires a real public legacy scheduler boundary with the same fixed-clock semantics, or a new case scoped to a boundary both lanes genuinely implement."
+  },
+  "source": {
+    "worktree": "D:/SLRusted-Coordination/SLForge-Bench",
+    "branch": "feature/slforge-bench",
+    "base": "b9e60ccf"
+  },
+  "sharedDefaults": "benchmarks/configs/defaults.json",
+  "sampling": {
+    "coldWarmupOps": 0,
+    "warmWarmupOps": 2000,
+    "measuredOps": 20480,
+    "batchOps": 256,
+    "repetitions": 9,
+    "timer": "Stopwatch.GetTimestamp",
+    "phases": ["cold", "warm"]
+  },
+  "isolation": {
+    "oneProcessPerCell": true,
+    "oneCell": "(caseId, lane, phase)",
+    "crossLaneInterleaving": false,
+    "coldDefinition": "Fresh process, warmupOps = 0, first measured batch includes first-call JIT.",
+    "warmDefinition": "Fresh process, fixed 2000 warmup operations before the measured batches."
+  },
+  "cases": [
+    {
+      "caseId": "scheduler-one-shot-timers",
+      "category": "timers",
+      "description": "Schedule fixed one-shot timers and advance a deterministic clock through their due ticks.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "NextGen can schedule and run one-shot work on a deterministic clock. The legacy one-shot path is Plugin.RunOnce (protected) over internal OwnerQueue/OwnerSchedule and requires the host owner drain; no public fixed-clock entry point exists."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.SDK.Plugin.Plugin.RunOnce (protected) over internal OwnerSchedule/OwnerQueue and the host owner drain",
+          "source": "slforge/SLForge.SDK/Plugin/OwnerSchedule.cs:4; slforge/SLForge.SDK/Plugin/OwnerQueue.cs:5; slforge/SLForge.SDK/Plugin/Plugin.cs:269,281",
+          "operation": "schedule one-shot work and drain it on the owner thread"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Scheduling.DeferredScheduler.Schedule/ScheduleAt + RunDue",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Scheduling/DeferredScheduler.cs:233-322; Scheduling/GameClock.cs:11-40",
+          "operation": "schedule one-shot work and run due entries on a fixed tick clock"
+        }
+      },
+      "inputs": {
+        "timerCount": 1024,
+        "dueTick": 16,
+        "ticksRun": 32,
+        "seed": 61001,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000
+      },
+      "observations": ["run-due ns/op", "allocated bytes/op", "executed count"],
+      "measurementPolicy": "No measurement can be attributed until the legacy lane has a public fixed-clock boundary."
+    },
+    {
+      "caseId": "scheduler-periodic-timers",
+      "category": "periodic",
+      "description": "Schedule fixed periodic timers and advance a deterministic clock across several periods.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "NextGen ScheduleRepeating runs periodic work on the deterministic clock. Legacy Plugin.RunEvery is protected and uses OwnerSchedule's Task.Delay wait by default; no public fixed-tick boundary exists."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.SDK.Plugin.Plugin.RunEvery (protected) over internal OwnerSchedule/OwnerQueue",
+          "source": "slforge/SLForge.SDK/Plugin/OwnerSchedule.cs:4; slforge/SLForge.SDK/Plugin/Plugin.cs:269,281",
+          "operation": "schedule periodic work and drain it on the owner thread"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Scheduling.DeferredScheduler.ScheduleRepeating + RunDue",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Scheduling/DeferredScheduler.cs:276-322",
+          "operation": "schedule periodic work and run due entries on a fixed tick clock"
+        }
+      },
+      "inputs": {
+        "timerCount": 256,
+        "periodTicks": 4,
+        "ticksRun": 64,
+        "seed": 62001,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000
+      },
+      "observations": ["run-due ns/op", "allocated bytes/op", "executed count per period"],
+      "measurementPolicy": "No measurement can be attributed until the legacy lane has a public fixed-clock boundary."
+    },
+    {
+      "caseId": "scheduler-queue-backlog",
+      "category": "queue",
+      "description": "Fill the due queue beyond one per-tick budget and run across ticks with carry-over.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "NextGen reports carry-over and budget exhaustion through DeferredRunResult and MaxEntriesPerTick. The legacy OwnerQueue drain and stop operations are internal and owner-thread-only; queue pressure cannot be driven from a standalone harness."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "internal SLForge.SDK.Plugin.OwnerQueue.DrainOne/Stop behind the host owner drain",
+          "source": "slforge/SLForge.SDK/Plugin/OwnerQueue.cs:5",
+          "operation": "fill the owner queue and drain under pressure"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Scheduling.DeferredScheduler with MaxEntriesPerTick budget and DeferredRunResult.CarriedOver",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Scheduling/DeferredScheduler.cs:89-202; Scheduling/DeferredScheduler.cs:22-40 (DeferredRunResult)",
+          "operation": "fill the due queue and run with a fixed per-tick budget"
+        }
+      },
+      "inputs": {
+        "queueDepth": 4096,
+        "maxEntriesPerTick": 1024,
+        "ticksRun": 64,
+        "seed": 63001,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000
+      },
+      "observations": ["run-due ns/op", "allocated bytes/op", "carried-over/executed counts"],
+      "measurementPolicy": "No measurement can be attributed until the legacy lane can be driven with the same fixed tick budget."
+    },
+    {
+      "caseId": "scheduler-mass-cancellation",
+      "category": "cancellation",
+      "description": "Schedule many timers and cancel them all before their due tick.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "NextGen exposes Cancel, CancelByToken, CancelGeneration and CancelAll. Legacy cancellation is inside the internal owner queue and generation teardown; no public mass-cancellation operation exists for a standalone harness."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "protected plugin lifecycle teardown over internal OwnerQueue/OwnerSchedule",
+          "source": "slforge/SLForge.SDK/Plugin/OwnerQueue.cs:5; slforge/SLForge.SDK/Plugin/Plugin.cs:269,281",
+          "operation": "schedule many timers and cancel them through the owner queue teardown"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Scheduling.DeferredScheduler.Cancel/CancelGeneration/CancelAll",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Scheduling/DeferredScheduler.cs:561-681",
+          "operation": "schedule many timers and cancel them all before their due tick"
+        }
+      },
+      "inputs": {
+        "timerCount": 4096,
+        "cancelCount": 4096,
+        "dueTick": 8,
+        "seed": 64001,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000
+      },
+      "observations": ["cancel ns/op", "allocated bytes/op", "cancelled/executed counts"],
+      "measurementPolicy": "No measurement can be attributed until the legacy lane exposes an equivalent cancellation boundary."
+    },
+    {
+      "caseId": "scheduler-generation-unload",
+      "category": "unload",
+      "description": "Unload a plugin generation and observe that its scheduled work and leases are revoked.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "NextGen generation unload revokes scheduler leases through PluginGeneration.TryUnload and GenerationLeaseRegistry. Legacy unload runs through the host plugin manager and internal owner queue; generation identities and lease contracts differ."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.Host.Loader.PluginManager<T>.Unload(string) over internal owner clean-up",
+          "source": "slforge/greenfield/SLForge.Host.Loader/PluginManager.cs:61-160; slforge/SLForge.SDK/Plugin/OwnerQueue.cs:5",
+          "operation": "unload a plugin and drain its scheduled work"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Lifecycle.PluginGeneration.TryUnload + GenerationLeaseRegistry + DeferredScheduler generation validity",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Lifecycle/PluginGeneration.cs:451-495; Lifecycle/GenerationLeaseRegistry.cs; Scheduling/DeferredScheduler.cs",
+          "operation": "unload a generation and observe that its scheduled work is cancelled as stale"
+        }
+      },
+      "inputs": {
+        "generationCount": 1,
+        "timerCount": 512,
+        "unloadAtTick": 8,
+        "ticksRun": 32,
+        "seed": 65001,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000
+      },
+      "observations": ["unload ns/op", "allocated bytes/op", "stale-generation count", "residual leases"],
+      "measurementPolicy": "Diagnostic evidence only; timings require an accepted paired boundary."
+    },
+    {
+      "caseId": "scheduler-generation-load",
+      "category": "load",
+      "description": "Enable a plugin generation and schedule fixed work under its identity.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "NextGen can enable a PluginGeneration and schedule work against its deterministic identity. Legacy load creates a managed plugin through the host loader and its scheduled work is drained by the host owner loop; the two load contracts differ and the legacy drain is internal."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.Host.Loader.PluginManager<T>.Load(string, PluginImageSource) + internal owner drain",
+          "source": "slforge/greenfield/SLForge.Host.Loader/PluginManager.cs:87-92; slforge/SLForge.SDK/Plugin/OwnerQueue.cs:5",
+          "operation": "load a managed plugin and schedule work under its generation"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Lifecycle.PluginGeneration.Enable + DeferredScheduler.Schedule under the generation",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Lifecycle/PluginGeneration.cs:225-239; Scheduling/DeferredScheduler.cs:233-322",
+          "operation": "enable a generation and schedule fixed work under its identity"
+        }
+      },
+      "inputs": {
+        "generationCount": 1,
+        "timerCount": 512,
+        "dueTick": 8,
+        "ticksRun": 32,
+        "seed": 66001,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000
+      },
+      "observations": ["load/enable ns/op", "allocated bytes/op", "scheduled entry count"],
+      "measurementPolicy": "No measurement can be attributed until the legacy lane has an equivalent public load-and-drain boundary."
+    }
+  ]
+}

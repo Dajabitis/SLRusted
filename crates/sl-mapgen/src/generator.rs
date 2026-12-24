@@ -42,6 +42,41 @@ fn room_world_bounds(
     Some([min, max])
 }
 
+#[cfg(test)]
+mod room_bounds_tests {
+    use super::room_world_bounds;
+
+    #[test]
+    fn room_bounds_union_includes_the_origin_and_rotates_each_mesh_box() {
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let renderers = [
+            [
+                [4.0, 1.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [0.0, 0.5, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            [
+                [0.0, 0.0, 3.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+        ];
+        let position = [10.0, 2.0, 20.0];
+        let rotation = [0.0, half, 0.0, half];
+        let [min, max] = room_world_bounds(&renderers, position, rotation).unwrap();
+        for (actual, expected) in min.into_iter().zip([9.0, 1.0, 14.0]) {
+            assert!((actual - expected).abs() < 1e-5);
+        }
+        for (actual, expected) in max.into_iter().zip([14.0, 3.5, 21.0]) {
+            assert!((actual - expected).abs() < 1e-5);
+        }
+        let [min, _] = room_world_bounds(&renderers[..1], position, rotation).unwrap();
+        assert_eq!(min[1], position[1], "the room origin is inside the union");
+    }
+}
+
 /// A room placed by the generator.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpawnedRoom {
@@ -559,40 +594,5 @@ fn checkpoint_centroid(
             "HCZ-EZ require two checkpoints, found {}",
             points.len()
         )),
-    }
-}
-
-#[cfg(test)]
-mod room_bounds_tests {
-    use super::room_world_bounds;
-
-    #[test]
-    fn room_bounds_union_includes_the_origin_and_rotates_each_mesh_box() {
-        let half = std::f32::consts::FRAC_1_SQRT_2;
-        let renderers = [
-            [
-                [4.0, 1.0, 0.0],
-                [2.0, 0.0, 0.0],
-                [0.0, 0.5, 0.0],
-                [0.0, 0.0, 1.0],
-            ],
-            [
-                [0.0, 0.0, 3.0],
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 1.0],
-            ],
-        ];
-        let position = [10.0, 2.0, 20.0];
-        let rotation = [0.0, half, 0.0, half];
-        let [min, max] = room_world_bounds(&renderers, position, rotation).unwrap();
-        for (actual, expected) in min.into_iter().zip([9.0, 1.0, 14.0]) {
-            assert!((actual - expected).abs() < 1e-5);
-        }
-        for (actual, expected) in max.into_iter().zip([14.0, 3.5, 21.0]) {
-            assert!((actual - expected).abs() < 1e-5);
-        }
-        let [min, _] = room_world_bounds(&renderers[..1], position, rotation).unwrap();
-        assert_eq!(min[1], position[1], "the room origin is inside the union");
     }
 }

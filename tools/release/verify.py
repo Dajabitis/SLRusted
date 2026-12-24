@@ -20,7 +20,8 @@ from pathlib import Path, PurePosixPath
 
 # Running Python with -I removes the script directory from imports.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from package import PLATFORMS, RELEASE_DOCS, check_no_forbidden, sha256, write_json
+from package import PLATFORMS, RELEASE_DOCS, check_no_forbidden, sha256, write_json, verify_embedded_runtime, verify_packaged_slforge_config
+from smoke_profile import check_facility, copy_data, load_profile
 
 
 def describe(path: Path) -> dict:
@@ -78,11 +79,16 @@ def verify(archive: Path, manifest_file: Path, destination: Path) -> tuple[dict,
         "THIRD-PARTY-NOTICES", "release-manifest.json", "slrusted.example.toml",
         *RELEASE_DOCS,
     }
+    if manifest.get("slforge", {}).get("included"):
+        expected.add("slforge")
     if {path.name for path in stage.iterdir()} != expected:
         raise SystemExit("unexpected release file list")
     inner = json.loads((stage / "release-manifest.json").read_text(encoding="utf-8"))
     if inner != {key: value for key, value in manifest.items() if key != "archive"}:
         raise SystemExit("inner and outer manifests differ")
+    if inner.get("slforge", {}).get("included"):
+        verify_embedded_runtime(stage, inner, os_name)
+        verify_packaged_slforge_config(stage, os_name)
     if describe(stage / binary) != inner["binary"]:
         raise SystemExit("binary digest differs from the release manifest")
     if os_name == "linux" and b"\r" in (stage / "start-server.sh").read_bytes():
@@ -90,7 +96,9 @@ def verify(archive: Path, manifest_file: Path, destination: Path) -> tuple[dict,
     return manifest, stage
 
 
-def smoke(stage: Path, manifest: dict, data: Path | None, shutdown: str) -> None:
+def smoke(stage: Path, manifest: dict, data: Path | None, shutdown: str, profile_path: Path | None = None) -> None:
+    if (data is None) != (profile_path is None):
+        raise SystemExit("data-backed smoke requires both --data and --profile")
     binary = stage / manifest["binary"]["name"]
     actual = subprocess.check_output([binary, "--version"], cwd=stage, text=True).strip()
     expected = f"slrusted {manifest['version']} ({manifest['git_commit']})"
@@ -98,16 +106,17 @@ def smoke(stage: Path, manifest: dict, data: Path | None, shutdown: str) -> None
         raise SystemExit("running archive binary returned an unexpected version")
     print(actual)
     if data is None:
+        print("Binary identity verified; data-backed runtime smoke NOT RUN")
         return
-    for folder in ("schema", "world"):
-        shutil.copytree(data / folder, stage / "data" / folder)
+    profile = load_profile(profile_path, data)
+    copy_data(data, stage / "data", profile)
     shutil.copyfile(stage / "slrusted.example.toml", stage / "slrusted.toml")
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     launcher = (["cmd.exe", "/d", "/c", "start-server.cmd"] if os.name == "nt"
                 else ["./start-server.sh"])
-    args = [*launcher, "-stdout", "--port", str(port), "--seed", "12345"]
+    args = [*launcher, "-stdout", "--port", str(port), "--seed", str(profile.seed)]
     process = subprocess.Popen(args, cwd=stage, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True, errors="replace")
     lines: queue.Queue = queue.Queue()
@@ -130,8 +139,7 @@ def smoke(stage: Path, manifest: dict, data: Path | None, shutdown: str) -> None
                 break
         if not any("offline mode:" in line for line in transcript):
             raise SystemExit("archive server did not start in offline mode")
-        if not any("generated 101 rooms" in line for line in transcript):
-            raise SystemExit("archive server did not load the reference facility")
+        check_facility(transcript, profile)
         if shutdown == "quit":
             process.stdin.write("quit\n")
             process.stdin.flush()
@@ -142,7 +150,9 @@ def smoke(stage: Path, manifest: dict, data: Path | None, shutdown: str) -> None
             transcript.append(line)
         if process.wait(timeout=2) or not any("Shutting down the server" in line for line in transcript):
             raise SystemExit("archive server did not shut down cleanly")
-        print(f"Offline 14.2.9 facility, IPv4 UDP {port}, clean {shutdown}")
+        print(f"Offline {profile.game_version} ({profile.game_build}) facility, IPv4 UDP {port}, clean {shutdown}; "
+              f"receipt={profile.receipt_sha256}, independent_pair_admission={profile.independent_pair_admission}; "
+              "data-backed smoke only, not Full Parity")
     except (SystemExit, queue.Empty, subprocess.TimeoutExpired) as error:
         print("".join(transcript), file=sys.stderr)
         raise SystemExit(f"archive smoke failed: {error}") from error
@@ -159,6 +169,7 @@ def main() -> None:
     inspect.add_argument("archive", type=Path)
     inspect.add_argument("manifest", type=Path)
     inspect.add_argument("--data", type=Path)
+    inspect.add_argument("--profile", type=Path, help="explicit expected facility and data receipt profile (required with --data)")
     inspect.add_argument("--shutdown", choices=("quit", "SIGTERM", "SIGINT"), default="quit")
     combine = subcommands.add_parser("combine")
     combine.add_argument("directory", type=Path)
@@ -169,7 +180,8 @@ def main() -> None:
         destination = Path(tmp)
         if args.command == "smoke":
             manifest, stage = verify(args.archive, args.manifest, destination)
-            smoke(stage, manifest, args.data.resolve(strict=True) if args.data else None, args.shutdown)
+            smoke(stage, manifest, args.data.resolve(strict=True) if args.data else None, args.shutdown,
+                  args.profile.resolve(strict=True) if args.profile else None)
             return
         packages = []
         for os_name, _, suffix in PLATFORMS.values():

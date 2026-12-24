@@ -3,6 +3,18 @@
 //! cassiewords lists (and filters) the clip database. Uses a synthetic clip database, so no
 //! extracted data is needed beyond the schema and identities for the player fixtures.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 mod scp_fixtures;
 
 use std::path::Path;
@@ -185,7 +197,10 @@ impl Fixture {
 
 #[test]
 fn cassie_queues_and_plays_with_the_background_cooldown() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert_eq!(
         f.run(&Sender::Console, "cassie hello world", 1.0).unwrap(),
         "Announcement sent!"
@@ -214,7 +229,10 @@ fn cassie_queues_and_plays_with_the_background_cooldown() {
 
 #[test]
 fn cassie_silent_alias_skips_the_background_and_shortens_the_cooldown() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert_eq!(
         f.run(&Sender::Console, "cassie_sl hello", 0.0).unwrap(),
         "Silent announcement sent!"
@@ -234,7 +252,10 @@ fn cassie_silent_alias_skips_the_background_and_shortens_the_cooldown() {
 
 #[test]
 fn cassie_requires_the_announcer_permission() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let response = f.run(&Sender::Player(2), "cassie hello", 0.0).unwrap();
     assert!(response.contains("You don't have permissions"));
     assert!(response.contains("Announcer"));
@@ -252,7 +273,10 @@ fn cassie_requires_the_announcer_permission() {
 
 #[test]
 fn cassieadvanced_custom_subtitles_split_the_word_count() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert_eq!(
         f.run(
             &Sender::Console,
@@ -292,7 +316,10 @@ fn cassieadvanced_custom_subtitles_split_the_word_count() {
 
 #[test]
 fn clearcassie_empties_the_queue_and_silences_the_clients() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.run(&Sender::Console, "cassie hello world", 0.0);
     f.update(0.0);
     let _ = f.cassie_messages(1, 0.0);
@@ -315,7 +342,10 @@ fn clearcassie_empties_the_queue_and_silences_the_clients() {
 
 #[test]
 fn cassiewords_lists_and_filters_the_database() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert_eq!(
         f.run(&Sender::Console, "cassiewords", 0.0).unwrap(),
         "CASSIE words: HELLO WORLD"
@@ -341,7 +371,10 @@ fn cassiewords_lists_and_filters_the_database() {
 
 #[test]
 fn without_a_database_cassiewords_fails_and_announcements_stay_silent() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // Rebuild the session without the clip database.
     f.session = Session::new(
         SessionConfig::default(),
@@ -370,7 +403,10 @@ fn without_a_database_cassiewords_fails_and_announcements_stay_silent() {
 
 #[test]
 fn wave_announcements_go_through_the_queue() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // Enqueue a wave payload the way update_waves does (glitch scale 1, priority 0).
     let payload = sl_game::announcements::wave_payload(sl_game::respawn::Wave::Chaos, None, 2, 7);
     f.session
@@ -388,7 +424,10 @@ fn wave_announcements_go_through_the_queue() {
 fn timed_christmas_ntf_wave_queues_native_cassie_line_and_subtitle() {
     use sl_game::{announcements::mode, roles::role, seasonal::holiday};
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let path = scp_fixtures::root().join("world/cassie.json");
     if !path.is_file() {
         scp_fixtures::missing("extracted PB1 CASSIE clip database missing");

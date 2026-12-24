@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mirror_proto::NetworkWriter;
+use sl_game::collision::{DuplicateOwners, Extras, SourceOwners, build_collisions};
 use sl_game::distribution::{Distribution, door_names};
 use sl_game::doors::{Doors, permission};
 use sl_game::inventory::{Inventories, ItemData, item};
@@ -22,10 +23,11 @@ use sl_game::roles::role;
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
-use sl_mapgen::pickups::LockerRef;
+use sl_mapgen::pickups::{Deferral, LockerRef, PickupSource};
 use sl_mapgen::{DotNetRandom, MapGenData, MapGenerator, SpawnedStructure};
 use sl_net::world::World;
 use sl_net::{MirrorServer, ServerConfig};
+use sl_physics::data::ColliderFile;
 use sl_proto::Templates;
 
 /// `PickupSyncInfo.Locked` of a pickup.
@@ -55,11 +57,30 @@ fn lockers_pedestals_and_door_spawns() {
     observe_locker_route(false, |_, _, _| {});
 }
 
+#[test]
+fn pb2_lower_drawer_actual_two_pickup_motion_after_owner_tick() {
+    observe_locker_fixture(false, |_, _, _| {}, true);
+}
+
 pub fn observe_locker_route(
     paired: bool,
+    hook: impl FnMut(&mut MirrorServer, &str, Option<sl_plugin_api::LockerToggled>),
+) {
+    observe_locker_fixture(paired, hook, false);
+}
+
+fn observe_locker_fixture(
+    paired: bool,
     mut hook: impl FnMut(&mut MirrorServer, &str, Option<sl_plugin_api::LockerToggled>),
+    lower_drawer: bool,
 ) {
     let pinned = std::env::var_os("SLRUSTED_FACILITY_ROUTE_TEST_DATA");
+    if lower_drawer {
+        assert!(
+            pinned.as_ref().is_some_and(|p| !p.is_empty()),
+            "explicit PB2 data required"
+        );
+    }
     let root = pinned
         .as_ref()
         .map(std::path::PathBuf::from)
@@ -80,10 +101,18 @@ pub fn observe_locker_route(
         );
         return;
     }
+    if lower_drawer {
+        assert!(root.is_absolute(), "PB2 fixture root must be absolute");
+        assert!(
+            root.join("world/colliders.json").is_file(),
+            "PB2 colliders required"
+        );
+    }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
     let templates = Templates::load(&schema, &root.join("world/identities.json")).unwrap();
     let mapgen = MapGenData::load(root.join("world/mapgen.json")).unwrap();
-    let facility = MapGenerator::new(&mapgen).unwrap().generate(12345);
+    let seed = if lower_drawer { 210010996 } else { 12345 };
+    let facility = MapGenerator::new(&mapgen).unwrap().generate(seed);
     let mut server = MirrorServer::new(ServerConfig::default());
     let mut world = World::new();
     let (mut map, _) = map_objects(&facility, &templates);
@@ -91,6 +120,8 @@ pub fn observe_locker_route(
     apply_spawn_state(&schema, &mut map, &mut clock).unwrap();
     let mut doors = Doors::new(schema.clone());
     let mut owners = HashMap::new();
+    let mut source_owners = SourceOwners::new();
+    let mut duplicate_owners = DuplicateOwners::new();
     let mut anchors = Vec::new();
     for o in map {
         let key = (o.instance, o.path.clone());
@@ -98,6 +129,16 @@ pub fn observe_locker_route(
         let (t, p, r) = (o.template.clone(), o.world_position, o.world_rotation);
         let net_id = world.spawn(&mut server, o.object, None, 0.0);
         doors.add(net_id, &t, p, r);
+        if lower_drawer {
+            if let Some(source) = o.source_key {
+                source_owners.insert((o.instance, source), net_id);
+            }
+            duplicate_owners
+                .entry(key.clone())
+                .or_default()
+                .push((net_id, p));
+            doors.set_object_path(net_id, o.path.clone());
+        }
         owners.insert(key, net_id);
         if let Some(p) = anchor {
             anchors.push((net_id, p));
@@ -140,41 +181,138 @@ pub fn observe_locker_route(
     let mut dist_rng = DotNetRandom::new(7);
     let mut structures =
         sl_mapgen::distribute_structures(&mapgen, &facility, &mut dist_rng).unwrap();
-    let (template, ewl) = mapgen
-        .structures
-        .templates
-        .iter()
-        .enumerate()
-        .find(|(_, t)| t.prefab == "Experimental Weapon Locker")
-        .unwrap();
-    structures.retain(|s| s.template != template);
-    let ewl_index = structures.len();
-    for x in [1000.0, 1010.0] {
-        structures.push(SpawnedStructure {
-            template,
-            prefab: ewl.prefab.clone(),
-            asset_id: ewl.asset_id,
-            structure_type: ewl.structure_type,
-            position: [x, 100.0, 1000.0],
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            spawnpoint: String::new(),
-            deferred_until_door: None,
-        });
-    }
+    let ewl_fixture = if lower_drawer {
+        None
+    } else {
+        let (template, ewl) = mapgen
+            .structures
+            .templates
+            .iter()
+            .enumerate()
+            .find(|(_, t)| t.prefab == "Experimental Weapon Locker")
+            .unwrap();
+        structures.retain(|s| s.template != template);
+        let ewl_index = structures.len();
+        for x in [1000.0, 1010.0] {
+            structures.push(SpawnedStructure {
+                template,
+                prefab: ewl.prefab.clone(),
+                asset_id: ewl.asset_id,
+                structure_type: ewl.structure_type,
+                position: [x, 100.0, 1000.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                spawnpoint: String::new(),
+                deferred_until_door: None,
+            });
+        }
+        Some((ewl_index, ewl))
+    };
     let contents = sl_mapgen::fill_lockers(
         &sl_mapgen::locker_instances(&mapgen, &facility, &structures),
         &available,
         &mut dist_rng,
     );
+    let drawer = lower_drawer.then(|| {
+        let placements = structures.iter().filter(|s| s.prefab == "LargeGunLockerStructure").count();
+        eprintln!("PB2 drawer stock qualification: placements={placements}");
+        assert_eq!(placements, 1, "same actual stock locker count as V5 required");
+        structures
+            .iter()
+            .enumerate()
+            .find_map(|(index, structure)| {
+                if structure.prefab != "LargeGunLockerStructure" {
+                    return None;
+                }
+                if structure.deferred_until_door.is_some() {
+                    eprintln!("PB2 drawer stock qualification: index={index} deferred placement");
+                    return None;
+                }
+                let reference = LockerRef::Structure(index);
+                let pickups: Vec<_> = contents
+                    .iter()
+                    .filter(|p| {
+                        p.source
+                            == (PickupSource::Locker {
+                                locker: reference,
+                                chamber: 9,
+                            })
+                    })
+                    .collect();
+                eprintln!(
+                    "PB2 drawer stock qualification: index={index} chamber_pickups={} chamber_deferred={}",
+                    pickups.len(),
+                    pickups.iter().filter(|p| p.deferred == Some(Deferral::ChamberOpening)).count()
+                );
+                let [first, second] = pickups.as_slice() else {
+                    return None;
+                };
+                if [first, second].iter().any(|p| p.deferred != Some(Deferral::ChamberOpening)) {
+                    return None;
+                }
+                assert_eq!(index, 4, "same actual stock placement index as V5 required");
+                let chamber = &mapgen.structures.templates[structure.template]
+                    .locker
+                    .as_ref()
+                    .expect("drawer locker")
+                    .chambers[9];
+                assert_eq!(chamber.path, "LargeGunLockerStructure/LockerGFX/Chamber 9");
+                assert_eq!(
+                    chamber.spawnpoint.as_ref().expect("drawer spawnpoint").path,
+                    "LargeGunLockerStructure/LockerGFX/Chamber 9/Drawer/Spawnpoint (9)"
+                );
+                Some((index, [(**first).clone(), (**second).clone()]))
+            })
+            .expect("stock placement with exactly two deferred lower-drawer items required")
+    });
     let floor = sl_mapgen::distribute_items(&mapgen, &facility, &available, &mut dist_rng);
     // The extracted chamber clips, and the collision groups they need this round.
     let animations = LockerAnimations::load(&root.join("world/locker_anim.json")).unwrap();
-    session.set_locker_panels(LockerPanelSet::build(
-        &mapgen,
-        &facility,
-        &structures,
-        &animations,
-    ));
+    let locker_panels = LockerPanelSet::build(&mapgen, &facility, &structures, &animations);
+    let drawer = drawer.map(|(index, pickup)| {
+        let panel = locker_panels
+            .panels()
+            .iter()
+            .find(|p| {
+                p.key == "structure:LargeGunLockerStructure"
+                    && p.placement == sl_game::lockers::STRUCTURE_PLACEMENT_BASE + index
+                    && p.path == "LargeGunLockerStructure/LockerGFX/Chamber 9/Drawer"
+            })
+            .expect("exact placed lower drawer panel");
+        let (group, delta) = (panel.group, panel.motion.delta);
+        eprintln!(
+            "PB2 drawer placement: seed={seed} structure_index={index} position={:?} rotation={:?} group={group} stock_item_types={:?}",
+            structures[index].position, structures[index].rotation, pickup.each_ref().map(|p| p.item_type)
+        );
+        let data = ColliderFile::load(&root.join("world/colliders.json")).unwrap();
+        assert!(data.dynamics.is_some(), "exact PB2 dynamics required");
+        doors.initialize_airlocks(&mut world, &owners);
+        let door_panels = doors.panel_motions();
+        let (physics, missing) = build_collisions(
+            &data,
+            &facility,
+            &owners,
+            Extras {
+                structures: &structures,
+                door_panels: Some(&door_panels),
+                source_owners: Some(&source_owners),
+                duplicate_owners: Some(&duplicate_owners),
+                locker_panels: Some(locker_panels.panels()),
+                ..Extras::default()
+            },
+        )
+        .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(
+            physics.dynamics().is_some(),
+            "ordinary rigid world required"
+        );
+        (index, pickup, group, delta, physics)
+    });
+    session.set_locker_panels(locker_panels);
+    let drawer = drawer.map(|(index, pickup, group, delta, physics)| {
+        session.set_physics(physics, &world);
+        (index, pickup, group, delta)
+    });
     let names = door_names(&mapgen, &facility, &owners);
     assert!(
         names.values().any(|n| n.starts_with("CHECKPOINT")),
@@ -206,35 +344,37 @@ pub fn observe_locker_route(
         "{:?}",
         distribution.warnings
     );
-    assert!(in_rooms.lockers > 0, "lockers built into rooms");
-    assert!(placed.structures > 10 && placed.lockers > 5, "{placed:?}");
-    assert!(placed.pickups > 50 && placed.waiting > 0, "{placed:?}");
+    if !lower_drawer {
+        assert!(in_rooms.lockers > 0, "lockers built into rooms");
+        assert!(placed.structures > 10 && placed.lockers > 5, "{placed:?}");
+        assert!(placed.pickups > 50 && placed.waiting > 0, "{placed:?}");
 
-    // `MicroHIDPedestal.ServerFillChambers` calls `ServerRegisterSerial`: the client needs the
-    // serial before the pickup is taken so the equip RPC plays the pickup animation.
-    let draw_sync = session
-        .inventories()
-        .unwrap()
-        .microhids
-        .template
-        .as_ref()
-        .unwrap()
-        .draw_sync;
-    let registered = session
-        .inventories_mut()
-        .unwrap()
-        .take_outbox()
-        .into_iter()
-        .any(|o| {
-            o.item_type == item::MICRO_HID
-                && matches!(&o.effect,
-                    sl_game::firearms::Effect::SerialRpc { payload, .. }
-                        if payload.len() == 4 && payload[0] == draw_sync && payload[1] == 0)
-        });
-    assert!(
-        registered,
-        "the Micro-HID pedestal must register its serial for the pickup animation"
-    );
+        // `MicroHIDPedestal.ServerFillChambers` calls `ServerRegisterSerial`: the client needs the
+        // serial before the pickup is taken so the equip RPC plays the pickup animation.
+        let draw_sync = session
+            .inventories()
+            .unwrap()
+            .microhids
+            .template
+            .as_ref()
+            .unwrap()
+            .draw_sync;
+        let registered = session
+            .inventories_mut()
+            .unwrap()
+            .take_outbox()
+            .into_iter()
+            .any(|o| {
+                o.item_type == item::MICRO_HID
+                    && matches!(&o.effect,
+                        sl_game::firearms::Effect::SerialRpc { payload, .. }
+                            if payload.len() == 4 && payload[0] == draw_sync && payload[1] == 0)
+            });
+        assert!(
+            registered,
+            "the Micro-HID pedestal must register its serial for the pickup animation"
+        );
+    }
 
     // A player with nothing in hand.
     let mut players = Players::new(
@@ -257,6 +397,252 @@ pub fn observe_locker_route(
         0.0,
         &mut rng,
     );
+
+    if let Some((index, expected, group, delta)) = drawer {
+        let id = session
+            .lockers()
+            .net_id(LockerRef::Structure(index))
+            .expect("placed drawer");
+        assert_eq!(session.lockers().panel_group(id, 9), Some(group));
+        assert!(
+            session.lockers().chambers(id)[9].2.is_empty(),
+            "deferred item must not be spawned yet"
+        );
+        let distance =
+            |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+        let displacement =
+            |a: [f32; 3], b: [f32; 3]| std::array::from_fn::<_, 3, _>(|k| a[k] - b[k]);
+        let travel = distance(delta, [0.0; 3]);
+        assert!((travel - 0.5031547).abs() < 1e-3);
+        type PanelPositions = (Vec<(usize, [f32; 3])>, Vec<[f32; 3]>);
+        let panel_positions = |session: &Session| -> PanelPositions {
+            let physics = session.physics().expect("exact collider world");
+            let query = physics
+                .group_panel_positions(group)
+                .into_iter()
+                .map(|(i, p, path)| {
+                    assert_eq!(path, "LargeGunLockerStructure/LockerGFX/Chamber 9/Drawer");
+                    (i, p)
+                })
+                .collect::<Vec<_>>();
+            let dynamic = physics.dynamics().unwrap().group_panel_positions(group);
+            assert_eq!(query.len(), 3);
+            assert_eq!(dynamic.len(), 3);
+            (query, dynamic)
+        };
+        let closed = panel_positions(&session);
+        let log_panels = |session: &Session,
+                          phase: &str,
+                          state: &PanelPositions,
+                          fraction: Option<f32>| {
+            let progress = session
+                .lockers()
+                .physics_states()
+                .iter()
+                .find_map(|(id, progress)| (*id == group).then_some(*progress))
+                .expect("ordinary drawer group progress");
+            assert!(progress.is_finite());
+            eprintln!(
+                "PB2 drawer panels: phase={phase} group={group} actual_progress={progress:?} observed_translation_fraction={fraction:?} query={:?} dynamic={:?}",
+                state.0, state.1
+            );
+        };
+        log_panels(&session, "closed", &closed, None);
+        let verify_motion = |state: &PanelPositions, expected: [f32; 3]| {
+            for ((i, p), (original_id, original_p)) in state.0.iter().zip(&closed.0) {
+                assert_eq!(i, original_id);
+                assert!(distance(displacement(*p, *original_p), expected) < 1e-3);
+            }
+            for (p, original_p) in state.1.iter().zip(&closed.1) {
+                assert!(distance(displacement(*p, *original_p), expected) < 1e-3);
+            }
+        };
+        let place_actor = |session: &mut Session, server: &mut MirrorServer, now: f64| {
+            let point = session
+                .lockers()
+                .chamber_point(id, 9)
+                .expect("ordinary drawer interaction point");
+            // Stand a short distance outward along the real drawer translation, not inside it.
+            let near = std::array::from_fn(|k| point[k] + delta[k] * (0.75 / travel));
+            session.teleport(1, near, server, now);
+        };
+        place_actor(&mut session, &mut server, 1.0);
+        let result = session.locker_interact(1, id, 9, &mut world, &mut server, 1.0);
+        let LockerInteraction::Toggled {
+            chamber: 9,
+            open: true,
+            spawn,
+            ..
+        } = result
+        else {
+            panic!("ordinary drawer activation not accepted; fixture unqualified: {result:?}");
+        };
+        assert_eq!(spawn.as_slice(), expected.as_slice());
+        let ids = session.lockers().chambers(id)[9].2.clone();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1], "two distinct ordinary pickup identities");
+        type ItemObservation = (
+            sl_game::pickups::PickupView,
+            sl_physics::dynamics::Motion,
+            usize,
+        );
+        let observe_views =
+            |session: &Session, world: &World| -> [sl_game::pickups::PickupView; 2] {
+                assert_eq!(session.lockers().chambers(id)[9].2, ids);
+                let views = session.pickup_views(world);
+                std::array::from_fn(|i| {
+                    let pickup = ids[i];
+                    assert!(
+                        world.get(pickup).is_some(),
+                        "pickup removed during drawer motion"
+                    );
+                    let view = *views
+                        .iter()
+                        .find(|p| p.net_id == pickup)
+                        .expect("same ordinary pickup remains");
+                    assert!(
+                        view.position
+                            .iter()
+                            .chain(view.rotation.iter())
+                            .all(|v| v.is_finite())
+                    );
+                    assert_eq!(view.item_type, expected[i].item_type);
+                    view
+                })
+            };
+        let initial = observe_views(&session, &world);
+        assert_ne!(
+            initial[0].serial, initial[1].serial,
+            "two distinct pickup serials"
+        );
+        for (sample, stock) in initial.iter().zip(&expected) {
+            assert!(distance(sample.position, stock.position) < 1e-3);
+            let body_present = session
+                .physics()
+                .unwrap()
+                .dynamics()
+                .unwrap()
+                .motion(sample.net_id)
+                .is_some();
+            eprintln!(
+                "PB2 drawer pre-owner-tick: pickup={} type={} serial={} position={:?} rotation={:?} body_present={body_present}",
+                sample.net_id, sample.item_type, sample.serial, sample.position, sample.rotation
+            );
+        }
+        let observe = |session: &Session, world: &World| -> [ItemObservation; 2] {
+            let views = observe_views(session, world);
+            let dynamics = session.physics().unwrap().dynamics().unwrap();
+            std::array::from_fn(|i| {
+                let view = views[i];
+                let body = dynamics
+                    .motion(view.net_id)
+                    .expect("actual pickup physics body after owner tick");
+                assert!(
+                    body.position
+                        .iter()
+                        .chain(body.rotation.iter())
+                        .all(|v| v.is_finite())
+                );
+                (view, body, dynamics.item_contacts(view.net_id).len())
+            })
+        };
+        let log_items = |phase: &str, observed: &[ItemObservation; 2], anchor: [f32; 3]| {
+            for ((view, body, contacts), baseline) in observed.iter().zip(&initial) {
+                assert_eq!(view.serial, baseline.serial);
+                let relative_delta = displacement(
+                    displacement(view.position, anchor),
+                    displacement(baseline.position, closed.0[0].1),
+                );
+                eprintln!(
+                    "PB2 drawer observation: phase={phase} pickup={} type={} serial={} position={:?} rotation={:?} body_position={:?} body_rotation={:?} all_contact_count={contacts} relative_delta={relative_delta:?}",
+                    view.net_id,
+                    view.item_type,
+                    view.serial,
+                    view.position,
+                    view.rotation,
+                    body.position,
+                    body.rotation
+                );
+            }
+        };
+        verify_motion(&panel_positions(&session), [0.0; 3]);
+        let advance = |session: &mut Session,
+                       world: &mut World,
+                       server: &mut MirrorServer,
+                       first: usize,
+                       last: usize,
+                       start: f64| {
+            let dt = 1.0 / 60.0;
+            for frame in first..=last {
+                let now = start + frame as f64 * dt;
+                session.update_with_simulation(&players, world, server, &[], now, now, dt);
+                for (current, baseline) in observe(session, world).iter().zip(&initial) {
+                    assert_eq!(current.0.serial, baseline.serial);
+                }
+            }
+        };
+        // Pickup bodies are registered on the owner tick, before physics advancement.
+        advance(&mut session, &mut world, &mut server, 1, 1, 1.0);
+        let first = panel_positions(&session);
+        log_items("first_owner_tick", &observe(&session, &world), first.0[0].1);
+        // Observe an actual intermediate translation, including the first tick if applicable.
+        let middle_step = (1..=120)
+            .find(|&frame| {
+                if frame > 1 {
+                    advance(&mut session, &mut world, &mut server, frame, frame, 1.0);
+                }
+                let middle = panel_positions(&session);
+                let q = displacement(middle.0[0].1, closed.0[0].1);
+                let fraction = q.iter().zip(delta).map(|(a, b)| a * b).sum::<f32>()
+                    / delta.iter().map(|a| a * a).sum::<f32>();
+                if fraction <= 0.0
+                    || fraction >= 1.0
+                    || distance(q, [0.0; 3]) <= 1e-3
+                    || distance(q, delta) <= 1e-3
+                {
+                    return false;
+                }
+                verify_motion(&middle, delta.map(|v| v * fraction));
+                log_panels(&session, "intermediate", &middle, Some(fraction));
+                log_items("intermediate", &observe(&session, &world), middle.0[0].1);
+                true
+            })
+            .expect("witnessed intermediate drawer movement required");
+        advance(
+            &mut session,
+            &mut world,
+            &mut server,
+            middle_step + 1,
+            120,
+            1.0,
+        );
+        verify_motion(&panel_positions(&session), delta);
+        advance(&mut session, &mut world, &mut server, 121, 150, 1.0);
+        let settled = panel_positions(&session);
+        verify_motion(&settled, delta);
+        log_panels(&session, "open_settled", &settled, None);
+        log_items("open_settled", &observe(&session, &world), settled.0[0].1);
+        place_actor(&mut session, &mut server, 3.6);
+        let result = session.locker_interact(1, id, 9, &mut world, &mut server, 3.6);
+        assert!(
+            matches!(
+                result,
+                LockerInteraction::Toggled {
+                    chamber: 9,
+                    open: false,
+                    ..
+                }
+            ),
+            "ordinary drawer close not accepted: {result:?}"
+        );
+        advance(&mut session, &mut world, &mut server, 1, 150, 3.6);
+        let restored = panel_positions(&session);
+        verify_motion(&restored, [0.0; 3]);
+        log_panels(&session, "reclosed", &restored, None);
+        log_items("reclosed", &observe(&session, &world), restored.0[0].1);
+        return;
+    }
+    let (ewl_index, ewl) = ewl_fixture.expect("ordinary existing EWL fixture placement");
 
     // An SCP pedestal: Checkpoints and ContainmentLevelTwo, both needed.
     let pedestal_permissions = permission::CHECKPOINTS | permission::CONTAINMENT_LEVEL_TWO;

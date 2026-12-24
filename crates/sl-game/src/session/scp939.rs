@@ -7,7 +7,7 @@ use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 
 use super::{Log, Session};
-use crate::damage::{DamageHandler, Outcome};
+use crate::damage::{DamageHandler, Outcome, scp939_damage};
 use crate::effects::Effect;
 use crate::geometry::{Vec3, add, dot, normalized, rotate, scale, sqr_distance};
 use crate::objects::instantiate;
@@ -332,9 +332,19 @@ impl Session {
             &destructibles,
         );
         self.scp939.insert(conn, s);
+        let mut lunge_acknowledgement = 0.0;
         let mut logs = Vec::new();
         for a in result? {
-            logs.extend(self.run_scp939_action(conn, a, players, world, server, now));
+            let acknowledgement = (msg.index == p.lunge).then_some(&mut lunge_acknowledgement);
+            logs.extend(self.run_scp939_action(
+                conn,
+                a,
+                players,
+                world,
+                server,
+                now,
+                acknowledgement,
+            ));
         }
         Ok(logs)
     }
@@ -394,7 +404,7 @@ impl Session {
             }
             self.sync_scp939_cloud(conn, world);
             for a in out {
-                logs.extend(self.run_scp939_action(conn, a, players, world, server, now));
+                logs.extend(self.run_scp939_action(conn, a, players, world, server, now, None));
             }
         }
         logs
@@ -409,6 +419,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        lunge_acknowledgement: Option<&mut f32>,
     ) -> Vec<Log> {
         match action {
             Action::Rpc { index, payload, to } => {
@@ -427,8 +438,18 @@ impl Session {
                 let yaw = self.role_with_live_yaw(owner).yaw;
                 let handler =
                     DamageHandler::scp939(attacker, damage, damage_type, hit_position, yaw);
-                let (outcome, _) =
-                    self.deal_damage(target, handler, Some(owner), players, world, server, now);
+                let (outcome, _, accepted) = self.deal_damage_with_acceptance(
+                    target,
+                    handler,
+                    Some(owner),
+                    players,
+                    world,
+                    server,
+                    now,
+                );
+                if let Some(acknowledgement) = lunge_acknowledgement {
+                    record_lunge_acknowledgement(acknowledgement, damage_type, accepted);
+                }
                 if outcome == Outcome::Death {
                     if let Some(s) = self.scp939.get_mut(&owner) {
                         s.mark_killed();
@@ -465,6 +486,15 @@ impl Session {
                 Vec::new()
             }
             Action::Hitmarker(size) => {
+                let size = if let Some(acknowledgement) = lunge_acknowledgement {
+                    let actual = std::mem::take(acknowledgement);
+                    if actual <= 0.0 {
+                        return Vec::new();
+                    }
+                    actual
+                } else {
+                    size
+                };
                 let mut w = mirror_proto::NetworkWriter::new();
                 crate::damage::write_hitmarker(&mut w, size);
                 let packed = mirror_proto::pack(self.network.hitmarker_id, w.as_bytes());
@@ -663,7 +693,7 @@ impl Session {
             true
         });
         for effect in effects {
-            self.run_scp939_action(HOST_CONNECTION, effect, players, world, server, now);
+            self.run_scp939_action(HOST_CONNECTION, effect, players, world, server, now, None);
         }
     }
 
@@ -704,7 +734,7 @@ impl Session {
         );
         self.scp939.insert(victim, s);
         for a in out {
-            self.run_scp939_action(victim, a, players, world, server, now);
+            self.run_scp939_action(victim, a, players, world, server, now, None);
         }
     }
 
@@ -1279,6 +1309,53 @@ impl Session {
                 );
             }
         }
+    }
+}
+
+fn record_lunge_acknowledgement(current: &mut f32, damage_type: u8, accepted: bool) {
+    if !accepted {
+        return;
+    }
+    let size = match damage_type {
+        scp939_damage::LUNGE_TARGET => 1.0,
+        scp939_damage::LUNGE_SECONDARY => 0.6,
+        _ => return,
+    };
+    *current = (*current).max(size);
+}
+
+#[cfg(test)]
+mod lunge_acknowledgement_tests {
+    use super::*;
+
+    #[test]
+    fn accepted_primary_emits_one_acknowledgement() {
+        let mut amount = 0.0;
+        record_lunge_acknowledgement(&mut amount, scp939_damage::LUNGE_TARGET, true);
+        assert_eq!(std::mem::take(&mut amount), 1.0);
+        assert_eq!(std::mem::take(&mut amount), 0.0);
+    }
+
+    #[test]
+    fn rejected_damage_does_not_acknowledge() {
+        let mut amount = 0.0;
+        record_lunge_acknowledgement(&mut amount, scp939_damage::LUNGE_TARGET, false);
+        record_lunge_acknowledgement(&mut amount, scp939_damage::LUNGE_SECONDARY, false);
+        assert_eq!(std::mem::take(&mut amount), 0.0);
+    }
+
+    #[test]
+    fn mixed_results_use_only_accepted_damage_and_reset() {
+        let mut amount = 0.0;
+        record_lunge_acknowledgement(&mut amount, scp939_damage::LUNGE_TARGET, false);
+        record_lunge_acknowledgement(&mut amount, scp939_damage::LUNGE_SECONDARY, true);
+        record_lunge_acknowledgement(&mut amount, scp939_damage::LUNGE_SECONDARY, true);
+        assert_eq!(std::mem::take(&mut amount), 0.6);
+
+        record_lunge_acknowledgement(&mut amount, scp939_damage::LUNGE_SECONDARY, true);
+        record_lunge_acknowledgement(&mut amount, scp939_damage::LUNGE_TARGET, true);
+        assert_eq!(std::mem::take(&mut amount), 1.0);
+        assert_eq!(std::mem::take(&mut amount), 0.0);
     }
 }
 

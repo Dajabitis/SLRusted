@@ -2,7 +2,7 @@
 
 ## Alpha 5 unified local candidate
 
-The Windows x64 package pairs the December 15.0 Public Beta server with SLForge ABI 22. Install the .NET 8 x64 runtime for managed plugins. From the package directory run `start-off.cmd` for the baseline or `start-on.cmd` for RoundHooksPlugin. Use `quit` between runs. Both launchers use offline loopback, seed 424242 and the extended late-join window for [client QA](CLIENT_QA_REQUIRED.md). Compare `slrusted.exe --version` with BUILD.txt and check SHA256SUMS.txt before testing. Keep extracted data local.
+The Windows x64 package pairs the December 15.0 Public Beta server with SLForge ABI 22. Install the .NET 10 x64 runtime for managed plugins. From the package directory run `start-off.cmd` for the baseline or `start-on.cmd` for RoundHooksPlugin. Use `quit` between runs. Both launchers use offline loopback, seed 424242 and the extended late-join window for [client QA](CLIENT_QA_REQUIRED.md). Compare `slrusted.exe --version` with BUILD.txt and check SHA256SUMS.txt before testing. Keep extracted data local.
 
 Rebuild plugins with the bundled SDK. The current alpha SLForge contract requires SDK assembly `2.0.0.0` and manifest `apiVersion: 2`; start with the [SLForge current alpha contract](docs/SLFORGE-CURRENT.md) and [breaking cleanup](docs/SLFORGE-BREAKING-CLEANUP.md), then use [SLForge](docs/SLFORGE.md) for long-form native ABI detail. [STATUS](STATUS.md) distinguishes automated results from owner acceptance.
 

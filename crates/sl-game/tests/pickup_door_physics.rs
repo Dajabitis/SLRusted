@@ -7,6 +7,8 @@
 //! colliders stayed at the closed pose, so pickups hit an invisible closed leaf in an open
 //! doorway while players walked through.
 
+mod fixture_guard;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -41,8 +43,8 @@ impl Fixture {
             root.join("world/colliders.json"),
             root.join("world/items.json"),
         ];
-        if paths.iter().any(|p| !p.exists()) {
-            eprintln!("skipped: extracted data missing");
+        if let Some(path) = paths.iter().find(|p| !p.exists()) {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -329,7 +331,7 @@ fn pickup_passes_an_open_room_embedded_armory_door() {
     };
     // A keycard door embedded in a room (LCZ_Armory): its panel paths are rebased onto the room.
     let Some(keys) = f.by_name.get("Keycard BreakableDoor") else {
-        eprintln!("skipped: no Keycard BreakableDoor");
+        fixture_guard::missing("Keycard BreakableDoor in the generated facility");
         return;
     };
     let key = keys[0];
@@ -352,7 +354,7 @@ fn pickup_passes_an_open_checkpoint() {
         return;
     };
     let Some(keys) = f.by_name.get("Checkpoint Single") else {
-        eprintln!("skipped: no Checkpoint Single");
+        fixture_guard::missing("Checkpoint Single in the generated facility");
         return;
     };
     let key = keys[0];
@@ -371,7 +373,7 @@ fn pickup_passes_an_open_elevator_door() {
         return;
     };
     let Some(keys) = f.by_name.get("Elevator Door") else {
-        eprintln!("skipped: no Elevator Door");
+        fixture_guard::missing("Elevator Door in the generated facility");
         return;
     };
     let key = keys[0];

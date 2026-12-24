@@ -34,10 +34,15 @@ internal static unsafe partial class Program
         }, (owner, _, _) => attempts.Add(owner), (_, _, error) => diagnostics.Add(error));
 
         // Inspect the SDK's real channel without opening a new public test hook.
-        var subscribed = typeof(Plugin).GetProperty("HasFirearmAdsSubscribers", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .GetGetMethod(true)!
-            .CreateDelegate<Func<Plugin, bool>>();
-        bool HasAds(Plugin plugin) => subscribed(plugin);
+        var channels = typeof(Plugin).GetProperty("EventChannels", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("SDK event channels unavailable.");
+        var ads = channels.PropertyType.GetProperty("FirearmAdsChangedChannel", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("SDK ADS channel unavailable.");
+        var subscribed = ads.PropertyType.GetProperty("HasSubscribers", BindingFlags.Public | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("SDK ADS interest unavailable.");
+        bool HasAds(Plugin plugin) => subscribed.GetValue(ads.GetValue(channels.GetValue(plugin))) is bool value
+            ? value
+            : throw new InvalidOperationException("SDK ADS interest is not Boolean.");
 
         byte[] fixture = File.ReadAllBytes(typeof(PartialEnableProbe).Assembly.Location);
         PluginImageSource Source(Type type, Action<Type>? qualify = null) =>

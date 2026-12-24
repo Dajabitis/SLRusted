@@ -1106,6 +1106,8 @@ pub struct Inventories {
     config_limits: ConfigLimits,
     /// `TapeItem` uses pending the session's flamingo spawner decision.
     tape_requests: Vec<(ConnectionId, u16)>,
+    /// `TapeItem._using` serials and their remaining `EquipUpdate` destroy time.
+    tape_uses: HashMap<u16, f32>,
     /// `NicknameSync.DisplayName` per player, for `NametagDetail`'s `WriteNewItem`
     /// (`KeycardDetailSynchronizer.ServerProcessItem`). Mirrored from the session whenever the
     /// name changes, because a keycard's payload is baked when the item is added.
@@ -1199,6 +1201,7 @@ impl Inventories {
             update_effects: Vec::new(),
             config_limits: ConfigLimits::default(),
             tape_requests: Vec::new(),
+            tape_uses: HashMap::new(),
             card_owners: HashMap::new(),
             card_roles: HashMap::new(),
             pending_item_events: Vec::new(),
@@ -1224,6 +1227,49 @@ impl Inventories {
     /// `TapeItem` uses waiting for the session's flamingo spawner decision.
     pub fn take_tape_requests(&mut self) -> Vec<(ConnectionId, u16)> {
         std::mem::take(&mut self.tape_requests)
+    }
+
+    /// `TapeItem.ServerProcessCmd`: the first command marks the tape as being used; another
+    /// command while `_using` is ignored.
+    pub(crate) fn begin_tape_use(&mut self, serial: u16) -> bool {
+        if self.tape_uses.contains_key(&serial) {
+            return false;
+        }
+        self.tape_uses.insert(serial, 7.6);
+        true
+    }
+
+    /// `TapeItem.EquipUpdate`: the destroy timer runs while the tape is equipped; at zero the
+    /// tape leaves the inventory through `ServerRemoveItem`. A holstered tape keeps its timer.
+    pub fn expire_tape_uses(
+        &mut self,
+        dt: f32,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let held: HashSet<u16> = self
+            .players
+            .values()
+            .filter_map(|p| (p.current != 0).then_some(p.current))
+            .collect();
+        let mut remove = Vec::new();
+        for (&serial, remaining) in &mut self.tape_uses {
+            if held.contains(&serial) {
+                *remaining -= dt.max(0.0);
+                if *remaining <= 0.0 {
+                    remove.push(serial);
+                }
+            }
+        }
+        for serial in remove {
+            let Some(conn) = self.owner_of(serial) else {
+                self.tape_uses.remove(&serial);
+                continue;
+            };
+            self.consume(conn, serial, players, world, server, now);
+        }
     }
 
     /// `AmmoPickup.SavedAmmo` of an ammo type's drop model (0 when unknown).
@@ -1406,10 +1452,11 @@ impl Inventories {
         true
     }
 
-    /// `ItemBase.AllowHolster`: checks active usable/throwable lock plus firearm, Micro-HID and
-    /// Jailbird holster locks.
+    /// `ItemBase.AllowHolster`: checks active usable/throwable lock plus firearm, Micro-HID,
+    /// Jailbird and tape-use holster locks.
     pub fn allow_holster(&self, serial: u16) -> bool {
         self.use_locks.get(&serial) != Some(&false)
+            && !self.tape_uses.contains_key(&serial)
             && self.firearms.allow_holster(serial)
             && self.microhids.allow_holster(serial)
             && self.jailbirds.allow_holster(serial)
@@ -1669,6 +1716,17 @@ impl Inventories {
 
     pub fn is_ammo(&self, item_type: i32) -> bool {
         self.data.ammo.contains(&item_type)
+    }
+
+    /// PB2 Scp953Utils.ValidateItemTypeForPickup. Missing metadata fails closed.
+    pub(crate) fn scp953_can_pickup(&self, item: i32) -> bool {
+        const BLACKLIST: u32 = 16 | 32 | 64; // SpecialWeapon, Scp, Throwable
+        matches!(self.data.rarities.get(&item), Some(0 | 1))
+            && self
+                .data
+                .tiers
+                .get(&item)
+                .is_some_and(|flags| flags & BLACKLIST == 0)
     }
 
     /// `ItemBase.Category` of an item type, when extracted.
@@ -2887,6 +2945,7 @@ impl Inventories {
         self.custom_items.on_item_destroyed(serial);
         self.card_inspections.remove(&serial);
         self.single_use.remove(&serial);
+        self.tape_uses.remove(&serial);
         self.firearms.on_removed(serial);
         self.microhids.destroy_serial(serial);
         self.jailbirds.destroy_serial(serial);
@@ -3090,12 +3149,17 @@ impl Inventories {
             return Ok(());
         }
         // TapeItem.ServerProcessCmd: an empty command while the tape is held starts the
-        // flamingo spawner (the session decides success and sends the public RPC).
+        // flamingo spawner (the session decides success and sends the public RPC). The first
+        // command also enters `_using`; later commands while it is set are ignored.
         if item_type == item::SCP1507_TAPE
             && self.current(conn) == Some((serial, item_type))
             && data.is_empty()
         {
-            self.tape_requests.push((conn, serial));
+            // `TapeItem.ServerProcessCmd`: `base.IsEquipped && !_using &&
+            // !base.Owner.HasBlock(BlockedInteraction.ItemPrimaryAction)`.
+            if !ctx.item_primary_action_blocked && self.begin_tape_use(serial) {
+                self.tape_requests.push((conn, serial));
+            }
             return Ok(());
         }
         if item_type == item::COIN
@@ -4068,6 +4132,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tape_primary_action_block_matches_pb2() {
+        let mut inv = Inventories::new(ItemData::default());
+        inv.players.insert(
+            1,
+            PlayerInventory {
+                items: vec![(7, item::SCP1507_TAPE)],
+                current: 7,
+                ..Default::default()
+            },
+        );
+        let mut cmd = NetworkWriter::new();
+        cmd.write_u16(7)
+            .write_u8(item::SCP1507_TAPE as u8)
+            .write_u8(0);
+        // `TapeItem.ServerProcessCmd`: `!base.Owner.HasBlock(BlockedInteraction.ItemPrimaryAction)`.
+        let blocked = OwnerContext {
+            item_primary_action_blocked: true,
+            ..Default::default()
+        };
+        assert!(
+            inv.on_autosync_with_context(1, cmd.as_bytes(), &blocked, 1.0)
+                .is_ok()
+        );
+        assert!(inv.take_tape_requests().is_empty());
+        assert!(!inv.tape_uses.contains_key(&7));
+        // The same command starts the tape use when the primary action is not blocked.
+        assert!(
+            inv.on_autosync_with_context(1, cmd.as_bytes(), &OwnerContext::default(), 2.0)
+                .is_ok()
+        );
+        assert_eq!(inv.take_tape_requests(), vec![(1, 7)]);
+        assert!(inv.tape_uses.contains_key(&7));
+        // A second command while `_using` is set is ignored even without a block.
+        assert!(
+            inv.on_autosync_with_context(1, cmd.as_bytes(), &OwnerContext::default(), 3.0)
+                .is_ok()
+        );
+        assert!(inv.take_tape_requests().is_empty());
+    }
+
+    #[test]
     fn removed_dictionary_slots_are_reused_in_lifo_order() {
         let mut inventory = PlayerInventory::default();
         for serial in 1..=5 {
@@ -4274,5 +4379,25 @@ mod tests {
         // The bag overrides the provider with its candy actions.
         assert!(!data.is_usable(101));
         assert!(!data.is_usable(102));
+    }
+}
+
+#[test]
+fn pb2_fox_pickup_requires_known_rarity_and_allowed_flags() {
+    let mut data = ItemData::default();
+    for (id, flags, rarity) in [
+        (1, 8, 0),
+        (2, 8, 1),
+        (3, 8, 2),
+        (4, 16, 0),
+        (5, 32, 1),
+        (6, 64, 0),
+    ] {
+        data.tiers.insert(id, flags);
+        data.rarities.insert(id, rarity);
+    }
+    let inv = Inventories::new(data);
+    for id in 1..=7 {
+        assert_eq!(inv.scp953_can_pickup(id), id <= 2);
     }
 }

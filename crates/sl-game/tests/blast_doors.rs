@@ -4,6 +4,8 @@
 //! server-side leaves shut; between rounds they spawn open and their pockets must not leave an
 //! invisible wall. Needs the extracted data (skipped otherwise).
 
+mod fixture_guard;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -56,8 +58,8 @@ impl Fixture {
             root.join("world/mapgen.json"),
             root.join("world/colliders.json"),
         ];
-        if paths.iter().any(|p| !p.exists()) {
-            eprintln!("skipped: extracted data missing");
+        if let Some(path) = paths.iter().find(|p| !p.exists()) {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -321,7 +323,7 @@ fn session_shuts_blast_doors_before_detonation_and_they_block() {
         return;
     };
     if f.blast.is_empty() {
-        eprintln!("skipped: no blast doors extracted");
+        fixture_guard::missing("extracted blast doors");
         return;
     }
     let warhead_template = f
@@ -456,6 +458,7 @@ fn blast_door_travel_reverses_and_is_tick_rate_independent() {
         return;
     };
     let Some(&(id, _, _)) = f.doors.blast_doors().first() else {
+        fixture_guard::missing("extracted blast doors");
         return;
     };
     // Close for about half the closing clip, then open again: the leaves go back to the pockets.

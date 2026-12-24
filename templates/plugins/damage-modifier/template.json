@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "damage-modifier",
+  "title": "Damage Modifier",
+  "description": "Ready plugin that halves ordinary incoming damage while preserving zero, negative and instant-kill sentinel values.",
+  "category": "gameplay",
+  "status": "ready",
+  "prompt": "Create a plugin that modifies ordinary damage through the real BeforeDamage decision event.",
+  "placeholders": [
+    "{{PLUGIN_ID}}",
+    "{{PLUGIN_NAME}}",
+    "{{ROOT_NAMESPACE}}",
+    "{{ENTRY_TYPE}}",
+    "{{SDK_PROJECT}}"
+  ],
+  "notes": "Uses Events.Player.Hurting (BeforeDamage). Ordinary positive damage is halved; -1 is the host instant-kill sentinel and is never replaced. Cancellation is intentionally not used."
+}

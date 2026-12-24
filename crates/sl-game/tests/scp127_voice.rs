@@ -2,6 +2,8 @@
 //! same autosync events, a late joiner is re-sent the owner, and a finished CASSIE wave makes the
 //! held weapon speak. Needs the extracted data (skipped otherwise).
 
+mod fixture_guard;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -61,11 +63,14 @@ fn fixture() -> Option<Fixture> {
         root.join("world/items.json"),
         root.join("world/cassie.json"),
     ];
-    if paths.iter().any(|path| !path.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|path| !path.exists()) {
+        fixture_guard::missing(path.display());
         return None;
     }
-    voice_manager_sync_id(&root)?;
+    if voice_manager_sync_id(&root).is_none() {
+        fixture_guard::missing("SCP-127 voice manager subcomponent");
+        return None;
+    }
 
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).ok()?);
     let templates = sl_proto::Templates::load(&schema, &paths[1]).ok()?;
@@ -204,11 +209,6 @@ fn encoded_player_id(id: i32) -> Vec<u8> {
 #[test]
 fn locker_pickup_registers_the_same_owner_for_each_observer() {
     let Some(mut f) = fixture() else {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing or invalid SCP-127 voice fixtures"
-        );
         return;
     };
     let manager = voice_manager_sync_id(&f.root).expect("missing voice manager");

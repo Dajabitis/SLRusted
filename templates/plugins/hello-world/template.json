@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "hello-world",
+  "title": "Hello World",
+  "description": "Minimal ready plugin that logs enable/disable messages and exposes a public slforge-sdk-hello command.",
+  "category": "getting-started",
+  "status": "ready",
+  "prompt": "Create a minimal plugin that logs a greeting and responds to a public slforge-sdk-hello command.",
+  "placeholders": [
+    "{{PLUGIN_ID}}",
+    "{{PLUGIN_NAME}}",
+    "{{ROOT_NAMESPACE}}",
+    "{{ENTRY_TYPE}}",
+    "{{SDK_PROJECT}}"
+  ],
+  "notes": "Start here to verify that a plugin directory, API 2 manifest and the SLForge.SDK project reference are wired correctly. No build is performed by the template tooling."
+}

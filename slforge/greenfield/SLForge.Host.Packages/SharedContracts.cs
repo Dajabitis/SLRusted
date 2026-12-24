@@ -1,3 +1,5 @@
+using System;
+using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
@@ -129,8 +131,42 @@ internal sealed class SharedContracts : AssemblyLoadContext
     private Assembly LoadImage(Image image)
     {
         if (image.Loaded is { } loaded) return loaded;
+        // A declared shared contract that a non-collectible host context already
+        // loaded (for example SLForge.NextGen.Runtime consumed by the host's own
+        // bridge and then declared by a package) is reused only when its file
+        // bytes hash to the pinned image digest. Returning that instance keeps
+        // the CLR type identity shared between the host and every plugin
+        // generation; loading a second byte-identical copy into this ALC would
+        // make host and plugin see different Type objects. The nethost host runs
+        // in an IsolatedComponentLoadContext, not the Default context, so every
+        // non-collectible context is considered.
+        if (HostLoaded(image) is { } host) return image.Loaded = host;
         using var stream = new MemoryStream(image.Bytes, writable: false);
         return image.Loaded = LoadFromStream(stream);
+    }
+
+    private Assembly? HostLoaded(Image image)
+    {
+        foreach (AssemblyLoadContext context in AssemblyLoadContext.All)
+        {
+            if (ReferenceEquals(context, this) || context.IsCollectible) continue;
+            foreach (Assembly assembly in context.Assemblies)
+            {
+                if (!string.Equals(assembly.GetName().Name, image.Identity.Name, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string location = assembly.Location;
+                if (string.IsNullOrEmpty(location)) continue;
+                try
+                {
+                    if (Digest(File.ReadAllBytes(location)) != image.Digest) continue;
+                }
+                catch (IOException) { continue; }
+                catch (UnauthorizedAccessException) { continue; }
+                if (EmbeddedDependencyCatalog.MakeIdentity(assembly.GetName()) != image.Identity) continue;
+                return assembly;
+            }
+        }
+        return null;
     }
 
     protected override IntPtr LoadUnmanagedDll(string name) =>

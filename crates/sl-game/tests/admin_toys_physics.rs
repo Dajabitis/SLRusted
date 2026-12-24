@@ -3,6 +3,18 @@
 //! follow the SyncVars, capybara/target colliders come from the extracted prefabs, and the
 //! invisible interactable sits on a layer players pass through. Needs the extracted data.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::{path::Path, sync::Arc};
 
 use sl_game::admin_toys::{AdminToys, Interact, Pose, ToyKind};
@@ -120,7 +132,10 @@ impl Fixture {
 
 #[test]
 fn invisible_primitives_still_block_players() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // Collidable but NOT visible: the renderer is off, the collider stays.
     let toy = f.spawn(
         ToyKind::PrimitiveObject,
@@ -191,7 +206,10 @@ fn invisible_primitives_still_block_players() {
 
 #[test]
 fn primitive_shape_scale_and_pose_follow_the_sync_vars() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let toy = f.spawn(
         ToyKind::PrimitiveObject,
         &[
@@ -293,7 +311,10 @@ fn primitive_shape_scale_and_pose_follow_the_sync_vars() {
 
 #[test]
 fn capybara_and_target_colliders_come_from_the_prefabs() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let capybara = f.spawn(ToyKind::Capybara, &["Capybara"], 0.0);
     let overlaps = f
         .physics
@@ -360,7 +381,10 @@ fn capybara_and_target_colliders_come_from_the_prefabs() {
 
 #[test]
 fn invisible_interactable_is_on_a_layer_players_pass_through() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let toy = f.spawn(
         ToyKind::InvisibleInteractable,
         &["Interactable", "Box", "2"],
@@ -391,7 +415,10 @@ fn invisible_interactable_is_on_a_layer_players_pass_through() {
 
 #[test]
 fn toys_spawned_before_physics_get_bodies_when_it_arrives() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // Spawn without a physics world (the collision build is still running).
     let toy = f
         .toys
@@ -433,7 +460,10 @@ fn toys_spawned_before_physics_get_bodies_when_it_arrives() {
 
 #[test]
 fn parented_bodies_follow_the_parent_chain() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let parent = f.spawn(
         ToyKind::PrimitiveObject,
         &["PrimitiveObject", "Cube", "#ffffff", "1", "Collidable"],
@@ -510,7 +540,10 @@ fn parented_bodies_follow_the_parent_chain() {
 
 #[test]
 fn many_bodies_do_not_rebuild_the_static_world() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // A map-sized static world: the toy changes must not touch its hierarchy. One room's
     // colliders at the origin are enough (the full map needs mapgen room keys).
     let mut builder = WorldBuilder::new(&f.colliders);

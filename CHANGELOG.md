@@ -1,5 +1,9 @@
 # Changelog
 
+## Merge of integration/sem-final-fdd-verified-20261224 · unpublished, 2026-12-24
+
+- Brings the PB2 gameplay corrections, SLForge NextGen, the plugin templates and the release pipeline. Its .NET projects and packaging now target .NET 10 as well. The SCP-953 terminal physics stays removed.
+
 ## Build signature · unpublished, 2026-12-24
 
 - The server says at start who built it: the Git user name of the build machine, or `SLRUSTED_BUILT_BY` when it is set (empty for no line).

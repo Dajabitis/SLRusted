@@ -1,0 +1,50 @@
+# F08 — stale generation is rejected at admission before any handler runs.
+[scenario]
+id = stale-generation-admission
+description = Request generation 1 against world generation 2.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-stale-gen
+attacker = 1
+victim = 7
+generation = 1
+amount = 25
+damageType = generic
+
+[expected]
+status = Stale
+errorCode = StaleEntity
+isSuccess = false
+damageId = dmg-fixture-stale-gen
+damageType = generic
+originalAmount = 25
+appliedAmount = 0
+killed = false
+committed = false
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 3
+roundEpoch = 5
+postDispatchTruncated = false
+errorDetail.expectedGeneration = 1
+errorDetail.actualGeneration = 2
+errorDetail.damageId = dmg-fixture-stale-gen
+world.exists = true
+world.health = 100
+world.revision = 3
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 1
+world.applyCalls = 0
+world.committedCount = 0

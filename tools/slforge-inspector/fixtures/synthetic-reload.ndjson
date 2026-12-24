@@ -1,0 +1,13 @@
+# SYNTHETIC FIXTURE — invented values, not captured from a game or server.
+# Exercises an explicit generation "reloaded" state and subscription re-registration.
+{"schemaVersion":1,"seq":1,"record":"plugin.registered","pluginId":"gamma.plugin","tick":50}
+{"schemaVersion":1,"seq":2,"record":"generation","generationId":"gen-g1","pluginId":"gamma.plugin","state":"loaded","tick":50}
+{"schemaVersion":1,"seq":3,"record":"subscription","subscriptionId":"sub-g1","action":"register","pluginId":"gamma.plugin","eventType":"PlayerDamaged","tick":50}
+{"schemaVersion":1,"seq":4,"record":"subscription","subscriptionId":"sub-g1","action":"unregister","pluginId":"gamma.plugin","eventType":"PlayerDamaged","reason":"reload","tick":60}
+{"schemaVersion":1,"seq":5,"record":"generation","generationId":"gen-g1","pluginId":"gamma.plugin","state":"reloaded","tick":60}
+{"schemaVersion":1,"seq":6,"record":"plugin.reloaded","pluginId":"gamma.plugin","tick":60}
+{"schemaVersion":1,"seq":7,"record":"subscription","subscriptionId":"sub-g2","action":"register","pluginId":"gamma.plugin","eventType":"PlayerDamaged","tick":60}
+{"schemaVersion":1,"seq":8,"record":"generation","generationId":"gen-g2","pluginId":"gamma.plugin","state":"loaded","tick":61}
+{"schemaVersion":1,"seq":9,"record":"subscription","subscriptionId":"sub-g2","action":"unregister","pluginId":"gamma.plugin","eventType":"PlayerDamaged","reason":"plugin unloaded","tick":70}
+{"schemaVersion":1,"seq":10,"record":"plugin.unloaded","pluginId":"gamma.plugin","tick":70}
+{"schemaVersion":1,"seq":11,"record":"generation","generationId":"gen-g2","pluginId":"gamma.plugin","state":"unloaded","tick":70}

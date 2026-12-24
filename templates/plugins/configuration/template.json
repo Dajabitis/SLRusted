@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "configuration",
+  "title": "Configuration",
+  "description": "Ready plugin using Plugin<TConfig> to load settings.json, greet joining players and save an updated greeting from an admin command.",
+  "category": "configuration",
+  "status": "ready",
+  "prompt": "Create a plugin with a typed settings.json configuration, a join greeting, and an admin command that updates and saves it.",
+  "placeholders": [
+    "{{PLUGIN_ID}}",
+    "{{PLUGIN_NAME}}",
+    "{{ROOT_NAMESPACE}}",
+    "{{ENTRY_TYPE}}",
+    "{{SDK_PROJECT}}"
+  ],
+  "notes": "Uses the real Plugin<TConfig> base. settings.json uses the property names of the config class and is created by the SDK on first use when a configuration directory exists."
+}

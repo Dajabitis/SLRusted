@@ -1,6 +1,8 @@
 //! `SingleUseKeycardItem` on the Surface Access Pass: the extracted permission, the one-shot
 //! use, the destroy timer and the absence of a pickup after a used pass is dropped.
 
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -28,8 +30,8 @@ fn fixture() -> Option<Fixture> {
         "world/items.json",
     ];
     let paths: Vec<_> = names.iter().map(|n| root.join(n)).collect();
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());

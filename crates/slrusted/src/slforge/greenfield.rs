@@ -3,6 +3,9 @@ mod before_damage_probe;
 mod before_role_change;
 mod capabilities;
 mod cassie_radio_payload;
+// The wire generator checks this module byte for byte.
+#[allow(dead_code, reason = "The generated ABI includes entries for external consumers.")]
+#[rustfmt::skip]
 mod command_wire;
 #[allow(
     dead_code,
@@ -40,6 +43,9 @@ mod reads;
 )]
 pub(super) mod roster;
 pub(super) mod startup;
+// The wire generator checks this module byte for byte.
+#[allow(dead_code, reason = "The generated ABI includes entries for external consumers.")]
+#[rustfmt::skip]
 mod wire;
 
 #[cfg(test)]

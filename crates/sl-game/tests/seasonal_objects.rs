@@ -2,6 +2,8 @@
 //! sequence, the cake cycle and its slice interaction. Needs the extracted data (skipped
 //! otherwise). Both objects only exist with a holiday override.
 
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -69,16 +71,7 @@ fn fixture(active_holiday: i32, with_items: bool) -> Option<Fixture> {
         paths.push(root.join("world/items.json"));
     }
     if let Some(missing) = paths.iter().find(|p| !p.exists()) {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing seasonal object fixture: {}",
-            missing.display()
-        );
-        eprintln!(
-            "skipped: missing seasonal object fixture: {}",
-            missing.display()
-        );
+        fixture_guard::missing(missing.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -329,7 +322,11 @@ fn pinata_params_come_from_the_prefab() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let schema_path = root.join("schema/schema.json");
     let identities = root.join("world/identities.json");
-    if !schema_path.exists() || !identities.exists() {
+    if let Some(path) = [&schema_path, &identities]
+        .into_iter()
+        .find(|path| !path.exists())
+    {
+        fixture_guard::missing(path.display());
         return;
     }
     let schema = sl_proto::Schema::load(&schema_path).unwrap();

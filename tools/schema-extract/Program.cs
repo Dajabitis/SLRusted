@@ -12,6 +12,25 @@ using System.Text.Json.Serialization;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
+if (args.Length > 0 && args[0] == "--ordinary-contracts")
+{
+    if (args.Length != 3) { Console.Error.WriteLine("usage: --ordinary-contracts <PB2 Managed> <fresh ordinary-contracts.json>"); return 2; }
+    try { return OrdinaryContracts.Run(args[1], args[2], StableHash, IsSyncVar, ExtractWriteSteps, FieldInitializers); }
+    catch (Exception e) { Console.Error.WriteLine($"ordinary contracts: {e.Message}"); return 1; }
+}
+if (args.Length == 4 && args[0] == "--ordinary-gameplay")
+{
+    try
+    {
+        return await ExtractOrdinaryGameplay(args[1], args[2], args[3]);
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"ordinary gameplay metadata: {error.Message}");
+        return 1;
+    }
+}
+
 if (args.Length != 2)
 {
     Console.Error.WriteLine("usage: schema-extract <SCPSL_Data/Managed> <output.json>");
@@ -285,6 +304,253 @@ foreach (var w in schema.Warnings) Console.WriteLine($"warning: {w}");
 Console.WriteLine($"written to {outputPath}");
 return 0;
 
+// The bounded game-data mode is deliberately separate from the full schema producer.
+static async Task<int> ExtractOrdinaryGameplay(string managedArgument, string inventoryArgument, string outputArgument)
+{
+    const string inventoryPin = "806784F116F23433E70E079418AC9C6216AF2B4DBF5F7B1CF153B91D052EBD2E";
+    const string versionPin = "455CD12D4D53B10CF619A8EC1B5C3DE724248EBFCC2A2658CCE619CA4ADEA340";
+    const string version = "15.0.0-public-beta-2-78f82a89";
+    const int buildId = 27538155;
+
+    string managed = Path.GetFullPath(managedArgument);
+    string inventoryPath = Path.GetFullPath(inventoryArgument);
+    string output = Path.GetFullPath(outputArgument);
+    string parent = Path.GetDirectoryName(output)!;
+    if (Path.GetFileName(output) != "ordinary-gameplay-metadata.json" || File.Exists(output)
+        || Directory.Exists(output) || !Directory.Exists(parent))
+        throw new InvalidDataException("A fresh private ordinary-gameplay-metadata.json output is required.");
+    if (Path.GetDirectoryName(inventoryPath) is not { } referenceRoot
+        || !string.Equals(managed, Path.Combine(referenceRoot, "SCPSL_Data", "Managed"), StringComparison.OrdinalIgnoreCase)
+        || Path.GetFileName(inventoryPath) != "inventory.json")
+        throw new InvalidDataException("Use the Managed directory adjacent to the trusted reference inventory.");
+    if (string.Equals(parent, referenceRoot, StringComparison.OrdinalIgnoreCase)
+        || parent.StartsWith(referenceRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        throw new InvalidDataException("Output must be outside the reference.");
+    foreach (string path in new[] { managed, referenceRoot, Path.GetDirectoryName(managed)!, parent })
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Linked directories are not supported.");
+
+    static string Hash(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Linked inputs are not supported.");
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+    }
+
+    string versionPath = Path.Combine(referenceRoot, "version-evidence.json");
+    if (Hash(inventoryPath) != inventoryPin || Hash(versionPath) != versionPin)
+        throw new InvalidDataException("Unrecognized PB2 reference inventory/version evidence.");
+    using var versionEvidence = JsonDocument.Parse(File.ReadAllBytes(versionPath));
+    if (versionEvidence.RootElement.GetProperty("effectiveVersion").GetString() != version
+        || versionEvidence.RootElement.GetProperty("steamBuildId").GetInt32() != buildId)
+        throw new InvalidDataException("Reference version mismatch.");
+    using var inventory = JsonDocument.Parse(File.ReadAllBytes(inventoryPath));
+    var pins = new SortedDictionary<string, string>(StringComparer.Ordinal);
+    foreach (var row in inventory.RootElement.GetProperty("files").EnumerateArray())
+    {
+        const string prefix = "SCPSL_Data/Managed/";
+        string relative = row.GetProperty("path").GetString()!;
+        if (!relative.StartsWith(prefix, StringComparison.Ordinal)) continue;
+        string name = relative[prefix.Length..];
+        if (name != Path.GetFileName(name) || !name.EndsWith(".dll", StringComparison.Ordinal)
+            || !pins.TryAdd(name, row.GetProperty("sha256").GetString()!.ToUpperInvariant()))
+            throw new InvalidDataException("Invalid Managed inventory path.");
+        string file = Path.Combine(managed, name);
+        if (new FileInfo(file).Length != row.GetProperty("bytes").GetInt64() || Hash(file) != pins[name])
+            throw new InvalidDataException("Managed input mismatch: " + name);
+    }
+    if (pins.Count != 175 || !Directory.EnumerateFileSystemEntries(managed)
+            .Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal).SetEquals(pins.Keys))
+        throw new InvalidDataException("Managed inventory is incomplete or contains extra files.");
+
+    using var resolver = new DefaultAssemblyResolver();
+    foreach (string directory in resolver.GetSearchDirectories())
+        resolver.RemoveSearchDirectory(directory);
+    resolver.AddSearchDirectory(managed);
+    var reader = new ReaderParameters { AssemblyResolver = resolver };
+    using var game = ModuleDefinition.ReadModule(Path.Combine(managed, "Northwood.SCPSL.dll"), reader);
+    using var versionModule = ModuleDefinition.ReadModule(Path.Combine(managed, "Northwood.Versioning.dll"), reader);
+    using var unity = ModuleDefinition.ReadModule(Path.Combine(managed, "UnityEngine.CoreModule.dll"), reader);
+    var modules = new[] { game, versionModule, unity };
+    var unavailable = new List<string>();
+    var enums = new List<EnumInfo>();
+    var weights = new SortedDictionary<string, WeightInfo>(StringComparer.Ordinal);
+    var holidays = new SortedDictionary<string, HolidayInfo>(StringComparer.Ordinal);
+    var effects = new SortedDictionary<string, object>(StringComparer.Ordinal);
+
+    (ModuleDefinition Module, string Name)[] enumTypes =
+    [
+        (game, "InventorySystem.Items.ItemType"), (game, "InventorySystem.Items.ItemCategory"),
+        (game, "InventorySystem.Items.ItemFlags"), (game, "InventorySystem.Items.Usables.Scp330.CandyKindID"),
+        (game, "PlayerRoles.RoleTypeId"), (game, "MapGeneration.RoomName"),
+        (versionModule, "MapGeneration.Holidays.HolidayType"), (game, "MapGeneration.FacilityZone"),
+        (game, "Interactables.Interobjects.ElevatorGroup"), (unity, "UnityEngine.LightType"),
+        (unity, "UnityEngine.LightShadows"), (unity, "UnityEngine.PrimitiveType"),
+    ];
+    foreach (var (module, name) in enumTypes.OrderBy(entry => entry.Name, StringComparer.Ordinal))
+    {
+        var found = modules.Select(candidate => candidate.GetType(name)).Where(type => type != null).ToArray();
+        if (found.Length != 1 || found[0]!.Module != module || !found[0]!.IsEnum)
+        {
+            unavailable.Add("enum:" + name);
+            continue;
+        }
+        var type = found[0]!;
+        enums.Add(new EnumInfo
+        {
+            Name = name,
+            Underlying = type.Fields.Single(field => field.Name == "value__").FieldType.FullName,
+            IsFlags = type.CustomAttributes.Any(a => a.AttributeType.FullName == "System.FlagsAttribute"),
+            Values = type.Fields.Where(field => field.IsStatic && field.HasConstant)
+                .Select(field => new EnumValue(field.Name, Convert.ToInt64(field.Constant))).ToList(),
+        });
+    }
+
+    string[] itemNames =
+    [
+        "Armor.BodyArmor", "Coin.Coin", "Firearms.Ammo.AmmoItem", "Firearms.Firearm",
+        "Firearms.ParticleDisruptor", "FlamingoTapePlayer.TapeItem", "Jailbird.JailbirdItem",
+        "Keycards.ChaosKeycardItem", "Keycards.KeycardItem", "Keycards.SingleUseKeycardItem",
+        "MarshmallowMan.MarshmallowItem", "MicroHID.MicroHIDItem", "Radio.RadioItem", "Scp1509.Scp1509Item",
+        "ThrowableProjectiles.SnowballItem", "ThrowableProjectiles.ThrowableItem",
+        "ToggleableLights.Flashlight.FlashlightItem", "ToggleableLights.Lantern.LanternItem",
+        "Usables.Adrenaline", "Usables.AntiScp207", "Usables.Medkit", "Usables.Painkillers", "Usables.Scp021J",
+        "Usables.Scp1344.Scp1344Item", "Usables.Scp1576.Scp1576Item", "Usables.Scp1853Item",
+        "Usables.Scp207", "Usables.Scp244.Scp244Item", "Usables.Scp268", "Usables.Scp330.Scp330Bag", "Usables.Scp500",
+    ];
+    var holidayNames = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "FlamingoTapePlayer.TapeItem", "MarshmallowMan.MarshmallowItem", "ThrowableProjectiles.SnowballItem",
+        "ThrowableProjectiles.ThrowableItem", "Usables.Scp021J",
+    };
+    foreach (string itemName in itemNames)
+    {
+        string name = "InventorySystem.Items." + itemName;
+        var type = game.GetType(name);
+        if (type == null || !type.IsClass || type.IsAbstract)
+        {
+            unavailable.Add("item:" + name);
+            continue;
+        }
+        var weight = DescribeWeight(type, includeCalls: false);
+        if (weight.Kind == "missing") unavailable.Add("weight:" + name);
+        else weights.Add(name, weight);
+        if (!holidayNames.Contains(itemName)) continue;
+        var rule = DescribeHolidays(type, strict: true);
+        if (rule.Source == "unknown" || (rule.Source == "code" && rule.Holidays == null))
+            unavailable.Add("item_holiday:" + name);
+        else holidays.Add(name, rule);
+    }
+
+    // Only named, already modelled game effects. Presence is not prefab membership or ordering.
+    string[] ordinaryEffects =
+    [
+        "Scp1853", "AmnesiaVision", "AmnesiaItems", "Asphyxiated", "Scp1344", "Scp1344Detected",
+        "Bleeding", "Blurred", "Burned", "Concussed", "Corroding", "PocketCorroding", "Deafened",
+        "Decontaminating", "Disabled", "Ensnared", "Exhausted", "Flashed", "Hemorrhage", "Invigorated",
+        "Poisoned", "Scp207", "AntiScp207", "Invisible", "Sinkhole", "Stained", "SeveredHands",
+        "RainbowTaste", "BodyshotReduction", "DamageReduction", "MovementBoost", "Vitality", "Traumatized",
+        "CardiacArrest", "SoundtrackMute", "SpawnProtected", "InsufficientLighting", "Scanned",
+        "Strangled", "Ghostly", "SilentWalk", "FogControl", "Slowness", "BecomingFlamingo",
+        "Blindness", "SeveredEyes", "PitDeath", "Scp1576", "Fade", "Lightweight", "HeavyFooted",
+        "SugarRush", "Spicy", "Prismatic", "Metal", "SugarHigh", "SugarCrave", "OrangeCandy",
+        "OrangeWitness", "TraumatizedByEvil", "WhiteCandy", "SlowMetabolism", "Scp1509Resurrected",
+        "NightVision", "FocusedVision", "AnomalousRegeneration", "AnomalousTarget", "MouseLock",
+        "Hexed", "Grappled", "BarbedWire",
+    ];
+    string[] otherEffects =
+    [
+        "InventorySystem.Items.Usables.Scp244.Hypothermia.Hypothermia",
+        "PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.NtfHelicopter.Rappelling",
+        "InventorySystem.Items.MarshmallowMan.MarshmallowEffect", "Scp559Effect", "Scp956Target", "Snowed",
+    ];
+    foreach (string name in ordinaryEffects.Select(name => "CustomPlayerEffects." + name).Concat(otherEffects))
+    {
+        var type = game.GetType(name);
+        if (type == null || !type.IsClass || type.IsAbstract)
+        {
+            unavailable.Add("effect:" + name);
+            effects.Add(name, new { present = false });
+            continue;
+        }
+        HolidayInfo? rule = Implements(type, "CustomPlayerEffects.IHolidayEffect")
+            ? DescribeHolidays(type, strict: true) : null;
+        bool unknown = rule != null && (rule.Source == "unknown" || (rule.Source == "code" && rule.Holidays == null));
+        if (unknown) unavailable.Add("effect_holiday:" + name);
+        effects.Add(name, new { present = true, holiday_rule = rule, supported = !unknown });
+    }
+
+    var report = new
+    {
+        scope = "ordinary known gameplay metadata only",
+        extractor = "schema-extract ordinary gameplay 1",
+        complete_runtime = false,
+        game_version = version,
+        steam_build_id = buildId,
+        source_inventory_sha256 = inventoryPin,
+        version_evidence_sha256 = versionPin,
+        metadata_modules = modules.Select(module => new { name = module.Name, sha256 = pins[module.Name] }).ToArray(),
+        enums,
+        item_weights = weights,
+        holiday_items = holidays,
+        status_effects = effects,
+        explicitly_excluded = new[] { "InventorySystem.Items.DebugTools.RagdollMover (item 60)",
+            "InventorySystem.Items.Test.TestItem", "CustomPlayerEffects.TemporaryBypass",
+            "other classes and complete runtime schema" },
+        unavailable = unavailable.Order(StringComparer.Ordinal).ToArray(),
+    };
+    string temporary = output + "." + Guid.NewGuid().ToString("N") + ".tmp";
+    await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+    {
+        await JsonSerializer.SerializeAsync(stream, report, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        });
+    }
+    File.Move(temporary, output, overwrite: false);
+    Console.WriteLine($"ordinary metadata: {enums.Count} enums, {weights.Count} item rules, {holidays.Count} holiday items, {effects.Count} named effects, {unavailable.Count} unavailable");
+    return unavailable.Count == 0 ? 0 : 1;
+}
+
+// Strict ordinary literal reader: reject unsupported construction rather than infer unwritten values.
+static List<long>? ParseOrdinaryIntArray(Instruction end)
+{
+    var start = FindPrevious(end, instruction => instruction.OpCode == OpCodes.Newarr);
+    if (start?.Previous is not { } size || start.Operand is not TypeReference element
+        || element.FullName is not ("MapGeneration.Holidays.HolidayType" or "System.Int32")
+        || !TryGetInt(size, out int length) || length < 0 || length > 1024)
+        return null;
+    var instructions = new List<Instruction>();
+    for (var instruction = start.Next; instruction != null && instruction != end; instruction = instruction.Next)
+        if (instruction.OpCode != OpCodes.Nop) instructions.Add(instruction);
+    if (instructions.Count == 3 && instructions[0].OpCode == OpCodes.Dup
+        && instructions[1].OpCode == OpCodes.Ldtoken && instructions[1].Operand is FieldReference blob
+        && instructions[2].OpCode == OpCodes.Call && instructions[2].Operand is MethodReference method
+        && method.DeclaringType.FullName == "System.Runtime.CompilerServices.RuntimeHelpers"
+        && method.Name == "InitializeArray")
+    {
+        byte[] bytes = blob.Resolve().InitialValue;
+        if (bytes.Length != length * sizeof(int)) return null;
+        return Enumerable.Range(0, length).Select(index => (long)BitConverter.ToInt32(bytes, index * sizeof(int))).ToList();
+    }
+    if (instructions.Count != length * 4) return null;
+    var values = new long[length];
+    var assigned = new bool[length];
+    for (int i = 0; i < instructions.Count; i += 4)
+    {
+        if (instructions[i].OpCode != OpCodes.Dup || !TryGetInt(instructions[i + 1], out int index)
+            || index < 0 || index >= length || assigned[index] || !TryGetInt(instructions[i + 2], out int value)
+            || instructions[i + 3].OpCode != OpCodes.Stelem_I4)
+            return null;
+        values[index] = value;
+        assigned[index] = true;
+    }
+    return assigned.All(value => value) ? values.ToList() : null;
+}
+
 // ---- helpers ------------------------------------------------------------------------------------
 
 // Name as reported by System.Type.FullName (nested types use '+'), which is what Mirror hashes.
@@ -381,7 +647,7 @@ static List<WriteStep> ExtractWriteSteps(MethodDefinition method)
 
 // `Weight` getter of an item class (searching base classes): a constant, a serialized field of
 // the item, or something computed (then the methods it calls are listed).
-static WeightInfo DescribeWeight(TypeDefinition type)
+static WeightInfo DescribeWeight(TypeDefinition type, bool includeCalls = true)
 {
     for (var t = type; t != null; t = t.BaseType?.Resolve())
     {
@@ -392,6 +658,7 @@ static WeightInfo DescribeWeight(TypeDefinition type)
             return new WeightInfo("constant", ClrName(t), Value: (float)body[0].Operand);
         if (body.Count == 3 && body[0].OpCode == OpCodes.Ldarg_0 && body[1].OpCode == OpCodes.Ldfld && body[2].OpCode == OpCodes.Ret)
             return new WeightInfo("field", ClrName(t), Field: ((FieldReference)body[1].Operand).Name);
+        if (!includeCalls) return new WeightInfo("computed", ClrName(t));
         var calls = body.Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt)
             .Select(i => $"{ClrName(((MethodReference)i.Operand).DeclaringType)}::{((MethodReference)i.Operand).Name}")
             .Distinct().ToList();
@@ -409,7 +676,7 @@ static bool Implements(TypeDefinition? type, string interfaceName)
 
 // Where an IHolidayItem gets `TargetHolidays` from: a serialized field (values live in the asset)
 // or an array built in code (a getter, a constructor initializer or a static field).
-static HolidayInfo DescribeHolidays(TypeDefinition type)
+static HolidayInfo DescribeHolidays(TypeDefinition type, bool strict = false)
 {
     for (var t = type; t != null; t = t.BaseType?.Resolve())
     {
@@ -424,7 +691,7 @@ static HolidayInfo DescribeHolidays(TypeDefinition type)
             var store = field.DeclaringType.Methods.Where(m => m.IsConstructor && !m.IsStatic && m.HasBody)
                 .SelectMany(m => m.Body.Instructions)
                 .FirstOrDefault(i => i.OpCode == OpCodes.Stfld && ((FieldReference)i.Operand).Resolve() == field);
-            return new HolidayInfo("code", ClrName(t), Holidays: store == null ? null : ParseIntArray(store));
+            return new HolidayInfo("code", ClrName(t), Holidays: store == null ? null : strict ? ParseOrdinaryIntArray(store) : ParseIntArray(store));
         }
         if (body.Count == 2 && body[0].OpCode == OpCodes.Ldsfld && body[0].Operand is FieldReference sfr)
         {
@@ -432,10 +699,10 @@ static HolidayInfo DescribeHolidays(TypeDefinition type)
             var store = field.DeclaringType.Methods.Where(m => m.IsConstructor && m.IsStatic && m.HasBody)
                 .SelectMany(m => m.Body.Instructions)
                 .FirstOrDefault(i => i.OpCode == OpCodes.Stsfld && ((FieldReference)i.Operand).Resolve() == field);
-            return new HolidayInfo("code", ClrName(t), Holidays: store == null ? null : ParseIntArray(store));
+            return new HolidayInfo("code", ClrName(t), Holidays: store == null ? null : strict ? ParseOrdinaryIntArray(store) : ParseIntArray(store));
         }
         var ret = body.Last();
-        return new HolidayInfo("code", ClrName(t), Holidays: ParseIntArray(ret));
+        return new HolidayInfo("code", ClrName(t), Holidays: strict ? ParseOrdinaryIntArray(ret) : ParseIntArray(ret));
     }
     return new HolidayInfo("unknown", ClrName(type));
 }

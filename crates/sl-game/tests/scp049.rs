@@ -2,6 +2,8 @@
 //! Call, and the full resurrection chain (death → ragdoll → resurrect → SCP-049-2 with its
 //! synced max health, shield and role spawn data). Needs the extracted data (skipped otherwise).
 
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -84,8 +86,8 @@ fn fixture_impl(with_round_summary: bool) -> Option<Fixture> {
         root.join("world/mapgen.json"),
         root.join("world/roles.json"),
     ];
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -96,7 +98,7 @@ fn fixture_impl(with_round_summary: bool) -> Option<Fixture> {
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
     let Some(params) = Scp049Params::from_roles(&roles) else {
-        eprintln!("skipped: roles.json predates the SCP-049 subroutine data");
+        fixture_guard::missing("roles.json predates the SCP-049 subroutine data");
         return None;
     };
     let mut rng = rand::thread_rng();

@@ -1,0 +1,53 @@
+# F06 — cancel without a reason: outcome reason null, error detail cancelReason empty.
+[scenario]
+id = pre-cancel-no-reason
+description = Cancellation without a reason; the error still carries an empty cancelReason detail.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-cancel-noreason
+attacker = 1
+victim = 7
+generation = 2
+amount = 25
+damageType = generic
+
+[handlers]
+1 = before | alpha | 1 | 100 | veto | cancel
+
+[expected]
+status = Cancelled
+errorCode = Cancelled
+isSuccess = false
+damageId = dmg-fixture-cancel-noreason
+damageType = generic
+originalAmount = 25
+appliedAmount = 0
+killed = false
+committed = false
+wasCancelled = true
+cancelReason = -
+expectedRevision = 3
+revision = 3
+roundEpoch = 5
+postDispatchTruncated = false
+errorDetail.cancelReason =
+errorDetail.damageId = dmg-fixture-cancel-noreason
+before.1 = before|alpha|1|100|1|veto|Cancelled
+world.exists = true
+world.health = 100
+world.revision = 3
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 1
+world.applyCalls = 0
+world.committedCount = 0

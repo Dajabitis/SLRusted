@@ -1,0 +1,59 @@
+# F21 - AfterDamage reports applied amount after the world clamps to remaining health.
+[scenario]
+id = post-fields-kill-clamp
+description = World clamps 25 to 18 health; post snapshot reports applied 18, killed and post-commit revision.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 18
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-post-kill
+attacker = 1
+victim = 7
+generation = 2
+amount = 25
+damageType = generic
+
+[handlers]
+1 = after | alpha | 1 | 100 | capture | capture
+
+[expected]
+status = Applied
+isSuccess = true
+damageId = dmg-fixture-post-kill
+damageType = generic
+originalAmount = 25
+appliedAmount = 18
+killed = true
+committed = true
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 4
+roundEpoch = 5
+postDispatchTruncated = false
+after.1 = after|alpha|1|100|1|capture|Completed
+world.exists = true
+world.health = 0
+world.revision = 4
+world.alive = false
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 2
+world.applyCalls = 1
+world.committedCount = 1
+post.count = 1
+post.damageId = dmg-fixture-post-kill
+post.victim = 7
+post.attacker = 1
+post.originalAmount = 25
+post.appliedAmount = 18
+post.damageType = generic
+post.victimRevision = 4
+post.killed = true

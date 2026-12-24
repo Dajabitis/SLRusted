@@ -760,15 +760,7 @@ fn rid_list(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
     }
     let mut out = String::from("--- RID List ---");
     for (name, count) in counts {
-        // PB1 prints RoomName.ToString(), not the old roomtp name table.
-        let label = ctx
-            .schema
-            .enum_name("MapGeneration.RoomName", i64::from(name))
-            .or_else(|| {
-                let legacy = super::gameplay::room_name_text(name);
-                (legacy != "Unnamed").then_some(legacy)
-            })
-            .map_or_else(|| name.to_string(), str::to_owned);
+        let label = super::gameplay::room_name_label(ctx.schema, name);
         out.push_str(&format!("\n- {label} ({count})"));
     }
     (true, out)

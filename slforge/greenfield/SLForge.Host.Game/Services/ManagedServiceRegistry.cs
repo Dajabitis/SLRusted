@@ -8,7 +8,11 @@ namespace SLForge.Host.Game;
 internal sealed class ManagedServiceRegistry
 {
     private readonly int ownerThread = Environment.CurrentManagedThreadId;
-    private readonly Dictionary<Type, (Scope Owner, object Value)> services = new();
+    // A service type may be registered once per owning session. A host composer can
+    // therefore publish one session-scoped service (for example the NextGen
+    // registration capability) to every plugin without one plugin's registration
+    // blocking the next plugin's Enable.
+    private readonly Dictionary<Type, List<(Scope Owner, object Value)>> services = new();
     private readonly Dictionary<(string Id, uint Version), (Scope Owner, ISlForgeAbiService Value)> abiServices = new();
 
     internal Scope Bind(PluginGeneration generation) => new(this, generation);
@@ -61,8 +65,14 @@ internal sealed class ManagedServiceRegistry
                     throw new InvalidOperationException($"Service '{id}' version {version} is already registered.");
                 abiKey = (id, version);
             }
-            if (!live.services.TryAdd(typeof(T), (this, service)))
+            if (!live.services.TryGetValue(typeof(T), out var owners))
+            {
+                owners = [];
+                live.services.Add(typeof(T), owners);
+            }
+            if (owners.Any(entry => ReferenceEquals(entry.Owner, this)))
                 throw new InvalidOperationException($"Service {typeof(T).FullName} is already registered.");
+            owners.Add((this, service));
             published.Add(typeof(T));
             if (abiKey is { } key)
             {
@@ -74,7 +84,7 @@ internal sealed class ManagedServiceRegistry
         public T Get<T>() where T : class
         {
             var live = RequireLiveRegistry();
-            if (!live.services.TryGetValue(typeof(T), out var registered))
+            if (!live.services.TryGetValue(typeof(T), out var owners) || owners.Count == 0)
             {
                 if (typeof(T).IsDefined(typeof(SlForgeServiceAttribute)))
                 {
@@ -91,12 +101,22 @@ internal sealed class ManagedServiceRegistry
                 }
                 throw new KeyNotFoundException($"Service {typeof(T).FullName} is not registered.");
             }
-            if (!registered.Owner.Active && !ReferenceEquals(registered.Owner, this))
-                throw new KeyNotFoundException($"Service {typeof(T).FullName} is not active.");
-            if (!ReferenceEquals(registered.Owner, this) &&
-                !Generation.RequiredIds.Contains(registered.Owner.Generation.Id, StringComparer.Ordinal))
-                throw new InvalidOperationException($"Plugin '{Generation.Id}' must declare '{registered.Owner.Generation.Id}' as a dependency.");
-            return (T)registered.Value;
+            // A session's own registration is private to that session: sibling plugins
+            // that also publish the same CLR type must not shadow it.
+            foreach (var registered in owners)
+            {
+                if (ReferenceEquals(registered.Owner, this))
+                    return (T)registered.Value;
+            }
+            var active = owners.Where(entry => entry.Owner.Active).ToList();
+            foreach (var registered in active)
+            {
+                if (Generation.RequiredIds.Contains(registered.Owner.Generation.Id, StringComparer.Ordinal))
+                    return (T)registered.Value;
+            }
+            if (active.Count > 0)
+                throw new InvalidOperationException($"Plugin '{Generation.Id}' must declare '{active[0].Owner.Generation.Id}' as a dependency.");
+            throw new KeyNotFoundException($"Service {typeof(T).FullName} is not active.");
         }
 
         internal void Retire()
@@ -107,7 +127,12 @@ internal sealed class ManagedServiceRegistry
             Registering = false;
             foreach (var key in publishedAbi) live.abiServices.Remove(key);
             publishedAbi.Clear();
-            foreach (Type type in published) live.services.Remove(type);
+            foreach (Type type in published)
+            {
+                if (!live.services.TryGetValue(type, out var owners)) continue;
+                owners.RemoveAll(entry => ReferenceEquals(entry.Owner, this));
+                if (owners.Count == 0) live.services.Remove(type);
+            }
             published.Clear();
             Registry = null;
         }

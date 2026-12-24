@@ -1,3 +1,15 @@
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unpack};
 use sl_game::{
     inventory::{Inventories, ItemData, level_permissions},
@@ -19,6 +31,7 @@ fn select(inv: &mut Inventories, conn: i32, serial: u16, players: &Players, worl
 fn cards_radio_lights_and_coin_keep_serial_state_and_validate_ownership() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     if !root.join("world/items.json").exists() {
+        strict_fixture_missing!();
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());

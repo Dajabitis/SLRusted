@@ -1,0 +1,598 @@
+{
+  "schemaVersion": 3,
+  "contractVersion": "3.0.0",
+  "eventCount": 682,
+  "catalogOnlyCount": 604,
+  "counts": {
+    "events": 682,
+    "allocatedEventKinds": 78,
+    "routes": 83,
+    "publicMethods": 84,
+    "implemented": 2
+  },
+  "implemented": [
+    {
+      "id": "SLF3.PLAYER.DAMAGE.POST",
+      "publicName": "AfterDamage",
+      "eventKind": 78,
+      "route": "AfterDamage",
+      "publicMethod": "AfterDamage",
+      "aliases": [
+        "PlayerHurt",
+        "PlayerDamaged",
+        "Hurt",
+        "exiled:Player.Hurt",
+        "labapi:PlayerEvents.Hurt"
+      ],
+      "payloadType": "AfterDamageArgs"
+    },
+    {
+      "id": "SLF3.PLAYER.DAMAGE.PRE",
+      "publicName": "BeforeDamage",
+      "eventKind": 5,
+      "route": "BeforeDamage",
+      "publicMethod": "Hurting",
+      "aliases": [
+        "Hurting",
+        "exiled:Player.Hurting",
+        "labapi:PlayerEvents.Hurting",
+        "slforge:PlayerSubscriptions.Hurting"
+      ],
+      "payloadType": "BeforeDamageArgs"
+    }
+  ],
+  "allocatedEventKinds": [
+    {
+      "eventKind": 1,
+      "publicName": "RoleChanged",
+      "id": "SLF3.PLAYER.CHANGE_ROLE.POST",
+      "route": "RoleChanged",
+      "publicMethod": "RoleChanged"
+    },
+    {
+      "eventKind": 2,
+      "publicName": "PlayerAdded",
+      "id": "SLF3.PLAYER.ADD.PRE",
+      "route": "PlayerAdded",
+      "publicMethod": "Added"
+    },
+    {
+      "eventKind": 3,
+      "publicName": "PlayerJoined",
+      "id": "SLF3.PLAYER.JOIN.LIFECYCLE",
+      "route": "PlayerJoined",
+      "publicMethod": "Joined"
+    },
+    {
+      "eventKind": 4,
+      "publicName": "PlayerLeaving",
+      "id": "SLF3.PLAYER.LEAVE.PRE",
+      "route": "PlayerLeaving",
+      "publicMethod": "Leaving"
+    },
+    {
+      "eventKind": 5,
+      "publicName": "BeforeDamage",
+      "id": "SLF3.PLAYER.DAMAGE.PRE",
+      "route": "BeforeDamage",
+      "publicMethod": "Hurting"
+    },
+    {
+      "eventKind": 6,
+      "publicName": "BeforeRoleChange",
+      "id": "SLF3.PLAYER.CHANGE_ROLE.PRE",
+      "route": "BeforeRoleChange",
+      "publicMethod": "ChangingRole"
+    },
+    {
+      "eventKind": 7,
+      "publicName": "PlayerDied",
+      "id": "SLF3.PLAYER.DIE.POST",
+      "route": "PlayerDied",
+      "publicMethod": "Died"
+    },
+    {
+      "eventKind": 8,
+      "publicName": "PlayerHealed",
+      "id": "SLF3.PLAYER.HEAL.POST",
+      "route": "PlayerHealed",
+      "publicMethod": "Healed"
+    },
+    {
+      "eventKind": 9,
+      "publicName": "EffectStateChanged",
+      "id": "SLF3.EFFECT.CHANGE_STATE.STATE",
+      "route": "EffectStateChanged",
+      "publicMethod": "EffectStateChanged"
+    },
+    {
+      "eventKind": 10,
+      "publicName": "ConnectionOpening",
+      "id": "SLF3.ROUND.CONNECTION_OPEN.PRE",
+      "route": "ConnectionOpening",
+      "publicMethod": "ConnectionOpening"
+    },
+    {
+      "eventKind": 11,
+      "publicName": "ConnectionOpened",
+      "id": "SLF3.ROUND.CONNECTION_OPEN.POST",
+      "route": "ConnectionOpened",
+      "publicMethod": "ConnectionOpened"
+    },
+    {
+      "eventKind": 12,
+      "publicName": "ConnectionClosed",
+      "id": "SLF3.ROUND.CLOSE_CONNECTION.POST",
+      "route": "ConnectionClosed",
+      "publicMethod": "ConnectionClosed"
+    },
+    {
+      "eventKind": 13,
+      "publicName": "ItemPickedUp",
+      "id": "SLF3.INVENTORY.ITEM_PICK_UP.POST",
+      "route": "ItemPickedUp",
+      "publicMethod": "ItemPickedUp"
+    },
+    {
+      "eventKind": 14,
+      "publicName": "ItemDropped",
+      "id": "SLF3.INVENTORY.DROP_ITEM.POST",
+      "route": "ItemDropped",
+      "publicMethod": "ItemDropped"
+    },
+    {
+      "eventKind": 15,
+      "publicName": "ItemSelected",
+      "id": "SLF3.INVENTORY.ITEM_SELECT.POST",
+      "route": "ItemSelected",
+      "publicMethod": "ItemSelected"
+    },
+    {
+      "eventKind": 16,
+      "publicName": "ItemRemoved",
+      "id": "SLF3.INVENTORY.ITEM_REMOVE.POST",
+      "route": "ItemRemoved",
+      "publicMethod": "ItemRemoved"
+    },
+    {
+      "eventKind": 17,
+      "publicName": "ItemUseStarted",
+      "id": "SLF3.INVENTORY.ITEM_START_USE.POST",
+      "route": "ItemUseStarted",
+      "publicMethod": "ItemUseStarted"
+    },
+    {
+      "eventKind": 18,
+      "publicName": "ItemUseActivated",
+      "id": "SLF3.INVENTORY.ACTIVATE_ITEM_USE.POST",
+      "route": "ItemUseActivated",
+      "publicMethod": "ItemUseActivated"
+    },
+    {
+      "eventKind": 19,
+      "publicName": "ItemUseCompleted",
+      "id": "SLF3.INVENTORY.COMPLETE_ITEM_USE.POST",
+      "route": "ItemUseCompleted",
+      "publicMethod": "ItemUseCompleted"
+    },
+    {
+      "eventKind": 20,
+      "publicName": "ItemUseCancelled",
+      "id": "SLF3.INVENTORY.CANCEL_ITEM_USE.POST",
+      "route": "ItemUseCancelled",
+      "publicMethod": "ItemUseCancelled"
+    },
+    {
+      "eventKind": 21,
+      "publicName": "ShotFired",
+      "id": "SLF3.INVENTORY.FIRE_SHOOT.POST",
+      "route": "ShotFired",
+      "publicMethod": "ShotFired"
+    },
+    {
+      "eventKind": 22,
+      "publicName": "AttachmentChanged",
+      "id": "SLF3.INVENTORY.ATTACHMENT_CHANGE.STATE",
+      "route": "AttachmentChanged",
+      "publicMethod": "AttachmentChanged"
+    },
+    {
+      "eventKind": 23,
+      "publicName": "ReloadStarted",
+      "id": "SLF3.INVENTORY.RELOAD_START.POST",
+      "route": "ReloadStarted",
+      "publicMethod": "ReloadStarted"
+    },
+    {
+      "eventKind": 24,
+      "publicName": "ReloadCompleted",
+      "id": "SLF3.INVENTORY.COMPLETE_RELOAD.POST",
+      "route": "ReloadCompleted",
+      "publicMethod": "ReloadCompleted"
+    },
+    {
+      "eventKind": 25,
+      "publicName": "ReloadCancelled",
+      "id": "SLF3.INVENTORY.CANCEL_RELOAD.POST",
+      "route": "ReloadCancelled",
+      "publicMethod": "ReloadCancelled"
+    },
+    {
+      "eventKind": 26,
+      "publicName": "DoorInteracted",
+      "id": "SLF3.FACILITY.DOOR_INTERACT.POST",
+      "route": "DoorInteracted",
+      "publicMethod": "DoorInteracted"
+    },
+    {
+      "eventKind": 27,
+      "publicName": "ElevatorUsed",
+      "id": "SLF3.FACILITY.ELEVATOR_USE.POST",
+      "route": "ElevatorUsed",
+      "publicMethod": "ElevatorUsed"
+    },
+    {
+      "eventKind": 28,
+      "publicName": "LockerToggled",
+      "id": "SLF3.FACILITY.LOCKER_TOGGLE.POST",
+      "route": "LockerToggled",
+      "publicMethod": "LockerToggled"
+    },
+    {
+      "eventKind": 29,
+      "publicName": "RoundStarted",
+      "id": "SLF3.ROUND.START.LIFECYCLE",
+      "route": "RoundStarted",
+      "publicMethod": "RoundStarted"
+    },
+    {
+      "eventKind": 30,
+      "publicName": "RoundEnded",
+      "id": "SLF3.ROUND.END.LIFECYCLE",
+      "route": "RoundEnded",
+      "publicMethod": "RoundEnded"
+    },
+    {
+      "eventKind": 31,
+      "publicName": "WaveSpawned",
+      "id": "SLF3.ROUND.SPAWN_WAVE.POST",
+      "route": "WaveSpawned",
+      "publicMethod": "WaveSpawned"
+    },
+    {
+      "eventKind": 32,
+      "publicName": "WarheadStarted",
+      "id": "SLF3.WARHEAD.START.POST",
+      "route": "WarheadStarted",
+      "publicMethod": "WarheadStarted"
+    },
+    {
+      "eventKind": 33,
+      "publicName": "WarheadDetonated",
+      "id": "SLF3.WARHEAD.DETONATE.POST",
+      "route": "WarheadDetonated",
+      "publicMethod": "WarheadDetonated"
+    },
+    {
+      "eventKind": 34,
+      "publicName": "AbilityUsed",
+      "id": "SLF3.SCP_GENERAL.ABILITY_USE.POST",
+      "route": "AbilityUsed",
+      "publicMethod": "AbilityUsed"
+    },
+    {
+      "eventKind": 35,
+      "publicName": "GeneratorStarted",
+      "id": "SLF3.FACILITY.GENERATOR_START.POST",
+      "route": "GeneratorStarted",
+      "publicMethod": "GeneratorStarted"
+    },
+    {
+      "eventKind": 36,
+      "publicName": "GeneratorEngaged",
+      "id": "SLF3.FACILITY.ENGAGE_GENERATOR.POST",
+      "route": "GeneratorEngaged",
+      "publicMethod": "GeneratorEngaged"
+    },
+    {
+      "eventKind": 37,
+      "publicName": "TeslaShocked",
+      "id": "SLF3.FACILITY.SHOCK_TESLA.POST",
+      "route": "TeslaShocked",
+      "publicMethod": "TeslaShocked"
+    },
+    {
+      "eventKind": 38,
+      "publicName": "DecontaminationPhaseChanged",
+      "id": "SLF3.FACILITY.CHANGE_DECONTAMINATION_PHASE.STATE",
+      "route": "DecontaminationPhaseChanged",
+      "publicMethod": "DecontaminationPhaseChanged"
+    },
+    {
+      "eventKind": 39,
+      "publicName": "PlayerEscaped",
+      "id": "SLF3.PLAYER.ESCAPE.POST",
+      "route": "PlayerEscaped",
+      "publicMethod": "Escaped"
+    },
+    {
+      "eventKind": 40,
+      "publicName": "PlayerTeleported",
+      "id": "SLF3.PLAYER.TELEPORT.POST",
+      "route": "PlayerTeleported",
+      "publicMethod": "Teleported"
+    },
+    {
+      "eventKind": 41,
+      "publicName": "AdminToyInteracted",
+      "id": "SLF3.FACILITY.ADMIN_INTERACT_TOY.POST",
+      "route": "AdminToyInteracted",
+      "publicMethod": "AdminToyInteracted"
+    },
+    {
+      "eventKind": 42,
+      "publicName": "LandlineUsed",
+      "id": "SLF3.COMMUNICATION.LANDLINE_USE.POST",
+      "route": "LandlineUsed",
+      "publicMethod": "LandlineUsed"
+    },
+    {
+      "eventKind": 43,
+      "publicName": "PocketDimensionCaptured",
+      "id": "SLF3.SCP_GENERAL.CAPTUR_DIMENSION_POCKET.POST",
+      "route": "PocketDimensionCaptured",
+      "publicMethod": "PocketDimensionCaptured"
+    },
+    {
+      "eventKind": 44,
+      "publicName": "PocketDimensionEscaped",
+      "id": "SLF3.SCP_GENERAL.DIMENSION_ESCAPE_POCKET.POST",
+      "route": "PocketDimensionEscaped",
+      "publicMethod": "PocketDimensionEscaped"
+    },
+    {
+      "eventKind": 45,
+      "publicName": "PocketDimensionFailed",
+      "id": "SLF3.SCP_GENERAL.DIMENSION_FAIL_POCKET.POST",
+      "route": "PocketDimensionFailed",
+      "publicMethod": "PocketDimensionFailed"
+    },
+    {
+      "eventKind": 46,
+      "publicName": "IntercomUsageStarted",
+      "id": "SLF3.COMMUNICATION.INTERCOM_START_USAGE.POST",
+      "route": "IntercomUsageStarted",
+      "publicMethod": "IntercomUsageStarted"
+    },
+    {
+      "eventKind": 47,
+      "publicName": "IntercomUsageEnded",
+      "id": "SLF3.COMMUNICATION.END_INTERCOM_USAGE.POST",
+      "route": "IntercomUsageEnded",
+      "publicMethod": "IntercomUsageEnded"
+    },
+    {
+      "eventKind": 48,
+      "publicName": "Scp914Activated",
+      "id": "SLF3.SCP914.ACTIVATE.POST",
+      "route": "Scp914Activated",
+      "publicMethod": "Scp914Activated"
+    },
+    {
+      "eventKind": 49,
+      "publicName": "ThrowableThrown",
+      "id": "SLF3.INVENTORY.THROW_THROWABLE.POST",
+      "route": "ThrowableThrown",
+      "publicMethod": "ThrowableThrown"
+    },
+    {
+      "eventKind": 50,
+      "publicName": "WarheadCancelled",
+      "id": "SLF3.WARHEAD.CANCEL.POST",
+      "route": "WarheadCancelled",
+      "publicMethod": "WarheadCancelled"
+    },
+    {
+      "eventKind": 51,
+      "publicName": "PlayerHandcuffed",
+      "id": "SLF3.PLAYER.HANDCUFF.POST",
+      "route": "PlayerHandcuffed",
+      "publicMethod": "Handcuffed"
+    },
+    {
+      "eventKind": 52,
+      "publicName": "PlayerHandcuffsRemoved",
+      "id": "SLF3.PLAYER.HANDCUFF_REMOVE.POST",
+      "route": "PlayerHandcuffsRemoved",
+      "publicMethod": "HandcuffsRemoved"
+    },
+    {
+      "eventKind": 53,
+      "publicName": "CassieAnnouncementQueued",
+      "id": "SLF3.COMMUNICATION.ANNOUNCEMENT_CASSIE_QUEUE.POST",
+      "route": "CassieAnnouncementQueued",
+      "publicMethod": "CassieAnnouncementQueued"
+    },
+    {
+      "eventKind": 54,
+      "publicName": "SpectatingTargetChanged",
+      "id": "SLF3.PLAYER.CHANGE_SPECTAT_TARGET.STATE",
+      "route": "SpectatingTargetChanged",
+      "publicMethod": "SpectatingTargetChanged"
+    },
+    {
+      "eventKind": 55,
+      "publicName": "RadioToggled",
+      "id": "SLF3.INVENTORY.RADIO_TOGGLE.POST",
+      "route": "RadioToggled",
+      "publicMethod": "RadioToggled"
+    },
+    {
+      "eventKind": 56,
+      "publicName": "WarheadLeverToggled",
+      "id": "SLF3.WARHEAD.LEVER_TOGGLE.POST",
+      "route": "WarheadLeverToggled",
+      "publicMethod": "WarheadLeverToggled"
+    },
+    {
+      "eventKind": 57,
+      "publicName": "GeneratorUnlocked",
+      "id": "SLF3.FACILITY.GENERATOR_UNLOCK.POST",
+      "route": "GeneratorUnlocked",
+      "publicMethod": "GeneratorUnlocked"
+    },
+    {
+      "eventKind": 58,
+      "publicName": "GeneratorDoorToggled",
+      "id": "SLF3.FACILITY.DOOR_GENERATOR_TOGGLE.POST",
+      "route": "GeneratorDoorToggled",
+      "publicMethod": "GeneratorDoorToggled"
+    },
+    {
+      "eventKind": 59,
+      "publicName": "GeneratorActivationStopped",
+      "id": "SLF3.FACILITY.ACTIVATION_GENERATOR_STOP.POST",
+      "route": "GeneratorActivationStopped",
+      "publicMethod": "GeneratorActivationStopped"
+    },
+    {
+      "eventKind": 60,
+      "publicName": "VoiceChannelChanged",
+      "id": "SLF3.COMMUNICATION.CHANGE_CHANNEL_VOICE.STATE",
+      "route": "VoiceChannelChanged",
+      "publicMethod": "VoiceChannelChanged"
+    },
+    {
+      "eventKind": 61,
+      "publicName": "MuteFlagsChanged",
+      "id": "SLF3.COMMUNICATION.CHANGE_FLAG_MUTE.STATE",
+      "route": "MuteFlagsChanged",
+      "publicMethod": "MuteFlagsChanged"
+    },
+    {
+      "eventKind": 62,
+      "publicName": "RoundRestartRequested",
+      "id": "SLF3.ROUND.REQUEST_RESTART.POST",
+      "route": "RoundRestartRequested",
+      "publicMethod": "RoundRestartRequested"
+    },
+    {
+      "eventKind": 63,
+      "publicName": "RoundRestarted",
+      "id": "SLF3.ROUND.RESTART.LIFECYCLE",
+      "route": "RoundRestarted",
+      "publicMethod": "RoundRestarted"
+    },
+    {
+      "eventKind": 64,
+      "publicName": "Scp914KnobChanged",
+      "id": "SLF3.SCP914.CHANGE_KNOB.POST",
+      "route": "Scp914KnobChanged",
+      "publicMethod": "Scp914KnobChanged"
+    },
+    {
+      "eventKind": 65,
+      "publicName": "GrenadeExploded",
+      "id": "SLF3.INVENTORY.EXPLOD_GRENADE.POST",
+      "route": "GrenadeExploded",
+      "publicMethod": "GrenadeExploded"
+    },
+    {
+      "eventKind": 66,
+      "publicName": "JailbirdAttacked",
+      "id": "SLF3.INVENTORY.ATTACK_JAILBIRD.POST",
+      "route": "JailbirdAttacked",
+      "publicMethod": "JailbirdAttacked"
+    },
+    {
+      "eventKind": 67,
+      "publicName": "JailbirdExploded",
+      "id": "SLF3.INVENTORY.EXPLOD_JAILBIRD.POST",
+      "route": "JailbirdExploded",
+      "publicMethod": "JailbirdExploded"
+    },
+    {
+      "eventKind": 68,
+      "publicName": "Scp914CycleCompleted",
+      "id": "SLF3.SCP914.COMPLETE_CYCLE.POST",
+      "route": "Scp914CycleCompleted",
+      "publicMethod": "Scp914CycleCompleted"
+    },
+    {
+      "eventKind": 69,
+      "publicName": "WarheadPanelUnlocked",
+      "id": "SLF3.WARHEAD.PANEL_UNLOCK.POST",
+      "route": "WarheadPanelUnlocked",
+      "publicMethod": "WarheadPanelUnlocked"
+    },
+    {
+      "eventKind": 70,
+      "publicName": "VoiceStartedTransmitting",
+      "id": "SLF3.COMMUNICATION.START_TRANSMITT_VOICE.POST",
+      "route": "VoiceStartedTransmitting",
+      "publicMethod": "VoiceStartedTransmitting"
+    },
+    {
+      "eventKind": 71,
+      "publicName": "DryFired",
+      "id": "SLF3.INVENTORY.DRY_FIRE.POST",
+      "route": "DryFired",
+      "publicMethod": "DryFired"
+    },
+    {
+      "eventKind": 72,
+      "publicName": "MicroHidExploded",
+      "id": "SLF3.INVENTORY.EXPLOD_HID_MICRO.POST",
+      "route": "MicroHidExploded",
+      "publicMethod": "MicroHidExploded"
+    },
+    {
+      "eventKind": 73,
+      "publicName": "MicroHidWindDown",
+      "id": "SLF3.INVENTORY.DOWN_HID_MICRO_WIND.POST",
+      "route": "MicroHidWindDown",
+      "publicMethod": "MicroHidWindDown"
+    },
+    {
+      "eventKind": 74,
+      "publicName": "BeforeCustomEffectApplied",
+      "id": "SLF3.EFFECT.APPLY_CUSTOM.PRE",
+      "route": "BeforeCustomEffectApplied",
+      "publicMethod": "BeforeCustomEffectApplied"
+    },
+    {
+      "eventKind": 75,
+      "publicName": "CustomEffectApplied",
+      "id": "SLF3.EFFECT.APPLY_CUSTOM.POST",
+      "route": "CustomEffectApplied",
+      "publicMethod": "CustomEffectApplied"
+    },
+    {
+      "eventKind": 76,
+      "publicName": "CustomEffectRemoved",
+      "id": "SLF3.EFFECT.CUSTOM_REMOVE.POST",
+      "route": "CustomEffectRemoved",
+      "publicMethod": "CustomEffectRemoved"
+    },
+    {
+      "eventKind": 77,
+      "publicName": "CustomEffectTicked",
+      "id": "SLF3.EFFECT.CUSTOM_TICK.POST",
+      "route": "CustomEffectTicked",
+      "publicMethod": "CustomEffectTicked"
+    },
+    {
+      "eventKind": 78,
+      "publicName": "AfterDamage",
+      "id": "SLF3.PLAYER.DAMAGE.POST",
+      "route": "AfterDamage",
+      "publicMethod": "AfterDamage"
+    }
+  ],
+  "hashes": {
+    "contract": "31fb8c6d224ec7fac1fbc3ce303f1eabc6f7ebda48e81200f9971164feac8e63",
+    "csharp": "7c2c2967e0ac35f2749c8006a4fc085d668bf0196ac2aca4f537240fbdc81c19",
+    "rustLib": "c290159f69236f86c5fdca6b76ac98c95033aad486d66755abe2f595707944d6",
+    "rustGenerated": "9afb99a61bb231ff9dda96d28215b4c9f50251bc432c0820a85d08e229eb1f18"
+  }
+}

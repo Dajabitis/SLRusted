@@ -6,7 +6,9 @@ use mirror_proto::component::{Component, serialize_server};
 use sl_proto::{Schema, Templates};
 
 fn load() -> Option<(Schema, Templates)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     let (schema, identities) = (
         root.join("schema/schema.json"),
         root.join("world/identities.json"),
@@ -66,7 +68,12 @@ fn every_template_builds_and_serializes() {
 
     let mut custom = std::collections::BTreeSet::new();
     let mut unset = std::collections::BTreeSet::new();
-    for t in templates.scene.iter().chain(templates.prefabs.values()) {
+    for t in templates
+        .scene
+        .iter()
+        .chain(templates.prefabs.values())
+        .chain(templates.nested.values())
+    {
         let mut states: Vec<_> = t.behaviours.iter().map(|b| b.state.clone()).collect();
         let mut refs: Vec<&mut dyn Component> =
             states.iter_mut().map(|s| s as &mut dyn Component).collect();

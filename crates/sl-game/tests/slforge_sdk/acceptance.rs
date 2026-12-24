@@ -1,6 +1,18 @@
 //! Integration driver only: plugins.rs contains the actual public-only code.
 //! Uses the stock extracted-data custom item fixture, RA dispatcher, Mirror
 //! payloads, native medkit request and simulation clock. No mock host.
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use super::examples::*;
 use super::{Fixture, fixture};
 use crate::item;
@@ -163,7 +175,10 @@ impl Fixture {
 
 #[test]
 fn rust_sdk_drops_only_the_requested_carried_serial() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let pid = f.players.get(1).unwrap().player_id;
     let other_pid = f.players.get(2).unwrap().player_id;
     let mut game = f.game();
@@ -200,7 +215,10 @@ fn rust_sdk_drops_only_the_requested_carried_serial() {
 
 #[test]
 fn rust_sdk_retires_exact_custom_item_without_dropping_it() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let pid = f.players.get(1).unwrap().player_id;
     let mut plugins = Plugins::default();
     plugins.load(&mut f.game(), MedicalInjector).unwrap();
@@ -238,7 +256,10 @@ fn rust_sdk_retires_exact_custom_item_without_dropping_it() {
 
 #[test]
 fn spectator_join_gets_a_welcome_without_an_inventory_mutation() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.set_role(
         1,
         sl_game::roles::role::SPECTATOR,
@@ -260,7 +281,10 @@ fn spectator_join_gets_a_welcome_without_an_inventory_mutation() {
 
 #[test]
 fn sender_command_is_private_and_never_retargets_a_new_life_or_plugin() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let mut plugins = Plugins::default();
     let run = |f: &mut Fixture| f.command(Sender::Player(1), "rp-status");
     assert_eq!(run(&mut f), "Unknown command!");
@@ -323,7 +347,10 @@ fn rust_training_role_example_checks_permission_and_original_life() {
     use sl_admin::permissions::perm::FORCECLASS_WITHOUT_RESTRICTIONS;
     use sl_game::roles::{role, spawn_flags};
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let mut plugins = Plugins::default();
     plugins.load(&mut f.game(), AdminCommands).unwrap();
     let command = "rp-training-role";
@@ -358,7 +385,10 @@ fn rust_training_role_example_checks_permission_and_original_life() {
 
 #[test]
 fn six_rust_plugins_through_gameplay_and_permissions() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.step(0.0);
     let mut plugins = Plugins::default();
     f.test_world(&mut plugins);
@@ -478,7 +508,10 @@ fn six_rust_plugins_through_gameplay_and_permissions() {
 
 #[test]
 fn rust_role_assignment_preserves_native_flags_and_rejects_stale_players() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let pid = f.players.get(1).unwrap().player_id;
     let net = f.players.get(1).unwrap().net_id;
     let player = f.game().player(pid).unwrap();
@@ -604,7 +637,10 @@ fn rust_role_assignment_preserves_native_flags_and_rejects_stale_players() {
 
 #[test]
 fn rust_player_current_room_uses_authoritative_position_and_life() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let mut a = f.facility.rooms[0].clone();
     a.position = [0.0, 0.0, 0.0];
     a.not_aligned_with_grid = false;
@@ -734,7 +770,10 @@ fn rust_firearm_ads_reports_only_committed_held_weapon_edges() {
 
 #[test]
 fn lifecycle_rejects_stale_handles_and_queued_work() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.step(0.0);
     let mut plugins = Plugins::default();
     let pid = f.players.get(1).unwrap().player_id;
@@ -795,7 +834,10 @@ fn lifecycle_rejects_stale_handles_and_queued_work() {
 
 #[test]
 fn rust_effect_extend_preserves_stack_identity_rate_state_and_tick_cadence() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.step(0.0);
     let mut plugins = Plugins::default();
     plugins.load(&mut f.game(), Bleeding).unwrap();
@@ -858,7 +900,10 @@ fn rust_effect_extend_preserves_stack_identity_rate_state_and_tick_cadence() {
 
 #[test]
 fn delayed_drain_preserves_only_ticks_from_a_started_expired_stack() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.step(0.0);
     let mut plugins = Plugins::default();
     plugins.load(&mut f.game(), Bleeding).unwrap();
@@ -933,7 +978,10 @@ impl CustomEffect for StartProbe {
 
 #[test]
 fn failed_starts_get_no_callbacks_and_role_removal_keeps_its_original_owner() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.step(0.0);
     let mut plugins = Plugins::default();
     plugins.load(&mut f.game(), StartProbe).unwrap();
@@ -981,7 +1029,10 @@ impl Plugin for AliasProbe {
 
 #[test]
 fn rejected_aliases_do_not_reserve_the_command_or_leak_callbacks() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let mut plugins = Plugins::default();
     plugins.load(&mut f.game(), AliasProbe).unwrap();
     assert_eq!(f.command(Sender::Console, "rp-trial"), "ok");
@@ -1027,7 +1078,10 @@ impl Plugin for DamageGuard {
 
 #[test]
 fn damage_hook_preserves_live_snapshots_bounds_sentinel_and_sticky_cancellation() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let pid = f.players.get(1).unwrap().player_id;
     let seen = std::sync::Arc::default();
     let mut plugins = Plugins::default();
@@ -1097,7 +1151,10 @@ impl Plugin for InvalidLoad {
 
 #[test]
 fn invalid_plugin_rolls_back_and_bad_handlers_do_not_commit_partial_edits() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let mut plugins = Plugins::default();
     let pid = f.players.get(1).unwrap().player_id;
     let mut game = f.game();

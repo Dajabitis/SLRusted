@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Zero-dependency executable test harness for the NextGen damage vertical slice.
+    Deliberately has no PackageReference: no xUnit/NUnit/MSTest, no NuGet restore
+    beyond the SDK. It is a console app, not a `dotnet test` project.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>SLForge.NextGen.Tests</AssemblyName>
+    <RootNamespace>SLForge.NextGen.Tests</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- The host post-commit E2E test drives the real unmanaged ingress function
+         pointers with a token, so it needs function pointer syntax. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SLForge.NextGen.Runtime\SLForge.NextGen.Runtime.csproj" />
+    <ProjectReference Include="..\SLForge.NextGen.Contracts\SLForge.NextGen.Contracts.csproj" />
+    <ProjectReference Include="..\SLForge.Testing\SLForge.Testing.csproj" />
+    <!-- Host-bridge integration tests exercise the real Greenfield GameNotifications.BeforeDamage
+         gate (opt-in ON/OFF). Host.Game grants InternalsVisibleTo to this project. -->
+    <ProjectReference Include="..\..\greenfield\SLForge.Host.Game\SLForge.Host.Game.csproj" />
+  </ItemGroup>
+
+</Project>

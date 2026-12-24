@@ -2,6 +2,18 @@
 //! `SyncedGravityMessages.GravityMessage` every ready client receives. Needs the extracted data
 //! (skipped otherwise).
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::path::Path;
 use std::sync::Arc;
 
@@ -41,6 +53,7 @@ fn setting_gravity_reaches_every_player_and_is_used_by_the_server() {
     let roles_path = root.join("world/roles.json");
     for p in [&schema_path, &identities, &mapgen, &roles_path] {
         if !p.exists() {
+            strict_fixture_missing!();
             return;
         }
     }

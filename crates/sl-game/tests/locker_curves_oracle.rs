@@ -1,6 +1,18 @@
 //! Compares the native locker chamber evaluator with a recorded Unity Animator trace of the
 //! Experimental Weapon Locker, including the cross-fade and descendant colliders.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 mod locker_fixtures;
 
 use std::{env, fs, path::Path};
@@ -96,6 +108,7 @@ fn experimental_locker_curves_match_unity_intermediate_poses() {
     let data = root.join("data/world/locker_anim.json");
     let schema_path = root.join("data/schema/schema.json");
     if !locker_fixtures::available([data.as_path(), schema_path.as_path()]) {
+        strict_fixture_missing!();
         return;
     }
     let schema =
@@ -116,6 +129,7 @@ fn experimental_locker_curves_match_unity_intermediate_poses() {
     let oracle =
         env::var_os("SLRUSTED_LOCKER_ORACLE").map_or_else(|| root.join(default_oracle), Into::into);
     if !locker_fixtures::available([oracle.as_path()]) {
+        strict_fixture_missing!();
         return;
     }
     let extracted: Extracted =

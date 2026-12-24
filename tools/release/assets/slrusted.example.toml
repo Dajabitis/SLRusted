@@ -10,4 +10,10 @@ data = "data"
 listing = false
 refresh_keys = false
 
-# Enable the optional host in the generated SLForge/slforge.toml.
+# SLForge managed runtime shipped with this kit. Paths are relative to the
+# working directory. Requires an installed x64 .NET 10 runtime for this package.
+[slforge]
+enabled = true
+host = "slforge/host/SLForge.Host.Game.dll"
+nethost = "slforge/@NETHOST@"
+# Plugins use the standard AppData/SLForge/plugins/global and per-port scopes.

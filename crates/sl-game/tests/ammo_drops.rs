@@ -1,5 +1,7 @@
 //! `ServerDropAmmo` and `AmmoSearchCompletor` edge cases (skipped without extracted data).
 
+mod fixture_guard;
+
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id};
@@ -29,7 +31,7 @@ fn fixture() -> Option<Fixture> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let items_path = root.join("world/items.json");
     if !items_path.exists() {
-        eprintln!("skipped: extracted data missing");
+        fixture_guard::missing(items_path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).ok()?);

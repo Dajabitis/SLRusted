@@ -1,5 +1,8 @@
 use std::{path::PathBuf, sync::Arc};
 
+#[path = "../fixture_guard/mod.rs"]
+mod fixture_guard;
+
 use super::*;
 use crate::firearms::Effect;
 use crate::inventory::{Inventories, ItemData, item};
@@ -47,18 +50,12 @@ impl Fixture {
             "world/colliders.json",
         ]
         .map(|path| root.join(path));
-        if [&schema, &identities, &roles, &items]
-            .iter()
-            .any(|path| !path.exists())
-            || (physics && !colliders.exists())
+        if let Some(path) = [&schema, &identities, &roles, &items]
+            .into_iter()
+            .chain(physics.then_some(&colliders))
+            .find(|path| !path.exists())
         {
-            assert_ne!(
-                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-                Ok("1"),
-                "missing required SCP-914 fixtures under {}",
-                root.display()
-            );
-            eprintln!("skipped: need extracted SCP-914 and pickup fixtures");
+            fixture_guard::missing(path.display());
             return None;
         }
         let templates_schema = Arc::new(sl_proto::Schema::load(&schema).unwrap());
@@ -226,6 +223,24 @@ impl Fixture {
                 time - previous,
             );
             previous = time;
+        }
+        // PB1's controller consumes the frame delta after sampling the phase
+        // thresholds and finishes the cycle only once RemainingCooldown becomes
+        // negative. Reaching `total_sequence_time` exactly therefore leaves the
+        // cycle active for one more frame; the real server loop always ticks
+        // past that boundary. Advance one 120 Hz frame (the same cadence used
+        // by `run_cycle`) before requiring the cycle to be complete. This does
+        // not relax the assertion: a cycle that never ends still fails here.
+        if self.station().controller.upgrading() {
+            let total = self.config.total_sequence_time;
+            self.session.update_scp914(
+                &self.players,
+                &mut self.world,
+                &mut self.server,
+                &mut self.doors,
+                total + 1.0 / 120.0,
+                1.0 / 120.0,
+            );
         }
         assert!(!self.station().controller.upgrading());
     }

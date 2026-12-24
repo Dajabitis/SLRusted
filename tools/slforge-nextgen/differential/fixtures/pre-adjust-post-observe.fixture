@@ -1,0 +1,52 @@
+# F02 — pre-handler changes amount/type; post runs once with the committed values.
+[scenario]
+id = pre-adjust-post-observe
+description = Pre-handler sets amount 40 and type fire; post-handler observes.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-adjust
+attacker = 1
+victim = 7
+generation = 2
+amount = 25
+damageType = generic
+
+[handlers]
+1 = before | alpha | 1 | 100 | boost | setAmount:40;setType:fire
+2 = after | alpha | 1 | 100 | observe | none
+
+[expected]
+status = Applied
+isSuccess = true
+damageId = dmg-fixture-adjust
+damageType = fire
+originalAmount = 25
+appliedAmount = 40
+killed = false
+committed = true
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 4
+roundEpoch = 5
+postDispatchTruncated = false
+before.1 = before|alpha|1|100|1|boost|Completed
+after.1 = after|alpha|1|100|2|observe|Completed
+world.exists = true
+world.health = 60
+world.revision = 4
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 2
+world.applyCalls = 1
+world.committedCount = 1

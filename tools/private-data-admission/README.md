@@ -1,0 +1,15 @@
+# Private PB2 local data admission (not the release packager)
+Offline; no downloads, stock process, game assembly, publish, archives, or release changes. Keep this repository **data-free**. Ordinary PB2 geometry, item and role receipt hashes are fixed in the reviewed code. No original gameplay data is embedded. The executable never infers missing source data, extracts secrets or modifies authentication.
+
+From the repo, substitute local paths for the source build inventory and previously authorized ordinary export parent:
+```
+python -I -B tools/private-data-admission/admit.py --inventory "<inventory.json>" --ordinary-root "<ordinary export parent>"
+python -I -B tools/private-data-admission/test_admit.py -v
+```
+Exit 2 = unadmitted authoritative runtime pair; five ordinary files may have matched. Exit 1 = invalid input/receipt/path or staging failure. Exit 0 = reviewed bytes matched (INPUTS_VERIFIED) or private staging completed (STAGED); **not boot, full gameplay, positive client/transport distribution authorization or release readiness**.
+
+No production authority is currently enrolled. A new complete pair must come from a legitimate approved same-build source. Independently validate the pair's provenance, usage rights, exact build, all required ordinary catalogs, source/owner joins and nested component bindings, before reviewing a local source change to REVIEWED_AUTHORITY_SHA256. Never pin a manifest simply because it arrived with the payload. No CLI flag trusts a supplied manifest. Use an externally retained authority reference, not private access material, filenames pointing to credentials, or raw keys, in receipts. Old data, synthetic data and incomplete ordinary-only schemas are not candidates.
+
+For a reviewed `authority.json`, the required receipt keys are format = slrusted-private-pb2-authority-v1; version, steam_build (string), source_inventory_sha256, source_reference, approved_private_use = true, complete_runtime_pair = true, files = exactly schema/schema.json and world/identities.json (each includes sha256 and positive size). These are attestations to review, not logic that proves semantic completeness. Unknown or self-pinned authority packages are not opened for production admission. No substitute for positive boot. Original game material remains private; never publish the private staging result. This command never stores original game DLLs or raw source inventory in its result.
+
+Only when provenance has been reviewed and enrolled: add `--authority-root "<trusted directory>" --destination "<new private directory>"`. The output is a new adjacent-staged directory with `data/{schema,world}/...` and deterministic `provenance.json`. All 7 source payloads are byte-hashed while copied; pinned bounds and required family shapes are checked before publication. No existing destination is replaced. Use a private, trusted, non-shared parent; no crash/power-loss durability guarantee. No runtime probing; first actual stock loader and gameplay acceptance are separate gates. Tests explicitly use synthetic fixtures and isolated injected policies that are unavailable from CLI.

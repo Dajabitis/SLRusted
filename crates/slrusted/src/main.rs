@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::error::Error;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -61,6 +62,7 @@ mod central_listing;
 mod log_style;
 mod monitor_telemetry;
 mod slforge;
+mod startup_profile_arg;
 mod tick_runtime;
 mod tps;
 
@@ -553,7 +555,7 @@ fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
         println!("{USAGE}");
         std::process::exit(0);
     }
-    let mut path = PathBuf::from("slrusted.toml");
+    let mut requested_path = None;
     let mut overrides = Vec::new();
     // Single-dash arguments are the official server's (LocalAdmin passes them, some with a
     // value after them); ServerArgs reads those.
@@ -563,6 +565,10 @@ fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
         if arg == "--" {
             break;
         }
+        if let Some(path) = startup_profile_arg::take_startup_profile(&arg, &mut official)? {
+            requested_path = Some(path);
+            continue;
+        }
         if arg.starts_with("--") || !arg.starts_with('-') {
             ours.push(arg);
         } else if OFFICIAL_ARGS_WITH_VALUE.contains(&arg.as_str()) {
@@ -570,7 +576,6 @@ fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
         }
     }
     const KNOWN_VALUE_FLAGS: &[&str] = &[
-        "--config",
         "--bind",
         "--port",
         "--slots",
@@ -594,16 +599,13 @@ fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
         let value = it
             .next()
             .ok_or_else(|| format!("{arg} needs a value\n{USAGE}"))?;
-        if arg == "--config" {
-            path = PathBuf::from(value);
-        } else {
-            overrides.push((arg, value));
-        }
+        overrides.push((arg, value));
     }
-    let (mut config, created) = Config::load_or_create(&path)?;
-    let sections = std::fs::read_to_string(&path)
-        .map(|text| Config::keys(&text))
-        .unwrap_or_default();
+    let create_if_missing = requested_path.is_none();
+    let path = requested_path.unwrap_or_else(|| PathBuf::from("slrusted.toml"));
+    let (text, created) = Config::read_startup_toml(&path, create_if_missing)?;
+    let mut config = Config::parse(&text, &path.display().to_string())?;
+    let sections = Config::keys(&text);
     if created {
         log(format!(
             "created {} with the default settings",
@@ -1931,6 +1933,16 @@ fn build_round(
         }
     }
     doors.initialize_airlocks(world, &owners);
+    let release_file = config.world.data.join("world/emergency.json");
+    if release_file.try_exists()? {
+        let positions = facility_objects
+            .iter()
+            .map(|(id, _, pos, _, _)| (*id, *pos))
+            .collect();
+        let count =
+            doors.bind_releases(&std::fs::read(release_file)?, &source_owners, &positions)?;
+        log(format!("bound {count} emergency door releases"));
+    }
     let waypoints = Waypoints::from_net_ids(anchors);
     // ElevatorManager.SpawnAllChambers, once the map is generated.
     for w in elevators.spawn_chambers(
@@ -1960,7 +1972,7 @@ fn build_round(
         config.gameplay.active_holiday,
     )?;
     let server_random = random_string(32);
-    log(format!("generated random salt: {server_random}"));
+    log("generated random salt");
     let mut players = Players::new(factory, server_random);
     players.spawn_host(world, server, now)?;
 
@@ -2511,6 +2523,21 @@ fn pocket_teleport_radius(
     })
 }
 
+const VC_PRIVACY: &str = "VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage";
+
+// These have typed receive handlers below but are outside the ordinary gameplay export.
+fn register_client_reports(server: &mut MirrorServer) {
+    for name in [
+        VC_PRIVACY,
+        sl_game::sss::STATUS_REPORT,
+        sl_game::voice::MESSAGE,
+        sl_game::voice::GROUP_MUTE,
+        sl_game::session::landline::SELF_REPORT,
+    ] {
+        server.register(message_id(name));
+    }
+}
+
 fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
     #[cfg(unix)]
     let shutdown_signal = {
@@ -2751,6 +2778,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             None
         }
     };
+    register_client_reports(&mut driver.mirror);
     for id in schema.game_message_ids() {
         driver.mirror.register(id);
     }
@@ -3009,6 +3037,10 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         ..Default::default()
     };
     let mut auth = Authentication::new(auth_settings, token_key.clone());
+    // The ordinary schema excludes service messages. Keep their IDs owned by Authentication.
+    for id in auth.message_ids() {
+        driver.mirror.register(id);
+    }
     let mut listing = central_listing::Registration::start(&config)?;
     let mut listing_failed = false;
     // One-shot log when the key-refresh channel disconnects (thread died or failed to
@@ -3900,9 +3932,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                         Err(_) => driver.mirror.disconnect(conn),
                     }
                 }
-                ServerEvent::Message { conn, id, payload }
-                    if id == message_id("VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage") =>
-                {
+                ServerEvent::Message { conn, id, payload } if id == message_id(VC_PRIVACY) => {
                     if !session.on_vc_privacy(conn, &payload, &players) {
                         driver.mirror.disconnect(conn);
                     }
@@ -4011,10 +4041,9 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                             listing.add_player(player);
                         }
                         // They authenticate again in every round.
-                        if !visits.contains_key(&j.conn) {
+                        if let Entry::Vacant(visit) = visits.entry(j.conn) {
                             let address = addresses.get(&j.conn);
-                            let visit = log_style::Visit::new(&j.nickname, &j.user_id, address);
-                            visits.insert(j.conn, visit);
+                            visit.insert(log_style::Visit::new(&j.nickname, &j.user_id, address));
                             let id = players.get(j.conn).map_or(0, |handle| handle.player_id);
                             for line in [
                                 format!(
@@ -4271,6 +4300,23 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                                 &mut driver.mirror,
                                 now,
                             );
+                            continue;
+                        }
+                        if let Some(point) = doors.release_point(target, call.payload[4]) {
+                            if session.verify_release(conn, target, point) {
+                                let result = doors.press_release(
+                                    target,
+                                    &mut world,
+                                    &mut driver.mirror,
+                                    sl_game::roles::is_scp(role.role),
+                                    session.has_admin_flag(
+                                        conn,
+                                        sl_game::session::admin::admin_flag::BYPASS_MODE,
+                                    ),
+                                    now,
+                                );
+                                log(format!("connection {conn}: emergency release {result:?}"));
+                            }
                             continue;
                         }
                         let target_open = doors.interaction_target_state(&world, &call.payload);
@@ -5714,4 +5760,68 @@ mod data_build_tests {
         assert_eq!(data_unity_version(&dir.join("absent.json")), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn pb2_client_reports_reach_dispatch_on_join_and_rejoin() {
+    let mut server = MirrorServer::new(ServerConfig::default());
+    register_client_reports(&mut server);
+    for conn in [1, 2] {
+        server.on_connected(conn, 0.0);
+        let _ = server.poll_event();
+        for name in [
+            "VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage",
+            "UserSettings.ServerSpecific.SSSUserStatusReport",
+            "VoiceChat.Networking.VoiceMessage",
+            "PlayerRoles.Voice.VoiceChatReceivePrefs+GroupMuteFlagsMessage",
+            "PlayerRoles.Voice.LandlinePhones.LandlineCallManager+SelfReportMessage",
+        ] {
+            let expected = message_id(name);
+            let mut batch = mirror_proto::Batcher::new(usize::MAX);
+            batch.add_message(&mirror_proto::pack(expected, &[0]), 0.0);
+            server.on_data(conn, &batch.take_batch().unwrap(), 0.0);
+            assert!(
+                matches!(server.poll_event(), Some(ServerEvent::Message { id, .. }) if id == expected),
+                "{name}"
+            );
+            assert_eq!(server.poll_disconnect(), None);
+        }
+        server.on_disconnected(conn);
+        let _ = server.poll_event();
+    }
+}
+
+#[test]
+#[ignore = "requires the local PB2 build 27538155 runtime"]
+fn pb2_room_spawns_keep_parent_local_pose_and_world_physics() {
+    let root = std::path::PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").unwrap());
+    let schema = Schema::load(&root.join("schema/schema.json")).unwrap();
+    let templates = Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let data = MapGenData::load(root.join("world/mapgen.json")).unwrap();
+    let facility = MapGenerator::new(&data).unwrap().generate(210010996);
+    let (objects, missing) = map_objects(&facility, &templates);
+    assert!(missing.is_empty(), "{missing:?}");
+    assert_eq!(objects.len(), 592);
+    let mut changed = 0;
+    for o in objects {
+        if let Some(room) = facility.rooms.get(o.instance) {
+            let identity = room
+                .identities
+                .iter()
+                .find(|i| i.source_key == o.source_key)
+                .unwrap();
+            assert_eq!(o.object.position, o.template.local_position, "{}", o.path);
+            assert_eq!(o.object.rotation, o.template.local_rotation);
+            assert_eq!(o.object.scale, o.template.local_scale);
+            assert_eq!(o.world_position, identity.position);
+            assert_eq!(o.world_rotation, identity.rotation);
+            assert_eq!(o.world_scale, identity.scale);
+            if identity.extracted && o.object.position != identity.position {
+                changed += 1;
+            }
+        } else {
+            assert_eq!(o.object.position, o.world_position);
+        }
+    }
+    assert!(changed >= 20);
 }

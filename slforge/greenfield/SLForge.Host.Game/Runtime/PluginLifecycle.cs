@@ -42,8 +42,12 @@ internal static class PluginLifecycle
                 long? previous = FindGeneration(host!, id);
                 if (previous is null)
                 {
-                    if (!host!.Plugins.RetryPluginRetirement(id)) return PluginLifecycleResult.NotActive;
-                    if (reload) host.Plugins.Load(id, owner!.RecaptureConfiguredPackage(id));
+                    bool retirementPending = host!.Plugins.RetryPluginRetirement(id);
+                    if (!reload) return retirementPending ? PluginLifecycleResult.Ok : PluginLifecycleResult.NotActive;
+                    // Reload of a fully retired plugin re-admits the configured package.
+                    // A failed OnDisabled can complete retirement and throw after the active
+                    // generation is gone; there is no pending obligation left to retry.
+                    host.Plugins.Load(id, owner!.RecaptureConfiguredPackage(id));
                     return PluginLifecycleResult.Ok;
                 }
                 if (!reload)

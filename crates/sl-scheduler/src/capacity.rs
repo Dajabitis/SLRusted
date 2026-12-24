@@ -164,6 +164,27 @@ impl fmt::Display for CpuCapacity {
     }
 }
 
+#[cfg(test)]
+mod reservation_tests {
+    use super::CpuCapacity;
+
+    #[test]
+    fn reservations_share_capacity_without_rounding_up_or_overflow() {
+        let total = CpuCapacity::new(8, 5_500_000);
+        assert_eq!(
+            total.after_reserving(1, 2),
+            Some(CpuCapacity::new(5, 2_500_000))
+        );
+        assert_eq!(
+            total.after_reserving(1, 3),
+            Some(CpuCapacity::new(4, 1_500_000))
+        );
+        assert_eq!(total.after_reserving(1, 5), None);
+        assert_eq!(total.after_reserving(1, usize::MAX), None);
+        assert_eq!(CpuCapacity::new(2, 8_000_000).after_reserving(1, 1), None);
+    }
+}
+
 /// Detection result with the reasons why the estimate may be conservative.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DetectedCapacity {
@@ -454,26 +475,5 @@ mod tests {
         {
             assert_eq!(detected.capacity.core_micros, 6_000_000);
         }
-    }
-}
-
-#[cfg(test)]
-mod reservation_tests {
-    use super::CpuCapacity;
-
-    #[test]
-    fn reservations_share_capacity_without_rounding_up_or_overflow() {
-        let total = CpuCapacity::new(8, 5_500_000);
-        assert_eq!(
-            total.after_reserving(1, 2),
-            Some(CpuCapacity::new(5, 2_500_000))
-        );
-        assert_eq!(
-            total.after_reserving(1, 3),
-            Some(CpuCapacity::new(4, 1_500_000))
-        );
-        assert_eq!(total.after_reserving(1, 5), None);
-        assert_eq!(total.after_reserving(1, usize::MAX), None);
-        assert_eq!(CpuCapacity::new(2, 8_000_000).after_reserving(1, 1), None);
     }
 }

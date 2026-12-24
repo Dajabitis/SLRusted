@@ -1,0 +1,39 @@
+# F10 — no live entity at the victim id: NotFound at admission.
+[scenario]
+id = missing-victim
+description = World has no entity; admission reports EntityNotFound with the victim detail.
+
+[world]
+exists = false
+victim = 7
+
+[request]
+damageId = dmg-fixture-missing
+attacker = 1
+victim = 999
+generation = 1
+amount = 25
+damageType = generic
+
+[expected]
+status = NotFound
+errorCode = EntityNotFound
+isSuccess = false
+damageId = dmg-fixture-missing
+damageType = generic
+originalAmount = 25
+appliedAmount = 0
+killed = false
+committed = false
+wasCancelled = false
+cancelReason = -
+expectedRevision = 0
+revision = 0
+roundEpoch = 0
+postDispatchTruncated = false
+errorDetail.victim = 999
+errorDetail.damageId = dmg-fixture-missing
+world.exists = false
+world.readCalls = 1
+world.applyCalls = 0
+world.committedCount = 0

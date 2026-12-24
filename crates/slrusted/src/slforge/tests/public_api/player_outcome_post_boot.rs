@@ -107,7 +107,7 @@ fn installed_player_outcomes_keep_native_order() {
         role::FACILITY_GUARD
     );
     assert_eq!(
-        std::mem::take(&mut *trace.lock().unwrap()).as_slice(),
+        std::mem::take(&mut *trace.lock().unwrap()),
         std::slice::from_ref(&setup_row)
     );
     let mut setup_witness = vec!["enable".to_owned()];

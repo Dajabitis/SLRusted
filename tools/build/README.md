@@ -1,0 +1,136 @@
+# SLForge runtime staging
+
+`slforge_build.py` builds the managed SLForge runtime from the canonical sources
+in this repository and stages it for `tools/release/package.py`. It does not
+create an archive and does not modify the git index.
+
+## Command
+
+Run from the repository root on the target OS (use WSL for `linux-x64`):
+
+```powershell
+python tools/build/slforge_build.py --rid win-x64 `
+    --out artifacts/build/win-x64/slforge
+```
+
+```bash
+python3 tools/build/slforge_build.py --rid linux-x64 \
+    --out artifacts/build/linux-x64/slforge
+```
+
+Optional switches:
+
+- `--self-contained false` (default) publishes a framework-dependent component.
+  `auto` is accepted only as a compatibility alias for `false`; `true` is
+  rejected because the native nethost/hostfxr component API does not support
+  self-contained app deployment. A matching .NET 10 x86-64 runtime must be
+  installed on the target machine. The actual framework reference and required
+  runtime version from runtimeconfig are recorded in `manifest.json`.
+- `--nethost PATH` — explicit `nethost.dll` / `libnethost.so` (useful for a
+  cross-build). `SLFORGE_NETHOST` is also honored.
+- `--allow-dirty` — local probe only. A recorded build requires a clean commit;
+  a dirty build logs a warning and the recorded SHA no longer describes it.
+
+## Output
+
+```
+<out>/
+  host/        SLForge.Host.Game.dll + Loader, Packages, NextGen, SDK, deps and
+               runtimeconfig (framework-dependent component)
+  nethost/     nethost.dll (win-x64) or libnethost.so (linux-x64)
+  sdk/         SLForge.SDK.dll + SLForge.SDK.xml, SLForge.Counter.dll,
+               analyzers/SLForge.Analyzers.dll
+  manifest.json
+```
+
+`manifest.json` records `product_version`, `git_commit`, `target`, `abi`
+(`contract_generation`, `fingerprint`, manifest identity, checks), `host_entry`,
+`nethost`, the framework-dependent deployment and required runtime reference, and every staged file with size and SHA-256.
+The build refuses `data/`, `AppData/`, `slrusted.toml`, and the generated/secret
+JSON names denied by the release packaging allowlist.
+
+On a failed build the previous `<out>` is left unchanged; the partial staging
+directory is removed.
+
+## ABI check
+
+The script stops, with a non-zero exit, before publishing if any check fails:
+
+1. `slforge-export --game-tables-check` (the generated `GameTables.g.cs` and
+   `abi_fingerprint.rs`, including `abi_records` and required-slot validation);
+2. `tools/slforge-nextgen/contract_identity_gate.py`;
+3. `tools/slforge-nextgen/validate_contracts.py`;
+4. source check that `PackageManifest.CurrentApiVersion` is generation 2 and
+   that generated `GameTables.g.cs` contains required-slot validation.
+
+The fingerprint is read from the generated `crates/slforge-host/src/abi_fingerprint.rs`.
+
+### Source snapshot representation
+
+The byte-pinned NextGen research snapshots `source/target-catalog.json` and
+`source/EventKind.cs` (under `slforge/nextgen/contracts/`) have approved CRLF
+provenance hashes in `events.v3.json`. Git stores normalized LF blobs, but the
+path-specific `.gitattributes` rules materialize the approved CRLF bytes during a
+normal Git checkout, including on an LF-default Linux machine. The validator
+continues to hash the exact working-tree bytes; neither the catalog nor its
+provenance digests are changed.
+
+Build from a normal checkout of the pinned revision. A selected-file ZIP/TAR
+`git archive` from the committed revision also preserved both approved hashes
+under LF and CRLF defaults in the Git 2.55.0 Windows cross-configuration test.
+This does not qualify every archive producer or a complete archive-only build
+(on either OS). Verify the raw hashes when consuming an archive; do not
+normalize the inputs inside the validator to make them pass.
+
+## Server configuration
+
+The kit install configures the host in the server's `slrusted.toml` under a
+`[slforge]` section (the same shape shipped in
+`tools/release/assets/slrusted.example.toml`). Paths are relative to the
+server's working directory. The packaged layout is:
+
+```
+slforge/host/SLForge.Host.Game.dll   (+ all managed dependencies)
+slforge/nethost.dll                  (linux-x64: slforge/libnethost.so)
+slforge/plugins/README.md            (documentation only, not a plugin scope)
+```
+
+```toml
+[slforge]
+enabled = true
+host = "slforge/host/SLForge.Host.Game.dll"
+nethost = "slforge/nethost.dll"      # Linux: "slforge/libnethost.so"
+```
+
+`enabled` must be `true`; an unset/disabled installation does not activate the
+managed host. `host` and `nethost` are required. The native boundary rejects a
+host assembly whose file name is not exactly `SLForge.Host.Game.dll`.
+`SLForge/slforge.toml` is the embedded runtime's separate generated config, not
+the kit's server configuration.
+Do not set a relative legacy `[slforge] plugins` override: the host requires
+explicit legacy scopes to be local absolute paths. Without an override, the
+server creates its ordinary `SLForge/plugins/global` and per-port scopes
+under the effective app data directory. Both included launchers pass an
+absolute kit-local `AppData` path, so install plugin packages in
+`AppData/SLForge/plugins/global` or `AppData/SLForge/plugins/<port>` after
+startup. The shipped `slforge/plugins/README.md` is a guide only.
+
+For a manual deployment, place the payload as above, for example:
+
+```
+copy <out>/host/*                <kit>/slforge/host/
+copy <out>/nethost/nethost.dll   <kit>/slforge/nethost.dll   # linux-x64: libnethost.so
+```
+
+The target machine needs a compatible .NET 10 runtime visible to nethost. Install
+the required runtime indicated by the manifest; the server kit does not contain
+a private .NET installation.
+
+The `sdk/` directory is an SDK-kit input for the Developer Tools/SDK packaging; it
+is not required on a game server.
+
+## Reproducibility
+
+The script uses `cargo build --locked --offline --jobs 2` and local .NET packs or
+NuGet cache only. It records the exact commit, product version, ABI fingerprint,
+and per-file hashes. Run heavy builds one at a time under the team's heavy lock.

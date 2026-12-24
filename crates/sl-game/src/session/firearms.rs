@@ -80,6 +80,12 @@ impl Session {
                     .get(&conn)
                     .is_some_and(|r| self.workstations.any_online_near(r.position)),
             item_usage_blocked: self.effects.active(conn, StatusEffect::Strangled, now),
+            // `BlockedInteraction.ItemPrimaryAction`: `Scp3114Inventory` (disguised),
+            // `Scp106StalkAbility` and the `BlockedInteraction.All` effects (grapple, rappel).
+            item_primary_action_blocked: self.scp3114_blocks_primary(conn)
+                || self.scp106.get(&conn).is_some_and(|s| s.stalk_active)
+                || self.scp953_grappled(conn)
+                || self.rappelling(conn),
         }
     }
 

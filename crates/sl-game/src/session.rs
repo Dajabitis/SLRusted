@@ -561,6 +561,10 @@ pub struct Session {
     pub(crate) network: crate::resources::NetworkIds,
     /// Lifecycle ledger and generation used to reject stale prepared work.
     pub(crate) lifecycle: crate::resources::ResourceLifecycle,
+    /// Monotonic admission id for damage attempts in this session (never zero, never reused).
+    next_damage_id: u64,
+    /// Accepted-commit counter per victim, used as the authoritative post-damage revision.
+    damage_revisions: HashMap<ConnectionId, u64>,
     /// Process-wide identity of this world instance. Never reused, so work
     /// prepared against a previous `Session` is rejected even after a fast
     /// restart reuses the same connection ids.
@@ -762,7 +766,7 @@ pub struct Session {
     /// Serial and final fate of the round's finished grapples, for players who join later.
     scp953_finished: Vec<(u16, u8)>,
     scp953_snapshot_receivers: HashMap<ConnectionId, u32>,
-    deferred_scp953_disguises: HashSet<ConnectionId>,
+    deferred_scp953_roles: HashMap<ConnectionId, bool>,
     /// Moved, not copied: an attacker death and its role change cannot enqueue twice.
     scp953_pending_gone: VecDeque<scp953::DepartedGrapple>,
     detached_scp939_clouds: Vec<(u32, crate::scp939::Cloud)>,
@@ -970,6 +974,8 @@ impl Session {
                 lifecycle.record(crate::resources::LifecycleEvent::SessionCreated);
                 lifecycle
             },
+            next_damage_id: 0,
+            damage_revisions: HashMap::new(),
             world_id: crate::resources::next_world_id(),
             drawable_lines: crate::drawable_lines::DrawableLines::default(),
             display_canvases: Default::default(),
@@ -1087,7 +1093,7 @@ impl Session {
             scp953_serial_clock: 0,
             scp953_finished: Vec::new(),
             scp953_snapshot_receivers: HashMap::new(),
-            deferred_scp953_disguises: HashSet::new(),
+            deferred_scp953_roles: HashMap::new(),
             scp953_pending_gone: VecDeque::new(),
             tantrum_template: None,
             tantrums: Vec::new(),
@@ -2124,8 +2130,9 @@ impl Session {
         let Some(effect) = Status::from_script(script) else {
             return false;
         };
-        self.effects
-            .set_state(conn, effect, intensity, duration, now, players, world);
+        self.set_stock_effect_with_room_visuals(
+            conn, effect, intensity, duration, false, now, players, world,
+        );
         true
     }
 
@@ -2334,7 +2341,7 @@ impl Session {
         self.elevators.handles(net_id)
     }
 
-    fn interactions_blocked(&self, conn: ConnectionId) -> bool {
+    pub(crate) fn interactions_blocked(&self, conn: ConnectionId) -> bool {
         self.scp953_grappled(conn) || self.rappelling(conn)
     }
 
@@ -2965,9 +2972,59 @@ impl Session {
         let Some(effect) = crate::effects::by_name(name) else {
             return false;
         };
-        self.effects
-            .enable(conn, effect, duration, self.simulation_now, players, world);
+        self.set_stock_effect_with_room_visuals(
+            conn,
+            effect,
+            1,
+            duration,
+            false,
+            self.simulation_now,
+            players,
+            world,
+        );
         true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_stock_effect_with_room_visuals(
+        &mut self,
+        conn: ConnectionId,
+        effect: Status,
+        intensity: u8,
+        duration: f32,
+        add_duration: bool,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) {
+        let room = if effect == Status::WhiteCandy
+            && intensity != 0
+            && self.effects.intensity(conn, effect) == 0
+            && players
+                .get(conn)
+                .is_some_and(|p| world.get(p.net_id).is_some())
+            && self
+                .roles
+                .get(&conn)
+                .is_some_and(|r| crate::roles::is_fpc(r.role))
+        {
+            self.current_room(conn)
+        } else {
+            None
+        };
+        if add_duration {
+            self.effects
+                .extend_state(conn, effect, intensity, duration, now, players, world);
+        } else {
+            self.effects
+                .set_state(conn, effect, intensity, duration, now, players, world);
+        }
+        if let Some(room) = room
+            && self.effects.intensity(conn, effect) > 0
+        {
+            self.facility
+                .flicker_room_lights(&self.schema, world, room, 0.02, None);
+        }
     }
 
     pub fn on_player_added(&mut self, conn: ConnectionId) {
@@ -2975,7 +3032,7 @@ impl Session {
         // prevents prepared work from the previous owner being applied here.
         self.clear_custom_effects_on_disconnect(conn);
         self.teammate_outlines.forget(conn);
-        self.deferred_scp953_disguises.remove(&conn);
+        self.deferred_scp953_roles.remove(&conn);
         self.player_meta.touch(conn);
         self.on_landline_player_added(conn);
         self.roles.insert(conn, PlayerRole::default());
@@ -3635,7 +3692,8 @@ impl Session {
         let Some(role) = self.roles.get(&conn).copied() else {
             return true;
         };
-        if !crate::roles::is_human(role.role) || !role.position.iter().all(|v| v.is_finite()) {
+        if !self.can_drop_inventory(conn, role.role) || !role.position.iter().all(|v| v.is_finite())
+        {
             return true;
         }
         // `Inventory.UserCode_CmdDropItem`: an unknown serial or `AllowDropping == false` is
@@ -3790,6 +3848,12 @@ impl Session {
             motion.angular_velocity = inv.drop_torque(item, rand::thread_rng().r#gen());
         }
         Some(motion)
+    }
+
+    fn can_drop_inventory(&self, conn: ConnectionId, role: i8) -> bool {
+        crate::roles::is_human(role)
+            || (role == role::SCP_3114 && self.scp3114_disguised(conn))
+            || (role == role::SCP_953 && !self.scp953_inventory_blocked(conn))
     }
 
     fn blocks_item_search(&self, conn: ConnectionId) -> bool {
@@ -4733,7 +4797,8 @@ impl Session {
         let Some(role) = self.roles.get(&conn) else {
             return true;
         };
-        if !crate::roles::is_human(role.role) || !role.position.iter().all(|v| v.is_finite()) {
+        if !self.can_drop_inventory(conn, role.role) || !role.position.iter().all(|v| v.is_finite())
+        {
             return true;
         }
         if let Some(inv) = &mut self.inventories {
@@ -4796,6 +4861,7 @@ impl Session {
         // `Inventory.UserCode_CmdSelectItem`: `CmdSelectItem` is ignored while
         // `BlockedInteraction.OpenInventory` is active.
         if self.rappelling(conn)
+            || self.scp953_inventory_blocked(conn)
             || self.scp3114_blocks_grab(conn)
             || self.marshmallow_blocks(conn, crate::marshmallow::interaction::OPEN_INVENTORY)
             || self
@@ -6009,7 +6075,7 @@ impl Session {
             d.forget(conn);
         }
         self.scp953_snapshot_receivers.remove(&conn);
-        self.deferred_scp953_disguises.remove(&conn);
+        self.deferred_scp953_roles.remove(&conn);
         self.lifecycle
             .record(crate::resources::LifecycleEvent::PlayerDisconnected);
         self.dummy_followers
@@ -6020,9 +6086,7 @@ impl Session {
         self.spectating.forget_hidden(conn);
         self.gameplay_data.remove(&conn);
         self.forget_plugin_appearance(conn);
-        if let Some(net_id) = net_id {
-            self.spectating.on_disconnected(conn, net_id);
-        }
+        self.spectating.on_disconnected(conn, net_id);
         let owned_victims: Vec<ConnectionId> = self
             .disarming
             .entries
@@ -7363,8 +7427,8 @@ impl Session {
             self.sync_deadman_to(conn, server, now);
             self.send_role_pack(conn, players, server, now);
             self.send_teammate_outlines(conn, world, server, now);
-            if self.deferred_scp953_disguises.remove(&conn) {
-                self.send_scp953_disguises(conn, players, server, now);
+            if let Some(hunt) = self.deferred_scp953_roles.remove(&conn) {
+                self.send_scp953_roles(conn, players, server, now, hunt);
             }
             self.send_mimic_points(conn, players, server, now);
         }
@@ -7470,6 +7534,7 @@ impl Session {
         let contexts = &self.runtime.firearm_context_scratch;
         if let Some(inv) = &mut self.inventories {
             inv.expire_single_use_keycards(simulation_dt as f32, players, world, server, now);
+            inv.expire_tape_uses(simulation_dt as f32, players, world, server, now);
             inv.update_with_contexts(now, self.voice.radio_speakers(now), |c| {
                 contexts.get(&c).copied().unwrap_or_default()
             });
@@ -7623,7 +7688,10 @@ impl Session {
             logs.extend(self.update_scp096(players, world, server, now, dt));
             logs.extend(self.update_scp106(players, world, server, doors, now, dt));
             logs.extend(self.update_scp939(players, world, server, now, dt));
-            logs.extend(self.update_scp953(players, world, server, now, dt));
+        }
+        // SCP-953's role timers/contacts advance on every owner frame.
+        logs.extend(self.update_scp953(players, world, server, now, dt));
+        if tick {
             logs.extend(self.update_tantrums(players, world, server, now, dt));
             logs.extend(self.update_escapes(players, world, server, ready_clients, now));
         }
@@ -10014,20 +10082,37 @@ impl Session {
     pub fn deal_damage(
         &mut self,
         victim: ConnectionId,
-        mut handler: DamageHandler,
+        handler: DamageHandler,
         attacker: Option<ConnectionId>,
         players: &Players,
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
     ) -> (Outcome, f32) {
+        let (outcome, damage, _) = self
+            .deal_damage_with_acceptance(victim, handler, attacker, players, world, server, now);
+        (outcome, damage)
+    }
+
+    /// Also returns whether damage or the resulting kill was accepted.
+    #[allow(clippy::too_many_arguments)]
+    fn deal_damage_with_acceptance(
+        &mut self,
+        victim: ConnectionId,
+        mut handler: DamageHandler,
+        attacker: Option<ConnectionId>,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> (Outcome, f32, bool) {
         // PlayerStats.DealDamage: god mode takes nothing.
         let god_mode = self.has_admin_flag(victim, admin::admin_flag::GOD_MODE);
         if god_mode || self.is_ghost(victim) {
-            return (Outcome::Nothing, 0.0);
+            return (Outcome::Nothing, 0.0, false);
         }
         let Some(mut stats) = self.health.get(&victim).cloned() else {
-            return (Outcome::Nothing, 0.0);
+            return (Outcome::Nothing, 0.0, false);
         };
         // `PitDeath.GetDamageModifier` cancels ordinary fall damage while pending.
         if matches!(
@@ -10040,7 +10125,7 @@ impl Session {
             .effects
             .active(victim, Status::PitDeath, self.simulation_now)
         {
-            return (Outcome::Nothing, 0.0);
+            return (Outcome::Nothing, 0.0, false);
         }
         // `StandardDamageHandler.ApplyDamage` applies PitDeath's kill before effect modifiers.
         let pit_kill = handler.damage == crate::damage::KILL
@@ -10068,12 +10153,12 @@ impl Session {
             if protected_shooter {
                 // `AttackerDamageHandler.DisableSpawnProtect` zeroes the damage before the
                 // victim's damage modifiers run, so no `SpawnProtected` pulse is sent.
-                return (Outcome::Nothing, 0.0);
+                return (Outcome::Nothing, 0.0, false);
             }
             if protected_victim {
                 // The 15.0 `DealDamage` gate returns before `ApplyDamage`, so the
                 // `SpawnProtected` modifier (and its pulse) never runs.
-                return (Outcome::Nothing, 0.0);
+                return (Outcome::Nothing, 0.0, false);
             }
         }
         // IDamageHandlerProcessingRole (Scp3114DamageProcessor) runs before ApplyDamage.
@@ -10124,9 +10209,7 @@ impl Session {
         }
         // Enemy calculation and the event use the same role snapshot. Avoid
         // a second player lookup; without either consumer, skip the team map.
-        let mut cached_team = None;
-        let mut victim_team =
-            || *cached_team.get_or_insert_with(|| self.team_for_role(victim_role));
+        let mut cached_team: Option<i32> = None;
         let info = Victim {
             role,
             is_attacker: if grenade {
@@ -10143,9 +10226,19 @@ impl Session {
                 handler
                     .attacker_role()
                     .and_then(|r| self.spawnpoints.team(r as i32))
-                    .is_none_or(|t| is_enemy(t, victim_team()))
+                    .is_none_or(|t| {
+                        is_enemy(
+                            t,
+                            *cached_team.get_or_insert_with(|| self.team_for_role(victim_role)),
+                        )
+                    })
             } else {
-                attacker.is_none_or(|a| is_enemy(self.team_of(a), victim_team()))
+                attacker.is_none_or(|a| {
+                    is_enemy(
+                        self.team_of(a),
+                        *cached_team.get_or_insert_with(|| self.team_for_role(victim_role)),
+                    )
+                })
             },
             role_armor: self.spawnpoints.stats(role as i32).and_then(|s| s.armor),
             body_armor: if is_scp(role) {
@@ -10155,17 +10248,44 @@ impl Session {
             },
             damage_multiplier,
         };
+        // One admission id per attempt, issued before the pre event and preserved
+        // across cancel/commit; the post event reuses it for correlation. Non-zero.
+        self.next_damage_id = self.next_damage_id.wrapping_add(1).max(1);
+        let damage_id = self.next_damage_id;
+        // Authoritative input amount for the post-commit report: the damage after
+        // native pre-processing but before any plugin BeforeDamage adjustment.
+        let original_amount = handler.damage;
+        // Identity snapshot at admission; the post event reports the same identities
+        // even when the commit removes or transforms the victim's gameplay state.
+        let victim_identity = players.get(victim).map(|handle| {
+            (
+                handle.net_id,
+                handle.player_id,
+                self.plugin_player_incarnation(victim),
+            )
+        });
+        let attacker_identity = attacker.and_then(|conn| {
+            players.get(conn).map(|handle| {
+                (
+                    handle.net_id,
+                    handle.player_id,
+                    self.plugin_player_incarnation(conn),
+                )
+            })
+        });
+        let (kind_tag, translation) = handler.plugin_tag();
         // A single canonical hook; adapters must not apply the damage themselves.
         // Like the native Hurting event it runs before the damage-modifier
         // death saves below, so plugins can cancel hits those would stop.
         let bus = server.plugin_events();
         if bus.has_handlers::<sl_plugin_api::BeforeDamage>() {
-            let (kind_tag, translation) = handler.plugin_tag();
+            let victim_team = *cached_team.get_or_insert_with(|| self.team_for_role(victim_role));
             let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage)
+                .with_damage_id(damage_id)
                 .with_kind(kind_tag, translation)
                 // The public Role.IsScp predicate is team-based, unlike the physical
                 // body classifier above (which deliberately excludes SCP-079).
-                .with_victim_state(role, victim_team() == i32::from(team::SCPS), god_mode);
+                .with_victim_state(role, victim_team == i32::from(team::SCPS), god_mode);
             if let Some(attacker_conn) = attacker
                 && let Some(attacker_handle) = players.get(attacker_conn)
             {
@@ -10184,7 +10304,7 @@ impl Session {
             }
             bus.dispatch(&mut event);
             if sl_plugin_api::Cancellable::is_cancelled(&event) {
-                return (Outcome::Nothing, 0.0);
+                return (Outcome::Nothing, 0.0, false);
             }
             handler.damage = event.damage();
         }
@@ -10199,19 +10319,19 @@ impl Session {
                 self.simulation_now <= saved + crate::scp1509::DAMAGE_IMMUNITY_TIME
             })
         {
-            return (Outcome::Nothing, 0.0);
+            return (Outcome::Nothing, 0.0, false);
         }
         // `Prismatic.GetDamageModifier`: the rainbow candy's death save and its 0.25 s damage /
         // 2 s tesla immunity windows. The effect disables itself when it saves the player.
         match self.prismatic_modifier(victim, &handler, &mut stats, players, world, server, now) {
             scp330::PrismaticModifier::Normal => {}
             scp330::PrismaticModifier::Immune => {
-                return (Outcome::Nothing, 0.0);
+                return (Outcome::Nothing, 0.0, false);
             }
             scp330::PrismaticModifier::Saved => {
                 self.health.insert(victim, stats);
                 self.send_health(victim, players, server, now);
-                return (Outcome::Nothing, 0.0);
+                return (Outcome::Nothing, 0.0, false);
             }
         }
         // `AntiScp207.GetDamageModifier`: the cola's death save and its immunity windows.
@@ -10220,14 +10340,23 @@ impl Session {
         ) {
             cola::AntiScp207Modifier::Normal => {}
             cola::AntiScp207Modifier::Immune => {
-                return (Outcome::Nothing, 0.0);
+                return (Outcome::Nothing, 0.0, false);
             }
             cola::AntiScp207Modifier::Saved => {
                 self.health.insert(victim, stats);
                 self.send_health(victim, players, server, now);
-                return (Outcome::Nothing, 0.0);
+                return (Outcome::Nothing, 0.0, false);
             }
         }
+        // Authoritative pre-commit health for the post-commit applied amount. Saves
+        // above return before this point and therefore never report a commit.
+        let pre_health = stats.health;
+        let pre_hume_shield = stats.hume_shield;
+        // 0.0/0 mean "no accepted commit"; only the accepted branches below set them,
+        // and only those branches bump the victim revision at the native commit.
+        let mut applied_amount = 0.0_f32;
+        let mut victim_revision = 0_u64;
+        let mut killed = false;
         let outcome = apply_damage_scoped(
             &mut handler,
             &mut stats,
@@ -10273,8 +10402,8 @@ impl Session {
                 self.send_subroutine(victim, index, payload, &to, players, server, now);
             }
         }
-        match outcome {
-            Outcome::Nothing => {}
+        let accepted = match outcome {
+            Outcome::Nothing => false,
             Outcome::Damaged {
                 health: health_dealt,
                 hume_shield: hume_dealt,
@@ -10349,7 +10478,13 @@ impl Session {
                     }
                 }
                 self.health.insert(victim, stats);
+                // Revision and applied amount commit together with the health write.
+                applied_amount = health_dealt + hume_dealt;
+                let revision = self.damage_revisions.entry(victim).or_insert(0);
+                *revision = revision.saturating_add(1);
+                victim_revision = *revision;
                 self.send_health(victim, players, server, now);
+                true
             }
             Outcome::Death => {
                 self.on_scp953_victim_died(victim, attacker, players, world, server, now);
@@ -10365,13 +10500,60 @@ impl Session {
                     self.on_scp096_damaged(victim, attacker, players, world, server, now);
                 }
                 // PlayerDied dispatches inside kill_with_drops (all kill paths).
-                self.kill(victim, &handler, players, world, server, now);
+                let accepted_death = self.kill(victim, &handler, players, world, server, now);
+                let post = self.health.get(&victim).cloned();
+                let (post_health, post_hume_shield) = match post.as_ref() {
+                    Some(value) => (value.health, value.hume_shield),
+                    // An accepted fatal commit removes the remaining health entry;
+                    // that removal applies all pre-commit health and shield.
+                    None if accepted_death => (0.0, 0.0),
+                    None => (pre_health, pre_hume_shield),
+                };
+                applied_amount = (pre_health - post_health).max(0.0)
+                    + (pre_hume_shield - post_hume_shield).max(0.0);
+                if accepted_death {
+                    // A fatal commit is one accepted commit. Bump the revision only
+                    // once kill() actually accepted it, so a refused kill (e.g. the
+                    // victim was no longer alive at admission) leaves no phantom
+                    // revision and produces no post event.
+                    let revision = self.damage_revisions.entry(victim).or_insert(0);
+                    *revision = revision.saturating_add(1);
+                    victim_revision = *revision;
+                    killed = true;
+                }
+                accepted_death
             }
-        }
+        };
         if let Some(fall_damage) = metal_fall {
             self.metal_fall_area(victim, fall_damage, players, world, server, now);
         }
-        (outcome, handler.damage)
+        if accepted {
+            // Exactly one post-commit report, only for a real Damage/Death commit and
+            // after every native side effect has been applied. The event is read-only:
+            // no handler can alter the committed outcome or trigger another apply.
+            let mut event = sl_plugin_api::AfterDamage {
+                damage_id,
+                victim,
+                victim_net_id: victim_identity.map_or(0, |identity| identity.0),
+                victim_player_id: victim_identity.map_or(0, |identity| identity.1),
+                victim_incarnation: victim_identity.map_or(0, |identity| identity.2),
+                attacker,
+                attacker_net_id: attacker_identity.map_or(0, |identity| identity.0),
+                attacker_player_id: attacker_identity.map_or(0, |identity| identity.1),
+                attacker_incarnation: attacker_identity.map_or(0, |identity| identity.2),
+                kind_tag,
+                translation,
+                original_amount,
+                applied_amount,
+                victim_revision,
+                killed,
+            };
+            let bus = server.plugin_events();
+            if bus.has_handlers::<sl_plugin_api::AfterDamage>() {
+                bus.dispatch(&mut event);
+            }
+        }
+        (outcome, handler.damage, accepted)
     }
 
     /// `HealthStat`, `AhpStat` and `HumeShieldStat` current values to the owner and spectators.
@@ -11254,6 +11436,137 @@ mod view_yaw_tests {
         assert_eq!(session.ragdoll_velocity(conn), [4.0, 0.0, 0.0]);
         session.last_update = Some(10.26);
         assert_eq!(session.ragdoll_velocity(conn), [0.0; 3]);
+    }
+
+    #[test]
+    fn scp953_owner_frame_elapsed_is_not_publication_gated() {
+        use crate::player::PlayerFactory;
+        use sha2::{Digest, Sha256};
+
+        let root = std::path::PathBuf::from(
+            std::env::var_os("SLRUSTED_PB2_SESSION_DATA_ROOT")
+                .expect("explicit local PB2 session fixture root required"),
+        );
+        let verify = |relative: &str, digest: &str| {
+            let path = root.join(relative);
+            let bytes = std::fs::read(&path).expect("PB2 session fixture file");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                digest,
+                "{relative}"
+            );
+            (path, bytes)
+        };
+        let _ = verify(
+            "local-receipt.json",
+            "4ff277bf5c8e1d8acb42b09d1363c88ef6f3090b77d3a98a226eab9959875a2d",
+        );
+        let (schema_path, _) = verify(
+            "schema/schema.json",
+            "e058b413aa472839fa7b408e96c0cbd9ed7ec481e7b6ea235fd4f2acd2af7214",
+        );
+        let (identities_path, _) = verify(
+            "world/identities.json",
+            "3f9084fa9f9b201ecfa8ff7b722ca76800c155a2e86abec3418afd8e642c0420",
+        );
+        let (_, roles_bytes) = verify(
+            "world/roles.json",
+            "99c56d6cecf7a888056937663ba627be7a42fbdc40ef0fb7159166ff64ffeb3c",
+        );
+        let (_, disguises_bytes) = verify(
+            "world/disguises.json",
+            "d473f74cae94f82a0cbb4f13e2c5e948cafe4609eac9433316c7e6f2671ecace",
+        );
+        let schema = Arc::new(sl_proto::Schema::load(&schema_path).unwrap());
+        let templates = sl_proto::Templates::load(&schema, &identities_path).unwrap();
+        let factory =
+            PlayerFactory::new(schema.clone(), &templates, Default::default(), 0).unwrap();
+        let players = Players::new(factory, "ordinary SCP-953 frame fixture".into());
+        let roles: Vec<crate::spawnpoints::HumanRoleData> =
+            serde_json::from_slice(&roles_bytes).unwrap();
+        let disguises: serde_json::Value = serde_json::from_slice(&disguises_bytes).unwrap();
+        let disguises = serde_json::from_value(disguises["disguises"].clone()).unwrap();
+        let params = crate::scp953::Scp953Params::from_roles(&roles, disguises).unwrap();
+        let decay = params.revealed_decay;
+        assert!(decay.is_finite() && decay > 0.0);
+        let start = 2.0;
+        let mut state = crate::scp953::Scp953::spawn(start, params.reveal_index);
+        state.init_unlocks(&params);
+        state.essence = crate::scp953::ESSENCE_MAX;
+        state.last_standing = true;
+        state.sent_essence = state.essence.floor() as i32;
+        let mut session = Session::new(
+            Default::default(),
+            schema,
+            RoleSpawnpoints::new(&roles, &Default::default(), &mut rand::thread_rng()),
+            Waypoints::from_net_ids(Vec::new()),
+            None,
+            20,
+        );
+        session.set_scp953(params);
+        session.set_tickrate(60);
+        session.last_update = Some(start);
+        // Existing local host slot; no player is registered and no client is connected.
+        session.roles.get_mut(&HOST_CONNECTION).unwrap().role = role::SCP_953;
+        session.scp953.insert(HOST_CONNECTION, state);
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+
+        let first = start + 0.008;
+        let first_dt = first - start;
+        let expected = crate::scp953::ESSENCE_MAX - decay * first_dt as f32;
+        assert_eq!(session.runtime.send_cooldown, 0.0);
+        assert!(first_dt < session.runtime.send_rate);
+        let _ = session.update_with_simulation(
+            &players,
+            &mut world,
+            &mut server,
+            &[],
+            first,
+            first,
+            first_dt,
+        );
+        assert_eq!(session.runtime.send_cooldown, first_dt);
+        assert_eq!(session.scp953[&HOST_CONNECTION].essence, expected);
+
+        let second = start + 0.020;
+        let second_dt = second - first;
+        let expected = expected - decay * second_dt as f32;
+        let elapsed = first_dt + second_dt;
+        assert!(elapsed >= session.runtime.send_rate);
+        let _ = session.update_with_simulation(
+            &players,
+            &mut world,
+            &mut server,
+            &[],
+            second,
+            second,
+            second_dt,
+        );
+        assert_eq!(
+            session.runtime.send_cooldown,
+            elapsed - session.runtime.send_rate
+        );
+        assert_eq!(session.scp953[&HOST_CONNECTION].essence, expected);
+    }
+
+    #[test]
+    fn disconnect_without_target_identity_clears_observer_state() {
+        let mut session = test_session();
+        let observer = 1;
+        let other = 2;
+        session.on_player_added(observer);
+        session.on_player_added(other);
+        session.spectating.on_role_changed(observer, true);
+        session.spectating.on_role_changed(other, true);
+        assert_eq!(session.spectating.target_of(observer), Some(0));
+
+        session.on_disconnected(observer, None);
+        assert_eq!(session.spectating.target_of(observer), None);
+        assert_eq!(session.spectating.target_of(other), Some(0));
+
+        session.on_player_added(observer);
+        assert_eq!(session.spectating.target_of(observer), None);
     }
 
     #[test]

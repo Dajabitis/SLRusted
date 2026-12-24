@@ -2,6 +2,8 @@
 //! kills, the amnestic cloud amnesias a player inside, and the damaged effect fires. Needs the
 //! extracted data (skipped otherwise).
 
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -98,8 +100,8 @@ fn fixture() -> Option<Fixture> {
         root.join("world/mapgen.json"),
         root.join("world/roles.json"),
     ];
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -110,7 +112,7 @@ fn fixture() -> Option<Fixture> {
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
     let Some(params) = Scp939Params::from_roles(&roles) else {
-        eprintln!("skipped: roles.json predates the SCP-939 cloud instance");
+        fixture_guard::missing("roles.json predates the SCP-939 cloud instance");
         return None;
     };
     let mut rng = rand::thread_rng();
@@ -776,11 +778,6 @@ fn mimic_point_is_replayed_to_late_join_and_removed_at_max_distance() {
 #[test]
 fn normal_mimic_point_removal_replays_only_to_the_fresh_ready_hub() {
     let Some(mut f) = fixture() else {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing SCP-939 fixtures"
-        );
         return;
     };
     let data = sl_game::spawnpoints::base_role(&f.roles, i32::from(role::SCP_939)).unwrap();
@@ -922,11 +919,6 @@ fn claw_damages_and_kills() {
 #[test]
 fn grounded_focus_jump_starts_lunge_before_following_fast_client_positions() {
     let Some(mut f) = fixture() else {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing SCP-939 fixtures"
-        );
         return;
     };
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/colliders.json");
@@ -1056,6 +1048,126 @@ fn focus_enables_the_lunge_and_the_lunge_kills() {
     f.command(1, f.params.lunge, payload.as_bytes(), now + 0.1);
     // The lunge deals 120 damage: the Class-D (100 HP) dies.
     assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+}
+
+#[test]
+#[ignore = "requires exact extracted role/world/schema fixture"]
+fn lunge_acknowledges_only_accepted_damage() {
+    use sl_plugin_api::{BeforeDamage, Cancellable};
+
+    let profiles = [
+        (false, false, false, Some(100u8)),
+        (false, true, false, Some(100)),
+        (true, false, false, None),
+        (true, false, true, Some(60)),
+    ];
+    for (reject, nonlethal, mixed, expected_size) in profiles {
+        let mut f = fixture().expect("strict SCP-939 fixture");
+        if nonlethal {
+            assert!(
+                f.session
+                    .set_max_health(2, 300.0, &f.players, &mut f.server, 0.6)
+            );
+            assert!(
+                f.session
+                    .set_health(2, 300.0, &f.players, &mut f.server, 0.6)
+            );
+        }
+        if mixed {
+            f.server.on_connected(3, 0.6);
+            f.players
+                .on_add_player(&mut f.world, &mut f.server, 3, 0.6)
+                .unwrap()
+                .unwrap();
+            f.session.on_player_added(3);
+            f.ready.push((3, "ID_Offline_3".into()));
+            f.session.set_role(
+                3,
+                role::CLASS_D,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                0.7,
+                &mut f.rng,
+            );
+            place(&mut f.session, 3, 1.0, 32768);
+        }
+        if reject {
+            f.server
+                .plugin_events()
+                .subscribe::<BeforeDamage>(|event| {
+                    if event.victim() == 2 {
+                        event.cancel();
+                    }
+                })
+                .unwrap();
+        }
+        place(&mut f.session, 1, 0.0, 0);
+        place(&mut f.session, 2, 0.5, 32768);
+        f.update(1.0);
+        let mut hold = NetworkWriter::new();
+        hold.write_bool(true);
+        f.command(1, f.params.focus_key, hold.as_bytes(), 1.1);
+        let mut now = 1.1;
+        for _ in 0..30 {
+            now += 0.1;
+            f.update(now);
+        }
+
+        let before = f.session.health(2).unwrap().health;
+        let secondary_before = mixed.then(|| f.session.health(3).unwrap().health);
+        assert!(f.server.is_ready(1));
+        f.messages(now);
+        let victim_id = f.players.get(2).unwrap().player_id;
+        let mut payload = NetworkWriter::new();
+        RelativePosition {
+            waypoint: 32,
+            x: 0,
+            y: 0,
+            z: 0,
+            out_of_range: false,
+        }
+        .write(&mut payload);
+        write_player_id(&mut payload, victim_id);
+        RelativePosition {
+            waypoint: 32,
+            x: 0,
+            y: 0,
+            z: 128,
+            out_of_range: false,
+        }
+        .write(&mut payload);
+        f.command(1, f.params.lunge, payload.as_bytes(), now + 0.1);
+
+        let sizes = |messages: &[(ConnectionId, Vec<u8>)]| {
+            messages
+                .iter()
+                .filter_map(|(conn, message)| {
+                    let (id, body) = unpack(message).unwrap();
+                    (*conn == 1 && id == message_id(sl_game::damage::HITMARKER))
+                        .then(|| *body.first().expect("hitmarker size"))
+                })
+                .collect::<Vec<u8>>()
+        };
+        assert_eq!(
+            sizes(&f.messages(now + 0.1)),
+            expected_size.into_iter().collect::<Vec<_>>()
+        );
+        assert!(sizes(&f.messages(now + 0.2)).is_empty());
+        if let Some(before) = secondary_before {
+            assert!(f.session.health(3).unwrap().health < before);
+            assert_eq!(f.session.role(3).unwrap().role, role::CLASS_D);
+        }
+        if reject {
+            assert_eq!(f.session.health(2).unwrap().health, before);
+            assert_eq!(f.session.role(2).unwrap().role, role::CLASS_D);
+        } else if nonlethal {
+            assert!(f.session.health(2).unwrap().health < before);
+            assert_eq!(f.session.role(2).unwrap().role, role::CLASS_D);
+        } else {
+            assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+        }
+    }
 }
 
 #[test]
@@ -1324,6 +1436,7 @@ fn a_second_failed_cloud_does_not_orphan_the_first_network_identity() {
 
     let Some(mut f) = fixture() else { return };
     let Some(asset) = f.session.scp939_cloud_asset_for_test() else {
+        fixture_guard::missing("SCP-939 cloud asset");
         return;
     };
     let mut held = NetworkWriter::new();

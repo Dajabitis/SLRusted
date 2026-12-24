@@ -4,6 +4,8 @@
 //! colliders; the client addresses `component.Target.netIdentity`, so the server has to resolve
 //! the same way. Needs the extracted data (skipped otherwise).
 
+mod fixture_guard;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -50,8 +52,8 @@ impl Fixture {
             root.join("world/identities.json"),
             root.join("world/mapgen.json"),
         ];
-        if paths.iter().any(|p| !p.exists()) {
-            eprintln!("skipped: extracted data missing");
+        if let Some(path) = paths.iter().find(|p| !p.exists()) {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(Schema::load(&paths[0]).unwrap());

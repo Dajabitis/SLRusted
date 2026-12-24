@@ -3,6 +3,18 @@
 //! data (skipped otherwise). The flamingo roles are seasonal; the tests set the holiday
 //! override explicitly.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::path::Path;
 use std::sync::Arc;
 
@@ -210,7 +222,10 @@ impl Fixture {
 
 #[test]
 fn flamingo_role_spawns_with_stats() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.spawn_roles(0.5);
     let health = f.session.health(1).expect("alive");
     assert_eq!(health.max_health, 300.0);
@@ -219,7 +234,10 @@ fn flamingo_role_spawns_with_stats() {
 
 #[test]
 fn peck_damages_the_primary_target() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.spawn_roles(0.5);
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 1.0, 32768);
@@ -255,7 +273,10 @@ fn peck_damages_the_primary_target() {
 
 #[test]
 fn vocalize_concusses_nearby_enemies() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.spawn_roles(0.5);
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 1.0, 32768);
@@ -274,7 +295,10 @@ fn vocalize_concusses_nearby_enemies() {
 
 #[test]
 fn tape_starts_the_spawner_only_on_holiday() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.spawn_roles(0.5);
     // Make player 2 a spectator so its inventory is empty, then give it a tape.
     let mut rng = rand::thread_rng();
@@ -312,9 +336,124 @@ fn tape_starts_the_spawner_only_on_holiday() {
 }
 
 #[test]
+fn tape_use_locks_holster_and_removes_the_tape_after_the_destroy_timer() {
+    let Some(mut f) = fixture() else { return };
+    f.spawn_roles(0.5);
+    let mut rng = rand::thread_rng();
+    f.session.set_role(
+        2,
+        role::SPECTATOR,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.55,
+        &mut rng,
+    );
+    let tape = sl_game::inventory::item::SCP1507_TAPE;
+    let serial = {
+        let world = &mut f.world;
+        let server = &mut f.server;
+        let players = &f.players;
+        f.session
+            .inventories_mut()
+            .and_then(|inv| inv.give(2, tape, 1, players, world, server, 0.6))
+            .expect("tape added")
+    };
+    if let Some(inv) = f.session.inventories_mut() {
+        inv.select_serial(2, serial, &f.players, &mut f.world);
+    }
+    let mut cmd = NetworkWriter::new();
+    cmd.write_u16(serial).write_u8(tape as u8).write_u8(0);
+    assert!(f.session.on_autosync(2, cmd.as_bytes(), 1.7));
+    // `TapeItem.AllowHolster => !_using`: the tape stays in hand while it is being used.
+    if let Some(inv) = f.session.inventories_mut() {
+        assert!(
+            inv.select_serial(2, 0, &f.players, &mut f.world).is_none(),
+            "an in-use tape cannot be holstered"
+        );
+        assert_eq!(inv.current(2), Some((serial, tape)));
+    }
+    // `TapeItem.EquipUpdate`: the 7.6 s destroy timer runs while equipped and then removes it.
+    for frame in 1..=80 {
+        f.tick(1.7 + f64::from(frame) * 0.1);
+        if frame == 20 {
+            assert!(
+                f.session
+                    .inventories()
+                    .is_some_and(|inv| inv.has_item(2, tape)),
+                "the tape is still held before the destroy timer expires"
+            );
+        }
+    }
+    assert!(
+        !f.session
+            .inventories()
+            .is_some_and(|inv| inv.has_item(2, tape)),
+        "the tape is removed when the destroy timer expires"
+    );
+}
+
+#[test]
+fn failed_tape_use_still_consumes_the_tape() {
+    let Some(mut f) = fixture() else { return };
+    f.spawn_roles(0.5);
+    let mut rng = rand::thread_rng();
+    f.session.set_role(
+        2,
+        role::SPECTATOR,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.55,
+        &mut rng,
+    );
+    let tape = sl_game::inventory::item::SCP1507_TAPE;
+    let serial = {
+        let world = &mut f.world;
+        let server = &mut f.server;
+        let players = &f.players;
+        f.session
+            .inventories_mut()
+            .and_then(|inv| inv.give(2, tape, 1, players, world, server, 0.6))
+            .expect("tape added")
+    };
+    if let Some(inv) = f.session.inventories_mut() {
+        inv.select_serial(2, serial, &f.players, &mut f.world);
+    }
+    // The spawner is already busy, so this use fails (`TapeItem` RPC success = false).
+    assert!(f.session.start_flamingo_spawner(1));
+    let mut cmd = NetworkWriter::new();
+    cmd.write_u16(serial).write_u8(tape as u8).write_u8(0);
+    assert!(f.session.on_autosync(2, cmd.as_bytes(), 1.7));
+    f.tick(1.8);
+    // A failed use still sets `_using` and starts the destroy timer.
+    assert!(
+        f.session
+            .inventories()
+            .is_some_and(|inv| inv.has_item(2, tape)),
+        "the tape remains while its destroy timer runs"
+    );
+    if let Some(inv) = f.session.inventories_mut() {
+        assert!(inv.select_serial(2, 0, &f.players, &mut f.world).is_none());
+    }
+    for frame in 1..=80 {
+        f.tick(1.8 + f64::from(frame) * 0.1);
+    }
+    assert!(
+        !f.session
+            .inventories()
+            .is_some_and(|inv| inv.has_item(2, tape)),
+        "a failed use still consumes the tape"
+    );
+}
+
+#[test]
 fn cancelled_alpha_keeps_the_spectator_and_clears_the_spawner() {
     use sl_plugin_api::Cancellable;
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.spawn_roles(0.5);
     f.session.set_role(
         1,
@@ -351,7 +490,10 @@ fn cancelled_alpha_keeps_the_spectator_and_clears_the_spawner() {
 
 #[test]
 fn no_holiday_means_no_flamingo_spawner() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.set_active_holiday(holiday::NONE);
     f.spawn_roles(0.5);
     assert!(!f.session.start_flamingo_spawner(2));

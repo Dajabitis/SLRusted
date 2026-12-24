@@ -1,0 +1,45 @@
+# F01 — basic commit, generated damage id, admission-pinned revision and round.
+[scenario]
+id = applied-basic
+description = No handlers; one commit; generated damage id dmg-00000001.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+attacker = 1
+victim = 7
+generation = 2
+amount = 25
+damageType = generic
+
+[expected]
+status = Applied
+isSuccess = true
+damageId = dmg-00000001
+damageType = generic
+originalAmount = 25
+appliedAmount = 25
+killed = false
+committed = true
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 4
+roundEpoch = 5
+postDispatchTruncated = false
+world.exists = true
+world.health = 75
+world.revision = 4
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 2
+world.applyCalls = 1
+world.committedCount = 1

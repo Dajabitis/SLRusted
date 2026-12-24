@@ -2979,6 +2979,17 @@ pub(crate) fn room_name_text(name: i32) -> &'static str {
         .unwrap_or("Unnamed")
 }
 
+/// Display the known RoomName enum label, or the numeric ID if it is unknown.
+pub(crate) fn room_name_label(schema: &sl_proto::Schema, name: i32) -> String {
+    schema
+        .enum_name("MapGeneration.RoomName", i64::from(name))
+        .or_else(|| {
+            let legacy = room_name_text(name);
+            (name == 0 || legacy != "Unnamed").then_some(legacy)
+        })
+        .map_or_else(|| name.to_string(), str::to_owned)
+}
+
 /// `MapGeneration.RoomName.Unnamed`.
 pub(crate) mod room_name {
     pub const UNNAMED: i32 = 0;
@@ -3290,6 +3301,42 @@ mod tests {
             assert_eq!(parse_room_name(&schema, &id.to_string()), Some(id));
         }
         assert_eq!(parse_room_name(&schema, "other"), None);
+    }
+
+    #[test]
+    fn pb2_room_name_labels_prefer_current_enum_values() {
+        // Ordinary enum-only unit fixture, not a startup schema.
+        let schema = serde_json::from_value(serde_json::json!({
+            "messages": [],
+            "behaviours": [],
+            "writers": {},
+            "generated_writers": {},
+            "enums": [{
+                "name": "MapGeneration.RoomName",
+                "values": [
+                    {"name":"SzExterior","value":35},
+                    {"name":"Hcz953","value":45},
+                    {"name":"SzGateA","value":46},
+                    {"name":"SzGateB","value":47},
+                    {"name":"SzCassie","value":48},
+                    {"name":"SzGarage","value":49}
+                ]
+            }]
+        }))
+        .unwrap();
+        for (id, label) in [
+            (35, "SzExterior"),
+            (45, "Hcz953"),
+            (46, "SzGateA"),
+            (47, "SzGateB"),
+            (48, "SzCassie"),
+            (49, "SzGarage"),
+            (16, "HczWarhead"),
+            (0, "Unnamed"),
+            (12345, "12345"),
+        ] {
+            assert_eq!(room_name_label(&schema, id), label);
+        }
     }
 
     #[test]

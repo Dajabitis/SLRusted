@@ -972,8 +972,9 @@ impl Ahp {
     pub fn value(&self) -> f32 {
         self.processes
             .iter()
-            .map(|p| p.amount)
-            .sum::<f32>()
+            // AhpStat accumulates from positive zero. Rust float sum uses
+            // negative zero for an empty iterator, observable in Remote Admin.
+            .fold(0.0_f32, |total, p| total + p.amount)
             .clamp(0.0, self.max())
     }
 
@@ -2628,4 +2629,9 @@ mod tests {
         assert_eq!(stats.hume_shield, 0.0);
         assert_eq!(stats.health, 100.0);
     }
+}
+
+#[test]
+fn pb2_empty_ahp_is_positive_zero() {
+    assert_eq!(Ahp::default().value().to_bits(), 0.0_f32.to_bits());
 }

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Test-support library (Stage 2 scaffold). It adds deterministic drivers and
+    fixture helpers on top of the production runtime primitives; it owns no
+    runtime policy, scheduling, or clock semantics. No NuGet packages.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>SLForge.Testing</AssemblyName>
+    <RootNamespace>SLForge.Testing</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SLForge.NextGen.Runtime\SLForge.NextGen.Runtime.csproj" />
+  </ItemGroup>
+
+</Project>

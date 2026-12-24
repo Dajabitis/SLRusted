@@ -10,7 +10,6 @@
 use std::collections::VecDeque;
 
 use mirror_proto::{NetworkWriter, RemoteCall, function_hash};
-use rand::Rng;
 use sl_mapgen::curve::AnimationCurve;
 use sl_mapgen::data::AnimationCurveData;
 use sl_net::server::RELIABLE;
@@ -608,15 +607,41 @@ impl Prediction {
         if !physics.check_sphere(origin, radius, Filter::solid(mask)) {
             return (origin, direction);
         }
-        let mut rng = rand::thread_rng();
+        // The fallback must be reproducible: the signed server prediction depends on
+        // this direction, so identical state and tick have to produce the same bounce
+        // queue. Derive the sample from the failing cast state instead of a process RNG.
+        let mut state = fallback_seed(safe, origin, direction);
         loop {
-            let sampled = std::array::from_fn(|_| rng.gen_range(-1.0..1.0));
+            let sampled = std::array::from_fn(|_| fallback_sample(&mut state));
             let squared = dot(sampled, sampled);
             if squared > f32::EPSILON && squared <= 1.0 {
                 return (safe, sampled);
             }
         }
     }
+}
+
+/// Seed for the affine-in-geometry fallback from the state that produced it.
+fn fallback_seed(safe: Vec3, origin: Vec3, direction: Vec3) -> u64 {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    for value in [safe, origin, direction].into_iter().flatten() {
+        state ^= u64::from(value.to_bits());
+        state = state
+            .wrapping_mul(0xBF58_476D_1CE4_E5B9)
+            .wrapping_add(0x94D0_49BB_1331_11EB);
+    }
+    state
+}
+
+/// SplitMix64 output mapped into the `[-1, 1)` cube sampled by the native fallback.
+fn fallback_sample(state: &mut u64) -> f32 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    let unit = (z >> 40) as f32 / (1_u32 << 24) as f32;
+    unit * 2.0 - 1.0
 }
 
 /// Mono evaluates the sum of squares and square root at wider precision,
@@ -1471,6 +1496,48 @@ mod tests {
             prediction.next.time >= before,
             "buffering must not move the current endpoint"
         );
+    }
+
+    #[test]
+    fn in_geometry_fallback_direction_is_deterministic() {
+        let cfg = Config::resolve(&raw()).unwrap();
+        let waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        let layers = sl_physics::Layers {
+            names: vec!["Default".into()],
+            collision_matrix: vec![1],
+        };
+        let floor = sl_physics::math::Affine([
+            [100.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, -0.5],
+            [0.0, 0.0, 100.0, 0.0],
+        ]);
+        let physics = sl_physics::PhysicsWorld::new(
+            layers,
+            vec![],
+            vec![(sl_physics::Shape::Box, floor, 0, false, 0, 0)],
+        );
+        let activation = Activation {
+            position: [0.0, 0.2, 0.0],
+            velocity: [0.0, -5.0, 0.0],
+        };
+        let prediction = Prediction::new(&cfg, activation, 10.0, &waypoints, &physics, u32::MAX);
+        // This origin is inside the floor, so cast_start takes its fallback branch.
+        let first =
+            prediction.cast_start(&physics, 1, cfg.radius, [0.0, -0.02, 0.0], [0.0, -1.0, 0.0]);
+        let second =
+            prediction.cast_start(&physics, 1, cfg.radius, [0.0, -0.02, 0.0], [0.0, -1.0, 0.0]);
+        assert_eq!(Some(first.0), prediction.last_safe_origin);
+        assert!(dot(first.1, first.1) <= 1.0);
+        assert_eq!(
+            first, second,
+            "the in-geometry fallback must be reproducible for identical state"
+        );
+
+        // A prediction rebuilt from the same activation reproduces the same fallback.
+        let rebuilt = Prediction::new(&cfg, activation, 10.0, &waypoints, &physics, u32::MAX);
+        let third =
+            rebuilt.cast_start(&physics, 1, cfg.radius, [0.0, -0.02, 0.0], [0.0, -1.0, 0.0]);
+        assert_eq!(first, third);
     }
 
     #[test]

@@ -816,7 +816,8 @@ impl Scp3114 {
         let now = ctx.now;
         if !self.strangle_cooldown.is_ready(now)
             || !self.slap_cooldown.cooldown.is_ready(now)
-            || !self.strangle_timer.is_ready(now)
+            // PB2 grants a 12-second attack window after shedding a disguise.
+            || self.strangle_timer.is_ready(now)
             || self.target.is_some()
         {
             return Ok(None);

@@ -21,17 +21,10 @@ pub(crate) struct CommandClaim {
 pub(crate) struct Commands {
     pub(crate) bytes: u32,
     pub(crate) major: u32,
-    pub(crate) query: Option<
-        unsafe extern "C" fn(isize, *const CommandRequest, *mut CommandClaim, *mut u8, u32) -> i32,
-    >,
-    pub(crate) complete:
-        Option<unsafe extern "C" fn(isize, u64, u32, *mut u8, u32, *mut u32) -> i32>,
+    pub(crate) query: Option<unsafe extern "C" fn(isize, *const CommandRequest, *mut CommandClaim, *mut u8, u32) -> i32>,
+    pub(crate) complete: Option<unsafe extern "C" fn(isize, u64, u32, *mut u8, u32, *mut u32) -> i32>,
 }
 #[repr(i32)]
-#[allow(
-    dead_code,
-    reason = "Shared managed/native ABI values; not all are constructed in Rust"
-)]
 pub(crate) enum CommandStatus {
     Ok = 0,
     Unclaimed = 1,

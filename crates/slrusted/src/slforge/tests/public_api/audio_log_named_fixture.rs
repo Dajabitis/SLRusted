@@ -301,7 +301,14 @@ impl Trace {
 #[ignore = "requires pinned PB1 AudioLog data and exact SDK2 witness"]
 fn installed_audio_log_playback_delivers_only_new_stock_playbacks() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
-    let case = FacilityPropCase::read(CASE, WITNESS, ASSEMBLY, ACTIVE, "AudioLogNamedIdleWitness");
+    let case = FacilityPropCase::read(
+        CASE,
+        WITNESS,
+        ASSEMBLY,
+        ACTIVE,
+        "AudioLogNamedIdleWitness",
+        Some("AudioLogNamedOffWitness"),
+    );
     let mut trace = Trace::new(&case);
     let (mut f, _) = Harness::with_map_options(false);
     assert!(f.runtime.greenfield.is_some());

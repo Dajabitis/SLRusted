@@ -85,4 +85,5 @@ public enum EventKind
     CustomEffectApplied = 75,
     CustomEffectRemoved = 76,
     CustomEffectTicked = 77,
+    AfterDamage = 78,
 }

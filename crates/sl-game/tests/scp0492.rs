@@ -2,6 +2,18 @@
 //! no cancel, already-consumed refusal) and the bloodlust speed. Needs the extracted data
 //! (skipped otherwise).
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::path::Path;
 use std::sync::Arc;
 
@@ -252,7 +264,10 @@ fn attack_payload(z: f32, targets: &[(i32, f32)]) -> Vec<u8> {
 
 #[test]
 fn claw_attack_triggers_then_damages() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 1.0, 0);
     f.update(1.0);
@@ -330,7 +345,10 @@ fn claw_attack_triggers_then_damages() {
 
 #[test]
 fn claw_attack_accepts_the_clients_low_precision_quaternion() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 1.0, 0);
     f.update(1.0);
@@ -391,7 +409,10 @@ fn claw_attack_accepts_the_clients_low_precision_quaternion() {
 
 #[test]
 fn claw_attack_misses_a_far_target() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 5.0, 0);
     f.update(1.0);
@@ -411,7 +432,10 @@ fn claw_attack_misses_a_far_target() {
 
 #[test]
 fn consume_heals_the_zombie_and_cannot_be_cancelled() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 1.0, 0);
     place(&mut f.session, 2, 0.0, 0);
     f.update(1.0);
@@ -468,7 +492,10 @@ fn consume_heals_the_zombie_and_cannot_be_cancelled() {
 
 #[test]
 fn consume_refuses_at_full_health() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 1.0, 0);
     place(&mut f.session, 2, 0.0, 0);
     f.update(1.0);
@@ -487,7 +514,10 @@ fn consume_refuses_at_full_health() {
 
 #[test]
 fn bloodlust_speeds_the_zombie_up_while_it_sees_a_human() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 5.0, 32768);
     // Several frames of looking: the bloodlust RPC reports true.
@@ -509,7 +539,10 @@ fn bloodlust_speeds_the_zombie_up_while_it_sees_a_human() {
 
 #[test]
 fn zombie_role_sync_carries_the_spawn_data() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // The fixture already set the zombie role; check the role pack a new client would get.
     let messages = f.messages(0.6);
     let zombie_net = f.players.get(1).unwrap().net_id;
@@ -538,7 +571,10 @@ fn zombie_role_sync_carries_the_spawn_data() {
 
 #[test]
 fn changing_the_zombies_role_cancels_the_consume() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 1.0, 0);
     place(&mut f.session, 2, 0.0, 0);
     f.update(1.0);

@@ -1,0 +1,145 @@
+using Mono.Cecil;
+
+internal static partial class OrdinaryContracts
+{
+    // Reviewed type selectors only. No fallback to a wildcard assembly scan.
+    static readonly HashSet<string> MessageTypes = new(StringComparer.Ordinal)
+    {
+        "Achievements.AchievementManager/AchievementMessage",
+        "Cassie.CassieTtsPayload",
+        "ClearPopup",
+        "CustomPlayerEffects.AntiScp207/BreakMessage",
+        "CustomPlayerEffects.GhostlyWalkThroughMessage",
+        "CustomPlayerEffects.Prismatic/BreakMessage",
+        "DeadmanSwitch/DeadMansSequenceActiveMessage",
+        "Dialogs.DialogStateMessage",
+        "DisplayKit.Messages.AddElementMessage",
+        "DisplayKit.Messages.CanvasConstructedMessage",
+        "DisplayKit.Messages.CanvasVisibilityMessage",
+        "DisplayKit.Messages.ConstructCanvasMessage",
+        "DisplayKit.Messages.DestroyCanvasMessage",
+        "DisplayKit.Messages.RemoveElementMessage",
+        "DisplayKit.Messages.UpdateCanvasMessage",
+        "DrawableLine.DrawableLineMessage",
+        "Effects.Outlines.OutlineAddMessage",
+        "Effects.Outlines.OutlineEditMessage",
+        "Effects.Outlines.OutlineRemoveMessage",
+        "Escape/EscapeMessage",
+        "Hints.HintMessage",
+        "Hitmarker/HitmarkerMessage",
+        "InventorySystem.Disarming.DisarmedPlayersListMessage",
+        "InventorySystem.Disarming.DisarmMessage",
+        "InventorySystem.Items.Autosync.AutosyncMessage",
+        "InventorySystem.Items.Firearms.Ammo.ReserveAmmoSync/ReserveAmmoMessage",
+        "InventorySystem.Items.Firearms.Attachments.AttachmentCodeSync/AttachmentCodeMessage",
+        "InventorySystem.Items.Firearms.Attachments.AttachmentCodeSync/AttachmentCodePackMessage",
+        "InventorySystem.Items.Firearms.Attachments.AttachmentsChangeRequest",
+        "InventorySystem.Items.Firearms.Attachments.AttachmentsSetupPreference",
+        "InventorySystem.Items.Firearms.BasicMessages.DamageIndicatorMessage",
+        "InventorySystem.Items.Keycards.KeycardDetailSynchronizer/DetailsSyncMsg",
+        "InventorySystem.Items.Radio.ClientRadioCommandMessage",
+        "InventorySystem.Items.Radio.RadioStatusMessage",
+        "InventorySystem.Items.ThrowableProjectiles.ThrowableNetworkHandler/ThrowableItemAudioMessage",
+        "InventorySystem.Items.ThrowableProjectiles.ThrowableNetworkHandler/ThrowableItemCancellationMessage",
+        "InventorySystem.Items.ThrowableProjectiles.ThrowableNetworkHandler/ThrowableItemRequestMessage",
+        "InventorySystem.Items.ToggleableLights.FlashlightNetworkHandler/FlashlightMessage",
+        "InventorySystem.Items.Usables.ItemCooldownMessage",
+        "InventorySystem.Items.Usables.Scp1344.Scp1344StatusMessage",
+        "InventorySystem.Items.Usables.Scp1576.Scp1576SpectatorWarningHandler/SpectatorWarningMessage",
+        "InventorySystem.Items.Usables.Scp244.Hypothermia.HumeShieldSubEffect/HumeBlockMsg",
+        "InventorySystem.Items.Usables.Scp244.Hypothermia.Hypothermia/ForcedHypothermiaMessage",
+        "InventorySystem.Items.Usables.Scp330.SelectScp330Message",
+        "InventorySystem.Items.Usables.Scp330.SyncScp330Message",
+        "InventorySystem.Items.Usables.StatusMessage",
+        "InventorySystem.Searching.SearchInvalidation",
+        "InventorySystem.Searching.SearchRequest",
+        "InventorySystem.Searching.SearchSession",
+        "LightContainmentZoneDecontamination.DecontaminationAnnouncementMessage",
+        "LightContainmentZoneDecontamination.DecontaminationElapsedMessage",
+        "MapGeneration.SeedSynchronizer/SeedMessage",
+        "Mirror.AddPlayerMessage",
+        "Mirror.ChangeOwnerMessage",
+        "Mirror.CommandMessage",
+        "Mirror.EntityStateMessage",
+        "Mirror.NetworkPingMessage",
+        "Mirror.NetworkPongMessage",
+        "Mirror.NotReadyMessage",
+        "Mirror.ObjectDestroyMessage",
+        "Mirror.ObjectHideMessage",
+        "Mirror.ObjectSpawnFinishedMessage",
+        "Mirror.ObjectSpawnStartedMessage",
+        "Mirror.ReadyMessage",
+        "Mirror.RpcMessage",
+        "Mirror.SceneMessage",
+        "Mirror.SpawnMessage",
+        "Mirror.TimeSnapshotMessage",
+        "NetworkSceneManagement.ServerSceneProgressSynchronizer/ServerSceneMessage",
+        "PlayerRoles.FirstPersonControl.NetworkMessages.FpcFallDamageMessage",
+        "PlayerRoles.FirstPersonControl.NetworkMessages.FpcFromClientMessage",
+        "PlayerRoles.FirstPersonControl.NetworkMessages.FpcJumpMessages/FpcForceJumpMessage",
+        "PlayerRoles.FirstPersonControl.NetworkMessages.FpcNoclipToggleMessage",
+        "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionMessage",
+        "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage",
+        "PlayerRoles.FirstPersonControl.NetworkMessages.FpcRotationOverrideMessage",
+        "PlayerRoles.FirstPersonControl.SyncedGravityMessages/GravityMessage",
+        "PlayerRoles.FirstPersonControl.SyncedScaleMessages/ScaleMessage",
+        "PlayerRoles.FirstPersonControl.Thirdperson.Subcontrollers.EmotionSync/EmotionSyncMessage",
+        "PlayerRoles.FirstPersonControl.Thirdperson.Subcontrollers.SubcontrollerRpcHandler/SubcontrollerRpcMessage",
+        "PlayerRoles.FirstPersonControl.Thirdperson.Subcontrollers.Wearables.WearableSyncMessage",
+        "PlayerRoles.PlayableScps.HumeShield.DynamicHumeShieldController/ShieldBreakMessage",
+        "PlayerRoles.PlayableScps.Scp049.Zombies.ZombieConfirmationBox/ScpReviveBlockMessage",
+        "PlayerRoles.PlayableScps.Scp106.Scp106PocketItemManager/WarningMessage",
+        "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer/FateChangedMessage",
+        "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer/NewConnectionSpawnMessage",
+        "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer/SimulatorSpawnMessage",
+        "PlayerRoles.Ragdolls.RagdollData",
+        "PlayerRoles.RoleAssign.ScpSpawnPreferences/SpawnPreferences",
+        "PlayerRoles.RoleSyncInfo",
+        "PlayerRoles.RoleSyncInfoPack",
+        "PlayerRoles.Spectating.OverwatchSettingsController/OverwatchSettingsInfoMessage",
+        "PlayerRoles.Spectating.SpectatableVisibilityMessages/SpectatableVisibilityMessage",
+        "PlayerRoles.Spectating.SpectatorNetworking/SpectatedNetIdSyncMessage",
+        "PlayerRoles.Subroutines.SubroutineMessage",
+        "PlayerRoles.Voice.LandlinePhones.LandlineCallManager/LandlineSyncMessage",
+        "PlayerStatsSystem.SyncedStatMessages/StatMessage",
+        "RelativePositioning.LockerWaypoint/LockerWaypointAssignMessage",
+        "RelativePositioning.RelativePosition",
+        "Respawning.InfluenceUpdateMessage",
+        "Respawning.NamingRules.UnitNameMessage",
+        "Respawning.ObjectiveCompletionMessage",
+        "Respawning.WaveUpdateMessage",
+        "RoundRestarting.RoundRestartMessage",
+        "ServerShutdown/ServerShutdownMessage",
+        "ShowPopup",
+        "Subtitles.SubtitleMessage",
+        "TeslaHitMsg",
+        "UserSettings.ServerSpecific.SSSClientResponse",
+        "UserSettings.ServerSpecific.SSSEntriesPack",
+        "UserSettings.ServerSpecific.SSSUpdateMessage",
+        "Utils.ExplosionUtils/GrenadeExplosionMessage",
+    };
+
+    static List<MessageInfo> MessageCatalog(ModuleDefinition game, ModuleDefinition mirror,
+        Func<string,int> protocolId, IReadOnlyDictionary<string,string> writers)
+    {
+        var result=new List<MessageInfo>();
+        foreach(var name in MessageTypes.Order(StringComparer.Ordinal))
+        {
+            var module=name.StartsWith("Mirror.",StringComparison.Ordinal)?mirror:game;
+            var type=Type(module,name);
+            Check(type.IsValueType && !type.HasGenericParameters &&
+                type.Interfaces.Any(i=>i.InterfaceType.FullName=="Mirror.NetworkMessage"),
+                "unqualified ordinary message "+name);
+            Check(writers.ContainsKey(name),"missing message writer "+name);
+            result.Add(new MessageInfo {
+                Name=Clr(name), Assembly=module.Assembly.Name.Name,
+                Id=unchecked((ushort)protocolId(Clr(name))),
+                Writer=writers[name],
+                Fields=type.Fields.Where(f=>!f.IsStatic).Select(f=>new FieldInfo(f.Name,Clr(f.FieldType.FullName))).ToList()
+            });
+        }
+        Check(result.Select(m=>m.Id).Distinct().Count()==result.Count,"message ID collision");
+        Check(Messages.All(MessageTypes.Contains),"missing qualified message");
+        return result;
+    }
+}

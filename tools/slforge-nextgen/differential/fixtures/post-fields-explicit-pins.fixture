@@ -1,0 +1,61 @@
+# F22 - Explicit revision and round pins are honoured and the post snapshot carries the new revision.
+[scenario]
+id = post-fields-explicit-pins
+description = Explicit expectedRevision and expectedRoundEpoch match; post snapshot reports revision 4.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-post-pins
+attacker = 1
+victim = 7
+generation = 2
+amount = 20
+damageType = generic
+expectedRevision = 3
+expectedRoundEpoch = 5
+
+[handlers]
+1 = after | alpha | 1 | 100 | capture | capture
+
+[expected]
+status = Applied
+isSuccess = true
+damageId = dmg-fixture-post-pins
+damageType = generic
+originalAmount = 20
+appliedAmount = 20
+killed = false
+committed = true
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 4
+roundEpoch = 5
+postDispatchTruncated = false
+after.1 = after|alpha|1|100|1|capture|Completed
+world.exists = true
+world.health = 80
+world.revision = 4
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 2
+world.applyCalls = 1
+world.committedCount = 1
+post.count = 1
+post.damageId = dmg-fixture-post-pins
+post.victim = 7
+post.attacker = 1
+post.originalAmount = 20
+post.appliedAmount = 20
+post.damageType = generic
+post.victimRevision = 4
+post.killed = false

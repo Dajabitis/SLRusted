@@ -10,6 +10,7 @@ are what a freshly instantiated object holds before server code changes them.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 from mapgen import _mul, _trs
@@ -110,6 +111,15 @@ def _alarm_trigger_settings(ex, go):
         return {}
     return {marker: True for script, marker in ALARM_TRIGGERS.items()
             if scripts.count(script) == 1}
+
+
+def _open_on_prying(tree, script: str, path: str) -> bool:
+    if script == "Interactables.Interobjects.PryableDoor" and "_openOnPrying" not in tree:
+        print(
+            f"warning: {script} at {path!r} lacks _openOnPrying; retaining false default",
+            file=sys.stderr,
+        )
+    return bool(tree.get("_openOnPrying", False))
 
 
 def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
@@ -308,7 +318,7 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                         # PryableDoor: SCP-096's gate pry checks these serialized fields.
                         "pry_block_mask": tree.get("_blockPryingMask", 0),
                         "pry_anim_duration": tree.get("_pryAnimDuration", 0.0),
-                        "open_on_prying": bool(tree.get("_openOnPrying", False)),
+                        "open_on_prying": _open_on_prying(tree, script, path),
                         "prevented_roles": [int(v) for v in (tree.get("_preventedRoles") or [])],
                         "pry_positions": len(tree.get("PryPositions") or []),
                     }
@@ -359,7 +369,9 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                         for p in phases or []
                     ]
                 if script == SCRIPT_EFFECTS:
-                    entry["effects"] = _effects(ex, ex.pptr(reader, tree["effectsGameObject"]).read())
+                    effects_root = ex.pptr(reader, tree["effectsGameObject"]).read()
+                    entry["effects"] = (ex.player_effects(effects_root) if hasattr(ex, "player_effects")
+                                        else _effects(ex, effects_root))
             result.append(entry)
         transform = _transform(go)
         if transform is None:
@@ -629,3 +641,991 @@ def extract_identities(ex, scene_file: str, prefab_files: list[str], schema_path
         "prefabs": sorted(prefabs.values(), key=lambda x: x["asset_id"]),
         "nested": [nested[k] for k in sorted(nested)],
     }
+
+
+# Explicit local-only content cohort. This does not describe runtime behaviours.
+LOCAL_DOORS = {
+    "Interactables.Interobjects.BasicDoor",
+    "Interactables.Interobjects.BasicNonInteractableDoor",
+    "Interactables.Interobjects.BreakableDoor",
+    "Interactables.Interobjects.CheckpointDoor",
+    "Interactables.Interobjects.DiagonalCargoElevatorDoor",
+    "Interactables.Interobjects.ElevatorDoor",
+    "Interactables.Interobjects.PryableDoor",
+    "Interactables.Interobjects.Timed173PryableDoor",
+}
+LOCAL_ELEVATORS = {
+    "Interactables.Interobjects.DiagonalCargoElevatorDoor",
+    "Interactables.Interobjects.ElevatorDoor",
+}
+LOCAL_NTF = "PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.NtfHelicopter."
+LOCAL_SPAWNER = LOCAL_NTF + "HelicopterSequenceSpawner"
+LOCAL_ANIMATOR = LOCAL_NTF + "HelicopterSequenceAnimator"
+LOCAL_AIRLOCK = "Interactables.Interobjects.AirlockController"
+LOCAL_LIGHT = "RoomLightController"
+LOCAL_GAMEPLAY = LOCAL_DOORS | {
+    "BlastDoor", LOCAL_AIRLOCK, LOCAL_LIGHT, LOCAL_SPAWNER, LOCAL_ANIMATOR,
+}
+
+
+LOCAL_DRIVER_PREFIX = "Interactables.Interobjects.DoorUtils."
+LOCAL_CHECKPOINT = "Interactables.Interobjects.CheckpointDoor"
+
+
+def _local_component_source(reader):
+    return f"{reader.assets_file.name}:{reader.path_id}"
+
+
+def _local_door_motion(ex, reader, script, go, tree, chambers):
+    from door_anim import door_animation
+    from integrity_report import finite_vector
+    import math
+
+    driver_ref = tree.get("_mainDriver") or {}
+    animator_ref = tree.get("MainAnimator") or {}
+    if script == LOCAL_CHECKPOINT:
+        if (driver_ref.get("m_PathID") or animator_ref.get("m_PathID")
+                or any(c.component.deref().type.name == "Animator" for c in go.m_Component)):
+            return {}, ["composite_driver"]
+        children = tree.get("<SubDoors>k__BackingField")
+        sequence = tree.get("<SequenceCtrl>k__BackingField")
+        if not children or not isinstance(sequence, dict):
+            return {}, ["composite_subdoors_or_sequence"]
+        timings = ("<OpenLoopTime>k__BackingField", "<WarningTime>k__BackingField")
+        if any(type(sequence.get(name)) not in (int, float)
+               or not math.isfinite(sequence[name]) or sequence[name] < 0 for name in timings):
+            return {}, ["composite_sequence_timing"]
+        subdoors = []
+        for ref in children:
+            if not isinstance(ref, dict) or not ref.get("m_PathID"):
+                return {}, ["composite_subdoor_ref"]
+            child = ex.pptr(reader, ref).deref()
+            child_go = ex.game_object(child)
+            if child_go is None:
+                return {}, ["composite_subdoor_object"]
+            subdoors.append({"component_source": _local_component_source(child),
+                             "path": _path_from_root(child_go)[1]})
+        return {"animation_source": "composite", "subdoors": subdoors,
+                "open_loop_time": sequence[timings[0]], "warning_time": sequence[timings[1]]}, []
+
+    if driver_ref.get("m_PathID"):
+        driver = ex.pptr(reader, driver_ref).deref()
+        driver_script = ex.script_name(driver)
+        source = _local_component_source(driver)
+        if driver_script == LOCAL_DRIVER_PREFIX + "DelegatedDoorDriver" and script in LOCAL_ELEVATORS:
+            if animator_ref.get("m_PathID"):
+                return {}, ["delegated_animator_conflict"]
+            group = tree.get("_group")
+            chamber = chambers.get(group) if type(group) is int else None
+            if chamber is None:
+                return {"animation_source": "delegated_elevator", "driver_source": source}, ["elevator_chamber"]
+            gate = chamber.get("gate_b_animation")
+            mode = "gate_b_animation" if gate else "door_panels"
+            panels = chamber.get("door_panels")
+            valid_motion = (isinstance(gate, dict) and bool(gate.get("states")) and bool(gate.get("transforms"))
+                            if gate else isinstance(panels, list) and bool(panels)
+                            and all(isinstance(panel.get("path"), str) and panel["path"]
+                                    and finite_vector(panel.get("delta"), 3) for panel in panels))
+            asset_id = chamber.get("asset_id")
+            if not valid_motion or type(asset_id) is not int or asset_id <= 0:
+                return {"animation_source": "delegated_elevator", "driver_source": source}, ["elevator_chamber_motion"]
+            return {"animation_source": "delegated_elevator", "driver_source": source,
+                    "chamber_asset_id": chamber["asset_id"], "chamber_motion": mode}, []
+        if driver_script == LOCAL_DRIVER_PREFIX + "RollerDoorDriver":
+            return {"animation_source": "roller", "driver_source": source}, ["roller_motion_solver"]
+        if driver_script != LOCAL_DRIVER_PREFIX + "AnimatorDoorDriver":
+            return {}, ["animation_driver"]
+    elif not animator_ref.get("m_PathID"):
+        return {}, ["animation_driver"]
+    animation = door_animation(ex, reader, tree, go)
+    if animation is None:
+        return {}, ["animation"]
+    return {"animation_source": "animator", "animation": animation}, []
+
+
+def _local_settings(ex, reader, script, go, chambers):
+    from door_anim import blast_door_animation
+    from integrity_report import finite_vector
+
+    tree = ex.typetree(reader, script)
+    if tree is None:
+        return {}, ["typetree"]
+    settings = {}
+    missing = []
+
+    def store(name, value):
+        if value is None:
+            missing.append(name)
+        else:
+            settings[name] = value
+
+    if script in LOCAL_DOORS:
+        motion, gaps = _local_door_motion(ex, reader, script, go, tree, chambers)
+        settings.update(motion)
+        missing.extend(gaps)
+        if script in LOCAL_ELEVATORS:
+            for name in ("_group", "_targetPosition", "_topPosition", "_bottomPosition"):
+                value = tree.get(name)
+                if name == "_group":
+                    value = value if type(value) is int else None
+                else:
+                    value = [value.get(axis) for axis in "xyz"] if isinstance(value, dict) else None
+                    if not finite_vector(value, 3):
+                        value = None
+                store(name, value)
+    elif script == "BlastDoor":
+        store("animation", blast_door_animation(ex, reader, go, go))
+    elif script == LOCAL_LIGHT:
+        key = "<PreventBlackouts>k__BackingField"
+        value = tree.get(key)
+        if value is not None and (type(value) not in (bool, int) or value not in (0, 1)):
+            raise ValueError(f"invalid room light flag: {value!r}")
+        store(key, None if value is None else bool(value))
+    elif script == LOCAL_AIRLOCK:
+        for name in ("_lockdownDuration", "_lockdownCooldown"):
+            store(name, tree.get(name))
+    elif script == LOCAL_SPAWNER:
+        store("deployment", _ntf_deployment(ex, reader, tree, go))
+    elif script == LOCAL_ANIMATOR:
+        curve = tree.get("_arrivalAnimation", {}).get("<ProgressCurve>k__BackingField", {}).get("m_Curve", [])
+        store("arrival_duration", curve[-1]["time"] if curve else None)
+        store("_serverAutoReturnTime", tree.get("_serverAutoReturnTime"))
+    return settings, missing
+
+
+def _local_sources(mapgen):
+    import re
+    sources = {}
+    for room_key, room in sorted(mapgen["rooms"].items()):
+        for entry in room["identities"]:
+            source = entry["source_key"]
+            if not re.fullmatch(r"sharedassets[0-9]+\.assets:-?[0-9]+", source):
+                raise ValueError(f"invalid room-local source key: {source}")
+            if source in sources:
+                raise ValueError(f"duplicate room-local source: {source}")
+            if not entry["path"].startswith(room["prefab"] + "/") and entry["path"] != room["prefab"]:
+                raise ValueError(f"room-local path outside owner: {source}")
+            sources[source] = (room_key, room["prefab"], entry)
+    if not sources:
+        raise ValueError("no room-local sources")
+    return sources
+
+
+def _local_composite_gaps(nested):
+    known = {}
+    for row in nested:
+        for component in row["components"]:
+            key = (row["room_key"], row["path"], component["component_source"])
+            if key in known:
+                raise ValueError(f"duplicate local component source: {key}")
+            known[key] = component["settings"]
+    gaps = []
+    for row in nested:
+        for component in row["components"]:
+            settings = component["settings"]
+            if settings.get("animation_source") != "composite":
+                continue
+            seen = set()
+            for child in settings["subdoors"]:
+                key = (row["room_key"], child["path"], child["component_source"])
+                if key in seen or not known.get(key, {}).get("animation"):
+                    gaps.append({"source_key": row["source_key"], "script": component["script"],
+                                 "field": "composite_subdoor_animation", "subdoor": child})
+                seen.add(key)
+    return gaps
+
+
+LOCAL_SUPPLEMENT = {
+    "breakable_glass": ("Breakable.?Glass", "MapGeneration.Spawnables.BreakableGlass"),
+    "landline": ("Landline Phone", "PlayerRoles.Voice.LandlinePhones.LandlinePhone"),
+    "workstation": ("Work Station", "InventorySystem.Items.Firearms.Attachments.WorkstationController"),
+    "audio_log": ("Audio Log", "MapGeneration.Spawnables.AudioLog"),
+}
+
+
+LOCAL_NEXT_SUPPLEMENT = {
+    "tesla": ("^Tesla Gate Rework$", "TeslaGate"),
+    "scp914": ("^SCP-914 Controller$", "Scp914.Scp914Controller"),
+    "scp330": ("^SCP-330$", "Interactables.Interobjects.Scp330Interobject"),
+}
+LOCAL_ALL_SUPPLEMENT = {**LOCAL_SUPPLEMENT, **LOCAL_NEXT_SUPPLEMENT}
+LOCAL_RESIDUAL_SCRIPTS = LOCAL_GAMEPLAY | {script for _, script in LOCAL_ALL_SUPPLEMENT.values()} | {"Snowpile"}
+
+
+def local_supplement_cohort(previous, expected_digest, accepted=None):
+    import hashlib
+    import re
+    coverage = previous["coverage"]
+    excluded = previous["excluded"]
+    if (previous.get("complete_runtime") is not False or len(excluded) != coverage["excluded"]
+            or coverage["selected"] + coverage["excluded"] != coverage["room_identity_sources"]):
+        raise ValueError("invalid prior local projection coverage")
+    selected = []
+    seen = set()
+    covered = set()
+    categories = LOCAL_SUPPLEMENT
+    if accepted is not None:
+        categories = LOCAL_NEXT_SUPPLEMENT
+        accepted_coverage = accepted["coverage"]
+        if (accepted.get("complete_runtime") is not False
+                or accepted_coverage["room_identity_sources"] != coverage["room_identity_sources"]
+                or accepted_coverage["selected"] != len(accepted["nested"])
+                or accepted_coverage["eligible"] != accepted_coverage["selected"]
+                or accepted_coverage["excluded"] or accepted["excluded"]
+                or accepted["missing_fields"] or accepted["typetree_failures"]):
+            raise ValueError("invalid accepted supplement coverage")
+        prior_rows = {row["source_key"]: row for row in excluded}
+        for row in accepted["nested"]:
+            source = row["source_key"]
+            prior = prior_rows.get(source)
+            if (source in covered or prior is None
+                    or any(prior[key] != row[key] for key in ("room_key", "path"))):
+                raise ValueError(f"accepted supplement source/owner mismatch: {source}")
+            covered.add(source)
+    for row in excluded:
+        source = row["source_key"]
+        if source in seen:
+            raise ValueError(f"duplicate prior excluded source: {source}")
+        seen.add(source)
+        if source in covered:
+            continue
+        name = row["path"].rsplit("/", 1)[-1]
+        for category, (pattern, _) in categories.items():
+            if re.search(pattern, name, re.IGNORECASE):
+                selected.append({"category": category, "source_key": source,
+                                 "room_key": row["room_key"], "path": row["path"]})
+                break
+    selected.sort(key=lambda row: row["source_key"])
+    digest = hashlib.sha256(json.dumps(selected, sort_keys=True, separators=(",", ":"),
+                                       ensure_ascii=True).encode("utf-8")).hexdigest()
+    if not selected or digest != expected_digest.lower():
+        raise ValueError(f"ordinary supplement cohort digest mismatch: {digest}")
+    return selected
+
+
+def _local_supplement_settings(ex, reader, script, go):
+    import math
+    from items import _curve
+    from facility import relative_transform
+    from integrity_report import finite_vector
+
+    if script == LOCAL_NEXT_SUPPLEMENT["scp330"][1]:
+        # Bowl geometry comes from the already pinned exact collider source join.
+        return {}, []
+    tree = ex.typetree(reader, script)
+    if tree is None:
+        return {}, ["typetree"]
+    settings, missing = {}, []
+
+    def number(name, raw):
+        value = tree.get(raw)
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            missing.append(name)
+        else:
+            settings[name] = value
+
+    if script == LOCAL_SUPPLEMENT["breakable_glass"][1]:
+        number("Health", "<Health>k__BackingField")
+        value = tree.get("_preventScpDamage")
+        if type(value) not in (bool, int) or value not in (0, 1):
+            missing.append("_preventScpDamage")
+        else:
+            settings["_preventScpDamage"] = bool(value)
+    elif script == LOCAL_SUPPLEMENT["landline"][1]:
+        for name, raw in (
+            ("max_ringing_time_before_busy", "_maxRingingTimeBeforeBusy"),
+            ("on_disconnect_cooldown", "_onDisconnectCooldown"),
+            ("audible_range", "_audibleRange"),
+            ("auto_hangup_without_usage_time", "_autoHangupWithoutUsageTime"),
+        ):
+            number(name, raw)
+        name = "transmitter_volume_over_distance"
+        try:
+            curve = _curve(tree.get("_transmitterVolumeOverDistance"))
+        except KeyError:
+            curve = None
+        def valid_key(key):
+            return (all(type(key[field]) in (int, float) and math.isfinite(key[field])
+                        for field in ("time", "value", "inWeight", "outWeight"))
+                    and all((type(key[field]) in (int, float) and math.isfinite(key[field]))
+                            or key[field] in ("Infinity", "-Infinity")
+                            for field in ("inSlope", "outSlope"))
+                    and type(key["weightedMode"]) is int and key["weightedMode"] in range(4))
+
+        if not curve or not curve["keys"] or not all(valid_key(key) for key in curve["keys"]):
+            missing.append(name)
+        else:
+            settings[name] = curve
+    elif script == LOCAL_SUPPLEMENT["workstation"][1]:
+        ref = tree.get("ActivateCollider")
+        if not isinstance(ref, dict) or not ref.get("m_PathID"):
+            missing.append("activate_collider")
+        else:
+            target = ex.pptr(reader, ref).deref()
+            target_go = (ex.game_object(target) if target.type.name == "MonoBehaviour"
+                         and ex.script_name(target) == SCRIPT_COLLIDER else None)
+            if target_go is None:
+                missing.append("activate_collider")
+            else:
+                pose = relative_transform(ex, reader, ref, go)
+                if (pose is None or not finite_vector(pose.get("local_position"), 3)
+                        or not finite_vector(pose.get("local_rotation"), 4)):
+                    missing.append("activate_collider")
+                else:
+                    settings["activate_collider"] = {
+                        "component_source": _local_component_source(target),
+                        "path": _path_from_root(target_go)[1], **pose,
+                    }
+    elif script == LOCAL_SUPPLEMENT["audio_log"][1]:
+        number("_clipSkipSeconds", "_clipSkipSeconds")
+        number("_audioDuration", "_audioDuration")
+    elif script == "Snowpile":
+        uses = tree.get("_remainingUses")
+        if type(uses) is not int or uses < 0:
+            missing.append("_remainingUses")
+        else:
+            settings["_remainingUses"] = uses
+        regenerate = tree.get("_regenerate")
+        if type(regenerate) not in (bool, int) or regenerate not in (0, 1):
+            missing.append("_regenerate")
+        else:
+            settings["_regenerate"] = bool(regenerate)
+        number("_regenerationDuration", "_regenerationDuration")
+    elif script in {LOCAL_NEXT_SUPPLEMENT["tesla"][1], LOCAL_NEXT_SUPPLEMENT["scp914"][1]}:
+        is_tesla = script == LOCAL_NEXT_SUPPLEMENT["tesla"][1]
+        numbers = (("sizeOfTrigger", "distanceToIdle", "windupTime", "cooldownTime", "InactiveTime")
+                   if is_tesla else ("KnobChangeCooldown", "TotalSequenceTime", "DoorCloseTime",
+                                     "ItemUpgradeTime", "DoorOpenTime"))
+        for name in numbers:
+            number(name, name)
+        name = "sizeOfKiller" if is_tesla else "ChamberSize"
+        value = tree.get(name)
+        vector = [value.get(axis) for axis in "xyz"] if isinstance(value, dict) else None
+        if not finite_vector(vector, 3) or any(v < 0 for v in vector):
+            missing.append(name)
+        else:
+            settings[name] = vector
+        if not is_tesla:
+            room_root = _path_from_root(go)[0]
+            for name in ("IntakeChamber", "OutputChamber"):
+                ref = tree.get(f"<{name}>k__BackingField")
+                if not isinstance(ref, dict) or not ref.get("m_PathID"):
+                    missing.append(name)
+                    continue
+                target = ex.pptr(reader, ref).deref()
+                if target.type.name not in ("Transform", "RectTransform"):
+                    missing.append(name)
+                    continue
+                target_go = target.read().m_GameObject.read()
+                root, path = _path_from_root(target_go)
+                pose = relative_transform(ex, reader, ref, go)
+                if (root != room_root or pose is None or not finite_vector(pose.get("local_position"), 3)
+                        or not finite_vector(pose.get("local_rotation"), 4)):
+                    missing.append(name)
+                else:
+                    settings[name] = {"transform_source": _local_component_source(target), "path": path, **pose}
+            doors = tree.get("Doors")
+            if not isinstance(doors, list) or not doors:
+                missing.append("Doors")
+            else:
+                refs = []
+                for ref in doors:
+                    if not isinstance(ref, dict) or not ref.get("m_PathID"):
+                        missing.append("Doors.ref")
+                        continue
+                    target = ex.pptr(reader, ref).deref()
+                    target_go = (ex.game_object(target) if target.type.name == "MonoBehaviour"
+                                 and ex.script_name(target) in LOCAL_DOORS else None)
+                    if target_go is None or _path_from_root(target_go)[0] != room_root:
+                        missing.append("Doors.owner")
+                        continue
+                    refs.append({"component_source": _local_component_source(target),
+                                 "path": _path_from_root(target_go)[1]})
+                settings["Doors"] = refs
+    return settings, missing
+
+
+def local_residual_cohort(previous, accepted, accepted_next, expected_digest):
+    import hashlib
+    coverage = previous["coverage"]
+    prior = {row["source_key"]: row for row in previous["excluded"]}
+    if (previous.get("complete_runtime") is not False or len(prior) != len(previous["excluded"])
+            or len(prior) != coverage["excluded"]
+            or coverage["selected"] + coverage["excluded"] != coverage["room_identity_sources"]):
+        raise ValueError("invalid prior residual coverage")
+    covered = set()
+    for supplement in (accepted, accepted_next):
+        counts = supplement["coverage"]
+        if (supplement.get("complete_runtime") is not False
+                or counts["room_identity_sources"] != coverage["room_identity_sources"]
+                or counts["selected"] != len(supplement["nested"]) or counts["eligible"] != counts["selected"]
+                or counts["excluded"] or supplement["excluded"]
+                or supplement["missing_fields"] or supplement["typetree_failures"]):
+            raise ValueError("invalid accepted residual coverage")
+        for row in supplement["nested"]:
+            source = row["source_key"]
+            if (source in covered or source not in prior
+                    or any(prior[source][key] != row[key] for key in ("room_key", "path"))):
+                raise ValueError(f"accepted residual source/owner mismatch: {source}")
+            covered.add(source)
+    rows = sorted((row for source, row in prior.items() if source not in covered),
+                  key=lambda row: row["source_key"])
+    digest = hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":"),
+                                       ensure_ascii=True).encode("utf-8")).hexdigest()
+    if not rows or digest != expected_digest.lower():
+        raise ValueError(f"residual cohort digest mismatch: {digest}")
+    return rows
+
+
+def extract_local_gameplay(ex, mapgen, colliders, elevators, supplement=None, residual=None):
+    """Project known room-local objects only; never produce a runtime template bundle."""
+    from integrity_report import audit
+    sources = _local_sources(mapgen)
+    if supplement is not None and residual is not None:
+        raise ValueError("cannot combine supplement and residual cohorts")
+    cohort = None
+    rows = supplement if residual is None else residual
+    if rows is not None:
+        cohort = {row["source_key"]: row for row in rows}
+        if len(cohort) != len(rows):
+            raise ValueError("duplicate supplement source")
+        for source, row in cohort.items():
+            if source not in sources or (supplement is not None and row["category"] not in LOCAL_ALL_SUPPLEMENT):
+                raise ValueError(f"unknown supplement source: {source}")
+            room_key, _, entry = sources[source]
+            if room_key != row["room_key"] or entry["path"] != row["path"]:
+                raise ValueError(f"supplement owner/path mismatch: {source}")
+    eligible = sources if cohort is None else {key: sources[key] for key in cohort}
+    reused = []
+    if residual is not None:
+        lockers = {}
+        for room_key, room in mapgen["rooms"].items():
+            for index, locker in enumerate(room["lockers"]):
+                key = (room_key, locker["path"])
+                if key in lockers:
+                    raise ValueError(f"duplicate embedded locker owner/path: {key}")
+                lockers[key] = index
+        eligible = dict(eligible)
+        for source, (room_key, _, entry) in sorted(eligible.items()):
+            key = (room_key, entry["path"])
+            if key in lockers:
+                reused.append({"source_key": source, "room_key": room_key, "path": entry["path"],
+                               "mapgen_locker_index": lockers[key]})
+        for row in reused:
+            del eligible[row["source_key"]]
+    chambers = {}
+    for row in elevators["custom"]:
+        group = row["group"]
+        if type(group) is not int or group in chambers:
+            raise ValueError(f"invalid or duplicate local elevator group: {group}")
+        chambers[group] = row["chamber"]
+    files = sorted({source.rsplit(":", 1)[0] for source in eligible})
+    asset_files = {}
+    for file in ex.load(*files).files.values() if files else ():
+        if file.name not in files:
+            continue
+        if file.name in asset_files:
+            raise ValueError(f"duplicate loaded asset file: {file.name}")
+        asset_files[file.name] = file
+    if set(asset_files) != set(files):
+        raise ValueError("loaded room-local asset cohort differs from requested files")
+
+    nested, excluded, field_gaps = [], [], []
+    selected = set()
+    for source, (room_key, root, entry) in sorted(eligible.items()):
+        file, path_id = source.rsplit(":", 1)
+        reader = asset_files[file].objects.get(int(path_id))
+        if reader is None or reader.type.name != "MonoBehaviour" or ex.script_name(reader) != SCRIPT_IDENTITY:
+            raise ValueError(f"missing exact room-local identity: {source}")
+        go = ex.game_object(reader)
+        if go is None or _path_from_root(go) != (root, entry["path"]) or go.m_Name != entry["object"]:
+            raise ValueError(f"room-local owner/path mismatch: {source}")
+        components = []
+        expected_script = None if supplement is None else LOCAL_ALL_SUPPLEMENT[cohort[source]["category"]][1]
+        candidates = []
+        for comp in go.m_Component:
+            candidate = comp.component.deref()
+            if candidate.type.name != "MonoBehaviour":
+                continue
+            script = ex.script_name(candidate)
+            allowed = (script in LOCAL_RESIDUAL_SCRIPTS if residual is not None else
+                       script in LOCAL_GAMEPLAY if expected_script is None else script == expected_script)
+            if allowed:
+                candidates.append((candidate, script))
+        if residual is not None and len({script for _, script in candidates}) != len(candidates):
+            excluded.append({"source_key": source, "room_key": room_key, "path": entry["path"],
+                             "reason": "duplicate reviewed direct class"})
+            continue
+        for candidate, script in candidates:
+            if residual is not None:
+                if script in LOCAL_GAMEPLAY:
+                    settings, missing = _local_settings(ex, candidate, script, go, chambers)
+                else:
+                    settings, missing = _local_supplement_settings(ex, candidate, script, go)
+            elif expected_script is None:
+                settings, missing = _local_settings(ex, candidate, script, go, chambers)
+            else:
+                if components:
+                    raise ValueError(f"ambiguous direct supplement component: {source}")
+                settings, missing = _local_supplement_settings(ex, candidate, script, go)
+            components.append({"script": script, "component_source": _local_component_source(candidate),
+                               "settings": settings})
+            field_gaps.extend({"source_key": source, "script": script, "field": name} for name in missing)
+        if not components:
+            exclusion = {"source_key": source, "room_key": room_key, "path": entry["path"]}
+            if expected_script is not None:
+                exclusion.update(category=cohort[source]["category"], reason="direct class absent")
+            elif residual is not None:
+                exclusion["reason"] = "no reviewed direct ordinary component"
+            excluded.append(exclusion)
+            continue
+        tree = ex.typetree(reader, SCRIPT_IDENTITY)
+        if tree is None or "_assetId" not in tree:
+            raise ValueError(f"missing local asset identity: {source}")
+        selected.add(source)
+        nested.append({
+            **{name: entry[name] for name in ("source_key", "path", "object", "local_position",
+                                              "local_rotation", "local_scale", "active", "active_self")},
+            "root": root, "room_key": room_key, "asset_id": tree["_assetId"], "components": components,
+        })
+
+    if not selected and cohort is None:
+        raise ValueError("no selected ordinary local objects")
+    field_gaps.extend(_local_composite_gaps(nested))
+    for row in nested:
+        for component in row["components"]:
+            if component["script"] != LOCAL_NEXT_SUPPLEMENT["scp330"][1]:
+                continue
+            bowl = []
+            for index, shape in enumerate(colliders["prefabs"][f"room:{row['room_key']}"]):
+                if shape.get("identity_source") == row["source_key"] and shape.get("identity") == row["path"]:
+                    bowl.append({"collider_index": index, "path": shape["path"], "shape": shape["shape"]})
+            if bowl:
+                component["settings"]["bowl_colliders"] = bowl
+            else:
+                field_gaps.append({"source_key": row["source_key"], "script": component["script"],
+                                   "field": "bowl_colliders"})
+    room_projection = {"rooms": {
+        key: {**room, "identities": [row for row in room["identities"] if row["source_key"] in selected]}
+        for key, room in mapgen["rooms"].items()
+    }}
+    projected_colliders = {"prefabs": {}}
+    collider_count = selected_collider_count = 0
+    for key in mapgen["rooms"]:
+        owner = f"room:{key}"
+        if owner not in colliders["prefabs"]:
+            raise ValueError(f"missing room collider cohort: {key}")
+        rows = colliders["prefabs"][owner]
+        collider_count += len(rows)
+        chosen = [row for row in rows if row.get("identity_source") in selected]
+        for row in chosen:
+            source = row["identity_source"]
+            expected_room, _, entry = sources[source]
+            if key != expected_room or row.get("identity") != entry["path"]:
+                raise ValueError(f"exact collider owner/source mismatch: {source}")
+        selected_collider_count += len(chosen)
+        projected_colliders["prefabs"][owner] = chosen
+    report = audit(room_projection, {"nested": nested}, projected_colliders)
+    counts = report["counts"]
+    if (counts["resolved"] != len(selected)
+            or counts["resolved_collider_sources"] != selected_collider_count
+            or counts["invalid_transforms"] or counts["duplicate_identity_keys"]
+            or counts["unmapped_collider_sources"] or counts["missing"] or counts["ambiguous"]):
+        raise ValueError("local identity/collider projection audit failed")
+    coverage = {"room_identity_sources": len(sources), "selected": len(selected),
+                "excluded": len(excluded), "room_colliders": collider_count,
+                "selected_collider_sources": selected_collider_count}
+    if cohort is not None:
+        coverage.update(eligible=len(cohort), outside_scope=len(sources) - len(cohort))
+    if residual is not None:
+        coverage.update(examined=len(eligible), reused=len(reused))
+    result = {
+        "complete_runtime": False,
+        "scope": ("direct authored room-local gameplay components only" if cohort is None
+                  else "exact residual ordinary direct-header selection" if residual is not None
+                  else "explicit ordinary supplement cohort only"),
+        "coverage": coverage,
+        "nested": nested, "excluded": excluded, "missing_fields": field_gaps,
+        "integrity": report, "typetree_failures": dict(ex.failures),
+    }
+    if residual is not None:
+        result["reused_mapgen_lockers"] = reused
+    return result
+
+
+LOCAL_NATIVE_STRUCTURE = {"Transform", "RectTransform", "MeshFilter", "CanvasRenderer", "Rigidbody"}
+LOCAL_NATIVE_PRESENTATION = {
+    "MeshRenderer", "SkinnedMeshRenderer", "LODGroup", "Animator", "Animation", "Light",
+    "ParticleSystem", "ParticleSystemRenderer", "Canvas", "SpriteRenderer", "AudioSource",
+}
+LOCAL_NATIVE_COLLIDER = {
+    "BoxCollider", "MeshCollider", "SphereCollider", "CapsuleCollider", "TerrainCollider",
+    "WheelCollider", "CharacterController",
+}
+LOCAL_NATIVE_ENABLED = LOCAL_NATIVE_COLLIDER | {
+    "MeshRenderer", "SkinnedMeshRenderer", "Animator", "Animation", "Light",
+    "ParticleSystemRenderer", "Canvas", "SpriteRenderer", "AudioSource",
+}
+LOCAL_CLASSIFIER_CONTAINERS = {
+    "MapGeneration.RoomIdentifier", "MapGeneration.Rooms.MultiLevelRoomIdentifier",
+    "MapGeneration.SpawnableRoom", "MapGeneration.Distributors.Locker",
+    "MapGeneration.Distributors.PedestalScpLocker", "MapGeneration.Distributors.ExperimentalWeaponLocker",
+    "InventorySystem.Items.MicroHID.MicroHIDPedestal",
+}
+LOCAL_CLASSIFIER_GAMEPLAY = LOCAL_RESIDUAL_SCRIPTS | {
+    ALARM_COMPONENT, ALARM_SYNC, *ALARM_TRIGGERS,
+    "Hazards.BarbedWireHazard", "MapGeneration.Distributors.EmergencyGenerator",
+}
+
+
+def local_classifier_cohort(residual, expected_digest):
+    import hashlib
+
+    coverage = residual["coverage"]
+    rows = sorted(residual["excluded"], key=lambda row: row["source_key"])
+    if (residual.get("complete_runtime") is not False or len(rows) != coverage["excluded"]
+            or coverage["selected"] + coverage["excluded"] != coverage["examined"]
+            or coverage["examined"] + coverage["reused"] != coverage["eligible"]
+            or coverage["eligible"] + coverage["outside_scope"] != coverage["room_identity_sources"]):
+        raise ValueError("invalid classifier residual coverage")
+    all_sources = [row["source_key"] for row in rows + residual["nested"] + residual["reused_mapgen_lockers"]]
+    if len(all_sources) != coverage["eligible"] or len(set(all_sources)) != len(all_sources):
+        raise ValueError("duplicate or incomplete classifier source cohort")
+    if any(row["reason"] != "no reviewed direct ordinary component" for row in rows):
+        raise ValueError("classifier expects only prior unreviewed direct objects")
+    digest = hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":"),
+                                       ensure_ascii=True).encode("utf-8")).hexdigest()
+    if not rows or digest != expected_digest.lower():
+        raise ValueError(f"classifier source digest mismatch: {digest}")
+    return rows
+
+
+def classify_local_headers(native, gameplay, containers, unknown, missing_flags, collider_count):
+    """Classify direct evidence only; never infer descendant or stock template dispensability."""
+    if unknown or missing_flags or len(set(gameplay)) != len(gameplay) or len(set(containers)) != len(containers):
+        return "genuinely_unknown", "unreviewed or incomplete direct evidence"
+    if gameplay:
+        return "requires_ordinary_exporter_support", "reviewed direct ordinary game class"
+    if containers:
+        return "requires_ordinary_exporter_support", "container header without independently verified typed owner join"
+    if collider_count:
+        return "container_auxiliary", "exact existing associated collider geometry"
+    if any(name in LOCAL_NATIVE_COLLIDER or name == "Rigidbody" for name in native):
+        return "genuinely_unknown", "direct physical component without exact exported collider association"
+    if any(name in LOCAL_NATIVE_PRESENTATION for name in native):
+        return "decorative", "reviewed direct presentation headers only"
+    return "no_standalone_game_logic", "only reviewed direct structural headers"
+
+
+def _classifier_prior(mapgen, colliders, identities):
+    from collections import defaultdict
+
+    by_path = defaultdict(list)
+    for room_key, room in mapgen["rooms"].items():
+        for row in room["identities"]:
+            by_path[(room["prefab"], row["path"])].append((room_key, row))
+    templates = defaultdict(list)
+    known = LOCAL_CLASSIFIER_GAMEPLAY | LOCAL_CLASSIFIER_CONTAINERS
+    for template in identities["nested"]:
+        templates[(template["root"], template["path"])].append({
+            "source_key": template.get("source_key"),
+            "known_ordinary_template_classes": sorted({b["script"] for b in template.get("behaviours", [])
+                                                       if b.get("script") in known}),
+        })
+
+    def lookup(root, path, source):
+        matches = by_path.get((root, path), [])
+        older_templates = templates.get((root, path), [])
+        result = {"native_direct_headers": "unavailable from historical saved fixture"}
+        if len(matches) != 1 or len(older_templates) != 1:
+            result["semantic_match"] = "ambiguous" if len(matches) > 1 or len(older_templates) > 1 else "missing"
+            return result
+        room_key, row = matches[0]
+        prior_source = row.get("source_key")
+        template = older_templates[0]
+        result.update(semantic_match="unique", prior_source_key=prior_source,
+                      source_id_changed=(prior_source != source) if prior_source else None)
+        if not prior_source or template["source_key"] != prior_source:
+            result["template_source_match"] = "unavailable or inconsistent"
+            return result
+        result.update(template_source_match="exact", known_ordinary_template_classes=template["known_ordinary_template_classes"])
+        shapes = colliders["prefabs"].get(f"room:{room_key}")
+        if shapes is None:
+            result["collider_count"] = None
+            result["collider_count_status"] = "prior geometry unavailable"
+        else:
+            associated = [c for c in shapes if c.get("identity_source") == prior_source]
+            if (any(c.get("identity") != path for c in associated)
+                    or any(c.get("identity") == path and not c.get("identity_source") for c in shapes)):
+                result["collider_count"] = None
+                result["collider_count_status"] = "prior exact source association unavailable"
+            else:
+                result["collider_count"] = len(associated)
+                result["collider_count_status"] = "pinned prior exact rows only"
+        return result
+
+    return lookup
+
+
+def extract_local_classifier(ex, mapgen, colliders, cohort, prior_mapgen, prior_colliders, prior_identities):
+    from collections import Counter
+
+    sources = _local_sources(mapgen)
+    files = sorted({row["source_key"].rsplit(":", 1)[0] for row in cohort})
+    assets = {}
+    for file in ex.load(*files).files.values():
+        if file.name not in files:
+            continue
+        if file.name in assets:
+            raise ValueError(f"duplicate classifier asset file: {file.name}")
+        assets[file.name] = file
+    if set(assets) != set(files):
+        raise ValueError("classifier loaded asset cohort differs")
+    prior = _classifier_prior(prior_mapgen, prior_colliders, prior_identities)
+    rows = []
+    for expected in cohort:
+        source = expected["source_key"]
+        room_key, root, entry = sources[source]
+        if (room_key, entry["path"]) != (expected["room_key"], expected["path"]):
+            raise ValueError(f"classifier owner/path mismatch: {source}")
+        file, path_id = source.rsplit(":", 1)
+        reader = assets[file].objects.get(int(path_id))
+        if reader is None or reader.type.name != "MonoBehaviour" or ex.script_name(reader) != SCRIPT_IDENTITY:
+            raise ValueError(f"missing exact classifier identity: {source}")
+        go = ex.game_object(reader)
+        if go is None or _path_from_root(go) != (root, entry["path"]) or go.m_Name != entry["object"]:
+            raise ValueError(f"classifier raw owner/path mismatch: {source}")
+        native, gameplay, containers, flags = [], [], [], []
+        unknown = Counter()
+        missing_flags = []
+        markers = 0
+        for comp in go.m_Component:
+            candidate = comp.component.deref()
+            kind = candidate.type.name
+            if kind == "MonoBehaviour":
+                script = ex.script_name(candidate)
+                if script == SCRIPT_IDENTITY:
+                    markers += 1
+                elif script in LOCAL_CLASSIFIER_GAMEPLAY:
+                    gameplay.append(script)
+                elif script in LOCAL_CLASSIFIER_CONTAINERS:
+                    containers.append(script)
+                else:
+                    unknown["unreviewed_mono"] += 1
+            elif kind in LOCAL_NATIVE_STRUCTURE | LOCAL_NATIVE_PRESENTATION | LOCAL_NATIVE_COLLIDER:
+                native.append(kind)
+                if kind in LOCAL_NATIVE_ENABLED:
+                    try:
+                        value = candidate.read_typetree().get("m_Enabled")
+                    except Exception:
+                        value = None
+                    if type(value) not in (int, bool) or value not in (0, 1):
+                        missing_flags.append(kind)
+                    else:
+                        flags.append({"type": kind, "enabled": bool(value)})
+            else:
+                unknown["unreviewed_native"] += 1
+        if markers != 1:
+            unknown["identity_marker_count"] = markers
+        transforms = native.count("Transform") + native.count("RectTransform")
+        if transforms != 1:
+            unknown["transform_header_count"] = transforms
+        geometry = colliders["prefabs"].get(f"room:{room_key}")
+        if geometry is None:
+            raise ValueError(f"missing classifier collider owner: {room_key}")
+        joined = [row for row in geometry if row.get("identity_source") == source]
+        if any(row.get("identity") != entry["path"] for row in joined):
+            raise ValueError(f"classifier exact collider source mismatch: {source}")
+        category, reason = classify_local_headers(native, gameplay, containers, unknown, missing_flags, len(joined))
+        row = {
+            "source_key": source, "room_key": room_key, "root": root, "path": entry["path"],
+            "active_self": bool(go.m_IsActive), "category": category, "reason": reason,
+            "known_native_counts": dict(sorted(Counter(native).items())),
+            "known_gameplay_headers": sorted(gameplay), "known_container_headers": sorted(containers),
+            "native_enabled": flags, "missing_native_enabled": sorted(missing_flags), "unknown_counts": dict(unknown),
+            "associated_collider_count": len(joined), "associated_triggers": sum(bool(r.get("trigger")) for r in joined),
+            "stock_representation_requirement": "map_objects template lookup required when room instantiated; unresolved",
+            "prior_comparison": prior(root, entry["path"], source),
+        }
+        if any(script in {ALARM_COMPONENT, ALARM_SYNC, *ALARM_TRIGGERS} for script in gameplay):
+            row["reviewed_alarm_header_group"] = (
+                gameplay.count(ALARM_COMPONENT) == gameplay.count(ALARM_SYNC) == 1
+                and any(gameplay.count(trigger) == 1 for trigger in ALARM_TRIGGERS))
+        rows.append(row)
+    return {
+        "complete_runtime": False, "scope": "exact direct ordinary classifier only; no descendant or stock claim",
+        "coverage": {"examined": len(rows), "categories": dict(sorted(Counter(r["category"] for r in rows).items()))},
+        "rows": rows,
+    }
+
+
+def local_alarm_cohort(classification, expected_digest):
+    import hashlib
+
+    rows = classification["rows"]
+    sources = [row["source_key"] for row in rows]
+    if (classification.get("complete_runtime") is not False
+            or len(sources) != len(set(sources))
+            or len(rows) != classification["coverage"]["examined"]):
+        raise ValueError("invalid local alarm classifier prerequisite")
+    selected = sorted((row for row in rows if row.get("reviewed_alarm_header_group") is True),
+                      key=lambda row: row["source_key"])
+    expected_headers = {ALARM_COMPONENT, ALARM_SYNC, *ALARM_TRIGGERS}
+    for row in selected:
+        if (row["category"] != "requires_ordinary_exporter_support" or row["unknown_counts"]
+                or set(row["known_gameplay_headers"]) != expected_headers
+                or len(row["known_gameplay_headers"]) != len(expected_headers)
+                or row["known_container_headers"] or row["missing_native_enabled"]):
+            raise ValueError("unresolved local alarm header group")
+    projection = [{k: row[k] for k in ("source_key", "room_key", "root", "path")} for row in selected]
+    digest = hashlib.sha256(json.dumps(projection, sort_keys=True, separators=(",", ":"),
+                                      ensure_ascii=True).encode("utf-8")).hexdigest()
+    if not projection or digest != expected_digest.lower():
+        raise ValueError(f"local alarm cohort mismatch: {digest}")
+    return selected
+
+
+def local_alarm_markers(ex, go):
+    """Use only the generic component enabled flag on four reviewed direct classes."""
+    flags = {}
+    reviewed = {ALARM_COMPONENT, ALARM_SYNC, *ALARM_TRIGGERS}
+    for member in go.m_Component:
+        component = member.component.deref()
+        if component.type.name != "MonoBehaviour":
+            continue
+        script = ex.script_name(component)
+        if script == SCRIPT_IDENTITY:
+            continue
+        if script not in reviewed or script in flags:
+            return None, "unreviewed or duplicate direct component"
+        try:
+            enabled = component.get_raw_data()[12]
+        except Exception:
+            return None, "generic component flag unavailable"
+        if enabled not in (0, 1):
+            return None, "invalid generic component flag"
+        flags[script] = enabled == 1
+    if set(flags) != reviewed:
+        return None, "missing reviewed direct component"
+    if not flags[ALARM_COMPONENT] or not flags[ALARM_SYNC]:
+        return None, "ordinary alarm group not enabled"
+    return {marker: flags[script] for script, marker in ALARM_TRIGGERS.items()}, None
+
+
+def extract_local_alarms(ex, mapgen, colliders, cohort, prior_identities):
+    from collections import Counter
+
+    sources = _local_sources(mapgen)
+    files = sorted({row["source_key"].rsplit(":", 1)[0] for row in cohort})
+    assets = {}
+    for file in ex.load(*files).files.values():
+        if file.name in files:
+            if file.name in assets:
+                raise ValueError("duplicate local alarm asset")
+            assets[file.name] = file
+    if set(assets) != set(files):
+        raise ValueError("local alarm asset cohort differs")
+    prior = {}
+    for row in prior_identities["nested"]:
+        key = (row["root"], row["path"], row.get("source_key"))
+        if key in prior:
+            prior[key] = None
+        else:
+            prior[key] = row
+    rows = []
+    for expected in cohort:
+        source = expected["source_key"]
+        room_key, root, entry = sources[source]
+        path = entry["path"]
+        if (room_key, root, path) != (expected["room_key"], expected["root"], expected["path"]):
+            raise ValueError("local alarm owner/path mismatch")
+        file, path_id = source.rsplit(":", 1)
+        reader = assets[file].objects.get(int(path_id))
+        if reader is None or reader.type.name != "MonoBehaviour" or ex.script_name(reader) != SCRIPT_IDENTITY:
+            raise ValueError("local alarm source identity mismatch")
+        go = ex.game_object(reader)
+        if (go is None or _path_from_root(go) != (root, path) or go.m_Name != entry["object"]
+                or bool(go.m_IsActive) != expected["active_self"]):
+            raise ValueError("local alarm raw owner mismatch")
+        geometry = colliders["prefabs"][f"room:{room_key}"]
+        joined = [r for r in geometry if r.get("identity_source") == source]
+        if (any(r.get("identity") != path for r in joined)
+                or any(r.get("identity") == path and not r.get("identity_source") for r in geometry)
+                or len(joined) != expected["associated_collider_count"]
+                or sum(bool(r.get("trigger")) for r in joined) != expected["associated_triggers"]):
+            raise ValueError("local alarm geometry mismatch")
+        markers, gap = local_alarm_markers(ex, go)
+        comparison = expected["prior_comparison"]
+        old = prior.get((root, path, comparison.get("prior_source_key")))
+        previous = None
+        if old is not None and comparison.get("template_source_match") == "exact":
+            components = [b for b in old.get("behaviours", ()) if b.get("script") == ALARM_SYNC]
+            if len(components) == 1:
+                settings = components[0].get("settings", {})
+                if all(type(settings.get(marker)) is bool for marker in ALARM_TRIGGERS.values()):
+                    previous = {marker: settings[marker] for marker in ALARM_TRIGGERS.values()}
+        comparison_status = ("unavailable" if previous is None or markers is None else
+                             "equal" if markers == previous else "changed")
+        rows.append({"source_key": source, "room_key": room_key, "root": root, "path": path,
+                     "associated_collider_count": len(joined), "markers": markers, "gap": gap,
+                     "prior_markers": previous, "prior_comparison": comparison_status,
+                     "stock_representation_requirement": "unresolved"})
+    return {"complete_runtime": False, "scope": "ordinary local alarm trigger markers only",
+            "coverage": {"examined": len(rows), "resolved": sum(r["gap"] is None for r in rows),
+                         "prior_comparison": dict(sorted(Counter(r["prior_comparison"] for r in rows).items()))},
+            "rows": rows}
+
+
+def local_barbed_wire(classification, mapgen, colliders, prior_mapgen, prior_colliders):
+    """Project one approved ordinary hazard from already verified direct/geometry data."""
+    import math
+
+    script = "Hazards.BarbedWireHazard"
+    path = "SurfaceZone_ArtPass/SZ_Offset/SZ_EXTERIOR/SZ_Exterior_Colliders/Barbed Wire"
+    selected = [r for r in classification["rows"] if script in r.get("known_gameplay_headers", [])]
+    if len(selected) != 1 or classification.get("complete_runtime") is not False:
+        raise ValueError("unresolved local BarbedWire cohort")
+    row = selected[0]
+    if (row["known_gameplay_headers"] != [script] or row["unknown_counts"]
+            or row["known_container_headers"] or row["missing_native_enabled"]
+            or row["category"] != "requires_ordinary_exporter_support" or not row["active_self"]
+            or row["path"] != path or row["associated_collider_count"] != 1
+            or row["associated_triggers"] != 1
+            or row["native_enabled"] != [{"type": "BoxCollider", "enabled": True}]):
+        raise ValueError("unresolved local BarbedWire direct evidence")
+
+    def geometry(sources, shapes, source, expected_room=None):
+        room, root, entry = sources[source]
+        if root != row["root"] or entry["path"] != path or not entry["active"]:
+            raise ValueError("local BarbedWire owner/path mismatch")
+        if expected_room is not None and room != expected_room:
+            raise ValueError("local BarbedWire room mismatch")
+        owner = shapes["prefabs"][f"room:{room}"]
+        associated = [s for s in owner if s.get("identity_source") == source]
+        if (len(associated) != 1 or any(s.get("identity") == path and not s.get("identity_source")
+                                      for s in owner)):
+            raise ValueError("local BarbedWire collider association mismatch")
+        shape = associated[0]
+        if (shape.get("identity") != path or shape.get("path") != path
+                or shape.get("shape") != "box" or shape.get("trigger") is not True):
+            raise ValueError("local BarbedWire expected trigger box")
+        for field, count in (("matrix", 12), ("center", 3), ("size", 3)):
+            values = shape.get(field)
+            if (not isinstance(values, list) or len(values) != count
+                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in values)):
+                raise ValueError("invalid local BarbedWire geometry")
+        if any(v <= 0 for v in shape["size"]):
+            raise ValueError("invalid local BarbedWire size")
+        return {key: shape[key] for key in ("layer", "trigger", "matrix", "path", "shape", "center", "size")}
+
+    current = geometry(_local_sources(mapgen), colliders, row["source_key"], row["room_key"])
+    comparison = row["prior_comparison"]
+    previous = None
+    if comparison.get("template_source_match") == "exact" and comparison.get("semantic_match") == "unique":
+        previous = geometry(_local_sources(prior_mapgen), prior_colliders, comparison["prior_source_key"])
+    return {"complete_runtime": False, "scope": "local ordinary hazard rule and verified trigger geometry only",
+            "source_key": row["source_key"], "room_key": row["room_key"], "path": path,
+            "geometry": current, "effect_duration_seconds": 0.05,
+            "duration_provenance": "existing BarbedWireHazard rule in sl-game/src/session/movement.rs",
+            "prior_geometry_comparison": "unavailable" if previous is None else
+            "equal" if current == previous else "changed", "stock_representation_requirement": "unresolved"}

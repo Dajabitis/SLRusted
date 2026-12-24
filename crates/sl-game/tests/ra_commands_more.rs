@@ -2,6 +2,18 @@
 //! `remoteconsole`, the `elevator` group, `stare`, `096state` and `scp3114history`, through the
 //! dispatcher. Needs the extracted data for the SCP fixtures (skipped otherwise).
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 mod scp_fixtures;
 
 use std::collections::HashMap;
@@ -238,7 +250,10 @@ fn goto_uses_the_target_pivot_and_publishes_to_an_observer() {
     const OVERRIDE: &str =
         "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage";
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
     f.set_role(2, role::SCIENTIST);
     let ready = [(1, "one".into()), (2, "two".into())];
@@ -427,7 +442,10 @@ fn install_inventory_data(f: &mut Fixture) -> bool {
 
 #[test]
 fn wave_list_and_forcepause_use_dispatcher_permissions_and_sync() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     for command in ["wave list", "wave forcepause ntf"] {
         let response = f.run(&Sender::Player(2), command, 1.0).unwrap();
         assert!(response.contains("RespawnEvents"), "{response}");
@@ -487,7 +505,10 @@ fn wave_list_and_forcepause_use_dispatcher_permissions_and_sync() {
 
 #[test]
 fn dummies_use_real_player_identities_and_can_be_targeted_and_destroyed() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let refused = f
         .run(&Sender::Player(2), "dummy spawn forbidden", 1.0)
         .unwrap();
@@ -581,7 +602,10 @@ fn dummies_use_real_player_identities_and_can_be_targeted_and_destroyed() {
 
 #[test]
 fn dummy_destroy_all_preserves_real_players_and_default_name() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert_eq!(
         f.run(&Sender::Console, "dummies spawn", 1.0).unwrap(),
         "A dummy has been spawned."
@@ -611,7 +635,10 @@ fn dummy_destroy_all_preserves_real_players_and_default_name() {
 
 #[test]
 fn dummy_subcommands_validate_permissions_and_arguments() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     for command in [
         "dummy spawn Unauthorized",
         "dummy destroy all",
@@ -657,7 +684,10 @@ fn dummy_subcommands_validate_permissions_and_arguments() {
 
 #[test]
 fn dummy_preserves_player_join_order() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.auth.settings.online_mode = false;
     f.run(&Sender::Console, "dummy spawn Between", 1.0).unwrap();
     let dummy = f.players.dummies()[0];
@@ -679,7 +709,10 @@ fn dummy_preserves_player_join_order() {
 
 #[test]
 fn dummy_follow_toggles_moves_and_cleans_up() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.waypoints = Waypoints::from_net_ids(vec![(1, [0.0; 3])]);
     f.run(&Sender::Console, "dummy spawn Follower", 1.0)
         .unwrap();
@@ -734,7 +767,10 @@ fn dummy_follow_toggles_moves_and_cleans_up() {
 
 #[test]
 fn dummy_follower_uses_scaled_simulation_time() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.waypoints = Waypoints::from_net_ids(vec![(1, [0.0; 3])]);
     f.run(&Sender::Console, "dummy spawn Follower", 1.0)
         .unwrap();
@@ -765,7 +801,10 @@ fn dummy_follower_uses_scaled_simulation_time() {
 
 #[test]
 fn dummy_actions_change_movement_and_are_advertised_to_remote_admin() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.waypoints = Waypoints::from_net_ids(vec![(1, [0.0; 3])]);
     f.run(&Sender::Console, "dummy spawn Bot", 1.0).unwrap();
     let dummy = f.players.dummies()[0];
@@ -832,7 +871,10 @@ fn dummy_actions_change_movement_and_are_advertised_to_remote_admin() {
 fn dummy_item_actions_equip_holster_and_drop_every_matching_item() {
     use sl_game::inventory::item;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if !install_inventory_data(&mut f) {
         return;
     }
@@ -951,7 +993,10 @@ fn dummy_item_actions_equip_holster_and_drop_every_matching_item() {
 fn dummy_equip_broadcasts_cur_item_to_observers() {
     use sl_game::inventory::item;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if !install_inventory_data(&mut f) {
         return;
     }
@@ -1088,7 +1133,10 @@ fn decode_cur_item(payload: &[u8], component: usize, cur_index: usize) -> Option
 fn dummy_key_actions_follow_the_original_state_machine_and_drive_items() {
     use sl_game::inventory::item;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if !install_inventory_data(&mut f) {
         return;
     }
@@ -1208,7 +1256,10 @@ fn dummy_key_actions_follow_the_original_state_machine_and_drive_items() {
 
 #[test]
 fn dummy_panel_repeats_the_full_catalogue_on_every_request() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.run(&Sender::Console, "dummy spawn FeedBot", 1.0).unwrap();
     let first = f
         .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
@@ -1227,7 +1278,10 @@ fn dummy_panel_repeats_the_full_catalogue_on_every_request() {
 fn dummy_item_keys_disappear_after_holster_and_cannot_fire() {
     use sl_game::inventory::item;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if !install_inventory_data(&mut f) {
         return;
     }
@@ -1340,7 +1394,10 @@ fn dummy_item_keys_disappear_after_holster_and_cannot_fire() {
 fn dummy_firearm_key_click_fires_through_the_normal_command_handler() {
     use sl_game::inventory::item;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if !install_inventory_data(&mut f) {
         return;
     }
@@ -1472,7 +1529,10 @@ fn observer_received(
 fn dummy_join_preserves_authoritative_shoot_and_reload_and_their_observer_packets() {
     use sl_game::inventory::item;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if !install_inventory_data(&mut f) {
         return;
     }
@@ -1578,7 +1638,10 @@ fn dummy_join_preserves_micro_hid_hold_release_and_observer_cycle() {
     use sl_game::inventory::item;
     use sl_game::microhid::{input, phase};
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if !install_inventory_data(&mut f) {
         return;
     }
@@ -1646,7 +1709,10 @@ fn dummy_join_preserves_grenade_drop_search_and_consumable_effects() {
     use sl_game::inventory::item;
     use sl_game::pickups::SEARCH_REQUEST;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if !install_inventory_data(&mut f) {
         return;
     }
@@ -1847,7 +1913,10 @@ fn dummy_join_preserves_grenade_drop_search_and_consumable_effects() {
 fn dummy_flashlight_button_requires_the_mounted_attachment() {
     use sl_game::inventory::item;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if !install_inventory_data(&mut f) {
         return;
     }
@@ -1997,7 +2066,10 @@ fn role_key_rpcs(f: &mut Fixture, now: f64) -> Vec<SubroutineMessage> {
 
 #[test]
 fn dummy_role_keys_are_catalogued_only_for_the_current_role() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if install_role_key_params(&mut f).is_none() {
         eprintln!("skipped: roles.json predates the subroutine data");
         return;
@@ -2105,7 +2177,10 @@ fn dummy_role_keys_are_catalogued_only_for_the_current_role() {
 
 #[test]
 fn dummy_role_key_synthesizes_a_real_subroutine_command() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let Some((call, _)) = install_role_key_params(&mut f) else {
         eprintln!("skipped: roles.json predates the subroutine data");
         return;
@@ -2139,7 +2214,10 @@ fn dummy_role_key_synthesizes_a_real_subroutine_command() {
 
 #[test]
 fn dummy_held_role_key_writes_bool_payloads_on_press_and_release() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let Some((_, cloud)) = install_role_key_params(&mut f) else {
         eprintln!("skipped: roles.json predates the subroutine data");
         return;
@@ -2199,7 +2277,10 @@ fn dummy_held_role_key_writes_bool_payloads_on_press_and_release() {
 
 #[test]
 fn dummy_late_join_uses_shared_user_id_after_round_start() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.config.late_join_time = 100.0;
     f.session.config.team_queue = "1".to_owned();
     assert!(f.session.force_start(&mut f.world, 0.0));
@@ -2227,7 +2308,10 @@ fn dummy_late_join_uses_shared_user_id_after_round_start() {
 
 #[test]
 fn dummy_present_at_round_start_counts_as_previously_spawned() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.config.late_join_time = 100.0;
     f.session.config.team_queue = "1".to_owned();
     f.run(&Sender::Console, "dummy spawn Original", 0.5)
@@ -2249,7 +2333,10 @@ fn dummy_present_at_round_start_counts_as_previously_spawned() {
 
 #[test]
 fn setconfig_needs_the_server_configs_permission() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let response = f
         .run(&Sender::Player(2), "setconfig FRIENDLY_FIRE true", 1.0)
         .unwrap();
@@ -2260,7 +2347,10 @@ fn setconfig_needs_the_server_configs_permission() {
 
 #[test]
 fn setconfig_validates_the_option_and_the_value() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let response = f.run(&Sender::Console, "setconfig", 1.0).unwrap();
     assert!(response.starts_with("To execute this command provide at least 2 arguments!"));
     let response = f.run(&Sender::Console, "setconfig NOPE 1", 1.0).unwrap();
@@ -2276,7 +2366,10 @@ fn setconfig_validates_the_option_and_the_value() {
 
 #[test]
 fn setconfig_flips_friendly_fire_with_toggle() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let response = f
         .run(&Sender::Console, "setconfig FRIENDLY_FIRE true", 1.0)
         .unwrap();
@@ -2297,7 +2390,10 @@ fn setconfig_flips_friendly_fire_with_toggle() {
 
 #[test]
 fn setconfig_spawn_protect_and_player_list_title() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let response = f
         .run(
             &Sender::Console,
@@ -2341,7 +2437,10 @@ fn setconfig_spawn_protect_and_player_list_title() {
 
 #[test]
 fn remoteconsole_runs_a_console_command_and_rejects_central_ones() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let response = f.run(&Sender::Console, "remoteconsole lenny", 1.0).unwrap();
     assert_eq!(response, "Command \"lenny \" executed in server console!");
     let response = f
@@ -2358,7 +2457,10 @@ fn remoteconsole_runs_a_console_command_and_rejects_central_ones() {
 
 #[test]
 fn elevator_list_names_every_group() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // No extracted elevator chambers: every group reports itself missing.
     let response = f.run(&Sender::Console, "elevator list", 1.0).unwrap();
     assert!(response.starts_with("Detected the following elevators:"));
@@ -2375,7 +2477,10 @@ fn elevator_list_names_every_group() {
 
 #[test]
 fn stare_rejects_the_console_and_simulates_an_scp173_stare() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let response = f.run(&Sender::Console, "stare 5", 1.0).unwrap();
     assert_eq!(response, "Only players can run this command.");
     // A human: logged, nothing replied (the original's null response).
@@ -2399,7 +2504,10 @@ fn stare_rejects_the_console_and_simulates_an_scp173_stare() {
 
 #[test]
 fn state096_requires_scp096() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let response = f.run(&Sender::Player(1), "096state", 1.0).unwrap();
     assert_eq!(response, "You must be SCP-096 to use this command.");
     let Some(params) = sl_game::scp096::Scp096Params::from_roles(&f.roles_data) else {
@@ -2417,7 +2525,10 @@ fn state096_requires_scp096() {
 
 #[test]
 fn scp3114history_starts_empty() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let response = f.run(&Sender::Console, "scp3114history", 1.0).unwrap();
     assert_eq!(
         response,
@@ -2430,7 +2541,10 @@ fn scp3114history_starts_empty() {
 
 #[test]
 fn spawn_protection_cancels_damage_after_a_role_change() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.config.spawn_protect = sl_game::spawn_protect::SpawnProtection {
         enabled: true,
         can_shoot: false,
@@ -2498,7 +2612,10 @@ fn spawn_protection_cancels_damage_after_a_role_change() {
 fn plugin_damage_hook_modifies_or_cancels_the_real_damage_pipeline() {
     use sl_plugin_api::{BeforeDamage, Cancellable};
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(2, role::CLASS_D);
     let initial = f.session.health(2).unwrap().health;
     let group = f.server.plugin_events().new_group().unwrap();
@@ -2596,7 +2713,10 @@ impl Fixture {
 
 #[test]
 fn friendly_fire_detector_counts_friendly_damage_for_the_main_loop() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::FACILITY_GUARD);
     f.set_role(2, role::FACILITY_GUARD);
     f.session.set_friendly_fire_config(only_spawn_detector(
@@ -2623,7 +2743,10 @@ fn friendly_fire_detector_counts_friendly_damage_for_the_main_loop() {
 
 #[test]
 fn friendly_fire_detector_skips_other_factions_and_immunity() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::CHAOS_CONSCRIPT);
     f.set_role(2, role::FACILITY_GUARD);
     f.session.set_friendly_fire_config(only_spawn_detector(
@@ -2675,7 +2798,10 @@ fn friendly_fire_detector_skips_other_factions_and_immunity() {
 
 #[test]
 fn friendly_fire_detector_ignores_class_d_teamkills_when_configured() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::CLASS_D);
     f.set_role(2, role::CLASS_D);
     let mut config = only_spawn_detector(sl_game::friendly_fire::Action::Kill, 1.0);
@@ -2720,7 +2846,10 @@ fn friendly_fire_detector_ignores_class_d_teamkills_when_configured() {
 
 #[test]
 fn friendly_fire_detector_ignores_marshmallow_and_scp018() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::FACILITY_GUARD);
     f.set_role(2, role::FACILITY_GUARD);
     f.session.set_friendly_fire_config(only_spawn_detector(
@@ -2742,7 +2871,10 @@ fn friendly_fire_detector_ignores_marshmallow_and_scp018() {
 
 #[test]
 fn explosion_after_disconnecting_reports_a_disconnected_attacker() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.config.spawn_protect.enabled = false;
     f.set_role(2, role::FACILITY_GUARD);
     let mut config = sl_game::friendly_fire::Config::default();
@@ -2786,7 +2918,10 @@ fn explosion_after_disconnecting_reports_a_disconnected_attacker() {
 
 #[test]
 fn friendly_fire_detector_command_status_pause_and_stats() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let response = f
         .run(&Sender::Player(2), "friendlyfiredetector status", 1.0)
         .unwrap();
@@ -2853,7 +2988,10 @@ fn friendly_fire_detector_command_status_pause_and_stats() {
 
 #[test]
 fn multiple_dummies_share_the_dummy_id_with_distinct_identities() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.run(&Sender::Console, "dummy spawn Alpha", 1.0).unwrap();
     f.run(&Sender::Console, "dummy spawn Beta", 1.1).unwrap();
     let dummies = f.players.dummies().to_vec();
@@ -2902,7 +3040,10 @@ fn late_joining_observer_receives_the_existing_dummy() {
     use sl_game::inventory::item;
     use sl_game::roles::ROLE_SYNC_INFO_PACK;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if !install_inventory_data(&mut f) {
         return;
     }
@@ -2972,7 +3113,10 @@ fn late_joining_observer_receives_the_existing_dummy() {
 
 #[test]
 fn dummy_takes_damage_and_dies_into_spectator() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.config.spawn_protect.enabled = false;
     f.run(&Sender::Console, "dummy spawn Target", 1.0).unwrap();
     let dummy = f.players.dummies()[0];
@@ -3010,7 +3154,10 @@ fn dummy_takes_damage_and_dies_into_spectator() {
 fn dummy_candy_actions_eat_and_drop_confirm_the_bag_contents() {
     use sl_game::inventory::item;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if !install_inventory_data(&mut f) {
         return;
     }
@@ -3110,7 +3257,10 @@ fn dummy_candy_actions_eat_and_drop_confirm_the_bag_contents() {
 
 #[test]
 fn wave_debug_prints_the_original_field_layout() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let denied = f.run(&Sender::Player(2), "wave debug ntf", 1.0).unwrap();
     assert!(denied.contains("RespawnEvents"), "{denied}");
     assert_eq!(
@@ -3181,7 +3331,10 @@ fn wave_debug_prints_the_original_field_layout() {
 fn wave_set_changes_timers_tokens_pause_and_influence() {
     use sl_game::respawn::Wave;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let denied = f
         .run(&Sender::Player(2), "wave set ntf timer 5", 1.0)
         .unwrap();
@@ -3307,7 +3460,10 @@ fn wave_set_changes_timers_tokens_pause_and_influence() {
 
 #[test]
 fn forcerole_tutorial_is_not_reassigned_by_a_spawn_wave() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let conn = 2;
     // RA addresses the visible player id, which starts at 2 because the host occupies id 1.
     let player_id = f.players.get(conn).unwrap().player_id;
@@ -3347,7 +3503,10 @@ fn forcerole_tutorial_is_not_reassigned_by_a_spawn_wave() {
 fn dummy_action_catalogue_keeps_each_item_block_before_movement_groups() {
     use sl_game::inventory::item;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if !install_inventory_data(&mut f) {
         return;
     }
@@ -3420,7 +3579,10 @@ fn timed_chaos_waves_hold_spectators_and_all_clocks_until_distinct_deadlines() {
         (Wave::Chaos, "chaos", 15.5_f32, role::CHAOS_RIFLEMAN),
         (Wave::ChaosMini, "minici", 13.49_f32, role::CHAOS_MARAUDER),
     ] {
-        let Some(mut f) = fixture() else { return };
+        let Some(mut f) = fixture() else {
+            strict_fixture_missing!();
+            return;
+        };
         f.session.config.team_queue = "1".into();
         let ready = [(1, "ID_1".to_owned()), (2, "ID_2".to_owned())];
         let tick = |f: &mut Fixture, now| {
@@ -3485,7 +3647,10 @@ fn timed_miniwaves_use_quarter_of_hub_count_rounded_up() {
             role::CHAOS_RIFLEMAN,
         ),
     ] {
-        let Some(mut f) = fixture() else { return };
+        let Some(mut f) = fixture() else {
+            strict_fixture_missing!();
+            return;
+        };
         assert!(f.players.host().is_some());
         for conn in 3..=8 {
             f.server.on_connected(conn, 0.0);
@@ -3581,7 +3746,10 @@ fn miniwave_priority_requires_exact_previous_team() {
             Wave::ChaosMini => role::CHAOS_MARAUDER,
         };
         for (younger, winner, waiting) in [(civilian, 1, 2), (teammate, 2, 1)] {
-            let Some(mut f) = fixture() else { return };
+            let Some(mut f) = fixture() else {
+                strict_fixture_missing!();
+                return;
+            };
             f.session.configure_waves([true; 4], [0.25; 2]);
             f.set_role(1, older);
             f.set_role(2, younger);
@@ -3623,7 +3791,10 @@ fn miniwave_priority_requires_exact_previous_team() {
 fn wave_spawn_true_force_spawns_and_updates_the_timer_bookkeeping() {
     use sl_game::respawn::Wave;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.server.flush(1.0);
     while f.server.poll_transmit().is_some() {}
     assert_eq!(
@@ -3686,7 +3857,10 @@ fn wave_spawn_true_force_spawns_and_updates_the_timer_bookkeeping() {
 
 #[test]
 fn subscribe_and_unsubscribe_manage_live_feeds() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     for command in ["subscribe", "unsubscribe"] {
         assert_eq!(
             f.run(&Sender::Console, command, 1.0).unwrap(),
@@ -3773,7 +3947,10 @@ fn subscribe_and_unsubscribe_manage_live_feeds() {
 
 #[test]
 fn query_feeds_share_the_handshake_subscription_state() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let id = QueryClientId(99);
     let sender = Sender::Query(QuerySender {
         client: id,
@@ -3812,7 +3989,10 @@ fn query_feeds_share_the_handshake_subscription_state() {
 
 #[test]
 fn execute_as_uses_full_perm_for_console_and_sender_permissions_for_players() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // `PermissionsHandler.FullPerm` is the OR of every registered permission, independent of
     // the group config: the console keeps all of the target's rights.
     f.data.permissions = PermissionsHandler::from_text("Members:\nRoles:\n");
@@ -3877,7 +4057,10 @@ fn execute_as_uses_full_perm_for_console_and_sender_permissions_for_players() {
 
 #[test]
 fn elevator_aliases_match_the_original_command() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let canonical = f.run(&Sender::Console, "elevator list", 1.0).unwrap();
     for alias in ["lift", "elev", "el", "lt"] {
         assert_eq!(
@@ -3891,7 +4074,10 @@ fn elevator_aliases_match_the_original_command() {
 
 #[test]
 fn line_setduration_follows_float_tryparse() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert_eq!(
         f.run(&Sender::Console, "line setduration NaN", 1.0)
             .unwrap(),
@@ -3912,7 +4098,10 @@ fn line_setduration_follows_float_tryparse() {
 
 #[test]
 fn line_test_uses_unity_vector3_fixed_two_format() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let response = f.run(&Sender::Player(1), "line t", 1.0).unwrap();
     let points = response
         .strip_prefix("Drawn a line between ")
@@ -3939,7 +4128,10 @@ fn line_test_uses_unity_vector3_fixed_two_format() {
 
 #[test]
 fn friendly_fire_detector_usage_names_the_invoked_alias() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert_eq!(
         f.run(&Sender::Console, "ffd", 1.0).unwrap(),
         "To execute this command provide at least 1 argument!\nUsage: ffd [Player ID or Name/status/pause/unpause>] "
@@ -3953,7 +4145,10 @@ fn friendly_fire_detector_usage_names_the_invoked_alias() {
 #[test]
 #[allow(clippy::arc_with_non_send_sync)]
 fn config_value_reads_raw_keys_and_blocks_only_the_query_passwords() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.info.gameplay_config = Some(Arc::new(sl_admin::YamlConfig::from_text(
         "foo: bar\ncase_sensitive: yes\n",
     )));
@@ -3989,7 +4184,10 @@ fn config_value_reads_raw_keys_and_blocks_only_the_query_passwords() {
 
 #[test]
 fn config_path_has_the_platform_separator_and_honours_the_override() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let root = std::env::temp_dir().join(format!("slrusted-config-path-{}", std::process::id()));
     let default = sl_admin::AdminPaths::new(&root, 7777);
     f.data.paths = Some(default.clone());
@@ -4023,7 +4221,10 @@ fn config_path_has_the_platform_separator_and_honours_the_override() {
 
 #[test]
 fn config_open_requires_the_server_console_and_an_existing_gameplay_file() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let root = std::env::temp_dir().join(format!("slrusted-config-open-{}", std::process::id()));
     let paths = sl_admin::AdminPaths::new(&root, 7777);
     std::fs::create_dir_all(&paths.config).unwrap();
@@ -4047,7 +4248,10 @@ fn config_open_requires_the_server_console_and_an_existing_gameplay_file() {
 
 #[test]
 fn remoteconsole_usage_and_arguments_keep_the_alias_and_trailing_space() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert_eq!(
         f.run(&Sender::Console, "rcon", 1.0).unwrap(),
         "To execute this command provide at least 1 argument!\nUsage: rcon [Command] "
@@ -4072,7 +4276,10 @@ fn remoteconsole_usage_and_arguments_keep_the_alias_and_trailing_space() {
 
 #[test]
 fn remoteconsole_honours_the_central_server_config_flag() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let denied = f.run(&Sender::Console, "rcon !grant", 1.0).unwrap();
     assert_eq!(
         denied,
@@ -4090,7 +4297,10 @@ fn remoteconsole_honours_the_central_server_config_flag() {
 fn externallookup_honours_disabled_urlonly_and_fullauth_modes() {
     use sl_admin::permissions::perm as ra_perm;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let required = ra_perm::BANNING_UP_TO_DAY
         | ra_perm::LONG_TERM_BANNING
         | ra_perm::SET_GROUP
@@ -4139,7 +4349,10 @@ fn externallookup_honours_disabled_urlonly_and_fullauth_modes() {
 
 #[test]
 fn game_console_id_reports_that_the_console_has_no_player() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert_eq!(
         f.console("id"),
         vec!["You must join a server to execute this command.".to_owned()]
@@ -4506,7 +4719,10 @@ fn pb1_longergrapple_keeps_ra_permission_and_owner_timing_across_rounds() {
 
 #[test]
 fn buffer_reports_the_standard_output_console() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert_eq!(
         f.console("buffer"),
         vec!["Current ServerOutput is not TcpConsole!".to_owned()]
@@ -4519,7 +4735,10 @@ fn buffer_reports_the_standard_output_console() {
 
 #[test]
 fn prr_validates_its_modes_and_prints_the_requested_log_lines() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert_eq!(
         f.console("prr"),
         vec!["Syntax error: prr <long/flood>".to_owned()]
@@ -4558,7 +4777,10 @@ fn wave_flags_follow_enum_try_parse_for_combinations_and_hex() {
             "{context}. The correct syntax is \"wave set <wave> <flag> <value>\". Available flags:\n- Pause\n- Timer\n- Tokens\n- Trigger\n- None"
         )
     };
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert_eq!(
         f.run(&Sender::Console, "wave set ntf Timer,Pause 1", 1.0)
             .unwrap(),
@@ -4601,7 +4823,10 @@ fn qa_trace_contains(f: &Fixture, needle: &str) -> bool {
 
 #[test]
 fn tutorial_qa01_ra_force_on_spectator_survives_chaos_wave() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.set_role_trace(true);
     assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
     qa_force_tutorial(&mut f, 2, 1.0);
@@ -4640,7 +4865,10 @@ fn tutorial_qa01_ra_force_on_spectator_survives_chaos_wave() {
 
 #[test]
 fn tutorial_qa02_ra_targets_player_id_not_connection_id() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let player_id = f.players.get(2).unwrap().player_id;
     assert_ne!(
         player_id, 2,
@@ -4653,7 +4881,10 @@ fn tutorial_qa02_ra_targets_player_id_not_connection_id() {
 
 #[test]
 fn tutorial_qa03_force_on_class_d_survives_three_waves() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.set_role_trace(true);
     f.set_role(2, role::CLASS_D);
     qa_force_tutorial(&mut f, 2, 1.0);
@@ -4666,7 +4897,10 @@ fn tutorial_qa03_force_on_class_d_survives_three_waves() {
 
 #[test]
 fn tutorial_qa04_force_on_scp_survives_waves() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(2, role::SCP_173);
     qa_force_tutorial(&mut f, 2, 1.0);
     qa_spawn_wave(&mut f, "chaos", 1.1);
@@ -4676,7 +4910,10 @@ fn tutorial_qa04_force_on_scp_survives_waves() {
 
 #[test]
 fn tutorial_qa05_death_to_spectator_then_chaos_wave() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.set_role_trace(true);
     qa_force_tutorial(&mut f, 2, 1.0);
     let kill = sl_game::damage::DamageHandler::universal(
@@ -4701,7 +4938,10 @@ fn tutorial_qa05_death_to_spectator_then_chaos_wave() {
 
 #[test]
 fn tutorial_qa06_wave_first_then_delayed_ra_assignment() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     qa_spawn_wave(&mut f, "chaos", 1.0);
     assert!(sl_game::roles::is_chaos(f.session.role(2).unwrap().role));
     qa_force_tutorial(&mut f, 2, 1.1);
@@ -4711,7 +4951,10 @@ fn tutorial_qa06_wave_first_then_delayed_ra_assignment() {
 
 #[test]
 fn tutorial_qa07_release_to_spectator_allows_the_next_wave() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     qa_force_tutorial(&mut f, 2, 1.0);
     let player_id = f.players.get(2).unwrap().player_id;
     let reply = f
@@ -4729,7 +4972,10 @@ fn tutorial_qa07_release_to_spectator_allows_the_next_wave() {
 
 #[test]
 fn tutorial_qa08_overwatch_spectator_wave_path() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     qa_force_tutorial(&mut f, 2, 1.0);
     f.set_role(2, role::OVERWATCH);
     qa_spawn_wave(&mut f, "chaos", 1.1);
@@ -4741,7 +4987,10 @@ fn tutorial_qa08_overwatch_spectator_wave_path() {
 
 #[test]
 fn tutorial_qa09_trace_records_wave_source_and_queue_state() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.set_role_trace(true);
     // Keep the Tutorial alive and let the other player be collected by a wave.
     qa_force_tutorial(&mut f, 2, 1.0);
@@ -4760,7 +5009,10 @@ fn tutorial_qa09_trace_records_wave_source_and_queue_state() {
 
 #[test]
 fn tutorial_qa10_two_consecutive_waves_never_take_the_tutorial() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.set_role_trace(true);
     f.set_role(1, role::SPECTATOR);
     qa_force_tutorial(&mut f, 2, 1.0);
@@ -4783,7 +5035,10 @@ fn tutorial_qa10_two_consecutive_waves_never_take_the_tutorial() {
 
 #[test]
 fn tutorial_qa11_trace_candidates_reports_living_tutorial_as_rejected() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     qa_force_tutorial(&mut f, 2, 1.0);
     // `role_trace` is a game-console command, not an RA one.
     let logs = f.console("role_trace candidates");
@@ -4862,7 +5117,10 @@ fn client_dummy_buttons(dummies: &[(u32, Vec<ClientGroup>)]) -> (Vec<String>, Ve
 
 #[test]
 fn dummy_panel_wire_format_and_client_button_order() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if !install_inventory_data(&mut f) {
         return;
     }
@@ -4911,7 +5169,10 @@ fn dummy_panel_wire_format_and_client_button_order() {
 fn dummy_item_group_order_follows_dictionary_slot_reuse_after_drop_and_give() {
     use sl_game::inventory::item;
 
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     if !install_inventory_data(&mut f) {
         return;
     }

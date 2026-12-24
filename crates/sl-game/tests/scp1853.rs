@@ -2,6 +2,18 @@
 //! damage feeds `PlayerDamagedDanger`, a cola together with it forces `Poisoned`, and the poison
 //! ticks its doubling curve. Needs the extracted data (skipped otherwise).
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::path::Path;
 use std::sync::Arc;
 
@@ -86,6 +98,7 @@ fn use_item(
 fn scp1853_raises_the_effect_and_the_danger_stacks() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     if !root.join("world/items.json").exists() {
+        strict_fixture_missing!();
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
@@ -228,6 +241,7 @@ fn scp1853_raises_the_effect_and_the_danger_stacks() {
 fn death_removes_the_scp1853_effect_and_its_danger_state() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     if !root.join("world/items.json").exists() {
+        strict_fixture_missing!();
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());

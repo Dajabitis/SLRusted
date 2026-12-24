@@ -366,10 +366,7 @@ impl Session {
         if !crate::seasonal::scp1507_active(self.config.active_holiday) {
             return false;
         }
-        if !matches!(
-            self.flamingo_spawner.state,
-            SpawnerState::Idle | SpawnerState::Spawned
-        ) {
+        if self.flamingo_spawner.state != SpawnerState::Idle {
             return false;
         }
         self.flamingo_spawner = FlamingoSpawner {

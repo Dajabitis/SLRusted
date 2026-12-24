@@ -1,0 +1,266 @@
+{
+  "schemaVersion": 1,
+  "suite": "slforge-bench",
+  "domain": "lifecycle",
+  "status": "NOT RUN",
+  "notRunReason": "Heavy slot was not open while the lifecycle package was prepared. Every lifecycle pair is also NOT COMPARABLE: the NextGen runtime exposes generation ownership primitives but no managed plugin load/reload path, so no equivalent operation can be measured without a surrogate.",
+  "comparability": {
+    "status": "NOT COMPARABLE",
+    "summary": "No lifecycle case is a like-for-like pair. The legacy lane can load, reload and unload real managed plugin assemblies through SLForge.Host.Loader and SLForge.Host.Game. The NextGen lane can only create, enable, drain and unload a PluginGeneration and its registrations; it does not load plugin code, reload an assembly, or retire an AssemblyLoadContext.",
+    "evidence": [
+      "slforge/greenfield/SLForge.Host.Loader/PluginManager.cs:61-160 - PluginManager<T> exposes Load, Reload, Unload and StopAll over collectible assembly-load contexts.",
+      "slforge/greenfield/SLForge.Host.Game/Runtime/ManagedNotificationSession.cs:42-53,55-142 - real plugin activation, OnEnabled/OnDisabled and generation cleanup.",
+      "slforge/nextgen/SLForge.NextGen.Runtime/Lifecycle/PluginGeneration.cs:40-59,225-253,451-495 - generation Enable, Disable, TryUnload; there is no plugin image or assembly-loading API.",
+      "slforge/nextgen - no managed plugin loader or Reload API exists; the only Reload symbols are game event names and unrelated event-kind enum values."
+    ],
+    "notComparableAction": "No comparison, speedup or regression verdict may be computed from these cases. A future run is allowed only if a real, non-surrogate managed plugin-hosting path for the NextGen lane is added and reviewed, or if the suite scopes a new case to a boundary both lanes genuinely implement."
+  },
+  "source": {
+    "worktree": "D:/SLRusted-Coordination/SLForge-Bench",
+    "branch": "feature/slforge-bench",
+    "base": "b9e60ccf"
+  },
+  "sharedDefaults": "benchmarks/configs/defaults.json",
+  "sampling": {
+    "coldWarmupOps": 0,
+    "warmWarmupOps": 2000,
+    "measuredOps": 20000,
+    "batchOps": 256,
+    "repetitions": 9,
+    "timer": "Stopwatch.GetTimestamp",
+    "phases": ["cold", "warm"]
+  },
+  "isolation": {
+    "oneProcessPerCell": true,
+    "oneCell": "(caseId, lane, phase)",
+    "crossLaneInterleaving": false,
+    "coldDefinition": "Fresh process, warmupOps = 0, first measured batch includes first-call JIT.",
+    "warmDefinition": "Fresh process, fixed 2000 warmup operations before the measured batches."
+  },
+  "cases": [
+    {
+      "caseId": "lifecycle-load-basic",
+      "category": "load",
+      "description": "Load 1 plugin generation from a clean idle roster.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "Legacy load creates a collectible AssemblyLoadContext, resolves a managed entry type, constructs the SDK plugin and calls OnEnabled. NextGen has no managed plugin image or loader; only PluginGeneration.Enable exists."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.Host.Loader.PluginManager<T>.Load(string, PluginImageSource) with SLForge.Host.Game.ManagedNotificationSession.Bind",
+          "source": "slforge/greenfield/SLForge.Host.Loader/PluginManager.cs:87-92; slforge/greenfield/SLForge.Host.Game/Runtime/ManagedNotificationSession.cs:42-89",
+          "operation": "load managed plugin generation"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Lifecycle.PluginGeneration.Enable()",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Lifecycle/PluginGeneration.cs:225-239",
+          "operation": "enable generation only; no plugin assembly load"
+        }
+      },
+      "inputs": {
+        "generationCount": 1,
+        "pluginIdPrefix": "bench.lifecycle",
+        "entryAssembly": "benchmarks/lifecycle/fixtures/BenchLifecyclePlugin.dll (future fixture build; not present)",
+        "entryType": "BenchLifecyclePlugin.LifecycleBenchPlugin",
+        "resourceCount": 0,
+        "cycleCount": 1,
+        "batchSize": 1
+      },
+      "observations": ["generation identity", "activation callback count", "unload callback count", "retained generations after unload"]
+    },
+    {
+      "caseId": "lifecycle-reload-basic",
+      "category": "reload",
+      "description": "Replace 1 active generation with a fresh generation through the lane's real reload boundary.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "Legacy Reload atomically retires the previous plugin generation and activates a replacement. NextGen has no Reload API; unload-then-enable would be a different operation and is not substituted."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.Host.Loader.PluginManager<T>.Reload(string, PluginImageSource)",
+          "source": "slforge/greenfield/SLForge.Host.Loader/PluginManager.cs:140-160",
+          "operation": "replace managed plugin generation"
+        },
+        "nextgen": {
+          "target": "none - no equivalent Reload entry point",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Lifecycle/PluginGeneration.cs:225-239,451-495 (Enable/TryUnload only)",
+          "operation": "not expressible"
+        }
+      },
+      "inputs": {
+        "generationCount": 2,
+        "pluginIdPrefix": "bench.lifecycle",
+        "replacementGeneration": 2,
+        "entryAssembly": "benchmarks/lifecycle/fixtures/BenchLifecyclePlugin.dll (future fixture build; not present)",
+        "entryType": "BenchLifecyclePlugin.LifecycleBenchPlugin",
+        "resourceCount": 0,
+        "cycleCount": 1,
+        "batchSize": 1
+      },
+      "observations": ["previous generation retired", "new generation active", "old generation callback count after reload"]
+    },
+    {
+      "caseId": "lifecycle-unload-empty",
+      "category": "unload",
+      "description": "Unload 1 active generation that owns 0 resources.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "Legacy unload calls OnDisabled, clears SDK state and unloads the collectible AssemblyLoadContext. NextGen unload revokes generation leases and drains callbacks, but has no assembly context to unload."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.Host.Loader.PluginManager<T>.Unload(string) with real session retirement",
+          "source": "slforge/greenfield/SLForge.Host.Loader/PluginManager.cs:120-127,296-323",
+          "operation": "retire active managed plugin"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Lifecycle.PluginGeneration.TryUnload(Action?)",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Lifecycle/PluginGeneration.cs:451-486",
+          "operation": "unload generation"
+        }
+      },
+      "inputs": {
+        "generationCount": 1,
+        "pluginIdPrefix": "bench.lifecycle",
+        "resourceCount": 0,
+        "cycleCount": 1,
+        "batchSize": 1
+      },
+      "observations": ["state after unload", "unload transition count", "pending retirement count"]
+    },
+    {
+      "caseId": "lifecycle-unload-resources",
+      "category": "unload",
+      "description": "Unload 1 active generation that owns 64 registered resources.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "Same structural gap as lifecycle-unload-empty: legacy also clears SDK registrations and unloads the plugin AssemblyLoadContext, which the NextGen generation API does not own."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.Host.Loader.PluginManager<T>.Unload(string) after 64 SDK-owned registrations",
+          "source": "slforge/greenfield/SLForge.Host.Loader/PluginManager.cs:120-127; slforge/greenfield/SLForge.Host.Game/Runtime/ManagedNotificationSession.cs:91-181",
+          "operation": "retire active managed plugin and its resources"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Lifecycle.PluginGeneration.TryUnload(Action?) after 64 GenerationLease registrations",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Lifecycle/GenerationLeaseRegistry.cs:108-116; Lifecycle/PluginGeneration.cs:392-406,451-486",
+          "operation": "unload generation and revoke leases"
+        }
+      },
+      "inputs": {
+        "generationCount": 1,
+        "pluginIdPrefix": "bench.lifecycle",
+        "resourceCount": 64,
+        "cycleCount": 1,
+        "batchSize": 1
+      },
+      "observations": ["released registration count", "remaining lease/retirement count", "state after unload"]
+    },
+    {
+      "caseId": "lifecycle-cycles-16",
+      "category": "repeated-cycles",
+      "description": "Repeat 16 load/unload cycles with 8 resources per generation.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "The repeated cycle includes a managed plugin load, which only the legacy lane can perform. The NextGen lane can repeat generation enable/unload but not plugin loading."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.Host.Loader.PluginManager<T>.Load then Unload, 16 fixed cycles",
+          "source": "slforge/greenfield/SLForge.Host.Loader/PluginManager.cs:87-92,120-127",
+          "operation": "16 managed plugin load/unload cycles"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Lifecycle.PluginGeneration.Enable then TryUnload, 16 fixed cycles",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Lifecycle/PluginGeneration.cs:225-239,451-486",
+          "operation": "16 generation enable/unload cycles"
+        }
+      },
+      "inputs": {
+        "generationCount": 16,
+        "pluginIdPrefix": "bench.lifecycle.cycle",
+        "resourceCount": 8,
+        "cycleCount": 16,
+        "batchSize": 16
+      },
+      "observations": ["completed cycles", "failed cycles", "retained generations", "callback counts"]
+    },
+    {
+      "caseId": "lifecycle-release-resources",
+      "category": "resource-release",
+      "description": "Register 128 generation-owned resources, unload, and count revocations.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "Legacy releases SDK subscriptions/owner state and then unloads the AssemblyLoadContext as part of retirement; NextGen releases only its own lease ledger. The observable cleanup contracts differ."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "ManagedNotificationSession retirement over SDK generations with 128 generation-owned registrations",
+          "source": "slforge/greenfield/SLForge.Host.Game/Runtime/ManagedNotificationSession.cs:91-181; slforge/greenfield/SLForge.Host.Loader/PluginManager.cs:296-323",
+          "operation": "release 128 resources and retire managed generation"
+        },
+        "nextgen": {
+          "target": "Generate 128 GenerationLease registrations on PluginGeneration, then TryUnload",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Lifecycle/PluginGeneration.cs:392-406,451-486; Lifecycle/GenerationLeaseRegistry.cs:108-116",
+          "operation": "revoke 128 generation leases"
+        }
+      },
+      "inputs": {
+        "generationCount": 1,
+        "pluginIdPrefix": "bench.lifecycle.release",
+        "resourceCount": 128,
+        "cycleCount": 1,
+        "batchSize": 1
+      },
+      "observations": ["revocation callbacks observed", "leases still live", "pending retirements", "exceptions during cleanup"]
+    },
+    {
+      "caseId": "lifecycle-leak-checks",
+      "category": "leak-check",
+      "description": "Separate diagnostic (not a timing sample): unload 1 generation, force collection and observe retained state.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "Legacy leak evidence includes collectible AssemblyLoadContext retention; NextGen has no loaded plugin assembly and can only expose lease/revocation retention and weak references to generation-owned objects."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.Host.Loader.PluginManager<T> unload + collectible AssemblyLoadContext weak-reference check",
+          "source": "slforge/greenfield/SLForge.Host.Loader/PluginManager.cs:120-127,319-323; slforge/greenfield/SLForge.Host.Game/Runtime/ManagedNotificationSession.cs:91-181",
+          "operation": "unload generation, collect, observe residual state"
+        },
+        "nextgen": {
+          "target": "PluginGeneration.TryUnload + GenerationLeaseRegistry.IsRevoked/Count + WeakReference check",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Lifecycle/PluginGeneration.cs:451-486; Lifecycle/GenerationLeaseRegistry.cs:52-91",
+          "operation": "unload generation, collect, observe lease retention and weak references"
+        }
+      },
+      "inputs": {
+        "generationCount": 1,
+        "pluginIdPrefix": "bench.lifecycle.leak",
+        "resourceCount": 64,
+        "cycleCount": 1,
+        "batchSize": 1,
+        "collectionRounds": 3
+      },
+      "observations": ["GC collection count", "new generation ids observed after unload", "residual generation references", "leased resources after unload"],
+      "measurementPolicy": "Diagnostic evidence only; no throughput/latency sample is attributed to this case."
+    }
+  ]
+}

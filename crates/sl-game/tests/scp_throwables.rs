@@ -54,7 +54,9 @@ struct Rig {
 
 #[test]
 fn extracted_throwable_fixture_is_usable_when_data_exists() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     let paths = [
         "schema/schema.json",
         "world/identities.json",
@@ -78,7 +80,9 @@ impl Rig {
     }
 
     fn with_wall_distance(wall_distance: f32) -> Option<Self> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let root = std::env::var_os("SLRUSTED_TEST_DATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
         let paths = [
             "schema/schema.json",
             "world/identities.json",
@@ -683,4 +687,26 @@ fn scp2176_shatters_on_a_full_throw_and_destroys_itself() {
             .contains(&(item::SCP2176 as u8)),
         "`EffectGrenade.ServerFuseEnd` spawns the item's effect"
     );
+}
+
+#[test]
+fn pb2_scp018_inspect_never_primes_or_throws() {
+    let Some(_) = std::env::var_os("SLRUSTED_TEST_DATA") else {
+        eprintln!("skipped: set SLRUSTED_TEST_DATA for PB2");
+        return;
+    };
+    let mut rig = Rig::new().expect("PB2 throwable fixtures");
+    let serial = rig.give_and_select(item::SCP018, 0.1);
+    for now in [0.2, 0.3] {
+        rig.throw(serial, 4, now);
+        assert!(rig.projectile("Scp018Projectile").is_none());
+        let inv = rig.session.inventories_mut().unwrap();
+        assert_eq!(inv.current(1), Some((serial, item::SCP018)));
+        inv.select(1, &0u16.to_le_bytes(), &rig.players, &mut rig.world)
+            .unwrap();
+        inv.select(1, &serial.to_le_bytes(), &rig.players, &mut rig.world)
+            .unwrap();
+    }
+    rig.throw(serial, 2, 1.3);
+    assert!(rig.projectile("Scp018Projectile").is_none());
 }

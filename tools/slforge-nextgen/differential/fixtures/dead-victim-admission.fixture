@@ -1,0 +1,49 @@
+# F11 — dead victim rejected at admission with VictimDead.
+[scenario]
+id = dead-victim-admission
+description = World victim is not alive; no handler runs.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 0
+alive = false
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-dead
+attacker = 1
+victim = 7
+generation = 2
+amount = 25
+damageType = generic
+
+[expected]
+status = Rejected
+errorCode = Rejected
+isSuccess = false
+damageId = dmg-fixture-dead
+damageType = generic
+originalAmount = 25
+appliedAmount = 0
+killed = false
+committed = false
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 3
+roundEpoch = 5
+postDispatchTruncated = false
+errorDetail.offendingInvariant = VictimDead
+errorDetail.damageId = dmg-fixture-dead
+world.exists = true
+world.health = 0
+world.revision = 3
+world.alive = false
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 1
+world.applyCalls = 0
+world.committedCount = 0

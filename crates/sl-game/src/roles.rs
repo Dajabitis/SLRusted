@@ -303,12 +303,15 @@ pub fn team_of(r: i8) -> u8 {
         | role::SCP_096
         | role::SCP_079
         | role::SCP_939
-        | role::SCP_3114 => team::SCPS,
-        role::FLAMINGO
-        | role::ALPHA_FLAMINGO
-        | role::ZOMBIE_FLAMINGO
-        | role::NTF_FLAMINGO
-        | role::CHAOS_FLAMINGO => team::FLAMINGOS,
+        | role::SCP_3114
+        | role::SCP_953
+        // `PlayerRolesUtils.IsFlamingo` lists `ZombieFlamingo` under `Team.SCPs`.
+        | role::ZOMBIE_FLAMINGO => team::SCPS,
+        // The other `Scp1507Role` prefabs carry their own `_team`: the plain and alpha
+        // variants are `Team.Flamingos`, the NTF and Chaos variants join their factions.
+        role::FLAMINGO | role::ALPHA_FLAMINGO => team::FLAMINGOS,
+        role::NTF_FLAMINGO => team::FOUNDATION_FORCES,
+        role::CHAOS_FLAMINGO => team::CHAOS_INSURGENCY,
         role::TUTORIAL | role::CUSTOM_ROLE => team::OTHER_ALIVE,
         _ => team::DEAD,
     }
@@ -504,7 +507,7 @@ pub fn write_role_pack(
 }
 
 /// Default `team_respawn_queue`.
-pub const DEFAULT_TEAM_QUEUE: &str = "4014314031441404134041434414";
+pub const DEFAULT_TEAM_QUEUE: &str = "4034134031441404134041434414";
 /// `ScpSpawner.MaxSpawnableScps`: the ISpawnableScp roles.
 const MAX_SPAWNABLE_SCPS: usize = 7;
 
@@ -655,6 +658,26 @@ mod tests {
     }
 
     #[test]
+    fn role_team_mapping_matches_pb2_role_templates() {
+        use crate::roles::team;
+        // `Scp953Role` is an `FpcStandardScp` (Team.SCPs) and was falling through to Dead.
+        assert_eq!(team_of(role::SCP_953), team::SCPS);
+        // `PlayerRolesUtils.IsFlamingo`: the 1507 family is split across four teams.
+        assert_eq!(team_of(role::FLAMINGO), team::FLAMINGOS);
+        assert_eq!(team_of(role::ALPHA_FLAMINGO), team::FLAMINGOS);
+        assert_eq!(team_of(role::ZOMBIE_FLAMINGO), team::SCPS);
+        assert_eq!(team_of(role::NTF_FLAMINGO), team::FOUNDATION_FORCES);
+        assert_eq!(team_of(role::CHAOS_FLAMINGO), team::CHAOS_INSURGENCY);
+        // Unchanged roles.
+        assert_eq!(team_of(role::SCP_173), team::SCPS);
+        assert_eq!(team_of(role::SCP_049_2), team::SCPS);
+        assert_eq!(team_of(role::CLASS_D), team::CLASS_D);
+        assert_eq!(team_of(role::NTF_CAPTAIN), team::FOUNDATION_FORCES);
+        assert_eq!(team_of(role::TUTORIAL), team::OTHER_ALIVE);
+        assert_eq!(team_of(role::SPECTATOR), team::DEAD);
+    }
+
+    #[test]
     fn spectatable_roles_match_native_role_implementers() {
         for role_id in [
             role::SCP_173,
@@ -722,13 +745,13 @@ mod tests {
             crate::seasonal::holiday::NONE,
             &mut rng,
         );
-        // Queue 4,0,1: one SCP, then humans for the two others from 4,1 (ClassD, guard).
+        // Queue 4,0,3: one SCP, then humans for the two others from 4,3 (ClassD, scientist).
         assert_eq!(three.scp_slots, 1);
         assert_eq!(three.roles.len(), 3);
         assert!(is_scp(three.roles[0].1));
         let mut humans: Vec<i8> = three.roles[1..].iter().map(|(_, r)| *r).collect();
         humans.sort();
-        assert_eq!(humans, vec![role::CLASS_D, role::FACILITY_GUARD]);
+        assert_eq!(humans, vec![role::CLASS_D, role::SCIENTIST]);
     }
 
     #[test]

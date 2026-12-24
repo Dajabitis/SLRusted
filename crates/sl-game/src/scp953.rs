@@ -462,6 +462,8 @@ impl Scp953Params {
 /// What the session does for SCP-953.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    /// StandardSubroutine.ServerSendRpcToView
+    ViewRpc { index: u8, payload: Vec<u8> },
     Rpc {
         index: u8,
         payload: Vec<u8>,
@@ -561,13 +563,14 @@ pub struct Scp953 {
     pub spawn_loadout_pending: bool,
     // Fox hunt (`Scp953FoxHuntAbility` + `SmoothBoolean`).
     hunt_target: bool,
-    hunt_progress: f64,
+    hunt_progress: f32,
     hunt_cooldown: AbilityCooldown,
     // Pounce (`Scp953PounceAbility`).
     pub pounce_state: u8,
     pounce_held: bool,
     pounce_held_time: f32,
     pounce_requested: bool,
+    pounce_airborne: bool,
     pounce_recovery: AbilityCooldown,
     pub pounce_pitch: f32,
     /// Previous position for the motor overlap detection (session-maintained).
@@ -623,6 +626,7 @@ impl Scp953 {
             pounce_held: false,
             pounce_held_time: 0.0,
             pounce_requested: false,
+            pounce_airborne: false,
             pounce_recovery: AbilityCooldown::default(),
             pounce_pitch: 0.0,
             pounce_prev_pos: [0.0, 0.0, 0.0],
@@ -664,7 +668,7 @@ impl Scp953 {
 
     pub fn init_unlocks(&mut self, p: &Scp953Params) {
         // `SmoothBoolean.Reset`: the transition starts complete at the off duration.
-        self.hunt_progress = f64::from(p.hunt_off_duration);
+        self.hunt_progress = p.hunt_off_duration;
         self.unlocked = p
             .disguises
             .iter()
@@ -706,18 +710,18 @@ impl Scp953 {
 
     /// `Scp953FoxHuntAbility.IsHunting.FullyTrue`.
     pub fn hunting_fully(&self, p: &Scp953Params) -> bool {
-        self.hunt_target && self.hunt_progress >= f64::from(p.hunt_on_duration)
+        self.hunt_target && self.hunt_progress >= p.hunt_on_duration
     }
 
     pub fn hunting_fully_false(&self, p: &Scp953Params) -> bool {
-        !self.hunt_target && self.hunt_progress >= f64::from(p.hunt_off_duration)
+        !self.hunt_target && self.hunt_progress >= p.hunt_off_duration
     }
 
     fn hunting_in_progress(&self, p: &Scp953Params) -> bool {
         if self.hunt_target {
-            self.hunt_progress < f64::from(p.hunt_on_duration)
+            self.hunt_progress < p.hunt_on_duration
         } else {
-            self.hunt_progress < f64::from(p.hunt_off_duration)
+            self.hunt_progress < p.hunt_off_duration
         }
     }
 
@@ -910,7 +914,10 @@ impl Scp953 {
         let mut w = NetworkWriter::new();
         w.write_u8(error);
         self.disguise_cooldown.write(&mut w);
-        self.rpc(p.polymorphic, w.into_bytes(), Recipients::All)
+        Action::ViewRpc {
+            index: p.polymorphic,
+            payload: w.into_bytes(),
+        }
     }
 
     fn bewitch_rpc(&self, p: &Scp953Params, jumpscare_only: bool) -> Action {
@@ -1118,11 +1125,17 @@ impl Scp953 {
     pub fn try_trigger_pounce(
         &mut self,
         p: &Scp953Params,
+        vertical: &mut crate::motor::Vertical,
         pitch: f32,
         now: f64,
         out: &mut Vec<Action>,
     ) -> Option<f32> {
-        if self.pounce_trigger_ready(p, now) {
+        if vertical.grounded
+            && (vertical.wants_jump || self.pounce_requested)
+            && self.pounce_trigger_ready(p, now)
+        {
+            vertical.wants_jump = true;
+            self.pounce_airborne = false;
             self.pounce_pitch = pitch;
             self.pounce_requested = false;
             self.set_pounce_state(p, pounce_state::TRIGGERED, out);
@@ -1460,7 +1473,7 @@ impl Scp953 {
         let dt64 = f64::from(dt);
         // Fox hunt smooth-boolean transition (+ hex on completion).
         let was_in_progress = self.hunting_in_progress(p);
-        self.hunt_progress += dt64;
+        self.hunt_progress += dt;
         if was_in_progress && self.hunting_fully(p) {
             // `ServerTriggerEffects`: hex enemies within 15 m with line of sight.
             for t in targets {
@@ -1482,6 +1495,19 @@ impl Scp953 {
                 }
             }
         }
+        // The launch frame may still report ground contact. Only a return
+        // from flight without a hit counts as a miss.
+        if self.is_pouncing() {
+            if !me.grounded {
+                self.pounce_airborne = true;
+            } else if self.pounce_airborne {
+                self.set_pounce_state(p, pounce_state::LAND_MISS, out);
+            }
+        }
+        // Recovery releases the held input; charging starts with a fresh hold.
+        if !self.pounce_recovery.is_ready(now) {
+            self.pounce_held = false;
+        }
         // Pounce key time and state machine.
         if self.pounce_held {
             self.pounce_held_time += dt;
@@ -1502,11 +1528,13 @@ impl Scp953 {
             pounce_state::LAND_MISS | pounce_state::LAND_HIT_REGULAR => {
                 self.pounce_recovery
                     .trigger(f64::from(p.pounce_recovery_time), now);
+                self.pounce_held = false;
+                self.pounce_held_time = 0.0;
                 self.set_pounce_state(p, pounce_state::NONE, out);
             }
             _ => {}
         }
-        if !self.pounce_trigger_ready(p, now) {
+        if !me.grounded || !self.pounce_trigger_ready(p, now) {
             self.pounce_requested = false;
         }
         // Bewitch hold activation.
@@ -1808,6 +1836,7 @@ impl Scp953 {
         }
         // `Scp953PolymorphicAbility.OnDisguiseChanged`: the disguise cooldown.
         self.disguise_cooldown.trigger(p.disguise_cooldown, now);
+        out.push(self.polymorphic_rpc(p, disguise_error::NONE));
     }
 
     /// `Scp953EssenceController.OnDamaged`.
@@ -1898,10 +1927,6 @@ impl Scp953 {
             limit = limit.min(p.bewitch_speed_limit);
         }
         (mul, limit)
-    }
-
-    pub fn pounce_requested_flag(&self) -> bool {
-        self.pounce_requested
     }
 
     pub fn pounce_held_time_value(&self) -> f32 {
@@ -2076,6 +2101,83 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pb2_shoot_launches_once_and_landing_starts_recovery() {
+        let p = params();
+        let mut s = Scp953::spawn(0.0, p.reveal_index);
+        let mut out = Vec::new();
+        let mut v = crate::motor::Vertical::default();
+        s.pounce_held = true;
+        s.update(
+            &p,
+            &ctx(3.0),
+            &me(),
+            &[],
+            0.0,
+            p.pounce_charge_duration,
+            &mut out,
+        );
+        s.pounce_requested = true;
+        assert_eq!(s.try_trigger_pounce(&p, &mut v, 0.0, 3.0, &mut out), None);
+        v.grounded = true;
+        assert_eq!(
+            s.try_trigger_pounce(&p, &mut v, 0.0, 3.0, &mut out),
+            Some(4.5)
+        );
+        assert!(v.wants_jump);
+        assert_eq!(s.try_trigger_pounce(&p, &mut v, 0.0, 3.0, &mut out), None);
+        s.pounce_held = false;
+        s.update(&p, &ctx(3.1), &me(), &[], 0.0, 0.1, &mut out);
+        assert!(s.is_pouncing());
+        let mut actor = me();
+        actor.grounded = false;
+        s.update(&p, &ctx(3.2), &actor, &[], 0.0, 0.1, &mut out);
+        s.update(&p, &ctx(3.3), &me(), &[], 0.0, 0.1, &mut out);
+        assert_eq!(s.pounce_state, pounce_state::NONE);
+        assert!(!s.pounce_recovery.is_ready(3.4));
+        assert!(s.pounce_recovery.is_ready(4.2));
+    }
+
+    #[test]
+    fn pounce_recovery_clears_charge_after_both_landing_outcomes() {
+        let p = params();
+        for land in [pounce_state::LAND_MISS, pounce_state::LAND_HIT_REGULAR] {
+            let mut s = Scp953::spawn(0.0, p.reveal_index);
+            s.init_unlocks(&p);
+            s.pounce_state = land;
+            s.pounce_held = true;
+            s.pounce_held_time = p.pounce_charge_duration;
+            let mut out = Vec::new();
+            s.update(&p, &ctx(2.0), &me(), &[], 0.0, 0.1, &mut out);
+            assert_eq!(s.pounce_state, pounce_state::NONE);
+            assert!(!s.pounce_held);
+            assert_eq!(s.pounce_held_time_value(), 0.0);
+            let recovery_end = s.pounce_recovery.next_use;
+            assert!(!s.pounce_recovery.is_ready(2.2));
+            s.pounce_held = true;
+            s.update(&p, &ctx(2.2), &me(), &[], 0.0, 0.2, &mut out);
+            assert_eq!(s.pounce_state, pounce_state::NONE);
+            assert!(!s.pounce_held);
+            assert_eq!(s.pounce_held_time_value(), 0.0);
+            s.update(&p, &ctx(recovery_end), &me(), &[], 0.0, 0.1, &mut out);
+            assert_eq!(s.pounce_state, pounce_state::NONE);
+            assert_eq!(s.pounce_held_time_value(), 0.0);
+            s.pounce_held = true;
+            s.update(
+                &p,
+                &ctx(recovery_end + 0.25),
+                &me(),
+                &[],
+                0.0,
+                0.25,
+                &mut out,
+            );
+            assert_eq!(s.pounce_state, pounce_state::CHARGING);
+            assert_eq!(s.pounce_held_time_value(), 0.25);
+            assert!(!s.pounce_trigger_ready(&p, recovery_end + 0.25));
+        }
+    }
+
     fn me() -> Me {
         Me {
             conn: 1,
@@ -2104,6 +2206,252 @@ mod tests {
             collisions: None,
             now,
             simulation_now: now,
+        }
+    }
+
+    #[test]
+    fn pb2_scp953_authored_ordinary_transition_lifecycle() {
+        use sha2::{Digest, Sha256};
+
+        let root = std::path::PathBuf::from(
+            std::env::var_os("SLRUSTED_PB2_SESSION_DATA_ROOT")
+                .expect("explicit local PB2 session fixture root required"),
+        );
+        let verify = |relative: &str, digest: &str| {
+            let bytes = std::fs::read(root.join(relative)).expect("PB2 session fixture file");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                digest,
+                "{relative}"
+            );
+            bytes
+        };
+        let _ = verify(
+            "local-receipt.json",
+            "4ff277bf5c8e1d8acb42b09d1363c88ef6f3090b77d3a98a226eab9959875a2d",
+        );
+        let roles = verify(
+            "world/roles.json",
+            "99c56d6cecf7a888056937663ba627be7a42fbdc40ef0fb7159166ff64ffeb3c",
+        );
+        let disguises = verify(
+            "world/disguises.json",
+            "d473f74cae94f82a0cbb4f13e2c5e948cafe4609eac9433316c7e6f2671ecace",
+        );
+        let roles: Vec<HumanRoleData> = serde_json::from_slice(&roles).unwrap();
+        let disguises: serde_json::Value = serde_json::from_slice(&disguises).unwrap();
+        let disguises = serde_json::from_value(disguises["disguises"].clone()).unwrap();
+        let params = Scp953Params::from_roles(&roles, disguises).expect("PB2 SCP953 params");
+        assert_eq!(params.hunt_on_duration, 1.0);
+        assert_eq!(params.hunt_off_duration, 0.5);
+        assert_eq!(params.hunt_speed_multiplier, 1.3077);
+        assert_eq!(params.disguise_transition, 2.0);
+        assert_eq!(params.disguise_cooldown, 5.0);
+        assert_eq!(params.reveal_transition, 0.8);
+        assert_eq!(params.disguise_speed_limit, 4.2);
+
+        let mut state = Scp953::spawn(2.0, params.reveal_index);
+        state.init_unlocks(&params);
+        state.essence = ESSENCE_MAX;
+        let actor = me();
+        let mut actions = Vec::new();
+        assert!(state.hunting_fully_false(&params));
+        state.on_fox_hunt(&params, 2.0, &mut actions);
+        assert!(state.hunt_target);
+        state.update(&params, &ctx(2.25), &actor, &[], 2.25, 0.25, &mut actions);
+        assert!(!state.hunting_fully(&params));
+        assert_eq!(state.speed_modifiers(&params, 2.25).0, 1.0);
+        state.update(&params, &ctx(3.0), &actor, &[], 3.0, 0.75, &mut actions);
+        assert!(state.hunting_fully(&params));
+        assert_eq!(
+            state.speed_modifiers(&params, 3.0).0,
+            params.hunt_speed_multiplier
+        );
+        state.update(&params, &ctx(3.25), &actor, &[], 3.25, 0.25, &mut actions);
+        assert!(state.hunting_fully(&params));
+        state.on_fox_hunt(&params, 3.25, &mut actions);
+        assert!(!state.hunt_target);
+        state.update(&params, &ctx(3.5), &actor, &[], 3.5, 0.25, &mut actions);
+        assert!(!state.hunting_fully_false(&params));
+        assert_eq!(state.speed_modifiers(&params, 3.5).0, 1.0);
+        state.update(&params, &ctx(3.75), &actor, &[], 3.75, 0.25, &mut actions);
+        assert!(state.hunting_fully_false(&params));
+        assert!(!state.hunt_cooldown.is_ready(3.75));
+        assert_eq!(state.speed_modifiers(&params, 3.75).0, 1.0);
+
+        let mut state = Scp953::spawn(10.0, params.reveal_index);
+        state.init_unlocks(&params);
+        state.essence = ESSENCE_MAX;
+        let index = params
+            .disguise_of_role(i32::from(role::CLASS_D))
+            .expect("authored Class-D disguise");
+        assert!(params.default_disguises().contains(&index));
+        assert!(!params.disguise(index).unwrap().unlockable);
+        state.apply_disguise_resolved(
+            &params,
+            index,
+            disguise_request::NORMAL,
+            None,
+            false,
+            10.0,
+            &mut actions,
+        );
+        assert!(state.target_disguised(&params));
+        assert!(!state.fully_disguised(&params, 11.99));
+        assert_eq!(
+            state.speed_modifiers(&params, 11.99).1,
+            params.disguise_speed_limit
+        );
+        assert!(state.fully_disguised(&params, 12.0));
+        assert_eq!(state.speed_modifiers(&params, 12.0).1, f32::MAX);
+        let reveal_start = state.disguise_cooldown.next_use.max(13.0);
+        assert!(state.disguise_cooldown.is_ready(reveal_start));
+        state.apply_disguise_resolved(
+            &params,
+            params.reveal_index,
+            disguise_request::NORMAL,
+            None,
+            false,
+            reveal_start,
+            &mut actions,
+        );
+        let reveal_end = reveal_start + f64::from(params.reveal_transition);
+        assert!(!state.target_disguised(&params));
+        assert!(!state.fully_revealed(&params, reveal_end - 0.01));
+        assert_eq!(
+            state.speed_modifiers(&params, reveal_end - 0.01).1,
+            params.disguise_speed_limit
+        );
+        assert!(state.fully_revealed(&params, reveal_end));
+        assert_eq!(state.speed_modifiers(&params, reveal_end).1, f32::MAX);
+    }
+
+    #[test]
+    #[ignore = "requires explicitly pinned private PB2 role and disguise assets"]
+    fn pb2_scp953_authored_ordinary_pounce_outcomes() {
+        use sha2::{Digest, Sha256};
+
+        let read = |key: &str, digest: &str| {
+            let path = std::env::var_os(key).expect("explicit PB2 fixture path required");
+            let bytes = std::fs::read(path).expect("PB2 fixture file");
+            assert_eq!(format!("{:x}", Sha256::digest(&bytes)), digest);
+            bytes
+        };
+        let roles = read(
+            "SLRUSTED_PB2_ROLES_FIXTURE",
+            "99c56d6cecf7a888056937663ba627be7a42fbdc40ef0fb7159166ff64ffeb3c",
+        );
+        let disguises = read(
+            "SLRUSTED_PB2_DISGUISES_FIXTURE",
+            "a41c1090c3855d0aa4499628a9ecc2ae96e1ba99fa428ed6e114c8ed5fab7d05",
+        );
+        let roles: Vec<HumanRoleData> = serde_json::from_slice(&roles).unwrap();
+        let disguises: serde_json::Value = serde_json::from_slice(&disguises).unwrap();
+        let disguises = serde_json::from_value(disguises["disguises"].clone()).unwrap();
+        let params = Scp953Params::from_roles(&roles, disguises).expect("PB2 SCP953 params");
+        assert_eq!(params.disguises.len(), 16);
+        assert!(params.disguises[params.reveal_index].is_reveal());
+        assert_eq!(params.base_damage, 30.0);
+        assert_eq!(params.hexed_damage, 40.0);
+        assert!((params.pounce_charge_duration - 1.5).abs() < 1e-6);
+        assert!((params.pounce_recovery_time - 0.8).abs() < 1e-6);
+        assert!((params.pounce_recovery_speed_multiplier - 0.3).abs() < 1e-6);
+
+        let target_position = [0.0, 0.0, 0.5];
+        let mut target = Target953 {
+            conn: 2,
+            player_id: 2,
+            team: i32::from(crate::roles::team::CLASS_D),
+            fpc: true,
+            alive: true,
+            position: target_position,
+            yaw: 0.0,
+            radius: 0.3,
+            height: 1.8,
+            hitbox_hit: true,
+            recent: crate::geometry::Bounds::point(target_position),
+            hexed: false,
+            armed: false,
+        };
+        for (wants_grapple, hexed, expect_grapple) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            target.hexed = hexed;
+            let mut state = Scp953::spawn(0.0, params.reveal_index);
+            let mut actions = Vec::new();
+            state.pounce_state = pounce_state::TRIGGERED;
+            let grappled = state.process_pounce_hit(
+                &params,
+                &ctx(1.0),
+                &me(),
+                &target,
+                wants_grapple,
+                1,
+                &mut actions,
+            );
+            assert_eq!(grappled, expect_grapple);
+            assert_eq!(state.grapple.is_some(), expect_grapple);
+            if expect_grapple {
+                assert_eq!(state.pounce_state, pounce_state::LAND_GRAPPLE);
+                assert_eq!(
+                    actions
+                        .iter()
+                        .filter(|action| matches!(action, Action::GrappleInit { victim: 2 }))
+                        .count(),
+                    1
+                );
+                assert!(!actions.iter().any(|action| matches!(
+                    action,
+                    Action::Damage { .. } | Action::HumeGain(_) | Action::Hitmarker(_)
+                )));
+                assert_eq!(state.essence, 0.0);
+            } else {
+                assert_eq!(state.pounce_state, pounce_state::LAND_HIT_REGULAR);
+                assert_eq!(
+                    actions
+                        .iter()
+                        .filter(|action| matches!(action, Action::Damage { .. }))
+                        .count(),
+                    1
+                );
+                assert!(actions.iter().any(|action| matches!(action, Action::Damage { target: 2, damage, damage_type: scp953_damage::POUNCE, zombie: false, .. } if *damage == 60.0)));
+                assert_eq!(
+                    actions
+                        .iter()
+                        .filter(|action| matches!(action, Action::HumeGain(_)))
+                        .count(),
+                    1
+                );
+                assert!(
+                    actions.iter().any(
+                        |action| matches!(action, Action::HumeGain(amount) if *amount == 250.0)
+                    )
+                );
+                assert_eq!(
+                    actions
+                        .iter()
+                        .filter(|action| matches!(action, Action::Hitmarker(_)))
+                        .count(),
+                    1
+                );
+                assert!(
+                    actions
+                        .iter()
+                        .any(|action| matches!(action, Action::Hitmarker(size) if *size == 1.0))
+                );
+                assert!(
+                    !actions
+                        .iter()
+                        .any(|action| matches!(action, Action::GrappleInit { .. }))
+                );
+                assert_eq!(state.essence, 0.0);
+                // The session calls this hook only after a confirmed regular pounce kill.
+                state.on_pounce_kill(2.0);
+                assert_eq!(state.essence, 25.0);
+            }
         }
     }
 
@@ -2176,6 +2524,38 @@ mod tests {
             "passive regen: {}",
             s.essence
         );
+    }
+
+    #[test]
+    fn fox_hunt_transition_accumulates_frame_deltas_at_authored_precision() {
+        let p = params();
+        let mut s = Scp953::spawn(0.0, p.reveal_index);
+        s.init_unlocks(&p);
+        s.essence = ESSENCE_MAX;
+        let mut out = Vec::new();
+        let dt = 1.0_f32 / 60.0;
+        let mut now = 2.0;
+        s.set_hunt_target(&p, true, now, &mut out);
+        for _ in 0..60 {
+            now += f64::from(dt);
+            s.update(&p, &ctx(now), &me(), &[], 0.0, dt, &mut out);
+            assert!(!s.hunting_fully(&p));
+            assert_eq!(s.speed_modifiers(&p, now).0, 1.0);
+        }
+        now += f64::from(dt);
+        s.update(&p, &ctx(now), &me(), &[], 0.0, dt, &mut out);
+        assert!(s.hunting_fully(&p));
+        assert_eq!(s.speed_modifiers(&p, now).0, p.hunt_speed_multiplier);
+
+        s.set_hunt_target(&p, false, now, &mut out);
+        for _ in 0..29 {
+            now += f64::from(dt);
+            s.update(&p, &ctx(now), &me(), &[], 0.0, dt, &mut out);
+            assert!(!s.hunting_fully_false(&p));
+        }
+        now += f64::from(dt);
+        s.update(&p, &ctx(now), &me(), &[], 0.0, dt, &mut out);
+        assert!(s.hunting_fully_false(&p));
     }
 
     #[test]

@@ -322,9 +322,7 @@ def command_outputs(spec):
            "    internal uint Bytes, Major;",
            "    internal delegate* unmanaged[Cdecl]<nint, CommandRequest*, CommandClaim*, byte*, uint, int> Query;",
            "    internal delegate* unmanaged[Cdecl]<nint, ulong, uint, byte*, uint, uint*, int> Complete;", "}"]
-    rust += ["#[repr(i32)]",
-             '#[allow(dead_code, reason = "Shared managed/native ABI values; not all are constructed in Rust")]',
-             "pub(crate) enum CommandStatus {"]
+    rust += ["#[repr(i32)]", "pub(crate) enum CommandStatus {"]
     cs += ["internal enum CommandStatus : int", "{"]
     for name, code in spec["statuses"].items():
         rust.append(f"    {name} = {code},")
@@ -374,10 +372,7 @@ def render_tables(spec):
         rust.append("")
         cs += ["}", ""]
     for family, statuses in sorted(spec["statuses"].items()):
-        rust.append("#[repr(i32)]")
-        if family in {"DecisionStatus", "NotificationStatus", "ReadStatus"}:
-            rust.append('#[allow(dead_code, reason = "Shared managed/native ABI values; not all are constructed in Rust")]')
-        rust.append(f"pub(crate) enum {family} {{")
+        rust += ["#[repr(i32)]", f"pub(crate) enum {family} {{"]
         cs += [f"internal enum {family} : int", "{"]
         for name, code in sorted(statuses.items(), key=lambda pair: pair[1]):
             rust.append(f"    {name} = {code},")
@@ -400,9 +395,7 @@ def render_tables(spec):
         rust += ["};", ""]
         cs += ["}", ""]
     if any(row["shape"] == "interest_word" for row in service_rows(spec)):
-        rust += ["#[repr(u32)]",
-                 '#[allow(dead_code, reason = "Shared managed/native ABI values; not all are constructed in Rust")]',
-                 "pub(crate) enum EventSlot {"]
+        rust += ["#[repr(u32)]", "pub(crate) enum EventSlot {"]
         cs += ["internal enum EventSlot : uint", "{"]
         for position, row in enumerate(spec["notifications"]):
             if "payload" not in row or not row.get("publishes_interest", True):
@@ -456,11 +449,8 @@ def render_tables(spec):
                  for i, row in enumerate(rows)]
         required_rust = [f'self.{snake(row["name"])}.is_some()' for row in rows if row["required"]]
         required_cs = [f'{row["name"]} != null' for row in rows if row["required"]]
-        rust.append("};")
-        if required_rust:
-            rust += [f"impl {table} {{", "    pub(crate) fn has_required(&self) -> bool {",
-                     "        " + " && ".join(required_rust), "    }", "}"]
-        rust.append("")
+        rust += ["};", f"impl {table} {{", "    pub(crate) fn has_required(&self) -> bool {",
+                 "        " + (" && ".join(required_rust) or "true"), "    }", "}", ""]
         cs += [f'    internal const uint ContractMajor = {spec["major"]};',
                "    internal readonly bool HasRequired => " + (" && ".join(required_cs) or "true") + ";", "}", ""]
     offers = event_offers(spec)

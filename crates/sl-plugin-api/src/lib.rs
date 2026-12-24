@@ -1373,11 +1373,12 @@ pub enum EventKind {
     CustomEffectApplied = 75,
     CustomEffectRemoved = 76,
     CustomEffectTicked = 77,
+    AfterDamage = 78,
 }
 
 impl EventKind {
     /// Every assigned kind, in discriminant order.
-    pub const ALL: [EventKind; 77] = [
+    pub const ALL: [EventKind; 78] = [
         EventKind::RoleChanged,
         EventKind::PlayerAdded,
         EventKind::PlayerJoined,
@@ -1455,6 +1456,7 @@ impl EventKind {
         EventKind::CustomEffectApplied,
         EventKind::CustomEffectRemoved,
         EventKind::CustomEffectTicked,
+        EventKind::AfterDamage,
     ];
 
     /// The stable discriminant.
@@ -1542,6 +1544,7 @@ impl EventKind {
             EventKind::CustomEffectApplied => "CustomEffectApplied",
             EventKind::CustomEffectRemoved => "CustomEffectRemoved",
             EventKind::CustomEffectTicked => "CustomEffectTicked",
+            EventKind::AfterDamage => "AfterDamage",
         }
     }
 }
@@ -1571,6 +1574,7 @@ pub struct BeforeDamage {
     attacker: Option<i32>,
     damage: f32,
     cancelled: bool,
+    damage_id: u64,
     kind_tag: u8,
     translation: u8,
     attacker_net_id: u32,
@@ -1591,6 +1595,7 @@ impl BeforeDamage {
             attacker,
             damage,
             cancelled: false,
+            damage_id: 0,
             kind_tag: 0,
             translation: 0,
             attacker_net_id: 0,
@@ -1624,6 +1629,19 @@ impl BeforeDamage {
     #[inline(always)]
     pub fn victim_is_god_mode(&self) -> bool {
         self.victim_god_mode
+    }
+
+    /// Attaches the unique, non-zero admission id used to correlate this attempt with
+    /// its native post-commit <see cref="AfterDamage"/> event. Zero means "not issued"
+    /// (direct test construction); a real session issues a fresh id at admission.
+    pub fn with_damage_id(mut self, damage_id: u64) -> Self {
+        self.damage_id = damage_id;
+        self
+    }
+
+    /// Unique admission id for this damage attempt; preserved across cancel/commit.
+    pub fn damage_id(&self) -> u64 {
+        self.damage_id
     }
 
     /// Sets the victim identity captured at dispatch (0 fields = not captured).
@@ -1718,6 +1736,37 @@ impl Cancellable for BeforeDamage {
     fn is_cancelled(&self) -> bool {
         self.cancelled
     }
+}
+
+/// Authoritative post-commit damage snapshot (after-only). Dispatched exactly once
+/// after the real native health commit (including a fatal commit), never on a
+/// cancelled, saved, rejected or no-op attempt. Handlers cannot change the outcome.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AfterDamage {
+    /// Unique non-zero admission id issued for the matching BeforeDamage attempt and
+    /// preserved across cancel/commit. Correlates the pre and post events.
+    pub damage_id: u64,
+    pub victim: i32,
+    pub victim_net_id: u32,
+    pub victim_player_id: i32,
+    pub victim_incarnation: u64,
+    pub attacker: Option<i32>,
+    /// Attacker identity captured at admission (0 fields when no attacker).
+    pub attacker_net_id: u32,
+    pub attacker_player_id: i32,
+    pub attacker_incarnation: u64,
+    pub kind_tag: u8,
+    pub translation: u8,
+    /// Damage value at native admission: after native pre-processing, before any
+    /// plugin <see cref="BeforeDamage"/> adjustment. This is the input to the attempt;
+    /// the committed result is <see cref="applied_amount"/>.
+    pub original_amount: f32,
+    /// Authoritative amount actually removed from health + hume shield by the commit.
+    pub applied_amount: f32,
+    /// Per-victim count of accepted damage commits, incremented exactly at commit.
+    pub victim_revision: u64,
+    /// True when the accepted commit killed the victim (the Death outcome).
+    pub killed: bool,
 }
 
 /// A role assignment about to commit, before any teardown of the old role.
@@ -1933,6 +1982,50 @@ mod tests {
         assert_eq!(*calls.lock().unwrap(), [2, 4]);
         assert_eq!(bus.dispatch(&mut ConnectionClosed { connection_id: 1 }), 0);
     }
+
+    #[test]
+    fn damage_id_correlates_pre_and_post_commit_events() {
+        let mut bus = EventBus::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&seen);
+        bus.subscribe::<AfterDamage>(move |event| {
+            captured.lock().unwrap().push((
+                event.damage_id,
+                event.victim,
+                event.applied_amount,
+                event.victim_revision,
+                event.killed,
+            ));
+        })
+        .unwrap();
+        let mut pre = BeforeDamage::new(1, Some(2), 10.0);
+        assert_eq!(pre.damage_id(), 0, "direct construction has no issued id");
+        let pre = pre.with_damage_id(41);
+        assert_eq!(pre.damage_id(), 41);
+        let mut post = AfterDamage {
+            damage_id: pre.damage_id(),
+            victim: 1,
+            victim_net_id: 11,
+            victim_player_id: 101,
+            victim_incarnation: 1001,
+            attacker: Some(2),
+            attacker_net_id: 12,
+            attacker_player_id: 102,
+            attacker_incarnation: 1002,
+            kind_tag: 2,
+            translation: 3,
+            original_amount: 10.0,
+            applied_amount: 7.5,
+            victim_revision: 4,
+            killed: false,
+        };
+        assert_eq!(bus.dispatch(&mut post), 1);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(41, 1, 7.5, 4, false)],
+            "the post carries the authoritative committed amount/revision"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1941,7 +2034,7 @@ mod event_kind_tests {
 
     #[test]
     fn registry_is_sequential_and_named() {
-        assert_eq!(EventKind::ALL.len(), 77);
+        assert_eq!(EventKind::ALL.len(), 78);
         for (index, kind) in EventKind::ALL.iter().enumerate() {
             assert_eq!(kind.id(), index as u32 + 1);
             assert_eq!(format!("{kind:?}"), kind.name());

@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Lifecycle benchmark harness.
+    Standalone console project: no PackageReference, no benchmark framework.
+    It records the real production targets below, but the prepared lane pair is
+    NOT COMPARABLE, so this release of the harness emits NOT RUN evidence only.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>SLForge.Benchmarks.Lifecycle</AssemblyName>
+    <RootNamespace>SLForge.Benchmarks.Lifecycle</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\slforge\greenfield\SLForge.Host.Loader\SLForge.Host.Loader.csproj" />
+    <ProjectReference Include="..\..\..\slforge\greenfield\SLForge.Host.Game\SLForge.Host.Game.csproj" />
+    <ProjectReference Include="..\..\..\slforge\nextgen\SLForge.NextGen.Runtime\SLForge.NextGen.Runtime.csproj" />
+    <ProjectReference Include="..\..\..\slforge\SLForge.SDK\SLForge.SDK.csproj" />
+  </ItemGroup>
+
+</Project>

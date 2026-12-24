@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "plugin-services",
+  "title": "Plugin Services",
+  "description": "Ready SLForgeModule that registers a typed service for other managed plugins to resolve through IServiceAccess.",
+  "category": "services",
+  "status": "ready",
+  "prompt": "Create a module plugin that exposes a typed service to other managed plugins and logs its registration.",
+  "placeholders": [
+    "{{PLUGIN_ID}}",
+    "{{PLUGIN_NAME}}",
+    "{{ROOT_NAMESPACE}}",
+    "{{ENTRY_TYPE}}",
+    "{{SDK_PROJECT}}"
+  ],
+  "notes": "Services are scoped to the module's generation and are removed when it unloads. Consumers call Context.Services.Get<IExampleGreetingService>(). This template provides the service, not a consumer plugin."
+}

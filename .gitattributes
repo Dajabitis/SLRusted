@@ -11,3 +11,7 @@ slforge/greenfield/SLForge.Host.Game/Interop/EventProvider.g.cs text eol=lf
 crates/slrusted/src/slforge/greenfield/command_wire.rs text eol=lf
 slforge/greenfield/SLForge.Host.Game/Interop/Commands.g.cs text eol=lf
 docs/proposals/*.patch text eol=lf whitespace=-blank-at-eol
+
+# Preserve the byte-pinned CRLF research snapshots in ordinary checkouts.
+slforge/nextgen/contracts/source/target-catalog.json text eol=crlf
+slforge/nextgen/contracts/source/EventKind.cs text eol=crlf

@@ -294,6 +294,12 @@ impl ManagedRuntime {
         let generator_requested = route_enabled("SLFORGE_PRIVATE_GENERATOR_COHORT");
         let facility_requested = route_enabled("SLFORGE_PRIVATE_FACILITY_COHORT");
         let damage_requested = route_enabled("SLFORGE_PRIVATE_BEFORE_DAMAGE");
+        let nextgen_active =
+            std::env::var_os("SLFORGE_NEXTGEN_BEFORE_DAMAGE").is_some_and(|value| value == "1");
+        let after_damage_explicit =
+            std::env::var_os("SLFORGE_PRIVATE_AFTER_DAMAGE").is_some_and(|value| value == "1");
+        let after_damage_requested =
+            after_damage_requested(full_routes, nextgen_active, after_damage_explicit);
         let round_requested = route_enabled("SLFORGE_PRIVATE_ROUND_COHORT");
         let arrival_requested = route_enabled("SLFORGE_PRIVATE_PLAYER_ARRIVAL");
         let facility_props_post_requested = route_enabled("SLFORGE_PRIVATE_FACILITY_PROPS_POST");
@@ -389,6 +395,19 @@ impl ManagedRuntime {
         }
         if damage_requested && (events.bytes < 56 || events.before_damage.is_none()) {
             return Err("explicit Greenfield BeforeDamage unsupported: expected negotiated >=56 and non-null +40".into());
+        }
+        if after_damage_requested
+            && (events.bytes < 688
+                || events.before_damage_with_id.is_none()
+                || events.after_damage.is_none())
+        {
+            // Additive negotiation: a host with the shorter table simply never
+            // receives AfterDamage; requesting it explicitly is a startup error,
+            // not a silent downgrade. The old BeforeDamage path stays valid.
+            return Err(
+                "explicit Greenfield AfterDamage unsupported: expected negotiated >=688 with non-null v2 pre + after callbacks"
+                    .into(),
+            );
         }
         if pocket_requested && !events.has_pocket_post_offer() {
             return Err("private Greenfield pocket post cohort requested but its full event prefix is unsupported".into());
@@ -637,6 +656,19 @@ impl ManagedRuntime {
                     scope.clone(),
                     #[cfg(test)]
                     super::before_damage_probe::requested_fault().unwrap_or(false),
+                )
+            }?;
+            self.routes.extend(route);
+        }
+        if after_damage_requested && !self.sealed_empty_roster {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            let route = unsafe {
+                super::before_damage_probe::subscribe_after_damage(
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    scope.clone(),
                 )
             }?;
             self.routes.extend(route);
@@ -1062,9 +1094,12 @@ impl ManagedRuntime {
         if full_routes && !self.sealed_empty_roster {
             // Commands take two routes that are not events: the calls and the list.
             let count = self.routes.len() - 2 * usize::from(self.command_endpoint.is_some());
-            if count != 82 {
+            // The full legacy set is 82 routes; requesting the additive NextGen
+            // AfterDamage callback adds the 83rd.
+            let expected = if after_damage_requested { 83 } else { 82 };
+            if count != expected {
                 return Err(format!(
-                    "expected 82 Greenfield event routes, registered {count}"
+                    "expected {expected} Greenfield event routes, registered {count}"
                 ));
             }
         }
@@ -1143,9 +1178,12 @@ impl ManagedRuntime {
     }
 
     fn active_owner_work(&self) -> Option<&OwnerWorkControl> {
-        (self.state == ManagedState::Started && self.bound.is_some() && !self.sealed_empty_roster)
-            .then_some(self.owner_work.as_ref())
-            .flatten()
+        if self.state == ManagedState::Started && self.bound.is_some() && !self.sealed_empty_roster
+        {
+            self.owner_work.as_ref()
+        } else {
+            None
+        }
     }
 
     pub(in crate::slforge) fn has_pending_work(&self) -> bool {
@@ -1378,6 +1416,14 @@ fn absolute_scope(path: &Path) -> Result<PathBuf, String> {
     Ok(clean)
 }
 
+/// Decides whether the native side must demand the NextGen-only `AfterDamage`
+/// callback. Full routes cover the legacy route set; the additive v2/post table is
+/// offered only while the host's NextGen bridge is active. An explicit private
+/// request still demands the callback, so the negotiation check stays fail-closed.
+fn after_damage_requested(full_routes: bool, nextgen_active: bool, explicit_request: bool) -> bool {
+    explicit_request || (full_routes && nextgen_active)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1543,5 +1589,24 @@ mod generator_cohort_tests {
         assert!(!table.has_generator_offer());
         table.generator_activation_stopped = Some(unused);
         assert!(table.has_generator_offer());
+    }
+
+    #[test]
+    fn nextgen_off_does_not_demand_the_after_damage_route() {
+        // Production full-route demand must not require the NextGen-only v2/post
+        // table: with NextGen OFF the host advertises only the documented v1 table.
+        assert!(!after_damage_requested(true, false, false));
+        assert!(!after_damage_requested(false, false, false));
+    }
+
+    #[test]
+    fn nextgen_on_full_routes_still_demands_the_after_damage_route() {
+        assert!(after_damage_requested(true, true, false));
+    }
+
+    #[test]
+    fn explicit_after_damage_request_remains_fail_closed() {
+        assert!(after_damage_requested(false, false, true));
+        assert!(after_damage_requested(true, false, true));
     }
 }

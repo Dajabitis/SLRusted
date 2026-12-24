@@ -98,33 +98,45 @@ impl ItemDatabase {
     ) -> Result<Self, ItemDataError> {
         let items: ItemsFile = read_json(items_json.as_ref())?;
         let schema: SchemaSubset = read_json(schema_json.as_ref())?;
-        let type_names: HashMap<i64, String> = schema
+        Self::from_data(items, schema)
+    }
+
+    fn from_data(items: ItemsFile, schema: SchemaSubset) -> Result<Self, ItemDataError> {
+        let mut item_enums = schema
             .enums
             .iter()
-            .find(|e| e.name == "ItemType" || e.name.ends_with(".ItemType"))
-            .map(|e| e.values.iter().map(|v| (v.value, v.name.clone())).collect())
-            .unwrap_or_default();
+            .filter(|e| e.name == "ItemType" || e.name.ends_with(".ItemType"));
+        let item_enum = item_enums
+            .next()
+            .ok_or_else(|| ItemDataError::Invalid("missing ItemType enum".into()))?;
+        if item_enums.next().is_some() {
+            return Err(ItemDataError::Invalid("ambiguous ItemType enum".into()));
+        }
+        let type_names: HashMap<i64, String> = item_enum
+            .values
+            .iter()
+            .map(|v| (v.value, v.name.clone()))
+            .collect();
 
         let templates = items
             .items
             .into_iter()
             .map(|raw| {
-                let weight = weight(&raw, &schema)?;
+                let name = type_names
+                    .get(&(raw.item_type as i64))
+                    .filter(|name| !name.trim().is_empty())
+                    .cloned()
+                    .ok_or_else(|| invalid(&raw, "missing or empty ItemType name"))?;
+                let saved_ammo = saved_ammo(&raw)?;
+                let weight = weight(&raw, &schema, saved_ammo)?;
                 let holidays = holidays(&raw, &schema)?;
                 Ok(ItemTemplate {
-                    name: type_names
-                        .get(&(raw.item_type as i64))
-                        .cloned()
-                        .unwrap_or_default(),
+                    name,
                     item_type: raw.item_type,
                     weight,
                     holidays,
                     pickup: raw.pickup.map(|p| PickupTemplate {
-                        saved_ammo: p
-                            .fields
-                            .get("SavedAmmo")
-                            .and_then(Value::as_u64)
-                            .map(|v| v as u16),
+                        saved_ammo,
                         script: p.script,
                         prefab: p.prefab,
                         asset_id: p.asset_id,
@@ -156,8 +168,24 @@ impl ItemDatabase {
     }
 }
 
+fn saved_ammo(raw: &RawItem) -> Result<Option<u16>, ItemDataError> {
+    raw.pickup
+        .as_ref()
+        .and_then(|p| p.fields.get("SavedAmmo"))
+        .map(|v| {
+            v.as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .ok_or_else(|| invalid(raw, "pickup SavedAmmo is not a u16"))
+        })
+        .transpose()
+}
+
 /// `Weight` of a template, following the getter of its class.
-fn weight(raw: &RawItem, schema: &SchemaSubset) -> Result<ItemWeight, ItemDataError> {
+fn weight(
+    raw: &RawItem,
+    schema: &SchemaSubset,
+    saved_ammo: Option<u16>,
+) -> Result<ItemWeight, ItemDataError> {
     let rule = schema
         .item_weights
         .get(&raw.script)
@@ -185,12 +213,8 @@ fn weight(raw: &RawItem, schema: &SchemaSubset) -> Result<ItemWeight, ItemDataEr
             }
             // 0.25f + (float)(int)SavedAmmo * 0.01f, evaluated the way Mono does (see `mono_float`).
             "InventorySystem.Items.Firearms.Ammo.AmmoItem" => {
-                let saved = raw
-                    .pickup
-                    .as_ref()
-                    .and_then(|p| p.fields.get("SavedAmmo"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
+                let saved =
+                    saved_ammo.ok_or_else(|| invalid(raw, "ammo pickup missing SavedAmmo"))?;
                 mono_float(0.25f32 as f64 + saved as i32 as f32 as f64 * 0.01f32 as f64)
             }
             // 0.01f + KeycardGfx.ExtraWeight
@@ -366,4 +390,136 @@ struct HolidayRule {
     source: String,
     field: Option<String>,
     holidays: Option<Vec<i64>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn load_test_item(enums: Value) -> Result<ItemDatabase, ItemDataError> {
+        let items: ItemsFile = serde_json::from_value(json!({
+            "items": [{
+                "item_type": 7,
+                "script": "Example.Item",
+                "prefab": "Example",
+                "category": 0,
+                "tier_flags": 0,
+                "fields": {},
+            }]
+        }))
+        .unwrap();
+        let schema: SchemaSubset = serde_json::from_value(json!({
+            "enums": enums,
+            "item_weights": {
+                "Example.Item": {
+                    "kind": "constant",
+                    "declared_in": "Example.Item",
+                    "value": 1.0,
+                }
+            },
+            "holiday_items": {},
+        }))
+        .unwrap();
+        ItemDatabase::from_data(items, schema)
+    }
+
+    #[test]
+    fn ammo_pickup_requires_exact_u16_for_template_and_weight() {
+        let load = |pickup: Value| {
+            let items = serde_json::from_value(json!({"items": [{
+                "item_type": 29, "script": "AmmoItem", "prefab": "Ammo9x19mm",
+                "category": 0, "tier_flags": 0, "fields": {}, "pickup": pickup
+            }]}))
+            .unwrap();
+            let schema = serde_json::from_value(json!({
+                "enums": [{"name": "ItemType", "values": [{"name": "Ammo9x19mm", "value": 29}]}],
+                "item_weights": {"AmmoItem": {"kind": "computed", "declared_in":
+                    "InventorySystem.Items.Firearms.Ammo.AmmoItem"}}, "holiday_items": {}
+            }))
+            .unwrap();
+            ItemDatabase::from_data(items, schema)
+        };
+        let pickup = |fields: Value| {
+            json!({
+                "script": "AmmoPickup", "prefab": "AmmoPickup", "asset_id": 1, "fields": fields
+            })
+        };
+        for fields in [
+            json!({}),
+            json!({"SavedAmmo":null}),
+            json!({"SavedAmmo":-1}),
+            json!({"SavedAmmo":1.5}),
+            json!({"SavedAmmo":"15"}),
+            json!({"SavedAmmo":65536}),
+        ] {
+            assert!(
+                load(pickup(fields))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("SavedAmmo")
+            );
+        }
+        assert!(
+            load(Value::Null)
+                .unwrap_err()
+                .to_string()
+                .contains("SavedAmmo")
+        );
+        for count in [0_u16, 6, 14, 15, 30, 40, u16::MAX] {
+            let db = load(pickup(json!({"SavedAmmo": count}))).unwrap();
+            let item = &db.templates[0];
+            assert_eq!(item.pickup.as_ref().unwrap().saved_ammo, Some(count));
+            assert_eq!(
+                item.weight,
+                ItemWeight::Known(mono_float(
+                    0.25f32 as f64 + f64::from(count) * 0.01f32 as f64
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_missing_or_ambiguous_item_type_enum() {
+        let missing = load_test_item(json!([])).unwrap_err();
+        assert!(missing.to_string().contains("missing ItemType enum"));
+
+        let ambiguous = load_test_item(json!([
+            {"name": "ItemType", "values": [{"name": "Example", "value": 7}]},
+            {"name": "Other.ItemType", "values": [{"name": "Example", "value": 7}]},
+        ]))
+        .unwrap_err();
+        assert!(ambiguous.to_string().contains("ambiguous ItemType enum"));
+    }
+
+    #[test]
+    fn rejects_unknown_or_empty_item_type_name() {
+        for values in [
+            json!([{"name": "Other", "value": 8}]),
+            json!([{"name": "", "value": 7}]),
+            json!([{"name": "  ", "value": 7}]),
+        ] {
+            let error =
+                load_test_item(json!([{"name": "ItemType", "values": values}])).unwrap_err();
+            assert!(error.to_string().contains("missing or empty ItemType name"));
+        }
+    }
+
+    #[test]
+    fn preserves_valid_item_type_name_and_existing_ordinal_alias_order() {
+        let data = load_test_item(json!([{
+            "name": "InventorySystem.Items.ItemType",
+            "values": [{"name": "Example", "value": 7}],
+        }]))
+        .unwrap();
+        assert_eq!(data.templates[0].name, "Example");
+        assert_eq!(data.templates[0].weight, ItemWeight::Known(1.0));
+
+        let alias = load_test_item(json!([{
+            "name": "InventorySystem.Items.ItemType",
+            "values": [{"name": "Example", "value": 7}, {"name": "ExampleAlias", "value": 7}],
+        }]))
+        .unwrap();
+        assert_eq!(alias.templates[0].name, "ExampleAlias");
+    }
 }

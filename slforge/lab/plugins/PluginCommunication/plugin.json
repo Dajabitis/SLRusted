@@ -1,0 +1,10 @@
+{
+  "id": "lab.plugin-communication",
+  "entryAssembly": "PluginCommunication.dll",
+  "entryType": "SLForge.Lab.PluginCommunication.PluginCommunication",
+  "apiVersion": 2,
+  "dependencies": [],
+  "sharedAssemblies": [
+    "SLForge.Lab.Contracts.dll"
+  ]
+}

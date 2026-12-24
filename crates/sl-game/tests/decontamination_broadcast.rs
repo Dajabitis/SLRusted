@@ -1,5 +1,17 @@
 //! Decontamination controller regressions against the locally extracted 14.2.9 identities.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,6 +26,7 @@ fn auto_broadcast_is_emitted_once_across_forced_reentry() {
     let schema_path = root.join("schema/schema.json");
     let identities_path = root.join("world/identities.json");
     if !schema_path.exists() || !identities_path.exists() {
+        strict_fixture_missing!();
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&schema_path).unwrap());

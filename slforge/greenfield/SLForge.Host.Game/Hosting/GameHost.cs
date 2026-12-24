@@ -1,4 +1,6 @@
 using SLForge.Host.Loader;
+using SLForge.NextGen.Runtime.Events;
+using SLForge.NextGen.Runtime.Hosting;
 using SLForge.SDK.Events;
 using SLForge.SDK.Plugin;
 
@@ -15,16 +17,59 @@ public sealed class GameHost
     {
     }
 
+    /// <summary>
+    /// Test-only factory (visible through <c>InternalsVisibleTo</c>). It captures the
+    /// supplied routes without requiring a real native services table, so host-level
+    /// tests can exercise the production activation, inventory and post-commit ingress
+    /// deterministically. production hosts must use the public constructor, which
+    /// takes routes and the NextGen activation from the native bootstrap and env.
+    /// </summary>
+    internal static GameHost ForTests(GameRouteOptions routes, bool activateNextGen = false) =>
+        new(null, null, static (_, _, _) => { }, static (_, _, _) => { },
+            routesOverride: routes, nextGenActivation: activateNextGen);
+
     private GameHost(Func<PluginGeneration, Type, IPluginSession<Plugin>>? bind, NativeGameServices? native,
-        Action<string, string, long> recordCost, Action<string, string, Exception> recordFailure, bool fullRoutes = false)
+        Action<string, string, long> recordCost, Action<string, string, Exception> recordFailure, bool fullRoutes = false,
+        GameRouteOptions? routesOverride = null, bool? nextGenActivation = null)
     {
         nativeServices = native;
         // Capture configuration before plugin construction and keep it for this owner only.
-        Routes = native is null ? GameRouteOptions.None : fullRoutes ? GameRouteOptions.All : CaptureRoutes();
+        Routes = routesOverride is GameRouteOptions captured
+            ? captured
+            : native is null ? GameRouteOptions.None : fullRoutes ? GameRouteOptions.All : CaptureRoutes();
+        // Capture the opt-in mode with the routes: one host instance never switches
+        // between legacy and NextGen pre-damage handling while it is alive. The
+        // production legacy-compat row is registered here, at host startup; if either
+        // the registry or that registration fails, ON is refused and the direct legacy
+        // path stays in charge (fail-closed, with a diagnostic).
+        bool nextGenRequested = nextGenActivation ?? Environment.GetEnvironmentVariable(ProposalOnlyBeforeDamageBridge.EnvironmentFlag) == "1";
+        if (nextGenRequested)
+        {
+            try
+            {
+                var nextGen = new ProposalOnlyBeforeDamageBridge(new EventBus());
+                nextGen.RegisterLegacyCompatibility();
+                NextGenBeforeDamage = nextGen;
+            }
+            catch (Exception error)
+            {
+                NextGenBeforeDamage = null;
+                try { recordFailure("nextgen-before-damage", "activation", error); }
+                catch (Exception) { /* The fallback to legacy must not be blocked by diagnostics. */ }
+            }
+        }
+        // The post-commit route is additive and default-off: it requires both a
+        // successfully activated NextGen pre path and its own explicit private flag.
+        // Without them the dispatcher stays null and no post callback is advertised.
+        if (NextGenBeforeDamage is not null && Routes.HasFlag(GameRouteOptions.AfterDamage))
+        {
+            NextGenAfterDamage = new NextGenAfterDamageDispatcher(NextGenBeforeDamage.Bus);
+        }
         Plugins = new PluginManager<Plugin>(bind ?? BindNativeSession);
         if (native?.HasEventInterestPublisher == true)
             EventInterest = new GameEventInterest(Plugins, native, recordFailure);
-        Notifications = new GameNotifications(Plugins, recordCost, recordFailure);
+        Notifications = new GameNotifications(
+            Plugins, recordCost, recordFailure, NextGenBeforeDamage, NextGenAfterDamage);
         OwnerWork = new OwnerWorkPump(Plugins, recordCost, recordFailure);
         Commands = new(Plugins);
     }
@@ -63,13 +108,15 @@ public sealed class GameHost
         ReadRoute("SLFORGE_PRIVATE_POCKET_POST", GameRouteOptions.PocketPost) |
         ReadRoute("SLFORGE_PRIVATE_CONNECTION_OPENING", GameRouteOptions.ConnectionOpening) |
         ReadRoute("SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT", GameRouteOptions.BeforeCustomEffect) |
-        ReadRoute("SLFORGE_PRIVATE_PLAYER_OUTCOME_POST", GameRouteOptions.PlayerOutcomePost);
+        ReadRoute("SLFORGE_PRIVATE_PLAYER_OUTCOME_POST", GameRouteOptions.PlayerOutcomePost) |
+        ReadRoute("SLFORGE_PRIVATE_AFTER_DAMAGE", GameRouteOptions.AfterDamage);
 
     private static GameRouteOptions ReadRoute(string variable, GameRouteOptions route) =>
         Environment.GetEnvironmentVariable(variable) == "1" ? route : GameRouteOptions.None;
 
     private IPluginSession<Plugin> BindNativeSession(PluginGeneration generation, Type type) =>
-        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, managedServices, Policies);
+        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, managedServices, Policies,
+            NextGenBeforeDamage, NextGenAfterDamage);
 
     /// <summary>Bind the trusted provider's immutable table and opaque game token on its owner thread.</summary>
     /// <remarks>Reads end at RevokeNativeReads. An event-interest publisher lives until its event owner retires. Only this call needs the table bytes.</remarks>
@@ -89,6 +136,34 @@ public sealed class GameHost
 
     public PluginManager<Plugin> Plugins { get; }
     public GameNotifications Notifications { get; }
+
+    /// <summary>
+    /// Opt-in NextGen BeforeDamage proposal bridge, or null in the default legacy
+    /// mode. When non-null, the host registered the production <c>legacy-compat</c>
+    /// row for this instance at startup and one managed pre-damage path runs NextGen
+    /// handlers first and the legacy SDK loop exactly once afterwards. It never
+    /// commits HP. Plugins register through the supported
+    /// <see cref="INextGenPluginRegistration"/> service published into their
+    /// <c>Context.Services</c>; see that type for the inventory, duplicate caveat
+    /// and fail-closed policy.
+    /// </summary>
+    public ProposalOnlyBeforeDamageBridge? NextGenBeforeDamage { get; }
+
+    /// <summary>
+    /// True when this host accepted NextGen activation with its production
+    /// <c>legacy-compat</c> registration. A failed activation leaves this false and
+    /// the direct legacy path in charge; ON therefore never silently bypasses legacy.
+    /// </summary>
+    public bool NextGenBeforeDamageEnabled => NextGenBeforeDamage is not null;
+
+    /// <summary>
+    /// Native post-commit AfterDamage dispatcher, present only when NextGen pre-damage
+    /// activation succeeded AND <c>SLFORGE_PRIVATE_AFTER_DAMAGE=1</c> was captured at
+    /// startup. Otherwise null (default OFF): no AfterDamage route, no extra callback
+    /// and the legacy path is unchanged. Native still owns the commit and the apply.
+    /// </summary>
+    public NextGenAfterDamageDispatcher? NextGenAfterDamage { get; }
+
     internal GameEventInterest? EventInterest { get; }
     internal GameRouteOptions Routes { get; }
     internal OwnerWorkPump OwnerWork { get; }

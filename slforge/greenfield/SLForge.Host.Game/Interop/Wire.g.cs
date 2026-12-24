@@ -49,6 +49,28 @@ internal struct AdminToyInteractedPostV1
     [FieldOffset(36)] internal int Destroyed;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 96)]
+internal struct AfterDamagePostV1
+{
+    [FieldOffset(0)] internal ulong DamageId;
+    [FieldOffset(8)] internal ulong VictimIncarnation;
+    [FieldOffset(16)] internal ulong AttackerIncarnation;
+    [FieldOffset(24)] internal int Victim;
+    [FieldOffset(28)] internal uint VictimNetId;
+    [FieldOffset(32)] internal int VictimPlayerId;
+    [FieldOffset(36)] internal int Attacker;
+    [FieldOffset(40)] internal uint AttackerNetId;
+    [FieldOffset(44)] internal int AttackerPlayerId;
+    [FieldOffset(48)] internal int HasAttacker;
+    [FieldOffset(52)] internal int KindTag;
+    [FieldOffset(56)] internal int Translation;
+    [FieldOffset(60)] internal int Killed;
+    [FieldOffset(64)] internal int Reserved;
+    [FieldOffset(72)] internal double OriginalAmount;
+    [FieldOffset(80)] internal double AppliedAmount;
+    [FieldOffset(88)] internal ulong VictimRevision;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct AttachmentChangedPostV1
 {
@@ -86,6 +108,26 @@ internal struct BeforeDamageInput
     [FieldOffset(52)] internal int VictimRole;
     [FieldOffset(56)] internal int VictimIsScp;
     [FieldOffset(60)] internal int VictimGodMode;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 72)]
+internal struct BeforeDamageInputV2
+{
+    [FieldOffset(0)] internal ulong VictimIncarnation;
+    [FieldOffset(8)] internal ulong AttackerIncarnation;
+    [FieldOffset(16)] internal int Victim;
+    [FieldOffset(20)] internal uint VictimNetId;
+    [FieldOffset(24)] internal int VictimPlayerId;
+    [FieldOffset(28)] internal int Attacker;
+    [FieldOffset(32)] internal uint AttackerNetId;
+    [FieldOffset(36)] internal int AttackerPlayerId;
+    [FieldOffset(40)] internal int HasAttacker;
+    [FieldOffset(44)] internal int KindTag;
+    [FieldOffset(48)] internal int Translation;
+    [FieldOffset(52)] internal int VictimRole;
+    [FieldOffset(56)] internal int VictimIsScp;
+    [FieldOffset(60)] internal int VictimGodMode;
+    [FieldOffset(64)] internal ulong DamageId;
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 16)]
@@ -900,6 +942,8 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, AdminToyInteractedPostV1*, int> AdminToyInteracted;
     internal delegate* unmanaged[Cdecl]<nint, AudioLogPlaybackStartedPostV1*, int> AudioLogPlaybackStarted;
     internal delegate* unmanaged[Cdecl]<nint, CustomEffectPostV1*, byte*, int> CustomEffectTicked;
+    internal delegate* unmanaged[Cdecl]<nint, BeforeDamageInputV2*, BeforeDamageProposal*, int> BeforeDamageWithId;
+    internal delegate* unmanaged[Cdecl]<nint, AfterDamagePostV1*, int> AfterDamage;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

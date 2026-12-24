@@ -1,0 +1,54 @@
+# F07 — a pre-handler advances the world round; validation rejects as expired.
+[scenario]
+id = round-pinning
+description = Admission pins round 5; handler advances the shared world to round 6; commit refused.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-round-pin
+attacker = 1
+victim = 7
+generation = 2
+amount = 25
+damageType = generic
+
+[handlers]
+1 = before | alpha | 1 | 100 | advance | advanceRound
+
+[expected]
+status = Stale
+errorCode = Expired
+isSuccess = false
+damageId = dmg-fixture-round-pin
+damageType = generic
+originalAmount = 25
+appliedAmount = 0
+killed = false
+committed = false
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 3
+roundEpoch = 6
+postDispatchTruncated = false
+errorDetail.expectedRoundEpoch = 5
+errorDetail.actualRoundEpoch = 6
+errorDetail.damageId = dmg-fixture-round-pin
+before.1 = before|alpha|1|100|1|advance|Completed
+world.exists = true
+world.health = 100
+world.revision = 3
+world.alive = true
+world.roundEpoch = 6
+world.generation = 2
+world.readCalls = 2
+world.applyCalls = 0
+world.committedCount = 0

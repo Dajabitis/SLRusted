@@ -3,6 +3,7 @@
 //! the slash, and the fox-hunt pounce grapples a hexed victim (kill decision). Needs the
 //! extracted data (skipped otherwise).
 
+mod fixture_guard;
 mod scp_fixtures;
 use std::sync::Arc;
 
@@ -98,7 +99,7 @@ struct Fixture {
 /// test instead of silently skipping it.
 fn require(f: Option<Fixture>) -> Option<Fixture> {
     if f.is_none() {
-        scp_fixtures::missing("missing SCP-953 fixtures");
+        fixture_guard::missing("SCP-953 fixtures");
     }
     f
 }
@@ -123,8 +124,8 @@ fn fixture_inner(assign_roles: bool, with_params: bool) -> Option<Fixture> {
         root.join("world/disguises.json"),
         root.join("world/items.json"),
     ];
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -408,7 +409,7 @@ fn pb1_scp953_outline_and_disguise_follow_roles_for_peers_and_late_join() {
 
 #[test]
 fn spawn_disguised_slash_gated_until_reveal() {
-    let Some(mut f) = require(fixture()) else {
+    let Some(mut f) = require(fixture_inner(true, true)) else {
         return;
     };
     place(&mut f.session, 1, 0.0, 0);
@@ -433,6 +434,18 @@ fn spawn_disguised_slash_gated_until_reveal() {
     assert!(f.essence_synced(1.6), "essence stat sync expected");
     // Fund essence via disguised damage, then reveal.
     let t = f.reveal(2.0);
+    let mut recipients = Vec::new();
+    for (to, packet) in f.messages(t) {
+        let (kind, body) = unpack(&packet).unwrap();
+        if kind == message_id(sl_game::subroutines::SUBROUTINE_MESSAGE) {
+            let rpc = SubroutineMessage::read(&mut NetworkReader::new(body)).unwrap();
+            if rpc.role == role::SCP_953 && rpc.index == f.params.polymorphic {
+                assert_eq!(rpc.payload[0], sl_game::scp953::disguise_error::NONE);
+                recipients.push(to);
+            }
+        }
+    }
+    assert_eq!(recipients, [1], "the victim is not spectating the fox");
     // Revealed slash lands for BaseDamage (30) on an unarmored Class-D.
     let before = f.session.health(2).unwrap().health;
     f.command(
@@ -465,18 +478,42 @@ fn fox_hunt_ready_replays_active_state_and_cooldown_once_per_hub() {
         f.session.on_player_added(3);
         hub.net_id
     };
-    let ready = |f: &mut Fixture, now: f64| {
+    let ready = |f: &mut Fixture, now: f64, first_ready: bool| {
         f.session
             .on_ready_client(3, &f.players, &mut f.world, &mut f.server, now);
         f.server.flush(now);
-        f.messages(now)
+        let before = f.messages(now);
+        if first_ready {
+            for (to, packet) in &before {
+                let (kind, body) = unpack(packet).unwrap();
+                if *to == 3 && kind == message_id(sl_game::subroutines::SUBROUTINE_MESSAGE) {
+                    let rpc = SubroutineMessage::read(&mut NetworkReader::new(body)).unwrap();
+                    assert_ne!(
+                        rpc.role,
+                        role::SCP_953,
+                        "role RPC before the receiver knows its owner"
+                    );
+                }
+            }
+            f.update(now);
+            f.server.flush(now);
+        }
+        let mut pack_seen = !first_ready;
+        let packets = if first_ready { f.messages(now) } else { before };
+        packets
             .into_iter()
             .filter_map(|(to, packet)| {
                 let (kind, body) = unpack(&packet).unwrap();
+                if to == 3 && kind == message_id(sl_game::roles::ROLE_SYNC_INFO_PACK) {
+                    pack_seen = true;
+                }
                 if kind != message_id(sl_game::subroutines::SUBROUTINE_MESSAGE) {
                     return None;
                 }
                 let rpc = SubroutineMessage::read(&mut NetworkReader::new(body)).unwrap();
+                if to == 3 && rpc.role == role::SCP_953 {
+                    assert!(pack_seen, "missing role pack before SCP-953 snapshot");
+                }
                 if rpc.role != role::SCP_953 || rpc.index != hunt {
                     return None;
                 }
@@ -498,8 +535,8 @@ fn fox_hunt_ready_replays_active_state_and_cooldown_once_per_hub() {
     f.server.flush(now);
     let _ = f.messages(now); // Discard the live toggle before the new client exists.
     let first = connect(&mut f, now);
-    assert_eq!(ready(&mut f, now), [(3, true, 1.0, 0.0)]);
-    assert!(ready(&mut f, now).is_empty());
+    assert_eq!(ready(&mut f, now, true), [(3, true, 1.0, 0.0)]);
+    assert!(ready(&mut f, now, false).is_empty());
 
     f.session.on_disconnected(3, Some(first));
     f.players
@@ -511,8 +548,8 @@ fn fox_hunt_ready_replays_active_state_and_cooldown_once_per_hub() {
     // A new hub must get the original manual exit deadline, not a reset timer.
     let later = now + 0.5;
     assert_ne!(connect(&mut f, later), first);
-    assert_eq!(ready(&mut f, later), [(3, false, now + 10.0, now)]);
-    assert!(ready(&mut f, later).is_empty());
+    assert_eq!(ready(&mut f, later, true), [(3, false, now + 10.0, now)]);
+    assert!(ready(&mut f, later, false).is_empty());
 }
 
 #[test]
@@ -532,17 +569,26 @@ fn fox_hunt_pounce_grapple_disguise_decision() {
 }
 
 fn check_grapple_decision(choice: u8, final_fate: u8) {
-    let Some(mut f) = require(fixture()) else {
+    check_grapple_with_fixture(choice, final_fate, fixture());
+}
+
+#[test]
+fn pb2_live_pounce_and_disguise_without_terminal_rig() {
+    check_grapple_with_fixture(
+        sl_game::scp953::grapple_decision::DISGUISE,
+        sl_game::scp953::fate::DISGUISED,
+        fixture_inner(true, true),
+    );
+}
+
+fn check_grapple_with_fixture(choice: u8, final_fate: u8, input: Option<Fixture>) {
+    let Some(mut f) = require(input) else {
         return;
     };
     // Physics floor so the motor grounds the pounce (pattern from the SCP-939 tests).
     let path = scp_fixtures::root().join("world/colliders.json");
     if !path.exists() {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing colliders.json for the SCP-953 motor test"
-        );
+        fixture_guard::missing(path.display());
         return;
     }
     let mut colliders = sl_physics::data::ColliderFile::load(&path).unwrap();
@@ -927,11 +973,7 @@ fn direct_assignment_without_params_is_inert() {
 fn grapple_hexed_victim(f: &mut Fixture, start: f64) -> Option<f64> {
     let path = scp_fixtures::root().join("world/colliders.json");
     if !path.exists() {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing colliders.json for the SCP-953 motor test"
-        );
+        fixture_guard::missing(path.display());
         return None;
     }
     let mut colliders = sl_physics::data::ColliderFile::load(&path).unwrap();

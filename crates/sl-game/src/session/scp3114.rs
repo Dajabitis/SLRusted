@@ -395,8 +395,25 @@ impl Session {
                 Vec::new()
             }
             Action::ConvertRagdoll(net_id) => {
-                self.ragdolls
-                    .convert_to_bones(world, &self.waypoints, net_id);
+                if self
+                    .ragdolls
+                    .convert_to_bones(world, &self.waypoints, net_id)
+                    .is_some()
+                {
+                    // NetworkInfo handles late joins. Observers already rendering the
+                    // body also need ServerConvertNew's DynamicRagdoll reference.
+                    let mut writer = mirror_proto::NetworkWriter::new();
+                    writer.write_u32(net_id).write_u8(0);
+                    self.send_subroutine(
+                        owner,
+                        p.ragdoll_converter,
+                        writer.into_bytes(),
+                        &Recipients::All,
+                        players,
+                        server,
+                        now,
+                    );
+                }
                 Vec::new()
             }
         }

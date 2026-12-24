@@ -218,7 +218,7 @@ public abstract partial class Plugin
 
     /// <summary>
     /// Starts asynchronous work whose first segment runs on the owner thread.
-    /// Continuations after incomplete awaits run on the thread pool Р В Р вЂ Р В РІР‚С™Р Р†Р вЂљРЎСљ post back
+    /// Continuations after incomplete awaits run on the thread pool — post back
     /// through this method (or <see cref="TryPostToOwner"/>) before touching live
     /// game state again. Prefer <c>ConfigureAwait(false)</c> inside such work.
     /// Never block on the returned task from the owner thread: it needs a later drain.
@@ -307,8 +307,9 @@ public abstract partial class Plugin
 /// <summary>
 /// Plugin with a typed JSON configuration. The host loads <see cref="Config"/> from
 /// settings.json (creating defaults on first use) before <see cref="OnPluginEnabled"/>
-/// runs; a missing configuration directory or an unreadable file falls back to defaults
-/// with a logged error.
+/// runs; a missing configuration directory silently falls back to defaults, while an
+/// unreadable file or read/write/deserialization failure falls back to defaults with a
+/// logged error.
 /// </summary>
 public abstract class Plugin<TConfig> : Plugin where TConfig : class, new()
 {

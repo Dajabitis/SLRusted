@@ -11,6 +11,16 @@
     <Version>0.1.0</Version>
     <SlManaged Condition="'$(SlManaged)' == ''">$(SL_MANAGED)</SlManaged>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Pb2Capture)' == 'true'">
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>SLOracle.Pb2Capture</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Pb2Capture)' == 'true'">
+    <Compile Include="Pb2CapturePlugin.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Pb2Capture)' != 'true'">
+    <Compile Remove="Pb2CapturePlugin.cs" />
+  </ItemGroup>
   <Target Name="RequireGameAssemblies" BeforeTargets="ResolveReferences" Condition="'$(SlManaged)' == ''">
     <Error Text="Set SL_MANAGED or pass -p:SlManaged to the game's Managed directory." />
   </Target>

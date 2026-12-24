@@ -1,0 +1,8 @@
+{
+  "id": "lab.round-manager",
+  "entryAssembly": "RoundManager.dll",
+  "entryType": "SLForge.Lab.RoundManager.RoundManager",
+  "apiVersion": 2,
+  "dependencies": [],
+  "sharedAssemblies": []
+}

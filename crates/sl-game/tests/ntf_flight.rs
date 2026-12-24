@@ -1,3 +1,5 @@
+mod fixture_guard;
+
 use std::{path::PathBuf, sync::Arc};
 
 use sl_game::{
@@ -26,20 +28,22 @@ fn fixture() -> Option<Flight> {
 }
 
 fn fixture_with_rig(rig_available: bool) -> Option<Flight> {
-    let strict = std::env::var_os("SLRUSTED_STRICT_FIXTURES").is_some();
     let root = std::env::var_os("SLRUSTED_TEST_DATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"));
-    let schema = root.join("schema/schema.json");
+    let schema_path = root.join("schema/schema.json");
     let identities = root.join("world/identities.json");
-    if !schema.exists() || !identities.exists() {
-        assert!(!strict, "updated NTF fixtures required");
+    if let Some(path) = [&schema_path, &identities]
+        .into_iter()
+        .find(|path| !path.exists())
+    {
+        fixture_guard::missing(path.display());
         return None;
     }
-    let schema = Arc::new(Schema::load(&schema).unwrap());
+    let schema = Arc::new(Schema::load(&schema_path).unwrap());
     let script = "PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.NtfHelicopter.HelicopterSequenceAnimator";
     if !schema.behaviours.iter().any(|b| b.name == script) {
-        assert!(!strict, "updated NTF fixtures required");
+        fixture_guard::missing("updated NTF fixtures required");
         return None;
     }
     let templates = Templates::load(&schema, &identities).unwrap();

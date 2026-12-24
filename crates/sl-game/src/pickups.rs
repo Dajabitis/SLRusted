@@ -1293,7 +1293,16 @@ impl Searches {
         };
         // HumanRole implements IInventoryRole; so does Scp3114Role, with CanPickupItem's
         // blacklist (SCP items, special weapons, the O5 and Facility Manager keycards).
-        if !crate::roles::is_human(role.role) {
+        if role.role == crate::roles::role::SCP_953 {
+            // Session checks TargetDisguiseSafe.InventoryEnabled on start and each tick.
+            if !self
+                .pickups
+                .get(&target)
+                .is_some_and(|p| inventories.scp953_can_pickup(p.item))
+            {
+                return false;
+            }
+        } else if !crate::roles::is_human(role.role) {
             if role.role != crate::roles::role::SCP_3114 {
                 return false;
             }

@@ -3,6 +3,18 @@
 //! weapon checks), ends on release or a role change, and never lets a player release an
 //! admin-disarmed target through the ordinary disarm message. Needs the extracted data.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::path::Path;
 use std::sync::Arc;
 
@@ -224,7 +236,10 @@ impl Fixture {
 
 #[test]
 fn disarm_drops_everything_and_sends_the_admin_entry() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // A deterministic guard with the starting loadout (Class-D has none).
     let target = 2;
     f.session.set_role(
@@ -264,7 +279,10 @@ fn disarm_drops_everything_and_sends_the_admin_entry() {
 
 #[test]
 fn release_frees_the_player_without_returning_items() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let target = f.human();
     let other = *f.join_order.iter().find(|&&c| c != target).unwrap();
     let ids: Vec<String> = f
@@ -299,7 +317,10 @@ fn release_frees_the_player_without_returning_items() {
 
 #[test]
 fn disarm_and_release_require_players_management() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let target = f.human();
     let tid = f.player_id(target);
     for cmd in [format!("disarm {tid}"), format!("release {tid}")] {
@@ -327,7 +348,10 @@ fn disarm_and_release_require_players_management() {
 
 #[test]
 fn a_role_change_ends_admin_custody() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let target = f.human();
     f.run(
         &Sender::Console,
@@ -349,7 +373,10 @@ fn a_role_change_ends_admin_custody() {
 
 #[test]
 fn a_player_cannot_undisarm_an_admin_disarmed_target() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // Both players humans of enemy teams so ordinary cuffing would be allowed.
     let a = f.human();
     let b = *f.join_order.iter().find(|&&c| c != a).unwrap();
