@@ -520,7 +520,7 @@ fn post_handler_panic_is_isolated_and_commit_stands() {
     );
     assert_eq!(outcome.faults().len(), 1);
     assert_eq!(outcome.faults()[0].message, "after boom");
-    assert_eq!(outcome.post_dispatch_truncated(), false);
+    assert!(!outcome.post_dispatch_truncated());
 
     assert_eq!(pipeline.world().apply_calls, 1);
     assert_eq!(pipeline.world().snapshot().health, 75.0);
@@ -558,8 +558,8 @@ fn owner_deactivate_and_revoke_stop_future_dispatch() {
     });
 
     assert_eq!(bus.subscription_count(), 3);
-    assert_eq!(bus.revoke(second_id), true);
-    assert_eq!(bus.revoke(second_id), false, "revoke is idempotent");
+    assert!(bus.revoke(second_id));
+    assert!(!bus.revoke(second_id), "revoke is idempotent");
     first.deactivate();
 
     let mut pipeline = DamagePipeline::new(bus, TestWorld::with_victim(100.0));

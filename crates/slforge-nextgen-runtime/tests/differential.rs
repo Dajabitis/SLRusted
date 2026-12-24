@@ -410,13 +410,13 @@ impl DamageWorld for SharedWorld {
                 OperationError::new(ErrorCode::StaleEntity, "the victim generation is stale"),
             );
         }
-        if let Some(expected_round) = request.expected_round_epoch {
-            if state.round_epoch != expected_round {
-                return OperationResult::failed(
-                    OperationStatus::Stale,
-                    OperationError::new(ErrorCode::Expired, "the victim round epoch is stale"),
-                );
-            }
+        if let Some(expected_round) = request.expected_round_epoch
+            && state.round_epoch != expected_round
+        {
+            return OperationResult::failed(
+                OperationStatus::Stale,
+                OperationError::new(ErrorCode::Expired, "the victim round epoch is stale"),
+            );
         }
         if !state.alive {
             return OperationResult::failed(
