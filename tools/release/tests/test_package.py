@@ -260,6 +260,7 @@ class PackageTests(unittest.TestCase):
                    "nethost": f"slforge/{package.NETHOST[os_name]}", "abi": metadata["abi"],
                    "payload_manifest": "slforge/payload-manifest.json",
                    "payload_manifest_sha256": package.sha256(slforge / "payload-manifest.json"),
+                   "source_build_manifest_sha256": payload["source_build_manifest_sha256"],
                    "host_file_count": len(package.SLFORGE_REQUIRED_HOST_FILES),
                    "runtime": metadata["runtime"]}
         return {"git_commit": "head", "product_version": "1.0.0", "slforge": runtime}
@@ -268,7 +269,9 @@ class PackageTests(unittest.TestCase):
         for os_name in ("windows", "linux"):
             with self.subTest(os_name=os_name), tempfile.TemporaryDirectory() as tmp:
                 stage, metadata = self.make_runtime_kit(Path(tmp), os_name)
+                original = json.dumps(metadata, sort_keys=True)
                 manifest = self.write_embedded_runtime(stage, metadata, os_name)
+                self.assertEqual(json.dumps(metadata, sort_keys=True), original)
                 payload = json.loads((stage / "slforge/payload-manifest.json").read_text())
                 self.assertEqual(payload["schema"], "slforge-server-runtime-manifest-1")
                 self.assertEqual(payload["nethost"], {package.RIDS[os_name]: package.NETHOST[os_name]})
@@ -309,6 +312,68 @@ class PackageTests(unittest.TestCase):
                     (slforge / "plugins/extra.dll").write_bytes(b"synthetic extra")
                 with self.assertRaises(SystemExit):
                     package.verify_embedded_runtime(stage, manifest, "windows")
+
+    def test_required_host_files_match_staging_contract(self):
+        spec = importlib.util.spec_from_file_location("slforge_build", SCRIPT.parents[1] / "build/slforge_build.py")
+        staging = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(staging)
+        self.assertEqual(package.SLFORGE_REQUIRED_HOST_FILES, staging.REQUIRED_HOST_FILES)
+        self.assertEqual(len(package.SLFORGE_REQUIRED_HOST_FILES), 8)
+
+    def test_runtime_requires_mandatory_file_even_if_manifest_omits_its_row(self):
+        for name in package.SLFORGE_REQUIRED_HOST_FILES:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                stage, metadata = self.make_runtime_kit(Path(tmp), "windows")
+                manifest = self.write_embedded_runtime(stage, metadata, "windows")
+                slforge = stage / "slforge"
+                (slforge / "host" / name).unlink()
+                path = f"host/{name}"
+                metadata["files"] = [row for row in metadata["files"] if row["path"] != path]
+                with self.assertRaisesRegex(SystemExit, "host payload is incomplete"):
+                    package.project_runtime_manifest(metadata, slforge, "windows", "a" * 64)
+                payload_path = slforge / "payload-manifest.json"
+                payload = json.loads(payload_path.read_text())
+                payload["files"] = [row for row in payload["files"] if row["path"] != path]
+                payload_path.write_text(json.dumps(payload))
+                manifest["slforge"]["payload_manifest_sha256"] = package.sha256(payload_path)
+                manifest["slforge"]["host_file_count"] -= 1
+                with self.assertRaisesRegex(SystemExit, "host payload is incomplete"):
+                    package.verify_embedded_runtime(stage, manifest, "windows")
+
+    def test_runtime_source_build_manifest_digest_is_well_formed_and_bound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage, metadata = self.make_runtime_kit(Path(tmp), "windows")
+            slforge = stage / "slforge"
+            for invalid in (None, "not-a-hash", "g" * 64):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(SystemExit, "invalid SLForge source build manifest"):
+                    package.project_runtime_manifest(metadata, slforge, "windows", invalid)
+            manifest = self.write_embedded_runtime(stage, metadata, "windows")
+            manifest["slforge"]["source_build_manifest_sha256"] = "b" * 64
+            with self.assertRaisesRegex(SystemExit, "source build manifest digest differs"):
+                package.verify_embedded_runtime(stage, manifest, "windows")
+            payload_path = slforge / "payload-manifest.json"
+            payload = json.loads(payload_path.read_text())
+            payload["source_build_manifest_sha256"] = "g" * 64
+            payload_path.write_text(json.dumps(payload))
+            manifest["slforge"]["source_build_manifest_sha256"] = "g" * 64
+            manifest["slforge"]["payload_manifest_sha256"] = package.sha256(payload_path)
+            with self.assertRaisesRegex(SystemExit, "source build manifest digest differs"):
+                package.verify_embedded_runtime(stage, manifest, "windows")
+
+    def test_combined_manifest_labels_partial_and_complete_structural_sets(self):
+        spec = importlib.util.spec_from_file_location("combined_verify", SCRIPT.parents[1] / "build/verify_release.py")
+        combined = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(combined)
+        kits = [{"name": name} for name in ("SLRusted-v1.0.0-windows-x86_64.zip",
+                                            "SLForge-SDK-v1.0.0.zip",
+                                            "SLForge-DeveloperTools-v1.0.0.zip")]
+        partial = combined.combined_manifest("1.0.0", "head", kits)
+        self.assertEqual(partial["kit_set_status"], "INCOMPLETE")
+        self.assertEqual(partial["missing_kits"], ["server-linux"])
+        kits.append({"name": "SLRusted-v1.0.0-linux-x86_64.tar.gz"})
+        complete = combined.combined_manifest("1.0.0", "head", kits)
+        self.assertEqual(complete["kit_set_status"], "COMPLETE_STRUCTURAL")
+        self.assertEqual(complete["missing_kits"], [])
 
     def test_single_and_combined_verifier_accept_runtime_only_kit(self):
         with tempfile.TemporaryDirectory() as tmp:

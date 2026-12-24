@@ -26,7 +26,7 @@ DIST = ROOT / "dist"
 
 # Share the server runtime manifest checks with the single-kit verifier.
 sys.path.insert(0, str(ROOT / "tools" / "release"))
-from package import verify_embedded_runtime
+from package import PLATFORMS, verify_embedded_runtime
 
 DENIED_PARTS = {"data", "appdata", "benchmarks", "bench", "lab", "experiments",
                 "fixtures", "obj", "bin"}
@@ -168,6 +168,9 @@ def verify_server(archive: Path, sidecar: dict, version: str, commit: str,
         fail("inner and outer server manifests differ")
     if inner.get("git_commit") != commit or inner.get("version") != version:
         fail("server kit revision or version differs from the release")
+    target = next(item[1] for item in PLATFORMS.values() if item[0] == os_name)
+    if inner.get("target") != target:
+        fail("server kit target differs from the archive platform")
     if inner.get("product_version") != version:
         fail("server kit product version differs from VERSION")
     binary = "slrusted.exe" if os_name == "windows" else "slrusted"
@@ -256,6 +259,20 @@ def verify_sdk_kit(archive: Path, sidecar: dict, version: str, commit: str,
             "version": version, "git_commit": commit}
 
 
+def combined_manifest(version: str, commit: str, kits: list[dict]) -> dict:
+    """Record structural coverage without treating a partial build as a full set."""
+    expected = {
+        f"SLRusted-v{version}-windows-x86_64.zip": "server-windows",
+        f"SLRusted-v{version}-linux-x86_64.tar.gz": "server-linux",
+        f"SLForge-SDK-v{version}.zip": "sdk",
+        f"SLForge-DeveloperTools-v{version}.zip": "devtools",
+    }
+    present = {kit["name"] for kit in kits}
+    missing = sorted(kind for name, kind in expected.items() if name not in present)
+    return {"version": version, "git_commit": commit, "kits": kits,
+            "kit_set_status": "INCOMPLETE" if missing else "COMPLETE_STRUCTURAL",
+            "missing_kits": missing}
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", type=Path, default=DIST)
@@ -289,14 +306,14 @@ def main() -> None:
 
     if not kits:
         fail("no release kits found in dist/")
-    names = [kit["name"] for kit in kits]
     with (dist / "SHA256SUMS.txt").open("w", encoding="utf-8", newline="\n") as handle:
         for kit in sorted(kits, key=lambda item: item["name"]):
             handle.write(f"{kit['sha256']}  {kit['name']}\n")
-    combined = {"version": version, "git_commit": args.commit, "kits": kits}
+    combined = combined_manifest(version, args.commit, kits)
     (dist / "release-manifest.json").write_text(
         json.dumps(combined, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-    print(f"verified {len(kits)} kit(s) for {version} at {args.commit}")
+    print(f"structurally verified {len(kits)} present kit(s) for {version} at {args.commit}")
+    print(f"kit set: {combined['kit_set_status']}; missing: {', '.join(combined['missing_kits']) or 'none'}")
     for kit in kits:
         print(f"  {kit['kind']:8} {kit['name']}  {kit['sha256']}")
 

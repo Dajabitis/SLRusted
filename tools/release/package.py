@@ -47,10 +47,13 @@ NETHOST = {"windows": "nethost.dll", "linux": "libnethost.so"}
 # must all come from that payload; a partial publish is never packaged.
 SLFORGE_REQUIRED_HOST_FILES = (
     "SLForge.Host.Game.dll",
+    "SLForge.Host.Game.deps.json",
     "SLForge.Host.Game.runtimeconfig.json",
     "SLForge.Host.Loader.dll",
     "SLForge.Host.Packages.dll",
     "SLForge.SDK.dll",
+    "SLForge.NextGen.Contracts.dll",
+    "SLForge.NextGen.Runtime.dll",
 )
 # The managed host must agree with the native binary on the product version.
 PRODUCT_VERSION_FILE = ROOT / "VERSION"
@@ -312,6 +315,8 @@ def project_runtime_manifest(metadata: dict, slforge: Path, os_name: str,
     SDK exports remain in the SDK kit, and the server installs nethost at
     the slforge root. Keep the original digests rather than re-authoring them.
     """
+    if not isinstance(source_manifest_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", source_manifest_sha256):
+        raise SystemExit("invalid SLForge source build manifest SHA-256")
     rid = RIDS[os_name]
     nethost_path = metadata["nethost"][rid]
     files = metadata.get("files")
@@ -353,6 +358,10 @@ def verify_embedded_runtime(stage: Path, manifest: dict, os_name: str) -> None:
     payload = json.loads(payload_manifest.read_text(encoding="utf-8-sig"))
     if payload.get("schema") != "slforge-server-runtime-manifest-1":
         raise SystemExit("unsupported embedded SLForge runtime manifest schema")
+    source_digest = payload.get("source_build_manifest_sha256")
+    if (not isinstance(source_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", source_digest)
+            or source_digest != runtime.get("source_build_manifest_sha256")):
+        raise SystemExit("embedded SLForge source build manifest digest differs or is invalid")
     for key in ("git_commit", "product_version", "abi", "runtime"):
         if payload.get(key) != runtime.get(key):
             raise SystemExit(f"embedded SLForge {key} differs from the server manifest")
@@ -526,6 +535,7 @@ def main() -> None:
                 "abi": payload_metadata["abi"],
                 "payload_manifest": "slforge/payload-manifest.json",
                 "payload_manifest_sha256": sha256(slforge / "payload-manifest.json"),
+                "source_build_manifest_sha256": runtime_manifest["source_build_manifest_sha256"],
                 "host_file_count": host_files,
                 "runtime": payload_metadata.get("runtime", {}),
             }
