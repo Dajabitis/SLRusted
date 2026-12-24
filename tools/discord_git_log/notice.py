@@ -126,6 +126,23 @@ def _main_context(env, event, mode):
     return env.get("GITHUB_REF") == "refs/heads/main" and _context(env, event, mode)
 
 
+def _safe_dated_branch_suffix(part):
+    # Only a final, short, lowercase word-based segment may end in a calendar
+    # date. Keep the existing privacy checks on its stem; the exception does not
+    # apply to subject/style text, long tokens, hex-like stems or other segments.
+    if len(part) >= 32:
+        return False
+    dated = re.fullmatch(r"([a-z]+(?:-[a-z]+)*)-([0-9]{8})", part)
+    if dated is None or _risky(dated[1]):
+        return False
+    value = dated[2]
+    try:
+        dt.date(int(value[:4]), int(value[4:6]), int(value[6:]))
+    except ValueError:
+        return False
+    return True
+
+
 def _branch(env, event):
     ref = env.get("GITHUB_REF", "")
     if ref != event.get("ref") or not ref.startswith("refs/heads/"):
@@ -136,7 +153,9 @@ def _branch(env, event):
     parts = branch.split("/")
     if not 1 <= len(parts) <= 4 or any(
             not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}", part)
-            or ".." in part or part.endswith(".") or _risky(part) for part in parts):
+            or ".." in part or part.endswith(".")
+            or (_risky(part) and not (index == len(parts) - 1 and _safe_dated_branch_suffix(part)))
+            for index, part in enumerate(parts)):
         return None
     return branch
 

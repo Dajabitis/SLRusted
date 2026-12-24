@@ -174,6 +174,45 @@ class NoticeTests(unittest.TestCase):
             event.update(changes)
             self.assertIsNone(notice.push_request(env, event, TODAY))
 
+    def test_final_calendar_date_branch_suffix_admitted(self):
+        for branch in ("integration/sem-final-fdd-verified-20261224", "fix/physics-20240229"):
+            with self.subTest(branch=branch):
+                env, event = inputs()
+                env["GITHUB_REF"] = event["ref"] = "refs/heads/" + branch
+                request = notice.push_request(env, event, TODAY)
+                self.assertIsNotNone(request)
+                self.assertEqual(request["payload"]["embeds"][0]["fields"][0]["value"], branch)
+                get, _, current = history_mock("push", branch)
+                self.assertTrue(notice.history_admits(env, event, request, get))
+                current["head_branch"] = "main"
+                self.assertFalse(notice.history_admits(env, event, request, get))
+                event["created"] = True
+                event["before"] = "0" * 40
+                self.assertIsNotNone(notice.push_request(env, event, TODAY))
+                del event["size"]
+                self.assertIsNone(notice.push_request(env, event, TODAY))
+        # The narrow branch exception must not change the subject filter.
+        self.assertIsNone(notice._safe_subject("Update 20261224", set()))
+
+    def test_date_exception_retains_branch_privacy_and_structure(self):
+        for branch in (
+                "fix/physics-20260229", "fix/physics-20261301", "fix/physics-20260431",
+                "fix/physics-20260000", "fix/20261224", "fix/physics-20261224/extra",
+                "fix/physics-20261224-20261225", "fix/issue42-20261224", "fix/deadbeef-20261224",
+                "fix/abcdef1234", "fix/abcdefghijklmno-long-stem-20261224",
+                "fix/private-notes-20261224", "fix/internal-notes-20261224", "fix/api-key-20261224",
+                "fix/credential-check-20261224", "fix/ghp_example-20261224", "fix/../physics-20261224",
+                "fix/physics@everyone-20261224", "fix/PRIVATE-notes-20261224", "fix/unsafe.-20261224",
+                "integration/sem-nextgen-private-final-20261224"):
+            with self.subTest(branch=branch):
+                env, event = inputs()
+                env["GITHUB_REF"] = event["ref"] = "refs/heads/" + branch
+                self.assertIsNone(notice.push_request(env, event, TODAY))
+        env, event = inputs()
+        env["GITHUB_ACTOR"] = "physics"
+        env["GITHUB_REF"] = event["ref"] = "refs/heads/fix/physics-20261224"
+        self.assertIsNone(notice.push_request(env, event, TODAY))
+
     def test_branch_history_refuses_wrong_path_or_same_head_other_branch(self):
         env, event = inputs()
         branch = "release/1.0"
