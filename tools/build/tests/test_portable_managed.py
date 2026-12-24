@@ -167,16 +167,20 @@ class PortableInputsTests(unittest.TestCase):
         compile_file.write_text("\n".join(str(x) for x in [project / "Rule.cs", a, b]) + "\n")
         inputs = [project / n for n in portable.ANALYZER_ADDITIONAL_FILES]
         additional = receipt / "SLForge.Analyzers.additional.txt"
-        additional.write_text("\n".join(str(x) for x in inputs) + "\n")
+        occurrences = inputs * 2
+        additional.write_text("\n".join(str(x) for x in occurrences) + "\n")
         result = portable.portable_receipt(self.repo, snapshot, self.commit, receipt, p)
         self.assertEqual(len(result["generated"]), 2)
         self.assertEqual([x["path"] for x in result["additional_files"]],
-                         [x.relative_to(snapshot).as_posix() for x in inputs])
-        for invalid in [inputs[::-1], inputs[:1], [inputs[0], inputs[0]], inputs + [project / "Rule.cs"]]:
+                         [x.relative_to(snapshot).as_posix() for x in occurrences])
+        for invalid in [inputs, occurrences[:3], occurrences + inputs[:1], occurrences[::-1],
+                        [inputs[0], inputs[0], inputs[1], inputs[1]],
+                        [inputs[0], inputs[1], inputs[0], inputs[0]],
+                        occurrences[:-1] + [project / "Rule.cs"]]:
             additional.write_text("\n".join(str(x) for x in invalid) + "\n")
             with self.assertRaisesRegex(portable.PortableBuildError, "Analyzer AdditionalFiles"):
                 portable.portable_receipt(self.repo, snapshot, self.commit, receipt, p)
-        additional.write_text("\n".join(str(x) for x in inputs) + "\n")
+        additional.write_text("\n".join(str(x) for x in occurrences) + "\n")
         inputs[0].write_bytes(b"tampered")
         with self.assertRaisesRegex(portable.PortableBuildError, "tracked source drift"):
             portable.portable_receipt(self.repo, snapshot, self.commit, receipt, p)

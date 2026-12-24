@@ -227,8 +227,11 @@ def portable_receipt(repo: Path, snapshot: Path, commit: str, receipt_dir: Path,
                "git_commit": commit, "generated": generated, "compile": paths}
     if project == ANALYZER_PROJECT:
         project_dir = (snapshot / project).parent
+        # Existing project includes one pair and Microsoft.CodeAnalysis.Analyzers
+        # 3.3.4 buildTransitive target auto-includes that same pair. Preserve the
+        # actual ordered occurrence contract; the witness pins the package target.
         expected = [(project_dir / name).relative_to(snapshot).as_posix()
-                    for name in ANALYZER_ADDITIONAL_FILES]
+                    for name in ANALYZER_ADDITIONAL_FILES] * 2
         actual = []
         rows = []
         roster = tracked_roster(repo, commit)
