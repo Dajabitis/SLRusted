@@ -80,3 +80,27 @@ release, Cargo offline and jobs=2, selects each exact Cargo compiler artifact, h
 collects both complete libtest lists. Selection mismatches fail; other declarations remain HOLD.
 Neither plan nor capture executes cases. Feature-only declarations are not default tests.
 The two project-isolated networking cases are deliberately not ordinary Core cases.
+
+### NextGen native admission
+
+The reviewed default `slforge-nextgen-runtime` integration targets `damage_slice` (13 cases)
+and `differential` (3 cases, 26 tracked language-neutral fixtures) were listed, checked for
+ignored cases, and executed by exact names on Windows and native Linux at
+`e40b96aa8549fbcb0faa069d84d58f9eef645990`. Both unfiltered rosters match and contain no
+ignored cases. Both runs passed all 16 against a strict empty original-game fixture root.
+The two terminal receipt SHA-256 values are Windows
+`28b1999bfce6c5e5002abd123ad2d56b2f5f101846a07e46a3abe5a2f8cb65ac` and Linux
+`9f55c63f40a9d7d0cf56f15b68bf0cc9cb950960a7626c0735201f199cd77364`.
+NextGen crate sources, fixtures, Cargo manifests/lock and toolchain are unchanged through
+admission candidate `f57bec4026c0c15f002249ab7c0cc675b96b92f1`; this is scoped admission,
+not execution proof for every later integration revision.
+
+The `slforge-nextgen-contracts` and `slforge-nextgen-runtime` library harnesses and their
+individual rustdoc lists had zero declarations and zero ignored on both platforms at that
+same tested revision. They stay explicitly outside the enrolled native test tier and within
+the workspace target baseline (test/doc metadata remains true). The current catalog schema
+requires nonempty reviewed Core cases; no dummy case or empty PASS enrollment is created.
+Their zero-declaration observation is historical, not a persistent discovery exemption:
+review and re-list on source/target changes before claiming broader inventory coverage.
+Doctests remain outside Core execution. The ordinary catalog re-lists both newly enrolled
+integration targets on each run and fails on any changed declaration or ignored disposition.
