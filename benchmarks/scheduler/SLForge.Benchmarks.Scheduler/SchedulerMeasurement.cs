@@ -16,6 +16,8 @@ namespace SLForge.Benchmarks.Scheduler;
 /// </summary>
 internal static class SchedulerMeasurement
 {
+    private static Action Noop => static () => { };
+
     public static int Run(string[] args, IReadOnlyDictionary<string, string> recordedTypes)
     {
         if (BenchmarkSupport.PeekOption(args, "--lane") != "nextgen")
@@ -141,8 +143,6 @@ internal static class SchedulerMeasurement
             nextGeneration++;
             return GenerationId.FromValue("bench-scheduler", nextGeneration);
         }
-
-        static Action Noop => static () => { };
 
         return category switch
         {

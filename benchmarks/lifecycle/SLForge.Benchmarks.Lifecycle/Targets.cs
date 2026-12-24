@@ -23,10 +23,10 @@ internal static class LifecycleTargets
         $"{typeof(PluginManager<Plugin>).FullName}.Unload(string)";
 
     public static string NextGenEnable =>
-        $"{typeof(PluginGeneration).FullName}.Enable()";
+        $"{typeof(SLForge.NextGen.Runtime.Lifecycle.PluginGeneration).FullName}.Enable()";
 
     public static string NextGenUnload =>
-        $"{typeof(PluginGeneration).FullName}.TryUnload(Action?)";
+        $"{typeof(SLForge.NextGen.Runtime.Lifecycle.PluginGeneration).FullName}.TryUnload(Action?)";
 
     public static string NextGenLease =>
         $"{typeof(GenerationLeaseRegistry).FullName}.Register(string, Action)";
