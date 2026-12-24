@@ -32,9 +32,22 @@ class PluginRootTests(unittest.TestCase):
     def resolve(self, port: int = 7777) -> Path:
         return e2e_plugin.plugin_root_from_config(self.install, port)[0].resolve()
 
-    def test_shipped_legacy_plugins_scope_is_single_flat_root(self) -> None:
+    def test_relative_legacy_custom_plugins_scope_is_rejected(self) -> None:
         self.write_legacy('[slforge]\nenabled = true\nplugins = "slforge/plugins"\n')
-        self.assertEqual(self.resolve(), (self.install / "slforge" / "plugins").resolve())
+        with self.assertRaisesRegex(SystemExit, "relative legacy"):
+            self.resolve()
+
+    def test_absolute_legacy_custom_scope_is_not_relocated_silently(self) -> None:
+        inside = (self.install / "slforge" / "plugins").as_posix()
+        self.write_legacy(f'[slforge]\nenabled = true\nplugins = "{inside}"\n')
+        with self.assertRaisesRegex(SystemExit, "not relocatable"):
+            self.resolve()
+
+    def test_absolute_app_scope_is_not_relocated_silently(self) -> None:
+        inside = (self.install / "AppData" / "SLForge" / "plugins").as_posix()
+        self.write_app(f'enabled = true\nplugins = "{inside}"\n')
+        with self.assertRaisesRegex(SystemExit, "not relocatable"):
+            self.resolve()
 
     def test_legacy_without_plugins_uses_port_scope(self) -> None:
         self.write_legacy("[slforge]\nenabled = true\n")
@@ -80,14 +93,19 @@ class CleanPluginFilesTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.install = Path(self._tmp.name) / "install"
-        self.scope = self.install / "slforge" / "plugins"
+        self.scope = self.install / "AppData" / "SLForge" / "plugins" / "7777"
         self.scope.mkdir(parents=True)
-        self.marker = self.scope / "README.md"
+        documentation = self.install / "slforge" / "plugins"
+        documentation.mkdir(parents=True)
+        self.marker = documentation / "README.md"
         # Literal package.py output, not copied from the tested constant.
         self.marker.write_bytes(
             b"# SLForge plugins\n\n"
-            b"Install plugin packages (plugin.json + assemblies) in this directory.\n"
-            b"This directory is empty in a fresh server kit.\n"
+            b"This directory is documentation only, not a managed plugin scope.\n"
+            b"For the default launcher, install plugin packages (plugin.json + assemblies)\n"
+            b"in AppData/SLForge/plugins/global or AppData/SLForge/plugins/<port>.\n"
+            b"With a custom app data directory, use its SLForge/plugins scopes instead.\n"
+            b"No plugins are shipped in a fresh server kit.\n"
         )
 
     def test_exact_packaged_marker_does_not_make_install_dirty(self) -> None:
@@ -95,6 +113,15 @@ class CleanPluginFilesTests(unittest.TestCase):
 
     def test_modified_marker_is_not_an_exception(self) -> None:
         self.marker.write_bytes(b"not the shipped marker")
+        self.assertEqual(e2e_plugin.unexpected_plugin_files(self.install, self.scope), [self.marker])
+
+    def test_documentation_directory_is_scanned_even_with_default_scope(self) -> None:
+        dirty = self.marker.parent / "unexpected.dll"
+        dirty.write_bytes(b"not a marker")
+        self.assertEqual(e2e_plugin.unexpected_plugin_files(self.install, self.scope), [dirty])
+
+    def test_old_scope_marker_is_not_a_valid_documentation_marker(self) -> None:
+        self.marker.write_bytes(b"# SLForge plugins\n\nInstall plugin packages (plugin.json + assemblies) in this directory.\nThis directory is empty in a fresh server kit.\n")
         self.assertEqual(e2e_plugin.unexpected_plugin_files(self.install, self.scope), [self.marker])
 
     def test_nested_readme_and_plugin_manifest_are_rejected(self) -> None:
@@ -107,7 +134,7 @@ class CleanPluginFilesTests(unittest.TestCase):
         self.assertEqual(set(e2e_plugin.unexpected_plugin_files(self.install, self.scope)), {readme, manifest})
 
     def test_default_root_is_still_checked(self) -> None:
-        default_scope = self.install / "AppData" / "SLForge" / "plugins" / "7777"
+        default_scope = self.install / "AppData" / "SLForge" / "plugins" / "global"
         default_scope.mkdir(parents=True)
         entry = default_scope / "unexpected.dll"
         entry.write_bytes(b"fixture")
@@ -127,6 +154,12 @@ class CommandEvidenceTests(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertIsNone(e2e_plugin.roster_generation(text, "e2e.hello"))
+
+    def test_single_plugin_list_rejects_duplicate_and_unexpected_generation_rows(self) -> None:
+        row = "SLForge: e2e.hello generation=8\n"
+        self.assertEqual(e2e_plugin.single_plugin_generation(row, "e2e.hello"), 8)
+        self.assertIsNone(e2e_plugin.single_plugin_generation(row + "SLForge: e2e.hello generation=7\n", "e2e.hello"))
+        self.assertIsNone(e2e_plugin.single_plugin_generation(row + "SLForge: other generation=9\n", "e2e.hello"))
 
     def test_info_requires_generation_and_its_dependency_line(self) -> None:
         generation = self.timestamp + "SLForge: e2e.hello generation=8\r\n"
@@ -158,9 +191,12 @@ class CommandEvidenceTests(unittest.TestCase):
 
     def test_final_pass_requires_every_command_and_a_normal_exit(self) -> None:
         keys = ("started", "plugin_load_line", "plugin_enabled_log", "greenfield_start_complete",
-                "listed", "info", "hello_reply", "unloaded", "empty_roster", "quit_sent", "clean_shutdown")
+                "listed", "info", "hello_reply", "unloaded", "empty_roster", "quit_sent", "clean_shutdown",
+                "explicit_load", "loaded_info", "loaded_hello", "explicit_reload", "reloaded_info", "reloaded_hello",
+                "final_unloaded", "final_empty_roster")
         accepted = dict.fromkeys(keys, True)
-        accepted.update(exit_code=0, forced_kill=False, command_error=None, startup_state="started", startup_error=None)
+        accepted.update(exit_code=0, forced_kill=False, command_error=None, startup_state="started", startup_error=None,
+                        listed_generation=1, loaded_generation=2, reloaded_generation=3)
         self.assertTrue(e2e_plugin.e2e_passed(accepted))
         for key in keys:
             with self.subTest(key=key):
@@ -169,10 +205,12 @@ class CommandEvidenceTests(unittest.TestCase):
                 del missing[key]
                 self.assertFalse(e2e_plugin.e2e_passed(missing))
         for invalid in (dict(exit_code=1), dict(forced_kill=True), dict(command_error="broken pipe"),
-                        dict(startup_state="disabled"), dict(startup_error="host disabled")):
+                        dict(startup_state="disabled"), dict(startup_error="host disabled"),
+                        dict(loaded_generation=1), dict(reloaded_generation=2), dict(loaded_generation=None)):
             with self.subTest(invalid=invalid):
                 self.assertFalse(e2e_plugin.e2e_passed(dict(accepted, **invalid)))
-        for key in ("exit_code", "forced_kill", "command_error", "startup_state", "startup_error"):
+        for key in ("exit_code", "forced_kill", "command_error", "startup_state", "startup_error",
+                    "listed_generation", "loaded_generation", "reloaded_generation"):
             missing = dict(accepted)
             del missing[key]
             self.assertFalse(e2e_plugin.e2e_passed(missing))
@@ -282,6 +320,66 @@ class StartupEvidenceTests(unittest.TestCase):
             log.write_bytes(self.started.encode("utf-8"))
             self.assertEqual(e2e_plugin.wait_for_startup(log, 0, self.Running()), ("started", None))
             self.assertTrue(e2e_plugin.should_request_quit("started", None))
+
+
+class OperatorCycleTests(unittest.TestCase):
+    plugin_id = "e2e.hello"
+    on = "[SLForge:e2e.hello] INFO: Hello from e2e.hello!\n"
+    off = "[SLForge:e2e.hello] INFO: Goodbye from e2e.hello.\n"
+    ack = "SLForge: Greenfield plugin 'e2e.hello' "
+
+    @staticmethod
+    def list_row(generation):
+        return f"SLForge: e2e.hello generation={generation}\n"
+
+    def valid_outputs(self):
+        return [self.on + self.ack + "loaded\n", self.list_row(2), self.list_row(2) + "SLForge: dependencies=\n",
+                "Hello, e2e!\n", self.off + self.on + self.ack + "reloaded\n", self.list_row(3),
+                self.list_row(3) + "SLForge: dependencies=\n", "Hello, e2e!\n", self.off + self.ack + "retired\n",
+                "SLForge: No active plugins.\n"]
+
+    def run_mock(self, outputs):
+        sent = []
+        def observe(command, predicate):
+            sent.append(command)
+            output = outputs[len(sent)-1]
+            return output if predicate(output) else None
+        return e2e_plugin.verify_operator_cycle(observe, self.plugin_id, [], 1), sent
+
+    def test_explicit_load_reload_and_final_retirement_are_distinct(self):
+        result, sent = self.run_mock(self.valid_outputs())
+        self.assertEqual(sent, ["slforge load e2e.hello", "slforge list", "slforge info e2e.hello", "hello e2e",
+                               "slforge reload e2e.hello", "slforge list", "slforge info e2e.hello", "hello e2e",
+                               "slforge unload e2e.hello", "slforge list"])
+        self.assertEqual((result["loaded_generation"], result["reloaded_generation"]), (2, 3))
+        self.assertTrue(all(result.values()))
+
+    def test_transition_ack_requires_correct_order_and_exact_plugin(self):
+        for action, output in (("loaded", self.ack + "loaded\n"),
+                               ("loaded", self.on + self.ack + "reloaded\n"),
+                               ("loaded", self.on + "SLForge: load failed or retirement is incomplete\n"),
+                               ("reloaded", self.on + self.off + self.ack + "reloaded\n"),
+                               ("reloaded", self.off + self.on + "SLForge: Greenfield plugin 'other' reloaded\n")):
+            with self.subTest(action=action, output=output):
+                self.assertFalse(e2e_plugin.lifecycle_transition(output, self.plugin_id, action))
+
+    def test_failed_or_stale_generation_stops_operator_cycle(self):
+        for index, bad_output in ((0, "SLForge: load failed or retirement is incomplete\n"),
+                                  (1, self.list_row(1)),
+                                  (2, self.list_row(1) + "SLForge: dependencies=\n"),
+                                  (3, "Command hello does not exist!\n"),
+                                  (4, "SLForge: reload failed or retirement is incomplete\n"),
+                                  (5, self.list_row(2)),
+                                  (6, self.list_row(2) + "SLForge: dependencies=\n"),
+                                  (7, "Command hello does not exist!\n"),
+                                  (8, self.ack + "retired\n"),
+                                  (9, self.list_row(3))):
+            with self.subTest(index=index):
+                outputs = self.valid_outputs()
+                outputs[index] = bad_output
+                result, sent = self.run_mock(outputs)
+                self.assertEqual(len(sent), index+1)
+                self.assertFalse(result["final_empty_roster"])
 
 
 if __name__ == "__main__":

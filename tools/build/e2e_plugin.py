@@ -8,9 +8,9 @@ Steps (no server build, no repo SDK):
   4. Install the built plugin into a *copy* of a clean server install.
   5. Start the server loopback-only, wait for the SLForge startup line, issue
      `slforge list`, `slforge info <id>` and the template's public `hello`
-     command on stdin, unload the plugin, request a fresh list, then `quit`.
-  6. Assert the plugin loaded, is listed, answers, retired, and is absent from
-     the fresh list before the server shuts down.
+     command on stdin, unload, explicitly load, reload, and unload again.
+  6. Assert each generation is listed, answers, retires, and is replaced by a
+     newer generation where applicable; require an empty list before `quit`.
 
 The clean server install layout:
     <dir>/slrusted[.exe]
@@ -18,10 +18,11 @@ The clean server install layout:
     <dir>/AppData/           (empty SLForge plugin roots)
     <dir>/data/              (optional world data; otherwise pass --data-dir)
 
-The plugin is installed into the effective managed plugin root: the legacy
-[slforge] plugins path (e.g. the shipped slforge/plugins scope), the AppData
-slforge.toml top-level plugins path, or the default AppData/SLForge/plugins/<port>
-scope when neither is set.
+The plugin is installed into the default AppData/SLForge/plugins/<port> scope,
+or a relocatable AppData slforge.toml relative override. A legacy [slforge]
+relative plugins override is not a valid native host scope. Absolute overrides
+are not accepted by this copy-based E2E because they would retain the source
+install's root; the shipped kit uses the default scopes instead.
 """
 
 from __future__ import annotations
@@ -88,10 +89,10 @@ def server_binary(install: Path) -> Path:
 def plugin_root_from_config(install: Path, port: int) -> tuple[Path, str]:
     """Resolve the effective managed plugin root for a clean install.
 
-    Legacy [slforge] plugins = "..." replaces the default global+port roots with
-    one custom scope; an AppData/SLForge/slforge.toml top-level plugins key does
-    the same relative to the SLForge root. Without either, the port scope is
-    <AppData>/SLForge/plugins/<port>.
+    The packaged default uses global+port scopes. An AppData/SLForge/slforge.toml
+    relative plugins key remains relocatable inside the clean copy. Native legacy
+    overrides must be absolute, but an absolute path would point outside the copy
+    after relocation; reject those instead of accidentally exercising source files.
     """
     config = install / "slrusted.toml"
     slforge_config = install / "AppData" / "SLForge" / "slforge.toml"
@@ -101,6 +102,8 @@ def plugin_root_from_config(install: Path, port: int) -> tuple[Path, str]:
             fail(f"{slforge_config} does not enable SLForge")
         if "plugins" in app:
             root_relative = Path(app["plugins"])
+            if root_relative.is_absolute():
+                fail("absolute AppData plugins override is not relocatable for the clean-copy E2E; use default scopes")
             plugin_root = install / "AppData" / "SLForge" / root_relative
         else:
             plugin_root = install / "AppData" / "SLForge" / "plugins" / str(port)
@@ -110,8 +113,10 @@ def plugin_root_from_config(install: Path, port: int) -> tuple[Path, str]:
         if legacy.get("enabled") is not True:
             fail("server install neither has AppData/SLForge/slforge.toml nor an enabled [slforge] in slrusted.toml")
         if "plugins" in legacy:
-            root_relative = Path(legacy["plugins"])
-            plugin_root = root_relative if root_relative.is_absolute() else install / root_relative
+            legacy_root = Path(legacy["plugins"])
+            if not legacy_root.is_absolute():
+                fail("relative legacy [slforge] plugins override is unsupported by the native host; use default scopes")
+            fail("absolute legacy [slforge] plugins override is not relocatable for the clean-copy E2E; use default scopes")
         else:
             plugin_root = install / "AppData" / "SLForge" / "plugins" / str(port)
         source = f"{config} slforge.plugins={legacy.get('plugins')!r}"
@@ -120,17 +125,21 @@ def plugin_root_from_config(install: Path, port: int) -> tuple[Path, str]:
     return plugin_root, source
 
 
-# tools/release/package.py ships this one documentation file in the empty scope.
+# tools/release/package.py ships one documentation-only marker, not a plugin scope.
 SHIPPED_PLUGIN_README = (
     b"# SLForge plugins\n\n"
-    b"Install plugin packages (plugin.json + assemblies) in this directory.\n"
-    b"This directory is empty in a fresh server kit.\n"
+    b"This directory is documentation only, not a managed plugin scope.\n"
+    b"For the default launcher, install plugin packages (plugin.json + assemblies)\n"
+    b"in AppData/SLForge/plugins/global or AppData/SLForge/plugins/<port>.\n"
+    b"With a custom app data directory, use its SLForge/plugins scopes instead.\n"
+    b"No plugins are shipped in a fresh server kit.\n"
 )
 
 
 def unexpected_plugin_files(install: Path, plugin_root: Path) -> list[Path]:
-    roots = (plugin_root, install / "AppData" / "SLForge" / "plugins")
-    marker = install / "slforge" / "plugins" / "README.md"
+    documentation = install / "slforge" / "plugins"
+    roots = (plugin_root, install / "AppData" / "SLForge" / "plugins", documentation)
+    marker = documentation / "README.md"
     existing = set()
     for root in roots:
         if root.is_dir():
@@ -169,6 +178,12 @@ def roster_generation(text: str, plugin_id: str, dependencies: list[str] | None 
     return None
 
 
+def single_plugin_generation(text: str, plugin_id: str) -> int | None:
+    rows = [message for message in log_messages(text)
+            if re.fullmatch(r"SLForge: .+ generation=\d+", message)]
+    return roster_generation(text, plugin_id) if len(rows) == 1 else None
+
+
 def unload_confirmed(text: str, plugin_id: str) -> bool:
     messages = log_messages(text)
     goodbye = f"[SLForge:{plugin_id}] INFO: Goodbye from {plugin_id}."
@@ -192,6 +207,54 @@ def verify_unload(observe: Callable[[str, Callable[[str], bool]], str | None],
         return False, False
     fresh_list = observe("slforge list", empty_plugin_roster)
     return True, fresh_list is not None
+
+
+def lifecycle_transition(text: str, plugin_id: str, action: str) -> bool:
+    messages = log_messages(text)
+    enabled = f"[SLForge:{plugin_id}] INFO: Hello from {plugin_id}!"
+    disabled = f"[SLForge:{plugin_id}] INFO: Goodbye from {plugin_id}."
+    acknowledgement = f"SLForge: Greenfield plugin '{plugin_id}' {action}"
+    command = {"loaded": "load", "reloaded": "reload"}[action]
+    expected = [enabled, acknowledgement] if action == "loaded" else [disabled, enabled, acknowledgement]
+    return (all(messages.count(message) == 1 for message in expected)
+            and [messages.index(message) for message in expected] == sorted(messages.index(message) for message in expected)
+            and not any(message.startswith(f"SLForge: {command} ") for message in messages))
+
+
+def verify_operator_cycle(observe: Callable[[str, Callable[[str], bool]], str | None],
+                          plugin_id: str, dependencies: list[str], previous_generation: int) -> dict:
+    """After the original unload, prove explicit load and reload, each with a fresh generation."""
+    results = {
+        "explicit_load": False, "loaded_generation": None, "loaded_info": False, "loaded_hello": False,
+        "explicit_reload": False, "reloaded_generation": None, "reloaded_info": False, "reloaded_hello": False,
+        "final_unloaded": False, "final_empty_roster": False,
+    }
+    for command, action in (("load", "loaded"), ("reload", "reloaded")):
+        acknowledgement = observe(f"slforge {command} {plugin_id}",
+                                  lambda text: lifecycle_transition(text, plugin_id, action))
+        results[f"explicit_{command}"] = acknowledgement is not None
+        if acknowledgement is None:
+            return results
+        listed = observe("slforge list", lambda text: (
+            (single_plugin_generation(text, plugin_id) or 0) > previous_generation
+        ))
+        generation = single_plugin_generation(listed or "", plugin_id)
+        if generation is None or generation <= previous_generation:
+            return results
+        results[f"{action}_generation"] = generation
+        info = observe(f"slforge info {plugin_id}", lambda text: (
+            roster_generation(text, plugin_id, dependencies) == generation
+        ))
+        results[f"{action}_info"] = info is not None
+        if info is None:
+            return results
+        reply = observe("hello e2e", lambda text: has_message(text, "Hello, e2e!"))
+        results[f"{action}_hello"] = reply is not None
+        if reply is None:
+            return results
+        previous_generation = generation
+    results["final_unloaded"], results["final_empty_roster"] = verify_unload(observe, plugin_id)
+    return results
 
 
 def wait_for_output(path: Path, offset: int, predicate: Callable[[str], bool],
@@ -218,7 +281,13 @@ def e2e_passed(results: dict) -> bool:
     return (all(results.get(key) is True for key in (
         "started", "plugin_load_line", "plugin_enabled_log", "greenfield_start_complete",
         "listed", "info", "hello_reply", "unloaded", "empty_roster", "quit_sent", "clean_shutdown",
-    )) and results.get("exit_code") == 0 and results.get("forced_kill") is False
+        "explicit_load", "loaded_info", "loaded_hello", "explicit_reload", "reloaded_info", "reloaded_hello",
+        "final_unloaded", "final_empty_roster",
+    )) and isinstance(results.get("listed_generation"), int)
+        and isinstance(results.get("loaded_generation"), int)
+        and isinstance(results.get("reloaded_generation"), int)
+        and 0 < results["listed_generation"] < results["loaded_generation"] < results["reloaded_generation"]
+        and results.get("exit_code") == 0 and results.get("forced_kill") is False
         and "command_error" in results and results["command_error"] is None
         and results.get("startup_state") == "started"
         and "startup_error" in results and results["startup_error"] is None)
@@ -375,6 +444,9 @@ def main(argv: list[str] | None = None) -> int:
                 "startup_state": startup_state, "startup_error": startup_error,
                 "started": started, "listed": False, "info": False, "hello_reply": False,
                 "unloaded": False, "empty_roster": False,
+                "explicit_load": False, "loaded_generation": None, "loaded_info": False, "loaded_hello": False,
+                "explicit_reload": False, "reloaded_generation": None, "reloaded_info": False, "reloaded_hello": False,
+                "final_unloaded": False, "final_empty_roster": False,
                 "quit_sent": False, "forced_kill": False, "command_error": None,
                 "listed_generation": None, "command_offsets": [],
             }
@@ -396,8 +468,8 @@ def main(argv: list[str] | None = None) -> int:
 
             if started:
                 try:
-                    listed = observe("slforge list", lambda text: roster_generation(text, args.plugin_id) is not None)
-                    generation = roster_generation(listed or "", args.plugin_id)
+                    listed = observe("slforge list", lambda text: single_plugin_generation(text, args.plugin_id) is not None)
+                    generation = single_plugin_generation(listed or "", args.plugin_id)
                     results["listed"] = generation is not None
                     results["listed_generation"] = generation
                     if generation is not None:
@@ -410,6 +482,8 @@ def main(argv: list[str] | None = None) -> int:
                         results["hello_reply"] = reply is not None
                     if results["hello_reply"]:
                         results["unloaded"], results["empty_roster"] = verify_unload(observe, args.plugin_id)
+                    if results["empty_roster"] and generation is not None:
+                        results.update(verify_operator_cycle(observe, args.plugin_id, manifest.get("dependencies", []), generation))
                 except OSError as error:
                     results["command_error"] = str(error)
             if should_request_quit(startup_state, process.poll()):
@@ -452,7 +526,7 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps(results, indent=2, sort_keys=True))
     if not e2e_passed(results):
         fail(f"E2E assertions failed; see {host_log} and {out / 'results.json'}")
-    print(f"E2E PASS: {args.plugin_id} loaded, answered, and unloaded on {args.rid}")
+    print(f"E2E PASS: {args.plugin_id} autoloaded, explicitly loaded, reloaded, answered, and unloaded on {args.rid}")
     return 0
 
 
