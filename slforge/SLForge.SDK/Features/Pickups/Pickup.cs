@@ -13,6 +13,18 @@ public readonly record struct PickupSnapshot(EntityHandle Handle, ItemTypeId Typ
         raw.SavedAmmo < 0 ? null : checked((ushort)raw.SavedAmmo));
 }
 
+internal enum PickupChange { Position, Rotation, Velocity, AngularVelocity, Locked, Weight, Ammo }
+
+/// <summary>How a pickup moves, and what else is known of it. The code is 0 for anything but a firearm.</summary>
+public readonly record struct PickupDetails(Vector3 Velocity, Vector3 AngularVelocity, float Weight, bool IsInUse, uint AttachmentCode)
+{
+    internal static PickupDetails From(int[] raw)
+    {
+        float At(int index) => BitConverter.Int32BitsToSingle(raw[index]);
+        return new(new(At(0), At(1), At(2)), new(At(3), At(4), At(5)), At(6), raw[7] != 0, unchecked((uint)raw[8]));
+    }
+}
+
 /// <summary>
 /// One authoritative pickup: a generational network-object handle. Identity equality
 /// uses only the handle; captured fields live in <see cref="Snapshot"/> and go stale —
@@ -54,6 +66,27 @@ public readonly struct Pickup : IEquatable<Pickup>
         : throw new GameEntityUnavailableException($"Pickup object {Handle} is unavailable");
 
     public bool TryDestroy() => SlForgeGame.DestroyPickup(Handle);
+
+    public bool TryReadDetails(out PickupDetails details)
+    {
+        int[] raw = IsAssigned ? SlForgeGame.ReadPickupDetails(Handle) : [];
+        details = raw.Length == 0 ? default : PickupDetails.From(raw);
+        return raw.Length != 0;
+    }
+
+    public bool TrySetPosition(Vector3 at) => SlForgeGame.ChangePickup(Handle, PickupChange.Position, at.X, at.Y, at.Z);
+    public bool TrySetRotation(Quaternion to) => SlForgeGame.ChangePickup(Handle, PickupChange.Rotation, to.X, to.Y, to.Z, to.W);
+    public bool TrySetVelocity(Vector3 speed) => SlForgeGame.ChangePickup(Handle, PickupChange.Velocity, speed.X, speed.Y, speed.Z);
+    public bool TrySetAngularVelocity(Vector3 spin) =>
+        SlForgeGame.ChangePickup(Handle, PickupChange.AngularVelocity, spin.X, spin.Y, spin.Z);
+    /// <summary>Nobody can pick up a locked one.</summary>
+    public bool TrySetLocked(bool isLocked) => SlForgeGame.ChangePickup(Handle, PickupChange.Locked, isLocked ? 1 : 0);
+    /// <summary>It changes how long picking up takes, not how the pickup falls.</summary>
+    public bool TrySetWeight(float kilograms) => SlForgeGame.ChangePickup(Handle, PickupChange.Weight, kilograms);
+    /// <summary>For ammo boxes.</summary>
+    public bool TrySetAmmo(ushort rounds) => SlForgeGame.ChangePickup(Handle, PickupChange.Ammo, rounds);
+    /// <summary>For firearms. The server makes the code valid first.</summary>
+    public bool TrySetAttachments(uint code) => SlForgeGame.ChangePickupAttachments(Handle, code);
 
     public void Destroy()
     {

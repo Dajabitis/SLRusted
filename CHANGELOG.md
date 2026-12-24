@@ -1,5 +1,12 @@
 # Changelog
 
+## Firearms and pickups for LabAPI plugins · unpublished, 2026-12-24
+
+- LabAPI plugins can read and change a firearm's attachments, ammo, chamber, magazine and flashlight, held or not, and start a reload.
+- They can list the pickups of the map, move, turn, push, lock and destroy them, and change their weight, ammo and attachments.
+- SLForge plugins can do the same through `Firearm` and `Pickup`.
+- The server knows the names of attachments; before, it read all of them as `None`.
+
 ## 51 more events for LabAPI plugins · unpublished, 2026-12-24
 
 - LabAPI plugins hear of 51 more events: weapons, thrown and dropped items, handcuffs, doors, lockers, generators, rooms, the pocket dimension, Tesla gates, SCP-914, SCP-049, waves, the warhead and more.

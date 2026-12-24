@@ -346,6 +346,17 @@ impl State {
         (self.magazine - 1).max(0)
     }
 
+    pub(super) fn set_stored_ammo(
+        &mut self,
+        tmpl: &Template,
+        serial: u16,
+        ammo: i32,
+        out: &mut Vec<Effect>,
+    ) {
+        self.magazine = ammo + 1;
+        out.push(tmpl.magazine_sync(serial, self.magazine));
+    }
+
     pub fn chambered(&self) -> i32 {
         0
     }

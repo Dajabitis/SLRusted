@@ -36,6 +36,9 @@ fn shot_trace_enabled() -> bool {
     *TRACE.get_or_init(|| std::env::var("SLRUSTED_SHOT_TRACE").as_deref() == Ok("1"))
 }
 
+/// `AutomaticActionModule` syncs the chambered rounds in four bits.
+const CHAMBER_SYNC_MAX: i32 = 15;
+
 #[derive(Clone, Copy, Debug)]
 struct ShotRequest {
     command_id: u64,
@@ -299,7 +302,7 @@ impl Template {
     }
 
     fn action_flags(&self, s: &State) -> u8 {
-        (s.chambered.clamp(0, 15) as u8)
+        (s.chambered.clamp(0, CHAMBER_SYNC_MAX) as u8)
             | if s.cocked { 0x10 } else { 0 }
             | if s.bolt_locked { 0x20 } else { 0 }
     }
@@ -592,6 +595,44 @@ impl State {
         }
         self.set_magazine_ammo(ammo);
         Some(template.magazine_sync(serial, self))
+    }
+
+    /// (`IsReloading`, `IsUnloading`).
+    pub fn reloading(&self) -> (bool, bool) {
+        let kind = self.job.as_ref().map(|job| job.kind);
+        (kind == Some(JobKind::Reload), kind == Some(JobKind::Unload))
+    }
+
+    pub(super) fn change(
+        &mut self,
+        tmpl: &Template,
+        serial: u16,
+        change: super::Change,
+        bank: &mut dyn AmmoBank,
+        out: &mut Vec<Effect>,
+    ) -> bool {
+        use super::Change;
+        match change {
+            Change::StoredAmmo(ammo) => {
+                if !self.magazine_inserted() {
+                    return false;
+                }
+                self.set_magazine_ammo(ammo);
+            }
+            Change::Chambered(ammo) => self.chambered = ammo.clamp(0, CHAMBER_SYNC_MAX),
+            Change::Cocked(cocked) => self.cocked = cocked,
+            Change::BoltLocked(locked) => self.bolt_locked = locked,
+            // `ServerInsertEmptyMagazine` / `ServerRemoveMagazine`.
+            Change::MagazineInserted(true) => self.magazine = self.magazine.max(1),
+            Change::MagazineInserted(false) => {
+                bank.add_ammo(tmpl.ammo_type, self.magazine_ammo());
+                self.magazine = 0;
+                out.push(Effect::AmmoChanged);
+            }
+            Change::Flashlight(_) => return false,
+        }
+        self.resync(tmpl, serial, out);
+        true
     }
 
     pub fn resync(&self, tmpl: &Template, serial: u16, out: &mut Vec<Effect>) {

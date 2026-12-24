@@ -12,67 +12,6 @@ using SdkRoom = sdk::SLForge.SDK.World.Room;
 
 namespace LabApi.Features.Wrappers;
 
-/// <summary>An item in a player's inventory.</summary>
-public class Item
-{
-    internal Item(ItemBase item) => Base = item;
-
-    internal static Item Of(ItemBase item) => item.ItemTypeId switch
-    {
-        ItemType.Coin => new CoinItem(item),
-        ItemType.MicroHID => new MicroHIDItem(item),
-        ItemType.SCP330 => new Scp330Item(item),
-        ItemType.Medkit or ItemType.Adrenaline or ItemType.Painkillers or ItemType.SCP500 or ItemType.SCP207
-            or ItemType.AntiSCP207 or ItemType.SCP268 or ItemType.SCP1853 or ItemType.SCP1576
-            or ItemType.SCP244a or ItemType.SCP244b or ItemType.SCP1344 => new UsableItem(item),
-        ItemType.Jailbird => new JailbirdItem(item),
-        ItemType.Radio => new RadioItem(item),
-        ItemType.Flashlight or ItemType.Lantern => new LightItem(item),
-        ItemType.ArmorLight or ItemType.ArmorCombat or ItemType.ArmorHeavy => new BodyArmorItem(item),
-        ItemType.GrenadeHE or ItemType.GrenadeFlash or ItemType.SCP018 or ItemType.SCP2176 => new ThrowableItem(item),
-        >= ItemType.KeycardJanitor and <= ItemType.KeycardO5 => new KeycardItem(item),
-        ItemType.GunCOM15 or ItemType.GunE11SR or ItemType.GunCrossvec or ItemType.GunFSP9 or ItemType.GunLogicer or ItemType.GunCOM18
-            or ItemType.GunRevolver or ItemType.GunAK or ItemType.GunShotgun or ItemType.ParticleDisruptor or ItemType.GunCom45
-            or ItemType.GunFRMG0 or ItemType.GunA7 or ItemType.GunSCP127 => new FirearmItem(item),
-        _ => new Item(item),
-    };
-
-    public ItemBase Base { get; }
-    public ItemType Type => Base.ItemTypeId;
-    public ushort Serial => Base.ItemSerial;
-    /// <summary>No longer in the inventory it was in.</summary>
-    public bool IsDestroyed => !Base.Holder.Exists || !Base.Holder.Inventory.TryGetItem(Serial, out _);
-}
-
-public class JailbirdItem : Item { internal JailbirdItem(ItemBase item) : base(item) { } }
-public class RadioItem : Item { internal RadioItem(ItemBase item) : base(item) { } }
-public class LightItem : Item { internal LightItem(ItemBase item) : base(item) { } }
-public class BodyArmorItem : Item { internal BodyArmorItem(ItemBase item) : base(item) { } }
-public class ThrowableItem : Item { internal ThrowableItem(ItemBase item) : base(item) { } }
-public class KeycardItem : Item { internal KeycardItem(ItemBase item) : base(item) { } }
-public class FirearmItem : Item { internal FirearmItem(ItemBase item) : base(item) { } }
-public class CoinItem : Item { internal CoinItem(ItemBase item) : base(item) { } }
-
-/// <summary>An item with a use of its own, such as a medkit.</summary>
-public class UsableItem : Item { internal UsableItem(ItemBase item) : base(item) { } }
-
-/// <summary>The bag of candies.</summary>
-public class Scp330Item : UsableItem
-{
-    internal Scp330Item(ItemBase item) : base(item) { }
-
-    public void SetCandies(IEnumerable<CandyKindID> candies, bool sync = true) =>
-        Base.Holder.Inventory.TrySetCandies(Serial, [.. candies.Select(candy => (byte)candy)]);
-}
-
-public class MicroHIDItem : Item
-{
-    internal MicroHIDItem(ItemBase item) : base(item) { }
-
-    /// <summary>From 0 to 1.</summary>
-    public float Energy { set => Base.Holder.Inventory.TrySetEnergy(Serial, value); }
-}
-
 public static class Map
 {
     public static IReadOnlyCollection<Room> Rooms => [.. SdkMap.Rooms.Select(Room.Of)];

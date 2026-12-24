@@ -9,6 +9,9 @@ internal static class ServerTurn
 
     public static bool IsOpen => _questions == 0;
 
+    /// <summary>Changes with every frame.</summary>
+    public static int Frame { get; private set; }
+
     /// <summary>Set while something is carried out that plugins have been asked about already.</summary>
     public static bool IsSettled { get; private set; }
 
@@ -43,6 +46,7 @@ internal static class ServerTurn
     /// <summary>Does what has waited. One failure does not stop the rest.</summary>
     public static void Flush(Action<Exception> failed)
     {
+        Frame++;
         // What these cause may add more, which waits for the next time.
         for (int left = Waiting.Count; left > 0; left--)
         {

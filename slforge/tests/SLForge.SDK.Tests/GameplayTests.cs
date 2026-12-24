@@ -96,6 +96,8 @@ internal static unsafe partial class Program
             GrenadeSpawn = &GGrenade, TantrumSpawn = &GTantrum, VaseSpawn = &GVase, DoorTag = &GDoorTag,
             PlayerHint = &GHint, ScreenOpen = &GScreenOpen, ScreenAdd = &GScreenAdd, ScreenStyle = &GScreenStyle,
             ScreenText = &GScreenText, ScreenShow = &GHideText, ScreenClose = &GHideText,
+            AttachmentTable = &GAttachmentTable, FirearmDetails = &GFirearmDetails, FirearmChange = &GFirearmChange,
+            PickupDetails = &GPickupDetails, PickupChange = &GPickupChange, PickupAttachments = &GPickupAttachments,
         };
 
     static void CheckGameplayApi()
@@ -359,6 +361,18 @@ internal static unsafe partial class Program
     static int GItemCandies(IntPtr c, EntityHandle h, int serial, byte* candies, int len) => 2;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GItemEnergy(IntPtr c, EntityHandle h, int serial, float energy) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GAttachmentTable(IntPtr c, int item, int* p, int n, int* count) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GFirearmDetails(IntPtr c, EntityHandle h, int serial, int* p, int n, int* count) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GFirearmChange(IntPtr c, EntityHandle h, int serial, int what, int value) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GPickupDetails(IntPtr c, EntityHandle h, int* p, int n, int* count) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GPickupChange(IntPtr c, EntityHandle h, int what, float* p, int n) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GPickupAttachments(IntPtr c, EntityHandle h, uint code) => 2;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GGrenade(IntPtr c, EntityHandle h, int item, float x, float y, float z, float fuse) => GPlayer(h);
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

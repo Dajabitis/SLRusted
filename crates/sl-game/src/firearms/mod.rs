@@ -382,6 +382,34 @@ impl Firearm {
     }
 }
 
+/// What plugins change about a firearm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// In the magazine, tube or cylinder. It may be more than fits.
+    StoredAmmo(i32),
+    Chambered(i32),
+    Cocked(bool),
+    BoltLocked(bool),
+    MagazineInserted(bool),
+    Flashlight(bool),
+}
+
+/// What plugins read of a firearm besides its plain state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Details {
+    pub ammo_type: i32,
+    pub ammo_max: i32,
+    pub chamber_max: i32,
+    pub open_bolt: bool,
+    pub bolt_locked: bool,
+    pub magazine_inserted: bool,
+    pub reloading: bool,
+    pub unloading: bool,
+    pub flashlight: bool,
+    pub weight: f32,
+    pub length: f32,
+}
+
 /// Every firearm on the server.
 #[derive(Clone, Debug, Default)]
 pub struct Firearms {
@@ -429,6 +457,87 @@ impl Firearms {
         let mut out = vec![Effect::AttachmentCode(code)];
         s.make_tool(t, serial, &mut out);
         Some((gun.item_type, out))
+    }
+
+    pub fn details(&self, serial: u16) -> Option<Details> {
+        let gun = self.instances.get(&serial)?;
+        let template = self.templates.get(gun.item_type)?;
+        let automatic = match (&template.archetype, &gun.state) {
+            (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) => Some((t, s)),
+            (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) => {
+                Some((&t.automatic, &s.automatic))
+            }
+            _ => None,
+        };
+        let (reloading, unloading) = match &gun.state {
+            ArchetypeState::Automatic(s) => s.reloading(),
+            ArchetypeState::Scp127(s) => s.automatic.reloading(),
+            ArchetypeState::Shotgun(s) => s.reloading(),
+            ArchetypeState::Revolver(s) => s.reload_state(),
+            ArchetypeState::Disruptor(_) => (false, false),
+        };
+        Some(Details {
+            ammo_type: self
+                .reserve_ammo_type(serial)
+                .unwrap_or(crate::inventory::item::NONE),
+            ammo_max: template.ammo_max(gun.code),
+            chamber_max: automatic.map_or(0, |(t, _)| t.chamber_size),
+            open_bolt: automatic.is_some_and(|(t, _)| t.open_bolt),
+            bolt_locked: automatic.is_some_and(|(_, s)| s.bolt_locked),
+            magazine_inserted: automatic.is_some_and(|(_, s)| s.magazine > 0),
+            reloading,
+            unloading,
+            flashlight: gun
+                .attachments
+                .is_emitting_light(&template.attachment_table, gun.code),
+            weight: template.total_weight_kg(gun.code),
+            length: template.total_length_in(gun.code),
+        })
+    }
+
+    /// Changes a firearm for a plugin, held or not. `None` when it has nothing of the kind.
+    pub(crate) fn change(
+        &mut self,
+        serial: u16,
+        change: Change,
+        bank: &mut dyn AmmoBank,
+    ) -> Option<(i32, Vec<Effect>)> {
+        let gun = self.instances.get_mut(&serial)?;
+        let template = self.templates.get(gun.item_type)?;
+        let mut out = Vec::new();
+        let stored = match change {
+            Change::StoredAmmo(ammo) => Some(ammo.clamp(0, i32::from(u16::MAX))),
+            _ => None,
+        };
+        let change = stored.map_or(change, Change::StoredAmmo);
+        let changed = match (&template.archetype, &mut gun.state, stored) {
+            _ if matches!(change, Change::Flashlight(_)) => {
+                let on = change == Change::Flashlight(true);
+                gun.attachments
+                    .set_flashlight(&template.attachment_table, on, &mut out)
+            }
+            (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s), _) => {
+                s.change(t, serial, change, bank, &mut out)
+            }
+            (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s), _) => {
+                s.automatic
+                    .change(&t.automatic, serial, change, bank, &mut out)
+            }
+            (ArchetypeTemplate::Shotgun(t), ArchetypeState::Shotgun(s), Some(ammo)) => {
+                s.set_stored_ammo(t, serial, ammo, &mut out);
+                true
+            }
+            (ArchetypeTemplate::Revolver(t), ArchetypeState::Revolver(s), Some(ammo)) => {
+                s.set_stored_ammo(t, ammo, &mut out);
+                true
+            }
+            (ArchetypeTemplate::Disruptor(t), ArchetypeState::Disruptor(s), Some(ammo)) => {
+                s.set_stored_ammo(t, serial, ammo, &mut out);
+                true
+            }
+            _ => false,
+        };
+        changed.then_some((gun.item_type, out))
     }
 
     pub(crate) fn set_magazine(&mut self, serial: u16, rounds: i32) -> Option<(i32, Effect)> {
@@ -2155,6 +2264,31 @@ mod tests {
         let mut expected = NetworkWriter::new();
         expected.write_u8(1).write_u16(5).write_i32(before);
         assert!(effects.iter().any(|e| matches!(e, Effect::Rpc { to: To::All, payload } if payload == expected.as_bytes())), "missing magazine update: {effects:?}");
+    }
+
+    #[test]
+    fn plugins_change_a_firearm_that_is_not_held() {
+        let mut fa = Firearms::new(FirearmTemplates {
+            templates: [(23, template())].into(),
+        });
+        let mut bank = Bank([(29, 70u16)].into());
+        fa.on_added(5, 23, AddReason::StartingItem, 0b110, &mut bank);
+        let (item, effects) = fa.change(5, Change::StoredAmmo(12), &mut bank).unwrap();
+        assert_eq!((item, fa.get(5).unwrap().magazine_ammo()), (23, 12));
+        assert!(effects.iter().any(|e| matches!(e, Effect::Rpc { .. })));
+        fa.change(5, Change::Chambered(1), &mut bank).unwrap();
+        fa.change(5, Change::Cocked(true), &mut bank).unwrap();
+        let gun = fa.get(5).unwrap();
+        assert!(gun.cocked() && gun.chambered() == 1);
+
+        // The rounds of a magazine that is taken out go back to the player.
+        let reserve = bank.ammo(29);
+        fa.change(5, Change::MagazineInserted(false), &mut bank)
+            .unwrap();
+        assert_eq!(bank.ammo(29), reserve + 12);
+        assert!(!fa.details(5).unwrap().magazine_inserted);
+        assert!(fa.change(5, Change::StoredAmmo(3), &mut bank).is_none());
+        assert!(fa.change(6, Change::StoredAmmo(3), &mut bank).is_none());
     }
 
     #[test]

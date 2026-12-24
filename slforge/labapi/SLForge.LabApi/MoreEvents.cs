@@ -34,6 +34,7 @@ internal sealed class MoreEvents(IPluginEvents events, Action<Action> post)
             if (drop.Reason is not (ItemDropReason.Voluntary or ItemDropReason.Thrown))
                 return;
             Pickup pickup = Pickup.Of((ItemType)drop.ItemType, (ushort)drop.Serial, drop.PickupNetId, player.Position, 0);
+            pickup.LastOwner = player;
             PlayerEvents.DroppedItem.Invoke(new(player, pickup, drop.Reason == ItemDropReason.Thrown));
         }));
         events.Inventory.ItemPickedUp(found => Tell(found.NetId, player =>

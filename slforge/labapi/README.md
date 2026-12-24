@@ -28,6 +28,11 @@ it reaches one of these.
 - `Player`: room, Do Not Track, Remote Admin access. Read only.
 - `Player`: adding, removing and dropping items, ammo, disarming, scale, god mode, damage with a reason.
 - `Player`: effects and stamina. An effect's remaining time can be set and extended but not read.
+- Firearms, held or not: attachments by code and name, ammo in the magazine and the chamber, cocking, the
+  bolt, the magazine, the flashlight. Reloading and unloading the one in hand. The chamber, cocking, the
+  bolt and the magazine can only be set for automatic firearms.
+- `Pickup.List` and finding pickups by serial. Position, rotation, lock, weight, attachments and ammo of
+  a pickup, destroying it, and its `Rigidbody`: speed, spin and pushes with `Impulse` or `VelocityChange`.
 - Candies of an SCP-330 bag and the energy of a Micro-HID. Both can only be set.
 - Doors: position, opening, `AdminCommand` locks, and finding them by name tag, room or the `DoorName`
   of a gate or escape door. Not every map has every name.
@@ -71,7 +76,11 @@ Every other event comes after the fact.
 
 - Harmony patches, see below.
 
-Not yet: the other events, attachments and other item details, moving pickups, Unity components.
+Not yet: the other events, a firearm's `Modules`, the radio's and Jailbird's details, a pickup's scale and
+room, Unity components.
+
+The weight of a pickup changes how long picking it up takes, not how it falls. The server always makes an
+attachment code valid. In events that hold an action, a firearm shows its state of the last frame.
 
 `RoleSyncEvent` is asked ten times a second and after role changes. The server writes the data of the
 shown role itself; of what a plugin writes, only the first byte counts, as the unit of a Foundation role.

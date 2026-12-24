@@ -6,9 +6,34 @@ use sl_net::MirrorServer;
 use sl_net::world::World;
 
 use super::{PickupSpawnState, Session};
+use crate::firearms::{Change, Details};
 use crate::inventory::item;
 use crate::players::Players;
 use crate::scp330::{Candy, MAX_CANDIES};
+
+/// What plugins change about a pickup. Positions and speeds are in the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PickupChange {
+    Position([f32; 3]),
+    Rotation([f32; 4]),
+    Velocity([f32; 3]),
+    AngularVelocity([f32; 3]),
+    Locked(bool),
+    /// It changes how long picking up takes, not how the pickup falls.
+    Weight(f32),
+    Ammo(u16),
+}
+
+/// What plugins read of a pickup besides where it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickupDetails {
+    pub velocity: [f32; 3],
+    pub angular_velocity: [f32; 3],
+    pub weight: f32,
+    pub in_use: bool,
+    /// 0 for anything but a firearm.
+    pub attachments: u32,
+}
 
 const NO_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
@@ -57,6 +82,141 @@ impl Session {
                     .map(|instance| instance.energy = energy.clamp(0.0, 1.0))
                     .is_some()
         })
+    }
+
+    pub fn plugin_firearm_details(&self, conn: ConnectionId, serial: u16) -> Option<Details> {
+        let inventories = self.inventories.as_ref()?;
+        inventories.item_by_serial(conn, serial)?;
+        inventories.firearms.details(serial)
+    }
+
+    pub fn plugin_change_firearm(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        change: Change,
+    ) -> bool {
+        self.inventories
+            .as_mut()
+            .is_some_and(|inventories| inventories.change_firearm(conn, serial, change))
+    }
+
+    /// Attachments of a carried firearm, held or not. The code is made valid first.
+    pub fn plugin_change_attachments(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        code: u32,
+    ) -> bool {
+        self.inventories
+            .as_mut()
+            .is_some_and(|inventories| inventories.change_attachments(conn, serial, code).is_some())
+    }
+
+    /// `AnimatorReloaderModuleBase.ServerTryReload` / `ServerTryUnload` of the held firearm.
+    /// Plugins are not asked about it. Whether it has started.
+    pub fn plugin_reload(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        unload: bool,
+        now: f64,
+    ) -> bool {
+        let mut context = self.firearm_owner_context(conn, now);
+        context.asker = Default::default();
+        let Some(inventories) = self.inventories.as_mut() else {
+            return false;
+        };
+        let Some((item_type, reloader)) = inventories
+            .current(conn)
+            .filter(|&(held, _)| held == serial)
+            .and_then(|(_, item)| {
+                let template = inventories.firearms.templates.get(item)?;
+                Some((item, template.reloader_sync_id()))
+            })
+        else {
+            return false;
+        };
+        let mut request = mirror_proto::NetworkWriter::new();
+        let payload = [reloader, u8::from(unload)];
+        crate::firearms::write_autosync(&mut request, serial, item_type, &payload);
+        inventories
+            .on_autosync_with_context(conn, request.as_bytes(), &context, now)
+            .is_ok()
+            && inventories
+                .firearms
+                .details(serial)
+                .is_some_and(|gun| if unload { gun.unloading } else { gun.reloading })
+    }
+
+    pub fn plugin_pickup_details(&self, id: u32) -> Option<PickupDetails> {
+        let dynamics = self.physics.as_ref().and_then(|physics| physics.dynamics());
+        let motion = self.searches.pickup_motion(id, dynamics);
+        let serial = self.searches.pickup_serial(id)?;
+        Some(PickupDetails {
+            velocity: motion.map_or([0.0; 3], |motion| motion.velocity),
+            angular_velocity: motion.map_or([0.0; 3], |motion| motion.angular_velocity),
+            weight: self.searches.tracked_pickup_weight(id)?,
+            in_use: self.searches.is_searched(id),
+            attachments: self
+                .inventories
+                .as_ref()
+                .and_then(|inventories| inventories.firearms.attachment_code(serial))
+                .unwrap_or(0),
+        })
+    }
+
+    pub fn plugin_change_pickup(
+        &mut self,
+        id: u32,
+        change: PickupChange,
+        world: &mut World,
+    ) -> bool {
+        match change {
+            PickupChange::Locked(locked) => {
+                return self.searches.set_info(world, id, Some(locked), None);
+            }
+            PickupChange::Weight(weight) => {
+                return self.searches.set_info(world, id, None, Some(weight));
+            }
+            PickupChange::Ammo(ammo) => return self.searches.set_saved_ammo(world, id, ammo),
+            _ => {}
+        }
+        let dynamics = self
+            .physics
+            .as_mut()
+            .and_then(sl_physics::PhysicsWorld::dynamics_mut);
+        self.searches.change_motion(
+            id,
+            world,
+            &self.waypoints,
+            dynamics,
+            |motion| match change {
+                PickupChange::Position(position) => motion.position = position,
+                PickupChange::Rotation(rotation) => motion.rotation = rotation,
+                PickupChange::Velocity(velocity) => motion.velocity = velocity,
+                PickupChange::AngularVelocity(spin) => motion.angular_velocity = spin,
+                PickupChange::Locked(_) | PickupChange::Weight(_) | PickupChange::Ammo(_) => {}
+            },
+        )
+    }
+
+    pub fn plugin_change_pickup_attachments(&mut self, id: u32, code: u32, world: &World) -> bool {
+        let Some(code) = self
+            .searches
+            .pickup_serial(id)
+            .zip(self.inventories.as_mut())
+            .and_then(|(serial, inventories)| inventories.change_pickup_attachments(serial, code))
+        else {
+            return false;
+        };
+        let dynamics = self
+            .physics
+            .as_mut()
+            .and_then(sl_physics::PhysicsWorld::dynamics_mut);
+        self.searches
+            .update_attachment_body(id, code, world, dynamics);
+        true
     }
 
     /// A thrown projectile that is active already. `fuse` replaces its own time.

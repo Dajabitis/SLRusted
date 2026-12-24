@@ -239,6 +239,12 @@ poison tick was changed from 2 to 1, one of three coin flips and the first of tw
 and SCP-500 ended the plugin's speed with SCP-1853. Hits by other players and the game client were not
 tried. One unit test covers changed and refused effects; it compiles but was not run.
 
+Firearms and pickups were checked with a bot, a dummy and a listening plugin: stored ammo of six kinds of
+guns, attachments, chamber, magazine and flashlight of an E-11, its reload (5 to 40 rounds, the reserve
+from 40 to 5) and unload, ammo changed in `ShootingWeapon`, a gun on the ground, and a coin thrown up,
+spun, moved, pushed, locked and destroyed. The bot saw the lock and the weight. The client's view of guns
+was not checked. One unit test covers changes to a gun; it compiles but was not run.
+
 Dummies were checked on an offline server: two spawned, one given effects, a role, a kill, the other
 removed. SLForge logs no error, and LabAPI plugins see them in `Player.List` and hear of their roles,
 hits, death and leaving. The console calls their connections -2 and lower; -1 stands for nobody.

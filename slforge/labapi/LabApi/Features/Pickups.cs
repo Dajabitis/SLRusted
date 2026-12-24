@@ -1,41 +1,242 @@
 extern alias sdk;
+using System.Diagnostics.CodeAnalysis;
 using InventorySystem.Items;
-using InventorySystem.Items.Jailbird;
 using InventorySystem.Items.Pickups;
 using InventorySystem.Items.ThrowableProjectiles;
 using InventorySystem.Items.Usables.Scp244;
 using UnityEngine;
 using SdkItemType = sdk::SLForge.SDK.Features.Items.ItemTypeId;
 using SdkMap = sdk::SLForge.SDK.World.Map;
+using BaseJailbirdPickup = InventorySystem.Items.Jailbird.JailbirdPickup;
 using SdkPickup = sdk::SLForge.SDK.Features.Items.Pickup;
+using SdkPickups = sdk::SLForge.SDK.Features.Items.Pickups;
 
 namespace LabApi.Features.Wrappers;
 
-/// <summary>An item in the world: one that a plugin has made, or that an event is about.</summary>
+/// <summary>An item in the world. The same pickup is always the same object.</summary>
 public class Pickup
 {
-    private readonly Quaternion _rotation;
-    private SdkPickup? _pickup;
+    private static readonly Dictionary<uint, Pickup> Known = [];
+    private static Dictionary<uint, SdkPickup> _listed = [];
+    private static int _listedAt = -1;
 
-    internal Pickup(ItemType type, Vector3 position, Quaternion rotation = default) => (Type, Position, _rotation) = (type, position, rotation);
+    /// <summary>What a plugin has asked for before the pickup was there.</summary>
+    private readonly List<Action<SdkPickup>> _afterSpawn = [];
+    private readonly ushort _serial;
+    private SdkPickup? _pickup;
+    private Vector3 _position;
+    private Quaternion _rotation;
+    private int _readAt = -1;
+    private bool _isDestroyed;
+
+    internal Pickup(ItemType type, Vector3 position, Quaternion rotation = default) => (Type, _position, _rotation) = (type, position, rotation);
 
     /// <summary>One the server tells about.</summary>
     internal Pickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : this(type, position) =>
         (_serial, Base) = (serial, pickup);
 
-    internal static Pickup Of(ItemType type, ushort serial, uint netId, Vector3 position, int charges) => new(type, serial, position,
-        type == ItemType.Jailbird ? new JailbirdPickup { netId = netId, TotalCharges = charges } : new ItemPickupBase { netId = netId });
+    internal static Pickup Of(ItemType type, ushort serial, uint netId, Vector3 position, int charges)
+    {
+        if (netId != 0 && Known.TryGetValue(netId, out Pickup? known) && known.Type == type && known.Serial == serial)
+        {
+            if (known.Base is BaseJailbirdPickup jailbird)
+                jailbird.TotalCharges = charges;
+            return known;
+        }
+        Pickup pickup = Make(type, serial, position,
+            type == ItemType.Jailbird ? new BaseJailbirdPickup { netId = netId, TotalCharges = charges } : new ItemPickupBase { netId = netId });
+        if (netId != 0)
+            Known[netId] = pickup;
+        return pickup;
+    }
 
-    private readonly ushort _serial;
+    private static Pickup Of(SdkPickup pickup)
+    {
+        Pickup found = Of((ItemType)pickup.Type, pickup.Serial, pickup.NetId, From(pickup.Position), 0);
+        found.Take(pickup);
+        return found;
+    }
+
+    private static Pickup Make(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) => type switch
+    {
+        ItemType.SCP244a or ItemType.SCP244b => new Scp244Pickup(type, serial, position, pickup),
+        ItemType.Jailbird => new JailbirdPickup(type, serial, position, pickup),
+        ItemType.MicroHID => new MicroHIDPickup(type, serial, position, pickup),
+        ItemType.Radio => new RadioPickup(type, serial, position, pickup),
+        _ when type.IsFirearm() => new FirearmPickup(type, serial, position, pickup),
+        _ => type.CategoryOf() switch
+        {
+            ItemCategory.Ammo => new AmmoPickup(type, serial, position, pickup),
+            ItemCategory.Armor => new BodyArmorPickup(type, serial, position, pickup),
+            ItemCategory.Keycard => new KeycardPickup(type, serial, position, pickup),
+            _ => new Pickup(type, serial, position, pickup),
+        },
+    };
+
+    internal static void ForgetAll()
+    {
+        Known.Clear();
+        _listed = [];
+        _listedAt = -1;
+    }
+
+    private static void ReadAll()
+    {
+        _listed = SdkPickups.List.ToDictionary(pickup => pickup.NetId);
+        _listedAt = ServerTurn.Frame;
+        foreach (uint gone in Known.Keys.Where(netId => !_listed.ContainsKey(netId)).ToArray())
+            Known.Remove(gone);
+    }
+
+    /// <summary>Those of the last frame while the server cannot be asked.</summary>
+    public static IReadOnlyCollection<Pickup> List
+    {
+        get
+        {
+            if (ServerTurn.IsOpen)
+                ReadAll();
+            return [.. _listed.Values.Select(Of)];
+        }
+    }
+
+    public static Pickup? Get(ushort itemSerial) => List.FirstOrDefault(pickup => pickup.Serial == itemSerial);
+    public static bool TryGet(ushort itemSerial, [NotNullWhen(true)] out Pickup? pickup) => (pickup = Get(itemSerial)) is not null;
 
     public ItemPickupBase Base { get; } = new();
     public ItemType Type { get; }
-    public Vector3 Position { get; }
-    public ushort Serial => _pickup?.Snapshot.Serial ?? _serial;
-    public bool IsDestroyed => _pickup is { } pickup && !pickup.TryRefresh(out _);
+    public ItemCategory Category => Type.CategoryOf();
+    public ushort Serial => _pickup?.Serial ?? _serial;
+    /// <summary>Only known of what a player has dropped since the plugins are there.</summary>
+    public Player? LastOwner { get; internal set; }
 
-    /// <summary>Always null: the server moves its pickups itself.</summary>
-    public Rigidbody? Rigidbody => null;
+    /// <summary>Whether it was there and is gone.</summary>
+    public bool IsDestroyed
+    {
+        get
+        {
+            Read();
+            return _isDestroyed;
+        }
+    }
+
+    public bool IsSpawned => Read() && !_isDestroyed;
+
+    public Vector3 Position
+    {
+        get
+        {
+            Read();
+            return _position;
+        }
+        set
+        {
+            _position = value;
+            Change(pickup => pickup.TrySetPosition(new(value.x, value.y, value.z)));
+        }
+    }
+
+    public Quaternion Rotation
+    {
+        get
+        {
+            Read();
+            return _rotation;
+        }
+        set
+        {
+            _rotation = value;
+            Change(pickup => pickup.TrySetRotation(new(value.x, value.y, value.z, value.w)));
+        }
+    }
+
+    /// <summary>Nobody can pick up a locked one.</summary>
+    public bool IsLocked
+    {
+        get => Read() && _pickup is { IsLocked: true };
+        set => Change(pickup => pickup.TrySetLocked(value));
+    }
+
+    private protected ushort SavedAmmo => Read() ? _pickup?.SavedAmmo ?? 0 : (ushort)0;
+
+    public bool IsInUse => Details.IsInUse;
+
+    /// <summary>It changes how long picking up takes, not how the pickup falls.</summary>
+    public float Weight
+    {
+        get => Details.Weight;
+        set => Change(pickup => pickup.TrySetWeight(value));
+    }
+
+    /// <summary>For placing and pushing it.</summary>
+    public Rigidbody? Rigidbody => field ??= new Rigidbody(new Body(this));
+
+    private protected sdk::SLForge.SDK.Features.Items.PickupDetails Details
+    {
+        get
+        {
+            if (Read() && ServerTurn.IsOpen && _pickup is { } pickup && pickup.TryReadDetails(out var details))
+                _details = details;
+            return _details;
+        }
+    }
+    private sdk::SLForge.SDK.Features.Items.PickupDetails _details;
+
+    /// <summary>Now, or once the pickup is there and the server can be used.</summary>
+    private protected void Change(Action<SdkPickup> change)
+    {
+        if (_pickup is null && _serial == 0 && Base.netId == 0)
+            _afterSpawn.Add(change);
+        else
+            ServerTurn.Do(() =>
+            {
+                if (Read() && _pickup is { } pickup)
+                    change(pickup);
+                // What the plugin has set counts until the next frame.
+                _readAt = ServerTurn.Frame;
+            });
+    }
+
+    /// <summary>Brings it up to date, once a frame. Whether the server knows it.</summary>
+    private bool Read()
+    {
+        if (_isDestroyed || !ServerTurn.IsOpen || _readAt == ServerTurn.Frame || (_serial == 0 && Base.netId == 0))
+            return !_isDestroyed && _pickup is not null;
+        if (_listedAt != ServerTurn.Frame)
+            ReadAll();
+        if (!TryFind(out SdkPickup found))
+        {
+            // It may have come since this frame's list.
+            ReadAll();
+            if (!TryFind(out found))
+            {
+                _isDestroyed = _pickup is not null;
+                return false;
+            }
+        }
+        Take(found);
+        return true;
+    }
+
+    private bool TryFind(out SdkPickup found)
+    {
+        if (Base.netId != 0)
+            return _listed.TryGetValue(Base.netId, out found);
+        found = _listed.Values.FirstOrDefault(pickup => pickup.Serial == _serial);
+        return found.IsAssigned;
+    }
+
+    private void Take(SdkPickup pickup)
+    {
+        _pickup = pickup;
+        if (_readAt == ServerTurn.Frame)
+            return;
+        _position = From(pickup.Position);
+        _rotation = new(pickup.Rotation.X, pickup.Rotation.Y, pickup.Rotation.Z, pickup.Rotation.W);
+        Base.netId = pickup.NetId;
+        _readAt = ServerTurn.Frame;
+    }
+
+    private static Vector3 From(System.Numerics.Vector3 value) => new(value.X, value.Y, value.Z);
 
     // An unset rotation is all zeros.
     private System.Numerics.Quaternion? Turned =>
@@ -52,24 +253,109 @@ public class Pickup
             return null;
         if (scale != Vector3.one)
             throw new NotSupportedException("Pickups cannot be scaled yet");
-        Pickup pickup = type is ItemType.SCP244a or ItemType.SCP244b ? new Scp244Pickup(type, position) : new Pickup(type, position, rotation);
+        Pickup pickup = Make(type, 0, position, type == ItemType.Jailbird ? new BaseJailbirdPickup() : new ItemPickupBase());
+        pickup._rotation = rotation;
         if (networkSpawn)
             pickup.Spawn();
         return pickup;
     }
 
-    public virtual void Spawn()
+    public virtual void Spawn() => ServerTurn.Do(() =>
     {
-        if (_pickup is null && SdkMap.TrySpawnPickup((SdkItemType)Type, new(Position.x, Position.y, Position.z), out SdkPickup pickup, Turned))
-            _pickup = pickup;
+        if (_pickup is not null || _isDestroyed
+            || !SdkMap.TrySpawnPickup((SdkItemType)Type, new(_position.x, _position.y, _position.z), out SdkPickup pickup, Turned))
+            return;
+        Take(pickup);
+        Known[pickup.NetId] = this;
+        foreach (Action<SdkPickup> change in _afterSpawn)
+            change(pickup);
+        _afterSpawn.Clear();
+    });
+
+    public void Destroy()
+    {
+        ServerTurn.Do(() =>
+        {
+            if (Read() && _pickup is { } pickup)
+                pickup.TryDestroy();
+            _isDestroyed = true;
+        });
     }
+
+    public override string ToString() => $"[{GetType().Name}: Type={Type}, Serial={Serial}, Position={Position}]";
+
+    private sealed class Body(Pickup pickup) : IBody
+    {
+        public Vector3 Position { get => pickup.Position; set => pickup.Position = value; }
+        public Quaternion Rotation { get => pickup.Rotation; set => pickup.Rotation = value; }
+        public Vector3 Velocity
+        {
+            get => From(pickup.Details.Velocity);
+            set => pickup.Change(moved => moved.TrySetVelocity(new(value.x, value.y, value.z)));
+        }
+        public Vector3 AngularVelocity
+        {
+            get => From(pickup.Details.AngularVelocity);
+            set => pickup.Change(moved => moved.TrySetAngularVelocity(new(value.x, value.y, value.z)));
+        }
+        public float Mass => pickup.Weight;
+    }
+}
+
+public class FirearmPickup : Pickup
+{
+    internal FirearmPickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : base(type, serial, position, pickup) { }
+
+    /// <summary>The server makes the code valid.</summary>
+    public uint AttachmentCode
+    {
+        get => Details.AttachmentCode;
+        set => Change(pickup => pickup.TrySetAttachments(value));
+    }
+}
+
+public class AmmoPickup : Pickup
+{
+    internal AmmoPickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : base(type, serial, position, pickup) { }
+
+    public ushort Ammo
+    {
+        get => SavedAmmo;
+        set => Change(pickup => pickup.TrySetAmmo(value));
+    }
+}
+
+public class BodyArmorPickup : Pickup
+{
+    internal BodyArmorPickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : base(type, serial, position, pickup) { }
+}
+
+public class KeycardPickup : Pickup
+{
+    internal KeycardPickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : base(type, serial, position, pickup) { }
+}
+
+public class RadioPickup : Pickup
+{
+    internal RadioPickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : base(type, serial, position, pickup) { }
+}
+
+public class MicroHIDPickup : Pickup
+{
+    internal MicroHIDPickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : base(type, serial, position, pickup) { }
+}
+
+public class JailbirdPickup : Pickup
+{
+    internal JailbirdPickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : base(type, serial, position, pickup) { }
 }
 
 public class Scp244Pickup : Pickup
 {
     private bool _isSpawned;
 
-    internal Scp244Pickup(ItemType type, Vector3 position) : base(type, position) { }
+    internal Scp244Pickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : base(type, serial, position, pickup) =>
+        _isSpawned = pickup.netId != 0;
 
     /// <summary>Has to be set before <see cref="Spawn"/>.</summary>
     public Scp244State State

@@ -121,6 +121,8 @@ internal sealed class PlayerActions
     {
         StatusEffectBase.Changing = null;
         ServerTurn.Forget();
+        Pickup.ForgetAll();
+        InventorySystem.Items.Firearms.Firearm.ForgetAll();
         Decisions.TryListen(DecisionKinds.None);
         Decisions.TrySetJudge(null);
     }

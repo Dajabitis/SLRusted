@@ -63,6 +63,8 @@
     SCP-096, hitting a teammate and killing show theirs; the texts of the other plugins still look right.
 14. With the usual plugins: shooting, reloading, unloading, throwing, dropping, cuffing, candies, Tesla
     gates, SCP-106's attack, SCP-914, the warhead, a wave and the end of the round work as before.
+15. `BetterCoin`'s `CoinRain`: the coins fall fast and spin. A plugin that changes a gun's attachments,
+    ammo or flashlight: the gun in hand, on another player and on the ground looks and counts right.
 
 ## Player actions of plugins · pending (23 December 2026)
 

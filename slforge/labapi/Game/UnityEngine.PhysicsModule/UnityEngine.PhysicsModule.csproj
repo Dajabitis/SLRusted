@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <InternalsVisibleTo Include="LabApi" />
     <ProjectReference Include="../../../SLForge.SDK/SLForge.SDK.csproj" Aliases="sdk" Private="false" />
     <ProjectReference Include="../UnityEngine.CoreModule/UnityEngine.CoreModule.csproj" />
   </ItemGroup>

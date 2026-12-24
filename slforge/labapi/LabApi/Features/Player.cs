@@ -93,7 +93,8 @@ public class Player
     {
         Remember();
         _ = (Flags, Health, MaxHealth, StaminaRemaining);
-        _ = (Position, Room, Items, CurrentItem);
+        _ = (Position, Room, Items);
+        (CurrentItem as FirearmItem)?.Base.Read();
     }
 
     /// <summary>The health at this very moment, told by the server.</summary>
@@ -306,12 +307,13 @@ public class Player
         while (maxAmount-- > 0 && _player.Inventory.TryRemoveFirst((SdkItemType)item)) { }
     });
 
-    /// <summary>The pickup only tells what and where.</summary>
     public Pickup DropItem(Item item) => DropItem(item.Base);
     public Pickup DropItem(ItemBase item)
     {
         ServerTurn.Do(() => _player.Inventory.TryDrop(item.ItemSerial));
-        return new Pickup(item.ItemTypeId, Position);
+        Pickup pickup = (ServerTurn.IsOpen ? Pickup.Get(item.ItemSerial) : null) ?? Pickup.Of(item.ItemTypeId, item.ItemSerial, 0, Position, 0);
+        pickup.LastOwner = this;
+        return pickup;
     }
     public IEnumerable<Pickup> DropAllItems() => [.. Items.ToArray().Select(DropItem)];
 

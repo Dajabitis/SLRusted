@@ -119,7 +119,7 @@ impl AttachmentTable {
             .filter(|s| s.fields.get("_slot").is_some())
             .map(|s| Attachment {
                 id: field(&s.fields, "UniqueComponentId").as_i64().unwrap_or(0),
-                name_id: field(&s.fields, "Name").as_i64().unwrap_or(0) as i32,
+                name_id: s.fields["_name"].as_i64().unwrap_or(0) as i32,
                 slot: s.fields["_slot"].as_i64().unwrap_or(0),
                 weight: float(&s.fields["_weight"]).unwrap_or(0.0),
                 length: float(&s.fields["_length"]).unwrap_or(0.0),
@@ -497,6 +497,21 @@ impl State {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// `FlashlightAttachment.ServerSendStatus` by a plugin.
+    pub(super) fn set_flashlight(
+        &mut self,
+        table: &AttachmentTable,
+        enabled: bool,
+        out: &mut Vec<Effect>,
+    ) -> bool {
+        if table.flashlight_sync_id.is_none() {
+            return false;
+        }
+        self.flashlight_enabled = enabled;
+        Self::flashlight_rpc(table, enabled, out);
+        true
     }
 
     /// `FlashlightAttachment.OnRemoved`: dropping the firearm breaks the light back on.

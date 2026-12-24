@@ -1653,6 +1653,22 @@ impl Dynamics {
         true
     }
 
+    /// Places a pickup and gives it a speed and a spin.
+    pub fn set_motion(&mut self, net_id: u32, motion: Motion) -> bool {
+        let Some(body) = self
+            .items
+            .get(&net_id)
+            .and_then(|&handle| self.world.bodies.get_mut(handle))
+        else {
+            return false;
+        };
+        body.set_position(pose(motion.position, motion.rotation), true);
+        body.set_linvel(motion.velocity.into(), true);
+        body.set_angvel(motion.angular_velocity.into(), true);
+        self.dirty = true;
+        true
+    }
+
     /// Eject a Pocket Dimension pickup with the stock return velocity rather than its old motion.
     pub fn return_pocket_pickup(
         &mut self,

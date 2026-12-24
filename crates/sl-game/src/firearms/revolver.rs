@@ -432,6 +432,18 @@ impl State {
         self.job.as_ref().is_some_and(|j| j.kind != JobKind::Cock)
     }
 
+    /// (`IsReloading`, `IsUnloading`).
+    pub fn reload_state(&self) -> (bool, bool) {
+        let kind = self.job.as_ref().map(|job| job.kind);
+        (kind == Some(JobKind::Reload), kind == Some(JobKind::Unload))
+    }
+
+    /// `CylinderAmmoModule.ServerModifyAmmo` up to `ammo`.
+    pub(super) fn set_stored_ammo(&mut self, tmpl: &Template, ammo: i32, out: &mut Vec<Effect>) {
+        self.modify_ammo(tmpl, ammo - self.ammo_stored());
+        out.push(tmpl.chambers_sync(&self.chambers));
+    }
+
     fn reloading(&self) -> bool {
         self.job
             .as_ref()

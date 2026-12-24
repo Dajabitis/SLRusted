@@ -85,6 +85,10 @@ pub(crate) const PHYSICS_SYNC_INTERVAL: f64 = 0.25;
 /// `PickupStandardPhysics.MinWeight`.
 pub(crate) const MIN_PHYSICS_WEIGHT: f32 = 0.001;
 
+/// `PickupSyncInfo.PickupFlags`.
+const LOCKED: u8 = 1;
+const IN_USE: u8 = 2;
+
 #[derive(Clone, Default)]
 pub(crate) struct MotionSync {
     next_update: f64,
@@ -1251,6 +1255,70 @@ impl Searches {
         }
     }
 
+    /// `PickupSyncInfo` of a pickup, changed by a plugin.
+    pub(crate) fn set_info(
+        &mut self,
+        world: &mut World,
+        id: u32,
+        locked: Option<bool>,
+        weight: Option<f32>,
+    ) -> bool {
+        let Some(p) = self.pickups.get_mut(&id) else {
+            return false;
+        };
+        if let Some(locked) = locked {
+            p.flags = (p.flags & !LOCKED) | if locked { LOCKED } else { 0 };
+        }
+        p.weight = weight.unwrap_or(p.weight);
+        let busy = self.active.values().any(|search| search.target == id);
+        self.busy(world, id, busy);
+        true
+    }
+
+    pub(crate) fn is_searched(&self, id: u32) -> bool {
+        self.active.values().any(|search| search.target == id)
+    }
+
+    /// Where a pickup is and how it moves, changed by a plugin. One without a body yet gets it
+    /// that way.
+    pub(crate) fn change_motion(
+        &mut self,
+        id: u32,
+        world: &mut World,
+        waypoints: &Waypoints,
+        dynamics: Option<&mut Dynamics>,
+        change: impl FnOnce(&mut Motion),
+    ) -> bool {
+        let (Some(pickup), Some(object)) = (self.pickups.get_mut(&id), world.get_mut(id)) else {
+            return false;
+        };
+        if self.pending_bodies.contains(&id) {
+            let mut motion = pickup
+                .initial_motion
+                .unwrap_or_else(|| Motion::at(object.position, object.rotation));
+            change(&mut motion);
+            (object.position, object.rotation) = (motion.position, motion.rotation);
+            pickup.initial_motion = Some(motion);
+            pickup.ordinary_inventory_drop = false;
+            return true;
+        }
+        let Some((dynamics, motion)) = dynamics.and_then(|d| d.motion(id).map(|m| (d, m))) else {
+            return false;
+        };
+        let (mut motion, _) = waypoints.project_pickup(motion);
+        change(&mut motion);
+        (object.position, object.rotation) = (motion.position, motion.rotation);
+        dynamics.set_motion(id, waypoints.spawn_motion(motion))
+    }
+
+    /// The speed and spin of a pickup.
+    pub(crate) fn pickup_motion(&self, id: u32, dynamics: Option<&Dynamics>) -> Option<Motion> {
+        self.pickups
+            .get(&id)?
+            .initial_motion
+            .or_else(|| dynamics?.motion(id))
+    }
+
     fn busy(&mut self, world: &mut World, target: u32, busy: bool) {
         let Some(p) = self.pickups.get(&target) else {
             return;
@@ -1258,7 +1326,8 @@ impl Searches {
         if let Some(object) = world.get_mut(target) {
             let vars = &mut object.components[p.component].state_mut().sync_vars;
             let mut info = vars.get(p.info_index).to_vec();
-            info[7] = p.flags | if busy { 2 } else { 0 };
+            info[3..7].copy_from_slice(&p.weight.to_le_bytes());
+            info[7] = p.flags | if busy { IN_USE } else { 0 };
             vars.set(p.info_index, info);
         }
     }

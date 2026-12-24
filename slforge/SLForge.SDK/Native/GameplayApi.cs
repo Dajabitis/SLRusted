@@ -149,6 +149,54 @@ public static unsafe partial class SlForgeGame
         return ok;
     }
 
+    /// <summary>Empty for anything but a firearm.</summary>
+    internal static int[] ReadAttachmentTable(ItemTypeId type)
+    {
+        EnsureGameplayApi();
+        return ReadValues((p, n, c) => gameplayApi.AttachmentTable(Api.Ctx, (int)type, p, n, c));
+    }
+
+    internal static int[] ReadFirearmDetails(EntityHandle h, ushort serial)
+    {
+        EnsureGameplayApi();
+        return ReadValues((p, n, c) => gameplayApi.FirearmDetails(Api.Ctx, h, serial, p, n, c));
+    }
+
+    internal static bool ChangeFirearm(EntityHandle h, ushort serial, FirearmChange what, int value)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.FirearmChange(Api.Ctx, h, serial, (int)what, value));
+    }
+
+    internal static int[] ReadPickupDetails(EntityHandle h)
+    {
+        EnsureGameplayApi();
+        return ReadValues((p, n, c) => gameplayApi.PickupDetails(Api.Ctx, h, p, n, c));
+    }
+
+    internal static bool ChangePickup(EntityHandle h, PickupChange what, params ReadOnlySpan<float> values)
+    {
+        EnsureGameplayApi();
+        fixed (float* p = values)
+            return Accepted(gameplayApi.PickupChange(Api.Ctx, h, (int)what, p, values.Length));
+    }
+
+    internal static bool ChangePickupAttachments(EntityHandle h, uint code)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.PickupAttachments(Api.Ctx, h, code));
+    }
+
+    private const int MaxValues = 128;
+
+    /// <summary>Empty when the server has nothing of the kind.</summary>
+    private static int[] ReadValues(CopyBuffer<int> copy)
+    {
+        int* values = stackalloc int[MaxValues];
+        int count = 0;
+        return Accepted(copy(values, MaxValues, &count)) ? new ReadOnlySpan<int>(values, count).ToArray() : [];
+    }
+
     internal static IReadOnlyList<Pickup> ReadPickups()
     {
         EnsureGameplayApi();

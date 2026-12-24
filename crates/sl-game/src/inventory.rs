@@ -3516,6 +3516,59 @@ impl Inventories {
         true
     }
 
+    /// Changes a carried firearm for a plugin.
+    pub(crate) fn change_firearm(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        change: crate::firearms::Change,
+    ) -> bool {
+        let Some(inv) = self.players.get_mut(&conn) else {
+            return false;
+        };
+        if !inv.items.iter().any(|&(carried, _)| carried == serial) {
+            return false;
+        }
+        let Some((item_type, effects)) = self.firearms.change(serial, change, inv) else {
+            return false;
+        };
+        self.push_effects(conn, serial, item_type, effects);
+        true
+    }
+
+    /// `FirearmItem.AttachmentsCode` of LabAPI: held or not, and the player's preferences stay.
+    /// Returns the validated code.
+    pub(crate) fn change_attachments(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        code: u32,
+    ) -> Option<u32> {
+        let inv = self.players.get_mut(&conn)?;
+        if !inv.items.iter().any(|&(carried, _)| carried == serial) {
+            return None;
+        }
+        let mut effects = Vec::new();
+        let (item_type, code) =
+            self.firearms
+                .apply_attachment_code_with_bank(serial, code, inv, &mut effects)?;
+        effects.insert(0, Effect::AttachmentCode(code));
+        self.push_effects(conn, serial, item_type, effects);
+        Some(code)
+    }
+
+    /// `FirearmPickup.AttachmentCode` of LabAPI: a firearm lying on the ground.
+    pub(crate) fn change_pickup_attachments(&mut self, serial: u16, code: u32) -> Option<u32> {
+        let (item_type, code) = self.firearms.apply_attachment_code(serial, code)?;
+        self.push_effects(
+            sl_net::world::HOST_CONNECTION,
+            serial,
+            item_type,
+            vec![Effect::AttachmentCode(code)],
+        );
+        Some(code)
+    }
+
     /// The connection holding a serial, if any.
     pub fn owner_of(&self, serial: u16) -> Option<ConnectionId> {
         self.players

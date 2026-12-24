@@ -2712,6 +2712,187 @@ unsafe extern "C" fn item_energy(ctx: *mut (), handle: Handle, serial: i32, ener
     })
 }
 
+/// `AttachmentName`, `AttachmentSlot` and whether it is blacklisted for each attachment of a
+/// firearm type, in the order of the bits of its code.
+unsafe extern "C" fn attachment_table(
+    ctx: *mut (),
+    item: i32,
+    out: *mut i32,
+    cap: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let Some(template) = (&*api.session)
+            .inventories()
+            .and_then(|inventories| inventories.firearms.templates.get(item))
+        else {
+            return 2;
+        };
+        let table = &template.attachment_table;
+        let values: Vec<i32> = table
+            .attachments
+            .iter()
+            .flat_map(|attachment| {
+                let blacklisted = table.blacklisted_names.contains(&attachment.name_id);
+                [
+                    attachment.name_id,
+                    attachment.slot as i32,
+                    i32::from(blacklisted),
+                ]
+            })
+            .collect();
+        copy_player_buffer(&values, out, cap, count, PLAYER_API_MAX_ENTRIES)
+    })
+}
+
+/// The fields of `firearms::Details` in their order; weight and length as the bits of an f32.
+unsafe extern "C" fn firearm_details(
+    ctx: *mut (),
+    handle: Handle,
+    serial: i32,
+    out: *mut i32,
+    cap: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let Ok(serial) = u16::try_from(serial) else {
+            return 3;
+        };
+        let Some(gun) = resolve_player_v1(api, handle)
+            .and_then(|conn| (&*api.session).plugin_firearm_details(conn, serial))
+        else {
+            return 2;
+        };
+        let values = [
+            gun.ammo_type,
+            gun.ammo_max,
+            gun.chamber_max,
+            i32::from(gun.open_bolt),
+            i32::from(gun.bolt_locked),
+            i32::from(gun.magazine_inserted),
+            i32::from(gun.reloading),
+            i32::from(gun.unloading),
+            i32::from(gun.flashlight),
+            gun.weight.to_bits() as i32,
+            gun.length.to_bits() as i32,
+        ];
+        copy_player_buffer(&values, out, cap, count, PLAYER_API_MAX_ENTRIES)
+    })
+}
+
+/// The numbers of the SDK's `FirearmChange`.
+unsafe extern "C" fn firearm_change(
+    ctx: *mut (),
+    handle: Handle,
+    serial: i32,
+    what: i32,
+    value: i32,
+) -> i32 {
+    use sl_game::firearms::Change;
+    with_player_api(ctx, true, |api| unsafe {
+        let Ok(serial) = u16::try_from(serial) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let session = &mut *api.session;
+        let change = match what {
+            0 => Change::StoredAmmo(value),
+            1 => Change::Chambered(value),
+            2 => Change::Cocked(value != 0),
+            3 => Change::BoltLocked(value != 0),
+            4 => Change::MagazineInserted(value != 0),
+            5 => Change::Flashlight(value != 0),
+            6 => return accepted(session.plugin_change_attachments(conn, serial, value as u32)),
+            7 => return accepted(session.plugin_reload(conn, serial, value != 0, api.now)),
+            _ => return 3,
+        };
+        accepted(session.plugin_change_firearm(conn, serial, change))
+    })
+}
+
+/// Speed, spin and weight as the bits of f32s, whether it is being picked up, and the code of its
+/// attachments.
+unsafe extern "C" fn pickup_details(
+    ctx: *mut (),
+    handle: Handle,
+    out: *mut i32,
+    cap: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if !resolve_object(api, handle) {
+            return 2;
+        }
+        let Some(pickup) = (&*api.session).plugin_pickup_details(handle.id) else {
+            return 2;
+        };
+        let values: Vec<i32> = pickup
+            .velocity
+            .into_iter()
+            .chain(pickup.angular_velocity)
+            .chain([pickup.weight])
+            .map(|value| value.to_bits() as i32)
+            .chain([i32::from(pickup.in_use), pickup.attachments as i32])
+            .collect();
+        copy_player_buffer(&values, out, cap, count, PLAYER_API_MAX_ENTRIES)
+    })
+}
+
+/// The numbers of the SDK's `PickupChange`.
+unsafe extern "C" fn pickup_change(
+    ctx: *mut (),
+    handle: Handle,
+    what: i32,
+    values: *const f32,
+    len: i32,
+) -> i32 {
+    use sl_game::session::plugin_items::PickupChange;
+    /// Positions and speeds beyond this are a plugin's mistake.
+    const FARTHEST: f32 = 100_000.0;
+    with_player_api(ctx, true, |api| unsafe {
+        let Ok(len @ 1..=4) = usize::try_from(len) else {
+            return 3;
+        };
+        if values.is_null() {
+            return 3;
+        }
+        // SAFETY: the caller gives `len` readable numbers.
+        let values = std::slice::from_raw_parts(values, len);
+        if !values.iter().all(|v| v.is_finite() && v.abs() <= FARTHEST) {
+            return 3;
+        }
+        let change = match (what, values) {
+            (0, &[x, y, z]) => PickupChange::Position([x, y, z]),
+            (1, &[x, y, z, w]) if (x * x + y * y + z * z + w * w - 1.0).abs() <= 0.001 => {
+                PickupChange::Rotation([x, y, z, w])
+            }
+            (2, &[x, y, z]) => PickupChange::Velocity([x, y, z]),
+            (3, &[x, y, z]) => PickupChange::AngularVelocity([x, y, z]),
+            (4, &[locked]) => PickupChange::Locked(locked != 0.0),
+            (5, &[weight]) if weight >= 0.0 => PickupChange::Weight(weight),
+            (6, &[ammo]) if (0.0..=f32::from(u16::MAX)).contains(&ammo) => {
+                PickupChange::Ammo(ammo as u16)
+            }
+            _ => return 3,
+        };
+        if !resolve_object(api, handle) {
+            return 2;
+        }
+        accepted((&mut *api.session).plugin_change_pickup(handle.id, change, &mut *api.world))
+    })
+}
+
+unsafe extern "C" fn pickup_attachments(ctx: *mut (), handle: Handle, code: u32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if !resolve_object(api, handle) {
+            return 2;
+        }
+        accepted((&mut *api.session).plugin_change_pickup_attachments(handle.id, code, &*api.world))
+    })
+}
+
 /// A negative fuse keeps the grenade's own.
 unsafe extern "C" fn grenade_spawn(
     ctx: *mut (),
@@ -2915,6 +3096,12 @@ pub(super) fn table() -> GameplayApiV1 {
         screen_text,
         screen_show,
         screen_close,
+        attachment_table,
+        firearm_details,
+        firearm_change,
+        pickup_details,
+        pickup_change,
+        pickup_attachments,
     }
 }
 

@@ -21,12 +21,41 @@ namespace InventorySystem.Items
         KeycardCustomMetalCase, MarshmallowItem, SCP1509, Scp021J,
     }
 
+    public enum ItemCategory : byte { None, Keycard, Medical, Radio, Firearm, Grenade, SCPItem, SpecialWeapon, Ammo, Armor }
+
+    internal static class ItemTypes
+    {
+        /// <summary>As the game's items have it. SCP-127 and the disruptor count as special weapons.</summary>
+        public static ItemCategory CategoryOf(this ItemType type) => type switch
+        {
+            >= ItemType.KeycardJanitor and <= ItemType.KeycardO5 or ItemType.SurfaceAccessPass
+                or >= ItemType.KeycardCustomTaskForce and <= ItemType.KeycardCustomMetalCase => ItemCategory.Keycard,
+            ItemType.Radio => ItemCategory.Radio,
+            ItemType.Medkit or ItemType.Adrenaline or ItemType.Painkillers => ItemCategory.Medical,
+            ItemType.MicroHID or ItemType.ParticleDisruptor or ItemType.Jailbird or ItemType.GunSCP127 => ItemCategory.SpecialWeapon,
+            ItemType.GunCOM15 or ItemType.GunCOM18 or ItemType.GunCom45 or ItemType.GunE11SR or ItemType.GunCrossvec
+                or ItemType.GunFSP9 or ItemType.GunLogicer or ItemType.GunRevolver or ItemType.GunAK or ItemType.GunShotgun
+                or ItemType.GunFRMG0 or ItemType.GunA7 => ItemCategory.Firearm,
+            ItemType.GrenadeHE or ItemType.GrenadeFlash or ItemType.Coal or ItemType.SpecialCoal => ItemCategory.Grenade,
+            ItemType.Ammo12gauge or ItemType.Ammo556x45 or ItemType.Ammo44cal or ItemType.Ammo762x39 or ItemType.Ammo9x19 => ItemCategory.Ammo,
+            ItemType.ArmorLight or ItemType.ArmorCombat or ItemType.ArmorHeavy => ItemCategory.Armor,
+            ItemType.SCP500 or ItemType.SCP207 or ItemType.AntiSCP207 or ItemType.SCP018 or ItemType.SCP268 or ItemType.SCP330
+                or ItemType.SCP2176 or ItemType.SCP244a or ItemType.SCP244b or ItemType.SCP1853 or ItemType.SCP1576
+                or ItemType.SCP1344 or ItemType.SCP1509 or ItemType.Scp021J => ItemCategory.SCPItem,
+            _ => ItemCategory.None,
+        };
+
+        public static bool IsFirearm(this ItemType type) =>
+            type is ItemType.GunSCP127 or ItemType.ParticleDisruptor || type.CategoryOf() == ItemCategory.Firearm;
+    }
+
     public enum ItemAddReason { Undefined, PickedUp, AdminCommand, StartingItem, Scp914Upgrade, StatusEffect, Scp2536 }
 
     /// <summary>An item in a player's inventory. It only names the item; it has none of the game's modules.</summary>
     public abstract class ItemBase : MonoBehaviour
     {
         public ItemType ItemTypeId;
+        public ItemCategory Category => ItemTypeId.CategoryOf();
         public ushort ItemSerial { get; internal set; }
         internal SdkPlayer Holder { get; private set; }
 
@@ -37,6 +66,7 @@ namespace InventorySystem.Items
             bool known = ServerTurn.IsOpen && SdkDecisions.TryGetItemAccess(holder, serial, false, out permissions, out isSingleUse);
             ItemBase item = type == ItemType.SCP1344 ? new Usables.Scp1344.Scp1344Item()
                 : type == ItemType.Jailbird ? new Jailbird.JailbirdItem()
+                : type.IsFirearm() ? new Firearms.Firearm()
                 : !known || (permissions == 0 && !isSingleUse) ? new PlainItem()
                 : isSingleUse ? new Keycards.SingleUseKeycardItem() : new Keycards.KeycardItem();
             (item.Holder, item.ItemTypeId, item.ItemSerial) = (holder, type, serial);

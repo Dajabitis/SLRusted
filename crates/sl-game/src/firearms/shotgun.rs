@@ -465,6 +465,23 @@ impl State {
         }
     }
 
+    /// (`IsReloading`, `IsUnloading`).
+    pub fn reloading(&self) -> (bool, bool) {
+        let unloading = self.reload.as_ref().map(|job| job.unloading);
+        (unloading == Some(false), unloading == Some(true))
+    }
+
+    pub(super) fn set_stored_ammo(
+        &mut self,
+        tmpl: &Template,
+        serial: u16,
+        ammo: i32,
+        out: &mut Vec<Effect>,
+    ) {
+        self.set_magazine_ammo(ammo);
+        out.push(tmpl.magazine_sync(serial, self.magazine));
+    }
+
     pub fn chambered(&self) -> i32 {
         self.chambered
     }
