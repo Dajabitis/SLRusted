@@ -7,7 +7,10 @@ ending differences but still reject real content drift.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -90,6 +93,30 @@ class FormattedRustIdentityTests(unittest.TestCase):
         self.assertIn(aliases, self.formatted)
         with self.assertRaisesRegex(self.gate.GateError, "unparseable text"):
             self.gate._rs_model(self.formatted.replace(aliases, aliases[:-1], 1))
+
+
+class RawSourceProvenanceCheckoutTests(unittest.TestCase):
+    def test_explicit_checkout_representation_preserves_declared_raw_hashes(self) -> None:
+        root = HERE.parents[2]
+        manifest = json.loads((root / "slforge/nextgen/contracts/events.v3.json").read_bytes())
+        sources = [manifest["provenance"][key] for key in ("catalog", "eventKind")]
+        paths = [source["vendoredPath"] for source in sources]
+        # Git's checkout conversion must produce the exact approved bytes even
+        # with Linux-style LF defaults and Windows-style CRLF defaults.
+        for autocrlf, eol in (("false", "lf"), ("input", "lf"), ("true", "crlf")):
+            with tempfile.TemporaryDirectory() as tmp:
+                prefix = Path(tmp).as_posix().rstrip("/") + "/"
+                subprocess.run(
+                    ["git", "-c", f"core.autocrlf={autocrlf}", "-c", f"core.eol={eol}",
+                     "checkout-index", f"--prefix={prefix}", "--", *paths],
+                    cwd=root, check=True,
+                )
+                for source in sources:
+                    path = source["vendoredPath"]
+                    with self.subTest(autocrlf=autocrlf, eol=eol, path=path):
+                        checkout_bytes = (Path(tmp) / path).read_bytes()
+                        self.assertEqual(hashlib.sha256(checkout_bytes).hexdigest(), source["sha256"])
+                        self.assertEqual(hashlib.sha256((root / path).read_bytes()).hexdigest(), source["sha256"])
 
 
 if __name__ == "__main__":

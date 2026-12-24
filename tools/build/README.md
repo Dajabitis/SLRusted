@@ -65,6 +65,22 @@ The script stops, with a non-zero exit, before publishing if any check fails:
 
 The fingerprint is read from the generated `crates/slforge-host/src/abi_fingerprint.rs`.
 
+### Source snapshot representation
+
+The byte-pinned NextGen research snapshots `source/target-catalog.json` and
+`source/EventKind.cs` (under `slforge/nextgen/contracts/`) have approved CRLF
+provenance hashes in `events.v3.json`. Git stores normalized LF blobs, but the
+path-specific `.gitattributes` rules materialize the approved CRLF bytes during a
+normal Git checkout, including on an LF-default Linux machine. The validator
+continues to hash the exact working-tree bytes; neither the catalog nor its
+provenance digests are changed.
+
+Build from a normal checkout of the pinned revision. `git archive` emits stored
+LF blobs without the checkout conversion, so an archive of source alone is not
+a qualifying input to the raw provenance check. Source-archive-only builds
+remain unsupported until their provenance-preserving materialization is
+qualified; do not normalize the inputs inside the validator to make them pass.
+
 ## Server configuration
 
 The kit install configures the host in the server's `slrusted.toml` under a
