@@ -1,0 +1,153 @@
+# SLRusted / SLForge — единая сборка и упаковка
+
+Статус: рабочий документ (реализация ведётся в ветке `feature/unified-build`).
+Цель: воспроизводимая сборка всего проекта из одной Git-ревизии без ручного
+копирования компонентов между worktree. Push, merge в `main` и публикация
+релизов — только с отдельного разрешения владельца.
+
+## 1. Источник истины
+
+Единственная интеграционная ветка: `integration/morning-15.0-pb2`
+(на момент создания документа — `94636f0f`). В ней уже объединены:
+
+- Core + принятые Parity-исправления;
+- SLForge NextGen (Greenfield Host, NextGen runtime/contracts);
+- DX-инструменты и SDK;
+- Benchmark-инфраструктура (только для разработки и тестирования).
+
+Правило: собирать можно только из чистого рабочего дерева этой ветки (или её
+потомка, прошедшего ревью и принятого). Сборка не копирует файлы из других
+worktree и не требует ручного переноса артефактов.
+
+Параллельные ветки для разработки самой системы сборки:
+`feature/unified-build` (этот документ, `build.ps1`, `build.sh`) и отдельные
+ветки компонентов. Принятые изменения сливаются в
+`integration/morning-15.0-pb2` после ревью и проверки.
+
+## 2. Версии и ABI
+
+- Продуктовая версия — один файл `VERSION` в корне (сейчас `0.1.0-alpha.5`).
+  Она должна совпадать с `[workspace.package].version` в `Cargo.toml`.
+  Все упакованные компоненты получают одну продуктовую версию в метаданных:
+  `release-manifest.json` серверного комплекта, `sdk-manifest.json`,
+  `devtools-manifest.json`, строку `--version` ядра, `InformationalVersion`
+  .NET-сборок (если задаётся через общий `Directory.Build.props`).
+- ABI/SDK-контракт — отдельная ось: generation 2 (`apiVersion: 2`),
+  `SLForge.SDK` assembly/file version `2.0.0`, ABI fingerprint таблиц.
+  Это не продуктовая версия; менять её можно только осознанно и с проверкой
+  совместимости. В манифестах фиксируются оба значения.
+- Сборка обязана проверять совместимость ABI до упаковки: единый шаг
+  `abi-check` (NextGen contract identity gate, `GameTables`/`abi_records`
+  сверка, required slots, fingerprint). Несовпадение — ошибка сборки.
+
+## 3. Канонические источники компонентов (без дублей)
+
+| Компонент | Канонический источник |
+| --- | --- |
+| Ядро Rust (slrusted и workspace) | `crates/*`, корневой `Cargo.toml`/`Cargo.lock` |
+| Greenfield Host | `slforge/greenfield/SLForge.Host.Game` |
+| CoreCLR-компоненты | `slforge/greenfield/SLForge.Host.Loader`, `SLForge.Host.Packages` |
+| NextGen runtime/contracts | `slforge/nextgen/SLForge.NextGen.{Contracts,Runtime}` |
+| C# SDK | `slforge/SLForge.SDK` (+ сгенерированный `SLForge.Counter`) |
+| Анализаторы | `slforge/analyzers/SLForge.Analyzers` |
+| Rust SDK | `crates/sl-plugin-api`, `crates/slforge-modules` (`slforge-export`), публичная поверхность `sl-game::slforge_sdk` |
+| Dev Tools | `tools/slforge-cli`, `templates/plugins`, `slforge/SLForge.ManifestTool`, `tools/slforge-inspector`, `tools/slforge-inventory`, валидаторы `tools/slforge-nextgen` |
+| Упаковка/проверка | `tools/release/package.py`, `tools/release/verify.py`, `tools/build/*` |
+
+Запрещено создавать вторые копии SDK, runtime или ABI-описаний. Плагинные
+примеры и шаблоны могут дублировать исходники плагинов, но ссылаются на один
+и тот же собранный SDK.
+
+## 4. Точки входа
+
+Пользовательские команды (одинаковый набор фаз на Windows и Linux):
+
+```
+./build.ps1                      # Windows: полная сборка + тесты + упаковка + smoke
+./build.ps1 -SkipTests           # без тестов (только сборка/)
+./build.ps1 -Only core,slforge   # подмножество компонентов
+./build.ps1 -StrictFixtures      # явный строгий fixture-gate для упаковки
+
+./build.sh                       # Linux: то же самое (bash)
+./build.sh --skip-tests
+./build.sh --only core,slforge
+./build.sh --strict-fixtures
+```
+
+Фазы: `preflight` → `core` → `slforge` (SDK generation, Host, CoreCLR,
+NextGen, C# SDK, Rust SDK) → `tools` → `abi-check` → `tests` (если не
+`-SkipTests`) → `package` → `verify` (содержимое архивов, checksums, smoke) →
+`install-smoke` (чистая папка) → `plugin-e2e` (создание/сборка/установка/
+запуск плагина с использованием экспортированного SDK).
+
+Тяжёлые операции — по одной за раз (`--jobs 2` для cargo), только loopback,
+без Central Server и публикации.
+
+## 5. Сборка по платформам
+
+- Core: `cargo build --release --locked --offline -p slrusted --jobs 2 --features rapier-parallel`
+  (без `rapier-parallel` loopback-конфиг не работает — проверено при приёмке).
+  Остальные крейты, нужные для SDK/инструментов, собираются `--locked --offline`.
+- SLForge: `cargo run --locked --offline --jobs 2 -p slforge-modules --bin slforge-export -- ...`
+  (генерация SDK), затем `dotnet publish` Host/NextGen/SDK под нужный RID;
+  C# SDK/анализаторы — `dotnet build`; для Linux — WSL или Linux-раннер с
+  `DOTNET_ROOT`/`PATH` из окружения.
+- Dev Tools: Python CLI (`tools/slforge-cli`), `SLForge.ManifestTool`,
+  анализаторы; шаблоны из `templates/plugins`.
+- Результаты сборки складываются в `artifacts/build/<rid>/` (не коммитятся).
+- .NET-сборки: `dotnet publish -c Release -r <rid> --self-contained false`
+  (или как определено Agent 4) — runtime поставляет пользователь; это
+  фиксируется в `INSTALLATION.md`/манифесте.
+
+## 6. Комплекты поставки
+
+1. `SLRusted-Server-<ver>-windows-x86_64.zip`
+   — `slrusted.exe`, SLForge host payload для win-x64, launcher,
+   `slrusted.example.toml`, `INSTALLATION.md`, `CHANGELOG.md`,
+   `LICENSE-NOTICE.txt`, `THIRD-PARTY-NOTICES/`, `release-manifest.json`,
+   `SHA256SUMS`.
+2. `SLRusted-Server-<ver>-linux-x86_64.tar.gz` — то же для Linux.
+3. `SLForge-SDK-<ver>.zip` — C# SDK DLL/XML, сгенерированная контрактная
+   сборка, анализаторы, Rust SDK (исходники крейтов и/или публичные артефакты),
+   документация, `sdk-manifest.json`, checksums.
+4. `SLForge-DeveloperTools-<ver>.zip` — CLI `slforge`, шаблоны,
+   ManifestTool, инспектор/инвентарь, валидаторы контрактов, документация,
+   `devtools-manifest.json`, checksums.
+
+Не входят в комплекты: `data/` (закрытые ассеты), приватные ключи,
+`benchmarks/` и `slforge/lab/` (остаются инфраструктурой разработки),
+`experiments/`, тестовые фикстуры.
+
+## 7. Проверки
+
+- `abi-check`: generation 2, fingerprint, GameTables/abi_records, слоты.
+- Tests: принятые наборы; при `-StrictFixtures` — строгий fixture gate;
+  без данных — явная маркировка `NOT RUN` (не тихий PASS).
+- Package verify: распаковка, сверка allowlist/denylist, SHA-256,
+  соответствие `release-manifest.json` коммиту и версии, отсутствие
+  `data/`, ключей, bench/lab.
+- Smoke: `slrusted --version`, запуск сервера на loopback, чтение конфигурации;
+  clean-folder install в новую пустую директорию.
+- Plugin E2E: распаковать `SLForge SDK`, создать плагин из шаблона, собрать
+  его против **экспортированного** SDK, установить в чистую установку сервера,
+  запустить сервер в default-config, убедиться, что плагин загружен и его
+  команда/событие работает; зафиксировать raw-логи и `plugin.json`.
+
+## 8. Воспроизводимость
+
+- Требуется чистый Git HEAD; записывается commit SHA.
+- `cargo --locked --offline`, `dotnet` без внешних пакетов (или с
+  зафиксированным NuGet-кэшем), `SOURCE_DATE_EPOCH` для архивов.
+- Детерминированный порядок файлов и timestamps в архивах (как в
+  `tools/release/package.py`).
+- Итоговые `SHA256SUMS.txt` и `release-manifest.json` в `dist/`.
+- Повторная сборка из той же ревизии на той же платформе должна давать
+  те же архивы (кроме окружения/toolchain-версий, которые фиксируются).
+
+## 9. Ограничения
+
+- Никаких push/merge-main/release без отдельного разрешения.
+- Не интегрировать непроверенные изменения; NextGen уже принят (Stage 4
+  ACCEPTED, bounded) и присутствует в интеграционной ветке.
+- B2 не интегрировать. Stage 4 не переоткрывать без причины.
+- Тяжёлые процессы — по одному (файл `Locks/HEAVY-LOCK.md` в координации).
