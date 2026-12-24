@@ -26,6 +26,7 @@ internal static class Program
         if (args is ["--manifest-v1-refusal"]) { PackagesContracts.ApiVersionOneIsRefusedWithClearDiagnostic(); return; }
         if (args is ["--standalone-v2-layout"]) { PackagesContracts.StandaloneV2LayoutHasSeparateDiagnostic(); return; }
         if (args is ["--manifest-duplicate-fields"]) { PackagesContracts.SidecarManifestRejectsDuplicateFields(); return; }
+        if (args is ["--zip-package"]) { PackagesContracts.ArchivesAreReadLikeDirectories(); return; }
         if (args is ["--reload-provenance", ..]) { ReloadProvenanceContracts.Run(args.AsSpan(1)); return; }
         if (args.Length != 0) throw new ArgumentException("Unknown loader contract selector.");
         DependencyEdgesProtectProviders();
@@ -50,6 +51,7 @@ internal static class Program
         PackagesContracts.ApiVersionOneIsRefusedWithClearDiagnostic();
         PackagesContracts.StandaloneV2LayoutHasSeparateDiagnostic();
         PackagesContracts.SidecarManifestRejectsDuplicateFields();
+        PackagesContracts.ArchivesAreReadLikeDirectories();
     }
 
     private static void DependencyEdgesProtectProviders()

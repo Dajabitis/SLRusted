@@ -25,9 +25,10 @@ internal sealed class SharedContracts : AssemblyLoadContext
         internal Assembly? Loaded { get; set; }
     }
 
-    internal sealed record Pin(string Root, string Path, string Digest);
+    internal sealed record Pin(Func<PackageFiles> Open, string Name, string Digest);
 
-    internal static IReadOnlyList<Pin> Capture(string directory, IReadOnlyList<string> dependencyRoots, string[] declarations)
+    internal static IReadOnlyList<Pin> Capture(Func<PackageFiles> openPackage, PackageFiles package,
+        IReadOnlyList<string> dependencyRoots, string[] declarations)
     {
         var pins = new List<Pin>();
         int remaining = EmbeddedDependencyCatalog.MaxCombinedSnapshotBytes;
@@ -35,15 +36,14 @@ internal sealed class SharedContracts : AssemblyLoadContext
         {
             if (!PackageManifest.IsDllName(declaration)) throw new InvalidDataException("Invalid shared assembly filename.");
             Pin? pin = null;
-            foreach (string root in dependencyRoots.Append(directory))
+            var places = dependencyRoots.Select(root => (Files: (PackageFiles)new DirectoryFiles(root),
+                Open: (Func<PackageFiles>)(() => new DirectoryFiles(root)))).Append((package, openPackage));
+            foreach (var (files, open) in places)
             {
-                string path = Path.Combine(root, declaration);
-                try { _ = File.GetAttributes(path); }
-                catch (FileNotFoundException) { continue; }
-                catch (DirectoryNotFoundException) { continue; }
-                byte[] bytes = EmbeddedScopeSnapshot.ReadStableLeaf(path, root, remaining);
+                if (!files.Contains(declaration)) continue;
+                byte[] bytes = files.Read(declaration, remaining);
                 remaining -= bytes.Length;
-                pin = new(root, path, Digest(bytes));
+                pin = new(open, declaration, Digest(bytes));
                 break;
             }
             pins.Add(pin ?? throw new InvalidDataException($"Declared shared assembly is missing: {declaration}."));
@@ -60,9 +60,9 @@ internal sealed class SharedContracts : AssemblyLoadContext
         for (int i = 0; i < pins.Count; i++)
         {
             var pin = pins[i];
-            byte[] bytes = EmbeddedScopeSnapshot.ReadStableLeaf(pin.Path, pin.Root, remaining);
+            byte[] bytes = pin.Open().Read(pin.Name, remaining);
             if (Digest(bytes) != pin.Digest)
-                throw new InvalidDataException($"Pinned shared contract changed: {Path.GetFileName(pin.Path)}.");
+                throw new InvalidDataException($"Pinned shared contract changed: {pin.Name}.");
             remaining -= bytes.Length;
             using var stream = new MemoryStream(bytes, writable: false);
             var (identity, references) = EmbeddedAssemblyPlan.ReadReferences(stream);

@@ -11,7 +11,11 @@ public sealed class ManagedPackageBatch
     public const int MaxScopeBytes = 64 * 1024;
 
     public sealed record Refusal(string? Id, string Origin, string Reason);
-    private sealed record Source(PluginDiscoveryPlan.Candidate Claim, Func<PluginImageSource> Open);
+    private sealed record Source(PluginDiscoveryPlan.Candidate Claim, Func<PluginImageSource> Open)
+    {
+        /// <summary>The package's directory, or its archive without the extension.</summary>
+        internal string? Name { get; init; }
+    }
     private readonly List<Source> sources = [];
     private readonly List<Refusal> scanIssues = [];
     private readonly HashSet<string>? refusedEmbeddedIds;
@@ -100,8 +104,7 @@ public sealed class ManagedPackageBatch
             var batch = CaptureConfigured(scopes, pluginContract, retainRefusedEmbeddedIds: true);
             var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
             var matches = batch.sources.Where(source => source.Claim.Manifest.Id == request ||
-                (source.Claim.Format == PluginDiscoveryPlan.Layout.SidecarDirectory &&
-                    comparer.Equals(Path.GetFileName(source.Claim.Origin), request))).Take(2).ToArray();
+                (source.Name is { } name && comparer.Equals(name, request))).Take(2).ToArray();
             if (matches.Length != 1)
                 throw new InvalidDataException($"Expected one package for '{request}' in the configured scopes.");
             Source selected = matches[0];
@@ -185,34 +188,38 @@ public sealed class ManagedPackageBatch
             return;
         }
         EmbeddedScopeSnapshot.CheckDirectory(packages);
-        var directories = Directory.EnumerateDirectories(packages).Take(PluginDiscoveryPlan.MaxCandidates + 1)
-            .Order(StringComparer.Ordinal).ToArray();
-        if (directories.Length > PluginDiscoveryPlan.MaxCandidates)
-            throw new InvalidDataException("Too many directories for a bounded package inventory.");
+        var archives = Directory.EnumerateFiles(packages)
+            .Where(file => Path.GetExtension(file).Equals(ZipFiles.Extension, StringComparison.OrdinalIgnoreCase));
+        var origins = Directory.EnumerateDirectories(packages).Select(path => (Path: path, IsArchive: false))
+            .Concat(archives.Select(path => (Path: path, IsArchive: true))).Take(PluginDiscoveryPlan.MaxCandidates + 1)
+            .OrderBy(origin => origin.Path, StringComparer.Ordinal).ToArray();
+        if (origins.Length > PluginDiscoveryPlan.MaxCandidates)
+            throw new InvalidDataException("Too many packages for a bounded package inventory.");
 
-        foreach (string directory in directories)
+        foreach (var (origin, isArchive) in origins)
         {
+            string name = isArchive ? Path.GetFileNameWithoutExtension(origin) : Path.GetFileName(origin);
+            Func<PackageFiles> openFiles = isArchive ? () => new ZipFiles(origin) : () => new DirectoryFiles(origin);
             Manifest manifest;
             byte[] manifestBytes;
             try
             {
-                EmbeddedScopeSnapshot.CheckDirectory(directory);
-                string manifestPath = Path.Combine(directory, SidecarPackages.ManifestLeaf);
-                try { _ = File.GetAttributes(manifestPath); }
-                catch (FileNotFoundException) { continue; }
-                manifestBytes = SidecarPackages.ReadManifest(directory);
+                if (!isArchive) EmbeddedScopeSnapshot.CheckDirectory(origin);
+                PackageFiles files = openFiles();
+                if (!isArchive && !files.Contains(SidecarPackages.ManifestLeaf)) continue;
+                manifestBytes = SidecarPackages.ReadManifest(files);
                 manifest = SidecarPackages.Parse(manifestBytes);
             }
             catch (Exception e) when (IsInputError(e))
             {
-                scanIssues.Add(new(null, directory, e.Message));
+                scanIssues.Add(new(null, origin, e.Message));
                 continue;
             }
 
             if (sources.Count == PluginDiscoveryPlan.MaxCandidates)
                 throw new InvalidDataException("Too many packages to establish a complete scope inventory.");
             // Preserve a readable manifest's ID claim even when its DLL or closure is invalid.
-            var claim = new PluginDiscoveryPlan.Candidate(directory, manifest, PluginDiscoveryPlan.Layout.SidecarDirectory);
+            var claim = new PluginDiscoveryPlan.Candidate(origin, manifest, PluginDiscoveryPlan.Layout.SidecarDirectory);
             try
             {
                 if (!PackageManifest.IsDllName(manifest.EntryAssembly))
@@ -220,17 +227,17 @@ public sealed class ManagedPackageBatch
                 if (manifest.ApiVersion != PackageManifest.CurrentApiVersion)
                     throw new InvalidDataException(PackageManifest.ApiVersionRefusal(manifest.ApiVersion));
                 var policy = embeddedEnabled ? SidecarPackages.EmbeddedManifestPolicy.RequireAgreement : SidecarPackages.EmbeddedManifestPolicy.Ignore;
-                var openPinnedPackage = SidecarPackages.Pin(directory, manifest, manifestBytes, contracts, pluginContract, policy,
+                var openPinnedPackage = SidecarPackages.Pin(openFiles, manifest, manifestBytes, contracts, pluginContract, policy,
                     storage?.Dependencies);
                 sources.Add(new(claim, storage is null ? openPinnedPackage : () => openPinnedPackage() with
                 {
-                    Storage = storage.SidecarStorage(Path.GetFileName(directory))
-                }));
+                    Storage = storage.SidecarStorage(name)
+                }) { Name = name });
             }
             catch (Exception e) when (IsInputError(e))
             {
                 string reason = e.Message;
-                sources.Add(new(claim, () => throw new InvalidDataException(reason)));
+                sources.Add(new(claim, () => throw new InvalidDataException(reason)) { Name = name });
             }
         }
     }

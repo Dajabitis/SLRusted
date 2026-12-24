@@ -1,5 +1,9 @@
 # Changelog
 
+## Plugins from ZIP archives · unpublished, 2026-12-24
+
+- SLForge loads a C# plugin straight from a ZIP archive in `plugins/<port>` or `plugins/global`, also with `slforge reload`.
+
 ## Who joins and leaves · unpublished, 2026-12-24
 
 - A player who joins gets the original server's three lines: preauthenticated, authenticated (with the player ID and token serial number) and the nickname. One line says who left: nickname, user ID, IP address, time played and the number of players. Rejected connections say why. The technical lines about connections are only in the log file.

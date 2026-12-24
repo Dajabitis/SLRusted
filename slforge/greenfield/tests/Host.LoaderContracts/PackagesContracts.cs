@@ -140,6 +140,40 @@ internal static class PackagesContracts
         }
     }
 
+    internal static void ArchivesAreReadLikeDirectories()
+    {
+        string root = Directory.CreateTempSubdirectory("slforge-zip-").FullName;
+        try
+        {
+            foreach (string folder in new[] { "", "Sample/" })
+            {
+                var files = Pack((folder + "plugin.json", "{}"), (folder + "Sample.dll", "image"), ("__MACOSX/._x", "x"));
+                Require(files.Names().Order().SequenceEqual(["Sample.dll", "plugin.json"]), "Unexpected archive files.");
+                Require(Encoding.UTF8.GetString(files.Read("Sample.dll", 5)) == "image", "Unexpected archive bytes.");
+                ExpectInvalidData(() => files.Read("Sample.dll", 4), "'Sample.dll' in the plugin archive is too large.");
+                ExpectInvalidData(() => files.Read("../plugin.json", 9), "The plugin archive has no '../plugin.json'.");
+            }
+            ExpectInvalidData(() => Pack(("plugin.json", "{}"), ("../up.dll", "x")),
+                "A plugin archive cannot have subfolders: '../up.dll'.");
+            ExpectInvalidData(() => Pack(("a.dll", "x"), ("a.dll", "y")), "The plugin archive has 'a.dll' twice.");
+            Console.WriteLine("PASS: plugin archives are read in memory, with their sizes, names and subfolders checked");
+        }
+        finally { Directory.Delete(root, recursive: true); }
+
+        ZipFiles Pack(params (string Name, string Text)[] files)
+        {
+            string path = Path.Combine(root, "Sample.zip");
+            File.Delete(path);
+            using (var archive = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create))
+                foreach (var (name, text) in files)
+                {
+                    using var stream = archive.CreateEntry(name).Open();
+                    stream.Write(Encoding.UTF8.GetBytes(text));
+                }
+            return new ZipFiles(path);
+        }
+    }
+
     private static readonly string MismatchedEntryHash = new('0', 64);
 
     private static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
