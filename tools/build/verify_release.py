@@ -254,16 +254,17 @@ def verify_sdk_kit(archive: Path, sidecar: dict, version: str, commit: str,
     if listed != extra:
         fail(f"{archive.name} manifest does not cover exactly the archive files")
     sums = (stage / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines()
-    checked = 0
+    summed = set()
     for line in sums:
         if not line.strip():
             continue
         digest, _, relative = line.partition("  ")
         if sha256(stage / relative) != digest:
             fail(f"{archive.name} SHA256SUMS mismatch: {relative}")
-        checked += 1
-    if checked != len(listed):
-        fail(f"{archive.name} SHA256SUMS count differs from the manifest")
+        summed.add(relative)
+    # SHA256SUMS covers every file in the kit, including the manifest itself.
+    if summed != listed | {manifest_name}:
+        fail(f"{archive.name} SHA256SUMS does not cover exactly the archived files")
     return {"kind": expect_kit, "target": sidecar.get("target"), "name": archive.name,
             "sha256": sidecar["sha256"], "size": sidecar["size"],
             "version": version, "git_commit": commit}
