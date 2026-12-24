@@ -97,11 +97,13 @@ def check_archive(archive: Path, sidecar_path: Path) -> dict:
     if not archive.is_file():
         fail(f"missing kit: {archive.name}")
     sidecar = load_json(sidecar_path)
-    if sidecar.get("name") != archive.name:
+    # Server sidecars nest archive metadata; SLForge toolkits describe it at top level.
+    info = sidecar.get("archive") if isinstance(sidecar.get("archive"), dict) else sidecar
+    if info.get("name") != archive.name:
         fail(f"sidecar name differs: {archive.name}")
-    if sidecar.get("sha256") != sha256(archive):
+    if info.get("sha256") != sha256(archive):
         fail(f"sidecar digest differs: {archive.name}")
-    if sidecar.get("size") is not None and sidecar["size"] != archive.stat().st_size:
+    if info.get("size") is not None and info["size"] != archive.stat().st_size:
         fail(f"sidecar size differs: {archive.name}")
     return sidecar
 
@@ -194,8 +196,9 @@ def verify_server(archive: Path, sidecar: dict, version: str, commit: str,
                    'plugins = "slforge/plugins"'):
         if needle not in example:
             fail(f"example configuration does not enable the embedded runtime: missing {needle}")
+    archive_info = sidecar["archive"]
     return {"kind": "server", "target": inner["target"], "name": name,
-            "sha256": sidecar["sha256"], "size": sidecar["size"],
+            "sha256": archive_info["sha256"], "size": archive_info["size"],
             "version": version, "git_commit": commit}
 
 
