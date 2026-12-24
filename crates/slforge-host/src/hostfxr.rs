@@ -17,6 +17,7 @@ struct HostedRuntime {
     _nethost: libloading::Library,
     nethost_origin: Option<PathBuf>,
     private: Option<PrivateRuntime>,
+    private_initialized: Mutex<bool>,
 }
 
 static HOST: OnceLock<HostedRuntime> = OnceLock::new();
@@ -253,6 +254,7 @@ fn bind_component(
                 _nethost: library,
                 nethost_origin,
                 private: private.clone(),
+                private_initialized: Mutex::new(false),
             })
             .map_err(|_| "host initialized concurrently")?;
         }
@@ -266,34 +268,49 @@ fn bind_component(
     if selected.private != private {
         return Err("the process already selected a different .NET runtime root/profile".into());
     }
-    let context = match &selected.private {
+    match &selected.private {
         Some(runtime) => {
+            let mut verified = selected
+                .private_initialized
+                .lock()
+                .map_err(|_| "private .NET initialization lock poisoned")?;
             let root = PdCString::from_os_str(&runtime.root).map_err(|e| e.to_string())?;
             let context = selected
                 .host
                 .initialize_for_runtime_config_with_dotnet_root(&config, &root)
                 .map_err(|e| e.to_string())?;
-            // This also refuses a previously initialized CLR from another root: the hosting
-            // context's actual resolved framework dependency path must match the private layout.
-            let deps = context
-                .get_runtime_property_value(pdcstr!("FX_DEPS_FILE"))
-                .map_err(|e| format!("private .NET framework identity unavailable: {e}"))?;
-            if PathBuf::from(deps.to_os_string())
-                .canonicalize()
-                .ok()
-                .as_deref()
-                != Some(runtime.fx_deps.as_path())
-            {
-                return Err("hostfxr did not resolve the configured private .NET framework".into());
+            if context.is_primary() {
+                let deps = context
+                    .get_runtime_property_value(pdcstr!("FX_DEPS_FILE"))
+                    .map_err(|e| format!("private .NET framework identity unavailable: {e}"))?;
+                if PathBuf::from(deps.to_os_string())
+                    .canonicalize()
+                    .ok()
+                    .as_deref()
+                    != Some(runtime.fx_deps.as_path())
+                {
+                    return Err(
+                        "hostfxr did not resolve the configured private .NET framework".into(),
+                    );
+                }
+            } else if !*verified {
+                // Secondary contexts expose only their config properties; this process may not
+                // adopt a previously initialized CLR whose primary framework was never checked.
+                return Err(
+                    "private .NET runtime was not initialized by this selected profile".into(),
+                );
             }
-            context
+            let loader = context
+                .get_delegate_loader_for_assembly(assembly)
+                .map_err(|e| e.to_string())?;
+            *verified = true;
+            Ok(loader)
         }
         None => selected
             .host
             .initialize_for_runtime_config(&config)
-            .map_err(|e| e.to_string())?,
-    };
-    context
-        .get_delegate_loader_for_assembly(assembly)
-        .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?
+            .get_delegate_loader_for_assembly(assembly)
+            .map_err(|e| e.to_string()),
+    }
 }
