@@ -10369,7 +10369,7 @@ impl Session {
                 }
                 // PlayerDied dispatches inside kill_with_drops (all kill paths).
                 let accepted_death = self.kill(victim, &handler, players, world, server, now);
-                let post = self.health.get(&victim).copied();
+                let post = self.health.get(&victim).cloned();
                 let (post_health, post_hume_shield) = match post.as_ref() {
                     Some(value) => (value.health, value.hume_shield),
                     // An accepted fatal commit removes the remaining health entry;
