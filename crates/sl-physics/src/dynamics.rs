@@ -392,6 +392,17 @@ impl Dynamics {
             })?,
         };
         pool.attach(&mut world);
+        if let Some(settings) = data.contact_settings {
+            // The extracted map contact settings are the pickup solver's source
+            // of truth. Rapier's defaults (4 solver / 1 PGS / 3.0 corrective
+            // velocity / 0.02 prediction) are not the native values.
+            let p = &mut world.integration_parameters;
+            p.num_solver_iterations = settings.solver_iterations as usize;
+            p.num_internal_pgs_iterations = settings.solver_velocity_iterations as usize;
+            p.normalized_max_corrective_velocity =
+                settings.max_depenetration_velocity / p.length_unit;
+            p.normalized_prediction_distance = settings.contact_offset * 2.0 / p.length_unit;
+        }
         let adaptive_solver = executor
             .and_then(PhysicsExecutor::parallel_pool)
             .map(|parallel| AdaptiveSolver {
@@ -3272,6 +3283,24 @@ mod tests {
             friction_type: Some(0),
             improved_patch_friction: false,
         }
+    }
+
+    #[test]
+    fn pickup_world_applies_extracted_contact_solver_settings() {
+        let map = world();
+        let data = DynamicsData {
+            gravity: [0.0, -9.81, 0.0],
+            fixed_step: STEP,
+            pickups: HashMap::new(),
+            variants: HashMap::new(),
+            contact_settings: Some(inventory_contact_settings()),
+        };
+        let sim = Dynamics::from_map(&map, &data, Vec::new(), Vec::new(), None).unwrap();
+        let p = &sim.world.integration_parameters;
+        assert_eq!(p.num_solver_iterations, 6);
+        assert_eq!(p.num_internal_pgs_iterations, 1);
+        assert!((p.normalized_max_corrective_velocity - 10.0).abs() < 1e-6);
+        assert!((p.normalized_prediction_distance - 0.02).abs() < 1e-6);
     }
 
     #[test]
