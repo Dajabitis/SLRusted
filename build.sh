@@ -36,6 +36,9 @@ while [ "$#" -gt 0 ]; do
         --skip-server) pipeline_args+=(--skip-server); shift ;;
         --skip-verify) pipeline_args+=(--skip-verify); shift ;;
         --e2e) pipeline_args+=(--e2e); shift ;;
+        --help|-h)
+            sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
