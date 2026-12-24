@@ -1,5 +1,6 @@
 """Fixture-only source/provenance controls; no dotnet or server execution."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import portable_managed as portable
@@ -42,7 +44,15 @@ class PortableInputsTests(unittest.TestCase):
         return portable.canonical_snapshot(self.repo, self.root / "snapshot", self.commit)
 
     def test_exact_git_blobs_not_checkout_bytes(self):
-        source = self.write("slforge/SLForge.SDK/Existing.cs", b"canonical\r\n")
+        self.git("config", "core.autocrlf", "true")
+        relative = "slforge/SLForge.SDK/Existing.cs"
+        source = self.write(relative, b"canonical\r\n")
+        blob = self.git("cat-file", "blob", f"{self.commit}:{relative}")
+        with zipfile.ZipFile(io.BytesIO(self.git("archive", "--format=zip", self.commit, "--", relative))) as archive:
+            archive_data = archive.read(relative)
+        self.assertEqual(blob, b"canonical\n")
+        self.assertEqual(archive_data, b"canonical\r\n")
+        self.assertNotEqual(blob, archive_data)
         snapshot = self.snapshot()
         self.assertEqual(source.read_bytes(), b"canonical\r\n")
         self.assertEqual((snapshot / "slforge/SLForge.SDK/Existing.cs").read_bytes(), b"canonical\n")
@@ -146,6 +156,53 @@ class PortableInputsTests(unittest.TestCase):
         with self.assertRaisesRegex(portable.PortableBuildError, "not a supported"):
             portable.canonical_text(self.root / "SLForge.SDK.dll", b)
 
+
+
+class RawGitBatchTests(unittest.TestCase):
+    @staticmethod
+    def record(data):
+        oid = portable.blob_id(data, 40)
+        return oid, f"{oid} blob {len(data)}\n".encode("ascii") + data + b"\n"
+
+    def test_exact_raw_bytes_including_crlf_nul_and_empty(self):
+        a, raw_a = self.record(b"a\r\n\x00b\n")
+        b, raw_b = self.record(b"")
+        self.assertEqual(portable.read_batch_blobs(raw_a + raw_b, [a, b]),
+                         {a: b"a\r\n\x00b\n", b: b""})
+
+    def test_missing_and_non_blob_headers_rejected(self):
+        oid, raw = self.record(b"input")
+        for malformed in (b"", f"{oid} missing\n".encode(), raw.replace(b" blob ", b" tree ", 1),
+                          raw.replace(b" blob 5\n", b" blob x\n", 1)):
+            with self.subTest(data=malformed), self.assertRaisesRegex(portable.PortableBuildError, "header"):
+                portable.read_batch_blobs(malformed, [oid])
+
+    def test_wrong_blob_and_duplicate_response_rejected(self):
+        a, raw_a = self.record(b"alpha")
+        b, raw_b = self.record(b"beta")
+        with self.assertRaisesRegex(portable.PortableBuildError, "wrong or duplicate"):
+            portable.read_batch_blobs(raw_b + raw_a, [a, b])
+        with self.assertRaisesRegex(portable.PortableBuildError, "wrong or duplicate"):
+            portable.read_batch_blobs(raw_a + raw_a, [a, b])
+        with self.assertRaisesRegex(portable.PortableBuildError, "extra or duplicate"):
+            portable.read_batch_blobs(raw_a + raw_a, [a])
+        with self.assertRaisesRegex(portable.PortableBuildError, "duplicate requested"):
+            portable.read_batch_blobs(raw_a + raw_a, [a, a])
+
+    def test_truncated_and_tampered_content_rejected(self):
+        oid, raw = self.record(b"test")
+        for truncated in (raw[:-1], raw[:-2], raw.replace(b" blob 4\n", b" blob 4000\n", 1)):
+            with self.subTest(data=truncated), self.assertRaisesRegex(portable.PortableBuildError, "truncated"):
+                portable.read_batch_blobs(truncated, [oid])
+        with self.assertRaisesRegex(portable.PortableBuildError, "Git blob mismatch"):
+            portable.read_batch_blobs(raw.replace(b"test", b"evil"), [oid])
+
+    def test_reject_unsafe_portable_paths(self):
+        for name in ("", ".", "../a", "a/../b", "a//b", "a/./b", "/a", "C:/a", "a\\b", "a/", "a. ", "a\n", "NUL", "a/CON.cs", "a/b?c", "a/COM¹.txt"):
+            with self.subTest(name=name), self.assertRaisesRegex(portable.PortableBuildError, "unsafe"):
+                portable.portable_path(name)
+        self.assertEqual(portable.portable_path("slforge/ManifestFormat/Shared.cs").as_posix(),
+                         "slforge/ManifestFormat/Shared.cs")
 
 if __name__ == "__main__":
     unittest.main()

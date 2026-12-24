@@ -10,10 +10,9 @@ import hashlib
 import io
 import json
 from pathlib import Path, PurePosixPath
-import stat
+import re
 import subprocess
 import sys
-import zipfile
 
 PROJECTS = frozenset({
     "slforge/SLForge.SDK/SLForge.SDK.csproj",
@@ -50,22 +49,61 @@ def blob_id(data: bytes, length: int) -> str:
     return digest.hexdigest()
 
 
+def portable_path(name: str) -> PurePosixPath:
+    path = PurePosixPath(name)
+    require(bool(path.parts) and not path.is_absolute() and name == path.as_posix()
+            and not any(part in ("", ".", "..") or part.endswith((" ", ".")) for part in path.parts)
+            and not any(c in name for c in '\\:<>"|?*')
+            and not any(ord(c) < 32 or ord(c) == 127 for c in name)
+            and not any(re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])",
+                                     part.split(".", 1)[0], re.IGNORECASE) for part in path.parts),
+            f"unsafe portable source path: {name!r}")
+    return path
+
+
 def tracked_roster(repo: Path, commit: str) -> dict[str, str]:
     roster = {}
+    folded = set()
     for row in git_bytes(repo, "ls-tree", "-rz", commit, "--", *SOURCE_PATHS).split(b"\0"):
         if not row:
             continue
         meta, name = row.split(b"\t", 1)
         mode, kind, oid = meta.decode("ascii").split()
         path = name.decode("utf-8", errors="strict")
+        portable_path(path)
+        require(any(path == selected or path.startswith(selected + "/") for selected in SOURCE_PATHS),
+                f"unexpected portable source outside selection: {path}")
         require(kind == "blob" and mode in ("100644", "100755"),
                 f"non-ordinary portable source: {path}")
-        require(path.casefold() not in {p.casefold() for p in roster},
-                f"portable source name collision: {path}")
+        require(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid) is not None,
+                f"noncanonical Git object id: {oid}")
+        require(path.casefold() not in folded, f"portable source name collision: {path}")
+        folded.add(path.casefold())
         roster[path] = oid
     require(PROJECTS.issubset(roster) and {TARGETS, SCRIPT, "slforge/global.json"}.issubset(roster),
             "portable source roster is incomplete")
     return roster
+
+
+def read_batch_blobs(raw: bytes, requested: list[str]) -> dict[str, bytes]:
+    """Strictly parse raw cat-file --batch; never ask Git for filtered contents."""
+    require(len(requested) == len(set(requested)), "duplicate requested Git blob")
+    stream = io.BytesIO(raw)
+    blobs = {}
+    for oid in requested:
+        header = stream.readline()
+        match = re.fullmatch(rb"([0-9a-f]{40}|[0-9a-f]{64}) blob (0|[1-9][0-9]{0,19})\n", header)
+        require(match is not None, f"missing or malformed raw Git blob header: {oid}")
+        require(match[1].decode("ascii") == oid, f"wrong or duplicate raw Git blob: {oid}")
+        size = int(match[2])
+        # Check available bytes before requesting a possibly malformed length.
+        require(size < len(raw) - stream.tell(), f"truncated raw Git blob: {oid}")
+        data = stream.read(size)
+        require(len(data) == size and stream.read(1) == b"\n", f"truncated raw Git blob: {oid}")
+        require(blob_id(data, len(oid)) == oid, f"Git blob mismatch: {oid}")
+        blobs[oid] = data
+    require(not stream.read(1), "extra or duplicate raw Git blob data")
+    return blobs
 
 
 def canonical_snapshot(repo: Path, destination: Path, commit: str) -> Path:
@@ -74,29 +112,22 @@ def canonical_snapshot(repo: Path, destination: Path, commit: str) -> Path:
     require(git_bytes(repo, "rev-parse", "HEAD").decode().strip() == commit,
             "portable snapshot commit no longer matches checkout HEAD")
     roster = tracked_roster(repo, commit)
-    archive = git_bytes(repo, "archive", "--format=zip", commit, "--", *SOURCE_PATHS)
-    with zipfile.ZipFile(io.BytesIO(archive)) as source:
-        files = {}
-        for entry in source.infolist():
-            path = PurePosixPath(entry.filename.rstrip("/"))
-            require(not path.is_absolute() and not any(part in ("", ".", "..") for part in path.parts)
-                    and "\\" not in entry.filename and ":" not in entry.filename,
-                    f"unsafe portable source path: {entry.filename}")
-            if entry.is_dir():
-                continue
-            name = path.as_posix()
-            require(name in roster and name not in files and not stat.S_ISLNK(entry.external_attr >> 16),
-                    f"unexpected or duplicate archive entry: {name}")
-            data = source.read(entry)
-            require(blob_id(data, len(roster[name])) == roster[name], f"Git blob mismatch: {name}")
-            files[name] = data
-        require(set(files) == set(roster), "portable archive roster differs from Git tree")
+    # git archive can apply working-tree EOL conversion. Use raw object IDs,
+    # with neither --filters nor --textconv, and verify every returned object.
+    requested = list(dict.fromkeys(roster.values()))
+    raw = subprocess.check_output(["git", "cat-file", "--batch"], cwd=repo,
+                                  input=("\n".join(requested) + "\n").encode("ascii"))
+    blobs = read_batch_blobs(raw, requested)
+    require(set(blobs) == set(roster.values()), "portable raw blob roster differs from Git tree")
     destination.mkdir(parents=True)
-    for name, data in files.items():
-        target = destination.joinpath(*PurePosixPath(name).parts)
+    for name, oid in roster.items():
+        target = destination.joinpath(*portable_path(name).parts)
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("xb") as stream:
-            stream.write(data)
+            stream.write(blobs[oid])
+        require(target.stat().st_nlink == 1 and not target.is_symlink()
+                and blob_id(target.read_bytes(), len(oid)) == oid,
+                f"portable source write verification failed: {name}")
     return destination.resolve(strict=True)
 
 
