@@ -22,9 +22,17 @@ internal static class ManagedServiceContracts
             Require(ReferenceEquals(retired.Get<IFormatProvider>(), first), "Failed activation retained its registration.");
             Reject<InvalidOperationException>(() => retired.Register<IFormatProvider>((IFormatProvider)first));
             Reject<InvalidOperationException>(() => Task.Run(retired.Get<IFormatProvider>).GetAwaiter().GetResult());
-            Reject<InvalidOperationException>(() => host.Plugins.Load("duplicate", provider));
+            // A sibling may publish the same CLR service type: each registration is
+            // owned by its session and resolves to that session's own instance.
+            host.Plugins.Load("duplicate", provider);
+            Plugin sibling = Get(host, "duplicate");
+            Require(ReferenceEquals(sibling.Context.Services.Get<IFormatProvider>(), sibling),
+                "A sibling registration did not resolve to its own instance.");
+            Require(ReferenceEquals(first.Context.Services.Get<IFormatProvider>(), first),
+                "A sibling registration replaced the original owner's service.");
+            Require(ReferenceEquals(retired.Get<IFormatProvider>(), first),
+                "A prior handle no longer resolves the original owner's service.");
             Reject<InvalidOperationException>(() => host.Plugins.Load("undeclared", consumer with { RequiredIds = [] }));
-            Require(ReferenceEquals(retired.Get<IFormatProvider>(), first), "A refused duplicate replaced the existing service.");
 
             host.Plugins.Load("consumer", consumer);
             Plugin client = Get(host, "consumer");
