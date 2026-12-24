@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import re
 import hashlib
+import io
 import json
 import subprocess
 import zipfile
@@ -202,7 +203,8 @@ class CommandEvidenceTests(unittest.TestCase):
                 "final_unloaded", "final_empty_roster", "package_validated", "plugin_installed_from_archive")
         accepted = dict.fromkeys(keys, True)
         accepted.update(exit_code=0, forced_kill=False, command_error=None, startup_state="started", startup_error=None,
-                        listed_generation=1, loaded_generation=2, reloaded_generation=3)
+                        listed_generation=1, loaded_generation=2, reloaded_generation=3,
+                        private_runtime_required=False)
         self.assertTrue(e2e_plugin.e2e_passed(accepted))
         for key in keys:
             with self.subTest(key=key):
@@ -216,10 +218,164 @@ class CommandEvidenceTests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 self.assertFalse(e2e_plugin.e2e_passed(dict(accepted, **invalid)))
         for key in ("exit_code", "forced_kill", "command_error", "startup_state", "startup_error",
-                    "listed_generation", "loaded_generation", "reloaded_generation"):
+                    "listed_generation", "loaded_generation", "reloaded_generation", "private_runtime_required"):
             missing = dict(accepted)
             del missing[key]
             self.assertFalse(e2e_plugin.e2e_passed(missing))
+
+
+class PrivateRuntimeEvidenceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.install = self.root / "install"
+        self.install.mkdir()
+        self.config = self.install / "slrusted.toml"
+        self.config.write_text("[slforge]\nenabled=true\n", encoding="utf-8")
+
+    def test_installed_fdd_unchanged_and_partial_private_configuration_refused(self) -> None:
+        helper = e2e_plugin.private_e2e_runtime
+        self.assertIsNone(helper.expected_modules(self.install, "win-x64"))
+        self.config.write_text('[slforge]\nenabled=true\ndotnet_root="slforge/dotnet"\n', encoding="utf-8")
+        with self.assertRaisesRegex(SystemExit, "shipped explicit relative dotnet_root"):
+            helper.expected_modules(self.install, "win-x64")
+        self.config.write_text("[slforge]\nenabled=true\n", encoding="utf-8")
+        (self.install / "slforge" / "dotnet").mkdir(parents=True)
+        with self.assertRaisesRegex(SystemExit, "shipped explicit relative dotnet_root"):
+            helper.expected_modules(self.install, "win-x64")
+
+    def test_private_paths_bound_to_copied_kit_and_existing_verifier(self) -> None:
+        helper = e2e_plugin.private_e2e_runtime
+        self.config.write_text('[slforge]\nenabled=true\ndotnet_root="slforge/dotnet"\n', encoding="utf-8")
+        root = self.install / "slforge" / "dotnet"
+        paths = {
+            "hostfxr.dll": root / "host/fxr/8.0.34/hostfxr.dll",
+            "hostpolicy.dll": root / "shared/Microsoft.NETCore.App/8.0.34/hostpolicy.dll",
+            "coreclr.dll": root / "shared/Microsoft.NETCore.App/8.0.34/coreclr.dll",
+        }
+        for path in paths.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"synthetic path only; not executable")
+        summary = {"version": "8.0.34"}
+        (self.install / "release-manifest.json").write_text(json.dumps({
+            "slforge": {"private_dotnet": summary, "runtime": {"required_runtime": {"version": "8.0.0"}}}}),
+            encoding="utf-8")
+        sys.path.insert(0, str(Path(e2e_plugin.__file__).resolve().parents[1] / "release"))
+        import private_runtime
+        with patch.object(private_runtime, "verify_runtime") as verify:
+            self.assertEqual(helper.expected_modules(self.install, "win-x64"),
+                             {name: path.resolve() for name, path in paths.items()})
+            verify.assert_called_once_with(self.install, summary, "win-x64", "8.0.0")
+        # A copied config with no runtime selection cannot be accepted by the E2E.
+        self.config.write_text("[slforge]\nenabled=true\n", encoding="utf-8")
+        with self.assertRaisesRegex(SystemExit, "shipped explicit relative dotnet_root"):
+            helper.expected_modules(self.install, "win-x64")
+
+    def test_native_map_parser_deduplicates_segments_and_refuses_deleted_libraries(self) -> None:
+        helper = e2e_plugin.private_e2e_runtime
+        names = helper.module_names("linux-x64")
+        text = ("7f-a r-xp 0000 00:01 1 /private root/host/libhostfxr.so\n"
+                "7a-b r--p 0000 00:01 1 /private root/host/libhostfxr.so\n"
+                "7c-d rw-p 0000 00:00 0 [heap]\n"
+                "7d-e r-xp 0000 00:01 2 /private root/framework/libcoreclr.so\n")
+        self.assertEqual(helper.linux_module_paths(text, names), {
+            "libhostfxr.so": {"/private root/host/libhostfxr.so"},
+            "libhostpolicy.so": set(),
+            "libcoreclr.so": {"/private root/framework/libcoreclr.so"},
+        })
+        with self.assertRaisesRegex(OSError, "invalid mapped runtime library"):
+            helper.linux_module_paths(text + "7e-f r-xp 0 00:01 3 /old/libhostpolicy.so (deleted)\n", names)
+
+    def test_missing_root_control_copies_everything_except_runtime_and_owns_quit(self) -> None:
+        # Plumbing control only: no server process or CLR is created here.
+        self.config.write_text('[slforge]\nenabled=true\ndotnet_root="slforge/dotnet"\n', encoding="utf-8")
+        (self.install / "slrusted.exe").write_bytes(b"synthetic executable bytes")
+        (self.install / "release-manifest.json").write_text("{}", encoding="utf-8")
+        slforge = self.install / "slforge"
+        runtime = slforge / "dotnet"
+        runtime.mkdir(parents=True)
+        (runtime / "private-file").write_bytes(b"synthetic runtime bytes")
+        (slforge / "dotnet-manifest.json").write_text("{}", encoding="utf-8")
+        data = self.root / "data"
+        out = self.root / "out"
+        data.mkdir()
+        out.mkdir()
+        class OwnedProcess:
+            pid = 123
+            returncode = None
+            def __init__(self):
+                self.stdin = io.BytesIO()
+            def poll(self):
+                return self.returncode
+            def wait(self, timeout=None):
+                self.returncode = 0
+            def kill(self):
+                raise AssertionError("normal negative quit must not need kill")
+        process = OwnedProcess()
+        names = e2e_plugin.private_e2e_runtime.module_names("win-x64")
+        with patch.object(e2e_plugin.subprocess, "Popen", return_value=process) as launch, \
+             patch.object(e2e_plugin, "wait_for_startup",
+                          return_value=("disabled", "SLForge disabled: private .NET root unavailable: missing")), \
+             patch.object(e2e_plugin.private_e2e_runtime, "observe_modules",
+                          return_value={name: [] for name in names}):
+            result = e2e_plugin.private_missing_root_control(
+                self.install, out, "slrusted.exe", 7777, data, {}, 1, "win-x64")
+        self.assertTrue(e2e_plugin.private_e2e_runtime.missing_root_passed(result, "win-x64"))
+        copy = out / "private-missing-root-install"
+        self.assertFalse((copy / "slforge" / "dotnet").exists())
+        self.assertTrue((runtime / "private-file").exists())
+        self.assertEqual((copy / "slrusted.toml").read_bytes(), self.config.read_bytes())
+        self.assertEqual(process.stdin.getvalue(), b"quit\n")
+        launch.assert_called_once()
+        command = launch.call_args.args[0]
+        self.assertIn("--offline", command)
+        self.assertEqual(command[command.index("--bind") + 1], "127.0.0.1")
+        self.assertEqual(launch.call_args.kwargs["cwd"], str(copy))
+
+
+    def test_private_gate_and_exact_path_matching_fail_closed(self) -> None:
+        helper = e2e_plugin.private_e2e_runtime
+        rid = "win-x64"
+        expected = {name: self.root / "private" / name for name in helper.module_names(rid)}
+        actual = {name: [str(path)] for name, path in expected.items()}
+        self.assertTrue(helper.matches_private_paths(actual, expected))
+        first = next(iter(expected))
+        self.assertFalse(helper.matches_private_paths(dict(actual, **{first: [str(self.root / "global" / first)]}), expected))
+        self.assertFalse(helper.matches_private_paths(dict(actual, **{first: actual[first] * 2}), expected))
+        self.assertFalse(helper.matches_private_paths({k: v for k, v in actual.items() if k != first}, expected))
+
+        negative = {
+            "missing_root": True, "startup_state": "disabled",
+            "startup_error": "SLForge disabled: private .NET root unavailable: missing",
+            "modules": {name: [] for name in expected}, "module_error": None, "command_error": None,
+            "greenfield_started": False, "quit_sent": True, "forced_kill": False, "exit_code": 0,
+        }
+        self.assertTrue(helper.missing_root_passed(negative, rid))
+        for key in negative:
+            self.assertFalse(helper.missing_root_passed({k: v for k, v in negative.items() if k != key}, rid))
+        self.assertFalse(helper.missing_root_passed(dict(negative, modules=actual), rid))
+        self.assertFalse(helper.missing_root_passed(dict(negative, startup_error="SLForge disabled: another reason"), rid))
+        self.assertFalse(helper.missing_root_passed(dict(negative, forced_kill=True), rid))
+        self.assertFalse(helper.missing_root_passed(dict(negative, greenfield_started=True), rid))
+
+        results = {
+            "private_runtime_required": True, "rid": rid,
+            "private_runtime_expected": {name: str(path) for name, path in expected.items()},
+            "private_runtime_modules": actual, "private_runtime_modules_verified": True,
+            "private_runtime_module_error": None, "private_runtime_missing_root": negative,
+        }
+        # The existing lifecycle test independently verifies every preexisting required marker.
+        # This control isolates the new private-only acceptance conditions without running a server.
+        with patch.object(e2e_plugin, "lifecycle_passed", return_value=True):
+            self.assertTrue(e2e_plugin.e2e_passed(results))
+            for key in ("private_runtime_expected", "private_runtime_modules", "private_runtime_modules_verified",
+                        "private_runtime_module_error", "private_runtime_missing_root", "rid", "private_runtime_required"):
+                with self.subTest(key=key):
+                    self.assertFalse(e2e_plugin.e2e_passed({k: v for k, v in results.items() if k != key}))
+            self.assertFalse(e2e_plugin.e2e_passed(dict(results, private_runtime_missing_root={"setup_error": "failed"})))
+            self.assertFalse(e2e_plugin.e2e_passed(dict(results, private_runtime_modules=dict(actual, **{first: []}))))
+            self.assertFalse(e2e_plugin.e2e_passed(dict(results, private_runtime_module_error="access denied")))
 
 
 class UnloadEvidenceTests(unittest.TestCase):

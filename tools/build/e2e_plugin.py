@@ -43,6 +43,10 @@ import zipfile
 from pathlib import Path
 from typing import Callable
 
+# Python -I intentionally excludes the script directory; this is our own E2E helper.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import private_e2e_runtime
+
 HELLO_COMMAND = "slforge-sdk-hello"
 
 
@@ -326,7 +330,7 @@ def wait_for_output(path: Path, offset: int, predicate: Callable[[str], bool],
         time.sleep(0.1)
 
 
-def e2e_passed(results: dict) -> bool:
+def lifecycle_passed(results: dict) -> bool:
     return (all(results.get(key) is True for key in (
         "started", "plugin_load_line", "plugin_enabled_log", "greenfield_start_complete",
         "listed", "info", "hello_reply", "unloaded", "empty_roster", "quit_sent", "clean_shutdown",
@@ -340,6 +344,30 @@ def e2e_passed(results: dict) -> bool:
         and "command_error" in results and results["command_error"] is None
         and results.get("startup_state") == "started"
         and "startup_error" in results and results["startup_error"] is None)
+
+
+def e2e_passed(results: dict) -> bool:
+    if not lifecycle_passed(results):
+        return False
+    if results.get("private_runtime_required") is False:
+        return True
+    if results.get("private_runtime_required") is not True:
+        return False
+    expected = results.get("private_runtime_expected")
+    actual = results.get("private_runtime_modules")
+    negative = results.get("private_runtime_missing_root")
+    rid = results.get("rid")
+    if (rid not in ("win-x64", "linux-x64") or not isinstance(expected, dict)
+            or not isinstance(actual, dict) or not isinstance(negative, dict)
+            or expected.keys() != set(private_e2e_runtime.module_names(rid))
+            or not all(isinstance(value, str) and Path(value).is_absolute() for value in expected.values())
+            or not all(isinstance(value, list) and all(isinstance(path, str) for path in value)
+                       for value in actual.values())):
+        return False
+    return (results.get("private_runtime_modules_verified") is True
+            and "private_runtime_module_error" in results and results["private_runtime_module_error"] is None
+            and private_e2e_runtime.matches_private_paths(actual, {k: Path(v) for k, v in expected.items()})
+            and private_e2e_runtime.missing_root_passed(negative, rid))
 
 
 def startup_output(text: str) -> tuple[str, str | None] | None:
@@ -372,6 +400,80 @@ def should_request_quit(startup_state: str, exit_code: int | None) -> bool:
     # A disabled host still leaves the owned server process running. Let its
     # ordinary console quit cleanly; do not turn failed startup into success.
     return exit_code is None and startup_state in ("started", "disabled")
+
+
+def server_command(copy: Path, binary_name: str, port: int, data_dir: Path) -> list[str]:
+    return [
+        str(copy / binary_name), "--offline", "--bind", "127.0.0.1",
+        "--port", str(port), "--tickrate", "120", "--config", "slrusted.toml",
+        "--data", str(data_dir), "-appdatapath", str(copy / "AppData"),
+    ]
+
+
+def private_missing_root_control(install: Path, out: Path, binary_name: str,
+                                 port: int, data_dir: Path, environment: dict[str, str],
+                                 startup_timeout: float, rid: str) -> dict:
+    """One fresh owned server with the identical binary/config but no private framework."""
+    negative = out / "private-missing-root-install"
+
+    def omit_runtime(directory: str, names: list[str]) -> set[str]:
+        return {"dotnet"} if Path(directory).resolve() == (install / "slforge").resolve() else set()
+
+    shutil.copytree(install, negative, ignore=omit_runtime)
+    missing_runtime = negative / "slforge" / "dotnet"
+    if missing_runtime.exists() or missing_runtime.is_symlink():
+        fail("private missing-root negative unexpectedly retained the runtime")
+    settings = tomllib.loads((negative / "slrusted.toml").read_text(encoding="utf-8"))["slforge"]
+    if settings.get("dotnet_root") != "slforge/dotnet":
+        fail("private missing-root negative lost the explicit runtime configuration")
+    digests = {}
+    for name in (binary_name, "slrusted.toml", "release-manifest.json", "slforge/dotnet-manifest.json"):
+        with (install / name).open("rb") as source, (negative / name).open("rb") as copy:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+            if hashlib.file_digest(copy, "sha256").hexdigest() != digest:
+                fail("private missing-root negative changed the binary or configuration")
+            digests[name] = digest
+
+    command = server_command(negative, binary_name, port, data_dir)
+    log = out / "private-missing-root.log"
+    result = {"missing_root": True, "command": command, "sha256": digests,
+              "modules": None, "module_error": None, "quit_sent": False,
+              "forced_kill": False, "command_error": None}
+    with log.open("xb") as handle:
+        process = subprocess.Popen(command, cwd=str(negative), env=environment, stdin=subprocess.PIPE,
+                                   stdout=handle, stderr=subprocess.STDOUT)
+        try:
+            state, error = wait_for_startup(log, startup_timeout, process)
+            result.update(startup_state=state, startup_error=error, pid=process.pid)
+            if state in ("disabled", "started"):
+                try:
+                    result["modules"] = private_e2e_runtime.observe_modules(process, rid)
+                except OSError as exc:
+                    result["module_error"] = str(exc)
+            if should_request_quit(state, process.poll()):
+                try:
+                    if process.stdin is None:
+                        raise OSError("owned negative server stdin unavailable")
+                    process.stdin.write(b"quit\n")
+                    process.stdin.flush()
+                    result["quit_sent"] = True
+                except OSError as exc:
+                    result["command_error"] = str(exc)
+            try:
+                process.wait(timeout=60 if result["quit_sent"] else 5)
+            except subprocess.TimeoutExpired:
+                result["forced_kill"] = True
+                process.kill()
+                process.wait(timeout=10)
+            result["exit_code"] = process.returncode
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+    messages = log_messages(log.read_text(encoding="utf-8", errors="replace"))
+    result["greenfield_started"] = any(
+        message.startswith("SLForge: greenfield startup complete; managed routes: ") for message in messages)
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -479,6 +581,7 @@ def main(argv: list[str] | None = None) -> int:
     # Clean-copy the server install, verify the plugin roots are empty, then install the archive.
     server_copy = out / "server-install"
     shutil.copytree(install, server_copy)
+    private_expected = private_e2e_runtime.expected_modules(server_copy, args.rid)
     copy_plugin_root = server_copy / plugin_root.resolve().relative_to(install.resolve())
     existing = unexpected_plugin_files(server_copy, copy_plugin_root)
     if existing:
@@ -489,11 +592,7 @@ def main(argv: list[str] | None = None) -> int:
 
     host_log = out / "host.log"
     manual = out / "console-sent.txt"
-    command = [
-        str(server_copy / server.name), "--offline", "--bind", "127.0.0.1",
-        "--port", str(args.port), "--tickrate", "120", "--config", "slrusted.toml",
-        "--data", str(data_dir), "-appdatapath", str(server_copy / "AppData"),
-    ]
+    command = server_command(server_copy, server.name, args.port, data_dir)
     manual.write_text(" ".join(command) + "\n", encoding="utf-8")
     with host_log.open("wb") as log_handle:
         process = subprocess.Popen(
@@ -514,7 +613,21 @@ def main(argv: list[str] | None = None) -> int:
                 "final_unloaded": False, "final_empty_roster": False,
                 "quit_sent": False, "forced_kill": False, "command_error": None,
                 "listed_generation": None, "command_offsets": [],
+                "private_runtime_required": private_expected is not None,
+                "private_runtime_expected": ({name: str(path) for name, path in private_expected.items()}
+                                             if private_expected is not None else None),
+                "private_runtime_modules": None, "private_runtime_modules_verified": False,
+                "private_runtime_module_error": None, "private_runtime_missing_root": None,
+                "server_pid": process.pid,
             }
+            if started and private_expected is not None:
+                try:
+                    modules = private_e2e_runtime.observe_modules(process, args.rid)
+                    results["private_runtime_modules"] = modules
+                    results["private_runtime_modules_verified"] = (
+                        private_e2e_runtime.matches_private_paths(modules, private_expected))
+                except OSError as error:
+                    results["private_runtime_module_error"] = str(error)
             transcript = [" ".join(command)]
 
             def send(item: str) -> None:
@@ -531,7 +644,7 @@ def main(argv: list[str] | None = None) -> int:
                 results["command_offsets"].append({"command": item, "offset": offset})
                 return wait_for_output(host_log, offset, predicate, args.command_timeout, process)
 
-            if started:
+            if started and (private_expected is None or results["private_runtime_modules_verified"]):
                 try:
                     listed = observe("slforge list", lambda text: single_plugin_generation(text, args.plugin_id) is not None)
                     generation = single_plugin_generation(listed or "", args.plugin_id)
@@ -587,6 +700,12 @@ def main(argv: list[str] | None = None) -> int:
                                   for name in ("Greenfield", "greenfield")),
         }
     )
+    if private_expected is not None and lifecycle_passed(results) and results["private_runtime_modules_verified"]:
+        try:
+            results["private_runtime_missing_root"] = private_missing_root_control(
+                install, out, server.name, args.port, data_dir, environment, args.startup_timeout, args.rid)
+        except (OSError, SystemExit, subprocess.SubprocessError) as error:
+            results["private_runtime_missing_root"] = {"setup_error": str(error)}
     (out / "results.json").write_text(json.dumps(results, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(results, indent=2, sort_keys=True))
     if not e2e_passed(results):

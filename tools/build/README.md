@@ -163,5 +163,14 @@ manifest, SDK or runtime ABI. Private mode writes an explicit
 native host's explicit-root support and should not be used until private-root
 positive/negative witnesses and clean-install E2E pass on the target RID. The
 build machine still needs a compatible SDK; the private runtime is not an SDK.
+For a private kit, the normal plugin E2E verifies the copied manifest and explicit
+configuration, then inspects only its owned server process for actual hostfxr,
+hostpolicy and CoreCLR module paths. All three must be the exact versioned files
+inside that clean copy; the installed SDK remains available to build the plugin
+but must not supply the game server's CLR. The E2E additionally starts one fresh
+copy with the private runtime omitted (same binary and explicit configuration):
+SLForge must report the missing-root refusal, no CLR modules may be loaded, and
+the owned server must quit normally. Evidence is in results.json and
+private-missing-root.log. The normal FDD lifecycle gate remains unchanged.
 Existing server archives are never overwritten, so preserve installed-runtime
 and private-runtime packages in different output directories.
