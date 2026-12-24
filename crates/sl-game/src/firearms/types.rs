@@ -60,6 +60,10 @@ pub struct OwnerContext {
     /// `ModularAutosyncItem.ItemUsageBlocked`: `Owner.HasBlock(BlockedInteraction.ItemUsage)`
     /// (the `Strangled` status effect).
     pub item_usage_blocked: bool,
+    /// `Owner.HasBlock(BlockedInteraction.ItemPrimaryAction)`: the primary action of the held
+    /// item is blocked (a disguised SCP-3114, a stalking SCP-106, or `BlockedInteraction.All`
+    /// from the grapple/rappelling effects). `TapeItem.ServerProcessCmd` reads this flag.
+    pub item_primary_action_blocked: bool,
 }
 
 /// `InstantStatusSubEffect` percent deltas for weapon parameters used by the server.

@@ -3146,7 +3146,9 @@ impl Inventories {
             && self.current(conn) == Some((serial, item_type))
             && data.is_empty()
         {
-            if self.begin_tape_use(serial) {
+            // `TapeItem.ServerProcessCmd`: `base.IsEquipped && !_using &&
+            // !base.Owner.HasBlock(BlockedInteraction.ItemPrimaryAction)`.
+            if !ctx.item_primary_action_blocked && self.begin_tape_use(serial) {
                 self.tape_requests.push((conn, serial));
             }
             return Ok(());
@@ -4119,6 +4121,47 @@ impl Inventories {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tape_primary_action_block_matches_pb2() {
+        let mut inv = Inventories::new(ItemData::default());
+        inv.players.insert(
+            1,
+            PlayerInventory {
+                items: vec![(7, item::SCP1507_TAPE)],
+                current: 7,
+                ..Default::default()
+            },
+        );
+        let mut cmd = NetworkWriter::new();
+        cmd.write_u16(7)
+            .write_u8(item::SCP1507_TAPE as u8)
+            .write_u8(0);
+        // `TapeItem.ServerProcessCmd`: `!base.Owner.HasBlock(BlockedInteraction.ItemPrimaryAction)`.
+        let blocked = OwnerContext {
+            item_primary_action_blocked: true,
+            ..Default::default()
+        };
+        assert!(
+            inv.on_autosync_with_context(1, cmd.as_bytes(), &blocked, 1.0)
+                .is_ok()
+        );
+        assert!(inv.take_tape_requests().is_empty());
+        assert!(!inv.tape_uses.contains_key(&7));
+        // The same command starts the tape use when the primary action is not blocked.
+        assert!(
+            inv.on_autosync_with_context(1, cmd.as_bytes(), &OwnerContext::default(), 2.0)
+                .is_ok()
+        );
+        assert_eq!(inv.take_tape_requests(), vec![(1, 7)]);
+        assert!(inv.tape_uses.contains_key(&7));
+        // A second command while `_using` is set is ignored even without a block.
+        assert!(
+            inv.on_autosync_with_context(1, cmd.as_bytes(), &OwnerContext::default(), 3.0)
+                .is_ok()
+        );
+        assert!(inv.take_tape_requests().is_empty());
+    }
 
     #[test]
     fn removed_dictionary_slots_are_reused_in_lifo_order() {
