@@ -239,9 +239,6 @@ internal static class BenchmarkSupport
             ["warmupOps"] = context.WarmupOps,
             ["measuredOps"] = context.MeasuredOps,
             ["batchOps"] = batchOps,
-            ["effectiveBatchOpsNote"] = effectiveBatchOps is null
-                ? null
-                : "Scheduler cycles cannot be split; the effective batch is one complete fixed-tick cycle whose units equal this batchOps.",
             ["repetitions"] = context.Repetitions,
             ["sampleGranularity"] = "per-batch",
             ["batchesPerRepetition"] = batchesPerRepetition,
@@ -253,6 +250,9 @@ internal static class BenchmarkSupport
             ["semanticChecks"] = semanticChecks,
             ["notes"] = notes
         };
+        if (effectiveBatchOps is not null)
+            result["effectiveBatchOpsNote"] =
+                "Scheduler cycles cannot be split; the effective batch is one complete fixed-tick cycle whose units equal this batchOps.";
 
         string? parent = Path.GetDirectoryName(context.OutPath);
         if (!string.IsNullOrEmpty(parent))
