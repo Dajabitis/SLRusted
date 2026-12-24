@@ -420,6 +420,7 @@ def package_one(kit: str, name: str, out: Path, target: str, version: str, head:
     data: dict[str, object] = {
         "name": archive.name,
         "sha256": archive_sha,
+        "size": archive.stat().st_size,
         "version": version,
         "product_version": version,
         "git_commit": head,
