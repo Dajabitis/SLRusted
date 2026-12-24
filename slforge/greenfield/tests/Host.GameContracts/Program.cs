@@ -100,6 +100,11 @@ internal static unsafe partial class Program
             VerifyAimCounterPackage(package, digest);
             return;
         }
+        if (args is ["--retired-reload"])
+        {
+            RetiredReloadContracts.Run();
+            return;
+        }
         if (args.Length != 0) throw new ArgumentException("Unknown game contract selector or missing absolute package scope.");
 
         var failures = new List<Exception>();
