@@ -125,19 +125,64 @@ public sealed class ProposalOnlyBeforeDamageBridge
         SLForge.NextGen.Runtime.Events.EventHandler<BeforeDamageArgs> handler,
         int priority = 0,
         string? handlerName = null,
-        string source = "plugin")
+        string source = "plugin") =>
+        RegisterTracked(owner, handler, priority, handlerName, source);
+
+    /// <summary>
+    /// Registers a NextGen BeforeDamage handler and returns its lifecycle handle.
+    /// The supported plugin path (<c>INextGenPluginRegistration</c>) uses this so
+    /// unloading the plugin generation both revokes the bus subscription and removes
+    /// the handler from <see cref="HandlerInventory"/>.
+    /// </summary>
+    internal IDisposable RegisterTracked(
+        IEventOwner owner,
+        SLForge.NextGen.Runtime.Events.EventHandler<BeforeDamageArgs> handler,
+        int priority,
+        string? handlerName,
+        string source)
     {
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentNullException.ThrowIfNull(handler);
         string name = string.IsNullOrWhiteSpace(handlerName) ? handler.Method.Name : handlerName!;
-        Bus.SubscribeBeforeDamage(owner, handler, priority, name);
-        string row = string.Create(
+        EventSubscription subscription = Bus.SubscribeBeforeDamage(owner, handler, priority, name);
+        var row = new BeforeDamageHandlerInfo(name, source, priority, BeforeDamageHandlerKind.NextGen, owner.PluginId, owner.Generation);
+        string description = string.Create(
             System.Globalization.CultureInfo.InvariantCulture,
             $"{name} (plugin={owner.PluginId}, generation={owner.Generation}, priority={priority}, source={source})");
         lock (_gate)
         {
-            _inventory.Add(new BeforeDamageHandlerInfo(name, source, priority, BeforeDamageHandlerKind.NextGen, owner.PluginId, owner.Generation));
-            _registrationLog.Add("nextgen-handler: " + row);
+            _inventory.Add(row);
+            _registrationLog.Add("nextgen-handler: " + description);
+        }
+        return new Registration(this, row, subscription);
+    }
+
+    private void Release(BeforeDamageHandlerInfo row)
+    {
+        lock (_gate) _inventory.Remove(row);
+    }
+
+    private sealed class Registration : IDisposable
+    {
+        private ProposalOnlyBeforeDamageBridge? bridge;
+        private BeforeDamageHandlerInfo? row;
+        private EventSubscription? subscription;
+
+        internal Registration(ProposalOnlyBeforeDamageBridge bridge, BeforeDamageHandlerInfo row, EventSubscription subscription)
+        {
+            this.bridge = bridge;
+            this.row = row;
+            this.subscription = subscription;
+        }
+
+        public void Dispose()
+        {
+            ProposalOnlyBeforeDamageBridge? owner = Interlocked.Exchange(ref bridge, null);
+            if (owner is null) return;
+            EventSubscription? live = Interlocked.Exchange(ref subscription, null);
+            BeforeDamageHandlerInfo? recorded = Interlocked.Exchange(ref row, null);
+            live?.Dispose();
+            if (recorded is not null) owner.Release(recorded);
         }
     }
 

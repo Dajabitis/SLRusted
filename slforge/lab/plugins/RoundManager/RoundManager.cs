@@ -1,3 +1,4 @@
+using SLForge.SDK.Events;
 using SLForge.SDK.Plugin;
 using SLForge.SDK.World;
 
