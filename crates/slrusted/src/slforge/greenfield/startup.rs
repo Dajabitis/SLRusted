@@ -271,7 +271,12 @@ impl ManagedRuntime {
         let generator_requested = route_enabled("SLFORGE_PRIVATE_GENERATOR_COHORT");
         let facility_requested = route_enabled("SLFORGE_PRIVATE_FACILITY_COHORT");
         let damage_requested = route_enabled("SLFORGE_PRIVATE_BEFORE_DAMAGE");
-        let after_damage_requested = route_enabled("SLFORGE_PRIVATE_AFTER_DAMAGE");
+        let nextgen_active = std::env::var_os("SLFORGE_NEXTGEN_BEFORE_DAMAGE")
+            .is_some_and(|value| value == "1");
+        let after_damage_explicit = std::env::var_os("SLFORGE_PRIVATE_AFTER_DAMAGE")
+            .is_some_and(|value| value == "1");
+        let after_damage_requested =
+            after_damage_requested(full_routes, nextgen_active, after_damage_explicit);
         let round_requested = route_enabled("SLFORGE_PRIVATE_ROUND_COHORT");
         let arrival_requested = route_enabled("SLFORGE_PRIVATE_PLAYER_ARRIVAL");
         let facility_props_post_requested = route_enabled("SLFORGE_PRIVATE_FACILITY_PROPS_POST");
@@ -1038,9 +1043,12 @@ impl ManagedRuntime {
         }
         if full_routes && !self.sealed_empty_roster {
             let count = self.routes.len() - usize::from(self.command_endpoint.is_some());
-            if count != 82 {
+            // The full legacy set is 82 routes; requesting the additive NextGen
+            // AfterDamage callback adds the 83rd.
+            let expected = if after_damage_requested { 83 } else { 82 };
+            if count != expected {
                 return Err(format!(
-                    "expected 82 Greenfield event routes, registered {count}"
+                    "expected {expected} Greenfield event routes, registered {count}"
                 ));
             }
         }
@@ -1359,6 +1367,18 @@ fn absolute_scope(path: &Path) -> Result<PathBuf, String> {
     Ok(clean)
 }
 
+/// Decides whether the native side must demand the NextGen-only `AfterDamage`
+/// callback. Full routes cover the legacy route set; the additive v2/post table is
+/// offered only while the host's NextGen bridge is active. An explicit private
+/// request still demands the callback, so the negotiation check stays fail-closed.
+fn after_damage_requested(
+    full_routes: bool,
+    nextgen_active: bool,
+    explicit_request: bool,
+) -> bool {
+    explicit_request || (full_routes && nextgen_active)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1524,5 +1544,24 @@ mod generator_cohort_tests {
         assert!(!table.has_generator_offer());
         table.generator_activation_stopped = Some(unused);
         assert!(table.has_generator_offer());
+    }
+
+    #[test]
+    fn nextgen_off_does_not_demand_the_after_damage_route() {
+        // Production full-route demand must not require the NextGen-only v2/post
+        // table: with NextGen OFF the host advertises only the documented v1 table.
+        assert!(!after_damage_requested(true, false, false));
+        assert!(!after_damage_requested(false, false, false));
+    }
+
+    #[test]
+    fn nextgen_on_full_routes_still_demands_the_after_damage_route() {
+        assert!(after_damage_requested(true, true, false));
+    }
+
+    #[test]
+    fn explicit_after_damage_request_remains_fail_closed() {
+        assert!(after_damage_requested(false, false, true));
+        assert!(after_damage_requested(true, false, true));
     }
 }
