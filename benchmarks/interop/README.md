@@ -70,8 +70,9 @@ a new case ID; it never edits an existing case.
 - `interop-abi-envelope-serialization`: each operation writes and validates the fixed framed
   envelope (magic, version, fixed fields and payload) through the same public codec.
 
-Both use the fixed inputs, 20480 operations per sample in 256-operation batches, and all 9
-samples. They write a `MEASURED` standalone legacy-lane envelope and record the scenario's
+Both use the fixed inputs, 20480 operations per repetition in 256-operation batches, and retain
+every measured batch as its own sample (9 repetitions x 80 batches = 720 per-batch samples).
+They write a `MEASURED` standalone legacy-lane envelope and record the scenario's
 `NOT COMPARABLE` pair status separately. These files must not be used as a legacy/NextGen
 comparison because no NextGen ABI or wire counterpart exists.
 

@@ -39,8 +39,10 @@ No command above runs a benchmark or requires a .NET build.
 
 The reportable unit is one raw-result envelope for one cell `(caseId, lane, phase)`. Every
 envelope must pass structural and semantic validation, including a canonical `inputsDigest` of
-the inputs. `MEASURED` requires real samples, `repetitions == len(samples)`, and an
-`allocationsKind`; `NOT RUN` requires `samples == []` and a `notRunReason`; `INVALID` requires an
+the inputs. `MEASURED` requires real per-batch samples, `sampleGranularity == "per-batch"`,
+`len(samples) == repetitions * ceil(measuredOps / batchOps)`, `sum(samples[].ops) == measuredOps *
+repetitions`, an `allocationsKind`, and a non-empty `coldContract` for cold-phase results;
+`NOT RUN` requires `samples == []` and a `notRunReason`; `INVALID` requires an
 `invalidReason`. Synthetic envelopes are rejected unless the test harness explicitly opts in.
 
 `summary` refuses `NOT RUN` and `INVALID` results (exit code 3). `compare` requires two real

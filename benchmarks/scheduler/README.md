@@ -76,9 +76,11 @@ fresh public `DeferredScheduler`, fixed `GameClock` and `PluginGeneration`, then
 fixed-tick scenario cycles. A cycle includes scheduling, the fixed ticks and teardown. The
 manifest's timer/work quantity per cycle (`timerCount`, `queueDepth`) defines the operation unit;
 `measuredOps = 20480` is realized as whole cycles. Warmup is also run in whole cycles (`0` for
-cold; at least one cycle when `warmupOps > 0`). The harness verifies executed-callback,
-cancellation and residual-pending counts against the fixed inputs before writing a `MEASURED`
-envelope with all 9 samples. The file records the scenario's `NOT COMPARABLE` pair status
+cold; at least one cycle when `warmupOps > 0`). A scheduler batch is one complete fixed-tick
+cycle (cycles cannot be split), so each measured cycle is retained as its own per-batch sample and
+the envelope's effective `batchOps` equals the cycle's timer/work units. The harness verifies
+executed-callback, cancellation and residual-pending counts against the fixed inputs before writing
+a `MEASURED` envelope with all retained per-cycle samples. The file records the scenario's `NOT COMPARABLE` pair status
 separately and omits a pair comparability marker; it must not be used as a legacy/NextGen
 comparison.
 
