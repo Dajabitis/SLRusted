@@ -941,7 +941,11 @@
         "scp953::tests::pb2_shoot_launches_once_and_landing_starts_recovery",
         "scp953::tests::pounce_recovery_clears_charge_after_both_landing_outcomes",
         "session::view_yaw_tests::disconnect_without_target_identity_clears_observer_state",
-        "scp953::tests::fox_hunt_transition_accumulates_frame_deltas_at_authored_precision"
+        "scp953::tests::fox_hunt_transition_accumulates_frame_deltas_at_authored_precision",
+        "doors::tests::warhead_start_skips_surface_event_openers_only",
+        "grenades::scp018::tests::in_geometry_fallback_direction_is_deterministic",
+        "inventory::tests::tape_primary_action_block_matches_pb2",
+        "roles::tests::role_team_mapping_matches_pb2_role_templates"
       ],
       "requires_game_data": [
         "effects::tests::additive_duration_extends_an_active_effect_instead_of_replacing_it",
@@ -1060,7 +1064,7 @@
         "session::scp914::gameplay_tests::scp914_post_stock_trajectory_matches_phase_and_actor",
         "systems::benchmark::registry_and_pure_computation_cost"
       ],
-      "review": "Individually reviewed on 4599aed8; all other observed declarations are held, not treated as game-data tests. Reviewed case evidence ledger SHA-256: 0720dcd74b9451c91dfaa0b9c39a38adfe010528812fd90c673d989f46d12416. Additional case dispositions bind exact source blobs, lines and fixture dependencies (evidence SHA-256 908ac4c5ec931d0e88ad2cd32ac5b62a59f01cce3d789a9f8ea4607781a9ab66). Third ledger (sha256 7130d6bc552e48c46c5fcf240bc9bdc083466908450b8100c7d57a770c74751a) identifies local test setup and full/scoped inputs; external-data rows are not Core. Additional case-to-input evidence SHA-256: 094c8180cefc58d27d8694b888a5154265e30ad511f58cacb6da130715228440. Additional case-to-input evidence SHA-256: 7f5e6dddfd6149db02ea456824618b7bafca64c7904e44168a64cf6cdf4a88a4. Additional case-to-input evidence SHA-256: 899045416f9fae2c4146b027cef66006a11262ff6910b4f4c8585fb2a93b3669. Additional case-to-input evidence SHA-256: 571ce6baf91aa98da5e47efc4f5c0b72557325b384223a7f93ac37dfcdc8d182. All 848 declarations covered. Isolated manual benchmark receipt: 80fc3fb19acd5c3049a76f9c7112db561c9431d29e5220ceb1704b8afe1f9101. PB2 through 8d7a356e adds six self-contained cases for Gate B, AHP, releases, inventory, candy slots and pounce.",
+      "review": "Individually reviewed on 4599aed8; all other observed declarations are held, not treated as game-data tests. Reviewed case evidence ledger SHA-256: 0720dcd74b9451c91dfaa0b9c39a38adfe010528812fd90c673d989f46d12416. Additional case dispositions bind exact source blobs, lines and fixture dependencies (evidence SHA-256 908ac4c5ec931d0e88ad2cd32ac5b62a59f01cce3d789a9f8ea4607781a9ab66). Third ledger (sha256 7130d6bc552e48c46c5fcf240bc9bdc083466908450b8100c7d57a770c74751a) identifies local test setup and full/scoped inputs; external-data rows are not Core. Additional case-to-input evidence SHA-256: 094c8180cefc58d27d8694b888a5154265e30ad511f58cacb6da130715228440. Additional case-to-input evidence SHA-256: 7f5e6dddfd6149db02ea456824618b7bafca64c7904e44168a64cf6cdf4a88a4. Additional case-to-input evidence SHA-256: 899045416f9fae2c4146b027cef66006a11262ff6910b4f4c8585fb2a93b3669. Additional case-to-input evidence SHA-256: 571ce6baf91aa98da5e47efc4f5c0b72557325b384223a7f93ac37dfcdc8d182. All 848 declarations covered. Isolated manual benchmark receipt: 80fc3fb19acd5c3049a76f9c7112db561c9431d29e5220ceb1704b8afe1f9101. PB2 through 8d7a356e adds six self-contained cases for Gate B, AHP, releases, inventory, candy slots and pounce. Exact f2fcdbc5955df9e7a5a73e210779df99bd835a86 Windows and native Linux: full roster 863, ignored 20 unchanged, raw listings byte-identical across OS; four new exact asset-independent cases passed 4/4 per OS in strict empty stock-fixture root. No other declarations or ignores changed. Receipts in README; source/fixtures unchanged through f322d454.",
       "manual_benchmark": [
         "systems::benchmark::registry_and_pure_computation_cost"
       ]

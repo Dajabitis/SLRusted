@@ -104,3 +104,22 @@ Their zero-declaration observation is historical, not a persistent discovery exe
 review and re-list on source/target changes before claiming broader inventory coverage.
 Doctests remain outside Core execution. The ordinary catalog re-lists both newly enrolled
 integration targets on each run and fails on any changed declaration or ignored disposition.
+
+### Four additional sl-game native cases
+
+The full `sl-game/lib/sl_game` roster was physically enumerated at
+`f2fcdbc5955df9e7a5a73e210779df99bd835a86` on Windows and native Linux: 863 declarations
+(859 previously reviewed plus four), 20 unchanged ignored, and no other drift. Raw normal
+and ignored list SHA-256 values matched byte-for-byte on the two OSes:
+`d81b095a9192fc757f75a4816f75fa7db80e84650c0cc478c2000f8eb9aec117` and
+`96d08b4e983be104a2d52efd7dbf7eb6443fd8e35d353853d7bfce647f992e3b`.
+The four new exact tests (synthetic door opener, virtual in-geometry determinism, tape
+primary-action block, and static role/team mapping) passed 4/4 per OS with a strict empty
+original-game fixture root, default features and optional local replay/oracle inputs cleared.
+Terminal receipt SHA-256: Windows `e632b49b90c7eae6aef3fbe5c73e5567f39bd2f7861f518075d72066ec10b9fd`;
+Linux `06927aefe9a24f0eb70736674c3becdcf7c04a2594842a5d9a3ff7cba4fbab52`.
+Game sources, Cargo manifest/lock and toolchain were unchanged through `f322d454`.
+Only these four source-reviewed names are added to the existing Core roster (total 1307);
+this scoped execution is not full product Core/FullParity, original-client or physical parity.
+The ordinary Core gate continues to classify the complete unfiltered and ignored roster
+and fails if any further declaration/ignore drift occurs.
