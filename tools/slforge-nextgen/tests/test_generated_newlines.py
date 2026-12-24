@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import subprocess
+import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -96,11 +99,14 @@ class FormattedRustIdentityTests(unittest.TestCase):
 
 
 class RawSourceProvenanceCheckoutTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = HERE.parents[2]
+        manifest = json.loads((cls.root / "slforge/nextgen/contracts/events.v3.json").read_bytes())
+        cls.sources = [manifest["provenance"][key] for key in ("catalog", "eventKind")]
+        cls.paths = [source["vendoredPath"] for source in cls.sources]
+
     def test_explicit_checkout_representation_preserves_declared_raw_hashes(self) -> None:
-        root = HERE.parents[2]
-        manifest = json.loads((root / "slforge/nextgen/contracts/events.v3.json").read_bytes())
-        sources = [manifest["provenance"][key] for key in ("catalog", "eventKind")]
-        paths = [source["vendoredPath"] for source in sources]
         # Git's checkout conversion must produce the exact approved bytes even
         # with Linux-style LF defaults and Windows-style CRLF defaults.
         for autocrlf, eol in (("false", "lf"), ("input", "lf"), ("true", "crlf")):
@@ -108,15 +114,40 @@ class RawSourceProvenanceCheckoutTests(unittest.TestCase):
                 prefix = Path(tmp).as_posix().rstrip("/") + "/"
                 subprocess.run(
                     ["git", "-c", f"core.autocrlf={autocrlf}", "-c", f"core.eol={eol}",
-                     "checkout-index", f"--prefix={prefix}", "--", *paths],
-                    cwd=root, check=True,
+                     "checkout-index", f"--prefix={prefix}", "--", *self.paths],
+                    cwd=self.root, check=True,
                 )
-                for source in sources:
+                for source in self.sources:
                     path = source["vendoredPath"]
                     with self.subTest(autocrlf=autocrlf, eol=eol, path=path):
                         checkout_bytes = (Path(tmp) / path).read_bytes()
                         self.assertEqual(hashlib.sha256(checkout_bytes).hexdigest(), source["sha256"])
-                        self.assertEqual(hashlib.sha256((root / path).read_bytes()).hexdigest(), source["sha256"])
+                        self.assertEqual(hashlib.sha256((self.root / path).read_bytes()).hexdigest(), source["sha256"])
+
+    def test_committed_git_archive_preserves_pinned_snapshot_bytes(self) -> None:
+        # Read only the two selected member byte streams, without extraction.
+        for autocrlf, eol in (("false", "lf"), ("input", "lf"), ("true", "crlf")):
+            for fmt in ("zip", "tar"):
+                raw = subprocess.check_output(
+                    ["git", "-c", f"core.autocrlf={autocrlf}", "-c", f"core.eol={eol}",
+                     "archive", f"--format={fmt}", "HEAD", "--", *self.paths],
+                    cwd=self.root,
+                )
+                if fmt == "zip":
+                    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                        members = {path: archive.read(path) for path in self.paths}
+                else:
+                    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+                        members = {}
+                        for path in self.paths:
+                            member = archive.extractfile(path)
+                            self.assertIsNotNone(member)
+                            with member:
+                                members[path] = member.read()
+                for source in self.sources:
+                    path = source["vendoredPath"]
+                    with self.subTest(autocrlf=autocrlf, eol=eol, fmt=fmt, path=path):
+                        self.assertEqual(hashlib.sha256(members[path]).hexdigest(), source["sha256"])
 
 
 if __name__ == "__main__":

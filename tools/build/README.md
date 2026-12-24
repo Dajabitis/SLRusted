@@ -75,11 +75,12 @@ normal Git checkout, including on an LF-default Linux machine. The validator
 continues to hash the exact working-tree bytes; neither the catalog nor its
 provenance digests are changed.
 
-Build from a normal checkout of the pinned revision. `git archive` emits stored
-LF blobs without the checkout conversion, so an archive of source alone is not
-a qualifying input to the raw provenance check. Source-archive-only builds
-remain unsupported until their provenance-preserving materialization is
-qualified; do not normalize the inputs inside the validator to make them pass.
+Build from a normal checkout of the pinned revision. A selected-file ZIP/TAR
+`git archive` from the committed revision also preserved both approved hashes
+under LF and CRLF defaults in the Git 2.55.0 Windows cross-configuration test.
+This does not qualify every archive producer or a complete archive-only build
+(on either OS). Verify the raw hashes when consuming an archive; do not
+normalize the inputs inside the validator to make them pass.
 
 ## Server configuration
 
