@@ -196,6 +196,10 @@ public sealed class ManagedPackageBatch
         if (origins.Length > PluginDiscoveryPlan.MaxCandidates)
             throw new InvalidDataException("Too many packages for a bounded package inventory.");
 
+        foreach (string archive in Directory.EnumerateFiles(packages).Where(ZipFiles.IsOtherArchive)
+            .Take(PluginDiscoveryPlan.MaxCandidates).Order(StringComparer.Ordinal))
+            scanIssues.Add(new(null, archive, $"{Path.GetExtension(archive)} archives are not supported, pack the plugin as {ZipFiles.Extension}."));
+
         foreach (var (origin, isArchive) in origins)
         {
             string name = isArchive ? Path.GetFileNameWithoutExtension(origin) : Path.GetFileName(origin);

@@ -154,7 +154,8 @@ A sidecar manifest is a `plugin.json` placed next to the entry DLL:
 A package is a directory in `plugins/<port>` or `plugins/global`, or a ZIP archive of one put there
 as it is, such as `plugins/7777/HelloPlugin.zip`. The archive has the files at its top or all in one
 folder, without subfolders. It is read in memory and never unpacked; its configs and data go to the
-directories named after the archive. A plugin that is there both ways is refused as a duplicate.
+directories named after the archive. A plugin that is there both ways is refused as a duplicate,
+and other archives, such as `.rar` and `.7z`, are refused with a hint to use `.zip`.
 
 - `id` is a unique short token; `entryAssembly` is the entry DLL leaf; `entryType` is the full
   CLR type name of a public, concrete, non-generic `Plugin` subclass with a public parameterless

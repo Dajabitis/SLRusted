@@ -35,6 +35,11 @@ internal sealed class DirectoryFiles(string directory) : PackageFiles
 internal sealed class ZipFiles : PackageFiles
 {
     internal const string Extension = ".zip";
+    private static readonly string[] otherArchives = [".rar", ".7z", ".tar", ".gz", ".tgz", ".xz", ".bz2", ".zst"];
+
+    internal static bool IsOtherArchive(string path) =>
+        otherArchives.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
     // What macOS adds to every archive.
     private const string MacFolder = "__MACOSX/";
     private readonly Dictionary<string, ZipArchiveEntry> entries = new(NameComparer);

@@ -2,7 +2,7 @@
 
 ## Plugins from ZIP archives · unpublished, 2026-12-24
 
-- SLForge loads a C# plugin straight from a ZIP archive in `plugins/<port>` or `plugins/global`, also with `slforge reload`.
+- SLForge loads a C# plugin straight from a ZIP archive in `plugins/<port>` or `plugins/global`, also with `slforge reload`. Other archives, such as `.rar` and `.7z`, get a warning that asks for `.zip`.
 
 ## Who joins and leaves · unpublished, 2026-12-24
 
