@@ -1974,6 +1974,12 @@ fn get_dot(camera: &Camera, target: Vec3, radius: f32, height: f32) -> f32 {
     normalized(local)[2]
 }
 
+/// Fixture-free SCP-953 parameters for session tests that do not need extracted game data.
+#[cfg(test)]
+pub(crate) fn test_params() -> Scp953Params {
+    tests::params()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2012,7 +2018,7 @@ mod tests {
         }
     }
 
-    fn params() -> Scp953Params {
+    pub(super) fn params() -> Scp953Params {
         Scp953Params {
             slash: 1,
             fox_hunt: 2,

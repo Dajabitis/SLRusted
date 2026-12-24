@@ -55,6 +55,22 @@ impl Players {
         }
     }
 
+    /// A roster without world objects, for tests that only resolve connection identities.
+    #[cfg(test)]
+    pub(crate) fn test_roster(entries: &[(ConnectionId, u32)]) -> Self {
+        let mut players = Self::new(PlayerFactory::test_stub(), String::new());
+        for (index, &(conn, net_id)) in entries.iter().enumerate() {
+            players.by_connection.insert(
+                conn,
+                PlayerHandle {
+                    net_id,
+                    player_id: index as i32 + 1,
+                },
+            );
+        }
+        players
+    }
+
     pub fn get(&self, conn: ConnectionId) -> Option<PlayerHandle> {
         self.by_connection.get(&conn).copied()
     }
