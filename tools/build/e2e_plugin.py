@@ -7,7 +7,7 @@ Steps (no server build, no repo SDK):
   3. Build the plugin with the DevTools CLI.
   4. Install the built plugin into a *copy* of a clean server install.
   5. Start the server loopback-only, wait for the SLForge startup line, issue
-     `slforge list`, `slforge info <id>` and the template's public `hello`
+     `slforge list`, `slforge info <id>` and the template's public `slforge-sdk-hello`
      command on stdin, unload, explicitly load, reload, and unload again.
   6. Assert each generation is listed, answers, retires, and is replaced by a
      newer generation where applicable; require an empty list before `quit`.
@@ -40,6 +40,8 @@ import tomllib
 import zipfile
 from pathlib import Path
 from typing import Callable
+
+HELLO_COMMAND = "slforge-sdk-hello"
 
 
 def fail(message: str) -> None:
@@ -248,7 +250,7 @@ def verify_operator_cycle(observe: Callable[[str, Callable[[str], bool]], str | 
         results[f"{action}_info"] = info is not None
         if info is None:
             return results
-        reply = observe("hello e2e", lambda text: has_message(text, "Hello, e2e!"))
+        reply = observe(f"{HELLO_COMMAND} e2e", lambda text: has_message(text, "Hello, e2e!"))
         results[f"{action}_hello"] = reply is not None
         if reply is None:
             return results
@@ -478,7 +480,7 @@ def main(argv: list[str] | None = None) -> int:
                         ))
                         results["info"] = info is not None
                     if results["info"]:
-                        reply = observe("hello e2e", lambda text: has_message(text, "Hello, e2e!"))
+                        reply = observe(f"{HELLO_COMMAND} e2e", lambda text: has_message(text, "Hello, e2e!"))
                         results["hello_reply"] = reply is not None
                     if results["hello_reply"]:
                         results["unloaded"], results["empty_roster"] = verify_unload(observe, args.plugin_id)

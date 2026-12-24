@@ -71,7 +71,7 @@ public sealed class ExampleHelloPlugin : Plugin
     {
         Log.Info("Hello from Example Hello!");
 
-        Commands.RegisterPublic("hello", invocation =>
+        Commands.RegisterPublic("slforge-sdk-hello", invocation =>
         {
             string target = invocation.Args.Count == 0
                 ? "world"
@@ -133,11 +133,11 @@ slforge info example.hello
 invoke the command from a surface that can run public plugin commands:
 
 ```text
-hello
-hello operator
+slforge-sdk-hello
+slforge-sdk-hello operator
 ```
 
-The command replies `Hello, world!` or `Hello, operator!`. The server console
+The command replies `Hello, world!` or `Hello, operator!`. It intentionally uses a distinct name because the built-in `hello` command wins. The server console
 does not take a leading `/`; Remote Admin and client console use the bare name.
 Every command surface may invoke a `RegisterPublic` command, so do not treat
 public commands as admin-only. Use `RegisterAdmin`/`RegisterQueuedAdmin` from

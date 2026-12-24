@@ -11,7 +11,7 @@ public sealed class {{ENTRY_TYPE}} : Plugin
         Log.Info("Hello from {{PLUGIN_NAME}}!");
 
         // A simple immediate command: return a string to print it to the sender.
-        Commands.RegisterPublic("hello", invocation =>
+        Commands.RegisterPublic("slforge-sdk-hello", invocation =>
         {
             string target = invocation.Args.Count == 0 ? "world" : string.Join(" ", invocation.Args);
             return $"Hello, {target}!";

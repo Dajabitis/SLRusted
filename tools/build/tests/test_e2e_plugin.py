@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -171,6 +172,7 @@ class CommandEvidenceTests(unittest.TestCase):
     def test_public_reply_must_be_exact_message(self) -> None:
         self.assertTrue(e2e_plugin.has_message(self.timestamp + "Hello, e2e!\n", "Hello, e2e!"))
         self.assertFalse(e2e_plugin.has_message("Command failed: expected Hello, e2e!\n", "Hello, e2e!"))
+        self.assertFalse(e2e_plugin.has_message(self.timestamp + "Hello World!\n", "Hello, e2e!"))
 
     def test_native_command_observes_only_new_complete_lines(self) -> None:
         class ExitedProcess:
@@ -348,8 +350,8 @@ class OperatorCycleTests(unittest.TestCase):
 
     def test_explicit_load_reload_and_final_retirement_are_distinct(self):
         result, sent = self.run_mock(self.valid_outputs())
-        self.assertEqual(sent, ["slforge load e2e.hello", "slforge list", "slforge info e2e.hello", "hello e2e",
-                               "slforge reload e2e.hello", "slforge list", "slforge info e2e.hello", "hello e2e",
+        self.assertEqual(sent, ["slforge load e2e.hello", "slforge list", "slforge info e2e.hello", "slforge-sdk-hello e2e",
+                               "slforge reload e2e.hello", "slforge list", "slforge info e2e.hello", "slforge-sdk-hello e2e",
                                "slforge unload e2e.hello", "slforge list"])
         self.assertEqual((result["loaded_generation"], result["reloaded_generation"]), (2, 3))
         self.assertTrue(all(result.values()))
@@ -380,6 +382,22 @@ class OperatorCycleTests(unittest.TestCase):
                 result, sent = self.run_mock(outputs)
                 self.assertEqual(len(sent), index+1)
                 self.assertFalse(result["final_empty_roster"])
+
+
+class BuiltInCommandCollisionTests(unittest.TestCase):
+    def test_scaffold_command_matches_e2e_and_is_not_builtin_hello(self):
+        repo = Path(__file__).resolve().parents[3]
+        scaffold = (repo / "templates/plugins/hello-world/Plugin.cs").read_text(encoding="utf-8")
+        builtin = (repo / "crates/sl-game/src/admin/commands/shared.rs").read_text(encoding="utf-8")
+        registrations = re.findall(r'Commands\.RegisterPublic\("([^"]+)"', scaffold)
+        builtins = re.findall(r'CommandDef::new\("([^"]+)"', builtin)
+        # Source evidence for the actual collision, not a claim of runtime execution.
+        self.assertIn("hello", builtins)
+        self.assertIn('"Hello World!".to_owned()', builtin)
+        self.assertEqual(registrations, [e2e_plugin.HELLO_COMMAND])
+        self.assertNotIn(e2e_plugin.HELLO_COMMAND, builtins)
+        self.assertEqual(e2e_plugin.HELLO_COMMAND, "slforge-sdk-hello")
+        self.assertIn('return $"Hello, {target}!";', scaffold)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ using SLForge.SDK.Plugin;
 public override void OnEnabled()
 {
     Commands.RegisterAdmin(
-        "hello",
+        "example-admin-hello",
         AdminPermission.Broadcasting,
         ctx => $"Hello, {ctx.Args.Count} argument(s).");
 }
