@@ -1043,9 +1043,12 @@ impl ManagedRuntime {
         }
         if full_routes && !self.sealed_empty_roster {
             let count = self.routes.len() - usize::from(self.command_endpoint.is_some());
-            if count != 82 {
+            // The full legacy set is 82 routes; requesting the additive NextGen
+            // AfterDamage callback adds the 83rd.
+            let expected = if after_damage_requested { 83 } else { 82 };
+            if count != expected {
                 return Err(format!(
-                    "expected 82 Greenfield event routes, registered {count}"
+                    "expected {expected} Greenfield event routes, registered {count}"
                 ));
             }
         }
@@ -1370,10 +1373,10 @@ fn absolute_scope(path: &Path) -> Result<PathBuf, String> {
 /// request still demands the callback, so the negotiation check stays fail-closed.
 fn after_damage_requested(
     full_routes: bool,
-    _nextgen_active: bool,
+    nextgen_active: bool,
     explicit_request: bool,
 ) -> bool {
-    full_routes || explicit_request
+    explicit_request || (full_routes && nextgen_active)
 }
 
 #[cfg(test)]
