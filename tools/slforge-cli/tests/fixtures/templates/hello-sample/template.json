@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "hello-sample",
+  "title": "Hello Sample",
+  "description": "Local CLI test fixture template. Not a shipped SLForge template.",
+  "category": "test",
+  "status": "ready",
+  "prompt": "Create a minimal fixture plugin for CLI tests.",
+  "placeholders": [
+    "{{PLUGIN_ID}}",
+    "{{PLUGIN_NAME}}",
+    "{{ROOT_NAMESPACE}}",
+    "{{ENTRY_TYPE}}",
+    "{{SDK_PROJECT}}"
+  ],
+  "notes": "Fixture only."
+}

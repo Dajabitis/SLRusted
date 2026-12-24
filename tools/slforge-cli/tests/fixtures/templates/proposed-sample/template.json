@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "proposed-sample",
+  "title": "Proposed Sample",
+  "description": "Local CLI test fixture for proposed-template gating. Not a shipped SLForge template.",
+  "category": "test",
+  "status": "proposed",
+  "prompt": "Create a PROPOSED fixture plugin for CLI tests.",
+  "placeholders": [
+    "{{PLUGIN_ID}}",
+    "{{PLUGIN_NAME}}",
+    "{{ROOT_NAMESPACE}}",
+    "{{ENTRY_TYPE}}",
+    "{{SDK_PROJECT}}"
+  ],
+  "notes": "PROPOSED fixture only."
+}

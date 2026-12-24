@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "scheduler",
+  "title": "Scheduler",
+  "description": "Ready plugin with one repeating owner-thread task and one one-shot task managed by the plugin lifetime.",
+  "category": "scheduling",
+  "status": "ready",
+  "prompt": "Create a plugin that uses the SDK scheduler for a repeating status log and a delayed welcome message.",
+  "placeholders": [
+    "{{PLUGIN_ID}}",
+    "{{PLUGIN_NAME}}",
+    "{{ROOT_NAMESPACE}}",
+    "{{ENTRY_TYPE}}",
+    "{{SDK_PROJECT}}"
+  ],
+  "notes": "RunEvery and RunOnce are deferred SDK scheduler helpers. The returned tokens are disposed in OnDisabled and the plugin lifetime also cancels pending work."
+}

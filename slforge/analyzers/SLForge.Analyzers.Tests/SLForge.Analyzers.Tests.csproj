@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Standalone analyzer test project. It is intentionally NOT part of
+    slforge/nextgen/SLForge.NextGen.sln. It references the local SDK project
+    only so fixtures are compiled against the real SLForge.SDK surface; the
+    analyzer itself has no SLForge.SDK dependency.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>SLForge.Analyzers.Tests</RootNamespace>
+    <AssemblyName>SLForge.Analyzers.Tests</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SLForge.Analyzers\SLForge.Analyzers.csproj" />
+    <ProjectReference Include="..\..\SLForge.SDK\SLForge.SDK.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Fixtures are real C# source files read at test time, never compiled into the test assembly. -->
+    <Compile Remove="Fixtures\**\*.cs" />
+    <Content Include="Fixtures\**\*.cs" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

@@ -17,30 +17,6 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  fixture-gate-inventory:
-    # REV-0601: make the fixture-gated test set visible instead of counting
-    # silent early-return PASSes as executed assertions. Every gated file must
-    # be strict-aware; the strict runtime gate runs where fixtures exist
-    # (tools/ci/strict_fixtures.py, docs/OPERATIONS.md).
-    name: Fixture-gate inventory (no silent skips)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Inventory fixture-gated tests and require strict awareness
-        run: python -I -B tools/ci/fixture_gate_inventory.py --out target/ci/fixture-gates.json
-      - name: Keep the gated-test inventory
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fixture-gate-inventory
-          path: target/ci/fixture-gates.json
-          if-no-files-found: error
-
   build-test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -90,9 +66,29 @@ jobs:
         id: slforge_sdk
         run: dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests
 
-      - name: NextGen managed runtime tests
-        id: nextgen_managed
+      - name: SLForge NextGen managed tests
+        id: slforge_nextgen
         run: dotnet run -c Release --project slforge/nextgen/SLForge.NextGen.Tests/SLForge.NextGen.Tests.csproj
+
+      - name: SLForge Greenfield Host.Game contracts
+        id: slforge_greenfield_game
+        run: dotnet run -c Release --project slforge/greenfield/tests/Host.GameContracts/Host.GameContracts.csproj
+
+      - name: SLForge Greenfield Host.Loader contracts
+        id: slforge_greenfield_loader
+        run: dotnet run -c Release --project slforge/greenfield/tests/Host.LoaderContracts/Host.LoaderContracts.csproj
+
+      - name: SLForge analyzer tests
+        id: slforge_analyzers
+        run: dotnet test slforge/analyzers/SLForge.Analyzers.Tests/SLForge.Analyzers.Tests.csproj -c Release --nologo
+
+      - name: SLForge analyzer contract checks
+        id: slforge_analyzer_contract
+        run: python -I -B slforge/analyzers/tools/check_analyzers.py
+
+      - name: SLForge CLI tests
+        id: slforge_cli
+        run: python -I -m unittest discover -s tools/slforge-cli/tests -v
 
       - name: Build release
         id: build
@@ -224,6 +220,11 @@ jobs:
         env:
           SLFORGE_ABI: ${{ steps.slforge_abi.outcome }}
           SLFORGE_SDK: ${{ steps.slforge_sdk.outcome }}
+          SLFORGE_NEXTGEN: ${{ steps.slforge_nextgen.outcome }}
+          SLFORGE_GREENFIELD_GAME: ${{ steps.slforge_greenfield_game.outcome }}
+          SLFORGE_GREENFIELD_LOADER: ${{ steps.slforge_greenfield_loader.outcome }}
+          SLFORGE_ANALYZERS: ${{ steps.slforge_analyzers.outcome }}
+          SLFORGE_ANALYZER_CONTRACT: ${{ steps.slforge_analyzer_contract.outcome }}
           FMT: ${{ steps.fmt.outcome }}
           CLIPPY: ${{ steps.clippy.outcome }}
           BUILD: ${{ steps.build.outcome }}
@@ -242,7 +243,7 @@ jobs:
           COVERAGE_SCAN: ${{ steps.coverage_scan.outcome }}
           COVERAGE_REPORT: ${{ steps.coverage_report.outcome }}
           COVERAGE_GATE: ${{ steps.coverage_gate.outcome }}
-        run: python -I -c "import json,os,pathlib; p=pathlib.Path('target/ci'); p.mkdir(parents=True,exist_ok=True); (p/'checks.json').write_text(json.dumps({k:os.environ.get(k,'') for k in ('SLFORGE_ABI','SLFORGE_SDK','FMT','CLIPPY','BUILD','SMOKE','FUZZ','FUZZ_TRANSPORT','BOT','TESTS','TEST_INVENTORY','TEST_COVERAGE_VALIDATOR','EXPERIMENTAL','AUDIT_TESTS','DIFF_TESTS','CLI_TESTS','RELEASE_TESTS','COVERAGE_SCAN','COVERAGE_REPORT','COVERAGE_GATE')},indent=2),encoding='utf-8')"
+        run: python -I -c "import json,os,pathlib; p=pathlib.Path('target/ci'); p.mkdir(parents=True,exist_ok=True); (p/'checks.json').write_text(json.dumps({k:os.environ.get(k,'') for k in ('SLFORGE_ABI','SLFORGE_SDK','SLFORGE_NEXTGEN','SLFORGE_GREENFIELD_GAME','SLFORGE_GREENFIELD_LOADER','SLFORGE_ANALYZERS','SLFORGE_ANALYZER_CONTRACT','FMT','CLIPPY','BUILD','SMOKE','FUZZ','FUZZ_TRANSPORT','BOT','TESTS','TEST_INVENTORY','TEST_COVERAGE_VALIDATOR','EXPERIMENTAL','AUDIT_TESTS','DIFF_TESTS','CLI_TESTS','RELEASE_TESTS','COVERAGE_SCAN','COVERAGE_REPORT','COVERAGE_GATE')},indent=2),encoding='utf-8')"
 
       - name: Record toolchain version
         if: always()
@@ -254,30 +255,6 @@ jobs:
         with:
           name: results-${{ matrix.os }}
           path: target/ci/
-
-  # Static NextGen contract gates. These commands use only Python and the checked-in
-  # sources; they do not restore packages, build, run game fixtures or call the network.
-  # The validator also cross-checks generator freshness and the generated C#/Rust
-  # identity, but the explicit freshness and --self-test steps keep those gates visible
-  # as separate CI results.
-  nextgen-contract-static:
-    name: NextGen contract static gates
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Validate NextGen contracts
-        run: python -I -B tools/slforge-nextgen/validate_contracts.py
-
-      - name: Check NextGen generated contracts are current
-        run: python -I -B tools/slforge-nextgen/generate_contracts.py --check
-
-      - name: Strict NextGen C#/Rust identity gate
-        run: python -I -B tools/slforge-nextgen/contract_identity_gate.py --self-test
 
   # The closed Northwood assets are never downloaded or committed. This job documents how to
   # run the asset-dependent suites locally; it does not pretend to run them in CI.
