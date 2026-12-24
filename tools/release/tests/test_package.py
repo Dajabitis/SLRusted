@@ -173,7 +173,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(package.source_epoch(), 1_700_000_000)
 
     def make_slforge_payload(self, root, *, commit="head", version="1.0.0",
-                             target="x86_64-pc-windows-msvc"):
+                             target="win-x64"):
         payload = root / "payload"
         host = payload / "host"
         host.mkdir(parents=True)

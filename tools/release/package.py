@@ -258,7 +258,10 @@ def load_slforge_payload(payload: Path, head: str, pkg_version: str,
         raise SystemExit("SLForge payload was built from a different Git revision")
     if metadata.get("product_version") != pkg_version:
         raise SystemExit("SLForge payload product version differs from the server")
-    if metadata.get("target") != target:
+    # The payload is staged per .NET RID (win-x64 / linux-x64), while the
+    # server package is keyed by its Rust target triple. They name the same
+    # platform in different vocabularies; compare against the server's RID.
+    if metadata.get("target") != RIDS[os_name]:
         raise SystemExit("SLForge payload target differs from the server")
     if not isinstance(metadata.get("abi"), dict):
         raise SystemExit("SLForge payload does not record the ABI contract")
