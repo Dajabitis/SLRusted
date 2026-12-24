@@ -27,6 +27,7 @@ fn old_player_transitions_offer_is_refused() {
         embedded_root: None,
     };
     let settings = SlForgeSettings {
+        dotnet_root: None,
         enabled: true,
         mode: Default::default(),
         plugins: scope.plugins.clone(),

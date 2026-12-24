@@ -753,6 +753,7 @@ fn installed_previous_544_thrown_grenade_request_is_attributable() {
         embedded_root: None,
     };
     let settings = SlForgeSettings {
+        dotnet_root: None,
         enabled: true,
         mode: Default::default(),
         plugins: scope.plugins.clone(),

@@ -291,6 +291,7 @@ fn old_voice_observations_offer_is_refused() {
         embedded_root: None,
     };
     let settings = SlForgeSettings {
+        dotnet_root: None,
         enabled: true,
         mode: Default::default(),
         plugins: scope.plugins.clone(),

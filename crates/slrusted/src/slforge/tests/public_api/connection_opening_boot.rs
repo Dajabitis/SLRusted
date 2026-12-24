@@ -42,6 +42,7 @@ fn installed_connection_opening_decides_before_registration() {
         embedded_root: None,
     };
     let settings = SlForgeSettings {
+        dotnet_root: None,
         enabled: true,
         mode: Default::default(),
         plugins: scope.plugins.clone(),

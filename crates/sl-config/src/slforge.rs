@@ -14,6 +14,7 @@ const TEMPLATE: &[u8] = b"# Optional in-process SLForge runtime. Restart after c
     # mode = \"hybrid\" # core-only, rust-only, managed-only, hybrid; enabled=false overrides all\n\
     # host = \"runtime/SLForge.Host.Game.dll\"\n\
     # nethost = \"runtime/nethost.dll\" # use runtime/libnethost.so on Linux\n\
+    # dotnet_root = \"dotnet\" # optional verified private runtime directory\n\
     # plugins = \"plugins/experimental\" # replaces the global and port roots\n\
     # embedded_root = \"D:/private/SLForgeEmbedded\" # separate opt-in managed scope\n";
 
@@ -36,6 +37,7 @@ struct AppSettings {
     mode: Option<Mode>,
     host: Option<PathBuf>,
     nethost: Option<PathBuf>,
+    dotnet_root: Option<PathBuf>,
     plugins: Option<PathBuf>,
     embedded_root: Option<PathBuf>,
 }
@@ -195,6 +197,11 @@ impl Installation {
             && let Some(nethost) = app.nethost
         {
             settings.nethost = root.join(nethost);
+        }
+        if !legacy_keys.contains("slforge.dotnet_root")
+            && let Some(dotnet_root) = app.dotnet_root
+        {
+            settings.dotnet_root = Some(root.join(dotnet_root));
         }
         let scope = |name: &str, plugins: PathBuf| {
             let mut dependencies = vec![root.join("dependencies").join(name)];
@@ -395,14 +402,26 @@ mod tests {
             [&root.join("plugins/global"), &root.join("plugins/7777")]
         );
         assert!(!first.settings.enabled);
+        assert_eq!(first.settings.dotnet_root, None);
         let config = root.join("slforge.toml");
-        let contents = "enabled = true\nhost = 'runtime/host.dll'\n";
+        let contents = "enabled = true\nhost = 'runtime/host.dll'\ndotnet_root = 'dotnet'\n";
         fs::write(&config, contents).unwrap();
         let legacy_keys = HashSet::from(["slforge.plugins".to_string()]);
         let second = Installation::prepare(&app, 7778, &settings, &legacy_keys).unwrap();
         assert_eq!(fs::read_to_string(config).unwrap(), contents);
         assert!(second.settings.enabled);
         assert_eq!(second.settings.host, root.join("runtime/host.dll"));
+        assert_eq!(second.settings.dotnet_root, Some(root.join("dotnet")));
+        let legacy =
+            crate::Config::parse("[slforge]\ndotnet_root='package/dotnet'\n", "private-root")
+                .unwrap()
+                .slforge;
+        let keys = HashSet::from(["slforge.dotnet_root".to_string()]);
+        let locked = Installation::prepare(&app, 7778, &legacy, &keys).unwrap();
+        assert_eq!(
+            locked.settings.dotnet_root,
+            Some(PathBuf::from("package/dotnet"))
+        );
         assert_eq!(second.scopes[0].plugins, settings.plugins);
         assert_eq!(
             second.scopes[0].dependencies,

@@ -654,6 +654,7 @@ fn installed_old_560_local_observations_gate() {
         embedded_root: None,
     };
     let settings = SlForgeSettings {
+        dotnet_root: None,
         enabled: true,
         mode: Default::default(),
 

@@ -31,6 +31,7 @@ fn start_runtime(server: &mut MirrorServer) -> Option<Runtime> {
         embedded_root: None,
     };
     let settings = SlForgeSettings {
+        dotnet_root: None,
         enabled: true,
 
         mode: Default::default(),

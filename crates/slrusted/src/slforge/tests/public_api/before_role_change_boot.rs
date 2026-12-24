@@ -369,6 +369,7 @@ fn installed_old_576_before_role_change_gate() {
         embedded_root: None,
     };
     let settings = SlForgeSettings {
+        dotnet_root: None,
         enabled: true,
         mode: Default::default(),
 

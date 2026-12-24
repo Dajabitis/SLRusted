@@ -110,7 +110,11 @@ pub(in crate::slforge) struct ManagedRuntime {
 }
 
 impl ManagedRuntime {
-    pub(in crate::slforge) fn bind(nethost: &Path, assembly: &Path) -> Result<Self, String> {
+    pub(in crate::slforge) fn bind(
+        nethost: &Path,
+        assembly: &Path,
+        dotnet_root: Option<&Path>,
+    ) -> Result<Self, String> {
         if !nethost.is_absolute()
             || !assembly.is_absolute()
             || assembly.file_name().and_then(|f| f.to_str()) != Some("SLForge.Host.Game.dll")
@@ -126,8 +130,14 @@ impl ManagedRuntime {
             }
         }
         // SAFETY: this is the explicitly configured trusted assembly. No named backend is consulted.
-        let loader =
-            unsafe { slforge_host::hostfxr::load_trusted_component(nethost, assembly, &config) }?;
+        let loader = unsafe {
+            match dotnet_root {
+                Some(root) => slforge_host::hostfxr::load_trusted_component_with_dotnet_root(
+                    nethost, assembly, &config, root,
+                ),
+                None => slforge_host::hostfxr::load_trusted_component(nethost, assembly, &config),
+            }
+        }?;
         let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
         let start = loader
             .get_function_with_unmanaged_callers_only::<Start>(name, pdcstr!("StartGameHostV2"))

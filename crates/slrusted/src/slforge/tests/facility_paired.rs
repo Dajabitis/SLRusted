@@ -36,6 +36,7 @@ fn real_stock_elevator_and_locker_managed_pair() {
         embedded_root: None,
     };
     let settings = SlForgeSettings {
+        dotnet_root: None,
         enabled: true,
         mode: Default::default(),
         host: path("SLFORGE_GAMEPLAY_HOST").canonicalize().unwrap(),
