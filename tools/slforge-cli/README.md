@@ -308,9 +308,26 @@ Coverage:
   unavailability (`3`), usage errors (`2`), manifest-only and full validation,
   pack→validate round trip, non-PE DLL acceptance.
 
-Current result: **60 tests, 2 skipped** (the two symlink tests skip on Windows
-when the host cannot create symlinks without elevation), all others passing;
-the hardlink test passes on Windows.
+### Windows full developer-tool acceptance
+
+The complete CLI test suite requires both file and directory symbolic links to
+be creatable by the ordinary, non-elevated Python test process. On supported
+Windows versions, the standard **Developer Mode** setting permits this without
+running the tests as Administrator. Enable it on the development/test PC via
+Windows Settings (search for Developer Mode); see the official
+[Microsoft instructions](https://learn.microsoft.com/en-us/windows/advanced-settings/developer-mode)
+and [Python `os.symlink` documentation](https://docs.python.org/3/library/os.html#os.symlink).
+Developer Mode is a prerequisite for this full Windows test environment, not
+for running the production SLRusted server. Device Portal, Device Discovery,
+SSH/remote deployment, elevated test execution and security-policy bypasses
+are not needed for this suite.
+
+If symbolic-link creation reports `WinError 1314` (missing privilege), the
+file-link and directory-link cases are **BLOCKED** on that host. Record their
+explicit skip reasons and the actual executed count; a skipped case does not
+count as PASS. Do not waive these checks or substitute a different link type.
+Complete acceptance requires both cases to actually pass, with no skipped
+tests in the CLI suite. Other tests may still be run and reported separately.
 Test fixtures live in `tests/fixtures/templates/` and are not shipped product
 templates. Most tests use synthetic directories and fixture templates; the
 `info` smoke test reads the shipped catalog, and the analyzer-opt-in tests read
