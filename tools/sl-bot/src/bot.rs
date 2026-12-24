@@ -1139,6 +1139,18 @@ impl Bot {
         Ok(())
     }
 
+    /// Types a line into the player's own console, such as `.help`. Needs an encrypted channel, see
+    /// [`Self::password_login`].
+    pub fn game_console(&mut self, line: &str) -> Result<(), String> {
+        let (level, data) = self
+            .channel
+            .pack(sl_auth::channel::Channel::GameConsole, line.as_bytes())
+            .map_err(|e| e.to_string())?;
+        let payload = sl_auth::channel::encode_outside(level, &data);
+        self.send_message(message_id(sl_game::auth::ENCRYPTED_MESSAGE), &payload);
+        Ok(())
+    }
+
     /// `SpectatedNetIdSyncMessage`: selects a spectating target.
     pub fn spectate(&mut self, target_net_id: u32) {
         let mut w = NetworkWriter::new();

@@ -1,0 +1,76 @@
+extern alias sdk;
+using System.Reflection;
+using CommandSystem;
+using LabApi.Features.Wrappers;
+using RemoteAdmin;
+using SdkCommands = sdk::CommandSystem;
+using SdkPlugin = sdk::SLForge.SDK.Plugin;
+
+namespace SLForge.LabApi;
+
+/// <summary>A LabAPI plugin's command as one of SLForge's.</summary>
+internal sealed class LabCommand(ICommand command) : SdkCommands.ICommand, SdkCommands.IUsageProvider
+{
+    private static readonly Dictionary<Type, Type> Places = new()
+    {
+        [typeof(RemoteAdminCommandHandler)] = typeof(SdkCommands.RemoteAdminCommandHandler),
+        [typeof(ClientCommandHandler)] = typeof(SdkCommands.ClientCommandHandler),
+        [typeof(GameConsoleCommandHandler)] = typeof(SdkCommands.GameConsoleCommandHandler),
+    };
+
+    public string Command => command.Command;
+    public string[] Aliases => command.Aliases ?? [];
+    public string Description => command.Description ?? string.Empty;
+    public string[] Usage => (command as IUsageProvider)?.Usage ?? [];
+
+    public bool Execute(ArraySegment<string> arguments, SdkCommands.ICommandSender sender, out string response)
+    {
+        ICommandSender from = sender is SdkPlugin.PluginCommandContext context && context.TryGetPlayer(out var player)
+            ? new PlayerCommandSender(Player.Of(player).ReferenceHub, context.Permissions)
+            : new ServerConsoleSender();
+        // Someone whose player is gone must not count as the console, which may do everything.
+        if (from is ServerConsoleSender && sender is not SdkPlugin.PluginCommandContext { ConnectionId: null })
+        {
+            response = "You are no longer on the server.";
+            return false;
+        }
+        bool done = command.Execute(arguments, from, out response);
+        response ??= string.Empty;
+        return done;
+    }
+
+    /// <summary>Registers the <c>[CommandHandler]</c> classes among the types.</summary>
+    public static List<IDisposable> Register(SdkPlugin.IPluginCommands commands, IEnumerable<Type> types, Action<string> problem)
+    {
+        var found = new Dictionary<Type, (ICommand Command, Type[] Handlers)>();
+        foreach (Type type in types)
+        {
+            Type[] handlers = [.. type.GetCustomAttributesData()
+                .Where(attribute => attribute.AttributeType == typeof(CommandHandlerAttribute))
+                .Select(attribute => (Type)attribute.ConstructorArguments[0].Value!)];
+            if (handlers.Length == 0 || type.IsAbstract || !typeof(ICommand).IsAssignableFrom(type))
+                continue;
+            try { found.Add(type, ((ICommand)Activator.CreateInstance(type, nonPublic: true)!, handlers)); }
+            catch (Exception e) { problem($"Command {type.Name} could not be created: {PluginLoader.Explain(e)}"); }
+        }
+
+        List<IDisposable> registered = [];
+        foreach (var (type, (command, handlers)) in found)
+        {
+            try
+            {
+                foreach (Type handler in handlers.Where(handler => !Places.ContainsKey(handler)))
+                {
+                    if (!found.TryGetValue(handler, out var parent) || parent.Command is not ParentCommand group || handler == type)
+                        throw new InvalidOperationException($"{handler.Name} is not a known command handler");
+                    group.RegisterCommand(command);
+                }
+                Type[] places = [.. handlers.Where(Places.ContainsKey).Select(handler => Places[handler])];
+                if (places.Length > 0)
+                    registered.Add(commands.Register(new LabCommand(command), places));
+            }
+            catch (Exception e) { problem($"Command {type.Name} could not be registered: {PluginLoader.Explain(e)}"); }
+        }
+        return registered;
+    }
+}

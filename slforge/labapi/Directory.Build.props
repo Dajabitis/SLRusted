@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Version>2.0.0</Version>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- YamlDotNet 11.0.1 can be made to use up memory by a crafted file. LabAPI plugins are built
+         against exactly this version, and it only reads the server owner's own configuration. -->
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-r5w3-c3gf-w53h" />
+  </ItemGroup>
+</Project>

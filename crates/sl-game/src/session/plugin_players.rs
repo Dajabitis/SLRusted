@@ -1,5 +1,6 @@
 //! Player actions that only plugins use: a grenade explosion on a player, a kill with its own
-//! death text, a role that only the others are told, and hiding a player completely.
+//! death text, a role that only the others are told, hiding a player completely, lines in a
+//! player's own console and texts on a player's screen.
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,6 +11,7 @@ use sl_net::{ConnectionId, MirrorServer};
 
 use super::Session;
 use crate::damage::{DamageHandler, Outcome, explosion_type};
+use crate::displaykit::{Length, ObserverStatus, StyleEnum, StyleLength, StyleTranslate};
 use crate::players::Players;
 use crate::roles::{PlayerRole, role};
 
@@ -18,6 +20,32 @@ use crate::roles::{PlayerRole, role};
 pub(super) struct PluginPlayers {
     fake_roles: HashMap<ConnectionId, i8>,
     ghosts: HashSet<ConnectionId>,
+    /// `(player, text, color)` for the players' own consoles.
+    console: Vec<(ConnectionId, String, String)>,
+    /// Texts on screens, by canvas.
+    texts: HashMap<i32, ScreenText>,
+}
+
+struct ScreenText {
+    conn: ConnectionId,
+    element: i32,
+    changed: bool,
+}
+
+/// Where a plugin's text stands on the screen. `None` leaves the client's default.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextPlace {
+    pub top: Option<Length>,
+    pub right: Option<Length>,
+    pub bottom: Option<Length>,
+    pub left: Option<Length>,
+    /// Moves the text by a part of its own size.
+    pub translate: Option<(Length, Length)>,
+    pub font_size: Option<Length>,
+    /// `UnityEngine.TextAnchor`.
+    pub align: Option<i32>,
+    /// `DisplayKit.Enums.FontType`.
+    pub font: u8,
 }
 
 impl Session {
@@ -185,6 +213,129 @@ impl Session {
         }
     }
 
+    /// `GameConsoleTransmission.SendToClient`, sent by the caller of [`Self::take_plugin_console`].
+    pub fn plugin_console(&mut self, conn: ConnectionId, text: String, color: String) {
+        self.plugin_players.console.push((conn, text, color));
+    }
+
+    pub fn take_plugin_console(&mut self) -> Vec<(ConnectionId, String, String)> {
+        std::mem::take(&mut self.plugin_players.console)
+    }
+
+    /// The net id of the player that a spectator watches.
+    pub fn spectated_net_id(&self, conn: ConnectionId) -> Option<u32> {
+        self.spectating
+            .target_of(conn)
+            .filter(|target| *target != 0)
+    }
+
+    /// Puts a text on one player's screen, on a canvas of its own whose id is returned.
+    pub fn plugin_show_text(
+        &mut self,
+        conn: ConnectionId,
+        text: &str,
+        place: &TextPlace,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<i32> {
+        // `Position.Absolute`.
+        let absolute = StyleEnum::value(1);
+        let percent = |value| StyleLength::value(Length { value, unit: 1 });
+        let canvas = self.display_canvas_create();
+        let root = self.display_canvas_element_mut(canvas, canvas)?;
+        root.set_position_position(absolute);
+        root.set_position_top(percent(0.0));
+        root.set_position_left(percent(0.0));
+        root.set_size_width(percent(100.0));
+        root.set_size_height(percent(100.0));
+        let element = self.display_canvas_add_text(server, now, canvas, canvas, text)?;
+        let label = self.display_canvas_element_mut(canvas, element)?;
+        label.set_position_position(absolute);
+        if let Some(top) = place.top {
+            label.set_position_top(StyleLength::value(top));
+        }
+        if let Some(right) = place.right {
+            label.set_position_right(StyleLength::value(right));
+        }
+        if let Some(bottom) = place.bottom {
+            label.set_position_bottom(StyleLength::value(bottom));
+        }
+        if let Some(left) = place.left {
+            label.set_position_left(StyleLength::value(left));
+        }
+        if let Some((x, y)) = place.translate {
+            label.set_transform_translate(StyleTranslate::value(x, y, 0.0));
+        }
+        if let Some(size) = place.font_size {
+            label.set_text_font_size(StyleLength::value(size));
+        }
+        if let Some(align) = place.align {
+            label.set_text_align(StyleEnum::value(align));
+        }
+        label.set_text_font(place.font);
+        self.display_canvas_spawn_to(server, now, canvas, conn);
+        let text = ScreenText {
+            conn,
+            element,
+            changed: false,
+        };
+        self.plugin_players.texts.insert(canvas, text);
+        Some(canvas)
+    }
+
+    /// Changes a text of [`Self::plugin_show_text`]. False when it is not that player's.
+    pub fn plugin_change_text(&mut self, conn: ConnectionId, canvas: i32, text: &str) -> bool {
+        let Some(shown) = self.plugin_players.texts.get_mut(&canvas) else {
+            return false;
+        };
+        if shown.conn != conn {
+            return false;
+        }
+        shown.changed = true;
+        let element = shown.element;
+        let Some(label) = self.display_canvas_element_mut(canvas, element) else {
+            return false;
+        };
+        label.set_content(Some(text.to_owned()));
+        true
+    }
+
+    pub fn plugin_hide_text(
+        &mut self,
+        conn: ConnectionId,
+        canvas: i32,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let texts = &mut self.plugin_players.texts;
+        if texts.get(&canvas).is_none_or(|text| text.conn != conn) {
+            return false;
+        }
+        texts.remove(&canvas);
+        self.display_canvas_destroy(server, now, canvas);
+        true
+    }
+
+    /// Sends the changed texts. A client that is still building its canvas gets them afterwards.
+    pub(super) fn update_plugin_texts(&mut self, server: &mut MirrorServer, now: f64) {
+        let ready: Vec<i32> = self
+            .plugin_players
+            .texts
+            .iter()
+            .filter(|(canvas, text)| {
+                let status = self.display_canvases.observer_status(**canvas, text.conn);
+                text.changed && status == Some(ObserverStatus::Constructed)
+            })
+            .map(|(canvas, _)| *canvas)
+            .collect();
+        for canvas in ready {
+            self.display_canvas_flush(server, now, canvas);
+            if let Some(text) = self.plugin_players.texts.get_mut(&canvas) {
+                text.changed = false;
+            }
+        }
+    }
+
     pub(super) fn end_plugin_appearance(
         &mut self,
         conn: ConnectionId,
@@ -201,5 +352,18 @@ impl Session {
     pub(super) fn forget_plugin_appearance(&mut self, conn: ConnectionId) {
         self.plugin_players.fake_roles.remove(&conn);
         self.plugin_players.ghosts.remove(&conn);
+        self.plugin_players.console.retain(|line| line.0 != conn);
+        let left: Vec<i32> = self
+            .plugin_players
+            .texts
+            .iter()
+            .filter(|(_, text)| text.conn == conn)
+            .map(|(canvas, _)| *canvas)
+            .collect();
+        for canvas in left {
+            self.plugin_players.texts.remove(&canvas);
+            // Nobody else sees it, so there is nobody to tell.
+            self.display_canvases.destroy(canvas);
+        }
     }
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## First LabAPI plugins · unpublished, 2026-12-24
+
+- A SLForge plugin in `slforge/labapi` loads LabAPI plugins from `LabAPI/plugins`. Simple ones run; the console names what the others still lack. Harmony patches do not work yet.
+- SLForge plugins can write to a player's console, show texts on a player's screen, see whom a player spectates and register a command object themselves.
+- A plugin that sets a player's fog no longer drops the player's map editor selection and tool gun.
+
 ## Scanner for LabAPI plugins · unpublished, 2026-12-24
 
 - `slforge/labapi` has a tool that reads LabAPI plugins without running them and lists what they need from the game: members, events, patches and commands. It is the first step towards loading such plugins, which does not work yet.

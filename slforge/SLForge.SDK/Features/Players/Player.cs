@@ -198,6 +198,26 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     /// no damage and does not set off Tesla gates. Ends with the next role change.</summary>
     public bool TrySetGhost(bool on) => SlForgeGame.PlayerSetGhost(Handle, on);
     public bool IsGhost => SlForgeGame.TryPlayerGhost(Handle, out var ghost) && ghost;
+    /// <summary>A line in the player's own console, in a color such as "green" or "yellow".</summary>
+    public bool TrySendConsoleMessage(string text, string color = "green") =>
+        SlForgeGame.PlayerConsole(Handle, text, color);
+    /// <summary>The player this one watches as a spectator.</summary>
+    public bool TryGetSpectated(out Player target)
+    {
+        target = default;
+        return TryGetSpectatedNetId(out var netId) && Players.TryGetByNetId(netId, out target);
+    }
+    /// <summary>As <see cref="TryGetSpectated"/>, without looking the target up.</summary>
+    public bool TryGetSpectatedNetId(out uint netId) =>
+        SlForgeGame.TryPlayerSpectated(Handle, out netId) && netId != 0;
+    /// <summary>Puts a text on this player's screen until it is hidden. Players see it only with
+    /// "Custom DisplayKit Elements" turned on in the game's interface settings.</summary>
+    public bool TryShowText(string text, ScreenPlace place, out ScreenText shown)
+    {
+        bool ok = SlForgeGame.PlayerShowText(Handle, text, place.ToWire(), out int id);
+        shown = ok ? new ScreenText(Handle, id) : default;
+        return ok;
+    }
     public Inventory Inventory => new(this);
 
     /// <summary>Reads state and inventory during this owner command; false for an unavailable or inconsistent player.</summary>

@@ -3,8 +3,8 @@
 > **Evidence.** The SLForge target is IMPLEMENTED and source-read (see
 > [Events](Events.md), [Commands](Commands.md),
 > [Plugin Lifecycle](Plugin-Lifecycle.md)). LabAPI names are orientation only —
-> the framework has its own versions and wrappers. **No LabAPI compatibility
-> layer, adapter or converter is shipped.** This migration has not been run
+> the framework has its own versions and wrappers. **The bridge in
+> `slforge/labapi` runs only simple LabAPI plugins as they are.** This migration has not been run
 > end-to-end by the DX work.
 
 LabAPI plugins typically lean on static event handlers, framework wrappers and

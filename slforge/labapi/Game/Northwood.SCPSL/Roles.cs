@@ -1,0 +1,63 @@
+using UnityEngine;
+
+namespace PlayerRoles;
+
+public enum RoleTypeId : sbyte
+{
+    None = -1, Scp173, ClassD, Spectator, Scp106, NtfSpecialist, Scp049, Scientist, Scp079, ChaosConscript, Scp096,
+    Scp0492, NtfSergeant, NtfCaptain, NtfPrivate, Tutorial, FacilityGuard, Scp939, CustomRole, ChaosRifleman,
+    ChaosMarauder, ChaosRepressor, Overwatch, Filmmaker, Scp3114, Destroyed, Flamingo, AlphaFlamingo, ZombieFlamingo,
+    NtfFlamingo, ChaosFlamingo, Scp953, DrivableChaosCar,
+}
+
+public enum Team : byte
+{
+    SCPs, FoundationForces, ChaosInsurgency, Scientists, ClassD, Dead, OtherAlive, Flamingos,
+}
+
+public enum RoleChangeReason : byte
+{
+    None, RoundStart, LateJoin, Respawn, Died, Escaped, Revived, RemoteAdmin, Destroyed, RespawnMiniwave, ItemUsage, Resurrected,
+}
+
+[Flags]
+public enum RoleSpawnFlags
+{
+    None = 0,
+    AssignInventory = 1,
+    UseSpawnpoint = 2,
+    ShowIntroScreen = 4,
+    All = -1,
+}
+
+/// <summary>What a player plays. It only names the role; it has none of the game's modules.</summary>
+public class PlayerRoleBase : MonoBehaviour
+{
+    internal PlayerRoleBase(RoleTypeId role) => RoleTypeId = role;
+
+    public virtual RoleTypeId RoleTypeId { get; }
+    public virtual Team Team => RoleTypeId.GetTeam();
+}
+
+public static class PlayerRolesUtils
+{
+    /// <summary>As <c>sl_game::roles::team_of</c>.</summary>
+    public static Team GetTeam(this RoleTypeId role) => role switch
+    {
+        RoleTypeId.ClassD => Team.ClassD,
+        RoleTypeId.Scientist => Team.Scientists,
+        RoleTypeId.FacilityGuard or RoleTypeId.NtfSpecialist or RoleTypeId.NtfSergeant or RoleTypeId.NtfCaptain
+            or RoleTypeId.NtfPrivate or RoleTypeId.NtfFlamingo => Team.FoundationForces,
+        RoleTypeId.ChaosConscript or RoleTypeId.ChaosRifleman or RoleTypeId.ChaosMarauder
+            or RoleTypeId.ChaosRepressor or RoleTypeId.ChaosFlamingo => Team.ChaosInsurgency,
+        RoleTypeId.Scp173 or RoleTypeId.Scp106 or RoleTypeId.Scp049 or RoleTypeId.Scp0492 or RoleTypeId.Scp096
+            or RoleTypeId.Scp079 or RoleTypeId.Scp939 or RoleTypeId.Scp3114 or RoleTypeId.Scp953
+            or RoleTypeId.ZombieFlamingo => Team.SCPs,
+        RoleTypeId.Flamingo or RoleTypeId.AlphaFlamingo => Team.Flamingos,
+        RoleTypeId.Tutorial or RoleTypeId.CustomRole => Team.OtherAlive,
+        _ => Team.Dead,
+    };
+
+    public static bool IsAlive(this RoleTypeId role) => role.GetTeam() != Team.Dead;
+    public static bool IsHuman(this RoleTypeId role) => role.GetTeam() is not (Team.Dead or Team.SCPs or Team.Flamingos);
+}

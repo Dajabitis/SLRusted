@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <InternalsVisibleTo Include="SLForge.LabApi" />
+    <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" Aliases="sdk" Private="false" />
+    <ProjectReference Include="../Game/Northwood.SCPSL/Northwood.SCPSL.csproj" />
+  </ItemGroup>
+</Project>

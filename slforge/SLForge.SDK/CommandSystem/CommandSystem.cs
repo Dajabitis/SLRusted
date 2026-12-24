@@ -191,10 +191,16 @@ internal static class CommandLoader
                 else
                     throw new ArgumentException($"[CommandHandler] {type.Name}: {handler.Name} is not a command handler or a ParentCommand with its own [CommandHandler]");
             if (handlers.Any(IsRoot))
-                loaded.Add(new(instances[type], handlers.Contains(typeof(RemoteAdminCommandHandler)),
-                    handlers.Contains(typeof(ClientCommandHandler)), handlers.Contains(typeof(GameConsoleCommandHandler))));
+                loaded.Add(Place(instances[type], handlers));
         }
         return loaded;
+    }
+
+    internal static Loaded Place(ICommand command, Type[] handlers)
+    {
+        if (!handlers.Any(IsRoot)) throw new ArgumentException($"Command '{command.Command}' has no command handler");
+        return new(command, handlers.Contains(typeof(RemoteAdminCommandHandler)),
+            handlers.Contains(typeof(ClientCommandHandler)), handlers.Contains(typeof(GameConsoleCommandHandler)));
     }
 
     static bool IsRoot(Type type) => type == typeof(RemoteAdminCommandHandler) ||

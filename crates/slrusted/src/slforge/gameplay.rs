@@ -1,7 +1,9 @@
 //! Additional typed game operations. All pointers are borrowed exclusively during an
 //! owner-command call; never retain them across dispatch, ticks or round replacement.
 use super::{GameApiContext, copy_player_buffer, resolve_player_v1, with_player_api};
+use sl_game::displaykit::Length;
 use sl_game::respawn::Wave;
+use sl_game::session::plugin_players::TextPlace;
 use sl_net::server::RELIABLE;
 use slforge_host::game::{
     CenterOfMassV1, CombatStatsV1, FirearmStateV1, GameplayApiV1, Handle, HitboxStateV1,
@@ -1201,6 +1203,145 @@ unsafe extern "C" fn player_ghost(ctx: *mut (), handle: Handle, out: *mut i32) -
     })
 }
 
+unsafe extern "C" fn player_console(
+    ctx: *mut (),
+    handle: Handle,
+    text: *const u8,
+    text_len: i32,
+    color: *const u8,
+    color_len: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let (Some(text), Some(color)) = (
+            broadcast_text(text, text_len),
+            broadcast_text(color, color_len),
+        ) else {
+            return 3;
+        };
+        // The color ends at the first `#` of the message.
+        if color.contains('#') {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        (&mut *api.session).plugin_console(conn, text, color);
+        0
+    })
+}
+
+/// The watched player's net id, 0 for nobody.
+unsafe extern "C" fn player_spectated(ctx: *mut (), handle: Handle, out: *mut u32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        out.write((&*api.session).spectated_net_id(conn).unwrap_or(0));
+        0
+    })
+}
+
+/// `top, right, bottom, left, translate x, translate y, font size` as value and
+/// `UnityEngine.UIElements.LengthUnit`, then `TextAnchor` and `FontType`. NaN is unset.
+const TEXT_PLACE_VALUES: usize = 16;
+
+fn text_place(values: &[f32; TEXT_PLACE_VALUES]) -> Option<TextPlace> {
+    let mut lengths = [None; 7];
+    for (length, pair) in lengths.iter_mut().zip(values.chunks_exact(2)) {
+        if pair[0].is_nan() {
+            continue;
+        }
+        if !pair[0].is_finite() || !matches!(pair[1], 0.0 | 1.0) {
+            return None;
+        }
+        *length = Some(Length {
+            value: pair[0],
+            unit: pair[1] as u8,
+        });
+    }
+    let whole = |value: f32, count: i32| {
+        (value.fract() == 0.0 && (0.0..count as f32).contains(&value)).then_some(value as i32)
+    };
+    // `TextAnchor` has 9 values and `FontType` 22.
+    let align = match values[14] {
+        value if value.is_nan() => None,
+        value => Some(whole(value, 9)?),
+    };
+    let [top, right, bottom, left, x, y, font_size] = lengths;
+    Some(TextPlace {
+        top,
+        right,
+        bottom,
+        left,
+        translate: x.zip(y),
+        font_size,
+        align,
+        font: whole(values[15], 22)? as u8,
+    })
+}
+
+unsafe extern "C" fn player_show_text(
+    ctx: *mut (),
+    handle: Handle,
+    text: *const u8,
+    text_len: i32,
+    place: *const f32,
+    place_len: i32,
+    out: *mut i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if place.is_null() || out.is_null() || place_len != TEXT_PLACE_VALUES as i32 {
+            return 3;
+        }
+        let (Some(text), Some(place)) = (
+            broadcast_text(text, text_len),
+            text_place(&place.cast::<[f32; TEXT_PLACE_VALUES]>().read_unaligned()),
+        ) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let session = &mut *api.session;
+        let Some(id) = session.plugin_show_text(conn, &text, &place, &mut *api.server, api.now)
+        else {
+            return 2;
+        };
+        out.write(id);
+        0
+    })
+}
+
+unsafe extern "C" fn player_change_text(
+    ctx: *mut (),
+    handle: Handle,
+    id: i32,
+    text: *const u8,
+    text_len: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(text) = broadcast_text(text, text_len) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_change_text(conn, id, &text))
+    })
+}
+
+unsafe extern "C" fn player_hide_text(ctx: *mut (), handle: Handle, id: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_hide_text(conn, id, &mut *api.server, api.now))
+    })
+}
+
 unsafe extern "C" fn player_mute_flags(ctx: *mut (), handle: Handle, out: *mut i32) -> i32 {
     with_player_api(ctx, false, |api| unsafe {
         if out.is_null() {
@@ -1957,6 +2098,11 @@ pub(super) fn table() -> GameplayApiV1 {
         player_set_fake_role,
         player_set_ghost,
         player_ghost,
+        player_console,
+        player_spectated,
+        player_show_text,
+        player_change_text,
+        player_hide_text,
     }
 }
 

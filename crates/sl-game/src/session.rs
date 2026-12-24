@@ -297,7 +297,7 @@ mod movement;
 mod objectives;
 mod outlines;
 mod pit_death;
-mod plugin_players;
+pub mod plugin_players;
 mod pocket_dimension;
 mod scp021_j;
 mod scp049;

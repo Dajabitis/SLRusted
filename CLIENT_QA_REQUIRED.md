@@ -37,6 +37,13 @@
 12. Large schematic: frame rate against the previous build. Then move it with `mp position add` and
    `mp position grab`: it glides, ends exactly where it should, and players who join meanwhile agree.
 
+## LabAPI plugins · pending (24 December 2026)
+
+1. `SpectatorList`, with custom DisplayKit elements allowed in the client: a watched player sees the
+   list in the right place, and it goes when nobody watches.
+2. `ScpSwap`: `.scpswap list`, a swap by request between two SCPs, and one to an SCP nobody plays.
+3. `slforge reload slforge.labapi` during a round: texts and commands come back once, not twice.
+
 ## Player actions of plugins · pending (23 December 2026)
 
 With two players: a fake role shows the other player that model with working movement and goes back on

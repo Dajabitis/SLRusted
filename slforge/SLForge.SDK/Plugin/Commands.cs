@@ -117,6 +117,12 @@ public interface IPluginCommands
     /// <summary>Registers a command plus aliases under the same rules as <see cref="Register(string, Func{PluginCommandContext, string}, string)"/>.</summary>
     IDisposable Register(string name, IEnumerable<string> aliases, Func<PluginCommandContext, string?> handler, string? permission = null);
 
+    /// <summary>Registers a command object, as the <see cref="CommandSystem.CommandHandlerAttribute"/> does
+    /// for a class.</summary>
+    /// <param name="handlers">Where it is available: <see cref="CommandSystem.RemoteAdminCommandHandler"/>,
+    /// <see cref="CommandSystem.ClientCommandHandler"/> or <see cref="CommandSystem.GameConsoleCommandHandler"/>.</param>
+    IDisposable Register(CommandSystem.ICommand command, params Type[] handlers);
+
     /// <summary>
     /// Registers a command whose handler runs on the plugin's owner queue. Dispatch
     /// returns "Queued." without running the handler inline; a stopped generation or full
@@ -187,13 +193,21 @@ internal sealed class PluginCommandRegistry : IPluginCommands
     /// <summary>Registers the <see cref="CommandSystem.CommandHandlerAttribute"/> classes among these types.</summary>
     internal void RegisterHandlers(IEnumerable<Type> types)
     {
-        foreach (var loaded in CommandSystem.CommandLoader.Load(types))
-            RegisterCore(loaded.Command.Command, loaded.Command.Aliases ?? [], context =>
-            {
-                context.Failed = !loaded.Command.Execute(context.Args.ToArray(), context, out var response);
-                return response;
-            }, null, builtInOnly: false, loaded.Accepts, loaded.Command);
+        foreach (var loaded in CommandSystem.CommandLoader.Load(types)) Register(loaded);
     }
+
+    public IDisposable Register(CommandSystem.ICommand command, params Type[] handlers)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        return Register(CommandSystem.CommandLoader.Place(command, handlers));
+    }
+
+    IDisposable Register(CommandSystem.CommandLoader.Loaded loaded) =>
+        RegisterCore(loaded.Command.Command, loaded.Command.Aliases ?? [], context =>
+        {
+            context.Failed = !loaded.Command.Execute(context.Args.ToArray(), context, out var response);
+            return response;
+        }, null, builtInOnly: false, loaded.Accepts, loaded.Command);
 
     Func<PluginCommandContext, string?> QueueHandler(Action<PluginCommandContext> handler)
     {

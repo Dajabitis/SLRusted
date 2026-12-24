@@ -85,6 +85,8 @@ internal static unsafe partial class Program
             CustomEffectSetState = &GEffectState, CustomEffectUpdateParams = &GEffectUpdate, CustomEffectList = &GEffectList,
             PlayerExplode = &GSimple, PlayerKillReason = &GKillReason, PlayerSetFakeRole = &GFakeRole,
             PlayerSetGhost = &GGhostSet, PlayerGhost = &GGhostRead,
+            PlayerConsole = &GConsole, PlayerSpectated = &GSpectated, PlayerShowText = &GShowText,
+            PlayerChangeText = &GChangeText, PlayerHideText = &GHideText,
         };
 
     static void CheckGameplayApi()
@@ -307,6 +309,16 @@ internal static unsafe partial class Program
     static int GGhostSet(IntPtr c, EntityHandle h, int on) { ghost = on; return GPlayer(h); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GGhostRead(IntPtr c, EntityHandle h, int* value) { *value = ghost; return GPlayer(h); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GConsole(IntPtr c, EntityHandle h, byte* p, int len, byte* color, int colorLen) => GPlayer(h);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSpectated(IntPtr c, EntityHandle h, uint* netId) { *netId = 0; return GPlayer(h); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GShowText(IntPtr c, EntityHandle h, byte* p, int len, float* place, int count, int* id) { *id = 7; return count == 16 ? GPlayer(h) : 3; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GChangeText(IntPtr c, EntityHandle h, int id, byte* p, int len) => id == 7 ? GPlayer(h) : 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GHideText(IntPtr c, EntityHandle h, int id) => id == 7 ? GPlayer(h) : 2;
     static bool GName(byte* p, int len)
     {
         var name = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len));

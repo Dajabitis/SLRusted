@@ -1,0 +1,100 @@
+using System.Diagnostics;
+
+namespace UnityEngine;
+
+public struct Vector2(float x, float y) : IEquatable<Vector2>
+{
+    public float x = x, y = y;
+    public readonly bool Equals(Vector2 other) => x == other.x && y == other.y;
+    public override readonly bool Equals(object? other) => other is Vector2 value && Equals(value);
+    public override readonly int GetHashCode() => HashCode.Combine(x, y);
+}
+
+public struct Vector3(float x, float y, float z) : IEquatable<Vector3>
+{
+    public float x = x, y = y, z = z;
+
+    public Vector3(float x, float y) : this(x, y, 0) { }
+
+    public static Vector3 zero => default;
+    public static Vector3 one => new(1, 1, 1);
+    public static Vector3 up => new(0, 1, 0);
+    public static Vector3 down => new(0, -1, 0);
+    public static Vector3 forward => new(0, 0, 1);
+    public static Vector3 right => new(1, 0, 0);
+
+    public readonly float sqrMagnitude => x * x + y * y + z * z;
+    public readonly float magnitude => MathF.Sqrt(sqrMagnitude);
+
+    public static float Distance(Vector3 a, Vector3 b) => (a - b).magnitude;
+    public static float Dot(Vector3 a, Vector3 b) => a.x * b.x + a.y * b.y + a.z * b.z;
+
+    public static Vector3 operator +(Vector3 a, Vector3 b) => new(a.x + b.x, a.y + b.y, a.z + b.z);
+    public static Vector3 operator -(Vector3 a, Vector3 b) => new(a.x - b.x, a.y - b.y, a.z - b.z);
+    public static Vector3 operator -(Vector3 a) => new(-a.x, -a.y, -a.z);
+    public static Vector3 operator *(Vector3 a, float d) => new(a.x * d, a.y * d, a.z * d);
+    public static Vector3 operator *(float d, Vector3 a) => a * d;
+    public static Vector3 operator /(Vector3 a, float d) => new(a.x / d, a.y / d, a.z / d);
+
+    // Unity calls vectors equal when they are nearly so.
+    public static bool operator ==(Vector3 a, Vector3 b) => (a - b).sqrMagnitude < 9.99999944e-11f;
+    public static bool operator !=(Vector3 a, Vector3 b) => !(a == b);
+    public readonly bool Equals(Vector3 other) => x == other.x && y == other.y && z == other.z;
+    public override readonly bool Equals(object? other) => other is Vector3 value && Equals(value);
+    public override readonly int GetHashCode() => HashCode.Combine(x, y, z);
+    public override readonly string ToString() => FormattableString.Invariant($"({x:F2}, {y:F2}, {z:F2})");
+}
+
+public struct Vector4(float x, float y, float z, float w)
+{
+    public float x = x, y = y, z = z, w = w;
+}
+
+public struct Quaternion(float x, float y, float z, float w)
+{
+    public float x = x, y = y, z = z, w = w;
+}
+
+public struct Color(float r, float g, float b, float a)
+{
+    public float r = r, g = g, b = b, a = a;
+    public Color(float r, float g, float b) : this(r, g, b, 1) { }
+}
+
+public struct Color32(byte r, byte g, byte b, byte a)
+{
+    public byte r = r, g = g, b = b, a = a;
+}
+
+public static class Mathf
+{
+    public static float Max(float a, float b) => a > b ? a : b;
+    public static int Max(int a, int b) => a > b ? a : b;
+    public static float Min(float a, float b) => a < b ? a : b;
+    public static int Min(int a, int b) => a < b ? a : b;
+    public static float Clamp(float value, float min, float max) => value < min ? min : value > max ? max : value;
+    public static int Clamp(int value, int min, int max) => value < min ? min : value > max ? max : value;
+    public static float Clamp01(float value) => Clamp(value, 0, 1);
+    public static int RoundToInt(float f) => (int)MathF.Round(f);
+    public static int FloorToInt(float f) => (int)MathF.Floor(f);
+    public static int CeilToInt(float f) => (int)MathF.Ceiling(f);
+}
+
+public static class Random
+{
+    /// <summary>The maximum can come up, unlike in the version for whole numbers.</summary>
+    public static float Range(float minInclusive, float maxInclusive) =>
+        minInclusive + (maxInclusive - minInclusive) * value;
+    public static int Range(int minInclusive, int maxExclusive) =>
+        maxExclusive <= minInclusive ? minInclusive : System.Random.Shared.Next(minInclusive, maxExclusive);
+    public static float value => System.Random.Shared.NextSingle();
+}
+
+public static class Time
+{
+    private static readonly long Start = Stopwatch.GetTimestamp();
+
+    /// <summary>Seconds since the bridge started.</summary>
+    public static float time => (float)Stopwatch.GetElapsedTime(Start).TotalSeconds;
+    public static float realtimeSinceStartup => time;
+}

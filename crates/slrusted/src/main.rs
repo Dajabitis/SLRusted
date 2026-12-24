@@ -5092,6 +5092,9 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         for (admin, text) in session.take_admin_toy_console(&players, now) {
             auth.console(&mut driver.mirror, admin, &text, "green", now);
         }
+        for (conn, text, color) in session.take_plugin_console() {
+            auth.console(&mut driver.mirror, conn, &text, &color, now);
+        }
         // What the commands asked for.
         for (text, color) in std::mem::take(&mut requests.logs) {
             log_color(text, color);

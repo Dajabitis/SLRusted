@@ -93,6 +93,11 @@ game_tables! {
         pub player_set_fake_role: unsafe extern "C" fn(*mut (), Handle, i32) -> i32,
         pub player_set_ghost: unsafe extern "C" fn(*mut (), Handle, i32) -> i32,
         pub player_ghost: unsafe extern "C" fn(*mut (), Handle, *mut i32) -> i32,
+        pub player_console: unsafe extern "C" fn(*mut (), Handle, *const u8, i32, *const u8, i32) -> i32,
+        pub player_spectated: unsafe extern "C" fn(*mut (), Handle, *mut u32) -> i32,
+        pub player_show_text: unsafe extern "C" fn(*mut (), Handle, *const u8, i32, *const f32, i32, *mut i32) -> i32,
+        pub player_change_text: unsafe extern "C" fn(*mut (), Handle, i32, *const u8, i32) -> i32,
+        pub player_hide_text: unsafe extern "C" fn(*mut (), Handle, i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

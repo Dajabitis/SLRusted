@@ -417,6 +417,53 @@ public static unsafe partial class SlForgeGame
         return ok;
     }
 
+    internal static bool PlayerConsole(EntityHandle h, string text, string color)
+    {
+        EnsureGameplayApi();
+        ArgumentException.ThrowIfNullOrWhiteSpace(color);
+        if (color.Contains('#') || color.Contains('\0'))
+            throw new ArgumentException("A color name must not contain '#'", nameof(color));
+        byte[] bytes = BroadcastText(text), name = GameText.Encode(color, 64, nameof(color));
+        fixed (byte* p = bytes, c = name)
+            return Accepted(gameplayApi.PlayerConsole(Api.Ctx, h, p, bytes.Length, c, name.Length));
+    }
+
+    internal static bool TryPlayerSpectated(EntityHandle h, out uint netId)
+    {
+        EnsureGameplayApi();
+        uint raw = 0;
+        bool ok = Accepted(gameplayApi.PlayerSpectated(Api.Ctx, h, &raw));
+        netId = ok ? raw : 0;
+        return ok;
+    }
+
+    internal static bool PlayerShowText(EntityHandle h, string text, ReadOnlySpan<float> place, out int id)
+    {
+        EnsureGameplayApi();
+        byte[] bytes = BroadcastText(text);
+        int raw = 0;
+        bool ok;
+        fixed (byte* p = bytes)
+        fixed (float* values = place)
+            ok = Accepted(gameplayApi.PlayerShowText(Api.Ctx, h, p, bytes.Length, values, place.Length, &raw));
+        id = raw;
+        return ok;
+    }
+
+    internal static bool PlayerChangeText(EntityHandle h, int id, string text)
+    {
+        EnsureGameplayApi();
+        byte[] bytes = BroadcastText(text);
+        fixed (byte* p = bytes)
+            return Accepted(gameplayApi.PlayerChangeText(Api.Ctx, h, id, p, bytes.Length));
+    }
+
+    internal static bool PlayerHideText(EntityHandle h, int id)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.PlayerHideText(Api.Ctx, h, id));
+    }
+
     internal static bool TryPlayerMuteFlags(EntityHandle h, out VoiceMuteFlags flags)
     {
         EnsureGameplayApi();

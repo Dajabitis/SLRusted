@@ -1,7 +1,35 @@
 # LabAPI plugins
 
-Groundwork for running LabAPI plugins on SLRusted through stand-in assemblies. Nothing here loads a
-plugin yet.
+Runs LabAPI plugins on SLRusted. Plugins find stand-in assemblies in place of the game's and LabAPI's:
+our own code under the original names, which does the work through SLForge. Only a small part of the
+game is there so far, so simple plugins run and most others do not.
+
+## Use
+
+Build `slforge/labapi/SLForge.LabApi` and copy the DLLs and `plugin.json` of its output to
+`<app folder>/SLForge/plugins/<port>/LabApi`. Not to `plugins/global`: the bridge takes the port from
+its folder. LabAPI plugins then go where LabAPI keeps them:
+
+| Folder in `<app folder>/LabAPI` | Holds |
+|---|---|
+| `plugins/<port>`, `plugins/global` | Plugins |
+| `dependencies/<port>`, `dependencies/global` | Their libraries |
+| `configs/<port>/<plugin>` | Settings, written on the first start |
+
+`slforge reload slforge.labapi` in the server console loads them again, new files included.
+
+At start the console names what a plugin uses and the bridge lacks. Such a plugin may still run until
+it reaches one of these.
+
+## What works
+
+- Settings, properties and translations, priorities, commands with parent commands, permissions, log.
+- `Player`: identity, role, health, position, spectators, console messages. `SetRole`.
+- Events: joined, left, changed role, waiting for players, round started, round restarted.
+- MEC coroutines and DisplayKit texts.
+
+Not yet: Harmony patches, the other events, items, doors, Unity components. Events are raised right
+after SLForge's, so none of them can cancel anything.
 
 ## Scanner
 

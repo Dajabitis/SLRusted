@@ -1,0 +1,8 @@
+{
+  "id": "slforge.labapi",
+  "entryAssembly": "SLForge.LabApi.dll",
+  "entryType": "SLForge.LabApi.LabApiPlugin",
+  "apiVersion": 2,
+  "dependencies": [],
+  "sharedAssemblies": []
+}

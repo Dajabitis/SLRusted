@@ -212,6 +212,15 @@ or unported, none hidden:
   position, rotation and scale; 16 airlock door states differ, which the original randomises).
   Not yet confirmed in the original client.
 
+## LabAPI plugins · 24 December 2026
+
+`slforge/labapi` loads LabAPI plugins through stand-in assemblies. Checked on an offline server with
+three protocol bots: `Test`, `SpectatorList` and `ScpSwap` load, a swap by request and one to a free
+SCP change the roles, the spectator text follows the watched player, and a reload during a round works.
+Not checked in the game client. No automated test covers the bridge, the new SLForge calls or the
+moved map editor cleanup, and the test suites were not run. Of 25 plugins tried, 5 enable; the rest
+need events, types or Harmony patches that are missing.
+
 ## Built-in map editor · 22 December 2026
 
 ProjectMER's formats, editing commands, Tool Gun and HUD are ported ([guide](docs/MAP-EDITOR.md)). Checked with unit

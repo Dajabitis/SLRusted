@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- The package has to hold its libraries. -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" Aliases="sdk" Private="false" />
+    <ProjectReference Include="../Game/DigitalDust/DigitalDust.csproj" />
+    <ProjectReference Include="../LabApi/LabApi.csproj" />
+    <None Include="plugin.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
