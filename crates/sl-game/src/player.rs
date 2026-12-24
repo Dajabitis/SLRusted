@@ -187,6 +187,40 @@ impl PlayerFactory {
         Ok(factory)
     }
 
+    /// Minimal factory for session tests whose roster exists only to resolve connection ids.
+    #[cfg(test)]
+    pub(crate) fn test_stub() -> Self {
+        let schema: Arc<Schema> = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+            }))
+            .expect("minimal player schema"),
+        );
+        Self {
+            schema,
+            template: ObjectTemplate {
+                scene_id: 0,
+                asset_id: 0,
+                server_only: false,
+                object: "Player".into(),
+                local_scale: [1.0; 3],
+                local_position: [0.0; 3],
+                local_rotation: [0.0, 0.0, 0.0, 1.0],
+                net_id_waypoint: false,
+                colliders: Vec::new(),
+                behaviours: Vec::new(),
+            },
+            effects: Vec::new(),
+            tick_intervals: HashMap::new(),
+            tick_damage: HashMap::new(),
+            disabled_speed_multiplier: 1.0,
+            hypothermia: None,
+            cola_stacks: HashMap::new(),
+            active_holiday: 0,
+            config: PlayerConfig::default(),
+        }
+    }
+
     pub(crate) fn ambient_sound(&self) -> Option<crate::players::ambient::AmbientSound> {
         crate::players::ambient::AmbientSound::from_template(&self.template)
     }

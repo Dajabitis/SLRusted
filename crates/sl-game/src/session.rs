@@ -769,6 +769,9 @@ pub struct Session {
     /// Serial and final fate of the round's finished grapples, for players who join later.
     scp953_finished: Vec<(u16, u8)>,
     scp953_snapshot_receivers: HashMap<ConnectionId, u32>,
+    /// Late-join snapshots waiting for the pending pack to drain. A receiver moves to
+    /// `scp953_snapshot_receivers` only after its snapshot has been queued for delivery.
+    scp953_pending_snapshots: HashMap<ConnectionId, u32>,
     deferred_scp953_roles: HashMap<ConnectionId, bool>,
     /// Moved, not copied: an attacker death and its role change cannot enqueue twice.
     scp953_pending_gone: VecDeque<scp953::DepartedGrapple>,
@@ -1098,6 +1101,7 @@ impl Session {
             scp953_serial_clock: 0,
             scp953_finished: Vec::new(),
             scp953_snapshot_receivers: HashMap::new(),
+            scp953_pending_snapshots: HashMap::new(),
             deferred_scp953_roles: HashMap::new(),
             scp953_pending_gone: VecDeque::new(),
             tantrum_template: None,
@@ -3039,6 +3043,7 @@ impl Session {
         // prevents prepared work from the previous owner being applied here.
         self.clear_custom_effects_on_disconnect(conn);
         self.teammate_outlines.forget(conn);
+        self.scp953_pending_snapshots.remove(&conn);
         self.deferred_scp953_roles.remove(&conn);
         self.player_meta.touch(conn);
         self.on_landline_player_added(conn);
@@ -6112,6 +6117,7 @@ impl Session {
             d.forget(conn);
         }
         self.scp953_snapshot_receivers.remove(&conn);
+        self.scp953_pending_snapshots.remove(&conn);
         self.deferred_scp953_roles.remove(&conn);
         self.lifecycle
             .record(crate::resources::LifecycleEvent::PlayerDisconnected);
@@ -7526,6 +7532,8 @@ impl Session {
         // already run; these two queues only prepare messages for the addressed client.
         for conn in std::mem::take(&mut self.pending_pack) {
             if !server.has_connection(conn) {
+                self.scp953_pending_snapshots.remove(&conn);
+                self.deferred_scp953_roles.remove(&conn);
                 continue;
             }
             self.sync_deadman_to(conn, server, now);
@@ -7534,6 +7542,7 @@ impl Session {
             if let Some(hunt) = self.deferred_scp953_roles.remove(&conn) {
                 self.send_scp953_roles(conn, players, server, now, hunt);
             }
+            self.flush_scp953_snapshot(conn, players, server, now);
             self.send_mimic_points(conn, players, server, now);
         }
         for conn in std::mem::take(&mut self.pending_firearm_sync) {
@@ -7976,6 +7985,11 @@ impl Session {
         let mut logs = vec!["the round has started".to_owned()];
         self.round_ended_dispatched = false;
         self.started_at = Some(now);
+        // The next round is a new SCP-953 player-added lifetime. A snapshot that
+        // was deferred for the previous round's pending pack must not be sent
+        // after the new round starts.
+        self.scp953_pending_snapshots.clear();
+        self.deferred_scp953_roles.clear();
         self.searches.reset_objectives();
         self.scp3114_initial_ragdolls_done = false;
         // `Scp3114History.SpawnObject` clears the static list on a new round.
@@ -12482,5 +12496,263 @@ mod pry_gate_tests {
         session.flush_door_ops_with(&mut world, &mut doors, Some(&mut server), None, 1.0);
         assert!(session.pending_door_ops.is_empty());
         assert!(!doors.pryable_gate_at(&world, key).unwrap().can_pry);
+    }
+}
+
+#[cfg(test)]
+mod scp953_late_join_tests {
+    use super::*;
+    use crate::scp953::{GrappleState, Scp953, fate};
+    use mirror_proto::{message_id, unbatch, unpack};
+    use sl_net::world::World;
+
+    const NEW_CONNECTION_SPAWN_MESSAGE: &str = "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer+NewConnectionSpawnMessage";
+
+    fn session_with_grapple() -> Session {
+        let mut session = super::view_yaw_tests::test_session();
+        session.set_scp953(crate::scp953::test_params());
+        let mut owner = Scp953::spawn(0.0, 0);
+        owner.essence = 50.0;
+        owner.grapple = Some(GrappleState {
+            victim: 2,
+            serial: 7,
+            decision: 1,
+            elapsed: 0.0,
+            apply_delay: 0.0,
+            dropped: Vec::new(),
+            victim_role: role::CLASS_D as i32,
+            victim_team: 0,
+            victim_nickname: "victim".into(),
+            victim_unit: 0,
+            fate_sent: fate::DRAGGED_ALIVE,
+            ragdoll_serial: 0,
+        });
+        session.scp953.insert(1, owner);
+        session.order = vec![1, 2, 3, 4];
+        for conn in [1, 2, 3, 4] {
+            session.roles.insert(conn, PlayerRole::default());
+        }
+        session.roles.get_mut(&1).unwrap().role = role::SCP_953;
+        session
+    }
+
+    fn roster() -> Players {
+        Players::test_roster(&[(1, 10), (2, 20), (3, 30), (4, 40)])
+    }
+
+    fn connected_server() -> MirrorServer {
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        for conn in [1, 2, 3, 4] {
+            server.on_connected(conn, 0.0);
+            server.set_ready(conn);
+        }
+        server
+    }
+
+    fn messages(server: &mut MirrorServer, now: f64) -> Vec<(ConnectionId, Vec<u8>)> {
+        server.broadcast(now, |_| vec![]);
+        let mut out = Vec::new();
+        while let Some(transmit) = server.poll_transmit() {
+            out.extend(
+                unbatch(&transmit.data)
+                    .unwrap()
+                    .1
+                    .into_iter()
+                    .map(|m| (transmit.conn, m.to_vec())),
+            );
+        }
+        out
+    }
+
+    fn id_of(packet: &[u8]) -> u16 {
+        unpack(packet).map_or(0, |(id, _)| id)
+    }
+
+    fn subroutine_index(packet: &[u8]) -> Option<u8> {
+        let (id, body) = unpack(packet).ok()?;
+        (id == message_id(crate::subroutines::SUBROUTINE_MESSAGE))
+            .then(|| body.first().copied())
+            .flatten()
+    }
+
+    fn expected_role_rpcs() -> [u8; 4] {
+        let params = crate::scp953::test_params();
+        [
+            params.disguise_controller,
+            params.essence_controller,
+            params.registry,
+            params.fox_hunt,
+        ]
+    }
+
+    fn snapshot_count(out: &[(ConnectionId, Vec<u8>)], conn: ConnectionId) -> usize {
+        out.iter()
+            .filter(|(to, packet)| {
+                *to == conn && id_of(packet) == message_id(NEW_CONNECTION_SPAWN_MESSAGE)
+            })
+            .count()
+    }
+
+    #[test]
+    fn pending_pack_ready_defers_and_drains_one_snapshot_after_roles() {
+        let mut session = session_with_grapple();
+        let players = roster();
+        let mut world = World::new();
+        let mut server = connected_server();
+
+        session.pending_pack.extend([3, 4]);
+        for _ in 0..2 {
+            session.send_scp953_late_join(3, &players, &mut server, 0.0);
+            session.send_scp953_late_join(4, &players, &mut server, 0.0);
+        }
+        let before = messages(&mut server, 0.05);
+        assert!(
+            before
+                .iter()
+                .all(|(_, packet)| id_of(packet) != message_id(NEW_CONNECTION_SPAWN_MESSAGE)),
+            "a Ready before the pending pack drain must not queue the snapshot"
+        );
+
+        let _ = session.update(&players, &mut world, &mut server, &[], 0.1);
+        let after = messages(&mut server, 0.1);
+        for conn in [3, 4] {
+            let mut role_rpcs = Vec::new();
+            let mut snapshots = 0;
+            for (to, packet) in &after {
+                if *to != conn {
+                    continue;
+                }
+                let id = id_of(packet);
+                if id == message_id(crate::subroutines::SUBROUTINE_MESSAGE) {
+                    role_rpcs.push(subroutine_index(packet).expect("subroutine body"));
+                }
+                if id == message_id(NEW_CONNECTION_SPAWN_MESSAGE) {
+                    if snapshots == 0 {
+                        assert_eq!(
+                            role_rpcs,
+                            expected_role_rpcs(),
+                            "snapshot for {conn} was queued before its SCP-953 role RPCs"
+                        );
+                    }
+                    snapshots += 1;
+                }
+            }
+            assert_eq!(snapshots, 1, "expected one snapshot for {conn}");
+        }
+    }
+
+    #[test]
+    fn ready_without_pending_pack_sends_snapshot_after_roles_and_only_once() {
+        let mut session = session_with_grapple();
+        let players = roster();
+        let mut server = connected_server();
+
+        session.send_scp953_late_join(3, &players, &mut server, 0.0);
+        session.send_scp953_late_join(3, &players, &mut server, 0.0);
+        let out = messages(&mut server, 0.05);
+
+        let mut role_rpcs = Vec::new();
+        let mut snapshots = 0;
+        for (to, packet) in &out {
+            if *to != 3 {
+                continue;
+            }
+            let id = id_of(packet);
+            if id == message_id(crate::subroutines::SUBROUTINE_MESSAGE) {
+                role_rpcs.push(subroutine_index(packet).expect("subroutine body"));
+            }
+            if id == message_id(NEW_CONNECTION_SPAWN_MESSAGE) {
+                if snapshots == 0 {
+                    assert_eq!(
+                        role_rpcs,
+                        expected_role_rpcs(),
+                        "snapshot was queued before the SCP-953 role RPCs"
+                    );
+                }
+                snapshots += 1;
+            }
+        }
+        assert_eq!(snapshots, 1);
+
+        // A repeated Ready after delivery must not queue another snapshot.
+        session.send_scp953_late_join(3, &players, &mut server, 0.1);
+        let repeat = messages(&mut server, 0.1);
+        assert_eq!(snapshot_count(&repeat, 3), 0);
+    }
+
+    #[test]
+    fn disconnect_before_drain_discards_pending_snapshot() {
+        let mut session = session_with_grapple();
+        let players = roster();
+        let mut world = World::new();
+        let mut server = connected_server();
+
+        session.pending_pack.push(3);
+        session.send_scp953_late_join(3, &players, &mut server, 0.0);
+        let before = messages(&mut server, 0.05);
+        assert_eq!(
+            snapshot_count(&before, 3),
+            0,
+            "a Ready before the pending pack drain must not queue the snapshot"
+        );
+        server.on_disconnected(3);
+        session.on_disconnected(3, Some(30));
+
+        let _ = session.update(&players, &mut world, &mut server, &[], 0.1);
+        let out = messages(&mut server, 0.1);
+        assert_eq!(snapshot_count(&out, 3), 0);
+    }
+
+    #[test]
+    fn reused_connection_id_gets_a_fresh_snapshot_after_reconnect() {
+        let mut session = session_with_grapple();
+        let players = roster();
+        let mut world = World::new();
+        let mut server = connected_server();
+
+        session.send_scp953_late_join(3, &players, &mut server, 0.0);
+        let first = messages(&mut server, 0.05);
+        assert_eq!(snapshot_count(&first, 3), 1);
+
+        server.on_disconnected(3);
+        session.on_disconnected(3, Some(30));
+
+        // The same connection id returns with a new hub. Its PlayerAdded pack is still
+        // pending when Ready arrives, so the snapshot must wait for that drain.
+        server.on_connected(3, 0.1);
+        server.set_ready(3);
+        session.on_player_added(3);
+        let players = Players::test_roster(&[(1, 10), (2, 20), (3, 300), (4, 40)]);
+        session.send_scp953_late_join(3, &players, &mut server, 0.1);
+        let before = messages(&mut server, 0.1);
+        assert_eq!(snapshot_count(&before, 3), 0);
+
+        let _ = session.update(&players, &mut world, &mut server, &[], 0.15);
+        let after = messages(&mut server, 0.15);
+        assert_eq!(snapshot_count(&after, 3), 1);
+    }
+
+    #[test]
+    fn round_start_discards_pending_snapshot_for_next_tick() {
+        let mut session = session_with_grapple();
+        let players = roster();
+        let mut world = World::new();
+        let mut server = connected_server();
+
+        session.pending_pack.push(3);
+        session.send_scp953_late_join(3, &players, &mut server, 0.0);
+        let before = messages(&mut server, 0.05);
+        assert_eq!(snapshot_count(&before, 3), 0);
+
+        // A new round is a new player-added lifetime. The deferred snapshot from the
+        // previous round must not leak into the next pending-pack drain.
+        session.start_round(&players, &mut world, &mut server, &[], 0.1);
+        let _ = session.update(&players, &mut world, &mut server, &[], 0.1);
+        let after = messages(&mut server, 0.1);
+        assert_eq!(
+            snapshot_count(&after, 3),
+            0,
+            "round start leaked an SCP-953 snapshot from the previous round"
+        );
     }
 }

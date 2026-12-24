@@ -1206,22 +1206,56 @@ impl Session {
             return;
         }
         // Native sends a single counted collection on PlayerAdded, not one packet per
-        // SCP. A repeated Ready for the same hub is not another PlayerAdded.
+        // SCP. A repeated Ready for the same hub is not another PlayerAdded. The
+        // receiver is marked served only after the collection has been queued.
+        let hub_net_id = players.get(conn).map(|hub| hub.net_id);
         let send_collection = conn != HOST_CONNECTION
             && !players.is_dummy(conn)
             && server.is_ready(conn)
-            && players.get(conn).is_some_and(|hub| {
-                self.scp953_snapshot_receivers.insert(conn, hub.net_id) != Some(hub.net_id)
+            && hub_net_id.is_some_and(|net_id| {
+                self.scp953_snapshot_receivers.get(&conn) != Some(&net_id)
+                    && self.scp953_pending_snapshots.get(&conn) != Some(&net_id)
             });
         if self.pending_pack.contains(&conn) {
             self.deferred_scp953_roles
                 .entry(conn)
                 .and_modify(|first| *first |= send_collection)
                 .or_insert(send_collection);
-        } else {
-            self.send_scp953_roles(conn, players, server, now, send_collection);
+            if send_collection {
+                self.scp953_pending_snapshots
+                    .insert(conn, hub_net_id.expect("checked above"));
+            }
+            return;
         }
+        self.send_scp953_roles(conn, players, server, now, send_collection);
         if !send_collection {
+            return;
+        }
+        self.scp953_pending_snapshots
+            .insert(conn, hub_net_id.expect("checked above"));
+        self.flush_scp953_snapshot(conn, players, server, now);
+    }
+
+    /// Queues a late-join snapshot exactly once, after all role RPCs for its recipient.
+    /// `pending_pack` calls this only after its role writes, preserving their wire order.
+    pub(super) fn flush_scp953_snapshot(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(expected_net_id) = self.scp953_pending_snapshots.remove(&conn) else {
+            return;
+        };
+        let Some(hub) = players.get(conn) else {
+            return;
+        };
+        if hub.net_id != expected_net_id
+            || conn == HOST_CONNECTION
+            || players.is_dummy(conn)
+            || !server.is_ready(conn)
+        {
             return;
         }
         let mut collection = NetworkWriter::new();
@@ -1273,14 +1307,20 @@ impl Session {
                 .write_u8(fate)
                 .write_u16(serial);
         }
-        if complete && count != 0 {
+        if !complete {
+            return;
+        }
+        if count != 0 {
             let mut out = NetworkWriter::new();
             out.write_u16(count).write_bytes(collection.as_bytes());
             let packed = pack(
                 mirror_proto::message_id(NEW_CONNECTION_SPAWN_MESSAGE),
                 out.as_bytes(),
             );
-            server.send_packed(conn, &packed, sl_net::server::RELIABLE, now);
+            if !server.send_packed(conn, &packed, sl_net::server::RELIABLE, now) {
+                return;
+            }
         }
+        self.scp953_snapshot_receivers.insert(conn, expected_net_id);
     }
 }
