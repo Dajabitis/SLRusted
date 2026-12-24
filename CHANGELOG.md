@@ -1,5 +1,9 @@
 # Changelog
 
+## Build signature · unpublished, 2026-12-24
+
+- The server says at start who built it: the Git user name of the build machine, or `SLRUSTED_BUILT_BY` when it is set (empty for no line).
+
 ## Plugins from ZIP archives · unpublished, 2026-12-24
 
 - SLForge loads a C# plugin straight from a ZIP archive in `plugins/<port>` or `plugins/global`, also with `slforge reload`. Other archives, such as `.rar` and `.7z`, get a warning that asks for `.zip`.

@@ -2551,6 +2551,10 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         config.admin.app_folder = PathBuf::from(path);
     }
     log(format!("slrusted {VERSION}"));
+    let built_by = env!("SLRUSTED_BUILT_BY");
+    if !built_by.is_empty() {
+        log_color(format!("built by {built_by}"), ConsoleColor::White);
+    }
     log(format!(
         "app folder: {} (source: {app_folder_source:?})",
         config.admin.app_folder.display()

@@ -23,4 +23,13 @@ fn main() {
     }
     let commit = git(&["rev-parse", "--verify", "HEAD"]).unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=SLRUSTED_GIT_COMMIT={commit}");
+
+    // Who made this build: a name of their choice, or their Git name.
+    println!("cargo:rerun-if-env-changed=SLRUSTED_BUILT_BY");
+    let name = std::env::var("SLRUSTED_BUILT_BY")
+        .ok()
+        .or_else(|| git(&["config", "user.name"]))
+        .unwrap_or_default();
+    let name = name.lines().next().unwrap_or_default().trim();
+    println!("cargo:rustc-env=SLRUSTED_BUILT_BY={name}");
 }
