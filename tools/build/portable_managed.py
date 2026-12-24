@@ -1,0 +1,224 @@
+"""Canonical source inputs for the portable SDK and managed Developer Tools.
+
+The native Host, generated Counter, and Analyzer are not enabled by this
+policy until independently qualified. This module never rewrites assemblies.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path, PurePosixPath
+import stat
+import subprocess
+import sys
+import zipfile
+
+PROJECTS = frozenset({
+    "slforge/SLForge.SDK/SLForge.SDK.csproj",
+    "slforge/SLForge.ManifestTool/SLForge.ManifestTool.csproj",
+    "tools/slforge-inventory/SLForge.Inventory.csproj",
+})
+SOURCE_PATHS = (
+    "slforge/global.json", "slforge/SLForge.SDK", "slforge/SLForge.ManifestTool",
+    "slforge/ManifestFormat", "tools/slforge-inventory",
+    "tools/build/portable_managed.py", "slforge/build/ReproduciblePortable.targets",
+)
+TARGETS = "slforge/build/ReproduciblePortable.targets"
+SCRIPT = "tools/build/portable_managed.py"
+
+
+class PortableBuildError(RuntimeError):
+    pass
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise PortableBuildError(message)
+
+
+def git_bytes(repo: Path, *args: str) -> bytes:
+    return subprocess.check_output(["git", *args], cwd=repo)
+
+
+def blob_id(data: bytes, length: int) -> str:
+    digest = hashlib.sha1() if length == 40 else hashlib.sha256()
+    require(length in (40, 64), "unsupported Git object id")
+    digest.update(f"blob {len(data)}\0".encode("ascii"))
+    digest.update(data)
+    return digest.hexdigest()
+
+
+def tracked_roster(repo: Path, commit: str) -> dict[str, str]:
+    roster = {}
+    for row in git_bytes(repo, "ls-tree", "-rz", commit, "--", *SOURCE_PATHS).split(b"\0"):
+        if not row:
+            continue
+        meta, name = row.split(b"\t", 1)
+        mode, kind, oid = meta.decode("ascii").split()
+        path = name.decode("utf-8", errors="strict")
+        require(kind == "blob" and mode in ("100644", "100755"),
+                f"non-ordinary portable source: {path}")
+        require(path.casefold() not in {p.casefold() for p in roster},
+                f"portable source name collision: {path}")
+        roster[path] = oid
+    require(PROJECTS.issubset(roster) and {TARGETS, SCRIPT, "slforge/global.json"}.issubset(roster),
+            "portable source roster is incomplete")
+    return roster
+
+
+def canonical_snapshot(repo: Path, destination: Path, commit: str) -> Path:
+    """Extract exact Git blobs, not checkout-dependent CRLF, into a new tree."""
+    require(not destination.exists(), "portable snapshot must be fresh")
+    require(git_bytes(repo, "rev-parse", "HEAD").decode().strip() == commit,
+            "portable snapshot commit no longer matches checkout HEAD")
+    roster = tracked_roster(repo, commit)
+    archive = git_bytes(repo, "archive", "--format=zip", commit, "--", *SOURCE_PATHS)
+    with zipfile.ZipFile(io.BytesIO(archive)) as source:
+        files = {}
+        for entry in source.infolist():
+            path = PurePosixPath(entry.filename.rstrip("/"))
+            require(not path.is_absolute() and not any(part in ("", ".", "..") for part in path.parts)
+                    and "\\" not in entry.filename and ":" not in entry.filename,
+                    f"unsafe portable source path: {entry.filename}")
+            if entry.is_dir():
+                continue
+            name = path.as_posix()
+            require(name in roster and name not in files and not stat.S_ISLNK(entry.external_attr >> 16),
+                    f"unexpected or duplicate archive entry: {name}")
+            data = source.read(entry)
+            require(blob_id(data, len(roster[name])) == roster[name], f"Git blob mismatch: {name}")
+            files[name] = data
+        require(set(files) == set(roster), "portable archive roster differs from Git tree")
+    destination.mkdir(parents=True)
+    for name, data in files.items():
+        target = destination.joinpath(*PurePosixPath(name).parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as stream:
+            stream.write(data)
+    return destination.resolve(strict=True)
+
+
+def portable_arguments(snapshot: Path, project: str, commit: str, receipt_dir: Path) -> list[str]:
+    require(project in PROJECTS, f"non-portable build project: {project}")
+    require((snapshot / project).is_file() and (snapshot / TARGETS).is_file(),
+            "portable snapshot is incomplete")
+    receipt_dir.mkdir(parents=True, exist_ok=False)
+    return [
+        f"-p:DirectoryBuildTargetsPath={snapshot / TARGETS}",
+        "-p:SLForgePortableBuild=true", f"-p:SLForgePortableRoot={snapshot}",
+        f"-p:SLForgePortableScript={snapshot / SCRIPT}", f"-p:SLForgePortablePython={sys.executable}",
+        f"-p:SLForgePortableReceiptDir={receipt_dir.resolve(strict=True)}",
+        "-p:Deterministic=true", "-p:DebugType=portable", "-p:UseSharedCompilation=false",
+        f"-p:PathMap={snapshot}=/_/src", f"-p:SourceRevisionId={commit}",
+    ]
+
+
+def portable_environment(env: dict[str, str]) -> dict[str, str]:
+    return dict(env, DOTNET_CLI_UI_LANGUAGE="en-US", MSBUILDDISABLENODEREUSE="1")
+
+
+def lf_bytes(raw: bytes) -> bytes:
+    raw.decode("utf-8-sig", errors="strict")
+    result = raw.replace(b"\r\n", b"\n")
+    require(b"\r" not in result, "generated source contains bare CR")
+    return result
+
+
+def normalize_generated(snapshot: Path, project_dir: Path, obj: Path, receipt_dir: Path,
+                        files: list[tuple[Path, bool]]) -> None:
+    """Normalize only actual standard generated C# inputs in a fresh obj tree."""
+    snapshot, project_dir, obj, receipt_dir = [p.resolve(strict=True) for p in
+                                             (snapshot, project_dir, obj, receipt_dir)]
+    require(snapshot in project_dir.parents and project_dir in obj.parents,
+            "generated source outside portable project")
+    require(receipt_dir != snapshot and snapshot not in receipt_dir.parents,
+            "portable generated receipt inside source tree")
+    plans = []
+    for name, required in files:
+        if not str(name) or str(name) == ".":
+            require(not required, "missing required generated source")
+            continue
+        path = project_dir / name if not name.is_absolute() else name
+        if not path.exists():
+            require(not required, f"missing required generated source: {path.name}")
+            continue
+        require(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1
+                and path.resolve(strict=True) == path.absolute() and path.parent.resolve() == obj
+                and path.suffix == ".cs", f"unsafe generated source: {path}")
+        require(path not in {p for p, _, _ in plans}, f"duplicate generated source: {path.name}")
+        raw = path.read_bytes()
+        plans.append((path, raw, lf_bytes(raw)))
+    require(plans, "no standard generated inputs were found")
+    rows = []
+    for path, raw, data in plans:
+        if raw != data:
+            path.write_bytes(data)
+        require(path.read_bytes() == data, f"generated input write failed: {path.name}")
+        rows.append({"path": path.relative_to(snapshot).as_posix(),
+                     "original_sha256": hashlib.sha256(raw).hexdigest(),
+                     "canonical_sha256": hashlib.sha256(data).hexdigest()})
+    with (receipt_dir / f"{project_dir.name}.generated.json").open("x", encoding="utf-8", newline="\n") as stream:
+        json.dump(rows, stream, indent=2, sort_keys=True)
+        stream.write("\n")
+
+
+def portable_receipt(repo: Path, snapshot: Path, commit: str, receipt_dir: Path,
+                     project: str) -> dict:
+    for relative, oid in tracked_roster(repo, commit).items():
+        path = snapshot / relative
+        require(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1
+                and blob_id(path.read_bytes(), len(oid)) == oid,
+                f"portable tracked source drift: {relative}")
+    name = Path(project).parent.name
+    generated = json.loads((receipt_dir / f"{name}.generated.json").read_text(encoding="utf-8"))
+    for row in generated:
+        require(hashlib.sha256((snapshot / row["path"]).read_bytes()).hexdigest()
+                == row["canonical_sha256"], f"generated input changed after normalization: {row['path']}")
+    paths = []
+    for line in (receipt_dir / f"{Path(project).stem}.compile.txt").read_text(encoding="utf-8-sig").splitlines():
+        path = Path(line).resolve(strict=True)
+        require(snapshot in path.parents and path.is_file() and path.stat().st_nlink == 1,
+                f"unexpected Compile receipt source: {line}")
+        relative = path.relative_to(snapshot).as_posix()
+        paths.append({"path": relative, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+    names = [row["path"] for row in paths]
+    require(names and len(names) == len(set(names)) and
+            names == sorted(names, key=lambda value: value.encode("utf-16-be")),
+            "portable Compile receipt is not a unique ordinal source list")
+    return {"policy": "canonical-git-generated-lf-ordinal-v1", "project": project,
+            "git_commit": commit, "generated": generated, "compile": paths}
+
+
+def canonical_text(source: Path, destination: Path) -> dict[str, str]:
+    """Canonicalize only known produced XML/JSON before inventory hashing."""
+    require(source.name in {"SLForge.SDK.xml", "SLForge.ManifestTool.deps.json",
+                            "SLForge.ManifestTool.runtimeconfig.json", "SLForge.Inventory.deps.json",
+                            "SLForge.Inventory.runtimeconfig.json"},
+            f"not a supported portable text output: {source.name}")
+    require(source.is_file() and not source.is_symlink(), "non-ordinary portable text output")
+    original = source.read_bytes()
+    canonical = lf_bytes(original)
+    destination.write_bytes(canonical)
+    return {"path": source.name, "original_sha256": hashlib.sha256(original).hexdigest(),
+            "canonical_sha256": hashlib.sha256(canonical).hexdigest()}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("snapshot", "project", "obj", "receipt", "global-usings", "assembly", "framework"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    for name in ("global-required", "assembly-required", "framework-required"):
+        parser.add_argument("--" + name, default="false")
+    args = parser.parse_args()
+    import os
+    require(os.environ.get("DOTNET_CLI_UI_LANGUAGE") == "en-US", "portable CLI locale is not en-US")
+    normalize_generated(args.snapshot, args.project, args.obj, args.receipt,
+                        [(args.global_usings, args.global_required.lower() == "true"),
+                         (args.assembly, args.assembly_required.lower() == "true"),
+                         (args.framework, args.framework_required.lower() == "true")])
+
+
+if __name__ == "__main__":
+    main()

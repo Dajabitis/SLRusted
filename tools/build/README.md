@@ -174,3 +174,30 @@ the owned server must quit normally. Evidence is in results.json and
 private-missing-root.log. The normal FDD lifecycle gate remains unchanged.
 Existing server archives are never overwritten, so preserve installed-runtime
 and private-runtime packages in different output directories.
+
+### Portable managed kit inputs (clean builds)
+
+The clean SDK build and the ManifestTool/Inventory publishes use a fresh, temporary,
+Git-blob-verified source tree containing only the three portable project graphs.
+The original checkout, Host.Game, native server, runtime, Counter and analyzer build
+paths remain unchanged. The internal opt-in `slforge/build/ReproduciblePortable.targets`
+sets process-local English CLI culture via its Python caller, normalizes CRLF only in
+standard generated C# inputs before CoreCompile, and orders the original Compile items
+by ordinal POSIX source path while checking identities and custom metadata. No binaries
+or published PDBs are modified. `PathMap` maps the snapshot to `/_/src`; the actual
+source revision is passed explicitly. New tracked ordinary source files are included
+without maintaining a historical static roster. Dirty development builds keep the
+existing path and are not represented as reproducible release builds.
+
+The runtime manifest records the portable SDK input receipt (Git commit, generated
+input raw/canonical SHA256, exact ordered Compile source list and hashes, text output
+hashes). Developer Tools sidecars record the corresponding receipts. Only the known
+produced SDK XML and tool deps/runtimeconfig JSON are canonicalized to LF before their
+inventory hashes are computed; DLL/PDB bytes remain untouched. Existing archive and
+source verification stays in force. Generated Counter and Analyzer are explicitly
+pending separate portability qualification; whole-kit cross-RID equality is not claimed.
+
+Acceptance: fresh Windows/Linux portable builds, actual Csc/source-graph and PDB
+verification, SDK/ManifestTool/Inventory tests, then independent Analyzer and nested
+Counter qualification, both native package clean-install E2E and functional regression
+of all 82 routes. The source-only tests do not establish this acceptance.

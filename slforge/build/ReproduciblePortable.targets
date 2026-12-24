@@ -1,0 +1,105 @@
+<Project>
+  <!-- Internal release policy: only explicitly admitted portable project graphs. -->
+  <UsingTask TaskName="SLForgeCanonicalCompile" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Items ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <OriginalSorted ParameterType="Microsoft.Build.Framework.ITaskItem[]" />
+      <SourceRoot ParameterType="System.String" Required="true" />
+      <Ordered ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        string prefix = Path.GetFullPath(SourceRoot).Replace('\\', '/').TrimEnd('/') + "/";
+        var keyed = new List<KeyValuePair<string, Microsoft.Build.Framework.ITaskItem>>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in Items)
+        {
+            string full = Path.GetFullPath(item.GetMetadata("FullPath")).Replace('\\', '/');
+            if (!full.StartsWith(prefix, StringComparison.Ordinal) || !File.Exists(full) ||
+                (File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
+            {
+                Log.LogError("Compile item lies outside the portable snapshot or is not ordinary: {0}", full);
+                return false;
+            }
+            string key = full.Substring(prefix.Length);
+            if (!key.EndsWith(".cs", StringComparison.Ordinal) || !seen.Add(key))
+            {
+                Log.LogError("Unexpected or duplicate portable Compile item: {0}", key);
+                return false;
+            }
+            keyed.Add(new KeyValuePair<string, Microsoft.Build.Framework.ITaskItem>(key, item));
+        }
+        if (keyed.Count == 0)
+        {
+            Log.LogError("No portable Compile items.");
+            return false;
+        }
+        Ordered = keyed.OrderBy(x => x.Key, StringComparer.Ordinal).Select(x => x.Value).ToArray();
+        if (OriginalSorted != null && OriginalSorted.Length != 0)
+        {
+            if (OriginalSorted.Length != Items.Length)
+            {
+                Log.LogError("Portable Compile roster changed during item-list replacement.");
+                return false;
+            }
+            for (int i = 0; i < Items.Length; i++)
+            {
+                var before = OriginalSorted[i];
+                var after = Items[i];
+                if (!String.Equals(before.ItemSpec, after.ItemSpec, StringComparison.Ordinal) ||
+                    !String.Equals(before.GetMetadata("FullPath"), after.GetMetadata("FullPath"), StringComparison.Ordinal))
+                {
+                    Log.LogError("Portable Compile identity/order changed at index {0}.", i);
+                    return false;
+                }
+                var original = before.CloneCustomMetadata();
+                var current = after.CloneCustomMetadata();
+                if (original.Count != current.Count)
+                {
+                    Log.LogError("Portable Compile metadata count changed for {0}.", before.ItemSpec);
+                    return false;
+                }
+                foreach (System.Collections.DictionaryEntry entry in original)
+                {
+                    if (!current.Contains(entry.Key) || !Object.Equals(current[entry.Key], entry.Value))
+                    {
+                        Log.LogError("Portable Compile custom metadata changed for {0}: {1}.", before.ItemSpec, entry.Key);
+                        return false;
+                    }
+                }
+            }
+            Log.LogMessage(Microsoft.Build.Framework.MessageImportance.High,
+                           "SLForge portable Compile order verified: {0} same identities and custom metadata.", Items.Length);
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="SLForgeReproduciblePortable" BeforeTargets="CoreCompile"
+          DependsOnTargets="GenerateGlobalUsings;GenerateAssemblyInfo;GenerateTargetFrameworkMonikerAttribute"
+          Condition="'$(SLForgePortableBuild)' == 'true'">
+    <Error Condition="'$(MSBuildProjectName)' != 'SLForge.SDK' and '$(MSBuildProjectName)' != 'SLForge.ManifestTool' and '$(MSBuildProjectName)' != 'SLForge.Inventory'"
+           Text="Unqualified project in SLForge portable build graph." />
+    <Error Condition="'$(SLForgePortableRoot)' == '' or '$(SLForgePortableScript)' == '' or '$(SLForgePortablePython)' == '' or '$(SLForgePortableReceiptDir)' == ''"
+           Text="Missing portable build input paths." />
+    <PropertyGroup>
+      <_SLForgeGlobalUsingsRequired>false</_SLForgeGlobalUsingsRequired>
+      <_SLForgeGlobalUsingsRequired Condition="'$(ImplicitUsings)' == 'enable' or '$(ImplicitUsings)' == 'true'">true</_SLForgeGlobalUsingsRequired>
+    </PropertyGroup>
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)"
+          Command="&quot;$(SLForgePortablePython)&quot; -I -B &quot;$(SLForgePortableScript)&quot; --snapshot &quot;$(SLForgePortableRoot)&quot; --project &quot;$(MSBuildProjectDirectory)&quot; --obj &quot;$(IntermediateOutputPath).&quot; --receipt &quot;$(SLForgePortableReceiptDir)&quot; --global-usings &quot;$(GeneratedGlobalUsingsFile)&quot; --global-required &quot;$(_SLForgeGlobalUsingsRequired)&quot; --assembly &quot;$(GeneratedAssemblyInfoFile)&quot; --assembly-required &quot;$(GenerateAssemblyInfo)&quot; --framework &quot;$(TargetFrameworkMonikerAssemblyAttributesPath)&quot; --framework-required &quot;$(GenerateTargetFrameworkAttribute)&quot;" />
+    <SLForgeCanonicalCompile Items="@(Compile)" SourceRoot="$(SLForgePortableRoot)">
+      <Output TaskParameter="Ordered" ItemName="_SLForgeOrderedCompile" />
+    </SLForgeCanonicalCompile>
+    <ItemGroup>
+      <Compile Remove="@(Compile)" />
+      <Compile Include="@(_SLForgeOrderedCompile)" />
+    </ItemGroup>
+    <SLForgeCanonicalCompile Items="@(Compile)" OriginalSorted="@(_SLForgeOrderedCompile)" SourceRoot="$(SLForgePortableRoot)" />
+    <WriteLinesToFile File="$(SLForgePortableReceiptDir)/$(MSBuildProjectName).compile.txt" Lines="@(Compile->'%(FullPath)')" Overwrite="true" Encoding="UTF-8" />
+  </Target>
+</Project>

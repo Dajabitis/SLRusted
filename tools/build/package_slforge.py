@@ -49,6 +49,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from managed_sdk import ManagedSdkError, probe_version
+from portable_managed import (PortableBuildError, canonical_snapshot, canonical_text,
+                              portable_arguments, portable_environment, portable_receipt)
 SDK_API_VERSION = 2
 SDK_CONTRACT_VERSION = "2.0.0"
 RUST_SDK_CRATES = ("sl-plugin-api", "slforge-modules", "sl-game/src/slforge_sdk")
@@ -421,11 +423,8 @@ def stage_sdk(stage: Path, sdk_dir: Path, version: str, head: str, dirty: bool,
     print(f"sdk: staged {copied} csharp files, {rust} rust source files, {docs} docs")
 
 
-def build_dotnet_tool(csproj: Path, out_dir: Path, dotnet: str) -> None:
-    command = [
-        dotnet, "publish", str(csproj), "-c", "Release", "--nologo",
-        "-p:UseAppHost=false", "-o", str(out_dir),
-    ]
+def build_dotnet_tool(csproj: Path, out_dir: Path, dotnet: str,
+                      clean_commit: str | None = None) -> dict | None:
     environment = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
     # ManifestTool references MSBuild assemblies from the selected SDK.
     workdir = ROOT / "slforge"
@@ -434,12 +433,39 @@ def build_dotnet_tool(csproj: Path, out_dir: Path, dotnet: str) -> None:
     except ManagedSdkError as error:
         fail(str(error))
     print(f"Managed tool SDK: {version}")
-    completed = subprocess.run(command, cwd=workdir, env=environment,
-                               text=True, capture_output=True)
-    sys.stdout.write(completed.stdout)
-    sys.stderr.write(completed.stderr)
-    if completed.returncode != 0:
-        fail(f"dotnet publish failed for {csproj} with exit code {completed.returncode}")
+
+    def publish(project: Path, args: list[str], env: dict[str, str]) -> None:
+        command = [dotnet, "publish", str(project), "-c", "Release", "--nologo",
+                   "-p:UseAppHost=false", *args, "-o", str(out_dir)]
+        completed = subprocess.run(command, cwd=workdir, env=env,
+                                   text=True, capture_output=True)
+        sys.stdout.write(completed.stdout)
+        sys.stderr.write(completed.stderr)
+        if completed.returncode != 0:
+            fail(f"dotnet publish failed for {project} with exit code {completed.returncode}")
+
+    if clean_commit is None:
+        publish(csproj, [], environment)
+        return None
+    try:
+        project = csproj.relative_to(ROOT).as_posix()
+        with tempfile.TemporaryDirectory(prefix="portable-devtool-", dir=out_dir.parent) as temporary:
+            work = Path(temporary)
+            snapshot = canonical_snapshot(ROOT, work / "source", clean_commit)
+            receipt_dir = work / "receipts"
+            args = portable_arguments(snapshot, project, clean_commit, receipt_dir)
+            publish(snapshot / project, args, portable_environment(environment))
+            receipt = portable_receipt(ROOT, snapshot, clean_commit, receipt_dir, project)
+            receipt["text_outputs"] = []
+            for suffix in (".deps.json", ".runtimeconfig.json"):
+                output = out_dir / (csproj.stem + suffix)
+                if output.is_file():
+                    # No inventory has been written yet. Preserve raw/canonical hashes;
+                    # compiled DLL/PDB and external receipts are never normalized.
+                    receipt["text_outputs"].append(canonical_text(output, output))
+            return receipt
+    except PortableBuildError as error:
+        fail(str(error))
 
 
 def stage_devtools(stage: Path, manifest_tool_dir: Path, inventory_dir: Path,
@@ -588,10 +614,16 @@ def main(argv: list[str] | None = None) -> int:
                 fail("dotnet is required to build ManifestTool/inventory (or pass their prebuilt directories)")
             if manifest_tool_dir is None:
                 manifest_tool_dir = temp_root / "manifest-tool"
-                build_dotnet_tool(ROOT / "slforge" / "SLForge.ManifestTool" / "SLForge.ManifestTool.csproj", manifest_tool_dir, dotnet)
+                receipt = build_dotnet_tool(ROOT / "slforge" / "SLForge.ManifestTool" / "SLForge.ManifestTool.csproj",
+                                            manifest_tool_dir, dotnet, None if dirty else head)
+                if receipt is not None:
+                    tool_provenance.setdefault("portable_managed_inputs", []).append(receipt)
             if inventory_dir is None:
                 inventory_dir = temp_root / "inventory"
-                build_dotnet_tool(ROOT / "tools" / "slforge-inventory" / "SLForge.Inventory.csproj", inventory_dir, dotnet)
+                receipt = build_dotnet_tool(ROOT / "tools" / "slforge-inventory" / "SLForge.Inventory.csproj",
+                                            inventory_dir, dotnet, None if dirty else head)
+                if receipt is not None:
+                    tool_provenance.setdefault("portable_managed_inputs", []).append(receipt)
 
         sdk_name = f"SLForge-SDK-v{version}"
         sdk_sidecar = package_one(

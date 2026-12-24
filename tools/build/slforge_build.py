@@ -35,6 +35,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import NoReturn
 
@@ -42,6 +43,8 @@ REPO = Path(__file__).resolve().parents[2]
 DOTNET_WORKDIR = REPO / "slforge"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from managed_sdk import ManagedSdkError, validate_version
+from portable_managed import (PortableBuildError, canonical_snapshot, canonical_text,
+                              portable_arguments, portable_environment, portable_receipt)
 # Share the native component runtimeconfig contract with release verification.
 sys.path.insert(0, str(REPO / "tools" / "release"))
 from package import read_component_runtime
@@ -336,18 +339,36 @@ def publish_host(staging: Path, rid: str, env: dict[str, str]) -> None:
 
 
 def build_sdk_assets(staging: Path, generated: dict[str, Path], rid: str,
-                     env: dict[str, str]) -> None:
+                     env: dict[str, str], clean_commit: str | None = None) -> dict | None:
     sdk_dir = staging / "sdk"
     sdk_dir.mkdir(parents=True)
-    run(["dotnet", "build", str(SDK_PROJECT), "-c", "Release", "--nologo",
-         "-p:GenerateDocumentationFile=true", "-p:NuGetAudit=false",
-         "-p:RestoreIgnoreFailedSources=true"], env=env)
-    sdk_output = SDK_PROJECT.parent / "bin" / "Release" / "net8.0"
-    for name in ("SLForge.SDK.dll", "SLForge.SDK.xml"):
-        source = sdk_output / name
-        if not source.is_file():
-            fail(f"missing SDK build output: {source}")
-        shutil.copy2(source, sdk_dir / name)
+    portable = None
+    if clean_commit is not None:
+        project = "slforge/SLForge.SDK/SLForge.SDK.csproj"
+        with tempfile.TemporaryDirectory(prefix="portable-sdk-", dir=staging) as temporary:
+            work = Path(temporary)
+            snapshot = canonical_snapshot(REPO, work / "source", clean_commit)
+            receipt_dir = work / "receipts"
+            args = portable_arguments(snapshot, project, clean_commit, receipt_dir)
+            run(["dotnet", "build", str(snapshot / project), "-c", "Release", "--nologo",
+                 "-p:GenerateDocumentationFile=true", "-p:NuGetAudit=false",
+                 "-p:RestoreIgnoreFailedSources=true", *args], env=portable_environment(env))
+            sdk_output = (snapshot / project).parent / "bin" / "Release" / "net8.0"
+            portable = portable_receipt(REPO, snapshot, clean_commit, receipt_dir, project)
+            shutil.copy2(sdk_output / "SLForge.SDK.dll", sdk_dir / "SLForge.SDK.dll")
+            portable["text_output"] = canonical_text(sdk_output / "SLForge.SDK.xml", sdk_dir / "SLForge.SDK.xml")
+            # Counter and Analyzer stay on their existing separately qualified path.
+            portable["pending_projects"] = ["SLForge.Counter", "SLForge.Analyzers"]
+    else:
+        run(["dotnet", "build", str(SDK_PROJECT), "-c", "Release", "--nologo",
+             "-p:GenerateDocumentationFile=true", "-p:NuGetAudit=false",
+             "-p:RestoreIgnoreFailedSources=true"], env=env)
+        sdk_output = SDK_PROJECT.parent / "bin" / "Release" / "net8.0"
+        for name in ("SLForge.SDK.dll", "SLForge.SDK.xml"):
+            source = sdk_output / name
+            if not source.is_file():
+                fail(f"missing SDK build output: {source}")
+            shutil.copy2(source, sdk_dir / name)
 
     counter_out = staging / ".counter-publish"
     run(["dotnet", "publish", str(generated["counter_project"]), "-c", "Release",
@@ -367,6 +388,7 @@ def build_sdk_assets(staging: Path, generated: dict[str, Path], rid: str,
         fail(f"missing analyzer output: {analyzer}")
     (sdk_dir / "analyzers").mkdir()
     shutil.copy2(analyzer, sdk_dir / "analyzers" / "SLForge.Analyzers.dll")
+    return portable
 
 
 def check_staging(staging: Path, rid: str) -> None:
@@ -390,7 +412,8 @@ def check_staging(staging: Path, rid: str) -> None:
 
 
 def write_manifest(staging: Path, rid: str, version: str, commit: str,
-                   abi: dict[str, object], runtime: dict, dotnet_sdk: str) -> None:
+                   abi: dict[str, object], runtime: dict, dotnet_sdk: str,
+                   portable: dict | None = None) -> None:
     files = []
     for path in sorted(staging.rglob("*"), key=lambda item: item.relative_to(staging).as_posix()):
         if path.is_file():
@@ -411,12 +434,14 @@ def write_manifest(staging: Path, rid: str, version: str, commit: str,
         "dotnet_sdk": dotnet_sdk,
         "files": files,
     }
+    if portable is not None:
+        manifest["portable_sdk_inputs"] = portable
     (staging / "manifest.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def build(rid: str, out: Path, env: dict[str, str], commit: str, version: str,
-          framework: str, nethost_explicit: Path | None) -> None:
+          framework: str, nethost_explicit: Path | None, *, dirty: bool = False) -> None:
     major = int(framework.split(".", 1)[0].lstrip("net"))
     dotnet_sdk = managed_sdk_version(env, major)
     if out.exists() and not out.is_dir():
@@ -444,9 +469,9 @@ def build(rid: str, out: Path, env: dict[str, str], commit: str, version: str,
         shutil.copy2(nethost, staging / "nethost" / NETHOST_FILE[rid])
         say(f"copied nethost from {nethost}")
 
-        build_sdk_assets(staging, generated, rid, env)
+        portable = build_sdk_assets(staging, generated, rid, env, None if dirty else commit)
         check_staging(staging, rid)
-        write_manifest(staging, rid, version, commit, abi, runtime, dotnet_sdk)
+        write_manifest(staging, rid, version, commit, abi, runtime, dotnet_sdk, portable)
         if out.exists():
             shutil.rmtree(out)
         staging.rename(out)
@@ -492,10 +517,10 @@ def main(argv: list[str] | None = None) -> int:
         if dirty:
             say("WARNING: dirty worktree; resulting commit SHA does not describe the sources")
         framework = target_framework()
-        build(args.rid, out, env, commit, version, framework, args.nethost)
+        build(args.rid, out, env, commit, version, framework, args.nethost, dirty=dirty)
         say(f"done: target={args.rid} commit={commit[:12]} self_contained=False")
         return 0
-    except BuildError as error:
+    except (BuildError, PortableBuildError) as error:
         print(f"[slforge-build] ERROR: {error}", file=sys.stderr)
         return 1
 
