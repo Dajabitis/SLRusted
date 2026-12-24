@@ -2319,6 +2319,22 @@ unsafe extern "C" fn custom_effect_list(
     })
 }
 
+unsafe extern "C" fn dummies(ctx: *mut (), out: *mut Handle, cap: i32, count: *mut i32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        api.observe_world();
+        match super::collect_player_roster(
+            &mut api.handles,
+            &*api.players,
+            &*api.world,
+            |conn| conn < 0,
+            |handle, _| handle,
+        ) {
+            Ok(handles) => copy_player_buffer(&handles, out, cap, count, PLAYER_API_MAX_ENTRIES),
+            Err(status) => status,
+        }
+    })
+}
+
 pub(super) fn table() -> GameplayApiV1 {
     GameplayApiV1 {
         set_role,
@@ -2417,6 +2433,7 @@ pub(super) fn table() -> GameplayApiV1 {
         room_prefab,
         effect_assign,
         effect_end,
+        dummies,
     }
 }
 

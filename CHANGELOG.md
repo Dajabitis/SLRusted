@@ -1,5 +1,10 @@
 # Changelog
 
+## Dummies for plugins and repeated ids in maps · unpublished, 2026-12-24
+
+- Plugins hear of dummies: SLForge's events no longer refuse them, `Players.Dummies` lists them, and LabAPI's `Player.List` contains them as in the game.
+- The map editor keeps every object of a map file that uses one id in several sections. The later ones get a new id, such as `one_2`; before, only one of them stayed.
+
 ## Harmony patches for LabAPI plugins · unpublished, 2026-12-24
 
 - LabAPI plugins can use Harmony. So far one method of the game can really be changed: what a role change does to a player's effects. `EffectKeeper` works; the console names patches that can have no effect.

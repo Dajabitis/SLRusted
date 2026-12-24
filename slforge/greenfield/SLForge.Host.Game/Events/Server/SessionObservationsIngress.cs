@@ -8,7 +8,7 @@ namespace SLForge.Greenfield.Game;
 public static unsafe partial class GameIngress
 {
     private static bool ValidObservationIdentity(PlayerIdentityV1 actor) =>
-        actor.ConnectionId >= 0 && actor.Reserved == 0;
+        actor.ConnectionId != -1 && actor.Reserved == 0;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int AbilityUsed(nint context, SessionAbilityUsedV1* input) =>

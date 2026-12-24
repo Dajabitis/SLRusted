@@ -1,4 +1,5 @@
 //! Value-only projections for two committed facts. No registration, gating, or wire layout.
+use sl_game::players::NO_CONNECTION;
 use sl_plugin_api::{CassieAnnouncementQueued, RadioToggled};
 
 // This is the existing Named ingress limit, in UTF-8 bytes, not characters.
@@ -66,7 +67,7 @@ pub(super) struct RadioPost {
 }
 
 pub(super) fn project_radio(fact: &RadioToggled) -> Option<RadioPost> {
-    if fact.connection_id < 0 {
+    if fact.connection_id == NO_CONNECTION {
         return None;
     }
     // Session already handled stale pending facts before dispatch. This projector

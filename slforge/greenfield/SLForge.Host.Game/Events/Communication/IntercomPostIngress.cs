@@ -11,7 +11,7 @@ public static unsafe partial class GameIngress
     internal static int IntercomUsageStarted(nint context, PlayerIdentityV1* input) =>
         ScopedNotification(context, input, GameRouteOptions.IntercomPost, static (notifications, value) =>
         {
-            if (value.ConnectionId < 0 || value.Reserved != 0) return NotificationStatus.InvalidInput;
+            if (value.ConnectionId == -1 || value.Reserved != 0) return NotificationStatus.InvalidInput;
             notifications.IntercomUsageStarted(value);
             return NotificationStatus.Ok;
         });

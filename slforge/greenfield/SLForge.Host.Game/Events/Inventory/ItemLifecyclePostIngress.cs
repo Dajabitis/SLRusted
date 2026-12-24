@@ -8,10 +8,10 @@ namespace SLForge.Greenfield.Game;
 public static unsafe partial class GameIngress
 {
     private static bool ValidItemLifecycle(ItemUsePostV1 value) =>
-        value.ConnectionId >= 0 && value.Serial <= ushort.MaxValue && value.Reserved == 0;
+        value.ConnectionId != -1 && value.Serial <= ushort.MaxValue && value.Reserved == 0;
 
     private static bool ValidItemLifecycle(ReloadPostV1 value) =>
-        value.ConnectionId >= 0 && value.Serial <= ushort.MaxValue && value.Reserved == 0 &&
+        value.ConnectionId != -1 && value.Serial <= ushort.MaxValue && value.Reserved == 0 &&
         value.ReservedTail == 0 && value.Unloading is 0 or 1;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

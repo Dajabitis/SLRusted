@@ -23,7 +23,7 @@ public static unsafe partial class GameIngress
                 if (!owner.IsRouteEnabled(GameRouteOptions.BeforeCustomEffect)) return (int)DecisionStatus.HostError;
                 PlayerIdentityV1 value = *actor;
                 CustomEffectProposal seed = *proposal;
-                if (value.ConnectionId < 0 || value.Incarnation == 0 || value.Reserved != 0 ||
+                if (value.ConnectionId == -1 || value.Incarnation == 0 || value.Reserved != 0 ||
                     seed.Cancelled is not (0 or 1) || !float.IsFinite(seed.Intensity) ||
                     !float.IsFinite(seed.Duration) || !float.IsFinite(seed.HealPerSec))
                     return (int)DecisionStatus.InvalidInput;

@@ -82,7 +82,7 @@ public sealed partial class GameNotifications
 
     internal void GrenadeExploded(GrenadeExplodedPostV1 value) =>
         Deliver(value, static v => new GrenadeExplodedEvent(
-                v.Attacker.ConnectionId < 0 ? null : new PlayerIncarnationIdentity(v.Attacker.ConnectionId,
+                v.Attacker.ConnectionId == -1 ? null : new PlayerIncarnationIdentity(v.Attacker.ConnectionId,
                     v.Attacker.NetId, v.Attacker.PlayerId, v.Attacker.Incarnation),
                 new System.Numerics.Vector3(v.PositionX, v.PositionY, v.PositionZ)),
             static plugin => plugin.EventChannels.GrenadeExplodedChannel.HasSubscribers,

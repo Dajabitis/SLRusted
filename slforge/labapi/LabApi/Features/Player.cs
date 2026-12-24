@@ -7,6 +7,7 @@ using UnityEngine;
 using SdkDecisions = sdk::SLForge.SDK.World.Decisions;
 using SdkFlags = sdk::SLForge.SDK.World.PlayerFlags;
 using SdkPlayer = sdk::SLForge.SDK.Features.Players.Player;
+using SdkPlayers = sdk::SLForge.SDK.Features.Players.Players;
 using SdkSpawnFlags = sdk::SLForge.SDK.Features.Roles.RoleSpawnFlags;
 using SdkRole = sdk::SLForge.SDK.Features.Roles.RoleTypeId;
 
@@ -62,7 +63,7 @@ public class Player
     /// <summary>Remembers what plugins still ask about a player who has left.</summary>
     internal void Remember() => _ = (Nickname, UserId, Role);
 
-    public static IReadOnlyCollection<Player> List => [.. SdkPlayer.List.Select(Of)];
+    public static IReadOnlyCollection<Player> List => [.. SdkPlayers.List.Concat(SdkPlayers.Dummies).Select(Of)];
     public static IEnumerable<Player> ReadyList => List.Where(player => player.IsReady);
     public static int Count => ReadyList.Count();
 

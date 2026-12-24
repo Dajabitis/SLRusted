@@ -109,6 +109,7 @@ game_tables! {
         pub room_prefab: unsafe extern "C" fn(*mut (), u64, u32, *mut u8, i32, *mut i32) -> i32,
         pub effect_assign: unsafe extern "C" fn(*mut (), Handle, *const u8, i32, i32) -> i32,
         pub effect_end: unsafe extern "C" fn(*mut (), Handle, *const u8, i32) -> i32,
+        pub dummies: unsafe extern "C" fn(*mut (), *mut Handle, i32, *mut i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

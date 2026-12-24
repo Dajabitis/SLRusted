@@ -14,7 +14,7 @@ public sealed partial class GameNotifications
 {
     internal void PocketDimensionCaptured(PocketCapturePostV1 value) =>
         Deliver(value, static v => new PocketDimensionCapturedEvent(v.Victim.ConnectionId, v.Victim.NetId, v.Victim.PlayerId, v.Victim.Incarnation,
-                v.Attacker.ConnectionId < 0 ? null : v.Attacker.ConnectionId,
+                v.Attacker.ConnectionId == -1 ? null : v.Attacker.ConnectionId,
                 v.Attacker.NetId, v.Attacker.PlayerId, v.Attacker.Incarnation),
             static plugin => plugin.EventChannels.PocketDimensionCapturedChannel.HasSubscribers,
             static (plugin, payload) => plugin.EventChannels.PocketDimensionCapturedChannel.Publish(payload), "pocket_dimension_captured");

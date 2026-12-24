@@ -10,20 +10,21 @@ public static class Players
 {
     /// <summary>Snapshot of existing non-negative connections (host included, dummies excluded).
     /// Does not imply authentication or readiness. Explicitly filter for your use case.</summary>
-    public static IReadOnlyList<Player> List
+    public static IReadOnlyList<Player> List => Read(SlForgeGame.ReadPlayerHandles());
+
+    /// <summary>Snapshot of the dummies, which <see cref="List"/> leaves out. Their connection IDs are below -1.</summary>
+    public static IReadOnlyList<Player> Dummies => Read(SlForgeGame.ReadDummies());
+
+    private static IReadOnlyList<Player> Read(EntityHandle[] handles)
     {
-        get
+        var players = new List<Player>(handles.Length);
+        foreach (var handle in handles)
         {
-            var handles = SlForgeGame.ReadPlayerHandles();
-            var players = new List<Player>(handles.Length);
-            foreach (var handle in handles)
-            {
-                // A player can disconnect between the list read and the lookup;
-                // skipped, not fatal (context/thread errors still throw).
-                if (TryGet(handle, out var player)) players.Add(player);
-            }
-            return players.AsReadOnly();
+            // A player can disconnect between the list read and the lookup;
+            // skipped, not fatal (context/thread errors still throw).
+            if (TryGet(handle, out var player)) players.Add(player);
         }
+        return players.AsReadOnly();
     }
 
     /// <summary>Number of listed players, via a count-only host probe (no list materialization).</summary>

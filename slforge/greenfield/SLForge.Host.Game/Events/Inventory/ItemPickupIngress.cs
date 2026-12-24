@@ -19,7 +19,7 @@ public static unsafe partial class GameIngress
             try
             {
                 PickupInput value = *input;
-                if (value.ConnectionId < 0 || value.Serial > ushort.MaxValue || value.PreviousSerial > ushort.MaxValue ||
+                if (value.ConnectionId == -1 || value.Serial > ushort.MaxValue || value.PreviousSerial > ushort.MaxValue ||
                     value.FromLocker is not (0 or 1) || value.Source is < 0 or > 3 || value.Reason is < 0 or > 9 ||
                     value.Cause is < 0 or > 4)
                     return (int)NotificationStatus.InvalidInput;

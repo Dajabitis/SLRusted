@@ -1,4 +1,5 @@
 //! Value-only projections for two stock facility prop observations.
+use sl_game::players::NO_CONNECTION;
 use sl_plugin_api::{AdminToyInteracted, AudioLogPlaybackStarted};
 use std::num::NonZeroU32;
 
@@ -15,7 +16,7 @@ pub(super) struct AdminToyPost {
 }
 
 pub(super) fn project_admin_toy(fact: &AdminToyInteracted) -> Option<AdminToyPost> {
-    if fact.connection_id < 0 {
+    if fact.connection_id == NO_CONNECTION {
         return None;
     }
     // A denied-but-handled interaction is still a fact. The two flags report

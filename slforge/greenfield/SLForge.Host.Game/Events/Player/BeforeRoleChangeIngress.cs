@@ -31,7 +31,7 @@ public static unsafe partial class GameIngress
                 BeforeRoleChangeProposal seed = *proposal;
                 // The native Session can supply a connection without an installed player handle.
                 // Match Named's zero identity fields; these copied values never grant a live read.
-                if (identity.ConnectionId < 0 || identity.Reserved != 0 ||
+                if (identity.ConnectionId == -1 || identity.Reserved != 0 ||
                     seed.NewRole is < sbyte.MinValue or > sbyte.MaxValue ||
                     seed.SpawnFlags > byte.MaxValue || seed.Cancelled is not (0 or 1))
                     return (int)DecisionStatus.InvalidInput;

@@ -19,7 +19,7 @@ public static unsafe partial class GameIngress
             try
             {
                 AdsInput value = *input;
-                if (value.Connection < 0 || value.Net == 0 || value.Incarnation == 0 || value.Aimed > 1 || value.Reserved != 0)
+                if (value.Connection == -1 || value.Net == 0 || value.Incarnation == 0 || value.Aimed > 1 || value.Reserved != 0)
                     return (int)NotificationStatus.InvalidInput;
                 var player = new PlayerIncarnationIdentity(value.Connection, value.Net, value.Player, value.Incarnation);
                 owner.Notifications.FirearmAdsChanged(player, value.Serial, value.ItemType, value.Aimed != 0);

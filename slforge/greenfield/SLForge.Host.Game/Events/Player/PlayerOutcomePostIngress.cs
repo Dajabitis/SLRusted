@@ -22,7 +22,7 @@ public static unsafe partial class GameIngress
             {
                 if (!owner.IsRouteEnabled(GameRouteOptions.PlayerOutcomePost)) return (int)NotificationStatus.HostError;
                 var row = *input;
-                if (row.Actor.ConnectionId < 0 || row.Actor.Reserved != 0 ||
+                if (row.Actor.ConnectionId == -1 || row.Actor.Reserved != 0 ||
                     row.PreviousRole is < -128 or > 127 || row.NewRole is < -128 or > 127 ||
                     row.Flags > byte.MaxValue || row.ReasonBytes is < 0 or > 4096 ||
                     (row.ReasonBytes > 0 && reason == null))
@@ -44,9 +44,9 @@ public static unsafe partial class GameIngress
     internal static int PlayerDied(nint context, PlayerDiedV1* input) =>
         ScopedNotification(context, input, GameRouteOptions.PlayerOutcomePost, static (notifications, row) =>
         {
-            if (row.Victim.ConnectionId < 0 || row.Victim.Reserved != 0 || row.Attacker.Reserved != 0 ||
+            if (row.Victim.ConnectionId == -1 || row.Victim.Reserved != 0 || row.Attacker.Reserved != 0 ||
                 row.Reserved != 0 || row.HasAttacker is not (0 or 1) ||
-                (row.HasAttacker == 1 && row.Attacker.ConnectionId < 0) || !double.IsFinite(row.Damage))
+                (row.HasAttacker == 1 && row.Attacker.ConnectionId == -1) || !double.IsFinite(row.Damage))
                 return NotificationStatus.InvalidInput;
             notifications.PlayerDied(new PlayerDiedEvent(row.Victim.ConnectionId, row.Victim.NetId,
                 row.Victim.PlayerId, row.Victim.Incarnation, row.HasAttacker != 0 ? row.Attacker.ConnectionId : null,

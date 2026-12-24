@@ -15,7 +15,7 @@ public sealed class DoorInteractedEvent
     internal DoorInteractedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint doorNetId, int colliderId, bool opened)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -43,7 +43,7 @@ public sealed class ElevatorUsedEvent
     internal ElevatorUsedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint elevatorNetId, int colliderId)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -72,7 +72,7 @@ public sealed class LockerToggledEvent
     internal LockerToggledEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint lockerNetId, uint chamber, int colliderId, bool opened)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -101,7 +101,7 @@ public sealed class GeneratorStartedEvent
     internal GeneratorStartedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint generatorNetId, int colliderId)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -162,7 +162,7 @@ public sealed class TeslaShockedEvent
     internal TeslaShockedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint teslaGateNetId)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -192,7 +192,7 @@ public sealed class AdminToyInteractedEvent
     internal AdminToyInteractedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint toyNetId, int colliderId, bool permitted, bool destroyed)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -233,7 +233,7 @@ public sealed class LandlineUsedEvent
     internal LandlineUsedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint phoneNetId, LandlinePhoneState state)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -257,7 +257,7 @@ public sealed class IntercomUsageStartedEvent
 
     internal IntercomUsageStartedEvent(int connectionId, uint netId, int playerId, ulong incarnation)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -300,7 +300,7 @@ public sealed class Scp914ActivatedEvent
     internal Scp914ActivatedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         Scp914Setting setting)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -325,7 +325,7 @@ public sealed class GeneratorUnlockedEvent
     internal GeneratorUnlockedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint generatorNetId)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -352,7 +352,7 @@ public sealed class GeneratorDoorToggledEvent
     internal GeneratorDoorToggledEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint generatorNetId, bool opened)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -383,7 +383,7 @@ public sealed class GeneratorActivationStoppedEvent
     internal GeneratorActivationStoppedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint generatorNetId, bool viaCancelButton)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -410,7 +410,7 @@ public sealed class Scp914KnobChangedEvent
     internal Scp914KnobChangedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         Scp914Setting previous, Scp914Setting current)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;

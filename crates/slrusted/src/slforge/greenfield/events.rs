@@ -1,5 +1,6 @@
 use super::{interest, wire};
 use core::ffi::c_void;
+use sl_game::players::NO_CONNECTION;
 use sl_plugin_api::{
     EventBus, FirearmAdsChanged, ItemDropped, ItemPickedUp, PlayerHealed, SubscriptionId,
 };
@@ -18,7 +19,7 @@ pub(in crate::slforge) fn take_ads_crossings() -> usize {
 }
 
 fn payload(event: &FirearmAdsChanged) -> Option<wire::FirearmAdsChanged> {
-    if event.connection_id < 0 || event.net_id == 0 || event.player_incarnation == 0 {
+    if event.connection_id == NO_CONNECTION || event.net_id == 0 || event.player_incarnation == 0 {
         return None;
     }
     Some(wire::FirearmAdsChanged {
@@ -1023,7 +1024,7 @@ fn project_spectating_target_changed(
 fn project_throwable_thrown(
     event: &sl_plugin_api::ThrowableThrown,
 ) -> Option<wire::ThrowableThrownPostV1> {
-    if event.connection_id < 0 {
+    if event.connection_id == NO_CONNECTION {
         return None;
     }
     Some(wire::ThrowableThrownPostV1 {

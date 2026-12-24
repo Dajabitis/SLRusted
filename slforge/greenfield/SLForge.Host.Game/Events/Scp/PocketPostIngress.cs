@@ -8,11 +8,11 @@ namespace SLForge.Greenfield.Game;
 public static unsafe partial class GameIngress
 {
     private static bool ValidPocketVictim(PlayerIdentityV1 value) =>
-        value.ConnectionId >= 0 && value.Reserved == 0;
+        value.ConnectionId != -1 && value.Reserved == 0;
 
     private static bool ValidPocketCapture(PocketCapturePostV1 value) =>
         ValidPocketVictim(value.Victim) && value.Attacker.Reserved == 0 &&
-        (value.Attacker.ConnectionId >= 0 || (value.Attacker.ConnectionId == -1 &&
+        (value.Attacker.ConnectionId != -1 || (value.Attacker.ConnectionId == -1 &&
             value.Attacker.NetId == 0 && value.Attacker.PlayerId == 0 && value.Attacker.Incarnation == 0));
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

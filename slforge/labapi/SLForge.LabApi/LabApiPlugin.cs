@@ -8,6 +8,7 @@ using LabApi.Loader.Features.Paths;
 using MEC;
 using PlayerRoles;
 using SdkPlayer = sdk::SLForge.SDK.Features.Players.Player;
+using SdkPlayers = sdk::SLForge.SDK.Features.Players.Players;
 
 namespace SLForge.LabApi;
 
@@ -25,6 +26,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
     /// <summary>What players who are escaping were.</summary>
     private readonly Dictionary<uint, RoleTypeId> _escapedFrom = [];
     private const string EscapeReason = "scenario";
+    private readonly HashSet<uint> _dummies = [];
     private readonly PlayerActions _actions = new();
     private PluginLoader? _loader;
 
@@ -49,13 +51,14 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             foreach (Player player in Player.List)
             {
                 player.Remember();
-                player.IsReady = !player.IsHost && player.Role != RoleTypeId.None;
+                player.IsReady = !player.IsHost && (player.IsDummy || player.Role != RoleTypeId.None);
             }
             _loader = new PluginLoader(Commands);
             _loader.LoadAll();
         });
         RunEvery(Frame, () =>
         {
+            FollowDummies();
             _actions.Update();
             Timing.Update();
             DisplayCanvas.Flush();
@@ -104,19 +107,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             known.IsReady = true;
             PlayerEvents.Joined.Invoke(new PlayerJoinedEventArgs(known));
         }));
-        Events.Player.Leaving(leaving => TryPostToOwner(() =>
-        {
-            _raised.RemoveAll(change => change.NetId == leaving.NetId);
-            _escapedFrom.Remove(leaving.NetId);
-            _actions.CustomEscapes.Remove(leaving.NetId);
-            if (Player.Find(leaving.NetId) is not { } player)
-                return;
-            // Someone who never got in did not join either.
-            if (player.IsReady)
-                PlayerEvents.Left.Invoke(new PlayerLeftEventArgs(player));
-            player.Leave();
-            DisplayCanvas.Forget(player.ReferenceHub);
-        }));
+        Events.Player.Leaving(leaving => TryPostToOwner(() => Left(leaving.NetId)));
         Events.Player.RoleChanged(change => TryPostToOwner(() =>
         {
             var role = (RoleTypeId)change.NewRole;
@@ -133,6 +124,39 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
                     Escaped(change.NetId, role, Escape.EscapeScenarioType.Custom);
             }
         }));
+    }
+
+    private void Left(uint netId)
+    {
+        _raised.RemoveAll(change => change.NetId == netId);
+        _escapedFrom.Remove(netId);
+        _actions.CustomEscapes.Remove(netId);
+        if (Player.Find(netId) is not { } player)
+            return;
+        // Someone who never got in did not join either.
+        if (player.IsReady)
+            PlayerEvents.Left.Invoke(new PlayerLeftEventArgs(player));
+        player.Leave();
+        DisplayCanvas.Forget(player.ReferenceHub);
+    }
+
+    /// <summary>Dummies come and go without an event of SLForge. As in the game, none of them "joins".</summary>
+    private void FollowDummies()
+    {
+        IReadOnlyList<SdkPlayer> now = SdkPlayers.Dummies;
+        foreach (uint gone in _dummies.Except(now.Select(dummy => dummy.NetId)).ToArray())
+        {
+            _dummies.Remove(gone);
+            Left(gone);
+        }
+        foreach (SdkPlayer dummy in now)
+        {
+            if (!_dummies.Add(dummy.NetId))
+                continue;
+            Player known = Player.Of(dummy);
+            known.Remember();
+            known.IsReady = true;
+        }
     }
 
     private void Escaped(uint netId, RoleTypeId newRole, Escape.EscapeScenarioType scenario)

@@ -14,7 +14,7 @@ internal readonly record struct CustomEffectTickPayload(PlayerIncarnationIdentit
     // Independent of live resolution: sparse identity must stay exactly as reported.
     // Header and byte extent are intentionally separate from UTF-8 materialization.
     internal static bool ValidHeader(in CustomEffectPostV1 row) =>
-        row.ConnectionId >= 0 && row.InstanceGeneration != 0 && row.Reserved == 0 &&
+        row.ConnectionId != -1 && row.InstanceGeneration != 0 && row.Reserved == 0 &&
         row.Cause == 0 && row.TypeBytes is >= 1 and <= MaxTypeBytes &&
         float.IsFinite(row.Intensity) && float.IsFinite(row.Remaining) && row.Remaining >= 0;
 

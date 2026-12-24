@@ -1,5 +1,6 @@
 //! Pure projection for committed landline/spectating facts. Not an ABI or route registration.
 use super::wire::PlayerIdentityV1;
+use sl_game::players::NO_CONNECTION;
 use sl_game::landline::PhoneState;
 use sl_plugin_api::{LandlineUsed, SpectatingTargetChanged};
 
@@ -29,7 +30,7 @@ fn identity(
 ) -> Option<PlayerIdentityV1> {
     // Session's drain copies the captured incarnation (including its 0 fallback).
     // Identification of a fact is not admission to a later live resolver.
-    (connection_id >= 0).then_some(PlayerIdentityV1 {
+    (connection_id != NO_CONNECTION).then_some(PlayerIdentityV1 {
         connection_id,
         net_id,
         player_id,

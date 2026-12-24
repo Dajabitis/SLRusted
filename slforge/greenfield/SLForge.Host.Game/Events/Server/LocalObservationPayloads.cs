@@ -47,7 +47,7 @@ internal static class LocalObservationPayloads
     {
         value = default;
         // Missing identity fields do not suppress a committed fact or authorize a lookup.
-        if (raw.ConnectionId < 0 || raw.Reserved != 0) return false;
+        if (raw.ConnectionId == -1 || raw.Reserved != 0) return false;
         value = new PlayerIncarnationIdentity(raw.ConnectionId, raw.NetId, raw.PlayerId, raw.Incarnation);
         return true;
     }
@@ -61,7 +61,7 @@ internal static class LocalObservationPayloads
             value = new TargetSelection(raw.RawNetId, null);
             return true;
         }
-        if (raw.ConnectionId < 0) return false;
+        if (raw.ConnectionId == -1) return false;
         value = new TargetSelection(raw.RawNetId,
             new PlayerIncarnationIdentity(raw.ConnectionId, raw.RawNetId, raw.PlayerId, raw.Incarnation));
         return true;

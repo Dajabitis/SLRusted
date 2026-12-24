@@ -179,7 +179,7 @@ public sealed class WarheadLeverToggledEvent
     internal WarheadLeverToggledEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint panelNetId, bool enabled)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -224,7 +224,7 @@ public sealed class WarheadPanelUnlockedEvent
 
     internal WarheadPanelUnlockedEvent(int connectionId, uint netId, int playerId, ulong incarnation, uint panelNetId)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;

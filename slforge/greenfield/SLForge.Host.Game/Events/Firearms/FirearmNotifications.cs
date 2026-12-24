@@ -14,7 +14,7 @@ public sealed partial class GameNotifications
 {
     public void FirearmAdsChanged(PlayerIncarnationIdentity player, ushort serial, int itemType, bool aimed)
     {
-        if (player.ConnectionId < 0 || !player.IsComplete) throw new ArgumentException("Firearm ADS requires a live player identity.", nameof(player));
+        if (player.ConnectionId == -1 || !player.IsComplete) throw new ArgumentException("Firearm ADS requires a live player identity.", nameof(player));
         Deliver((player, serial, itemType, aimed),
             static state => new FirearmAdsChangedEvent(state.player, state.serial, state.itemType, state.aimed),
             static plugin => plugin.EventChannels.FirearmAdsChangedChannel.HasSubscribers,

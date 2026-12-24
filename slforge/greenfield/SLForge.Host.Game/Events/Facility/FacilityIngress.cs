@@ -15,7 +15,7 @@ public static unsafe partial class GameIngress
     internal static int DoorInteracted(nint context, DoorInteractedInput* input) =>
         ScopedNotification(context, input, GameRouteOptions.FacilityCohort, static (notifications, value) =>
         {
-            if (value.ConnectionId < 0 || value.Opened is < 0 or > 1) return NotificationStatus.InvalidInput;
+            if (value.ConnectionId == -1 || value.Opened is < 0 or > 1) return NotificationStatus.InvalidInput;
             var actor = new PlayerIncarnationIdentity(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation);
             notifications.DoorInteracted(actor, value.DoorNetId, value.ColliderId, value.Opened != 0);
             return NotificationStatus.Ok;
@@ -25,7 +25,7 @@ public static unsafe partial class GameIngress
     internal static int ElevatorUsed(nint context, ElevatorUsedInput* input) =>
         ScopedNotification(context, input, GameRouteOptions.FacilityCohort, static (notifications, value) =>
         {
-            if (value.ConnectionId < 0) return NotificationStatus.InvalidInput;
+            if (value.ConnectionId == -1) return NotificationStatus.InvalidInput;
             var actor = new PlayerIncarnationIdentity(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation);
             notifications.ElevatorUsed(actor, value.ElevatorNetId, value.ColliderId);
             return NotificationStatus.Ok;
@@ -35,7 +35,7 @@ public static unsafe partial class GameIngress
     internal static int LockerToggled(nint context, LockerToggledInput* input) =>
         ScopedNotification(context, input, GameRouteOptions.FacilityCohort, static (notifications, value) =>
         {
-            if (value.ConnectionId < 0 || value.Opened is < 0 or > 1) return NotificationStatus.InvalidInput;
+            if (value.ConnectionId == -1 || value.Opened is < 0 or > 1) return NotificationStatus.InvalidInput;
             var actor = new PlayerIncarnationIdentity(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation);
             notifications.LockerToggled(actor, value.LockerNetId, value.Chamber, value.ColliderId, value.Opened != 0);
             return NotificationStatus.Ok;

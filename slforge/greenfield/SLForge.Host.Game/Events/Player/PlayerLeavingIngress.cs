@@ -11,7 +11,7 @@ public static unsafe partial class GameIngress
     internal static int PlayerLeaving(nint context, PlayerIdentityV1* input) =>
         ScopedNotification(context, input, GameRouteOptions.PlayerLeaving, static (notifications, value) =>
         {
-            if (value.ConnectionId < 0 || value.Reserved != 0) return NotificationStatus.InvalidInput;
+            if (value.ConnectionId == -1 || value.Reserved != 0) return NotificationStatus.InvalidInput;
             notifications.PlayerLeaving(value);
             return NotificationStatus.Ok;
         });

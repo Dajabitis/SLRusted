@@ -1,5 +1,6 @@
 //! Value projection for the committed #77 fact. No owner registration,
 //! event-interest policy, allocation, or native layout is granted here.
+use sl_game::players::NO_CONNECTION;
 use sl_plugin_api::CustomEffectTicked;
 
 const TYPE_ID_MAX_BYTES: usize = 128;
@@ -20,7 +21,7 @@ pub(super) struct EffectTickPost<'a> {
 pub(super) fn project_custom_effect_ticked(
     fact: &CustomEffectTicked,
 ) -> Option<EffectTickPost<'_>> {
-    if fact.connection_id < 0
+    if fact.connection_id == NO_CONNECTION
         || fact.instance_generation == 0
         || !(1..=TYPE_ID_MAX_BYTES).contains(&fact.type_id.len())
         || !fact.intensity.is_finite()

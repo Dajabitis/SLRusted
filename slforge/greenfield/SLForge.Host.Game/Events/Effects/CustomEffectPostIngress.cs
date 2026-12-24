@@ -26,7 +26,7 @@ public static unsafe partial class GameIngress
             {
                 if (!owner.IsRouteEnabled(GameRouteOptions.CustomEffectPost)) return (int)NotificationStatus.HostError;
                 var row = *input;
-                if (row.ConnectionId < 0 || row.InstanceGeneration == 0 || row.Reserved != 0 ||
+                if (row.ConnectionId == -1 || row.InstanceGeneration == 0 || row.Reserved != 0 ||
                     row.TypeBytes is < 1 or > 128 || !float.IsFinite(row.Intensity) ||
                     !float.IsFinite(row.Remaining) || row.Remaining < 0 ||
                     (removed ? row.Cause is < 0 or > 5 || row.Intensity != 0 || row.Remaining != 0 : row.Cause != 0))

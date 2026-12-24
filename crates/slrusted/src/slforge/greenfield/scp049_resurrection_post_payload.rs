@@ -1,6 +1,7 @@
 //! Pure projection of the native post-commit SCP-049 conversion fact.
 //! Neither a Session query nor a wire layout or registration.
 use super::wire::PlayerIdentityV1;
+use sl_game::players::NO_CONNECTION;
 use sl_plugin_api::{ResurrectionPlayer, Scp049ResurrectionCompleted};
 
 pub(super) struct Scp049ResurrectionPost {
@@ -11,7 +12,7 @@ pub(super) struct Scp049ResurrectionPost {
 fn complete_identity(player: ResurrectionPlayer) -> Option<PlayerIdentityV1> {
     // Match the Named V1 managed boundary, which requires both captured lives
     // to be identifiable. Other optional observations may allow partial actors.
-    if player.connection_id < 0 || player.net_id == 0 || player.incarnation == 0 {
+    if player.connection_id == NO_CONNECTION || player.net_id == 0 || player.incarnation == 0 {
         return None;
     }
     Some(PlayerIdentityV1 {

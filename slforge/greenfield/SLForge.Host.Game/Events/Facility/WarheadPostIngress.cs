@@ -25,7 +25,7 @@ public static unsafe partial class GameIngress
     internal static int WarheadCancelled(nint context, PlayerIdentityV1* input) =>
         ScopedNotification(context, input, GameRouteOptions.WarheadPost, static (notifications, value) =>
         {
-            if (value.Reserved != 0 || (value.ConnectionId < 0 &&
+            if (value.Reserved != 0 || (value.ConnectionId == -1 &&
                 (value.ConnectionId != -1 || value.NetId != 0 || value.PlayerId != 0 || value.Incarnation != 0))) return NotificationStatus.InvalidInput;
             notifications.WarheadCancelled(value);
             return NotificationStatus.Ok;
@@ -35,7 +35,7 @@ public static unsafe partial class GameIngress
     internal static int WarheadLeverToggled(nint context, WarheadLeverPostV1* input) =>
         ScopedNotification(context, input, GameRouteOptions.WarheadPost, static (notifications, value) =>
         {
-            if (value.Actor.ConnectionId < 0 || value.Actor.Reserved != 0 || value.Enabled is not (0 or 1)) return NotificationStatus.InvalidInput;
+            if (value.Actor.ConnectionId == -1 || value.Actor.Reserved != 0 || value.Enabled is not (0 or 1)) return NotificationStatus.InvalidInput;
             notifications.WarheadLeverToggled(value);
             return NotificationStatus.Ok;
         });
@@ -44,7 +44,7 @@ public static unsafe partial class GameIngress
     internal static int WarheadPanelUnlocked(nint context, WarheadUnlockPostV1* input) =>
         ScopedNotification(context, input, GameRouteOptions.WarheadPost, static (notifications, value) =>
         {
-            if (value.Actor.ConnectionId < 0 || value.Actor.Reserved != 0 || value.ReservedTail != 0) return NotificationStatus.InvalidInput;
+            if (value.Actor.ConnectionId == -1 || value.Actor.Reserved != 0 || value.ReservedTail != 0) return NotificationStatus.InvalidInput;
             notifications.WarheadPanelUnlocked(value);
             return NotificationStatus.Ok;
         });

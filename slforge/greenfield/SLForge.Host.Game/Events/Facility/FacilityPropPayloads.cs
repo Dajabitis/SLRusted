@@ -21,7 +21,7 @@ internal static class FacilityPropPayloads
         uint toyNetId, int colliderId, int permitted, int destroyed, out AdminToy payload)
     {
         payload = default;
-        if (connectionId < 0 || permitted is < 0 or > 1 || destroyed is < 0 or > 1) return false;
+        if (connectionId == -1 || permitted is < 0 or > 1 || destroyed is < 0 or > 1) return false;
 
         // Preserve the copied identity and the two independent facts. A denied interaction
         // does not imply the interaction was never handled by the stock subsystem.

@@ -19,7 +19,7 @@ public sealed class AbilityUsedEvent
     internal AbilityUsedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         RoleTypeId role, int abilityIndex)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -52,7 +52,7 @@ public sealed class PocketDimensionCapturedEvent
     internal PocketDimensionCapturedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         int? attackerConnectionId, uint attackerNetId = 0, int attackerPlayerId = 0, ulong attackerIncarnation = 0)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -86,7 +86,7 @@ public sealed class PocketDimensionEscapedEvent
 
     internal PocketDimensionEscapedEvent(int connectionId, uint netId, int playerId, ulong incarnation)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -111,7 +111,7 @@ public sealed class PocketDimensionFailedEvent
 
     internal PocketDimensionFailedEvent(int connectionId, uint netId, int playerId, ulong incarnation)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;

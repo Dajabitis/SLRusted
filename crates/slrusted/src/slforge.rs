@@ -10,7 +10,7 @@ use std::thread::ThreadId;
 
 use sl_config::{SlForgeSettings, slforge::ManagedScope};
 use sl_game::doors::Doors;
-use sl_game::players::Players;
+use sl_game::players::{NO_CONNECTION, Players};
 
 mod gameplay;
 #[cfg(all(
@@ -495,7 +495,7 @@ unsafe extern "C" fn player_info(ctx: *mut (), handle: Handle, out: *mut PlayerI
             return 3;
         }
         let conn = handle.id as i32;
-        if conn < 0 {
+        if conn == NO_CONNECTION {
             return 2;
         }
         let players = &*api.players;
@@ -544,7 +544,7 @@ unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f
             return 3;
         }
         let conn = handle.id as i32;
-        if conn < 0 {
+        if conn == NO_CONNECTION {
             return 2;
         }
         let world = &*api.world;
@@ -592,7 +592,7 @@ unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32)
             return 3;
         }
         let conn = handle.id as i32;
-        if conn < 0 {
+        if conn == NO_CONNECTION {
             return 2;
         }
         let world = &*api.world;
@@ -671,7 +671,7 @@ unsafe extern "C" fn player_handle(ctx: *mut (), connection_id: i32, out: *mut H
         let Some(_permit) = api.permit(false) else {
             return 1;
         };
-        if out.is_null() || connection_id < 0 {
+        if out.is_null() || connection_id == NO_CONNECTION {
             return 3;
         }
         let id = connection_id as u32;
@@ -764,7 +764,8 @@ fn with_player_api(
 
 /// Only called with the owner-command context and resource permit held.
 fn resolve_player_v1(api: &mut GameApiContext, handle: Handle) -> Option<i32> {
-    let conn = i32::try_from(handle.id).ok()?;
+    // Dummies have negative connections.
+    let conn = handle.id as i32;
     // SAFETY: with_player_api holds the context and read/write permit.
     let net_id = unsafe { (&*api.world).player(conn)? };
     if unsafe { (&*api.players).get(conn)?.net_id } != net_id {
@@ -810,11 +811,15 @@ fn collect_player_roster<T>(
     handles: &mut HandleTable,
     players: &Players,
     world: &World,
+    wanted: impl Fn(sl_net::ConnectionId) -> bool,
     mut project: impl FnMut(Handle, sl_game::players::PlayerHandle) -> T,
 ) -> Result<Vec<T>, i32> {
     let mut rows = Vec::new();
-    // Existing ABI excludes negative dummy connections, but includes the host (0).
-    for conn in players.connections().into_iter().filter(|&conn| conn >= 0) {
+    for conn in players
+        .connections()
+        .into_iter()
+        .filter(|&conn| wanted(conn))
+    {
         let Some(player) = players.get(conn) else {
             continue;
         };
@@ -845,6 +850,8 @@ unsafe extern "C" fn player_list_v1(
             &mut api.handles,
             &*api.players,
             &*api.world,
+            // Existing ABI excludes negative dummy connections, but includes the host (0).
+            |conn| conn >= 0,
             |handle, _| handle,
         ) {
             Ok(handles) => handles,
@@ -1784,9 +1791,7 @@ impl Runtime {
         if let Some(owner) = self.greenfield.as_mut() {
             match owner.stop(bus.as_deref_mut()) {
                 Ok(true) => crate::log("greenfield shutdown acknowledged"),
-                Ok(false) => {
-                    crate::log("greenfield startup did not leave a managed owner")
-                }
+                Ok(false) => crate::log("greenfield startup did not leave a managed owner"),
                 Err(error) => {
                     crate::log(format!("greenfield shutdown incomplete: {error}"));
                     return;
@@ -1893,9 +1898,7 @@ impl Runtime {
                         let deferred =
                             DEFERRED_DRAINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if deferred.is_multiple_of(1200) {
-                            crate::log(
-                                "Greenfield owner queue deferred; game state not published",
-                            );
+                            crate::log("Greenfield owner queue deferred; game state not published");
                         }
                         return;
                     }
@@ -2223,9 +2226,7 @@ fn greenfield_local_change(command: &str) -> Option<Result<(LocalPluginChange, &
 ))]
 fn report_plugin_roster(result: Result<String, String>) {
     match result {
-        Ok(roster) => roster
-            .lines()
-            .for_each(|line| crate::log(line)),
+        Ok(roster) => roster.lines().for_each(|line| crate::log(line)),
         Err(error) => crate::log(error),
     }
 }

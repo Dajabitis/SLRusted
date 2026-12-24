@@ -12,7 +12,7 @@ public static unsafe partial class GameIngress
     internal static int ThrowableThrown(nint context, ThrowableThrownPostV1* input) =>
         ScopedNotification(context, input, GameRouteOptions.ThrownGrenadePost, static (notifications, value) =>
         {
-            if (value.Actor.ConnectionId < 0 || value.Actor.Reserved != 0 || value.ReservedTail != 0 ||
+            if (value.Actor.ConnectionId == -1 || value.Actor.Reserved != 0 || value.ReservedTail != 0 ||
                 value.Serial > ushort.MaxValue || !Enum.IsDefined((ItemTypeId)value.ItemType) ||
                 value.Full is < 0 or > 1 || value.Cooked is < 0 or > 1)
                 return NotificationStatus.InvalidInput;
@@ -25,7 +25,7 @@ public static unsafe partial class GameIngress
         ScopedNotification(context, input, GameRouteOptions.ThrownGrenadePost, static (notifications, value) =>
         {
             var attacker = value.Attacker;
-            if (attacker.ConnectionId < -1 || attacker.Reserved != 0 || value.ReservedTail != 0 ||
+            if (attacker.Reserved != 0 || value.ReservedTail != 0 ||
                 (attacker.ConnectionId == -1 && (attacker.NetId != 0 || attacker.PlayerId != 0 || attacker.Incarnation != 0)) ||
                 !float.IsFinite(value.PositionX) || !float.IsFinite(value.PositionY) || !float.IsFinite(value.PositionZ))
                 return NotificationStatus.InvalidInput;

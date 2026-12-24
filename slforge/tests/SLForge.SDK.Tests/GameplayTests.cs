@@ -90,7 +90,7 @@ internal static unsafe partial class Program
             DecisionsListen = &GListen, DecisionNext = &GDecisionNext, DecisionAnswer = &GDecisionAnswer,
             HitNext = &GHitNext, ItemAccess = &GItemAccess, ItemSpend = &GItemSpend,
             PlayerFlags = &GFlagsRead, MapInfo = &GMapInfo, RoomPrefab = &GRoomPrefab,
-            EffectAssign = &GEffectAssign, EffectEnd = &GEffectEnd,
+            EffectAssign = &GEffectAssign, EffectEnd = &GEffectEnd, Dummies = &GDummies,
         };
 
     static void CheckGameplayApi()
@@ -327,6 +327,8 @@ internal static unsafe partial class Program
     static int GEffectAssign(IntPtr c, EntityHandle h, byte* p, int len, int intensity) => GPlayer(h);
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GEffectEnd(IntPtr c, EntityHandle h, byte* p, int len) => GPlayer(h);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GDummies(IntPtr c, EntityHandle* dummies, int len, int* count) { *count = 0; return 0; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GListen(IntPtr c, int mask) => 0;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

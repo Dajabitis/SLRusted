@@ -18,6 +18,10 @@ pub struct PlayerHandle {
     pub player_id: i32,
 }
 
+/// The connection that events name when there is no player.
+pub const NO_CONNECTION: ConnectionId = -1;
+const FIRST_DUMMY_CONNECTION: ConnectionId = NO_CONNECTION - 1;
+
 pub struct Players {
     pub factory: PlayerFactory,
     ids: PlayerIds,
@@ -45,7 +49,7 @@ impl Players {
             ids: PlayerIds::default(),
             by_connection: HashMap::new(),
             dummies: Vec::new(),
-            next_dummy_connection: -1,
+            next_dummy_connection: FIRST_DUMMY_CONNECTION,
             pending_start: Vec::new(),
             server_random,
             host_started: None,

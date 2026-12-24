@@ -19,7 +19,7 @@ public sealed class ShotFiredEvent
     internal ShotFiredEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint serial, ItemTypeId itemType, ItemTypeId ammoType, int bullets)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -50,7 +50,7 @@ public sealed class AttachmentChangedEvent
     internal AttachmentChangedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint serial, ItemTypeId itemType, uint oldCode, uint newCode)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -72,7 +72,7 @@ public abstract class ReloadEvent
     internal ReloadEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint serial, ItemTypeId itemType, bool unloading)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -137,7 +137,7 @@ public sealed class DryFiredEvent
     internal DryFiredEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint serial, ItemTypeId itemType)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;

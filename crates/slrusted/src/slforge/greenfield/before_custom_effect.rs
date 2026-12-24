@@ -1,6 +1,7 @@
 //! Candidate #74 bridge; attach only when the explicit cold offer is negotiated.
 use super::wire::{CustomEffectProposal, DecisionStatus, Events, PlayerIdentityV1};
 use core::ffi::c_void;
+use sl_game::players::NO_CONNECTION;
 use sl_plugin_api::{BeforeCustomEffectApplied, Cancellable, EventBus, SubscriptionId};
 use slforge_host::callbacks::OwnerCallbacks;
 use std::sync::{Arc, Weak};
@@ -51,7 +52,7 @@ pub(super) unsafe fn subscribe(
                 return;
             };
             let type_id = event.type_id.as_bytes();
-            if event.connection_id < 0 || !(1..=128).contains(&type_id.len()) {
+            if event.connection_id == NO_CONNECTION || !(1..=128).contains(&type_id.len()) {
                 return;
             }
             let actor = PlayerIdentityV1 {
@@ -97,9 +98,7 @@ pub(super) unsafe fn subscribe(
                 && proposal.duration.is_finite()
                 && proposal.heal_per_sec.is_finite();
             if !valid {
-                crate::log(
-                    "greenfield BeforeCustomEffectApplied: invalid managed response",
-                );
+                crate::log("greenfield BeforeCustomEffectApplied: invalid managed response");
                 return;
             }
             // Copy atomically after transport validation. Session retains domain authority.

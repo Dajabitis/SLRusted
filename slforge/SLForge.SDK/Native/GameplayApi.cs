@@ -124,6 +124,12 @@ public static unsafe partial class SlForgeGame
             return Accepted(gameplayApi.EffectEnd(Api.Ctx, h, p, bytes.Length));
     }
 
+    internal static EntityHandle[] ReadDummies()
+    {
+        EnsureGameplayApi();
+        return ReadBuffer<EntityHandle>((p, n, c) => gameplayApi.Dummies(Api.Ctx, p, n, c), MaxPlayerEntries);
+    }
+
     internal static bool ClearEffects(EntityHandle h)
     {
         EnsureGameplayApi();

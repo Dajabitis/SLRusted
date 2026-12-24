@@ -233,8 +233,9 @@ Boost and Ghostly stay and Bleeding ends, a restarted effect still ends on time,
 is the same after a reload. Without the plugin a role change ends every effect as before. Reloading
 the bridge costs about 10 MB each time, with or without Harmony.
 
-Known: SLForge's host refuses events about dummies (`role_change_completed failed: 1`), so plugins do
-not hear of them.
+Dummies were checked on an offline server: two spawned, one given effects, a role, a kill, the other
+removed. SLForge logs no error, and LabAPI plugins see them in `Player.List` and hear of their roles,
+hits, death and leaving. The console calls their connections -2 and lower; -1 stands for nobody.
 
 ## Built-in map editor · 22 December 2026
 

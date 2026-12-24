@@ -12,9 +12,9 @@ public sealed record RoleChangedEvent(int ConnectionId, uint NetId, int PlayerId
     string ChangeReason = "")
 {
     /// <summary>Connection ID (non-negative; 0 is the legitimate host connection in tests).</summary>
-    public int ConnectionId { get; init; } = ConnectionId >= 0
+    public int ConnectionId { get; init; } = ConnectionId != -1
         ? ConnectionId
-        : throw new ArgumentOutOfRangeException(nameof(ConnectionId), "Connection ID must be non-negative");
+        : throw new ArgumentOutOfRangeException(nameof(ConnectionId), "-1 stands for no player");
 
     /// <summary>The subject incarnation as a resolvable identity value.</summary>
     public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);

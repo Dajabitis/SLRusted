@@ -11,7 +11,7 @@ public static unsafe partial class GameIngress
     internal static int PlayerHandcuffed(nint context, HandcuffedPostV1* input) =>
         ScopedNotification(context, input, GameRouteOptions.HandcuffPost, static (notifications, value) =>
         {
-            if (value.Victim.ConnectionId < 0 || value.Victim.Reserved != 0 || value.Attacker.Reserved != 0 || (value.Attacker.ConnectionId < 0 &&
+            if (value.Victim.ConnectionId == -1 || value.Victim.Reserved != 0 || value.Attacker.Reserved != 0 || (value.Attacker.ConnectionId == -1 &&
                 (value.Attacker.ConnectionId != -1 || value.Attacker.NetId != 0 || value.Attacker.PlayerId != 0 || value.Attacker.Incarnation != 0)))
                 return NotificationStatus.InvalidInput;
             notifications.PlayerHandcuffed(value);
@@ -22,7 +22,7 @@ public static unsafe partial class GameIngress
     internal static int PlayerHandcuffsRemoved(nint context, HandcuffsRemovedPostV1* input) =>
         ScopedNotification(context, input, GameRouteOptions.HandcuffPost, static (notifications, value) =>
         {
-            if (value.Victim.ConnectionId < 0 || value.Victim.Reserved != 0 || value.ReservedTail != 0)
+            if (value.Victim.ConnectionId == -1 || value.Victim.Reserved != 0 || value.ReservedTail != 0)
                 return NotificationStatus.InvalidInput;
             notifications.PlayerHandcuffsRemoved(value);
             return NotificationStatus.Ok;

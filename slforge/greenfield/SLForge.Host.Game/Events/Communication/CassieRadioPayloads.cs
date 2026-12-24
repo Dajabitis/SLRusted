@@ -45,7 +45,7 @@ internal static class CassieRadioPayloads
         uint serial, int enabled, int range, out Radio payload)
     {
         payload = default;
-        if (connectionId < 0 || serial > ushort.MaxValue || enabled is < 0 or > 1 ||
+        if (connectionId == -1 || serial > ushort.MaxValue || enabled is < 0 or > 1 ||
             range is < 0 or > byte.MaxValue) return false;
 
         // Identity is passive captured data. Missing NetId/incarnation and signed PlayerId

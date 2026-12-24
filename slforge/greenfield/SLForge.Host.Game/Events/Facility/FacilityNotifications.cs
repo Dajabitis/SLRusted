@@ -89,7 +89,7 @@ public sealed partial class GameNotifications
             static (plugin, payload) => plugin.EventChannels.WarheadDetonatedChannel.Publish(payload), "warhead_detonated");
 
     internal void WarheadCancelled(PlayerIdentityV1 value) =>
-        Deliver(value, static v => new WarheadCancelledEvent(v.ConnectionId < 0 ? null : new PlayerIncarnationIdentity(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation)),
+        Deliver(value, static v => new WarheadCancelledEvent(v.ConnectionId == -1 ? null : new PlayerIncarnationIdentity(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation)),
             static plugin => plugin.EventChannels.WarheadCancelledChannel.HasSubscribers,
             static (plugin, payload) => plugin.EventChannels.WarheadCancelledChannel.Publish(payload), "warhead_cancelled");
 

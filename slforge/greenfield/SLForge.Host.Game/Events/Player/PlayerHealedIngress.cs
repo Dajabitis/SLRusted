@@ -18,7 +18,7 @@ public static unsafe partial class GameIngress
             {
                 if (owner.EventInterest is null) return (int)NotificationStatus.HostError;
                 HealedInput value = *input;
-                if (value.ConnectionId < 0 || !float.IsFinite(value.Amount) || value.Amount < 0 ||
+                if (value.ConnectionId == -1 || !float.IsFinite(value.Amount) || value.Amount < 0 ||
                     !float.IsFinite(value.HealthAfter) || value.HealthAfter < 0)
                     return (int)NotificationStatus.InvalidInput;
                 owner.Notifications.PlayerHealed(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,

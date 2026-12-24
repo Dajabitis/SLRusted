@@ -1,6 +1,7 @@
 //! Pure value projection for the four committed Jailbird and Micro-HID item facts.
 //! This is not a wire layout, subscriber registration or live-actor resolver.
 use super::wire::PlayerIdentityV1;
+use sl_game::players::NO_CONNECTION;
 use sl_plugin_api::{JailbirdAttacked, JailbirdExploded, MicroHidExploded, MicroHidWindDown};
 
 pub(super) struct ItemSubject {
@@ -30,7 +31,7 @@ fn subject(
     incarnation: u64,
     serial: u32,
 ) -> Option<ItemSubject> {
-    if connection_id < 0 {
+    if connection_id == NO_CONNECTION {
         return None;
     }
     // A committed fact can carry incomplete copied identity. Do not query or

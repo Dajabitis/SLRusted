@@ -19,7 +19,7 @@ public static unsafe partial class GameIngress
             try
             {
                 DropInput value = *input;
-                if (value.ConnectionId < 0 || value.Serial > ushort.MaxValue || value.Reason is < 0 or > 9)
+                if (value.ConnectionId == -1 || value.Serial > ushort.MaxValue || value.Reason is < 0 or > 9)
                     return (int)NotificationStatus.InvalidInput;
                 var player = new PlayerIncarnationIdentity(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation);
                 owner.Notifications.ItemDropped(player, value.Serial, (ItemTypeId)value.ItemType, value.PickupNetId,

@@ -58,7 +58,7 @@ public sealed class ItemPickedUpEvent
     internal ItemPickedUpEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint serial, ItemTypeId itemType, uint pickupNetId, bool fromLocker, ItemPickupSource source)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -93,7 +93,7 @@ public sealed class ItemDroppedEvent
     internal ItemDroppedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint serial, ItemTypeId itemType, uint pickupNetId, ItemDropReason reason)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -124,7 +124,7 @@ public sealed class ItemSelectedEvent
     internal ItemSelectedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint previousSerial, ItemTypeId previousType, uint serial, ItemTypeId itemType)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -154,7 +154,7 @@ public sealed class ItemRemovedEvent
     internal ItemRemovedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint serial, ItemTypeId itemType, ItemRemovalCause cause)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -175,7 +175,7 @@ public abstract class ItemUseEvent
     internal ItemUseEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint serial, ItemTypeId itemType)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -327,7 +327,7 @@ public sealed class JailbirdAttackedEvent
     internal JailbirdAttackedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint serial, bool charged, bool hitPlayer, float damage)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         if (!float.IsFinite(damage) || damage < 0)
             throw new ArgumentOutOfRangeException(nameof(damage), "Jailbird damage must be finite and non-negative");
         ConnectionId = connectionId;
@@ -356,7 +356,7 @@ public sealed class JailbirdExplodedEvent
 
     internal JailbirdExplodedEvent(int connectionId, uint netId, int playerId, ulong incarnation, uint serial)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -380,7 +380,7 @@ public sealed class MicroHidExplodedEvent
 
     internal MicroHidExplodedEvent(int connectionId, uint netId, int playerId, ulong incarnation, uint serial)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -407,7 +407,7 @@ public sealed class MicroHidWindDownEvent
     internal MicroHidWindDownEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint serial, float readiness)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         if (!float.IsFinite(readiness) || readiness < 0 || readiness > 1)
             throw new ArgumentOutOfRangeException(nameof(readiness), "Micro-HID readiness must be within 0..1");
         ConnectionId = connectionId;

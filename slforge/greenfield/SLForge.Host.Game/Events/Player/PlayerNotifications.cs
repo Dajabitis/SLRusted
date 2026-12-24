@@ -133,7 +133,7 @@ public sealed partial class GameNotifications
 
     internal void PlayerHandcuffed(HandcuffedPostV1 value) =>
         Deliver(value, static v => new PlayerHandcuffedEvent(v.Victim.ConnectionId, v.Victim.NetId,
-                v.Victim.PlayerId, v.Victim.Incarnation, v.Attacker.ConnectionId >= 0 ? v.Attacker.ConnectionId : null, v.Attacker.NetId, v.Attacker.PlayerId, v.Attacker.Incarnation),
+                v.Victim.PlayerId, v.Victim.Incarnation, v.Attacker.ConnectionId != -1 ? v.Attacker.ConnectionId : null, v.Attacker.NetId, v.Attacker.PlayerId, v.Attacker.Incarnation),
             static plugin => plugin.EventChannels.PlayerHandcuffedChannel.HasSubscribers,
             static (plugin, payload) => plugin.EventChannels.PlayerHandcuffedChannel.Publish(payload), "player_handcuffed");
 

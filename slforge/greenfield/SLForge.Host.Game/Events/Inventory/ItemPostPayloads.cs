@@ -73,7 +73,7 @@ internal static class ItemPostPayloads
     private static bool TrySubject(PlayerIdentityV1 raw, uint serial, out ItemSubject value)
     {
         value = default;
-        if (raw.ConnectionId < 0 || raw.Reserved != 0 || serial > ushort.MaxValue) return false;
+        if (raw.ConnectionId == -1 || raw.Reserved != 0 || serial > ushort.MaxValue) return false;
         value = new ItemSubject(new PlayerIncarnationIdentity(raw.ConnectionId, raw.NetId, raw.PlayerId,
             raw.Incarnation), (ushort)serial);
         return true;

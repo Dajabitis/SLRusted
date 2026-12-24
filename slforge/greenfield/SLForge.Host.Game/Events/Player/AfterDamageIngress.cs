@@ -24,8 +24,8 @@ public static unsafe partial class GameIngress
                 if (!owner.IsRouteEnabled(GameRouteOptions.AfterDamage))
                     return (int)NotificationStatus.HostError;
                 AfterDamagePostV1 value = *input;
-                if (value.DamageId == 0 || value.Victim < 0 || value.HasAttacker is not (0 or 1) ||
-                    (value.HasAttacker != 0 && value.Attacker < 0) ||
+                if (value.DamageId == 0 || value.Victim == -1 || value.HasAttacker is not (0 or 1) ||
+                    (value.HasAttacker != 0 && value.Attacker == -1) ||
                     value.KindTag is < 0 or > 255 || value.Translation is < 0 or > 255 ||
                     value.Killed is not (0 or 1) ||
                     !double.IsFinite(value.OriginalAmount) || !double.IsFinite(value.AppliedAmount) ||

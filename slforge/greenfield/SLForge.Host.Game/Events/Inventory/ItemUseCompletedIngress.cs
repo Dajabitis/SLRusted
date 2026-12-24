@@ -19,7 +19,7 @@ public static unsafe partial class GameIngress
             {
                 if (!owner.IsRouteEnabled(GameRouteOptions.ItemUseCompleted)) return (int)NotificationStatus.HostError;
                 var row = *input;
-                if (row.ConnectionId < 0 || row.Serial > ushort.MaxValue || row.Reserved != 0)
+                if (row.ConnectionId == -1 || row.Serial > ushort.MaxValue || row.Reserved != 0)
                     return (int)NotificationStatus.InvalidInput;
                 if (row.InstanceGeneration == 0 || row.TypeGeneration == 0)
                 {

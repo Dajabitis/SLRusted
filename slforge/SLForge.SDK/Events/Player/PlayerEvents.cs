@@ -14,9 +14,9 @@ namespace SLForge.SDK.Events;
 public readonly record struct PlayerIncarnationIdentity(int ConnectionId, uint NetId, int PlayerId, ulong Incarnation)
 {
     /// <summary>Connection ID (non-negative).</summary>
-    public int ConnectionId { get; init; } = ConnectionId >= 0
+    public int ConnectionId { get; init; } = ConnectionId != -1
         ? ConnectionId
-        : throw new ArgumentOutOfRangeException(nameof(ConnectionId), "Connection ID must be non-negative");
+        : throw new ArgumentOutOfRangeException(nameof(ConnectionId), "-1 stands for no player");
 
     /// <summary>True when an incarnation was captured (non-zero); zero-incarnation identities match by connection only.</summary>
     public bool HasIncarnation => Incarnation != 0;
@@ -66,9 +66,9 @@ public readonly record struct PlayerIncarnationIdentity(int ConnectionId, uint N
 public sealed record PlayerEvent(int ConnectionId, uint NetId, int PlayerId, ulong PlayerIncarnation)
 {
     /// <summary>Connection ID (non-negative; 0 is the legitimate host connection in tests).</summary>
-    public int ConnectionId { get; init; } = ConnectionId >= 0
+    public int ConnectionId { get; init; } = ConnectionId != -1
         ? ConnectionId
-        : throw new ArgumentOutOfRangeException(nameof(ConnectionId), "Connection ID must be non-negative");
+        : throw new ArgumentOutOfRangeException(nameof(ConnectionId), "-1 stands for no player");
 
     /// <summary>This incarnation as a resolvable identity value.</summary>
     public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
@@ -107,7 +107,7 @@ public sealed class BeforeRoleChangeEvent : ICancellableEvent
         RoleTypeId previousRole, RoleTypeId newRole, RoleSpawnFlags spawnFlags, string changeReason,
         bool cancelled = false)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ArgumentNullException.ThrowIfNull(changeReason);
         ConnectionId = connectionId;
         NetId = netId;
@@ -163,7 +163,7 @@ public sealed class PlayerDiedEvent
         int? attackerConnectionId, DamageKind kind, DamageTranslation translation, double damage,
         uint attackerNetId = 0, int attackerPlayerId = 0, ulong attackerIncarnation = 0)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         if (!double.IsFinite(damage))
             throw new ArgumentOutOfRangeException(nameof(damage), "Death damage must be finite");
         ConnectionId = connectionId;
@@ -210,7 +210,7 @@ public sealed class PlayerHealedEvent
     internal PlayerHealedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         float amount, float healthAfter)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         if (!float.IsFinite(amount) || amount < 0)
             throw new ArgumentOutOfRangeException(nameof(amount), "Heal amount must be finite and non-negative");
         if (!float.IsFinite(healthAfter) || healthAfter < 0)
@@ -254,7 +254,7 @@ public sealed class EffectStateChangedEvent
     internal EffectStateChangedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         string effectName, byte intensity, bool enabled)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ArgumentNullException.ThrowIfNull(effectName);
         ConnectionId = connectionId;
         NetId = netId;
@@ -325,9 +325,9 @@ public sealed class BeforeDamageEvent : ICancellableEvent
         uint victimNetId = 0, int victimPlayerId = 0, ulong victimIncarnation = 0,
         bool validateDamage = true, int victimRole = -1, bool victimIsScp = false, bool victimGodMode = false)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(victim);
-        if (attacker is < 0)
-            throw new ArgumentOutOfRangeException(nameof(attacker), "Attacker connection ID must be non-negative");
+        ArgumentOutOfRangeException.ThrowIfEqual(victim, -1);
+        if (attacker is -1)
+            throw new ArgumentOutOfRangeException(nameof(attacker), "-1 stands for no player");
         if (validateDamage) ValidateDamage(damage);
         VictimIdentity = new(victim, victimNetId, victimPlayerId, victimIncarnation);
         AttackerIdentity = attacker is null ? null
@@ -414,7 +414,7 @@ public sealed class PlayerEscapedEvent
     internal PlayerEscapedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         EscapeScenario scenario, RoleTypeId newRole)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -447,7 +447,7 @@ public sealed class PlayerTeleportedEvent
     internal PlayerTeleportedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         Vector3 from, Vector3 to)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         if (!float.IsFinite(from.X) || !float.IsFinite(from.Y) || !float.IsFinite(from.Z))
             throw new ArgumentOutOfRangeException(nameof(from), "Teleport origin must be finite");
         if (!float.IsFinite(to.X) || !float.IsFinite(to.Y) || !float.IsFinite(to.Z))
@@ -484,7 +484,7 @@ public sealed class PlayerHandcuffedEvent
     internal PlayerHandcuffedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         int? attackerConnectionId, uint attackerNetId = 0, int attackerPlayerId = 0, ulong attackerIncarnation = 0)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -530,7 +530,7 @@ public sealed class PlayerHandcuffsRemovedEvent
     internal PlayerHandcuffsRemovedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         HandcuffsRemovedCause cause)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -566,7 +566,7 @@ public sealed class SpectatingTargetChangedEvent
         uint previousTargetNetId, uint newTargetNetId, PlayerIncarnationIdentity? newTargetIdentity,
         PlayerIncarnationIdentity? previousTargetIdentity)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -625,7 +625,7 @@ public sealed class VoiceChannelChangedEvent
     internal VoiceChannelChangedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         VoiceChannel channel)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -650,7 +650,7 @@ public sealed class MuteFlagsChangedEvent
     internal MuteFlagsChangedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         VoiceMuteFlags flags)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -673,7 +673,7 @@ public sealed class VoiceStartedTransmittingEvent
 
     internal VoiceStartedTransmittingEvent(int connectionId, uint netId, int playerId, ulong incarnation)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ConnectionId = connectionId;
         NetId = netId;
         PlayerId = playerId;
@@ -712,7 +712,7 @@ public sealed class BeforeCustomEffectAppliedEvent : ICancellableEvent
     internal BeforeCustomEffectAppliedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         string typeId, float intensity, float durationSeconds, float healPerSecond, bool cancelled = false)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ArgumentException.ThrowIfNullOrEmpty(typeId);
         ConnectionId = connectionId;
         NetId = netId;
@@ -787,7 +787,7 @@ public sealed class CustomEffectAppliedEvent
     internal CustomEffectAppliedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         string typeId, ulong instanceGeneration, float intensity, float durationSeconds)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ArgumentException.ThrowIfNullOrEmpty(typeId);
         ConnectionId = connectionId;
         NetId = netId;
@@ -829,7 +829,7 @@ public sealed class CustomEffectRemovedEvent
     internal CustomEffectRemovedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         string typeId, ulong instanceGeneration, CustomEffectRemovedCause cause)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ArgumentException.ThrowIfNullOrEmpty(typeId);
         ConnectionId = connectionId;
         NetId = netId;
@@ -871,7 +871,7 @@ public sealed class CustomEffectTickedEvent
     internal CustomEffectTickedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         string typeId, ulong instanceGeneration, float intensity, float remainingSeconds)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentOutOfRangeException.ThrowIfEqual(connectionId, -1);
         ArgumentException.ThrowIfNullOrEmpty(typeId);
         ConnectionId = connectionId;
         NetId = netId;

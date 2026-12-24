@@ -28,8 +28,8 @@ public static unsafe partial class GameIngress
                 if (!owner.IsRouteEnabled(GameRouteOptions.BeforeDamage)) return (int)DecisionStatus.HostError;
                 BeforeDamageInput value = *input;
                 BeforeDamageProposal seed = *proposal;
-                if (value.Victim < 0 || value.HasAttacker is not (0 or 1) ||
-                    (value.HasAttacker != 0 && value.Attacker < 0) || value.VictimRole is < -128 or > 127 ||
+                if (value.Victim == -1 || value.HasAttacker is not (0 or 1) ||
+                    (value.HasAttacker != 0 && value.Attacker == -1) || value.VictimRole is < -128 or > 127 ||
                     value.VictimIsScp is not (0 or 1) || value.VictimGodMode is not (0 or 1) ||
                     seed.Cancelled is not (0 or 1) || !double.IsFinite(seed.Damage))
                     return (int)DecisionStatus.InvalidInput;
@@ -60,8 +60,8 @@ public static unsafe partial class GameIngress
                 if (!owner.IsRouteEnabled(GameRouteOptions.BeforeDamage)) return (int)DecisionStatus.HostError;
                 BeforeDamageInputV2 raw = *input;
                 BeforeDamageProposal seed = *proposal;
-                if (raw.Victim < 0 || raw.HasAttacker is not (0 or 1) ||
-                    (raw.HasAttacker != 0 && raw.Attacker < 0) || raw.VictimRole is < -128 or > 127 ||
+                if (raw.Victim == -1 || raw.HasAttacker is not (0 or 1) ||
+                    (raw.HasAttacker != 0 && raw.Attacker == -1) || raw.VictimRole is < -128 or > 127 ||
                     raw.VictimIsScp is not (0 or 1) || raw.VictimGodMode is not (0 or 1) ||
                     seed.Cancelled is not (0 or 1) || !double.IsFinite(seed.Damage) || raw.DamageId == 0)
                     return (int)DecisionStatus.InvalidInput;

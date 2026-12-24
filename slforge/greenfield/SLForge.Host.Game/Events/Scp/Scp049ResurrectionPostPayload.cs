@@ -21,7 +21,7 @@ internal readonly record struct Scp049ResurrectionPostPayload(
     // Named validates each copied identity independently. Complete is not a
     // fresh-life resolution or capability and does not require PlayerId > 0.
     private static bool IsComplete(PlayerIdentityV1 raw) =>
-        raw.ConnectionId >= 0 && raw.NetId != 0 && raw.Incarnation != 0 && raw.Reserved == 0;
+        raw.ConnectionId != -1 && raw.NetId != 0 && raw.Incarnation != 0 && raw.Reserved == 0;
 
     private static PlayerIncarnationIdentity CopyIdentity(PlayerIdentityV1 raw) =>
         new(raw.ConnectionId, raw.NetId, raw.PlayerId, raw.Incarnation);
