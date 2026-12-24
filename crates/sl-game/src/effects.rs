@@ -10,6 +10,7 @@ use sl_net::{ConnectionId, MirrorServer, world::World};
 use crate::inventory::item;
 use crate::motor::MobilityModifiers;
 use crate::players::Players;
+use crate::session::plugin_decisions::{Judge, Question};
 
 #[allow(dead_code)]
 const PLAYER_EFFECTS_CONTROLLER: &str = "PlayerEffectsController";
@@ -705,8 +706,13 @@ struct Ticks {
     count: u32,
 }
 
+/// An effect that a plugin did not let end asks again after this time; the game asks every frame.
+const REFUSED_END_RETRY_TIME: f64 = 0.05;
+
 #[derive(Default)]
 pub(crate) struct Effects {
+    /// Asked before an effect changes.
+    pub(crate) judge: Option<Judge>,
     expires: HashMap<(ConnectionId, Effect), f64>,
     /// `StatusEffectBase.Duration`: the last total duration, kept across disables
     /// (only `ServerSetState` overwrites it; `ServerChangeDuration(add)` adds to it).
@@ -900,6 +906,10 @@ impl Effects {
         if !duration.is_finite() || !players.factory.effect_available(effect.script()) {
             return;
         }
+        let Some((intensity, duration)) = self.judged(conn, effect, intensity, duration, players)
+        else {
+            return;
+        };
         self.clock = now;
         // `Blindness.CheckConflicts` disables an already enabled `Flashed`, and vice versa
         // through the `Flashed` guard in the original `Intensity` setter.
@@ -1023,7 +1033,11 @@ impl Effects {
         players: &Players,
         world: &mut World,
     ) -> bool {
-        self.force_intensity(conn, effect, intensity, players, world)
+        let duration = self.durations.get(&(conn, effect)).copied().unwrap_or(0.0);
+        self.judged(conn, effect, intensity, duration, players)
+            .is_some_and(|(intensity, _)| {
+                self.force_intensity(conn, effect, intensity, players, world)
+            })
     }
 
     /// `StatusEffectBase.ForceIntensity`: ignores `AllowEnabling` but still clamps to
@@ -1191,6 +1205,9 @@ impl Effects {
         world: &mut World,
     ) {
         if self.intensity(conn, effect) > 0 {
+            if self.judged(conn, effect, 0, 0.0, players).is_none() {
+                return;
+            }
             self.pending_changes.push((conn, effect, 0));
         }
         self.ticks.remove(&(conn, effect));
@@ -1325,6 +1342,11 @@ impl Effects {
             }
             let (conn, effect) = (expiry.connection, expiry.effect);
             if self.intensity(conn, effect) > 0 {
+                if self.judged(conn, effect, 0, 0.0, players).is_none() {
+                    self.expires
+                        .insert((conn, effect), now + REFUSED_END_RETRY_TIME);
+                    continue;
+                }
                 self.pending_changes.push((conn, effect, 0));
             }
             self.ticks.remove(&(conn, effect));
@@ -1379,8 +1401,11 @@ impl Effects {
             })
             .map(|(&(_, effect), _)| effect)
             .collect();
+        let (healed, kept): (Vec<Effect>, Vec<Effect>) = healed
+            .into_iter()
+            .partition(|&effect| self.judged(conn, effect, 0, 0.0, players).is_some());
         self.expires.retain(|&(owner, effect), _| {
-            if owner != conn || !effect.heals_with(item) {
+            if owner != conn || !effect.heals_with(item) || kept.contains(&effect) {
                 return true;
             }
             self.ticks.remove(&(owner, effect));
@@ -1494,9 +1519,39 @@ impl Effects {
                 }
             }
             _ => {
-                self.set_intensity(conn, effect, intensity, now, players, world);
+                let duration = self.durations.get(&key).copied().unwrap_or(0.0);
+                if let Some((intensity, _)) =
+                    self.judged(conn, effect, intensity, duration, players)
+                {
+                    self.set_intensity(conn, effect, intensity, now, players, world);
+                }
             }
         }
+    }
+
+    /// `PlayerEvents.UpdatingEffect`: the intensity and duration to use, or `None` when a plugin
+    /// leaves the effect as it is.
+    fn judged(
+        &self,
+        conn: ConnectionId,
+        effect: Effect,
+        intensity: u8,
+        duration: f32,
+        players: &Players,
+    ) -> Option<(u8, f32)> {
+        let (Some(judge), Some(player)) = (&self.judge, players.get(conn)) else {
+            return Some((intensity, duration));
+        };
+        let mut question = Question::effect(player.net_id, effect.script(), intensity, duration);
+        judge(&mut question);
+        // Ending an effect and changing one are different steps here.
+        let intensity = if intensity == 0 {
+            0
+        } else {
+            question.intensity.max(1)
+        };
+        let duration = question.duration;
+        (question.allowed && duration.is_finite()).then_some((intensity, duration))
     }
 
     fn end(
@@ -1513,7 +1568,13 @@ impl Effects {
                 (owner == conn && intensity > 0 && ends(effect)).then_some(effect)
             })
             .collect();
-        for effect in cleared {
+        let kept: Vec<Effect> = cleared
+            .iter()
+            .copied()
+            .filter(|&effect| self.judged(conn, effect, 0, 0.0, players).is_none())
+            .collect();
+        let ends = |effect| ends(effect) && !kept.contains(&effect);
+        for effect in cleared.into_iter().filter(|&effect| ends(effect)) {
             self.pending_changes.push((conn, effect, 0));
         }
         if ends(Effect::MarshmallowEffect) {
@@ -1947,6 +2008,39 @@ mod tests {
         assert_eq!(effects.intensity(1, Effect::SlowMetabolism), 2);
         effects.use_medicine(1, item::SCP500, 0.0, &players, &mut world);
         assert!(!effects.active(1, Effect::SlowMetabolism, 0.0));
+    }
+
+    #[test]
+    fn a_plugin_can_change_an_effect_and_refuse_its_end() {
+        let Some((players, mut world, _)) =
+            player_harness_with_holiday(crate::seasonal::holiday::NONE)
+        else {
+            return;
+        };
+        let mut effects = Effects {
+            judge: Some(std::sync::Arc::new(
+                |question: &mut Question| match question.intensity {
+                    0 => question.allowed = question.effect != Effect::Poisoned.script(),
+                    _ => question.intensity = 7,
+                },
+            )),
+            ..Default::default()
+        };
+        effects.enable(1, Effect::MovementBoost, 1.0, 0.0, &players, &mut world);
+        effects.enable(1, Effect::Poisoned, 1.0, 0.0, &players, &mut world);
+        assert_eq!(effects.intensity(1, Effect::MovementBoost), 7);
+
+        // Neither time, medicine nor a new role ends it.
+        effects.advance(2.0, &players, &mut world);
+        effects.use_medicine(1, item::SCP500, 2.0, &players, &mut world);
+        effects.reset(1, &players, &mut world, None);
+        effects.disable(1, Effect::Poisoned, &players, &mut world);
+        assert_eq!(effects.intensity(1, Effect::MovementBoost), 0);
+        assert!(effects.active(1, Effect::Poisoned, 2.0));
+
+        effects.judge = None;
+        effects.advance(3.0, &players, &mut world);
+        assert!(!effects.active(1, Effect::Poisoned, 3.0));
     }
 
     /// SCP-500 in a mixed set (`UseMedicalItem`, 15.0): healable effects are

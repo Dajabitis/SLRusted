@@ -25,16 +25,26 @@ it reaches one of these.
 
 - Settings, properties and translations, priorities, commands with parent commands, permissions, log.
 - `Player`: identity, role, health, position, spectators, console messages. `SetRole`.
-- `Player`: items, held item, room, effects, disarmed, Do Not Track, Remote Admin access. Read only.
-- Events of players: joined, left, changed role, hurt, dying, death, escaping, escaped, using a door,
-  a locker, a generator's lock or the warhead button.
+- `Player`: items, held item, room, disarmed, Do Not Track, Remote Admin access. Read only.
+- `Player`: effects and stamina. An effect's remaining time can be set but not extended or read.
+- Events of players: joined, left, changed role, hurting, hurt, dying, death, updating an effect, using
+  and used an item, flipping a coin, escaping, escaped, using a door, a locker, a generator's lock or
+  the warhead button.
 - Events of the server: waiting for players, round started, ended and restarted, warhead detonated.
 - MEC coroutines and DisplayKit texts.
 
-A plugin can refuse or allow the use of doors, lockers, generators and the warhead button, and decide
-about escapes. The server holds such an action until the next frame; without an answer it goes on
-after 0.25 s. Every other event comes after the fact: `Dying` cannot be stopped, and changing damage
-does nothing. Only keycard permissions are granted that way, a locked door stays locked.
+A plugin can refuse or allow the use of doors, lockers, generators and the warhead button, using an
+item and flipping a coin, and decide about escapes. The server holds such an action until the next
+frame; without an answer it goes on after 0.25 s. Only keycard permissions are granted that way, a
+locked door stays locked.
+
+`Hurting`, `Dying` and `UpdatingEffect` are asked in the middle of what happens, so a plugin can change
+the damage or the effect and stop a death. The server cannot be used at that moment: `Player` shows
+what was known last (health is exact), and what the plugin does to players happens on the next frame.
+Anything outside `Player` and the damage handler fails there. As in the game, a player whose death is
+stopped has no health left until the plugin gives them some.
+
+Every other event comes after the fact.
 
 - Harmony patches, see below.
 

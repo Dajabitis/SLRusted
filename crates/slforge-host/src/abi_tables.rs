@@ -110,6 +110,9 @@ game_tables! {
         pub effect_assign: unsafe extern "C" fn(*mut (), Handle, *const u8, i32, i32) -> i32,
         pub effect_end: unsafe extern "C" fn(*mut (), Handle, *const u8, i32) -> i32,
         pub dummies: unsafe extern "C" fn(*mut (), *mut Handle, i32, *mut i32) -> i32,
+        pub set_judge: unsafe extern "C" fn(*mut (), *mut ()) -> i32,
+        pub player_stamina: unsafe extern "C" fn(*mut (), Handle, *mut f32) -> i32,
+        pub player_set_stamina: unsafe extern "C" fn(*mut (), Handle, f32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

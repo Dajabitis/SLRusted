@@ -91,6 +91,7 @@ internal static unsafe partial class Program
             HitNext = &GHitNext, ItemAccess = &GItemAccess, ItemSpend = &GItemSpend,
             PlayerFlags = &GFlagsRead, MapInfo = &GMapInfo, RoomPrefab = &GRoomPrefab,
             EffectAssign = &GEffectAssign, EffectEnd = &GEffectEnd, Dummies = &GDummies,
+            SetJudge = &GSetJudge, PlayerStamina = &GStamina, PlayerSetStamina = &GSetStamina,
         };
 
     static void CheckGameplayApi()
@@ -329,6 +330,12 @@ internal static unsafe partial class Program
     static int GEffectEnd(IntPtr c, EntityHandle h, byte* p, int len) => GPlayer(h);
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GDummies(IntPtr c, EntityHandle* dummies, int len, int* count) { *count = 0; return 0; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSetJudge(IntPtr c, IntPtr judge) => 0;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GStamina(IntPtr c, EntityHandle h, float* stamina) { *stamina = 1; return GPlayer(h); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSetStamina(IntPtr c, EntityHandle h, float stamina) => GPlayer(h);
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GListen(IntPtr c, int mask) => 0;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

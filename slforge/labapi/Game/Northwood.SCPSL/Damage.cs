@@ -5,8 +5,7 @@ using PlayerRoles.PlayableScps.Scp3114;
 using PlayerRoles.PlayableScps.Scp939;
 using PlayerRoles.PlayableScps.Scp953;
 
-// What a hit was. The server fills these in after the fact; changing one changes nothing, so
-// there are no setters.
+// What a hit is or was. Only `Damage` can be changed, and only while the server asks about the hit.
 
 public enum HitboxType { Body, Limb, Headshot }
 
@@ -70,7 +69,7 @@ namespace PlayerStatsSystem
         internal StandardDamageHandler() { }
 
         public HitboxType Hitbox;
-        public virtual float Damage { get; internal set; }
+        public virtual float Damage { get; set; }
         public float DealtHealthDamage { get; internal set; }
         public float AbsorbedAhpDamage { get; internal set; }
         public float AbsorbedHumeDamage { get; internal set; }

@@ -1,4 +1,5 @@
 extern alias sdk;
+using CustomPlayerEffects;
 using DisplayKit.Elements;
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Handlers;
@@ -51,13 +52,17 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             foreach (Player player in Player.List)
             {
                 player.Remember();
+                foreach (StatusEffectBase effect in player.ReferenceHub.playerEffectsController.AllEffects)
+                    _ = effect.Intensity;
                 player.IsReady = !player.IsHost && (player.IsDummy || player.Role != RoleTypeId.None);
             }
+            _actions.Start();
             _loader = new PluginLoader(Commands);
             _loader.LoadAll();
         });
         RunEvery(Frame, () =>
         {
+            ServerTurn.Flush(error => Logger.Write("LabAPI", "ERROR", $"What a plugin did in an event failed: {error}"));
             FollowDummies();
             _actions.Update();
             Timing.Update();
@@ -96,6 +101,17 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         Events.Server.RoundEnded(ended => TryPostToOwner(() =>
             ServerEvents.RoundEnded.Invoke(new((RoundSummary.LeadingTeam)ended.Winner))));
         Events.Facility.WarheadDetonated(_ => TryPostToOwner(() => WarheadEvents.Detonated.Invoke(new())));
+        // An event may only take note, which is all this does.
+        Events.Effect.EffectStateChanged(change =>
+        {
+            if (Player.Find(change.NetId) is { } player && player.TryGetEffect(change.EffectName, out var effect) && effect.name == change.EffectName)
+                effect.Known = change.Intensity;
+        });
+        Events.Inventory.ItemUseCompleted(used => TryPostToOwner(() =>
+        {
+            if (Player.Find(used.NetId) is { } player && player.ItemOf((int)used.ItemType, (ushort)used.Serial) is UsableItem item)
+                PlayerEvents.UsedItem.Invoke(new PlayerUsedItemEventArgs(player, item));
+        }));
         Events.Player.Escaped(escaped => TryPostToOwner(() =>
             Escaped(escaped.NetId, (RoleTypeId)escaped.NewRole, (Escape.EscapeScenarioType)escaped.Scenario)));
         Events.Player.JoinedSnapshot(joined => TryPostToOwner(() =>

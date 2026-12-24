@@ -41,7 +41,7 @@ use sl_game::objects::{SceneConfig, spawn_scene_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::scp173::Scp173Params;
-use sl_game::session::plugin_decisions::player_flag;
+use sl_game::session::plugin_decisions::{Action, player_flag};
 use sl_game::session::{NickCommand, Session};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
@@ -3612,9 +3612,10 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             session.grant_interaction(answered.as_ref().filter(|r| r.grant).map(|r| r.conn));
             let is_answered = answered.is_some();
             let (event, _receive_credit) = if let Some(answered) = answered {
-                let event = ServerEvent::Command {
-                    conn: answered.conn,
-                    call: answered.call,
+                let conn = answered.conn;
+                let event = match answered.action {
+                    Action::Command(call) => ServerEvent::Command { conn, call },
+                    Action::Message { id, payload } => ServerEvent::Message { conn, id, payload },
                 };
                 (event, None)
             } else {
@@ -3632,6 +3633,12 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                 && let ServerEvent::Command { conn, call } = &event
                 && call.function_hash == doors.command_hash()
                 && session.hold_interaction(*conn, call, &players, &doors, &world, now)
+            {
+                continue;
+            }
+            if !is_answered
+                && let ServerEvent::Message { conn, id, payload } = &event
+                && session.hold_item_message(*conn, *id, payload, &players, now)
             {
                 continue;
             }

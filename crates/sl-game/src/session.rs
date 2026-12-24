@@ -9576,7 +9576,7 @@ impl Session {
         else {
             return false;
         };
-        if !state.is_alive() {
+        if !state.is_alive() || !self.may_die(victim, kill, players) {
             return false;
         }
         // `PlayerStats.OnAnyPlayerDied` fires before the ragdoll, the drops and the role reset;
@@ -10356,6 +10356,9 @@ impl Session {
             }
             handler.damage = event.damage();
         }
+        if !self.may_hurt(victim, attacker, &mut handler, stats.health, players) {
+            return (Outcome::Nothing, 0.0, false);
+        }
         // `Scp1509Resurrected.GetDamageModifier`: a `StandardDamageHandler` with -1 damage is
         // always applied, everything else takes nothing during the 3 s window that starts
         // when the resurrection effect is enabled (not when it is later disabled).
@@ -10536,6 +10539,13 @@ impl Session {
                 true
             }
             Outcome::Death => {
+                self.health.insert(victim, stats.clone());
+                if !self.may_die(victim, &handler, players) {
+                    // The damage is done, so the player stays without health unless a plugin heals them.
+                    self.send_health(victim, players, server, now);
+                    return (Outcome::Nothing, 0.0, false);
+                }
+                self.let_die(victim);
                 self.on_scp953_victim_died(victim, attacker, players, world, server, now);
                 if role == role::SCP_953 {
                     self.scp953_queue_gone(victim, players);
@@ -10589,9 +10599,9 @@ impl Session {
                     .max(0.0),
                 room: hit_room.map_or(-1, |room| room as i32),
                 position: hit_position,
-                ..Default::default()
+                ..plugin_decisions::hit_of(&handler)
             };
-            self.record_hit(&handler, hit);
+            self.record_hit(hit);
         }
         if accepted {
             // Exactly one post-commit report, only for a real Damage/Death commit and

@@ -3114,6 +3114,22 @@ impl Inventories {
         self.on_autosync_with_context(conn, payload, &OwnerContext::default(), now)
     }
 
+    /// Whether an `AutosyncMessage` flips the coin the player holds: `Coin.ServerProcessCmd`.
+    pub(crate) fn flips_coin(&self, conn: ConnectionId, payload: &[u8], now: f64) -> bool {
+        crate::firearms::read_autosync(payload).is_ok_and(|(serial, item_type, data)| {
+            item_type == item::COIN
+                && data.is_empty()
+                && self.current(conn) == Some((serial, item_type))
+                && self.coin_is_ready(serial, now)
+        })
+    }
+
+    fn coin_is_ready(&self, serial: u16, now: f64) -> bool {
+        self.coin_flips
+            .get(&serial)
+            .is_none_or(|last| now - last >= 0.6)
+    }
+
     pub fn on_autosync_with_context(
         &mut self,
         conn: ConnectionId,
@@ -3185,11 +3201,7 @@ impl Inventories {
             && self.current(conn) == Some((serial, item_type))
             && data.is_empty()
         {
-            if self
-                .coin_flips
-                .get(&serial)
-                .is_none_or(|last| now - last >= 0.6)
-            {
+            if self.coin_is_ready(serial, now) {
                 self.coin_flips.insert(serial, now);
                 self.push_effects(
                     conn,

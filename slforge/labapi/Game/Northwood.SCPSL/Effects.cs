@@ -78,10 +78,44 @@ namespace CustomPlayerEffects
         public virtual byte MaxIntensity => byte.MaxValue;
         private SdkEffects Effects => Hub.Player.Effects;
 
+        /// <summary>Asks plugins about a change made while the server cannot: effect, intensity, duration.</summary>
+        internal static Func<StatusEffectBase, byte, float, (bool IsAllowed, byte Intensity, float Duration)>? Changing;
+
+        /// <summary>The intensity last heard of.</summary>
+        internal byte Known { get; set; }
+
         public byte Intensity
         {
-            get => Effects.TryGetIntensity(name, out byte intensity) ? intensity : (byte)0;
-            set => Effects.TrySetIntensity(name, value);
+            get
+            {
+                if (ServerTurn.IsOpen)
+                    Known = Effects.TryGetIntensity(name, out byte intensity) ? intensity : (byte)0;
+                return Known;
+            }
+            set => Change(value, 0, (intensity, _) => Effects.TrySetIntensity(name, intensity));
+        }
+
+        public void ServerSetState(byte intensity, float duration = 0f, bool addDuration = false)
+        {
+            if (addDuration && IsEnabled)
+                throw new NotSupportedException("The time an effect has left cannot be extended yet");
+            Change(intensity, duration, (value, seconds) => Effects.TrySet(name, value, seconds));
+        }
+
+        private void Change(byte intensity, float duration, Action<byte, float> apply)
+        {
+            if (ServerTurn.IsOpen)
+            {
+                // The server asks plugins itself.
+                apply(intensity, duration);
+                return;
+            }
+            // Plugins expect to hear of it before the next line of the one that does it.
+            var change = Changing?.Invoke(this, intensity, duration) ?? (true, intensity, duration);
+            if (!change.IsAllowed)
+                return;
+            Known = change.Intensity;
+            ServerTurn.DoSettled(() => apply(change.Intensity, change.Duration));
         }
 
         public bool IsEnabled
@@ -95,7 +129,11 @@ namespace CustomPlayerEffects
         }
 
         public void ServerDisable() => DisableEffect();
-        protected virtual void DisableEffect() => Effects.TryEnd(name);
+        protected virtual void DisableEffect()
+        {
+            if (Known > 0 || ServerTurn.IsOpen)
+                Change(0, 0, (_, _) => Effects.TryEnd(name));
+        }
         internal virtual void OnRoleChanged(PlayerRoleBase previousRole, PlayerRoleBase newRole) => DisableEffect();
         internal virtual void OnDeath(PlayerRoleBase previousRole) => DisableEffect();
 

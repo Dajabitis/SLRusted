@@ -1,3 +1,4 @@
+using CustomPlayerEffects;
 using LabApi.Features.Wrappers;
 using PlayerRoles;
 using PlayerStatsSystem;
@@ -124,14 +125,64 @@ namespace LabApi.Events.Arguments.PlayerEvents
         public DamageHandlerBase DamageHandler { get; }
     }
 
-    /// <summary>Comes when the player has died already, so there is no way to stop it.</summary>
     public class PlayerDyingEventArgs : EventArgs, IPlayerEvent
     {
         internal PlayerDyingEventArgs(Player? attacker, Player player, DamageHandlerBase handler) => (Attacker, Player, DamageHandler) = (attacker, player, handler);
         public Player Player { get; }
         public Player? Attacker { get; }
         public DamageHandlerBase DamageHandler { get; }
-        public bool IsAllowed => true;
+        public bool IsAllowed { get; set; } = true;
+    }
+
+    public class PlayerHurtingEventArgs : EventArgs, IPlayerEvent
+    {
+        internal PlayerHurtingEventArgs(Player? attacker, Player player, DamageHandlerBase handler) => (Attacker, Player, DamageHandler) = (attacker, player, handler);
+        public Player Player { get; }
+        public Player? Attacker { get; }
+        public DamageHandlerBase DamageHandler { get; }
+        public bool IsAllowed { get; set; } = true;
+    }
+
+    public class PlayerEffectUpdatingEventArgs : EventArgs, IPlayerEvent
+    {
+        internal PlayerEffectUpdatingEventArgs(Player player, StatusEffectBase effect, byte intensity, float duration)
+        {
+            (Player, Effect) = (player, effect);
+            (Intensity, Duration) = (intensity, duration);
+        }
+
+        public Player Player { get; }
+        public StatusEffectBase Effect { get; }
+        /// <summary>0 ends the effect; such a change cannot become another one.</summary>
+        public byte Intensity { get; set; }
+        public float Duration { get; set; }
+        public bool IsAllowed { get; set; } = true;
+    }
+
+    public class PlayerFlippingCoinEventArgs : EventArgs, IPlayerEvent
+    {
+        internal PlayerFlippingCoinEventArgs(Player player, CoinItem coin) => (Player, CoinItem) = (player, coin);
+        public Player Player { get; }
+        public CoinItem CoinItem { get; }
+        public Item Item => CoinItem;
+        public bool IsAllowed { get; set; } = true;
+    }
+
+    public class PlayerUsingItemEventArgs : EventArgs, IPlayerEvent
+    {
+        internal PlayerUsingItemEventArgs(Player player, UsableItem item) => (Player, UsableItem) = (player, item);
+        public Player Player { get; }
+        public UsableItem UsableItem { get; }
+        public Item Item => UsableItem;
+        public bool IsAllowed { get; set; } = true;
+    }
+
+    public class PlayerUsedItemEventArgs : EventArgs, IPlayerEvent
+    {
+        internal PlayerUsedItemEventArgs(Player player, UsableItem item) => (Player, UsableItem) = (player, item);
+        public Player Player { get; }
+        public UsableItem UsableItem { get; }
+        public Item Item => UsableItem;
     }
 
     public class PlayerDeathEventArgs : EventArgs, IPlayerEvent

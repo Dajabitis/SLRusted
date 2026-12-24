@@ -91,6 +91,16 @@ impl TextPlace {
 }
 
 impl Session {
+    /// `StaminaStat.CurValue`, for roles that have it.
+    pub fn plugin_stamina(&self, conn: ConnectionId) -> Option<f32> {
+        self.motors.get(&conn).map(|motor| motor.stamina())
+    }
+
+    pub fn plugin_set_stamina(&mut self, conn: ConnectionId, value: f32) -> bool {
+        let motor = self.motors.get_mut(&conn);
+        motor.map(|motor| motor.set_stamina(value)).is_some()
+    }
+
     /// `ExplosionUtils.ServerExplode(hub, ExplosionType.Grenade)`: a frag grenade goes off where
     /// the player stands, with that player as the attacker.
     pub fn plugin_explode(

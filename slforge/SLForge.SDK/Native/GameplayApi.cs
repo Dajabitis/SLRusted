@@ -514,6 +514,54 @@ public static unsafe partial class SlForgeGame
             return Accepted(gameplayApi.HitNext(Api.Ctx, v, values.Length, a, amounts.Length));
     }
 
+    private static Func<int[], float[], string, bool>? judge;
+
+    /// <summary>See <c>set_judge</c> of the server for the values.</summary>
+    internal static bool SetJudge(Func<int[], float[], string, bool>? value)
+    {
+        EnsureGameplayApi();
+        delegate* unmanaged[Cdecl]<int*, float*, byte*, int, int> call = &Judge;
+        judge = value;
+        return Accepted(gameplayApi.SetJudge(Api.Ctx, value is null ? 0 : (IntPtr)call));
+    }
+
+    [System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    private static int Judge(int* values, float* amounts, byte* effect, int length)
+    {
+        try
+        {
+            var known = new Span<int>(values, QuestionValues).ToArray();
+            var numbers = new Span<float>(amounts, QuestionAmounts).ToArray();
+            bool allowed = judge?.Invoke(known, numbers, System.Text.Encoding.UTF8.GetString(effect, length)) ?? true;
+            known.CopyTo(new Span<int>(values, QuestionValues));
+            numbers.CopyTo(new Span<float>(amounts, QuestionAmounts));
+            return allowed ? 1 : 0;
+        }
+        catch (Exception)
+        {
+            // An exception must not reach the server, whose own decision then stands.
+            return 1;
+        }
+    }
+
+    internal const int QuestionValues = 13;
+    internal const int QuestionAmounts = 8;
+
+    internal static bool TryPlayerStamina(EntityHandle h, out float stamina)
+    {
+        EnsureGameplayApi();
+        float raw = 0;
+        bool ok = Accepted(gameplayApi.PlayerStamina(Api.Ctx, h, &raw));
+        stamina = raw;
+        return ok;
+    }
+
+    internal static bool PlayerSetStamina(EntityHandle h, float stamina)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.PlayerSetStamina(Api.Ctx, h, stamina));
+    }
+
     internal static bool TryItemAccess(EntityHandle h, ushort serial, bool doorIsOpen, out int permissions, out int singleUse)
     {
         EnsureGameplayApi();

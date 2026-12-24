@@ -1,4 +1,5 @@
 extern alias sdk;
+using CustomPlayerEffects;
 using Interactables.Interobjects.DoorUtils;
 using InventorySystem.Items.Keycards;
 using LabApi.Events.Arguments.Interfaces;
@@ -17,7 +18,7 @@ using Room = LabApi.Features.Wrappers.Room;
 
 namespace SLForge.LabApi;
 
-/// <summary>Asks the plugins about what players do, and tells them who was hit.</summary>
+/// <summary>Asks the plugins about what players do and what happens to them, and tells them who was hit.</summary>
 internal sealed class PlayerActions
 {
     private const int FramesBetweenPatchChecks = 60;
@@ -38,8 +39,13 @@ internal sealed class PlayerActions
         Add(PlayerEvents.UnlockingGenerator.IsUsed, DecisionKinds.Generator);
         Add(PlayerEvents.UnlockingWarheadButton.IsUsed, DecisionKinds.WarheadButton);
         Add(PlayerEvents.Escaping.IsUsed, DecisionKinds.Escape);
-        Add(PlayerEvents.Hurt.IsUsed || PlayerEvents.Dying.IsUsed || PlayerEvents.Death.IsUsed, DecisionKinds.Hits);
+        Add(PlayerEvents.Hurt.IsUsed || PlayerEvents.Death.IsUsed, DecisionKinds.Hits);
         Add(HarmonyPatches.ChangesRoleEffects, DecisionKinds.RoleEffects);
+        Add(PlayerEvents.Hurting.IsUsed, DecisionKinds.Hurting);
+        Add(PlayerEvents.Dying.IsUsed, DecisionKinds.Dying);
+        Add(PlayerEvents.UpdatingEffect.IsUsed, DecisionKinds.Effects);
+        Add(PlayerEvents.FlippingCoin.IsUsed, DecisionKinds.Coin);
+        Add(PlayerEvents.UsingItem.IsUsed, DecisionKinds.UseItem);
         return wanted;
     }
 
@@ -52,6 +58,9 @@ internal sealed class PlayerActions
             foreach (Player player in Player.List)
                 player.ReferenceHub.inventory.Refresh(player.ReferenceHub.Player);
         DecisionKinds wanted = Wanted();
+        if ((wanted & Judged) != 0)
+            foreach (Player player in Player.List)
+                player.RememberAll();
         if (wanted != _listening && Decisions.TryListen(wanted))
             _listening = wanted;
         for (int last = 0; Decisions.TryNext(last, out PendingDecision pending); last = pending.Id)
@@ -68,7 +77,63 @@ internal sealed class PlayerActions
             Report(hit);
     }
 
-    public void Stop() => Decisions.TryListen(DecisionKinds.None);
+    /// <summary>What the server asks about at once.</summary>
+    private const DecisionKinds Judged = DecisionKinds.Hurting | DecisionKinds.Dying | DecisionKinds.Effects;
+
+    public void Start()
+    {
+        StatusEffectBase.Changing = Judge;
+        Decisions.TrySetJudge(Judge);
+    }
+
+    public void Stop()
+    {
+        StatusEffectBase.Changing = null;
+        ServerTurn.Forget();
+        Decisions.TryListen(DecisionKinds.None);
+        Decisions.TrySetJudge(null);
+    }
+
+    private static void Judge(Question question)
+    {
+        if (ServerTurn.IsSettled || Player.Find(question.PlayerNetId) is not { } player)
+            return;
+        if (question.Kind == DecisionKinds.Effects)
+        {
+            string name = question.Effect[(question.Effect.LastIndexOf('.') + 1)..];
+            if (player.TryGetEffect(name, out StatusEffectBase? effect) && effect.name == name)
+                (question.IsAllowed, question.Intensity, question.Duration) = Judge(effect, question.Intensity, question.Duration);
+            return;
+        }
+
+        HitReport hit = question.Hit;
+        Player? attacker = Player.Find(hit.AttackerNetId);
+        StandardDamageHandler handler = HandlerOf(hit);
+        player.KnowHealth(hit.Health);
+        ServerTurn.Answer(() => question.IsAllowed = question.Kind == DecisionKinds.Hurting
+            ? Raise(PlayerEvents.Hurting, new PlayerHurtingEventArgs(attacker, player, handler)).IsAllowed
+            : Raise(PlayerEvents.Dying, new PlayerDyingEventArgs(attacker, player, handler)).IsAllowed);
+        question.Damage = handler.Damage;
+    }
+
+    private static (bool IsAllowed, byte Intensity, float Duration) Judge(StatusEffectBase effect, byte intensity, float duration)
+    {
+        if (Player.Get(effect.Hub) is not { } player)
+            return (true, intensity, duration);
+        PlayerEffectUpdatingEventArgs args = new(player, effect, intensity, duration);
+        ServerTurn.Answer(() => PlayerEvents.UpdatingEffect.Invoke(args));
+        if (args.IsAllowed)
+            effect.Known = intensity == 0 ? (byte)0 : args.Intensity;
+        return (args.IsAllowed, args.Intensity, args.Duration);
+    }
+
+    private static StandardDamageHandler HandlerOf(in HitReport hit)
+    {
+        StandardDamageHandler handler = StandardDamageHandler.Of(hit.Kind, (byte)hit.Translation, hit.Subtype, hit.Weapon);
+        handler.Hitbox = (HitboxType)hit.Hitbox;
+        handler.Damage = hit.Damage;
+        return handler;
+    }
 
     private void Decide(PendingDecision pending)
     {
@@ -85,6 +150,17 @@ internal sealed class PlayerActions
             // Without an answer the server ends every effect.
             player.ReferenceHub.playerEffectsController.ChangeRole((RoleTypeId)pending.Role, (RoleTypeId)pending.EscapeRole);
             Decisions.TryAnswer(pending.Id, true);
+            return;
+        }
+
+        if (pending.Kind is DecisionKinds.Coin or DecisionKinds.UseItem)
+        {
+            Decisions.TryAnswer(pending.Id, player.ItemOf(pending.ItemType, pending.ItemSerial) switch
+            {
+                CoinItem coin => Raise(PlayerEvents.FlippingCoin, new PlayerFlippingCoinEventArgs(player, coin)).IsAllowed,
+                UsableItem item => Raise(PlayerEvents.UsingItem, new PlayerUsingItemEventArgs(player, item)).IsAllowed,
+                _ => true,
+            });
             return;
         }
 
@@ -130,9 +206,7 @@ internal sealed class PlayerActions
         if (Player.Find(hit.VictimNetId) is not { } victim)
             return;
         Player? attacker = Player.Find(hit.AttackerNetId);
-        StandardDamageHandler handler = StandardDamageHandler.Of(hit.Kind, (byte)hit.Translation, hit.Subtype, hit.Weapon);
-        handler.Hitbox = (HitboxType)hit.Hitbox;
-        handler.Damage = hit.Damage;
+        StandardDamageHandler handler = HandlerOf(hit);
         handler.DealtHealthDamage = hit.Health;
         handler.AbsorbedAhpDamage = hit.ArtificialHealth;
         handler.AbsorbedHumeDamage = hit.HumeShield;
@@ -145,7 +219,6 @@ internal sealed class PlayerActions
         }
         victim.AsTheyWere = ((RoleTypeId)hit.VictimRole, position, Room.At(hit.VictimRoom));
         PlayerEvents.Hurt.Invoke(new PlayerHurtEventArgs(attacker, victim, handler));
-        PlayerEvents.Dying.Invoke(new PlayerDyingEventArgs(attacker, victim, handler));
         victim.AsTheyWere = null;
         PlayerEvents.Death.Invoke(new PlayerDeathEventArgs(attacker, victim, handler, (RoleTypeId)hit.VictimRole, position));
     }

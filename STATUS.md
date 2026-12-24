@@ -233,6 +233,12 @@ Boost and Ghostly stay and Bleeding ends, a restarted effect still ends on time,
 is the same after a reload. Without the plugin a role change ends every effect as before. Reloading
 the bridge costs about 10 MB each time, with or without Harmony.
 
+`Hurting`, `Dying`, `UpdatingEffect`, `UsingItem`, `UsedItem` and `FlippingCoin` were checked with a bot
+and a listening plugin, with and without `ScpItemBuffs`: SCP-207 took 0.1 instead of 0.15 a tick, a
+poison tick was changed from 2 to 1, one of three coin flips and the first of two deaths were stopped,
+and SCP-500 ended the plugin's speed with SCP-1853. Hits by other players and the game client were not
+tried. One unit test covers changed and refused effects; it compiles but was not run.
+
 Dummies were checked on an offline server: two spawned, one given effects, a role, a kill, the other
 removed. SLForge logs no error, and LabAPI plugins see them in `Player.List` and hear of their roles,
 hits, death and leaving. The console calls their connections -2 and lower; -1 stands for nobody.

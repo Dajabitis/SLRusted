@@ -1,6 +1,7 @@
 extern alias sdk;
 using System.Diagnostics.CodeAnalysis;
 using CommandSystem;
+using CustomPlayerEffects;
 using PlayerRoles;
 using RemoteAdmin;
 using UnityEngine;
@@ -34,7 +35,18 @@ public class Player
     /// null again looks as they did when hit.</summary>
     internal (RoleTypeId Role, Vector3 Position, Room? Room)? AsTheyWere;
 
-    private SdkFlags Flags => !IsDestroyed && SdkDecisions.TryGetPlayerFlags(_player, out SdkFlags flags) ? flags : SdkFlags.DoNotTrack;
+    // What was known last, for when the server cannot be asked.
+    private SdkFlags _flags = SdkFlags.DoNotTrack;
+    private float _health, _maxHealth, _stamina;
+    private Vector3 _position;
+    private Room? _room;
+    private Item[] _items = [];
+    private Item? _currentItem;
+
+    private bool CanAsk => !IsDestroyed && ServerTurn.IsOpen;
+
+    private SdkFlags Flags =>
+        CanAsk ? _flags = SdkDecisions.TryGetPlayerFlags(_player, out SdkFlags flags) ? flags : SdkFlags.DoNotTrack : _flags;
 
     private Player(SdkPlayer player)
     {
@@ -63,7 +75,19 @@ public class Player
     /// <summary>Remembers what plugins still ask about a player who has left.</summary>
     internal void Remember() => _ = (Nickname, UserId, Role);
 
-    public static IReadOnlyCollection<Player> List => [.. SdkPlayers.List.Concat(SdkPlayers.Dummies).Select(Of)];
+    /// <summary>Remembers what plugins may ask about while the server cannot be asked.</summary>
+    internal void RememberAll()
+    {
+        Remember();
+        _ = (Flags, Health, MaxHealth, StaminaRemaining);
+        _ = (Position, Room, Items, CurrentItem);
+    }
+
+    /// <summary>The health at this very moment, told by the server.</summary>
+    internal void KnowHealth(float health) => _health = health;
+
+    public static IReadOnlyCollection<Player> List =>
+        ServerTurn.IsOpen ? [.. SdkPlayers.List.Concat(SdkPlayers.Dummies).Select(Of)] : [.. Known.Values];
     public static IEnumerable<Player> ReadyList => List.Where(player => player.IsReady);
     public static int Count => ReadyList.Count();
 
@@ -91,7 +115,7 @@ public class Player
     {
         get
         {
-            if (!IsDestroyed && _player.TryGetNickname(out string? name) && !string.IsNullOrEmpty(name))
+            if (CanAsk && _player.TryGetNickname(out string? name) && !string.IsNullOrEmpty(name))
                 _nickname = name;
             // The server's own log names them this way too.
             return _nickname.Length > 0 ? _nickname : $"Player {PlayerId}";
@@ -105,7 +129,7 @@ public class Player
     {
         get
         {
-            if (!IsDestroyed && _player.Exists && _player.UserId is { } id)
+            if (CanAsk && _player.Exists && _player.UserId is { } id)
                 _userId = id;
             return _userId;
         }
@@ -117,7 +141,7 @@ public class Player
         {
             if (AsTheyWere is { } before)
                 return before.Role;
-            if (!IsDestroyed && _player.Role.TryRead(out var role))
+            if (CanAsk && _player.Role.TryRead(out var role))
                 _role = (RoleTypeId)role.Type;
             return _role;
         }
@@ -135,67 +159,152 @@ public class Player
 
     public float Health
     {
-        get => _player.Stats.TryGetHealth(out float health) ? health : 0;
-        set => _player.Stats.TrySetHealth(value);
+        get => CanAsk ? _health = _player.Stats.TryGetHealth(out float health) ? health : 0 : _health;
+        set
+        {
+            _health = value;
+            ServerTurn.Do(() => _player.Stats.TrySetHealth(value));
+        }
     }
 
     public float MaxHealth
     {
-        get => _player.Stats.TryGetMaxHealth(out float health) ? health : 0;
-        set => _player.Stats.TrySetMaxHealth(value);
+        get => CanAsk ? _maxHealth = _player.Stats.TryGetMaxHealth(out float health) ? health : 0 : _maxHealth;
+        set
+        {
+            _maxHealth = value;
+            ServerTurn.Do(() => _player.Stats.TrySetMaxHealth(value));
+        }
+    }
+
+    /// <summary>From 0 to 1; 0 for roles without stamina.</summary>
+    public float StaminaRemaining
+    {
+        get => CanAsk ? _stamina = _player.Stats.TryGetStamina(out float stamina) ? stamina : 0 : _stamina;
+        set
+        {
+            _stamina = value;
+            ServerTurn.Do(() => _player.Stats.TrySetStamina(value));
+        }
     }
 
     public Vector3 Position
     {
-        get => AsTheyWere?.Position
-            ?? (_player.Movement.TryGetStoredPosition(out var at) ? new Vector3(at.X, at.Y, at.Z) : default);
-        set => _player.Movement.TryTeleport(new(value.x, value.y, value.z));
+        get
+        {
+            if (AsTheyWere is { } before)
+                return before.Position;
+            if (CanAsk)
+                _position = _player.Movement.TryGetStoredPosition(out var at) ? new Vector3(at.X, at.Y, at.Z) : default;
+            return _position;
+        }
+        set
+        {
+            _position = value;
+            ServerTurn.Do(() => _player.Movement.TryTeleport(new(value.x, value.y, value.z)));
+        }
     }
 
-    public Room? Room => AsTheyWere is { } before ? before.Room : _player.TryGetRoom(out var room) ? Room.Of(room) : null;
+    public Room? Room =>
+        AsTheyWere is { } before ? before.Room
+        : CanAsk ? _room = _player.TryGetRoom(out var room) ? Room.Of(room) : null
+        : _room;
 
     /// <summary>Asked servers not to keep data about them. Also true while that is not known.</summary>
     public bool DoNotTrack => Flags.HasFlag(SdkFlags.DoNotTrack);
     public bool RemoteAdminAccess => Flags.HasFlag(SdkFlags.RemoteAdmin);
     public bool IsDisarmed => Flags.HasFlag(SdkFlags.Disarmed);
 
-    public IEnumerable<Item> Items =>
-        IsDestroyed || !_player.Exists ? [] : [.. _player.Inventory.Snapshots.Select(entry => ItemOf(entry.ItemTypeId, (ushort)entry.Serial))];
-    public Item? CurrentItem =>
-        !IsDestroyed && _player.Exists && _player.CurrentItem is { } item ? ItemOf((int)item.Type, item.Serial) : null;
-    private Item ItemOf(int type, ushort serial) =>
-        new(InventorySystem.Items.ItemBase.Of(_player, (InventorySystem.Items.ItemType)type, serial));
+    public IEnumerable<Item> Items
+    {
+        get
+        {
+            if (IsDestroyed)
+                return [];
+            if (CanAsk)
+                _items = _player.Exists ? [.. _player.Inventory.Snapshots.Select(entry => ItemOf(entry.ItemTypeId, (ushort)entry.Serial))] : [];
+            return _items;
+        }
+    }
 
-    public bool HasEffect<T>() where T : CustomPlayerEffects.StatusEffectBase =>
-        !IsDestroyed && _player.Effects.IsEnabled(typeof(T).Name);
+    public Item? CurrentItem
+    {
+        get
+        {
+            if (IsDestroyed)
+                return null;
+            if (CanAsk)
+                _currentItem = _player.Exists && _player.CurrentItem is { } item ? ItemOf((int)item.Type, item.Serial) : null;
+            return _currentItem;
+        }
+    }
+
+    internal Item ItemOf(int type, ushort serial) =>
+        Item.Of(InventorySystem.Items.ItemBase.Of(_player, (InventorySystem.Items.ItemType)type, serial));
+
+    private PlayerEffectsController Effects => ReferenceHub.playerEffectsController;
+
+    public bool HasEffect<T>() where T : StatusEffectBase => !IsDestroyed && TryGetEffect(out T? effect) && effect.IsEnabled;
+    public T? GetEffect<T>() where T : StatusEffectBase => Effects.GetEffect<T>();
+    public bool TryGetEffect<T>([NotNullWhen(true)] out T? effect) where T : StatusEffectBase =>
+        Effects.TryGetEffect(out effect) && effect is not null;
+    public bool TryGetEffect(string effectName, [NotNullWhen(true)] out StatusEffectBase? effect) =>
+        Effects.TryGetEffect(effectName, out effect) && effect is not null;
+    public void EnableEffect<T>(byte intensity = 1, float duration = 0f, bool addDuration = false) where T : StatusEffectBase =>
+        EnableEffect(GetEffect<T>(), intensity, duration, addDuration);
+    public void EnableEffect(StatusEffectBase? effect, byte intensity = 1, float duration = 0f, bool addDuration = false)
+    {
+        if (!IsDestroyed)
+            effect?.ServerSetState(intensity, duration, addDuration);
+    }
+    public void DisableEffect<T>() where T : StatusEffectBase => DisableEffect(GetEffect<T>());
+    public void DisableEffect(StatusEffectBase? effect)
+    {
+        if (!IsDestroyed)
+            effect?.ServerDisable();
+    }
+    public void DisableAllEffects()
+    {
+        if (!IsDestroyed)
+            Effects.DisableAllEffects();
+    }
 
     /// <summary>The spectators who watch this player.</summary>
-    public IEnumerable<Player> CurrentSpectators =>
+    public IEnumerable<Player> CurrentSpectators => !CanAsk ? [] :
         [.. List.Where(other => other != this && other._player.TryGetSpectatedNetId(out uint watched) && watched == NetworkId)];
 
     public void SetRole(RoleTypeId newRole, RoleChangeReason reason = RoleChangeReason.RemoteAdmin, RoleSpawnFlags flags = RoleSpawnFlags.All)
     {
-        RoleTypeId old = Role;
-        if (_player.TrySetRole((SdkRole)newRole, (SdkSpawnFlags)flags))
-            RoleSet?.Invoke(this, old, reason, flags);
+        ServerTurn.Do(() =>
+        {
+            RoleTypeId old = Role;
+            if (_player.TrySetRole((SdkRole)newRole, (SdkSpawnFlags)flags))
+                RoleSet?.Invoke(this, old, reason, flags);
+        });
     }
 
     public void SendBroadcast(string message, ushort duration, Broadcast.BroadcastFlags type = Broadcast.BroadcastFlags.Normal, bool shouldClearPrevious = false)
     {
         // The server refuses an empty text, which the game shows as nothing.
         if (!IsDestroyed && !string.IsNullOrWhiteSpace(message))
-            _player.TrySendBroadcast(message, duration, (sdk::SLForge.SDK.World.BroadcastFlags)type);
+            ServerTurn.Do(() => _player.TrySendBroadcast(message, duration, (sdk::SLForge.SDK.World.BroadcastFlags)type));
     }
 
     public void SendConsoleMessage(string message, string color = "green")
     {
         if (!IsDestroyed && !string.IsNullOrWhiteSpace(message))
-            _player.TrySendConsoleMessage(message, color);
+            ServerTurn.Do(() => _player.TrySendConsoleMessage(message, color));
     }
 
-    public void Kill() => _player.TryKill();
-    public bool Kill(string reason, string cassieAnnouncement = "") => _player.TryKill(reason);
-    public void Heal(float amount) => _player.TryHeal(amount);
+    public void Kill() => ServerTurn.Do(() => _player.TryKill());
+    /// <summary>True also when it has to wait for the server.</summary>
+    public bool Kill(string reason, string cassieAnnouncement = "")
+    {
+        bool isKilled = true;
+        ServerTurn.Do(() => isKilled = _player.TryKill(reason));
+        return isKilled;
+    }
+    public void Heal(float amount) => ServerTurn.Do(() => _player.TryHeal(amount));
 
     public override string ToString() => $"[Player: {LogName}]";
 }
@@ -212,6 +321,6 @@ public static class Server
     public static void SendBroadcast(string message, ushort duration, Broadcast.BroadcastFlags type = Broadcast.BroadcastFlags.Normal, bool shouldClearPrevious = false)
     {
         if (!string.IsNullOrWhiteSpace(message))
-            sdk::SLForge.SDK.World.Broadcasts.TrySend(message, duration, (sdk::SLForge.SDK.World.BroadcastFlags)type);
+            ServerTurn.Do(() => sdk::SLForge.SDK.World.Broadcasts.TrySend(message, duration, (sdk::SLForge.SDK.World.BroadcastFlags)type));
     }
 }

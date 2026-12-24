@@ -57,6 +57,14 @@ pub struct Medicines {
     regens: Vec<Regen>,
 }
 
+/// The item whose use a `StatusMessage` starts.
+pub(crate) fn starts_use(payload: &[u8]) -> Option<u16> {
+    match payload {
+        [0, low, high] => Some(u16::from_le_bytes([*low, *high])),
+        _ => None,
+    }
+}
+
 pub fn status_message(serial: u16, start: bool) -> Vec<u8> {
     let mut w = NetworkWriter::new();
     w.write_u8(if start { 0 } else { 1 }).write_u16(serial);

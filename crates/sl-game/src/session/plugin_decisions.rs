@@ -6,6 +6,7 @@
 //! answers in its own turn, and the next tick carries it out through the normal path.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use mirror_proto::RemoteCall;
 use sl_net::ConnectionId;
@@ -27,8 +28,50 @@ pub mod listen {
     pub const HITS: i32 = 1 << 5;
     /// What a role change ends: `PlayerEffectsController.OnRoleChanged`.
     pub const ROLE_EFFECTS: i32 = 1 << 6;
-    pub const ALL: i32 = (1 << 7) - 1;
+    /// `PlayerEvents.Hurting`, asked at once.
+    pub const HURTING: i32 = 1 << 7;
+    /// `PlayerEvents.Dying`, asked at once.
+    pub const DYING: i32 = 1 << 8;
+    /// `PlayerEvents.UpdatingEffect`, asked at once.
+    pub const EFFECTS: i32 = 1 << 9;
+    pub const COIN: i32 = 1 << 10;
+    /// Starting to use the held item.
+    pub const USE_ITEM: i32 = 1 << 11;
+    pub const ALL: i32 = (1 << 12) - 1;
 }
+
+/// Something a plugin decides about at once, without using the game: the server is in the middle
+/// of it. Leaving the question as it is lets it happen.
+pub struct Question {
+    /// One bit of [`listen`].
+    pub kind: i32,
+    /// For hits and deaths. Only `damage` may be changed, and `health` is what the victim has.
+    pub hit: Hit,
+    pub player_net_id: u32,
+    pub effect: &'static str,
+    /// 0 ends the effect.
+    pub intensity: u8,
+    /// 0 is without an end.
+    pub duration: f32,
+    pub allowed: bool,
+}
+
+impl Question {
+    pub(crate) fn effect(player: u32, effect: &'static str, intensity: u8, duration: f32) -> Self {
+        Self {
+            kind: listen::EFFECTS,
+            hit: Hit::default(),
+            player_net_id: player,
+            effect,
+            intensity,
+            duration,
+            allowed: true,
+        }
+    }
+}
+
+/// Answers a [`Question`] by changing it.
+pub type Judge = Arc<dyn Fn(&mut Question) + Send + Sync>;
 
 pub mod player_flag {
     /// `PlayerAuthenticationManager.DoNotTrack`.
@@ -56,13 +99,21 @@ pub struct Held {
     pub target_net_id: u32,
     pub collider_id: u8,
     pub access: AccessCheck,
+    /// The player's role; the `ItemType` for a coin or an item.
     pub role: i8,
     /// `Escape.EscapeScenarioType`, 0 when the game itself would not let the player escape.
     pub scenario: u8,
     pub new_role: i8,
     conn: ConnectionId,
-    call: Option<RemoteCall>,
+    action: Option<Action>,
     since: f64,
+}
+
+/// What a player sent, to be carried out later.
+#[derive(Clone, Debug)]
+pub enum Action {
+    Command(RemoteCall),
+    Message { id: u16, payload: Vec<u8> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,10 +126,10 @@ pub struct Answer {
     pub scenario: u8,
 }
 
-/// An interaction to carry out, as the player sent it.
+/// Something to carry out, as the player sent it.
 pub struct Released {
     pub conn: ConnectionId,
-    pub call: RemoteCall,
+    pub action: Action,
     pub grant: bool,
 }
 
@@ -113,6 +164,9 @@ pub struct Hit {
 #[derive(Default)]
 pub(super) struct PluginDecisions {
     listening: i32,
+    judge: Option<Judge>,
+    /// A plugin has let this player die already.
+    dying: Option<ConnectionId>,
     next_id: i32,
     waiting: VecDeque<Held>,
     released: Vec<Released>,
@@ -143,11 +197,11 @@ impl PluginDecisions {
             self.role_effects.push((held.conn, held.new_role, keep));
             return;
         }
-        match (held.call, answer) {
+        match (held.action, answer) {
             (Some(_), Some(answer)) if !answer.allow => {}
-            (Some(call), answer) => self.released.push(Released {
+            (Some(action), answer) => self.released.push(Released {
                 conn: held.conn,
-                call,
+                action,
                 grant: answer.is_some_and(|answer| answer.grant),
             }),
             (None, Some(answer)) => {
@@ -186,6 +240,165 @@ impl Session {
         if mask & listen::HITS == 0 {
             decisions.hits.clear();
         }
+        self.effects.judge = decisions
+            .judge
+            .clone()
+            .filter(|_| mask & listen::EFFECTS != 0);
+    }
+
+    /// Who answers questions. Which ones are asked is up to [`Self::plugin_listen`].
+    pub fn set_plugin_judge(&mut self, judge: Option<Judge>) {
+        self.plugin_decisions.judge = judge;
+        self.plugin_listen(self.plugin_decisions.listening);
+    }
+
+    /// `PlayerEvents.Hurting`. False when a plugin stops the hit; it may also change the damage.
+    pub(super) fn may_hurt(
+        &self,
+        victim: ConnectionId,
+        attacker: Option<ConnectionId>,
+        handler: &mut DamageHandler,
+        health: f32,
+        players: &Players,
+    ) -> bool {
+        let Some(question) =
+            self.ask_about_hit(listen::HURTING, victim, attacker, handler, health, players)
+        else {
+            return true;
+        };
+        let damage = question.hit.damage;
+        if damage.is_finite() && (damage >= 0.0 || damage == crate::damage::KILL) {
+            handler.damage = damage;
+        }
+        question.allowed
+    }
+
+    /// `PlayerEvents.Dying`, raised by `PlayerStats.KillPlayer`.
+    pub(super) fn may_die(
+        &mut self,
+        victim: ConnectionId,
+        handler: &DamageHandler,
+        players: &Players,
+    ) -> bool {
+        if self.plugin_decisions.dying.take() == Some(victim) {
+            return true;
+        }
+        let attacker = handler.attacker.as_ref().and_then(|attacker| {
+            self.order.iter().copied().find(|&conn| {
+                players
+                    .get(conn)
+                    .is_some_and(|p| p.net_id == attacker.net_id)
+            })
+        });
+        let health = self.health.get(&victim).map_or(0.0, |stats| stats.health);
+        self.ask_about_hit(listen::DYING, victim, attacker, handler, health, players)
+            .is_none_or(|question| question.allowed)
+    }
+
+    /// [`Self::may_die`] is not asked again for the kill that follows.
+    pub(super) fn let_die(&mut self, victim: ConnectionId) {
+        self.plugin_decisions.dying = Some(victim);
+    }
+
+    fn ask_about_hit(
+        &self,
+        kind: i32,
+        victim: ConnectionId,
+        attacker: Option<ConnectionId>,
+        handler: &DamageHandler,
+        health: f32,
+        players: &Players,
+    ) -> Option<Question> {
+        let judge = self.plugin_decisions.judge.as_ref()?;
+        if !self.plugin_listens(kind) {
+            return None;
+        }
+        let net_id = |conn| players.get(conn).map_or(0, |player| player.net_id);
+        let mut question = Question {
+            kind,
+            hit: Hit {
+                victim_net_id: net_id(victim),
+                attacker_net_id: attacker.map_or(0, net_id),
+                killed: kind == listen::DYING,
+                role: self
+                    .role(victim)
+                    .map_or(crate::roles::role::NONE, |r| r.role),
+                health,
+                room: self.current_room(victim).map_or(-1, |room| room as i32),
+                position: self.position_of(victim),
+                ..hit_of(handler)
+            },
+            player_net_id: net_id(victim),
+            effect: "",
+            intensity: 0,
+            duration: 0.0,
+            allowed: true,
+        };
+        judge(&mut question);
+        Some(question)
+    }
+
+    /// Holds a coin flip or the start of using an item when a plugin decides about it. False lets
+    /// the caller handle the message right away.
+    pub fn hold_item_message(
+        &mut self,
+        conn: ConnectionId,
+        id: u16,
+        payload: &[u8],
+        players: &Players,
+        now: f64,
+    ) -> bool {
+        const ITEMS: i32 = listen::COIN | listen::USE_ITEM;
+        if !self.plugin_listens(ITEMS)
+            || conn < 0
+            || self.interactions_blocked(conn)
+            || self.has_severed_hands(conn)
+        {
+            return false;
+        }
+        let (Some(player), Some(inventories)) = (players.get(conn), &self.inventories) else {
+            return false;
+        };
+        let Some((serial, item_type)) = inventories.current(conn) else {
+            return false;
+        };
+        let kind = if id == self.autosync_id() {
+            if !inventories.flips_coin(conn, payload, now) {
+                return false;
+            }
+            listen::COIN
+        } else if id == mirror_proto::message_id(crate::medicines::STATUS)
+            && crate::medicines::starts_use(payload) == Some(serial)
+        {
+            listen::USE_ITEM
+        } else {
+            return false;
+        };
+        if !self.plugin_listens(kind) {
+            return false;
+        }
+        // Asking again before the answer does not ask twice.
+        let waits = |held: &Held| held.conn == conn && held.kind == kind;
+        if self.plugin_decisions.waiting.iter().any(waits) {
+            return true;
+        }
+        self.plugin_decisions.hold(Held {
+            id: 0,
+            kind,
+            player_net_id: player.net_id,
+            target_net_id: u32::from(serial),
+            collider_id: 0,
+            access: AccessCheck::default(),
+            role: i8::try_from(item_type).unwrap_or(-1),
+            scenario: 0,
+            new_role: -1,
+            conn,
+            action: Some(Action::Message {
+                id,
+                payload: payload.to_vec(),
+            }),
+            since: now,
+        })
     }
 
     /// What plugins ask about that the session does not know itself.
@@ -295,7 +508,7 @@ impl Session {
             scenario: 0,
             new_role: -1,
             conn,
-            call: Some(call.clone()),
+            action: Some(Action::Command(call.clone())),
             since: now,
         })
     }
@@ -335,7 +548,7 @@ impl Session {
                 scenario,
                 new_role,
                 conn,
-                call: None,
+                action: None,
                 since: now,
             });
         }
@@ -377,7 +590,7 @@ impl Session {
                 scenario: 0,
                 new_role,
                 conn,
-                call: None,
+                action: None,
                 since: now,
             });
             if is_held {
@@ -441,24 +654,7 @@ impl Session {
         self.plugin_decisions.granted == Some(conn)
     }
 
-    pub(super) fn record_hit(&mut self, handler: &DamageHandler, mut hit: Hit) {
-        let (kind, translation) = handler.plugin_tag();
-        hit.kind = kind;
-        hit.translation = translation;
-        hit.damage = handler.damage;
-        hit.weapon = -1;
-        match &handler.kind {
-            Kind::Firearm { weapon, hitbox, .. }
-            | Kind::CustomReasonFirearm { weapon, hitbox, .. } => {
-                hit.weapon = *weapon;
-                hit.hitbox = *hitbox as u8;
-            }
-            Kind::Scp049 { attack_type } | Kind::Scp096 { attack_type } => {
-                hit.subtype = *attack_type;
-            }
-            Kind::Scp3114 { subtype, .. } => hit.subtype = *subtype,
-            _ => {}
-        }
+    pub(super) fn record_hit(&mut self, hit: Hit) {
         let hits = &mut self.plugin_decisions.hits;
         if hits.len() == MAX_HITS {
             hits.pop_front();
@@ -473,6 +669,28 @@ impl Session {
     pub(super) fn forget_plugin_decisions(&mut self, conn: ConnectionId) {
         self.plugin_decisions.forget(conn);
     }
+}
+
+/// What the handler of a hit tells about it.
+pub(super) fn hit_of(handler: &DamageHandler) -> Hit {
+    let (kind, translation) = handler.plugin_tag();
+    let mut hit = Hit {
+        kind,
+        translation,
+        damage: handler.damage,
+        weapon: -1,
+        ..Default::default()
+    };
+    match &handler.kind {
+        Kind::Firearm { weapon, hitbox, .. } | Kind::CustomReasonFirearm { weapon, hitbox, .. } => {
+            hit.weapon = *weapon;
+            hit.hitbox = *hitbox as u8;
+        }
+        Kind::Scp049 { attack_type } | Kind::Scp096 { attack_type } => hit.subtype = *attack_type,
+        Kind::Scp3114 { subtype, .. } => hit.subtype = *subtype,
+        _ => {}
+    }
+    hit
 }
 
 /// `BecomingFlamingo.OnRoleChanged` calls the base only for an `Scp1507Role`, so the effect
@@ -497,11 +715,13 @@ mod tests {
             scenario,
             new_role: 8,
             conn,
-            call: (scenario == 0).then(|| RemoteCall {
-                net_id: 1,
-                component_index: 0,
-                function_hash: 0,
-                payload: vec![2, 0, 0, 0, 0],
+            action: (scenario == 0).then(|| {
+                Action::Command(RemoteCall {
+                    net_id: 1,
+                    component_index: 0,
+                    function_hash: 0,
+                    payload: vec![2, 0, 0, 0, 0],
+                })
             }),
             since: 0.0,
         }
@@ -540,7 +760,7 @@ mod tests {
         let mut decisions = PluginDecisions::default();
         let mut effects = held(1, 0);
         effects.kind = listen::ROLE_EFFECTS;
-        effects.call = None;
+        effects.action = None;
         decisions.release(effects.clone(), None);
         let allowed = Answer {
             allow: true,

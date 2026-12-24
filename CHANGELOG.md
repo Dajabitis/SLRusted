@@ -1,5 +1,10 @@
 # Changelog
 
+## Damage, deaths, effects and items for LabAPI plugins · unpublished, 2026-12-24
+
+- LabAPI plugins can change or stop damage, stop a death, change effects, and refuse using an item or flipping a coin. They can also give and end effects and set stamina. `ScpItemBuffs` works.
+- SLForge plugins can do the same through `Decisions.TrySetJudge`, and read and set stamina through `Stats`.
+
 ## Dummies for plugins and repeated ids in maps · unpublished, 2026-12-24
 
 - Plugins hear of dummies: SLForge's events no longer refuse them, `Players.Dummies` lists them, and LabAPI's `Player.List` contains them as in the game.

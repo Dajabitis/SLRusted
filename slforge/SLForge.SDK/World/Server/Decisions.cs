@@ -22,6 +22,16 @@ public enum DecisionKinds
     /// Only for players with an effect. <see cref="PendingDecision.EscapeRole"/> is the new role.
     /// </summary>
     RoleEffects = 64,
+    /// <summary>A hit before it does damage. Asked through <see cref="Decisions.TrySetJudge"/>, like the next two.</summary>
+    Hurting = 128,
+    /// <summary>A player who has no health left.</summary>
+    Dying = 256,
+    /// <summary>An effect that starts, changes or ends.</summary>
+    Effects = 512,
+    /// <summary>Flipping the held coin.</summary>
+    Coin = 1024,
+    /// <summary>Starting to use the held item.</summary>
+    UseItem = 2048,
 }
 
 [Flags]
@@ -41,7 +51,37 @@ public enum PlayerFlags
 /// </summary>
 public readonly record struct PendingDecision(int Id, DecisionKinds Kind, uint PlayerNetId, uint TargetNetId,
     byte ColliderId, ushort RequiredPermissions, bool RequiresAll, bool CanOpen, bool IsLocked, bool IsOpen,
-    int Role, int EscapeScenario, int EscapeRole);
+    int Role, int EscapeScenario, int EscapeRole)
+{
+    /// <summary>For <see cref="DecisionKinds.Coin"/> and <see cref="DecisionKinds.UseItem"/>.</summary>
+    public ushort ItemSerial => (ushort)TargetNetId;
+    /// <summary>For <see cref="DecisionKinds.Coin"/> and <see cref="DecisionKinds.UseItem"/>.</summary>
+    public int ItemType => Role;
+}
+
+/// <summary>
+/// Something the server asks about in the middle of it. The game cannot be used until the answer,
+/// which is given by changing the question.
+/// </summary>
+public sealed class Question
+{
+    internal Question(DecisionKinds kind, uint playerNetId, in HitReport hit, string effect) =>
+        (Kind, PlayerNetId, Hit, Effect) = (kind, playerNetId, hit, effect);
+
+    public DecisionKinds Kind { get; }
+    public uint PlayerNetId { get; }
+    /// <summary>For hits and deaths. <c>Health</c> is what the victim has, and nothing is absorbed yet.</summary>
+    public HitReport Hit { get; }
+    /// <summary>For hits: before armor. -1 kills.</summary>
+    public float Damage { get; set; }
+    /// <summary>For effects: the full name of the game's class.</summary>
+    public string Effect { get; }
+    /// <summary>For effects. 0 ends the effect, and then stays 0.</summary>
+    public byte Intensity { get; set; }
+    /// <summary>For effects, in seconds. 0 is without an end.</summary>
+    public float Duration { get; set; }
+    public bool IsAllowed { get; set; } = true;
+}
 
 /// <summary>A hit the game accepted. Ids of 0 stand for nobody, a weapon or room of -1 for none.</summary>
 public readonly record struct HitReport(uint VictimNetId, uint AttackerNetId, int Kind, int Translation, int Subtype,
@@ -83,11 +123,34 @@ public static class Decisions
         Span<int> raw = stackalloc int[10];
         Span<float> amounts = stackalloc float[7];
         bool ok = SlForgeGame.TryHitNext(raw, amounts);
-        hit = ok
-            ? new((uint)raw[0], (uint)raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7] != 0, raw[8], raw[9],
-                amounts[0], amounts[1], amounts[2], amounts[3], new(amounts[4], amounts[5], amounts[6]))
-            : default;
+        hit = ok ? HitOf(raw, amounts) : default;
         return ok;
+    }
+
+    private static HitReport HitOf(ReadOnlySpan<int> raw, ReadOnlySpan<float> amounts) =>
+        new((uint)raw[0], (uint)raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7] != 0, raw[8], raw[9],
+            amounts[0], amounts[1], amounts[2], amounts[3], new(amounts[4], amounts[5], amounts[6]));
+
+    /// <summary>
+    /// Who answers questions of the kinds given to <see cref="TryListen"/>; null for nobody. The server
+    /// waits meanwhile, so answer quickly. If the judge throws, the server goes on by itself.
+    /// </summary>
+    public static bool TrySetJudge(Action<Question>? judge)
+    {
+        if (judge is null)
+            return SlForgeGame.SetJudge(null);
+        return SlForgeGame.SetJudge((values, amounts, effect) =>
+        {
+            Question question = new((DecisionKinds)values[0], (uint)values[1], HitOf(values.AsSpan(3), amounts.AsSpan(1)), effect)
+            {
+                Intensity = (byte)values[2],
+                Duration = amounts[0],
+                Damage = amounts[1],
+            };
+            judge(question);
+            (values[2], amounts[0], amounts[1]) = (question.Intensity, question.Duration, question.Damage);
+            return question.IsAllowed;
+        });
     }
 
     /// <summary>The door permissions a player's item gives, held or not, and whether it works only once.</summary>

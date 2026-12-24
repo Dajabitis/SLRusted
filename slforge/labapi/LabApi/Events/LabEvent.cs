@@ -114,7 +114,12 @@ namespace LabApi.Events.Handlers
         public static LabEvent<PlayerUnlockingWarheadButtonEventArgs> UnlockingWarheadButton = new();
         public static LabEvent<PlayerEscapingEventArgs> Escaping = new();
         public static LabEvent<PlayerEscapedEventArgs> Escaped = new();
+        public static LabEvent<PlayerHurtingEventArgs> Hurting = new();
         public static LabEvent<PlayerHurtEventArgs> Hurt = new();
+        public static LabEvent<PlayerEffectUpdatingEventArgs> UpdatingEffect = new();
+        public static LabEvent<PlayerFlippingCoinEventArgs> FlippingCoin = new();
+        public static LabEvent<PlayerUsingItemEventArgs> UsingItem = new();
+        public static LabEvent<PlayerUsedItemEventArgs> UsedItem = new();
         public static LabEvent<PlayerDyingEventArgs> Dying = new();
         public static LabEvent<PlayerDeathEventArgs> Death = new();
 
@@ -129,7 +134,12 @@ namespace LabApi.Events.Handlers
             UnlockingWarheadButton.Clear();
             Escaping.Clear();
             Escaped.Clear();
+            Hurting.Clear();
             Hurt.Clear();
+            UpdatingEffect.Clear();
+            FlippingCoin.Clear();
+            UsingItem.Clear();
+            UsedItem.Clear();
             Dying.Clear();
             Death.Clear();
         }

@@ -36,6 +36,10 @@ public readonly struct Stats : IEquatable<Stats>
     public float ArtificialHealth => ReadCombat().ArtificialHealth;
 
     public float Health => SlForgeGame.GetPlayerHealth(Handle);
+    /// <summary>From 0 to 1. False for roles without stamina.</summary>
+    public bool TryGetStamina(out float stamina) => SlForgeGame.TryPlayerStamina(Handle, out stamina);
+    public bool TrySetStamina(float stamina) => SlForgeGame.PlayerSetStamina(Handle, stamina);
+
     public bool TryGetHealth(out float health) => SlForgeGame.TryGetPlayerHealth(Handle, out health);
 
     public float MaxHealth

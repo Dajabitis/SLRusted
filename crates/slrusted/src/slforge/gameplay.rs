@@ -3,7 +3,9 @@
 use super::{GameApiContext, copy_player_buffer, resolve_player_v1, with_player_api};
 use sl_game::displaykit::Length;
 use sl_game::respawn::Wave;
-use sl_game::session::plugin_decisions::{Answer, listen};
+use std::sync::Arc;
+
+use sl_game::session::plugin_decisions::{Answer, Hit, Question, listen};
 use sl_game::session::plugin_players::TextPlace;
 use sl_net::server::RELIABLE;
 use slforge_host::game::{
@@ -1490,6 +1492,94 @@ const HIT_VALUES: usize = 10;
 /// `damage, health, artificial health, hume shield, x, y, z`.
 const HIT_AMOUNTS: usize = 7;
 
+fn hit_values(hit: &Hit) -> [i32; HIT_VALUES] {
+    [
+        hit.victim_net_id as i32,
+        hit.attacker_net_id as i32,
+        i32::from(hit.kind),
+        i32::from(hit.translation),
+        i32::from(hit.subtype),
+        hit.weapon,
+        i32::from(hit.hitbox),
+        i32::from(hit.killed),
+        i32::from(hit.role),
+        hit.room,
+    ]
+}
+
+fn hit_amounts(hit: &Hit) -> [f32; HIT_AMOUNTS] {
+    let [x, y, z] = hit.position;
+    [hit.damage, hit.health, hit.ahp, hit.hume_shield, x, y, z]
+}
+
+/// `kind, player, intensity`, the values of a hit; `duration`, the amounts of a hit; the effect.
+/// Intensity, duration and damage may be changed. 0 stops what was asked about.
+type JudgeFn = unsafe extern "C" fn(*mut i32, *mut f32, *const u8, i32) -> i32;
+
+const QUESTION_VALUES: usize = 3 + HIT_VALUES;
+const QUESTION_AMOUNTS: usize = 1 + HIT_AMOUNTS;
+
+/// Null removes the judge.
+unsafe extern "C" fn set_judge(ctx: *mut (), judge: *mut ()) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let session = &mut *api.session;
+        if judge.is_null() {
+            session.set_plugin_judge(None);
+            return 0;
+        }
+        // SAFETY: the host passes a JudgeFn that stays valid, as its assembly is never unloaded.
+        let judge = std::mem::transmute::<*mut (), JudgeFn>(judge);
+        session.set_plugin_judge(Some(Arc::new(move |question: &mut Question| {
+            let mut values = [0; QUESTION_VALUES];
+            values[0] = question.kind;
+            values[1] = question.player_net_id as i32;
+            values[2] = i32::from(question.intensity);
+            values[3..].copy_from_slice(&hit_values(&question.hit));
+            let mut amounts = [question.duration; QUESTION_AMOUNTS];
+            amounts[1..].copy_from_slice(&hit_amounts(&question.hit));
+            let effect = question.effect.as_bytes();
+            // SAFETY: the arrays have the sizes above and live until the call returns.
+            question.allowed = judge(
+                values.as_mut_ptr(),
+                amounts.as_mut_ptr(),
+                effect.as_ptr(),
+                effect.len() as i32,
+            ) != 0;
+            question.intensity = u8::try_from(values[2]).unwrap_or(question.intensity);
+            question.duration = amounts[0];
+            question.hit.damage = amounts[1];
+        })));
+        0
+    })
+}
+
+unsafe extern "C" fn player_stamina(ctx: *mut (), handle: Handle, out: *mut f32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        let Some(stamina) =
+            resolve_player_v1(api, handle).and_then(|conn| (&*api.session).plugin_stamina(conn))
+        else {
+            return 2;
+        };
+        *out = stamina;
+        0
+    })
+}
+
+unsafe extern "C" fn player_set_stamina(ctx: *mut (), handle: Handle, value: f32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if !value.is_finite() {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_set_stamina(conn, value))
+    })
+}
+
 unsafe extern "C" fn hit_next(
     ctx: *mut (),
     values: *mut i32,
@@ -1508,28 +1598,12 @@ unsafe extern "C" fn hit_next(
         let Some(hit) = (&mut *api.session).plugin_next_hit() else {
             return 2;
         };
-        values.cast::<[i32; HIT_VALUES]>().write_unaligned([
-            hit.victim_net_id as i32,
-            hit.attacker_net_id as i32,
-            i32::from(hit.kind),
-            i32::from(hit.translation),
-            i32::from(hit.subtype),
-            hit.weapon,
-            i32::from(hit.hitbox),
-            i32::from(hit.killed),
-            i32::from(hit.role),
-            hit.room,
-        ]);
-        let [x, y, z] = hit.position;
-        amounts.cast::<[f32; HIT_AMOUNTS]>().write_unaligned([
-            hit.damage,
-            hit.health,
-            hit.ahp,
-            hit.hume_shield,
-            x,
-            y,
-            z,
-        ]);
+        values
+            .cast::<[i32; HIT_VALUES]>()
+            .write_unaligned(hit_values(&hit));
+        amounts
+            .cast::<[f32; HIT_AMOUNTS]>()
+            .write_unaligned(hit_amounts(&hit));
         0
     })
 }
@@ -2434,6 +2508,9 @@ pub(super) fn table() -> GameplayApiV1 {
         effect_assign,
         effect_end,
         dummies,
+        set_judge,
+        player_stamina,
+        player_set_stamina,
     }
 }
 
