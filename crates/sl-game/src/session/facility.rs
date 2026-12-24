@@ -161,6 +161,11 @@ impl Session {
         self.rooms.nested_room_tp_anchor(name)
     }
 
+    /// `RoomIdentifier.Name` of every active nested prefab child, for `ridlist`.
+    pub fn nested_room_names(&self) -> impl Iterator<Item = i32> + '_ {
+        self.rooms.nested_room_names()
+    }
+
     pub fn room_count(&self) -> usize {
         self.rooms.room_count()
     }

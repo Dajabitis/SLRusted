@@ -755,6 +755,11 @@ fn rid_list(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
         }
         *counts.entry(name).or_default() += 1;
     }
+    // PB2 `RidListCommand` iterates `RoomIdentifier.AllRoomIdentifiers`, which
+    // `Awake` also fills with active nested prefab children.
+    for name in ctx.session.nested_room_names() {
+        *counts.entry(name).or_default() += 1;
+    }
     if counts.is_empty() {
         return (false, "There are no rooms!".to_owned());
     }

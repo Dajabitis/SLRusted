@@ -57,6 +57,9 @@ pub struct Rooms {
     bounds: Vec<Option<Bounds>>,
     /// First generated nested anchor per name, only for the roomtp command.
     nested_room_tp_anchors: HashMap<i32, Vec3>,
+    /// `RoomIdentifier.Name` of every nested prefab child (`AllRoomIdentifiers`
+    /// includes them; `ridlist` counts them by name).
+    nested_room_names: Vec<i32>,
     /// `CurrentRoomPlayerCache.TryGetLastValid`: the zone of the last room each player was in.
     last_known: HashMap<ConnectionId, i32>,
     last_known_room: HashMap<ConnectionId, usize>,
@@ -100,6 +103,7 @@ impl Rooms {
                 .map(|r| r.world_bounds.map(|[min, max]| Bounds { min, max }))
                 .collect(),
             nested_room_tp_anchors: HashMap::new(),
+            nested_room_names: Vec::new(),
             last_known: HashMap::new(),
             last_known_room: HashMap::new(),
         }
@@ -109,8 +113,10 @@ impl Rooms {
     /// grid/zone ownership, or network prefab spawn lists.
     pub fn with_nested_room_tp_anchors(mut self, facility: &Facility, mapgen: &MapGenData) -> Self {
         self.nested_room_tp_anchors.clear();
+        self.nested_room_names.clear();
         for room in facility.room_identifiers(mapgen) {
             if room.nested && room.name != 0 {
+                self.nested_room_names.push(room.name);
                 self.nested_room_tp_anchors
                     .entry(room.name)
                     .or_insert(room.position);
@@ -121,6 +127,13 @@ impl Rooms {
 
     pub(crate) fn nested_room_tp_anchor(&self, name: i32) -> Option<Vec3> {
         self.nested_room_tp_anchors.get(&name).copied()
+    }
+
+    /// `RoomIdentifier.Name` of every active nested prefab child, in generation
+    /// order.  PB2 `RoomIdentifier.Awake` adds these to `AllRoomIdentifiers`, so
+    /// `RidListCommand` counts them like the physical rooms.
+    pub fn nested_room_names(&self) -> impl Iterator<Item = i32> + '_ {
+        self.nested_room_names.iter().copied()
     }
 
     /// `RoomIdentifier.Name` of the room at `index`.
@@ -370,6 +383,76 @@ mod tests {
         assert_eq!(rooms.room_position(1), Some([15.0; 3]));
         assert_eq!(rooms.room_zone(1), zone::HEAVY_CONTAINMENT);
         assert_eq!(rooms.room_zone(2), zone::NONE);
+    }
+
+    #[test]
+    fn nested_room_identifiers_are_recorded_for_ridlist() {
+        use sl_mapgen::SpawnedRoom;
+
+        let data: MapGenData = serde_json::from_value(serde_json::json!({
+            "pair_definitions": [],
+            "generators": [],
+            "rooms": {
+                "test_room": {
+                    "prefab": "test_room",
+                    "name": 46,
+                    "shape": 0,
+                    "zone": 0,
+                    "min_amount": 0,
+                    "max_amount": 0,
+                    "chance_multiplier": 1.0,
+                    "adjacent_chance_multiplier": 1.0,
+                    "first_chance_multiplier": 1.0,
+                    "special_room": false,
+                    "holiday_variants": [],
+                    "identities": [],
+                    "connector_spawnpoints": [],
+                    "structure_spawnpoints": [],
+                    "door_nametags": [],
+                    "item_spawnpoints": [],
+                    "lockers": [],
+                    "hazard_spawnpoints": [],
+                    "nested_rooms": [
+                        {"prefab": "nested_a", "name": 47, "zone": 0, "shape": 0,
+                         "local_position": [0.0, 0.0, 0.0], "local_rotation": [0.0, 0.0, 0.0, 1.0]},
+                        {"prefab": "nested_b", "name": 47, "zone": 0, "shape": 0,
+                         "local_position": [15.0, 0.0, 0.0], "local_rotation": [0.0, 0.0, 0.0, 1.0]},
+                        {"prefab": "nested_c", "name": 48, "zone": 0, "shape": 0,
+                         "local_position": [30.0, 0.0, 0.0], "local_rotation": [0.0, 0.0, 0.0, 1.0]}
+                    ]
+                }
+            },
+            "connectors": [],
+            "structures": {"spawner_delay": 0.0, "unfreeze_delay": 0.0, "templates": []},
+            "item_scenarios": {}
+        }))
+        .unwrap();
+        let facility = Facility {
+            rooms: vec![SpawnedRoom {
+                room: "test_room".into(),
+                prefab: "test_room".into(),
+                name: 46,
+                shape: 0,
+                zone: 0,
+                position: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                world_bounds: None,
+                cullable: false,
+                not_aligned_with_grid: false,
+                additional_preculling_points: Vec::new(),
+                duplicate_id: 0,
+                coords: None,
+                identities: Vec::new(),
+            }],
+            ..Default::default()
+        };
+
+        let rooms = Rooms::new(&facility).with_nested_room_tp_anchors(&facility, &data);
+        // PB2 `RoomIdentifier.Awake` registers active nested prefab children in
+        // `AllRoomIdentifiers`; `RidListCommand` counts them by name.  The
+        // physical room count itself stays unchanged.
+        assert_eq!(rooms.room_count(), 1);
+        assert_eq!(rooms.nested_room_names().collect::<Vec<_>>(), vec![47, 47, 48]);
     }
 
     #[test]
