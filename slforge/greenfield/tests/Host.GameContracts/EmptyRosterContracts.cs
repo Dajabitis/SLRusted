@@ -48,6 +48,7 @@ internal static unsafe partial class EmptyRosterContracts
         VerifyItemCompletedOffer();
         VerifyCustomEffectPostOffer();
         VerifyCustomEffectTickOffer();
+        VerifyDamageTailOffers();
         VerifyBeforeCustomEffectOffer();
         VerifyRefusedPackages(scope);
         Console.WriteLine("PASS: confirmed empty installed owner only; late load refused, mutable/active owners still dispatch, refused inventory preserved");
@@ -56,15 +57,78 @@ internal static unsafe partial class EmptyRosterContracts
     internal static void RunUtf8IngressStatus()
     {
         Events layout = default;
-        Check(sizeof(Events) == 672 && sizeof(Services) == 64 && sizeof(Commands) == 24,
-            "Unexpected wire table sizes");
+        Check(sizeof(Events) == 688 && sizeof(Services) == 64 && sizeof(Commands) == 24,
+            "Unexpected full wire table sizes after the D-017 additive tail");
+        Check((byte*)&layout.CustomEffectTicked - (byte*)&layout == 664 &&
+            (byte*)&layout.BeforeDamageWithId - (byte*)&layout == 672 &&
+            (byte*)&layout.AfterDamage - (byte*)&layout == 680 && sizeof(AfterDamagePostV1) == 96,
+            "Old 672-byte event prefix or appended D-017 callback offsets changed");
         Check(sizeof(ItemUseCompletedV1) == 56 && sizeof(StockEffectStateV1) == 40 &&
             (byte*)&layout.ItemUseCompleted - (byte*)&layout == 288 &&
             (byte*)&layout.EffectStateChanged - (byte*)&layout == 408,
             "UTF-8 notification layout or slot offset changed");
         VerifyStockEffectStateOffer();
         VerifyItemCompletedOffer();
+        VerifyDamageTailOffers();
         Console.WriteLine("PASS: strict UTF-8 notification statuses, owner admission and wire layout");
+    }
+
+    // D-017 extends the full table without changing the existing caller prefix.
+    private static void VerifyDamageTailOffers()
+    {
+        const uint oldCapacity = 672;
+        const uint fullCapacity = 688;
+        const GameRouteOptions routes = GameRouteOptions.CustomEffectTick |
+            GameRouteOptions.BeforeDamage | GameRouteOptions.AfterDamage;
+        delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+        delegate* unmanaged[Cdecl]<nint, BeforeDamageInput*, BeforeDamageProposal*, int> legacyBefore = &GameIngress.BeforeDamage;
+        delegate* unmanaged[Cdecl]<nint, BeforeDamageInputV2*, BeforeDamageProposal*, int> beforeWithId = &GameIngress.BeforeDamageWithId;
+        delegate* unmanaged[Cdecl]<nint, AfterDamagePostV1*, int> afterDamage = &GameIngress.AfterDamage;
+        delegate* unmanaged[Cdecl]<nint, CustomEffectPostV1*, byte*, int> tick = &GameIngress.CustomEffectTicked;
+        ulong* storage = stackalloc ulong[88];
+        var bytes = new Span<byte>(storage, 704);
+        Events offProfile = default;
+        foreach (var (active, token) in new (bool, nint)[] { (false, 9231), (true, 9232) })
+        {
+            GameHost host = GameHost.ForTests(routes, activateNextGen: active);
+            Check((host.NextGenBeforeDamage is not null) == active && (host.NextGenAfterDamage is not null) == active,
+                "NextGen activation did not match the test profile");
+            var owner = ManagedEventOwner.BeginStart(token, host, new NativePluginCost());
+            try
+            {
+                Check(owner.CompleteStart() == 0, "Empty damage-tail owner did not complete startup");
+                BindCosts(token);
+                Events full = default;
+                uint expectedFull = active ? fullCapacity : oldCapacity;
+                Check(get(token, &full, fullCapacity) == 0 && full.Bytes == expectedFull && full.Major == Events.ContractMajor,
+                    "Unexpected full-capacity event offer");
+                Check((nint)full.BeforeDamage == (nint)legacyBefore && (nint)full.CustomEffectTicked == (nint)tick,
+                    "Old pre-damage or final #77 callback changed");
+                Check((nint)full.BeforeDamageWithId == (active ? (nint)beforeWithId : 0) &&
+                    (nint)full.AfterDamage == (active ? (nint)afterDamage : 0), "D-017 tail not gated by activation");
+                if (active)
+                    Check(new ReadOnlySpan<byte>((byte*)&offProfile + 4, (int)oldCapacity - 4).SequenceEqual(
+                        new ReadOnlySpan<byte>((byte*)&full + 4, (int)oldCapacity - 4)),
+                        "NextGen activation changed the old event prefix");
+                else
+                    offProfile = full;
+
+                foreach (uint capacity in new uint[] { oldCapacity, 680, 687, fullCapacity })
+                {
+                    uint used = active && capacity == fullCapacity ? fullCapacity : oldCapacity;
+                    bytes.Fill(0xB8);
+                    Check(get(token, storage + 1, capacity) == 0 && *(uint*)(storage + 1) == used,
+                        "Old caller must never receive the partial D-017 tail");
+                    Check(new ReadOnlySpan<byte>((byte*)&full + 4, (int)used - 4).SequenceEqual(
+                        new ReadOnlySpan<byte>((byte*)(storage + 1) + 4, (int)used - 4)),
+                        "Capacity changed existing prefix or fully admitted tail bytes");
+                    for (int i = 0; i < 8; i++) Check(bytes[i] == 0xB8, "Write ahead of the buffer");
+                    for (int i = 8 + (int)used; i < bytes.Length; i++) Check(bytes[i] == 0xB8, "Write beyond the offered prefix");
+                }
+            }
+            finally { Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok, "Damage-tail owner did not retire"); }
+        }
+        Console.WriteLine("PASS: old event prefix 672 preserved; D-017 tail requires full 688 capacity and activation");
     }
 
     private static void VerifyLifecycleGates()
