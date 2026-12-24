@@ -2,6 +2,9 @@
 //! its lines; this follows the same meanings (red for errors, yellow for warnings, dark cyan
 //! for shutdown, cyan for the Central Server) for everything SLRusted prints.
 
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+
 use sl_console::{ConsoleColor, Level, SERVER};
 
 /// Something is broken or was lost.
@@ -101,9 +104,9 @@ const FILE_ONLY_COUNTS: &[&str] = &[
 
 /// Whether a line is a detail that the screen does without. Errors never are.
 pub fn is_detail(text: &str) -> bool {
-    // A player's name must not hide their line.
+    // The screen has `Visit`'s lines instead.
     if text.contains(" authenticated as ") || is_join(text) {
-        return false;
+        return true;
     }
     let lower = text.to_ascii_lowercase();
     if default_color(text) == ConsoleColor::Red || lower.contains("invalid value") {
@@ -113,8 +116,7 @@ pub fn is_detail(text: &str) -> bool {
         return lower.ends_with("(reason 13)");
     }
     if let Some(rest) = lower.strip_prefix("connection ") {
-        let left = rest.ends_with(" disconnected") || rest.contains(" kicked ");
-        return !left && !rest.contains("malformed") && !rest.contains("invalid ");
+        return !rest.contains("malformed") && !rest.contains("invalid ");
     }
     FILE_ONLY.iter().any(|start| lower.starts_with(start))
         || lower.contains(" shared mesh variants, ")
@@ -206,6 +208,74 @@ impl log::Log for CrateLogs {
 /// How long the server took to start, for people: "1 s 234 ms".
 pub fn seconds_and_millis(time: std::time::Duration) -> String {
     format!("{} s {} ms", time.as_secs(), time.subsec_millis())
+}
+
+/// A player's stay on the server, for the lines about who came and went. The name is quoted, so
+/// that it cannot pass for another part of the line.
+pub struct Visit {
+    who: String,
+    since: Instant,
+}
+
+impl Visit {
+    pub fn new(name: &str, user_id: &str, address: Option<&SocketAddr>) -> Self {
+        Self {
+            who: format!("{name:?} ({user_id}, {})", address_text(address)),
+            since: Instant::now(),
+        }
+    }
+
+    pub fn joined(&self, players: usize, slots: u16) -> String {
+        format!("{} joined, {players}/{slots} players", self.who)
+    }
+
+    pub fn left(&self, players: usize, slots: u16) -> String {
+        let time = duration(self.since.elapsed());
+        format!("{} left after {time}, {players}/{slots} players", self.who)
+    }
+}
+
+/// Someone who connected, but was gone before they were in the game.
+pub fn left_early(user_id: Option<&str>, address: Option<&SocketAddr>) -> String {
+    let user = user_id.unwrap_or("unknown user");
+    format!("{user} ({}) left before joining", address_text(address))
+}
+
+fn address_text(address: Option<&SocketAddr>) -> String {
+    address.map_or_else(|| "?".to_owned(), SocketAddr::to_string)
+}
+
+/// "1 h 5 min 3 s", without leading zero parts.
+fn duration(time: Duration) -> String {
+    let seconds = time.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match (hours, minutes) {
+        (0, 0) => format!("{seconds} s"),
+        (0, _) => format!("{minutes} min {seconds} s"),
+        _ => format!("{hours} h {minutes} min {seconds} s"),
+    }
+}
+
+/// `RejectionReason` in words.
+pub fn rejection(reason: u8) -> &'static str {
+    match reason {
+        1 => "the server is full",
+        2 => "invalid token",
+        3 => "other game version",
+        4 => "malformed request",
+        5 => "authentication required",
+        6 => "banned",
+        7 => "not on the whitelist",
+        8 => "globally banned",
+        9 => "blocked country",
+        11 => "expired authentication",
+        12 => "too many attempts",
+        13 => "asked to solve the challenge",
+        14 | 15 => "wrong challenge answer",
+        17 => "asked to wait",
+        20 => "refused by the Central Server",
+        _ => "other reason",
+    }
 }
 
 pub fn default_color(text: &str) -> ConsoleColor {
@@ -316,12 +386,8 @@ mod tests {
             "offline mode: players are not authenticated",
             "listening on UDP 0.0.0.0:7777 (20 slots, tickrate 60)",
             "Server started in 0 s 621 ms",
-            "player 2 joined on connection 1 (net id 838)",
-            "7656@steam authenticated as \"door 5 from\" (connection 1)",
-            "connection 1 (7656@steam) disconnected",
-            "connection 1 kicked for being AFK",
             "connection 1: malformed SSSClientResponse (3 bytes), disconnecting",
-            "rejected connection from 127.0.0.1:1 (reason 6)",
+            "rejected connection from 127.0.0.1:1: banned (reason 6)",
             "config reload failed, keeping the current settings: x",
             "collision world not loaded: no such file",
             "config_gameplay.txt: invalid value for 'max_players', using the default",
@@ -342,6 +408,9 @@ mod tests {
             "generated 118 rooms, spawned 597 map objects",
             "preauthenticated 7656@steam from 127.0.0.1:1",
             "connection 1 from 127.0.0.1:1",
+            "player 2 joined on connection 1 (net id 838)",
+            "7656@steam authenticated as \"error\" (connection 1)",
+            "connection 1 (127.0.0.1:1) disconnected",
             "connection 1: elevator rejected",
             "connection 1: door interaction Ignored",
             "connection 1 holds item 15 (serial 172)",
@@ -401,6 +470,27 @@ mod tests {
     fn start_time_is_in_seconds_and_milliseconds() {
         let time = std::time::Duration::from_micros(1_034_900);
         assert_eq!(seconds_and_millis(time), "1 s 34 ms");
+    }
+
+    #[test]
+    fn a_visit_says_who_from_where_and_how_long() {
+        let address = "10.0.0.1:5".parse().unwrap();
+        let mut visit = Visit::new("a\"b\n", "7656@steam", Some(&address));
+        assert_eq!(
+            visit.joined(1, 20),
+            r#""a\"b\n" (7656@steam, 10.0.0.1:5) joined, 1/20 players"#
+        );
+        visit.since -= Duration::from_secs(65);
+        let left = visit.left(0, 20);
+        assert!(
+            left.ends_with(" left after 1 min 5 s, 0/20 players"),
+            "{left}"
+        );
+        assert_eq!(duration(Duration::from_secs(3_723)), "1 h 2 min 3 s");
+        assert_eq!(
+            left_early(None, None),
+            "unknown user (?) left before joining"
+        );
     }
 
     #[test]

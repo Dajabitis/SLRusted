@@ -1573,9 +1573,10 @@ impl NetHandler for Frame<'_> {
                 RequestAnswer::Accept
             }
             Decision::Reject { data, force } => {
+                let reason = data.first().copied().unwrap_or(0);
                 log(format!(
-                    "rejected connection from {addr} (reason {})",
-                    data.first().copied().unwrap_or(0)
+                    "rejected connection from {addr}: {} (reason {reason})",
+                    log_style::rejection(reason)
                 ));
                 RequestAnswer::Reject { data, force }
             }
@@ -3051,6 +3052,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
     let set_nick_hash = function_hash(sl_game::nickname::CMD_SET_NICK);
     let mut preauthenticated: HashMap<SocketAddr, (Preauthenticated, Instant)> = HashMap::new();
     let mut addresses: HashMap<ConnectionId, SocketAddr> = HashMap::new();
+    let mut visits: HashMap<ConnectionId, log_style::Visit> = HashMap::new();
     let mut connection_info = HashMap::<ConnectionId, ConnectionInfo>::new();
     let mut restart_at = None;
     let mut fixed_time = now;
@@ -3675,6 +3677,17 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                                 "player {} joined on connection {conn} (net id {})",
                                 handle.player_id, handle.net_id
                             ));
+                            if !config.network.online && !visits.contains_key(&conn) {
+                                // Clients tell their name only when they authenticate.
+                                let visit = log_style::Visit::new(
+                                    &format!("Player {}", handle.player_id),
+                                    "offline",
+                                    addresses.get(&conn),
+                                );
+                                let line = visit.joined(visits.len() + 1, config.network.slots);
+                                log_color(line, ConsoleColor::Green);
+                                visits.insert(conn, visit);
+                            }
                         }
                         None => {
                             world.set_next_spawn_list_overrides(Vec::new());
@@ -3995,6 +4008,14 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                             "{} authenticated as {:?} (connection {})",
                             j.user_id, j.nickname, j.conn
                         ));
+                        // They authenticate again in every round.
+                        if !visits.contains_key(&j.conn) {
+                            let address = addresses.get(&j.conn);
+                            let visit = log_style::Visit::new(&j.nickname, &j.user_id, address);
+                            let line = visit.joined(visits.len() + 1, config.network.slots);
+                            log_color(line, ConsoleColor::Green);
+                            visits.insert(j.conn, visit);
+                        }
                         session.set_nickname(j.conn, j.nickname.clone());
                         // The `Footprint` of a later explosion detector keeps these.
                         session.set_player_identity(
@@ -4457,7 +4478,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     join_order.retain(|c| *c != conn);
                     requests.log_feed_players.remove(&conn);
                     requests.console_feed_players.remove(&conn);
-                    connection_info.remove(&conn);
+                    let info = connection_info.remove(&conn);
                     // The "logged once" set must not accumulate entries for gone connections
                     // across a long session with many reconnects.
                     seen.retain(|(c, _)| *c != conn);
@@ -4466,6 +4487,14 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                         "connection {conn} ({}) disconnected",
                         addr.map_or("?".into(), |a| a.to_string())
                     ));
+                    let line = match visits.remove(&conn) {
+                        Some(visit) => visit.left(visits.len(), config.network.slots),
+                        None => {
+                            let user = info.and_then(|info| info.preauth_user_id);
+                            log_style::left_early(user.as_deref(), addr.as_ref())
+                        }
+                    };
+                    log_color(line, ConsoleColor::DarkYellow);
                     let idle_now = Instant::now();
                     if had_player
                         && join_order.len() + players.dummies().len() <= 1
@@ -4986,7 +5015,13 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                 &format!("You have been kicked. Reason: {reason}"),
                 now,
             );
-            log(format!("connection {conn} kicked for being AFK"));
+            log_color(
+                format!(
+                    "{:?} was kicked for being AFK",
+                    session.nickname(conn).unwrap_or_default()
+                ),
+                ConsoleColor::Yellow,
+            );
         }
         for (admin, text) in session.take_admin_toy_console(&players) {
             auth.console(&mut driver.mirror, admin, &text, "green", now);
