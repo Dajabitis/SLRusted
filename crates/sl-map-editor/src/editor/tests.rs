@@ -227,6 +227,27 @@ fn created_objects_save_merge_and_keep_unknown_sections() {
 }
 
 #[test]
+fn an_id_used_in_two_sections_keeps_both_objects() {
+    let folder = Folder::new();
+    folder.write(
+        "Maps/twice.yml",
+        "primitives:\n  one:\n    index: -1\nlights:\n  one:\n    index: -1\n  one_2:\n    index: -1\n\
+         teleports:\n  one:\n    index: -1\n",
+    );
+    let mut editor = open(&folder);
+    editor.load("twice").unwrap();
+    let mut ids: Vec<&str> = editor.maps["twice"]
+        .live
+        .iter()
+        .map(|live| live.id.as_str())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["one", "one_2", "one_3", "one_4"]);
+    let data = &editor.maps["twice"].data;
+    assert!(data.get("teleports").unwrap().get("one").is_some());
+}
+
+#[test]
 fn unloading_drops_objects_that_have_not_spawned() {
     let folder = Folder::new();
     folder.write(

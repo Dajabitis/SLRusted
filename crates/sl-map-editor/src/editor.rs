@@ -180,7 +180,8 @@ impl MapEditor {
 
     pub fn load(&mut self, name: &str) -> Result<String, String> {
         let time = self.library.map_time(name);
-        let data = self.library.read_map(name)?;
+        let mut data = self.library.read_map(name)?;
+        make_ids_unique(&mut data);
         self.unload(name);
         // Its schematics look for the objects separated from them.
         self.maps.insert(
@@ -489,6 +490,7 @@ impl MapEditor {
         };
         if let Some(untitled) = self.maps.get(UNTITLED) {
             merge(&mut data, &untitled.data);
+            make_ids_unique(&mut data);
         }
         Ok(data)
     }
@@ -555,6 +557,7 @@ impl MapEditor {
         let mut data = Yaml::default();
         for input in inputs {
             merge(&mut data, &self.library.read_map(input)?);
+            make_ids_unique(&mut data);
         }
         self.library.write_map(output, &data)?;
         Ok(format!(
@@ -863,6 +866,36 @@ fn merge(data: &mut Yaml, from: &Yaml) {
             match target.iter_mut().find(|(key, _)| key == id) {
                 Some((_, old)) => *old = object.clone(),
                 None => target.push((id.clone(), object.clone())),
+            }
+        }
+    }
+}
+
+/// Objects are known by their id alone, while a file may use one id in several sections. All but the
+/// first get a number. Teleports come first, because others name them as their targets.
+fn make_ids_unique(data: &mut Yaml) {
+    let mut taken = HashSet::new();
+    let (first, rest): (Vec<&str>, Vec<&str>) = map::SECTIONS
+        .iter()
+        .partition(|&&section| section == "teleports");
+    let used: HashSet<String> = data
+        .entries()
+        .iter()
+        .flat_map(|(_, objects)| objects.entries())
+        .map(|(id, _)| id.clone())
+        .collect();
+    for section in first.into_iter().chain(rest) {
+        if data.get(section).is_none() {
+            continue;
+        }
+        for (id, _) in data.section_mut(section) {
+            if !taken.insert(id.clone()) {
+                let free = (2..)
+                    .map(|copy| format!("{id}_{copy}"))
+                    .find(|free| !used.contains(free) && !taken.contains(free))
+                    .expect("there is always a next number");
+                taken.insert(free.clone());
+                *id = free;
             }
         }
     }
