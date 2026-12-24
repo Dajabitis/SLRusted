@@ -1,0 +1,8 @@
+{
+  "id": "lab.custom-roles",
+  "entryAssembly": "CustomRoles.dll",
+  "entryType": "SLForge.Lab.CustomRoles.CustomRoles",
+  "apiVersion": 2,
+  "dependencies": [],
+  "sharedAssemblies": []
+}

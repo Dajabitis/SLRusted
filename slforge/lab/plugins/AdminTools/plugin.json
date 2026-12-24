@@ -1,0 +1,8 @@
+{
+  "id": "lab.admin-tools",
+  "entryAssembly": "AdminTools.dll",
+  "entryType": "SLForge.Lab.AdminTools.AdminTools",
+  "apiVersion": 2,
+  "dependencies": [],
+  "sharedAssemblies": []
+}

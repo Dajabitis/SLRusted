@@ -1,0 +1,4 @@
+{
+  "EnableFaultInjection": true,
+  "TimerDelaySeconds": 2.0
+}

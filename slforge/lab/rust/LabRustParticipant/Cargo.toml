@@ -1,0 +1,15 @@
+[package]
+name = "lab-rust-participant"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+sl-game = { path = "../../../../crates/sl-game" }
+
+# This lab crate is independent of the repository workspace and is statically
+# linked into a sl-game test host; it is not a dynamically loadable plugin.
+[workspace]

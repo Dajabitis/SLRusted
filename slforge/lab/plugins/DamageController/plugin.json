@@ -1,0 +1,11 @@
+{
+  "id": "lab.damage-controller",
+  "entryAssembly": "DamageController.dll",
+  "entryType": "SLForge.Lab.DamageController.DamageController",
+  "apiVersion": 2,
+  "dependencies": [],
+  "sharedAssemblies": [
+    "SLForge.NextGen.Runtime.dll",
+    "SLForge.NextGen.Contracts.dll"
+  ]
+}
