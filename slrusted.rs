@@ -13,7 +13,7 @@ use colored::Colorize;
 use indicatif::{ProgressBar, ProgressStyle};
 use std::env;
 use std::fs;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -46,9 +46,19 @@ struct Args {
 }
 
 fn main() {
+    clear_screen();
     if let Err(error) = run() {
         eprintln!("\n{} {error:#}", "✘".red().bold());
         std::process::exit(1);
+    }
+}
+
+/// Like `clear`; output that goes to a file or another program is left alone.
+fn clear_screen() {
+    let mut screen = std::io::stdout();
+    if screen.is_terminal() {
+        let _ = write!(screen, "\x1b[H\x1b[2J\x1b[3J");
+        let _ = screen.flush();
     }
 }
 
