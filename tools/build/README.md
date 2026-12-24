@@ -65,26 +65,37 @@ The fingerprint is read from the generated `crates/slforge-host/src/abi_fingerpr
 
 ## Server configuration
 
-Relative paths in `<app>/SLForge/slforge.toml` are resolved against
-`<app>/SLForge`. Copy the host payload and nethost into that tree, for example:
+The kit install configures the host in the server's `slrusted.toml` under a
+`[slforge]` section (the same shape shipped in
+`tools/release/assets/slrusted.example.toml`). Paths are relative to the
+server's working directory. The packaged layout is:
 
 ```
-copy <out>/host/*                  <app>/SLForge/runtime/host/
-copy <out>/nethost/nethost.dll     <app>/SLForge/runtime/nethost.dll   # win-x64
-copy <out>/nethost/libnethost.so   <app>/SLForge/runtime/libnethost.so # linux-x64
+slforge/host/SLForge.Host.Game.dll   (+ all managed dependencies)
+slforge/nethost.dll                  (linux-x64: slforge/libnethost.so)
+slforge/plugins/                     (plugin directory)
 ```
-
-Then enable the host; the keys in `SLForge/slforge.toml` are top-level:
 
 ```toml
+[slforge]
 enabled = true
-host = "runtime/host/SLForge.Host.Game.dll"
-nethost = "runtime/nethost.dll"   # Linux: "runtime/libnethost.so"
+host = "slforge/host/SLForge.Host.Game.dll"
+nethost = "slforge/nethost.dll"      # Linux: "slforge/libnethost.so"
+plugins = "slforge/plugins"
 ```
 
-The native boundary rejects a host assembly whose file name is not exactly
-`SLForge.Host.Game.dll`. `enabled` must be `true`; an unset/disabled installation
-does not activate the managed host. `host` and `nethost` are required.
+`enabled` must be `true`; an unset/disabled installation does not activate the
+managed host. `host` and `nethost` are required. The native boundary rejects a
+host assembly whose file name is not exactly `SLForge.Host.Game.dll`.
+`SLForge/slforge.toml` is the embedded runtime's separate generated config, not
+the kit's server configuration.
+
+For a manual deployment, place the payload as above, for example:
+
+```
+copy <out>/host/*                <kit>/slforge/host/
+copy <out>/nethost/nethost.dll   <kit>/slforge/nethost.dll   # linux-x64: libnethost.so
+```
 
 When `runtime.self_contained` is `false`, the target machine needs the matching
 .NET 8 runtime visible to nethost. When it is `true`, the runtime travels with
