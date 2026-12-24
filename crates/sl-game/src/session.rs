@@ -12681,6 +12681,42 @@ mod scp953_late_join_tests {
     }
 
     #[test]
+    fn repeated_ready_does_not_replay_role_rpcs_or_snapshot() {
+        let mut session = session_with_grapple();
+        let players = roster();
+        let mut server = connected_server();
+
+        // A first Ready for a new hub sends the role RPCs, then the snapshot.
+        session.send_scp953_late_join(3, &players, &mut server, 0.0);
+        let first = messages(&mut server, 0.05);
+        let first_roles: Vec<u8> = first
+            .iter()
+            .filter(|(to, _)| *to == 3)
+            .filter_map(|(_, packet)| subroutine_index(packet))
+            .collect();
+        assert_eq!(first_roles, expected_role_rpcs());
+        assert_eq!(snapshot_count(&first, 3), 1);
+
+        // PB2 sends the role state and the grapple collection on
+        // `ReferenceHub.OnPlayerAdded`, once per hub (Scp953DisguiseController.cs:186,
+        // Scp953FoxHuntAbility.cs:203,
+        // Scp953GrapplePhysicsSynchronizer.cs:228,237-242). A second Ready for the
+        // same hub must not replay any of them.
+        session.send_scp953_late_join(3, &players, &mut server, 0.1);
+        let repeated = messages(&mut server, 0.1);
+        let repeated_roles: Vec<u8> = repeated
+            .iter()
+            .filter(|(to, _)| *to == 3)
+            .filter_map(|(_, packet)| subroutine_index(packet))
+            .collect();
+        assert!(
+            repeated_roles.is_empty(),
+            "repeated Ready replayed SCP-953 role RPCs: {repeated_roles:?}"
+        );
+        assert_eq!(snapshot_count(&repeated, 3), 0);
+    }
+
+    #[test]
     fn disconnect_before_drain_discards_pending_snapshot() {
         let mut session = session_with_grapple();
         let players = roster();

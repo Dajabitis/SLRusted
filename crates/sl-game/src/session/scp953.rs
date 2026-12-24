@@ -1216,21 +1216,19 @@ impl Session {
                 self.scp953_snapshot_receivers.get(&conn) != Some(&net_id)
                     && self.scp953_pending_snapshots.get(&conn) != Some(&net_id)
             });
-        if self.pending_pack.contains(&conn) {
-            self.deferred_scp953_roles
-                .entry(conn)
-                .and_modify(|first| *first |= send_collection)
-                .or_insert(send_collection);
-            if send_collection {
-                self.scp953_pending_snapshots
-                    .insert(conn, hub_net_id.expect("checked above"));
-            }
-            return;
-        }
-        self.send_scp953_roles(conn, players, server, now, send_collection);
         if !send_collection {
+            // Native registers the role state RPCs and the grapple synchronizer on
+            // `ReferenceHub.OnPlayerAdded` once per hub. A repeated Ready for an
+            // already-served hub must not replay those RPCs.
             return;
         }
+        if self.pending_pack.contains(&conn) {
+            self.deferred_scp953_roles.insert(conn, true);
+            self.scp953_pending_snapshots
+                .insert(conn, hub_net_id.expect("checked above"));
+            return;
+        }
+        self.send_scp953_roles(conn, players, server, now, true);
         self.scp953_pending_snapshots
             .insert(conn, hub_net_id.expect("checked above"));
         self.flush_scp953_snapshot(conn, players, server, now);
