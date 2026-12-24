@@ -11,8 +11,7 @@ listing = false
 refresh_keys = false
 
 # SLForge managed runtime shipped with this kit. Paths are relative to the
-# working directory. Requires the .NET 8 runtime unless the payload is
-# self-contained.
+# working directory. Requires an installed x64 .NET 8 runtime for this package.
 [slforge]
 enabled = true
 host = "slforge/host/SLForge.Host.Game.dll"
