@@ -13,9 +13,14 @@ Steps (no server build, no repo SDK):
 
 The clean server install layout:
     <dir>/slrusted[.exe]
-    <dir>/slrusted.toml      (slforge.enabled = true, hybrid mode, host + nethost)
+    <dir>/slrusted.toml      (slforge.enabled = true; host + nethost; optional plugins)
     <dir>/AppData/           (empty SLForge plugin roots)
     <dir>/data/              (optional world data; otherwise pass --data-dir)
+
+The plugin is installed into the effective managed plugin root: the legacy
+[slforge] plugins path (e.g. the shipped slforge/plugins scope), the AppData
+slforge.toml top-level plugins path, or the default AppData/SLForge/plugins/<port>
+scope when neither is set.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -75,6 +81,41 @@ def server_binary(install: Path) -> Path:
         if candidate.is_file():
             return candidate
     fail(f"no slrusted binary in {install}")
+
+
+def plugin_root_from_config(install: Path, port: int) -> tuple[Path, str]:
+    """Resolve the effective managed plugin root for a clean install.
+
+    Legacy [slforge] plugins = "..." replaces the default global+port roots with
+    one custom scope; an AppData/SLForge/slforge.toml top-level plugins key does
+    the same relative to the SLForge root. Without either, the port scope is
+    <AppData>/SLForge/plugins/<port>.
+    """
+    config = install / "slrusted.toml"
+    slforge_config = install / "AppData" / "SLForge" / "slforge.toml"
+    if slforge_config.is_file():
+        app = tomllib.loads(slforge_config.read_text(encoding="utf-8"))
+        if app.get("enabled") is not True:
+            fail(f"{slforge_config} does not enable SLForge")
+        if "plugins" in app:
+            root_relative = Path(app["plugins"])
+            plugin_root = install / "AppData" / "SLForge" / root_relative
+        else:
+            plugin_root = install / "AppData" / "SLForge" / "plugins" / str(port)
+        source = f"{slforge_config} plugins={app.get('plugins')!r}"
+    else:
+        legacy = tomllib.loads(config.read_text(encoding="utf-8")).get("slforge") or {}
+        if legacy.get("enabled") is not True:
+            fail("server install neither has AppData/SLForge/slforge.toml nor an enabled [slforge] in slrusted.toml")
+        if "plugins" in legacy:
+            root_relative = Path(legacy["plugins"])
+            plugin_root = root_relative if root_relative.is_absolute() else install / root_relative
+        else:
+            plugin_root = install / "AppData" / "SLForge" / "plugins" / str(port)
+        source = f"{config} slforge.plugins={legacy.get('plugins')!r}"
+    if not plugin_root.resolve().is_relative_to(install.resolve()):
+        fail(f"plugin root escapes the server install: {plugin_root}")
+    return plugin_root, source
 
 
 def wait_for_text(path: Path, needle: str, timeout: float, process: subprocess.Popen[bytes]) -> bool:
@@ -126,17 +167,7 @@ def main(argv: list[str] | None = None) -> int:
         fail(f"missing slrusted.toml in server install: {install}")
     if not (install / "AppData").is_dir():
         fail(f"missing AppData directory in server install: {install}")
-    slforge_config = install / "AppData" / "SLForge" / "slforge.toml"
-    if slforge_config.is_file():
-        config_text = slforge_config.read_text(encoding="utf-8")
-        if "enabled = true" not in config_text:
-            fail(f"{slforge_config} does not enable SLForge")
-        if not (install / "AppData" / "SLForge" / "runtime").is_dir():
-            fail("server install has no AppData/SLForge/runtime host payload")
-    else:
-        legacy = config.read_text(encoding="utf-8")
-        if "[slforge]" not in legacy or "enabled = true" not in legacy:
-            fail("server install neither has AppData/SLForge/slforge.toml nor an enabled [slforge] in slrusted.toml")
+    plugin_root, config_source = plugin_root_from_config(install, args.port)
     if args.data_dir:
         data_dir = args.data_dir.resolve()
     elif (install / "data").is_dir():
@@ -188,11 +219,15 @@ def main(argv: list[str] | None = None) -> int:
     # Clean-copy the server install, verify the plugin roots are empty, then install.
     server_copy = out / "server-install"
     shutil.copytree(install, server_copy)
-    plugin_root = server_copy / "AppData" / "SLForge" / "plugins"
-    existing = [p for p in plugin_root.rglob("*") if p.is_file()] if plugin_root.is_dir() else []
+    copy_plugin_root = server_copy / plugin_root.resolve().relative_to(install.resolve())
+    default_roots = [server_copy / "AppData" / "SLForge" / "plugins"]
+    existing = []
+    for candidate in [copy_plugin_root, *default_roots]:
+        if candidate.is_dir():
+            existing.extend(p for p in candidate.rglob("*") if p.is_file())
     if existing:
         fail(f"server install is not clean: plugin files already present: {existing[:3]}")
-    target_dir = plugin_root / str(args.port) / args.plugin_id
+    target_dir = copy_plugin_root / args.plugin_id
     target_dir.mkdir(parents=True, exist_ok=True)
     for item in sorted(built.parent.glob("*.dll")):
         if item.name.casefold() == "slforge.sdk.dll":
@@ -252,6 +287,8 @@ def main(argv: list[str] | None = None) -> int:
             "rid": args.rid,
             "plugin_id": args.plugin_id,
             "template": args.template,
+            "plugin_root": str(copy_plugin_root),
+            "config_source": config_source,
             "sdk_dll": str(sdk_dll),
             "server_binary": str(server),
             "built_entry": str(built),
