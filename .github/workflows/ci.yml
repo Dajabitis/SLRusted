@@ -17,6 +17,30 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  fixture-gate-inventory:
+    # REV-0601: make the fixture-gated test set visible instead of counting
+    # silent early-return PASSes as executed assertions. Every gated file must
+    # be strict-aware; the strict runtime gate runs where fixtures exist
+    # (tools/ci/strict_fixtures.py, docs/OPERATIONS.md).
+    name: Fixture-gate inventory (no silent skips)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Inventory fixture-gated tests and require strict awareness
+        run: python -I -B tools/ci/fixture_gate_inventory.py --out target/ci/fixture-gates.json
+      - name: Keep the gated-test inventory
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fixture-gate-inventory
+          path: target/ci/fixture-gates.json
+          if-no-files-found: error
+
   build-test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
