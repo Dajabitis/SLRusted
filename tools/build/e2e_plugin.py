@@ -37,6 +37,7 @@ import time
 import tomllib
 import zipfile
 from pathlib import Path
+from typing import Callable
 
 
 def fail(message: str) -> None:
@@ -118,6 +119,83 @@ def plugin_root_from_config(install: Path, port: int) -> tuple[Path, str]:
     return plugin_root, source
 
 
+# tools/release/package.py ships this one documentation file in the empty scope.
+SHIPPED_PLUGIN_README = (
+    b"# SLForge plugins\n\n"
+    b"Install plugin packages (plugin.json + assemblies) in this directory.\n"
+    b"This directory is empty in a fresh server kit.\n"
+)
+
+
+def unexpected_plugin_files(install: Path, plugin_root: Path) -> list[Path]:
+    roots = (plugin_root, install / "AppData" / "SLForge" / "plugins")
+    marker = install / "slforge" / "plugins" / "README.md"
+    existing = set()
+    for root in roots:
+        if root.is_dir():
+            for path in root.rglob("*"):
+                if path == marker and path.is_file() and not path.is_symlink():
+                    if path.read_bytes() == SHIPPED_PLUGIN_README:
+                        continue
+                if path.is_file() or path.is_symlink():
+                    existing.add(path)
+    return sorted(existing)
+
+
+def log_messages(text: str) -> list[str]:
+    """The native console emits plain or timestamp-prefixed messages."""
+    return [re.sub(r"^\[\d{4}-\d{2}-\d{2} [^\]\r\n]+\] ", "", line)
+            for line in text.splitlines()]
+
+
+def has_message(text: str, message: str) -> bool:
+    return message in log_messages(text)
+
+
+def roster_generation(text: str, plugin_id: str, dependencies: list[str] | None = None) -> int | None:
+    """Require the real DescribeGamePlugins row; info also emits dependencies."""
+    messages = log_messages(text)
+    expression = re.compile(rf"SLForge: {re.escape(plugin_id)} generation=(\d+)")
+    for index, message in enumerate(messages):
+        match = expression.fullmatch(message)
+        if not match or int(match.group(1)) <= 0:
+            continue
+        if dependencies is not None:
+            expected = "SLForge: dependencies=" + ",".join(dependencies)
+            if index + 1 >= len(messages) or messages[index + 1] != expected:
+                continue
+        return int(match.group(1))
+    return None
+
+
+def wait_for_output(path: Path, offset: int, predicate: Callable[[str], bool],
+                    timeout: float, process: subprocess.Popen[bytes]) -> str | None:
+    """Observe only complete lines appended after the command was issued."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with path.open("rb") as stream:
+                stream.seek(offset)
+                data = stream.read()
+            if b"\n" in data:
+                complete = data[:data.rindex(b"\n") + 1].decode("utf-8", errors="replace")
+                if predicate(complete):
+                    return complete
+        except OSError:
+            pass
+        if process.poll() is not None or time.monotonic() >= deadline:
+            return None
+        time.sleep(0.1)
+
+
+def e2e_passed(results: dict) -> bool:
+    return (all(results.get(key) is True for key in (
+        "started", "plugin_load_line", "plugin_enabled_log", "greenfield_start_complete",
+        "listed", "info", "hello_reply", "quit_sent", "clean_shutdown",
+    )) and results.get("exit_code") == 0 and results.get("forced_kill") is False
+        and "command_error" in results and results["command_error"] is None)
+
+
 def wait_for_text(path: Path, needle: str, timeout: float, process: subprocess.Popen[bytes]) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -146,6 +224,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--template", default="hello-world")
     parser.add_argument("--dotnet", help="dotnet executable (default: discover on PATH).")
     parser.add_argument("--startup-timeout", type=float, default=240.0)
+    parser.add_argument("--command-timeout", type=float, default=30.0)
     parser.add_argument("--http-timeout", type=float, default=30.0)
     args = parser.parse_args(argv)
 
@@ -220,11 +299,7 @@ def main(argv: list[str] | None = None) -> int:
     server_copy = out / "server-install"
     shutil.copytree(install, server_copy)
     copy_plugin_root = server_copy / plugin_root.resolve().relative_to(install.resolve())
-    default_roots = [server_copy / "AppData" / "SLForge" / "plugins"]
-    existing = []
-    for candidate in [copy_plugin_root, *default_roots]:
-        if candidate.is_dir():
-            existing.extend(p for p in candidate.rglob("*") if p.is_file())
+    existing = unexpected_plugin_files(server_copy, copy_plugin_root)
     if existing:
         fail(f"server install is not clean: plugin files already present: {existing[:3]}")
     target_dir = copy_plugin_root / args.plugin_id
@@ -252,29 +327,55 @@ def main(argv: list[str] | None = None) -> int:
             started = wait_for_text(
                 host_log, "SLForge: greenfield startup complete", args.startup_timeout, process
             )
-            results = {"started": started}
-            commands = ["slforge list", f"slforge info {args.plugin_id}", "hello e2e", "quit"]
-            transcript: list[str] = []
-            if started:
-                assert process.stdin is not None
-                for item in commands:
-                    transcript.append(item)
-                    process.stdin.write((item + "\n").encode("utf-8"))
-                    process.stdin.flush()
-                    time.sleep(1.5)
+            results = {
+                "started": started, "listed": False, "info": False, "hello_reply": False,
+                "quit_sent": False, "forced_kill": False, "command_error": None,
+                "listed_generation": None, "command_offsets": {},
+            }
+            transcript = [" ".join(command)]
+
+            def send(item: str) -> None:
+                if process.stdin is None:
+                    raise OSError("server stdin unavailable")
+                process.stdin.write((item + "\n").encode("utf-8"))
+                process.stdin.flush()
+                transcript.append(item)
                 manual.write_text("\n".join(transcript) + "\n", encoding="utf-8")
+
+            def observe(item: str, predicate: Callable[[str], bool]) -> str | None:
+                offset = host_log.stat().st_size
+                send(item)
+                results["command_offsets"][item] = offset
+                return wait_for_output(host_log, offset, predicate, args.command_timeout, process)
+
+            if started:
                 try:
-                    process.wait(timeout=60)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=10)
-                    results["forced_kill"] = True
-            else:
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=10)
+                    listed = observe("slforge list", lambda text: roster_generation(text, args.plugin_id) is not None)
+                    generation = roster_generation(listed or "", args.plugin_id)
+                    results["listed"] = generation is not None
+                    results["listed_generation"] = generation
+                    if generation is not None:
+                        info = observe(f"slforge info {args.plugin_id}", lambda text: (
+                            roster_generation(text, args.plugin_id, manifest.get("dependencies", [])) == generation
+                        ))
+                        results["info"] = info is not None
+                    if results["info"]:
+                        reply = observe("hello e2e", lambda text: has_message(text, "Hello, e2e!"))
+                        results["hello_reply"] = reply is not None
+                except OSError as error:
+                    results["command_error"] = str(error)
+                if process.poll() is None:
+                    try:
+                        send("quit")
+                        results["quit_sent"] = True
+                    except OSError as error:
+                        results["command_error"] = str(error)
+            try:
+                process.wait(timeout=60 if results["quit_sent"] else 5)
+            except subprocess.TimeoutExpired:
+                results["forced_kill"] = True
+                process.kill()
+                process.wait(timeout=10)
             results["exit_code"] = process.returncode
         finally:
             if process.poll() is None:
@@ -292,22 +393,16 @@ def main(argv: list[str] | None = None) -> int:
             "sdk_dll": str(sdk_dll),
             "server_binary": str(server),
             "built_entry": str(built),
-            "plugin_load_line": f"SLForge: started: 1 active, 0 refused." in text,
-            "plugin_enabled_log": f"[SLForge:{args.plugin_id}]" in text,
+            "plugin_load_line": has_message(text, "SLForge: started: 1 active, 0 refused."),
+            "plugin_enabled_log": has_message(text, f"[SLForge:{args.plugin_id}] INFO: Hello from {args.plugin_id}!"),
             "greenfield_start_complete": "greenfield startup complete" in text,
-            "listed": args.plugin_id in text and "slforge list" in text,
-            "hello_reply": "Hello, e2e!" in text,
-            "clean_shutdown": "Greenfield shutdown acknowledged" in text,
+            "clean_shutdown": any(has_message(text, f"SLForge: {name} shutdown acknowledged")
+                                  for name in ("Greenfield", "greenfield")),
         }
     )
     (out / "results.json").write_text(json.dumps(results, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(results, indent=2, sort_keys=True))
-    if not all(
-        results[key] for key in (
-            "started", "plugin_load_line", "plugin_enabled_log", "greenfield_start_complete",
-            "hello_reply", "clean_shutdown",
-        )
-    ):
+    if not e2e_passed(results):
         fail(f"E2E assertions failed; see {host_log} and {out / 'results.json'}")
     print(f"E2E PASS: {args.plugin_id} loaded and answered on {args.rid}")
     return 0

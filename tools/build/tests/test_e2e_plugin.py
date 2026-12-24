@@ -74,5 +74,107 @@ class PluginRootTests(unittest.TestCase):
             e2e_plugin.plugin_root_from_config(self.install, 7777)
 
 
+class CleanPluginFilesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.install = Path(self._tmp.name) / "install"
+        self.scope = self.install / "slforge" / "plugins"
+        self.scope.mkdir(parents=True)
+        self.marker = self.scope / "README.md"
+        # Literal package.py output, not copied from the tested constant.
+        self.marker.write_bytes(
+            b"# SLForge plugins\n\n"
+            b"Install plugin packages (plugin.json + assemblies) in this directory.\n"
+            b"This directory is empty in a fresh server kit.\n"
+        )
+
+    def test_exact_packaged_marker_does_not_make_install_dirty(self) -> None:
+        self.assertEqual(e2e_plugin.unexpected_plugin_files(self.install, self.scope), [])
+
+    def test_modified_marker_is_not_an_exception(self) -> None:
+        self.marker.write_bytes(b"not the shipped marker")
+        self.assertEqual(e2e_plugin.unexpected_plugin_files(self.install, self.scope), [self.marker])
+
+    def test_nested_readme_and_plugin_manifest_are_rejected(self) -> None:
+        nested = self.scope / "plugin"
+        nested.mkdir()
+        readme = nested / "README.md"
+        manifest = nested / "plugin.json"
+        readme.write_bytes(self.marker.read_bytes())
+        manifest.write_text("{}", encoding="utf-8")
+        self.assertEqual(set(e2e_plugin.unexpected_plugin_files(self.install, self.scope)), {readme, manifest})
+
+    def test_default_root_is_still_checked(self) -> None:
+        default_scope = self.install / "AppData" / "SLForge" / "plugins" / "7777"
+        default_scope.mkdir(parents=True)
+        entry = default_scope / "unexpected.dll"
+        entry.write_bytes(b"fixture")
+        self.assertEqual(e2e_plugin.unexpected_plugin_files(self.install, self.scope), [entry])
+
+
+class CommandEvidenceTests(unittest.TestCase):
+    timestamp = "[2026-12-24 09:21:20.241 +03:00] "
+
+    def test_list_requires_exact_generation_row(self) -> None:
+        self.assertEqual(e2e_plugin.roster_generation(self.timestamp + "SLForge: e2e.hello generation=8\n", "e2e.hello"), 8)
+        for text in (
+            "slforge list\n[SLForge:e2e.hello] INFO: enabled\n",
+            "SLForge: e2e.hello-extra generation=8\n",
+            "SLForge: e2eXhello generation=8\n",
+            "SLForge: e2e.hello generation=0\n",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(e2e_plugin.roster_generation(text, "e2e.hello"))
+
+    def test_info_requires_generation_and_its_dependency_line(self) -> None:
+        generation = self.timestamp + "SLForge: e2e.hello generation=8\r\n"
+        self.assertEqual(e2e_plugin.roster_generation(generation + self.timestamp + "SLForge: dependencies=\r\n", "e2e.hello", []), 8)
+        self.assertIsNone(e2e_plugin.roster_generation(generation, "e2e.hello", []))
+        self.assertIsNone(e2e_plugin.roster_generation(generation + "SLForge: dependencies=unexpected\n", "e2e.hello", []))
+        self.assertIsNone(e2e_plugin.roster_generation("SLForge: dependencies=\n" + generation, "e2e.hello", []))
+
+    def test_public_reply_must_be_exact_message(self) -> None:
+        self.assertTrue(e2e_plugin.has_message(self.timestamp + "Hello, e2e!\n", "Hello, e2e!"))
+        self.assertFalse(e2e_plugin.has_message("Command failed: expected Hello, e2e!\n", "Hello, e2e!"))
+
+    def test_native_command_observes_only_new_complete_lines(self) -> None:
+        class ExitedProcess:
+            @staticmethod
+            def poll() -> int:
+                return 0
+
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "console.log"
+            startup = b"SLForge: e2e.hello generation=1\n"
+            log.write_bytes(startup + b"SLForge: e2e.hello generation=2")
+            predicate = lambda text: e2e_plugin.roster_generation(text, "e2e.hello") is not None
+            self.assertIsNone(e2e_plugin.wait_for_output(log, len(startup), predicate, 1, ExitedProcess()))
+            log.write_bytes(startup + b"SLForge: e2e.hello generation=2\n")
+            observed = e2e_plugin.wait_for_output(log, len(startup), predicate, 1, ExitedProcess())
+            self.assertEqual(e2e_plugin.roster_generation(observed or "", "e2e.hello"), 2)
+            self.assertNotIn("generation=1", observed or "")
+
+    def test_final_pass_requires_every_command_and_a_normal_exit(self) -> None:
+        keys = ("started", "plugin_load_line", "plugin_enabled_log", "greenfield_start_complete",
+                "listed", "info", "hello_reply", "quit_sent", "clean_shutdown")
+        accepted = dict.fromkeys(keys, True)
+        accepted.update(exit_code=0, forced_kill=False, command_error=None)
+        self.assertTrue(e2e_plugin.e2e_passed(accepted))
+        for key in keys:
+            with self.subTest(key=key):
+                self.assertFalse(e2e_plugin.e2e_passed(dict(accepted, **{key: False})))
+                missing = dict(accepted)
+                del missing[key]
+                self.assertFalse(e2e_plugin.e2e_passed(missing))
+        for invalid in (dict(exit_code=1), dict(forced_kill=True), dict(command_error="broken pipe")):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(e2e_plugin.e2e_passed(dict(accepted, **invalid)))
+        for key in ("exit_code", "forced_kill", "command_error"):
+            missing = dict(accepted)
+            del missing[key]
+            self.assertFalse(e2e_plugin.e2e_passed(missing))
+
+
 if __name__ == "__main__":
     unittest.main()
