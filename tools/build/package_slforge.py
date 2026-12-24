@@ -49,6 +49,10 @@ SDK_API_VERSION = 2
 SDK_CONTRACT_VERSION = "2.0.0"
 RUST_SDK_CRATES = ("sl-plugin-api", "slforge-modules", "sl-game/src/slforge_sdk")
 TARGETS = ("win-x64", "linux-x64")
+REQUIRED_SDK_FILES = {
+    "SLForge.SDK.dll", "SLForge.SDK.xml", "SLForge.Counter.dll",
+    "analyzers/SLForge.Analyzers.dll",
+}
 PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----")
 
 
@@ -295,23 +299,82 @@ test fixtures.
 """
 
 
-def locate_sdk_dir(slforge_build: Path) -> Path:
-    for candidate in (slforge_build / "sdk", slforge_build):
-        if candidate.is_dir() and (candidate / "SLForge.SDK.dll").is_file():
-            return candidate
-    fail(f"no SDK export found under --slforge-build {slforge_build} (looked for sdk/SLForge.SDK.dll)")
-    raise AssertionError("unreachable")
+def verify_sdk_files(directory: Path, expected: dict[str, dict]) -> None:
+    if directory.is_symlink() or not directory.is_dir():
+        fail(f"missing SDK export directory: {directory}")
+    actual = {}
+    for path in directory.rglob("*"):
+        if path.is_symlink():
+            fail(f"refusing SDK symlink: {path}")
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            fail(f"refusing non-regular SDK file: {path}")
+        actual[path.relative_to(directory).as_posix()] = path
+    missing = expected.keys() - actual.keys()
+    extra = actual.keys() - expected.keys()
+    if missing or extra:
+        fail(f"SDK export manifest inventory differs: missing={sorted(missing)}, extra={sorted(extra)}")
+    for relative, entry in expected.items():
+        path = actual[relative]
+        if (type(entry.get("size")) is not int or entry["size"] != path.stat().st_size
+                or entry.get("sha256") != sha256_file(path)):
+            fail(f"SDK export digest or size differs: {relative}")
 
 
-def stage_sdk(stage: Path, sdk_dir: Path, version: str, head: str, dirty: bool) -> None:
-    required = ["SLForge.SDK.dll", "SLForge.SDK.xml", "SLForge.Counter.dll"]
-    missing = [name for name in required if not (sdk_dir / name).is_file()]
-    analyzers = sorted((sdk_dir / "analyzers").glob("*.dll")) if (sdk_dir / "analyzers").is_dir() else []
-    if not analyzers:
-        missing.append("analyzers/*.dll")
+def load_sdk_source(slforge_build: Path, version: str, head: str, rid: str
+                    ) -> tuple[Path, dict, dict[str, dict]]:
+    """Require the canonical source staging manifest and its exact SDK inventory."""
+    source_manifest = slforge_build / "manifest.json"
+    if source_manifest.is_symlink() or not source_manifest.is_file():
+        fail(f"missing source SLForge build manifest: {source_manifest}")
+    raw = source_manifest.read_bytes()
+    try:
+        metadata = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        fail(f"invalid source SLForge build manifest: {error}")
+    if not isinstance(metadata, dict) or metadata.get("schema") != "slforge-runtime-manifest-1":
+        fail("unsupported source SLForge build manifest schema")
+    for field, value in (("git_commit", head), ("product_version", version), ("target", rid)):
+        if metadata.get(field) != value:
+            fail(f"source SLForge build manifest {field} differs from requested build")
+    if not isinstance(metadata.get("files"), list):
+        fail("source SLForge build manifest has no file inventory")
+    sdk_files = {}
+    folded = set()
+    for entry in metadata["files"]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            fail("source SLForge build manifest contains an invalid file entry")
+        path = entry["path"]
+        if not path.casefold().startswith("sdk/"):
+            continue
+        if not path.startswith("sdk/"):
+            fail(f"noncanonical SDK export path: {path}")
+        relative = path.removeprefix("sdk/")
+        if relative.casefold() in folded:
+            fail(f"duplicate SDK export path: {path}")
+        folded.add(relative.casefold())
+        sdk_files[relative] = entry
+    missing = REQUIRED_SDK_FILES - sdk_files.keys()
     if missing:
-        fail("SDK build output is incomplete; missing: " + ", ".join(missing))
+        fail(f"source manifest is missing required SDK files: {sorted(missing)}")
+    sdk_dir = slforge_build / "sdk"
+    verify_sdk_files(sdk_dir, sdk_files)
+    source_build = {
+        "manifest_sha256": sha256_bytes(raw), "git_commit": head,
+        "product_version": version, "target": rid,
+    }
+    return sdk_dir, source_build, sdk_files
+
+
+def stage_sdk(stage: Path, sdk_dir: Path, version: str, head: str, dirty: bool,
+              sdk_files: dict[str, dict]) -> None:
+    # Re-check the source after building tools, then verify the copied bytes too.
+    verify_sdk_files(sdk_dir, sdk_files)
     copied = copy_tree_regular(sdk_dir, stage / "csharp", suffix_exclude={".pdb"})
+    exported = {path: entry for path, entry in sdk_files.items()
+                if Path(path).suffix.casefold() != ".pdb"}
+    verify_sdk_files(stage / "csharp", exported)
     rust = 0
     for relative in RUST_SDK_CRATES:
         rust += copy_tracked("crates/" + relative, stage / "rust-sdk" / relative)
@@ -391,13 +454,15 @@ def write_sidecar(sidecar: Path, data: dict[str, object]) -> None:
             fail(f"existing sidecar {sidecar} describes different bytes; refusing to overwrite")
         targets = sorted(set(existing.get("targets", [existing.get("target")]) + [data["target"]]))
         data["targets"] = targets
+        if isinstance(existing.get("source_build"), dict) and isinstance(data.get("source_build"), dict):
+            data["source_build"] = {**existing["source_build"], **data["source_build"]}
     else:
         data["targets"] = [data["target"]]
     write_text(sidecar, json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
 def package_one(kit: str, name: str, out: Path, target: str, version: str, head: str,
-                dirty: bool, populate) -> dict[str, object]:
+                dirty: bool, populate, source_build: dict | None = None) -> dict[str, object]:
     archive = out / f"{name}.zip"
     sidecar = out / f"{name}.json"
     epoch = source_epoch()
@@ -431,7 +496,7 @@ def package_one(kit: str, name: str, out: Path, target: str, version: str, head:
         "archive_files": len(manifest["files"]) + 2,
         "top_level": manifest.get("topLevelEntries", []),
         "rust_sdk": manifest.get("rustSdk"),
-        "source_build": None,
+        "source_build": {target: source_build} if source_build is not None else None,
     }
     write_sidecar(sidecar, data)
     print(f"packaged {archive.name} sha256={archive_sha}")
@@ -445,8 +510,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
     parser.add_argument("--e2e", action="store_true", help="Run the plugin E2E against the built kits.")
     parser.add_argument("--server-install", type=Path, help="Clean server install used by --e2e.")
-    parser.add_argument("--manifest-tool-dir", type=Path, help="Prebuilt SLForge.ManifestTool directory.")
-    parser.add_argument("--inventory-dir", type=Path, help="Prebuilt inventory output directory.")
+    parser.add_argument("--manifest-tool-dir", type=Path,
+                        help="Prebuilt ManifestTool directory (DevTools provenance HOLD).")
+    parser.add_argument("--inventory-dir", type=Path,
+                        help="Prebuilt inventory directory (DevTools provenance HOLD).")
     parser.add_argument("--allow-dirty", action="store_true", help="Development only; sidecars record gitDirty=true.")
     args = parser.parse_args(argv)
 
@@ -460,7 +527,13 @@ def main(argv: list[str] | None = None) -> int:
     if dirty and not args.allow_dirty:
         fail("refusing to package an uncommitted or untracked working tree")
     slforge_build = args.slforge_build.resolve()
-    sdk_dir = locate_sdk_dir(slforge_build)
+    sdk_dir, source_build, sdk_files = load_sdk_source(slforge_build, version, head, args.rid)
+    tool_provenance = {
+        "status": "HOLD" if args.manifest_tool_dir or args.inventory_dir else "BUILT_CURRENT_SOURCE",
+    }
+    if tool_provenance["status"] == "HOLD":
+        tool_provenance["reason"] = "prebuilt managed tool directories have no build receipt"
+        print("WARNING: DevTools provenance HOLD: " + tool_provenance["reason"])
 
     with tempfile.TemporaryDirectory() as tmp:
         temp_root = Path(tmp)
@@ -480,7 +553,8 @@ def main(argv: list[str] | None = None) -> int:
         sdk_name = f"SLForge-SDK-v{version}"
         sdk_sidecar = package_one(
             "sdk", sdk_name, args.out, args.rid, version, head, dirty,
-            lambda stage, current_dirty: stage_sdk(stage, sdk_dir, version, head, current_dirty),
+            lambda stage, current_dirty: stage_sdk(stage, sdk_dir, version, head, current_dirty, sdk_files),
+            source_build=source_build,
         )
         tools_name = f"SLForge-DeveloperTools-v{version}"
         tools_sidecar = package_one(
@@ -488,6 +562,7 @@ def main(argv: list[str] | None = None) -> int:
             lambda stage, current_dirty: stage_devtools(
                 stage, manifest_tool_dir.resolve(), inventory_dir.resolve(), version, head, current_dirty
             ),
+            source_build=tool_provenance,
         )
 
     if args.e2e:
