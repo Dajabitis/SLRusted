@@ -10,7 +10,7 @@ to dist/. Nothing is pushed, published or uploaded. The worktree must be clean.
 
 .EXAMPLE
 ./build.ps1
-./build.ps1 -Tests -Smoke -Data D:\path\to\pb2-data
+./build.ps1 -Tests -Smoke -Data D:\path\to\pb2-data -SmokeProfile D:\path\to\profile.json
 ./build.ps1 -Tests -StrictFixtures
 #>
 param(
@@ -18,6 +18,7 @@ param(
     [switch]$StrictFixtures,
     [switch]$Smoke,
     [string]$Data = "",
+    [string]$SmokeProfile = "",
     [switch]$SkipSdk,
     [switch]$SkipServer,
     [switch]$SkipVerify,
@@ -42,7 +43,10 @@ if (-not $python) {
 $pipelineArgs = @()
 if ($Tests) { $pipelineArgs += "--tests" }
 if ($StrictFixtures) { $pipelineArgs += "--strict-fixtures" }
-if ($Smoke) { $pipelineArgs += "--smoke-data"; $pipelineArgs += $(if ($Data) { $Data } else { throw "-Smoke requires -Data" }) }
+if ($Smoke) {
+    if (-not $Data -or -not $SmokeProfile) { throw "-Smoke requires -Data and -SmokeProfile" }
+    $pipelineArgs += @("--smoke-data", $Data, "--smoke-profile", $SmokeProfile)
+} elseif ($SmokeProfile) { throw "-SmokeProfile requires -Smoke" }
 if ($SkipSdk) { $pipelineArgs += "--skip-sdk" }
 if ($SkipServer) { $pipelineArgs += "--skip-server" }
 if ($SkipVerify) { $pipelineArgs += "--skip-verify" }

@@ -202,6 +202,7 @@ def main() -> None:
                         help="PB2 data root; run the installed server smoke test on the fresh kit")
     parser.add_argument("--skip-server", action="store_true")
     parser.add_argument("--skip-sdk", action="store_true")
+    parser.add_argument("--smoke-profile", type=Path, help="explicit expected facility and data receipt profile")
     parser.add_argument("--skip-verify", action="store_true")
     parser.add_argument("--e2e", action="store_true",
                         help="run plugin create/build/install/run against the packaged SDK")
@@ -210,6 +211,15 @@ def main() -> None:
     parser.add_argument("--no-offline", action="store_true",
                         help="allow Cargo to access the network (not reproducible)")
     args = parser.parse_args()
+    if bool(args.smoke_data) != bool(args.smoke_profile):
+        parser.error("--smoke-data and --smoke-profile must be supplied together")
+    if args.smoke_profile:
+        args.smoke_profile = args.smoke_profile.resolve(strict=True)
+        args.smoke_data = args.smoke_data.resolve(strict=True)
+        # Fail before any expensive build if the private smoke inputs disagree.
+        sys.path.insert(0, str(VERIFY.parent))
+        from smoke_profile import load_profile
+        load_profile(args.smoke_profile, args.smoke_data)
 
     version = VERSION_FILE.read_text(encoding="utf-8").strip()
     preflight(version)
@@ -250,7 +260,7 @@ def main() -> None:
         archive = DIST / f"SLRusted-v{version}-{os_name}-x86_64{suffix}"
         sidecar = DIST / f"SLRusted-v{version}-{os_name}-x86_64.json"
         run([PYTHON, "-I", str(VERIFY), "smoke", str(archive), str(sidecar),
-             "--data", str(data)], env=env)
+             "--data", str(data), "--profile", str(args.smoke_profile)], env=env)
 
     if not args.skip_verify:
         verify_release(version)

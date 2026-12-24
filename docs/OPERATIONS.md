@@ -246,8 +246,22 @@ Use a clean real checkout, matching private data, same source SHA on both platfo
 ```sh
 python -I tools/release/tests/test_package.py
 python -I tools/release/package.py --out dist
-python -I tools/release/verify.py smoke dist/ARCHIVE dist/PLATFORM.json --data /path/to/private/data
+python -I tools/release/verify.py smoke dist/ARCHIVE dist/PLATFORM.json --data /path/to/private/data --profile /path/to/smoke-profile.json
 python -I tools/release/verify.py combine dist --version VERSION --commit COMMIT_SHA
 ```
+
+A data-backed smoke requires an explicit local JSON profile, consisting of
+`game_version` (label), `game_build` (Steam build integer), `seed` (positive i32),
+`rooms`, `map_objects` (exact expected generated counts), `data_receipt_sha256`
+(lowercase SHA-256 of `local-receipt.json` in the input data root), and `files`.
+The `files` object must enumerate **every** copied file under `schema/` and
+`world/` by relative path, with `size` (bytes) and `sha256` (lowercase hex).
+The receipt must state `build`, `independent_pair_admission` and a pinned `files`
+map whose entries agree with the profile. Obtain expected counts from reviewed
+same-build evidence; never infer or reuse a previous game's count. Keep the
+private receipt and profile outside the repository and release archive.
+Without `--data` and `--profile`, only binary identity is verified, not runtime.
+A local diagnostic with `independent_pair_admission=false` does not establish
+PB2 admission or Full Parity.
 
 Replace placeholders with actual files/version/SHA, inspect CLI and allowlist. `--skip-build` is not a fresh validated binary. Exclude original game files, local data, credentials, operator configs, caches and private captures. Hash is integrity metadata, not build provenance or signature. Review exact branch and staged paths, publish only after owner authorization. No main merge, tag changes or replacement of earlier pre-releases by default. Client QA has its own gate in [CLIENT_QA_REQUIRED](../CLIENT_QA_REQUIRED.md).

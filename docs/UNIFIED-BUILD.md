@@ -66,7 +66,7 @@ worktree и не требует ручного переноса артефакт
 ./build.ps1 -Tests               # Windows: сборка runtime + тесты + 4 комплекта + verify
 ./build.ps1                      # без тестов (быстрая пересборка ради упаковки)
 ./build.ps1 -StrictFixtures      # строгий fixture-gate для упаковки (нужны PB2 data)
-./build.ps1 -Smoke -Data <dir>   # smoke-запуск сервера из свежего архива на данных
+./build.ps1 -Smoke -Data <dir> -SmokeProfile <file>   # smoke-запуск сервера из свежего архива на данных
 ./build.ps1 -E2E                 # plugin create/build/install/run через SDK kit
 ./build.ps1 -E2E -E2EData <dir>  # то же с явным каталогом world data
 ./build.ps1 -SkipSdk             # только серверный комплект
@@ -74,7 +74,7 @@ worktree и не требует ручного переноса артефакт
 
 ./build.sh --tests               # Linux: то же самое (bash)
 ./build.sh --strict-fixtures
-./build.sh --smoke --data <dir>
+./build.sh --smoke --data <dir> --smoke-profile <file>
 ./build.sh --e2e
 ```
 

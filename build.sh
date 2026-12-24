@@ -3,7 +3,7 @@
 # Runs the shared pipeline behind build.ps1. Output goes to dist/. Nothing is
 # pushed, published or uploaded. The worktree must be clean.
 #
-# Usage: ./build.sh [--tests] [--strict-fixtures] [--smoke --data DIR]
+# Usage: ./build.sh [--tests] [--strict-fixtures] [--smoke --data DIR --smoke-profile FILE]
 #                   [--skip-sdk] [--skip-server] [--skip-verify]
 #                   [--e2e [--e2e-data DIR]]
 set -euo pipefail
@@ -33,6 +33,12 @@ while [ "$#" -gt 0 ]; do
                 exit 2
             fi
             pipeline_args+=(--smoke-data "$2"); shift 2 ;;
+        --smoke-profile)
+            if [ "$#" -lt 2 ]; then
+                echo "--smoke-profile requires FILE" >&2
+                exit 2
+            fi
+            pipeline_args+=(--smoke-profile "$2"); shift 2 ;;
         --skip-sdk) pipeline_args+=(--skip-sdk); shift ;;
         --skip-server) pipeline_args+=(--skip-server); shift ;;
         --skip-verify) pipeline_args+=(--skip-verify); shift ;;
