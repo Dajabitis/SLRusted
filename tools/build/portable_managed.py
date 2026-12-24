@@ -203,17 +203,62 @@ def normalize_generated(snapshot: Path, project_dir: Path, obj: Path, receipt_di
         stream.write("\n")
 
 
-def analyzer_package_receipt(package_dir: Path, receipt_dir: Path) -> None:
-    """Pin the exact imported package target responsible for auto-includes before Csc."""
-    path = package_dir / ANALYZER_AUTO_INCLUDE_TARGET
-    require(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1,
-            "Analyzer auto-Include package target missing or nonordinary")
-    require(hashlib.sha256(path.read_bytes()).hexdigest() == ANALYZER_AUTO_INCLUDE_SHA256,
+def analyzer_package_binding(project_dir: Path, package_dir: Path, nuget_root: Path,
+                             assets: Path, imports: Path) -> dict:
+    """Resolve the actual generated NuGet import, not an overrideable package alias."""
+    import xml.etree.ElementTree as ET
+
+    def ordinary(path: Path) -> bytes:
+        require(path.is_absolute() and path.is_file() and not path.is_symlink()
+                and path.stat().st_nlink == 1 and path.resolve(strict=True) == path,
+                "Analyzer restored graph/import is missing or nonordinary")
+        return path.read_bytes()
+
+    require(project_dir.is_absolute() and project_dir.resolve(strict=True) == project_dir
+            and project_dir in assets.parents and assets.parent == imports.parent
+            and assets.name == "project.assets.json"
+            and imports.name == "SLForge.Analyzers.csproj.nuget.g.targets",
+            "Analyzer restore graph/import paths outside canonical project")
+    assets_raw, imports_raw = ordinary(assets), ordinary(imports)
+    graph = json.loads(assets_raw)
+    root = nuget_root.resolve(strict=True)
+    require(nuget_root.is_absolute() and root == nuget_root and root.is_dir()
+            and Path(graph["project"]["restore"]["packagesPath"]).resolve(strict=True) == root
+            and root in {Path(value).resolve(strict=True) for value in graph["packageFolders"]},
+            "Analyzer actual NuGet import root differs from restored package root")
+    relative_package = ANALYZER_AUTO_INCLUDE_PACKAGE.lower()
+    library = graph["libraries"].get(ANALYZER_AUTO_INCLUDE_PACKAGE)
+    require(isinstance(library, dict) and library.get("path") == relative_package
+            and library.get("type") == "package",
+            "Analyzer qualified package not present in restored graph")
+    expected_dir = root / relative_package
+    require(package_dir.is_absolute() and package_dir.resolve(strict=True) == package_dir
+            and package_dir == expected_dir and expected_dir.resolve(strict=True) == expected_dir,
+            "Analyzer package directory override differs from actual NuGet import")
+    relative_target = relative_package + "/" + ANALYZER_AUTO_INCLUDE_TARGET
+    expected_import = "$(NuGetPackageRoot)/" + relative_target
+    target_name = Path(ANALYZER_AUTO_INCLUDE_TARGET).name.casefold()
+    matches = [node for node in ET.fromstring(imports_raw).iter()
+               if node.tag.rsplit("}", 1)[-1] == "Import"
+               and node.get("Project", "").replace("\\", "/").split("/")[-1].casefold() == target_name]
+    require(len(matches) == 1 and matches[0].get("Project", "").replace("\\", "/") == expected_import
+            and matches[0].get("Condition", "").replace("\\", "/") == f"Exists('{expected_import}')",
+            "Analyzer generated NuGet target import differs from qualified path")
+    target = root / relative_target
+    require(hashlib.sha256(ordinary(target)).hexdigest() == ANALYZER_AUTO_INCLUDE_SHA256,
             "Analyzer auto-Include package target differs from qualified input")
+    return {"package_dir": str(package_dir), "nuget_root": str(root), "assets": str(assets),
+            "imports": str(imports), "assets_sha256": hashlib.sha256(assets_raw).hexdigest(),
+            "imports_sha256": hashlib.sha256(imports_raw).hexdigest()}
+
+
+def analyzer_package_receipt(project_dir: Path, package_dir: Path, nuget_root: Path,
+                             assets: Path, imports: Path, receipt_dir: Path) -> None:
+    """Pin actual generated target import, bind restored graph before Csc."""
+    binding = analyzer_package_binding(project_dir, package_dir, nuget_root, assets, imports)
     with (receipt_dir / "SLForge.Analyzers.package.json").open("x", encoding="utf-8", newline="\n") as stream:
         json.dump({"package": ANALYZER_AUTO_INCLUDE_PACKAGE, "target": ANALYZER_AUTO_INCLUDE_TARGET,
-                   "sha256": ANALYZER_AUTO_INCLUDE_SHA256, "local_target": str(path.resolve(strict=True))},
-                  stream, sort_keys=True)
+                   "sha256": ANALYZER_AUTO_INCLUDE_SHA256, "local_binding": binding}, stream, sort_keys=True)
         stream.write("\n")
 
 
@@ -267,13 +312,14 @@ def portable_receipt(repo: Path, snapshot: Path, commit: str, receipt_dir: Path,
         require(actual == expected, "Analyzer AdditionalFiles roster/order differs from project contract")
         receipt["additional_files"] = rows
         package = json.loads((receipt_dir / "SLForge.Analyzers.package.json").read_text(encoding="utf-8"))
-        local_target = Path(package.pop("local_target", ""))
+        binding = package.pop("local_binding", {})
         require(package == {"package": ANALYZER_AUTO_INCLUDE_PACKAGE, "target": ANALYZER_AUTO_INCLUDE_TARGET,
                             "sha256": ANALYZER_AUTO_INCLUDE_SHA256}, "Analyzer auto-Include package receipt drift")
-        require(local_target.is_absolute() and local_target.is_file() and not local_target.is_symlink()
-                and local_target.stat().st_nlink == 1 and local_target.resolve(strict=True) == local_target
-                and hashlib.sha256(local_target.read_bytes()).hexdigest() == ANALYZER_AUTO_INCLUDE_SHA256,
-                "Analyzer auto-Include package target changed during build")
+        require(set(binding) == {"package_dir", "nuget_root", "assets", "imports", "assets_sha256", "imports_sha256"},
+                "Analyzer restored binding receipt drift")
+        require(analyzer_package_binding(project_dir, *(Path(binding[key]) for key in
+                ("package_dir", "nuget_root", "assets", "imports"))) == binding,
+                "Analyzer restored import graph changed during build")
         receipt["additional_auto_include"] = package  # No local package path in the shipped manifest.
     return receipt
 
@@ -298,7 +344,8 @@ def main() -> None:
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("global-required", "assembly-required", "framework-required"):
         parser.add_argument("--" + name, default="false")
-    parser.add_argument("--analyzer-package-dir", default="")
+    for name in ("analyzer-package-dir", "analyzer-nuget-root", "analyzer-assets", "analyzer-imports"):
+        parser.add_argument("--" + name, default="")
     args = parser.parse_args()
     import os
     require(os.environ.get("DOTNET_CLI_UI_LANGUAGE") == "en-US", "portable CLI locale is not en-US")
@@ -307,8 +354,10 @@ def main() -> None:
                          (args.assembly, args.assembly_required.lower() == "true"),
                          (args.framework, args.framework_required.lower() == "true")])
     if args.project.name == "SLForge.Analyzers":
-        require(bool(args.analyzer_package_dir), "Analyzer package directory not supplied by restored MSBuild graph")
-        analyzer_package_receipt(Path(args.analyzer_package_dir), args.receipt)
+        require(all((args.analyzer_package_dir, args.analyzer_nuget_root, args.analyzer_assets, args.analyzer_imports)),
+                "Analyzer actual package/import graph not supplied by restored MSBuild graph")
+        analyzer_package_receipt(args.project, Path(args.analyzer_package_dir), Path(args.analyzer_nuget_root),
+                                 Path(args.analyzer_assets), Path(args.analyzer_imports), args.receipt)
 
 
 if __name__ == "__main__":

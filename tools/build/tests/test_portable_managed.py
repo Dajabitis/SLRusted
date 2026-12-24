@@ -170,25 +170,52 @@ class PortableInputsTests(unittest.TestCase):
         additional = receipt / "SLForge.Analyzers.additional.txt"
         # Package target provenance is mandatory for admission. This fixture uses
         # a synthetic target digest, not a local NuGet installation.
-        package = self.root / "analyzer-package"
+        nuget = self.root / "nuget"
+        package = nuget / portable.ANALYZER_AUTO_INCLUDE_PACKAGE.lower()
         target = package / portable.ANALYZER_AUTO_INCLUDE_TARGET
         target.parent.mkdir(parents=True)
         target.write_bytes(b"qualified fixture target")
         digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        assets = project / "obj/project.assets.json"
+        imports = project / "obj/SLForge.Analyzers.csproj.nuget.g.targets"
+        graph = {"project": {"restore": {"packagesPath": str(nuget)}}, "packageFolders": {str(nuget): {}},
+                 "libraries": {portable.ANALYZER_AUTO_INCLUDE_PACKAGE: {"path": portable.ANALYZER_AUTO_INCLUDE_PACKAGE.lower(), "type": "package"}}}
+        assets.write_text(json.dumps(graph), encoding="utf-8")
+        imported = "$(NuGetPackageRoot)/" + portable.ANALYZER_AUTO_INCLUDE_PACKAGE.lower() + "/" + portable.ANALYZER_AUTO_INCLUDE_TARGET
+        imported_xml = f'<Project><Import Project="{imported}" Condition="Exists(\'{imported}\')" /></Project>'
+        imports.write_text(imported_xml, encoding="utf-8")
         with self.assertRaisesRegex(portable.PortableBuildError, "target differs"):
-            portable.analyzer_package_receipt(package, receipt)
+            portable.analyzer_package_receipt(project, package, nuget, assets, imports, receipt)
         self.enterContext(patch.object(portable, "ANALYZER_AUTO_INCLUDE_SHA256", digest))
-        portable.analyzer_package_receipt(package, receipt)
+        alternate = self.root / "alternate"
+        (alternate / portable.ANALYZER_AUTO_INCLUDE_TARGET).parent.mkdir(parents=True)
+        (alternate / portable.ANALYZER_AUTO_INCLUDE_TARGET).write_bytes(target.read_bytes())
+        with self.assertRaisesRegex(portable.PortableBuildError, "directory override"):
+            portable.analyzer_package_receipt(project, alternate, nuget, assets, imports, receipt)
+        with self.assertRaisesRegex(portable.PortableBuildError, "NuGet import root"):
+            portable.analyzer_package_receipt(project, package, alternate, assets, imports, receipt)
+        for invalid in [imported_xml.replace("$(NuGetPackageRoot)", "$(PkgMicrosoft_CodeAnalysis_Analyzers)"),
+                        imported_xml.replace("3.3.4", "3.3.5"), imported_xml.replace("Exists(", "Other("),
+                        imported_xml.replace("</Project>", f'<Import Project="{imported}" /></Project>')]:
+            imports.write_text(invalid, encoding="utf-8")
+            with self.assertRaisesRegex(portable.PortableBuildError, "generated NuGet target import"):
+                portable.analyzer_package_receipt(project, package, nuget, assets, imports, receipt)
+        imports.write_text(imported_xml, encoding="utf-8")
+        portable.analyzer_package_receipt(project, package, nuget, assets, imports, receipt)
         occurrences = inputs * 2
         additional.write_text("\n".join(str(x) for x in occurrences) + "\n")
         result = portable.portable_receipt(self.repo, snapshot, self.commit, receipt, p)
         self.assertEqual(len(result["generated"]), 2)
         self.assertEqual(result["additional_auto_include"]["sha256"], digest)
-        self.assertNotIn("local_target", result["additional_auto_include"])
+        self.assertNotIn("local_binding", result["additional_auto_include"])
         target.write_bytes(b"changed")
-        with self.assertRaisesRegex(portable.PortableBuildError, "target changed during build"):
+        with self.assertRaisesRegex(portable.PortableBuildError, "target differs"):
             portable.portable_receipt(self.repo, snapshot, self.commit, receipt, p)
         target.write_bytes(b"qualified fixture target")
+        imports.write_text(imported_xml + " ", encoding="utf-8")
+        with self.assertRaisesRegex(portable.PortableBuildError, "graph changed during build"):
+            portable.portable_receipt(self.repo, snapshot, self.commit, receipt, p)
+        imports.write_text(imported_xml, encoding="utf-8")
         self.assertEqual([x["path"] for x in result["additional_files"]],
                          [x.relative_to(snapshot).as_posix() for x in occurrences])
         for invalid in [inputs, occurrences[:3], occurrences + inputs[:1], occurrences[::-1],
