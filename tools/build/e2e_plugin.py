@@ -219,22 +219,41 @@ def e2e_passed(results: dict) -> bool:
         "started", "plugin_load_line", "plugin_enabled_log", "greenfield_start_complete",
         "listed", "info", "hello_reply", "unloaded", "empty_roster", "quit_sent", "clean_shutdown",
     )) and results.get("exit_code") == 0 and results.get("forced_kill") is False
-        and "command_error" in results and results["command_error"] is None)
+        and "command_error" in results and results["command_error"] is None
+        and results.get("startup_state") == "started"
+        and "startup_error" in results and results["startup_error"] is None)
 
 
-def wait_for_text(path: Path, needle: str, timeout: float, process: subprocess.Popen[bytes]) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if path.is_file():
-            try:
-                if needle in path.read_text(encoding="utf-8", errors="replace"):
-                    return True
-            except OSError:
-                pass
-        if process.poll() is not None:
-            return False
-        time.sleep(1.0)
-    return False
+def startup_output(text: str) -> tuple[str, str | None] | None:
+    messages = log_messages(text)
+    # All three SLForge::start_with_modules disabled branches log this exact
+    # prefix and return None. Ordinary warnings and plugin messages do not.
+    for message in messages:
+        if message.startswith("SLForge disabled: ") and message[len("SLForge disabled: "):].strip():
+            return "disabled", message
+    if any(message.startswith("SLForge: greenfield startup complete; managed routes: ")
+           for message in messages):
+        return "started", None
+    return None
+
+
+def wait_for_startup(path: Path, timeout: float,
+                     process: subprocess.Popen[bytes]) -> tuple[str, str | None]:
+    text = wait_for_output(path, 0, lambda output: startup_output(output) is not None, timeout, process)
+    if text is not None:
+        outcome = startup_output(text)
+        assert outcome is not None
+        return outcome
+    exit_code = process.poll()
+    if exit_code is not None:
+        return "exited", f"server exited before Greenfield startup; exit {exit_code}"
+    return "timeout", "Greenfield startup marker not observed before timeout"
+
+
+def should_request_quit(startup_state: str, exit_code: int | None) -> bool:
+    # A disabled host still leaves the owned server process running. Let its
+    # ordinary console quit cleanly; do not turn failed startup into success.
+    return exit_code is None and startup_state in ("started", "disabled")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -350,10 +369,10 @@ def main(argv: list[str] | None = None) -> int:
             stdout=log_handle, stderr=subprocess.STDOUT,
         )
         try:
-            started = wait_for_text(
-                host_log, "SLForge: greenfield startup complete", args.startup_timeout, process
-            )
+            startup_state, startup_error = wait_for_startup(host_log, args.startup_timeout, process)
+            started = startup_state == "started"
             results = {
+                "startup_state": startup_state, "startup_error": startup_error,
                 "started": started, "listed": False, "info": False, "hello_reply": False,
                 "unloaded": False, "empty_roster": False,
                 "quit_sent": False, "forced_kill": False, "command_error": None,
@@ -393,12 +412,12 @@ def main(argv: list[str] | None = None) -> int:
                         results["unloaded"], results["empty_roster"] = verify_unload(observe, args.plugin_id)
                 except OSError as error:
                     results["command_error"] = str(error)
-                if process.poll() is None:
-                    try:
-                        send("quit")
-                        results["quit_sent"] = True
-                    except OSError as error:
-                        results["command_error"] = str(error)
+            if should_request_quit(startup_state, process.poll()):
+                try:
+                    send("quit")
+                    results["quit_sent"] = True
+                except OSError as error:
+                    results["command_error"] = str(error)
             try:
                 process.wait(timeout=60 if results["quit_sent"] else 5)
             except subprocess.TimeoutExpired:
@@ -424,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
             "built_entry": str(built),
             "plugin_load_line": has_message(text, "SLForge: started: 1 active, 0 refused."),
             "plugin_enabled_log": has_message(text, f"[SLForge:{args.plugin_id}] INFO: Hello from {args.plugin_id}!"),
-            "greenfield_start_complete": "greenfield startup complete" in text,
+            "greenfield_start_complete": startup_output(text) == ("started", None),
             "clean_shutdown": any(has_message(text, f"SLForge: {name} shutdown acknowledged")
                                   for name in ("Greenfield", "greenfield")),
         }

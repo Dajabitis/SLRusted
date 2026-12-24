@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -159,7 +160,7 @@ class CommandEvidenceTests(unittest.TestCase):
         keys = ("started", "plugin_load_line", "plugin_enabled_log", "greenfield_start_complete",
                 "listed", "info", "hello_reply", "unloaded", "empty_roster", "quit_sent", "clean_shutdown")
         accepted = dict.fromkeys(keys, True)
-        accepted.update(exit_code=0, forced_kill=False, command_error=None)
+        accepted.update(exit_code=0, forced_kill=False, command_error=None, startup_state="started", startup_error=None)
         self.assertTrue(e2e_plugin.e2e_passed(accepted))
         for key in keys:
             with self.subTest(key=key):
@@ -167,10 +168,11 @@ class CommandEvidenceTests(unittest.TestCase):
                 missing = dict(accepted)
                 del missing[key]
                 self.assertFalse(e2e_plugin.e2e_passed(missing))
-        for invalid in (dict(exit_code=1), dict(forced_kill=True), dict(command_error="broken pipe")):
+        for invalid in (dict(exit_code=1), dict(forced_kill=True), dict(command_error="broken pipe"),
+                        dict(startup_state="disabled"), dict(startup_error="host disabled")):
             with self.subTest(invalid=invalid):
                 self.assertFalse(e2e_plugin.e2e_passed(dict(accepted, **invalid)))
-        for key in ("exit_code", "forced_kill", "command_error"):
+        for key in ("exit_code", "forced_kill", "command_error", "startup_state", "startup_error"):
             missing = dict(accepted)
             del missing[key]
             self.assertFalse(e2e_plugin.e2e_passed(missing))
@@ -227,6 +229,59 @@ class UnloadEvidenceTests(unittest.TestCase):
             log.write_bytes(stale + self.active.encode("utf-8"))
             self.assertIsNone(e2e_plugin.wait_for_output(log, len(stale), e2e_plugin.empty_plugin_roster,
                                                         1, ExitedProcess()))
+
+
+class StartupEvidenceTests(unittest.TestCase):
+    disabled = "[2026-12-24 11:05:00.001 +03:00] SLForge disabled: Arguments to hostpolicy are invalid.\n"
+    started = "[2026-12-24 11:05:00.001 +03:00] SLForge: greenfield startup complete; managed routes: 82\n"
+
+    class Running:
+        @staticmethod
+        def poll() -> None:
+            return None
+
+    class Exited:
+        @staticmethod
+        def poll() -> int:
+            return 7
+
+    def test_exact_disabled_terminates_wait_immediately_while_server_is_live(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "console.log"
+            log.write_text(self.disabled + "listening on loopback\n", encoding="utf-8")
+            with patch.object(e2e_plugin.time, "sleep", side_effect=AssertionError("unexpected wait")):
+                outcome = e2e_plugin.wait_for_startup(log, 240, self.Running())
+            self.assertEqual(outcome, ("disabled", "SLForge disabled: Arguments to hostpolicy are invalid."))
+            self.assertTrue(e2e_plugin.should_request_quit(outcome[0], None))
+            self.assertFalse(e2e_plugin.should_request_quit(outcome[0], 0))
+
+    def test_broad_error_and_plugin_log_are_not_terminal(self) -> None:
+        self.assertIsNone(e2e_plugin.startup_output("Warning: hostpolicy may be invalid\n"))
+        self.assertIsNone(e2e_plugin.startup_output("[SLForge:plugin] INFO: SLForge disabled: not authoritative\n"))
+        self.assertIsNone(e2e_plugin.startup_output("SLForge disabled: \n"))
+        self.assertEqual(e2e_plugin.startup_output("Warning: ordinary startup warning\n" + self.started), ("started", None))
+        self.assertEqual(e2e_plugin.startup_output(self.started + self.disabled)[0], "disabled")
+
+    def test_actual_process_exit_and_timeout_remain_distinct(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "console.log"
+            log.write_text("ordinary diagnostic\n", encoding="utf-8")
+            self.assertEqual(e2e_plugin.wait_for_startup(log, 240, self.Exited()),
+                             ("exited", "server exited before Greenfield startup; exit 7"))
+            self.assertEqual(e2e_plugin.wait_for_startup(log, 0, self.Running())[0], "timeout")
+            self.assertFalse(e2e_plugin.should_request_quit("exited", 7))
+            self.assertFalse(e2e_plugin.should_request_quit("timeout", None))
+
+    def test_incomplete_terminal_line_does_not_count_until_completed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "console.log"
+            log.write_bytes(self.disabled.rstrip("\n").encode("utf-8"))
+            self.assertEqual(e2e_plugin.wait_for_startup(log, 0, self.Running())[0], "timeout")
+            log.write_bytes(self.disabled.encode("utf-8"))
+            self.assertEqual(e2e_plugin.wait_for_startup(log, 0, self.Running())[0], "disabled")
+            log.write_bytes(self.started.encode("utf-8"))
+            self.assertEqual(e2e_plugin.wait_for_startup(log, 0, self.Running()), ("started", None))
+            self.assertTrue(e2e_plugin.should_request_quit("started", None))
 
 
 if __name__ == "__main__":
