@@ -7,6 +7,7 @@ import re
 import hashlib
 import io
 import json
+import os
 import subprocess
 import zipfile
 import tempfile
@@ -272,6 +273,44 @@ class PrivateRuntimeEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "shipped explicit relative dotnet_root"):
             helper.expected_modules(self.install, "win-x64")
 
+    @unittest.skipUnless(os.name == "nt", "Windows local-drive module path identity")
+    def test_windows_extended_drive_spelling_preserves_exact_module_identity(self) -> None:
+        helper = e2e_plugin.private_e2e_runtime
+        root = self.root / "server-install" / "slforge" / "dotnet"
+        expected = {
+            "hostfxr.dll": root / "host/fxr/8.0.34/hostfxr.dll",
+            "hostpolicy.dll": root / "shared/Microsoft.NETCore.App/8.0.34/hostpolicy.dll",
+            "coreclr.dll": root / "shared/Microsoft.NETCore.App/8.0.34/coreclr.dll",
+        }
+        for path in expected.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fixture path identity, not executable")
+        expected = {name: path.resolve(strict=True) for name, path in expected.items()}
+        actual = {name: ["\\\\?\\" + str(path)] for name, path in expected.items()}
+        self.assertTrue(helper.matches_private_paths(actual, expected))
+        first = "hostfxr.dll"
+        source = expected[first]
+
+        foreign = self.root / "foreign" / first
+        foreign.parent.mkdir()
+        foreign.write_bytes(source.read_bytes())
+        alias = self.root / "hardlink" / first
+        alias.parent.mkdir()
+        os.link(source, alias)
+        self.assertTrue(source.samefile(alias))
+        failures = (
+            str(foreign), str(alias), "\\\\?\\" + str(alias), str(source) + " (deleted)",
+            "\\\\?\\" + str(source.parent / "missing.dll"),
+            str(source.parent / ".." / source.parent.name / source.name),
+            r"\\?\UNC\server\share\hostfxr.dll", r"\\.\D:\other\hostfxr.dll",
+            r"\\server\share\hostfxr.dll", r"\??\D:\other\hostfxr.dll", "hostfxr.dll",
+        )
+        for path in failures:
+            with self.subTest(path=path):
+                self.assertFalse(helper.matches_private_paths(dict(actual, **{first: [path]}), expected))
+        source.unlink()
+        self.assertFalse(helper.matches_private_paths(actual, expected))
+
     def test_native_map_parser_deduplicates_segments_and_refuses_deleted_libraries(self) -> None:
         helper = e2e_plugin.private_e2e_runtime
         names = helper.module_names("linux-x64")
@@ -338,6 +377,9 @@ class PrivateRuntimeEvidenceTests(unittest.TestCase):
         helper = e2e_plugin.private_e2e_runtime
         rid = "win-x64"
         expected = {name: self.root / "private" / name for name in helper.module_names(rid)}
+        for path in expected.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"synthetic module identity")
         actual = {name: [str(path)] for name, path in expected.items()}
         self.assertTrue(helper.matches_private_paths(actual, expected))
         first = next(iter(expected))

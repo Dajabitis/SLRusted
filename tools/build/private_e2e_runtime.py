@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -17,6 +18,20 @@ def module_names(rid: str) -> tuple[str, str, str]:
     if rid == "linux-x64":
         return "libhostfxr.so", "libhostpolicy.so", "libcoreclr.so"
     raise ValueError(f"unsupported runtime RID: {rid}")
+
+
+def windows_drive_path(value: str | Path) -> Path:
+    """Normalize only the Win32 extended-length *local drive* spelling."""
+    text = str(value)
+    if text.startswith("\\\\?\\"):
+        text = text[4:]
+    # No UNC, device namespace, relative paths, alternate streams, or other aliases.
+    if not re.fullmatch(r"[A-Za-z]:\\(?:[^\\/:]+\\)*[^\\/:]+", text):
+        raise ValueError("runtime module is not an absolute Windows local-drive path")
+    components = text[3:].split("\\")
+    if any(part in (".", "..") for part in components) or text.endswith(" (deleted)") or "\x00" in text:
+        raise ValueError("runtime module path contains an unsupported alias")
+    return Path(text)
 
 
 def expected_modules(install: Path, rid: str) -> dict[str, Path] | None:
@@ -49,9 +64,22 @@ def expected_modules(install: Path, rid: str) -> dict[str, Path] | None:
     version = summary["version"]
     fxr, policy, clr = module_names(rid)
     framework = root / "shared" / "Microsoft.NETCore.App" / version
-    return {fxr: (root / "host" / "fxr" / version / fxr).resolve(strict=True),
-            policy: (framework / policy).resolve(strict=True),
-            clr: (framework / clr).resolve(strict=True)}
+    files = {fxr: root / "host" / "fxr" / version / fxr,
+             policy: framework / policy, clr: framework / clr}
+    resolved = {name: path.resolve(strict=True) for name, path in files.items()}
+    if rid == "win-x64" and os.name == "nt":
+        # The verified copied runtime root and its exact module files must remain
+        # inside that installation, not merely resolve to a file of the same name.
+        exact_root = windows_drive_path(root)
+        if (windows_drive_path(root.resolve(strict=True)) != exact_root
+                or not exact_root.is_relative_to(windows_drive_path(install.resolve(strict=True)))):
+            raise SystemExit("FAIL: copied private runtime root has an unexpected canonical path")
+        for name, path in resolved.items():
+            canonical = windows_drive_path(path)
+            if canonical != windows_drive_path(files[name]) or not canonical.is_relative_to(exact_root):
+                raise SystemExit(f"FAIL: copied private runtime module has an unexpected canonical path: {name}")
+            resolved[name] = canonical
+    return resolved
 
 
 def linux_module_paths(text: str, names: tuple[str, ...]) -> dict[str, set[str]]:
@@ -140,13 +168,36 @@ def observe_modules(process: subprocess.Popen, rid: str) -> dict[str, list[str]]
         raise OSError("cannot inspect runtime modules for this native RID")
     if process.poll() is not None:
         raise OSError("owned server exited during runtime module snapshot")
+    if rid == "win-x64":
+        # Preserve the PSAPI spelling until the exact path/identity comparison.
+        # Resolving it here would hide an unrelated path alias.
+        return {name: sorted(paths) for name, paths in raw.items()}
     return {name: sorted({str(Path(path).resolve(strict=True)) for path in paths})
             for name, paths in raw.items()}
 
 
 def matches_private_paths(actual: dict[str, list[str]], expected: dict[str, Path]) -> bool:
-    return actual.keys() == expected.keys() and all(
-        len(actual[name]) == 1 and Path(actual[name][0]) == path for name, path in expected.items())
+    if actual.keys() != expected.keys() or any(len(actual[name]) != 1 for name in expected):
+        return False
+    if os.name != "nt":
+        return all(Path(actual[name][0]) == path for name, path in expected.items())
+    try:
+        for name, path in expected.items():
+            observed = windows_drive_path(actual[name][0])
+            pinned = windows_drive_path(path)
+            if observed != pinned:
+                return False
+            # The spelling and exact canonical file identity must both agree.
+            # A different hardlink/symlink, missing file or device path is not a match.
+            observed_final = windows_drive_path(observed.resolve(strict=True))
+            pinned_final = windows_drive_path(pinned.resolve(strict=True))
+            if (observed_final != observed or pinned_final != pinned
+                    or observed_final != pinned_final or not observed_final.is_file()
+                    or not observed_final.samefile(pinned_final)):
+                return False
+        return True
+    except (OSError, ValueError, RuntimeError):
+        return False
 
 
 def missing_root_passed(result: dict, rid: str) -> bool:
