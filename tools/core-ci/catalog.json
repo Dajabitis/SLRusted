@@ -945,7 +945,14 @@
         "doors::tests::warhead_start_skips_surface_event_openers_only",
         "grenades::scp018::tests::in_geometry_fallback_direction_is_deterministic",
         "inventory::tests::tape_primary_action_block_matches_pb2",
-        "roles::tests::role_team_mapping_matches_pb2_role_templates"
+        "roles::tests::role_team_mapping_matches_pb2_role_templates",
+        "doors::tests::pb2_release_waits_for_the_controlled_door_allow_interacting",
+        "effects::tests::pb2_barbed_wire_static_modifiers_match_the_decompiled_contract",
+        "session::scp953_late_join_tests::disconnect_before_drain_discards_pending_snapshot",
+        "session::scp953_late_join_tests::pending_pack_ready_defers_and_drains_one_snapshot_after_roles",
+        "session::scp953_late_join_tests::ready_without_pending_pack_sends_snapshot_after_roles_and_only_once",
+        "session::scp953_late_join_tests::reused_connection_id_gets_a_fresh_snapshot_after_reconnect",
+        "session::scp953_late_join_tests::round_start_discards_pending_snapshot_for_next_tick"
       ],
       "requires_game_data": [
         "effects::tests::additive_duration_extends_an_active_effect_instead_of_replacing_it",
@@ -1064,10 +1071,80 @@
         "session::scp914::gameplay_tests::scp914_post_stock_trajectory_matches_phase_and_actor",
         "systems::benchmark::registry_and_pure_computation_cost"
       ],
-      "review": "Individually reviewed on 4599aed8; all other observed declarations are held, not treated as game-data tests. Reviewed case evidence ledger SHA-256: 0720dcd74b9451c91dfaa0b9c39a38adfe010528812fd90c673d989f46d12416. Additional case dispositions bind exact source blobs, lines and fixture dependencies (evidence SHA-256 908ac4c5ec931d0e88ad2cd32ac5b62a59f01cce3d789a9f8ea4607781a9ab66). Third ledger (sha256 7130d6bc552e48c46c5fcf240bc9bdc083466908450b8100c7d57a770c74751a) identifies local test setup and full/scoped inputs; external-data rows are not Core. Additional case-to-input evidence SHA-256: 094c8180cefc58d27d8694b888a5154265e30ad511f58cacb6da130715228440. Additional case-to-input evidence SHA-256: 7f5e6dddfd6149db02ea456824618b7bafca64c7904e44168a64cf6cdf4a88a4. Additional case-to-input evidence SHA-256: 899045416f9fae2c4146b027cef66006a11262ff6910b4f4c8585fb2a93b3669. Additional case-to-input evidence SHA-256: 571ce6baf91aa98da5e47efc4f5c0b72557325b384223a7f93ac37dfcdc8d182. All 848 declarations covered. Isolated manual benchmark receipt: 80fc3fb19acd5c3049a76f9c7112db561c9431d29e5220ceb1704b8afe1f9101. PB2 through 8d7a356e adds six self-contained cases for Gate B, AHP, releases, inventory, candy slots and pounce. Exact f2fcdbc5955df9e7a5a73e210779df99bd835a86 Windows and native Linux: full roster 863, ignored 20 unchanged, raw listings byte-identical across OS; four new exact asset-independent cases passed 4/4 per OS in strict empty stock-fixture root. No other declarations or ignores changed. Receipts in README; source/fixtures unchanged through f322d454.",
+      "review": "Individually reviewed on 4599aed8; all other observed declarations are held, not treated as game-data tests. Reviewed case evidence ledger SHA-256: 0720dcd74b9451c91dfaa0b9c39a38adfe010528812fd90c673d989f46d12416. Additional case dispositions bind exact source blobs, lines and fixture dependencies (evidence SHA-256 908ac4c5ec931d0e88ad2cd32ac5b62a59f01cce3d789a9f8ea4607781a9ab66). Third ledger (sha256 7130d6bc552e48c46c5fcf240bc9bdc083466908450b8100c7d57a770c74751a) identifies local test setup and full/scoped inputs; external-data rows are not Core. Additional case-to-input evidence SHA-256: 094c8180cefc58d27d8694b888a5154265e30ad511f58cacb6da130715228440. Additional case-to-input evidence SHA-256: 7f5e6dddfd6149db02ea456824618b7bafca64c7904e44168a64cf6cdf4a88a4. Additional case-to-input evidence SHA-256: 899045416f9fae2c4146b027cef66006a11262ff6910b4f4c8585fb2a93b3669. Additional case-to-input evidence SHA-256: 571ce6baf91aa98da5e47efc4f5c0b72557325b384223a7f93ac37dfcdc8d182. All 848 declarations covered. Isolated manual benchmark receipt: 80fc3fb19acd5c3049a76f9c7112db561c9431d29e5220ceb1704b8afe1f9101. PB2 through 8d7a356e adds six self-contained cases for Gate B, AHP, releases, inventory, candy slots and pounce. Exact f2fcdbc5955df9e7a5a73e210779df99bd835a86 Windows and native Linux: full roster 863, ignored 20 unchanged, raw listings byte-identical across OS; four new exact asset-independent cases passed 4/4 per OS in strict empty stock-fixture root. No other declarations or ignores changed. Receipts in README; source/fixtures unchanged through f322d454. Exact 32227ba0 integrated Windows/Linux: seven additional ordinary selectors physically passed, complete lib 870/20 rosters identical; other selectors/ignores unchanged. Evidence SHA-256 fb87c02e65e12465517ddeff3da60e2b70480570c1bb71f40013cad6fa6883d5; see Core README.",
       "manual_benchmark": [
         "systems::benchmark::registry_and_pure_computation_cost"
       ]
+    },
+    {
+      "package": "sl-game",
+      "kind": "test",
+      "name": "fixture_admission",
+      "source": "crates/sl-game/tests/fixture_admission.rs",
+      "core": [
+        "changed_content_after_admission_is_refused",
+        "empty_environment_fails_closed",
+        "empty_root_fails_against_production_pb1_profile",
+        "implicit_repo_data_root_is_refused",
+        "missing_environment_fails_closed",
+        "missing_pinned_file_fails_closed",
+        "missing_root_fails_closed",
+        "pb1_shaped_root_is_refused_for_pb2_intent",
+        "pb2_root_is_labeled_diagnostic_only",
+        "sha256_known_vectors",
+        "unsafe_pin_names_are_refused_before_access",
+        "wrong_version_build_and_truncation_alias_fail_closed"
+      ],
+      "requires_game_data": [],
+      "helper_only": [],
+      "review": "Exact 32227ba0 integrated default-feature Windows/Linux normal/ignored lists and scoped exact selectors passed. Synthetic temporary-file admissions and hash-vector checks; exact Unix-only symlink negative case is absent on Windows. Evidence SHA-256 fb87c02e65e12465517ddeff3da60e2b70480570c1bb71f40013cad6fa6883d5; see Core README.",
+      "platform_core": {
+        "linux": [
+          "symlink_pin_escaping_root_is_refused"
+        ]
+      }
+    },
+    {
+      "package": "sl-game",
+      "kind": "test",
+      "name": "pb2_culture_parsing",
+      "source": "crates/sl-game/tests/pb2_culture_parsing.rs",
+      "core": [
+        "pb2_en_gb_comma_is_grouping_and_never_becomes_a_decimal_point",
+        "pb2_en_gb_parsing_is_not_the_host_culture_or_a_space_grouped_locale",
+        "pb2_en_gb_ra_and_settime_decimal_arguments_use_dot_without_normalisation"
+      ],
+      "requires_game_data": [],
+      "helper_only": [],
+      "review": "Exact 32227ba0 integrated default-feature Windows/Linux normal/ignored lists and scoped exact selectors passed. Ordinary in-process numeric parsing; no external fixtures. Evidence SHA-256 fb87c02e65e12465517ddeff3da60e2b70480570c1bb71f40013cad6fa6883d5; see Core README."
+    },
+    {
+      "package": "sl-game",
+      "kind": "test",
+      "name": "pb2_scp953_lifecycle",
+      "source": "crates/sl-game/tests/pb2_scp953_lifecycle.rs",
+      "core": [
+        "pb2_abandoned_snapshot_entry_is_native_header_plus_rust_extension",
+        "pb2_fate_bytes_match_the_decompiled_enum",
+        "pb2_terminal_extension_drops_the_offset_triplet_at_waypoint_zero",
+        "pb2_terminal_extension_is_eleven_bytes_for_a_nonzero_waypoint"
+      ],
+      "requires_game_data": [],
+      "helper_only": [],
+      "review": "Exact 32227ba0 integrated default-feature Windows/Linux normal/ignored lists and scoped exact selectors passed. In-memory ordinary game-state representation checks; no external fixtures. Evidence SHA-256 fb87c02e65e12465517ddeff3da60e2b70480570c1bb71f40013cad6fa6883d5; see Core README."
+    },
+    {
+      "package": "sl-game",
+      "kind": "test",
+      "name": "pb2_static_history",
+      "source": "crates/sl-game/tests/pb2_static_history.rs",
+      "core": [
+        "pb2_ambient_play_sound_rpc_hash_is_44516",
+        "pb2_temporary_focus_registered_as_anomalous_urgency_three_gift"
+      ],
+      "requires_game_data": [],
+      "helper_only": [],
+      "review": "Exact 32227ba0 integrated default-feature Windows/Linux normal/ignored lists and scoped exact selectors passed. Ordinary static history regression assertions; no external fixtures. Evidence SHA-256 fb87c02e65e12465517ddeff3da60e2b70480570c1bb71f40013cad6fa6883d5; see Core README."
     },
     {
       "package": "sl-metrics",

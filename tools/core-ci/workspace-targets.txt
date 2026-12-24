@@ -87,6 +87,7 @@ sl-game/test/escape	crates/sl-game/tests/escape.rs	default	test	-	-
 sl-game/test/extended_oracle	crates/sl-game/tests/extended_oracle.rs	default	test	-	-
 sl-game/test/facility	crates/sl-game/tests/facility.rs	default	test	-	-
 sl-game/test/firearms	crates/sl-game/tests/firearms.rs	default	test	-	-
+sl-game/test/fixture_admission	crates/sl-game/tests/fixture_admission.rs	default	test	-	-
 sl-game/test/flashlight	crates/sl-game/tests/flashlight.rs	default	test	-	-
 sl-game/test/flyby	crates/sl-game/tests/flyby.rs	default	test	-	-
 sl-game/test/gate_b_asset_registration	crates/sl-game/tests/gate_b_asset_registration.rs	default	test	-	-
@@ -122,6 +123,9 @@ sl-game/test/name_scale_commands	crates/sl-game/tests/name_scale_commands.rs	def
 sl-game/test/ntf_flight	crates/sl-game/tests/ntf_flight.rs	default	test	-	-
 sl-game/test/objectives	crates/sl-game/tests/objectives.rs	default	test	-	-
 sl-game/test/pb1_elevator_initial_frames	crates/sl-game/tests/pb1_elevator_initial_frames.rs	default	test	-	-
+sl-game/test/pb2_culture_parsing	crates/sl-game/tests/pb2_culture_parsing.rs	default	test	-	-
+sl-game/test/pb2_scp953_lifecycle	crates/sl-game/tests/pb2_scp953_lifecycle.rs	default	test	-	-
+sl-game/test/pb2_static_history	crates/sl-game/tests/pb2_static_history.rs	default	test	-	-
 sl-game/test/physics_only_colliders	crates/sl-game/tests/physics_only_colliders.rs	default	test	-	-
 sl-game/test/pickup_door_physics	crates/sl-game/tests/pickup_door_physics.rs	default	test	-	-
 sl-game/test/pickups	crates/sl-game/tests/pickups.rs	default	test	-	-

@@ -180,3 +180,43 @@ Neither fixture case ran in the ordinary cohort. Missing or unqualified exact da
 BLOCKED, not PASS; FullParity must account for both separately with physical evidence.
 The FullParity gate already permits explicit exemptions only for helper-only/manual benchmark/
 project-scope rows, not required scoped fixture rows; no waiver or gate change is introduced.
+
+### PB2 selective carry: exact native admission on 32227ba0
+
+On `32227ba07e4fafa4d23b619cf2d24114247ba3f1`, physically captured the complete default-feature normal and ignored
+rosters for five native harnesses and executed only 28/29 newly admitted exact selectors
+on Windows/Linux respectively (strict empty stock-fixture roots, no original game data).
+Both terminal and owned-process closure receipts passed. The previous donor d091
+Linux run independently executed the same 29 newly admitted names; it does not
+replace the integrated-candidate evidence.
+
+- `sl-game/lib/sl_game`: 870 normal / 20 ignored on both OSes, seven new ordinary selectors.
+- `fixture_admission`: Windows 12/0, Linux 13/0; sole extra is
+  `symlink_pin_escaping_root_is_refused`, explicitly `#[cfg(unix)]`.
+- `pb2_culture_parsing` 3/0, `pb2_scp953_lifecycle` 4/0, `pb2_static_history` 2/0 on both.
+- Nine of ten normal/ignored raw listings are byte-identical across OSes; the
+  Unix-only guard normal roster has precisely one extra selector and no ignored drift.
+- Actual Cargo metadata verifies all 250 workspace target rows; four added
+  harnesses are ordinary default test targets, no required features or doctests.
+
+Verified source paths, committed blobs, declaration lines/cfg, exact raw-list digests,
+and exact-case execution evidence are bound in the scoped admission ledger SHA-256
+`fb87c02e65e12465517ddeff3da60e2b70480570c1bb71f40013cad6fa6883d5`. Terminal SHA-256: Windows
+`ee1a7e8dcfb0d29ab89c56e204e6e2adbd7385005dee1a1396f0c69cb0269a61`;
+Linux `c8019b96f47e72e0d449de272d3ed16a78b471e42d37d0aa500196b37b23a744`.
+Inventory SHA-256: Windows
+`7225dcaf1b08aa0075cedf5a20b53b36310f67b208dab024c07127b4716f5631`;
+Linux `30c90577591dc7d741fedd862ad6148e6bb69a94b6d2c88930af0067fdf36160`.
+All seven added lib cases are in `doors.rs` (1), `effects.rs` (1), and
+`session.rs` (5). The four integration target sources are the matching
+`crates/sl-game/tests/<target>.rs` files.
+
+The mandatory Core catalog now has 27 enrolled target harnesses and 1340 exact
+Windows selectors / 1341 exact Linux selectors. This is scoped admission,
+**not** a new whole-Core execution result; both complete Core runs remain required.
+The normal/ignored gates remain atomic and fail closed. `platform_core` admits only
+named, nonignored selectors on the listed native platform; they must be absent
+from both rosters elsewhere. Read-only classification/audit snapshots require
+`--snapshot-platform windows|linux` when the catalog contains platform rows.
+A native run cannot override its platform. Other historical dispositions,
+ignored lists and out-of-scope source-candidate HOLDs remain unchanged.
