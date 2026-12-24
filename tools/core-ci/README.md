@@ -146,3 +146,37 @@ macro expansion, module identity or every platform-specific declaration; it is i
 not a gate, not a complete native roster, and does not change any catalog or source queue.
 The real unfiltered/ignored libtest inventory on both platforms remains authoritative. Never
 promote a candidate solely from a source hint or absence of one.
+
+### Five additional ordinary cases and two required scoped fixtures
+
+GitHub Core run `51620979556` on `8512a60bd3637fa9d846c09b9e63c6fda1f7e425` captured
+all 23 enrolled native targets: 1510 declarations and 112 ignored per OS. All 46 full/ignored
+listings were byte-identical across Windows/Linux; three target rosters had seven new names,
+with zero missing names or changed reviewed ignore flags. The run failed closed before any
+selector was executed. Hosted report SHA-256: Windows
+`74e67ef5a668b0bcc160dd506677b29c91f89e67a175aed49c3bb43ed1d9fcd8`, Linux
+`859b312e6bd5b977839536cf92250d573519e1ba8cf6b4a4fdc7865e4d0711f2`.
+
+Five source-reviewed ordinary cases then physically passed by exact name, default features,
+strict empty game fixture roots and cleared optional replay/oracle/Q-05 inputs on both native
+platforms at that exact revision. Their three full/ignored rosters (physics 131/0, plugin API
+17/0, server bin 210/92) matched the hosted raw bytes, all six SHA-256 values on both platforms.
+The ordinary cases verify literal pickup contact solver settings, in-process pre/post damage
+correlation, and three boolean AfterDamage route-demand contracts. Terminal receipt SHA-256:
+Windows `4b039816a04ce79409391d93f7f2e00a24c1ded529f2eaf0523335dc375d88d9`,
+Linux `8b13a702b1abdbf57e3c9829164d4788b955b9333785a6e6a5bc469ae6566803`.
+Test source blobs, Cargo manifest/lock and toolchain are unchanged through `9f9fce1f`.
+Only these five add to Core (1312 exact selectors); this is scoped admission, not full Core PASS.
+
+The other two declarations are required `requires_scoped_fixture`, **not** Core and **not**
+FullParity exemptions. The nonignored lower-drawer owner-tick case requires an explicit
+absolute `SLRUSTED_FACILITY_ROUTE_TEST_DATA` with qualified exact PB2 `schema/schema.json`,
+`world/identities.json`, `world/mapgen.json`, `world/locker_anim.json`, `world/roles.json`,
+`world/items.json` and `world/colliders.json`. The ignored Q-05 native ON witness retains its
+source ignore flag and requires the dedicated pinned `verify_nextgen_native_on.py` scorer,
+matching qualified managed/native runtime hosts and versioned map fixtures (`schema`,
+`identities`, `mapgen`, `roles`, `items`; use the scorer's full required-input gate).
+Neither fixture case ran in the ordinary cohort. Missing or unqualified exact data remains
+BLOCKED, not PASS; FullParity must account for both separately with physical evidence.
+The FullParity gate already permits explicit exemptions only for helper-only/manual benchmark/
+project-scope rows, not required scoped fixture rows; no waiver or gate change is introduced.

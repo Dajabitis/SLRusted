@@ -1224,11 +1224,12 @@
         "tests::removing_a_listener_leaves_other_types_and_handlers_intact",
         "tests::scoped_handler_expiring_during_dispatch_is_not_invoked",
         "tests::scoped_subscriptions_expire_and_do_not_accumulate_on_restarts",
-        "tests::token_from_another_bus_cannot_remove_a_handler"
+        "tests::token_from_another_bus_cannot_remove_a_handler",
+        "tests::damage_id_correlates_pre_and_post_commit_events"
       ],
       "requires_game_data": [],
       "helper_only": [],
-      "review": "In-process listener/interest and contract checks; both native platforms physically verified on 4599aed8."
+      "review": "In-process listener/interest and contract checks; both native platforms physically verified on 4599aed8. Exact 8512a60 additional native roster dispositions and ordinary per-case acceptance: see Core README and five-case evidence receipts."
     },
     {
       "package": "sl-scheduler",
@@ -1502,7 +1503,10 @@
         "tps::tests::active_ticks_are_counted_in_a_sliding_real_second",
         "tps::tests::idle_ticks_use_real_time_without_simulation_scaling",
         "tps::tests::overload_and_stalls_reduce_the_observed_rate",
-        "pb2_client_reports_reach_dispatch_on_join_and_rejoin"
+        "pb2_client_reports_reach_dispatch_on_join_and_rejoin",
+        "slforge::greenfield::startup::generator_cohort_tests::nextgen_off_does_not_demand_the_after_damage_route",
+        "slforge::greenfield::startup::generator_cohort_tests::nextgen_on_full_routes_still_demands_the_after_damage_route",
+        "slforge::greenfield::startup::generator_cohort_tests::explicit_after_damage_request_remains_fail_closed"
       ],
       "requires_game_data": [
         "slforge::tests::facility_paired::elevator_fixture::real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint",
@@ -1601,7 +1605,9 @@
         "slforge::tests::public_api::session_observations_boot::old_session_observations_offer_is_refused",
         "slforge::tests::public_api::throw_grenade_named_fixture::installed_previous_544_thrown_grenade_request_is_attributable",
         "slforge::tests::public_api::voice_observations_named_fixture::old_voice_observations_offer_is_refused",
-        "slforge::tests::runtime_can_restart_repeatedly_without_retaining_hosts_or_tokens"
+        "slforge::tests::runtime_can_restart_repeatedly_without_retaining_hosts_or_tokens",
+        "slforge::tests::facility_paired::locker_fixture::pb2_lower_drawer_actual_two_pickup_motion_after_owner_tick",
+        "slforge::tests::public_api::nextgen_native_on::nextgen_native_on_applies_pre_and_posts_once"
       ],
       "helper_only": [],
       "ignored": [
@@ -1695,9 +1701,10 @@
         "slforge::tests::public_api::waiting_for_players_fixture::waiting_for_players_stock_named_synchronous_start_and_replacement",
         "slforge::tests::public_api::warhead_post_boot::installed_stock_warhead_post_cohort",
         "slforge::tests::public_api::wave_spawned_named_fixture::installed_named_wave_counts_only_committed_roles",
-        "pb2_room_spawns_keep_parent_local_pose_and_world_physics"
+        "pb2_room_spawns_keep_parent_local_pose_and_world_physics",
+        "slforge::tests::public_api::nextgen_native_on::nextgen_native_on_applies_pre_and_posts_once"
       ],
-      "review": "Individually reviewed on 4599aed8; all other observed declarations are held, not treated as game-data tests. Reviewed case evidence ledger SHA-256: 0720dcd74b9451c91dfaa0b9c39a38adfe010528812fd90c673d989f46d12416. Additional case dispositions bind exact source blobs, lines and fixture dependencies (evidence SHA-256 908ac4c5ec931d0e88ad2cd32ac5b62a59f01cce3d789a9f8ea4607781a9ab66). Third ledger (sha256 7130d6bc552e48c46c5fcf240bc9bdc083466908450b8100c7d57a770c74751a) identifies local test setup and full/scoped inputs; external-data rows are not Core. Additional case-to-input evidence SHA-256: e4c7010444bc2de5208717685903b7ac361df40461861731b7ebf7783d6e972c. Final dispositions (not execution) follow project policy and isolated timing requirements; selector/source ledger SHA-256 fad2798b53a5680f3981616b94c5984226006cb635187a7caa565a44ecdc7f0b. Three startup_profile_arg::tests selectors are source-nominated on 78535859 from crates/slrusted/src/startup_profile_arg.rs (ordinary std-only argument parsing). The prior 4599 raw runs do not establish native binary execution of these new selectors: current CI must verify unfiltered/ignored listings and physical exact cases. PB2 through 8d7a356e adds fixture-free report dispatch and an ignored local runtime room transform case.",
+      "review": "Individually reviewed on 4599aed8; all other observed declarations are held, not treated as game-data tests. Reviewed case evidence ledger SHA-256: 0720dcd74b9451c91dfaa0b9c39a38adfe010528812fd90c673d989f46d12416. Additional case dispositions bind exact source blobs, lines and fixture dependencies (evidence SHA-256 908ac4c5ec931d0e88ad2cd32ac5b62a59f01cce3d789a9f8ea4607781a9ab66). Third ledger (sha256 7130d6bc552e48c46c5fcf240bc9bdc083466908450b8100c7d57a770c74751a) identifies local test setup and full/scoped inputs; external-data rows are not Core. Additional case-to-input evidence SHA-256: e4c7010444bc2de5208717685903b7ac361df40461861731b7ebf7783d6e972c. Final dispositions (not execution) follow project policy and isolated timing requirements; selector/source ledger SHA-256 fad2798b53a5680f3981616b94c5984226006cb635187a7caa565a44ecdc7f0b. Three startup_profile_arg::tests selectors are source-nominated on 78535859 from crates/slrusted/src/startup_profile_arg.rs (ordinary std-only argument parsing). The prior 4599 raw runs do not establish native binary execution of these new selectors: current CI must verify unfiltered/ignored listings and physical exact cases. PB2 through 8d7a356e adds fixture-free report dispatch and an ignored local runtime room transform case. Exact 8512a60 additional native roster dispositions and ordinary per-case acceptance: see Core README and five-case evidence receipts.",
       "excluded_by_project_scope": [
         "central_listing::tests::passcode_cache_keeps_destination_and_cleans_failed_replace",
         "central_listing::tests::passcode_cache_replaces_complete_file_with_private_mode",
@@ -1841,7 +1848,8 @@
         "tests::sphere_contacts_stops_before_dynamic_bodies",
         "tests::sphere_overlap_normal_inside_a_scaled_box_reports_up",
         "tests::sphere_overlap_normal_reports_the_surface_normal",
-        "tests::spheres"
+        "tests::spheres",
+        "dynamics::tests::pickup_world_applies_extracted_contact_solver_settings"
       ],
       "requires_game_data": [],
       "requires_scoped_fixture": [
@@ -1849,7 +1857,7 @@
         "dynamics::tests::compares_sliding_and_grip_with_official_server"
       ],
       "helper_only": [],
-      "review": "Default-feature release harnesses on Windows and Linux, product commit 4599aed8: 130 declarations on each; 128 in-memory exact cases physically passed. Two separately scoped official-server measurements were not run; neither is ignored."
+      "review": "Default-feature release harnesses on Windows and Linux, product commit 4599aed8: 130 declarations on each; 128 in-memory exact cases physically passed. Two separately scoped official-server measurements were not run; neither is ignored. Exact 8512a60 additional native roster dispositions and ordinary per-case acceptance: see Core README and five-case evidence receipts."
     },
     {
       "package": "slforge-nextgen-runtime",
