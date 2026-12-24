@@ -28,6 +28,9 @@
    `mp create Workstation`: attachments can be changed there; with `isinteractable false` it stays dark.
    Owner, 9697215e (23 December 2026): workstations and lockers work. Not reported one by one: every
    locker type, the decoration, and both inside a schematic.
+11. Load a schematic with an `Interactable` that switches an animation: the block glides, players and
+   shots collide with it where it is seen, and pressing again brings it back. Walk into a `Trigger`
+   with a command, and press a button that needs a keycard with and without one.
 11. `mp create PlayerBlocker`, `mp modify roles add ClassD`: Class-D walks through without rubber-banding,
    other roles stop smoothly, and changing role while playing switches it. Shots and grenades pass, and
    stop with `bulletsallowed false` / `itemsallowed false`.

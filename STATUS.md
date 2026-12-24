@@ -232,6 +232,11 @@ extracted prefabs: closed blocks, open lets through, deleting removes it, permis
 scaling and the `NetIdWaypoint` numbering. `door_panels_register_once_and_never_duplicate_as_static`
 still fails, as before this change. Not yet seen in the original client.
 
+Actions, triggers and animations (24 December 2026): a protocol bot on the release server walked into a
+trigger that ran a broadcast and `give`, was refused a banned command, changed and removed blocks. A
+gate exported from Unity opened and closed by its button when driven through the editor's API. Unit
+tests were written and compiled but not run, at the owner's wish. Not yet seen in the original client.
+
 SCP-079 cameras, generators and Tesla gates (23 December 2026): three `a_map_*` tests in
 `tests/scp079.rs` place them in a generated facility. SCP-079 switches to a camera and falls back when
 it is removed; a generator checks permissions, keeps counting while moved and engages; a Tesla gate
