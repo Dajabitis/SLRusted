@@ -27,3 +27,5 @@ AppData/
 
 # Local release archives (tools/release/package.py).
 /dist/
+# Unified staging output (tools/build/slforge_build.py).
+/artifacts/
