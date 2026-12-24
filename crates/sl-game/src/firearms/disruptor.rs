@@ -552,7 +552,7 @@ impl State {
         tmpl: &Template,
         table: &AttachmentTable,
         serial: u16,
-        _item_type: i32,
+        item_type: i32,
         code: u32,
         ctx: &OwnerContext,
         single: bool,
@@ -561,6 +561,18 @@ impl State {
     ) {
         // `ServerProcessStartCmd`: not reloading, not firing, charges remain.
         if self.reload_required || self.firing != firing_state::NONE || self.magazine_ammo() == 0 {
+            return;
+        }
+        if !ctx.allows(
+            crate::session::plugin_decisions::listen::SHOOT,
+            serial,
+            item_type,
+            0,
+        ) {
+            out.push(Effect::Rpc {
+                to: To::All,
+                payload: vec![tmpl.action, msg::RPC_STOP_FIRING],
+            });
             return;
         }
         let last = self.magazine_ammo() == 1;

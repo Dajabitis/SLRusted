@@ -11,11 +11,15 @@ namespace LabApi.Events.Arguments.Interfaces
         Player? Player { get; }
     }
 
+    public interface ICancellableEvent
+    {
+        bool IsAllowed { get; set; }
+    }
+
     /// <summary>A player uses something that may need a keycard.</summary>
-    internal interface IAccessEvent : IPlayerEvent
+    internal interface IAccessEvent : IPlayerEvent, ICancellableEvent
     {
         bool CanOpen { get; }
-        bool IsAllowed { get; }
     }
 }
 
@@ -109,7 +113,7 @@ namespace LabApi.Events.Arguments.PlayerEvents
         public bool IsAllowed { get; set; } = true;
     }
 
-    public class PlayerEscapingEventArgs : EventArgs, IPlayerEvent
+    public class PlayerEscapingEventArgs : EventArgs, IPlayerEvent, ICancellableEvent
     {
         internal PlayerEscapingEventArgs(Player player, RoleTypeId oldRole, RoleTypeId newRole, Escape.EscapeScenarioType scenario)
         {
@@ -146,7 +150,7 @@ namespace LabApi.Events.Arguments.PlayerEvents
         public DamageHandlerBase DamageHandler { get; }
     }
 
-    public class PlayerDyingEventArgs : EventArgs, IPlayerEvent
+    public class PlayerDyingEventArgs : EventArgs, IPlayerEvent, ICancellableEvent
     {
         internal PlayerDyingEventArgs(Player? attacker, Player player, DamageHandlerBase handler) => (Attacker, Player, DamageHandler) = (attacker, player, handler);
         public Player Player { get; }
@@ -155,7 +159,7 @@ namespace LabApi.Events.Arguments.PlayerEvents
         public bool IsAllowed { get; set; } = true;
     }
 
-    public class PlayerHurtingEventArgs : EventArgs, IPlayerEvent
+    public class PlayerHurtingEventArgs : EventArgs, IPlayerEvent, ICancellableEvent
     {
         internal PlayerHurtingEventArgs(Player? attacker, Player player, DamageHandlerBase handler) => (Attacker, Player, DamageHandler) = (attacker, player, handler);
         public Player Player { get; }
@@ -164,7 +168,7 @@ namespace LabApi.Events.Arguments.PlayerEvents
         public bool IsAllowed { get; set; } = true;
     }
 
-    public class PlayerEffectUpdatingEventArgs : EventArgs, IPlayerEvent
+    public class PlayerEffectUpdatingEventArgs : EventArgs, IPlayerEvent, ICancellableEvent
     {
         internal PlayerEffectUpdatingEventArgs(Player player, StatusEffectBase effect, byte intensity, float duration)
         {
@@ -180,7 +184,7 @@ namespace LabApi.Events.Arguments.PlayerEvents
         public bool IsAllowed { get; set; } = true;
     }
 
-    public class PlayerFlippingCoinEventArgs : EventArgs, IPlayerEvent
+    public class PlayerFlippingCoinEventArgs : EventArgs, IPlayerEvent, ICancellableEvent
     {
         internal PlayerFlippingCoinEventArgs(Player player, CoinItem coin) => (Player, CoinItem) = (player, coin);
         public Player Player { get; }
@@ -189,7 +193,7 @@ namespace LabApi.Events.Arguments.PlayerEvents
         public bool IsAllowed { get; set; } = true;
     }
 
-    public class PlayerUsingItemEventArgs : EventArgs, IPlayerEvent
+    public class PlayerUsingItemEventArgs : EventArgs, IPlayerEvent, ICancellableEvent
     {
         internal PlayerUsingItemEventArgs(Player player, UsableItem item) => (Player, UsableItem) = (player, item);
         public Player Player { get; }
@@ -207,7 +211,7 @@ namespace LabApi.Events.Arguments.PlayerEvents
     }
 
     /// <summary>Not for armor, ammo and candies.</summary>
-    public class PlayerPickingUpItemEventArgs : EventArgs, IPlayerEvent
+    public class PlayerPickingUpItemEventArgs : EventArgs, IPlayerEvent, ICancellableEvent
     {
         internal PlayerPickingUpItemEventArgs(Player player, Pickup pickup) => (Player, Pickup) = (player, pickup);
         public Player Player { get; }
@@ -216,7 +220,7 @@ namespace LabApi.Events.Arguments.PlayerEvents
     }
 
     /// <summary>An item is null for empty hands.</summary>
-    public class PlayerChangingItemEventArgs : EventArgs, IPlayerEvent
+    public class PlayerChangingItemEventArgs : EventArgs, IPlayerEvent, ICancellableEvent
     {
         internal PlayerChangingItemEventArgs(Player player, Item? oldItem, Item? newItem) => (Player, OldItem, NewItem) = (player, oldItem, newItem);
         public Player Player { get; }
@@ -258,11 +262,8 @@ namespace LabApi.Events.Arguments.ServerEvents
         public RoundSummary.LeadingTeam LeadingTeam { get; }
     }
 
-    /// <summary>The server does not tell the wave or its players yet.</summary>
-    public class WaveRespawnedEventArgs : EventArgs { internal WaveRespawnedEventArgs() { } }
-
     /// <summary>A refused projectile is gone, while the game leaves it lying there.</summary>
-    public class ProjectileExplodingEventArgs : EventArgs, Interfaces.IPlayerEvent
+    public class ProjectileExplodingEventArgs : EventArgs, Interfaces.IPlayerEvent, Interfaces.ICancellableEvent
     {
         internal ProjectileExplodingEventArgs(Player? player, TimedGrenadeProjectile grenade) => (Player, TimedGrenade) = (player, grenade);
         public Player? Player { get; }
@@ -275,7 +276,7 @@ namespace LabApi.Events.Arguments.ServerEvents
 
 namespace LabApi.Events.Arguments.Scp096Events
 {
-    public class Scp096AddingTargetEventArgs : EventArgs, Interfaces.IPlayerEvent
+    public class Scp096AddingTargetEventArgs : EventArgs, Interfaces.IPlayerEvent, Interfaces.ICancellableEvent
     {
         internal Scp096AddingTargetEventArgs(Player player, Player target, bool wasLooking) => (Player, Target, WasLooking) = (player, target, wasLooking);
         public Player Player { get; }

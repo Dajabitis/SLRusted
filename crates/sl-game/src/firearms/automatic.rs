@@ -829,6 +829,16 @@ impl State {
                 }
                 return Ok(true);
             }
+            if !ctx.allows(
+                crate::session::plugin_decisions::listen::RELOAD,
+                serial,
+                item_type,
+                i32::from(!reload),
+            ) {
+                out.push(tmpl.reloader_rpc(RELOADER_REQUEST_REJECTED, To::Owner));
+                out.push(tmpl.reloader_rpc(RELOADER_STOP, To::All));
+                return Ok(true);
+            }
             out.push(tmpl.reloader_rpc(header, To::All));
             out.push(Effect::Log(format!(
                 "{} started ({}/{ammo_max}, reserve {})",
@@ -1125,6 +1135,14 @@ impl State {
             return;
         }
         if self.chambered > 0 || (tmpl.open_bolt && self.magazine_ammo() > 0) {
+            if !ctx.allows(
+                crate::session::plugin_decisions::listen::SHOOT,
+                serial,
+                item_type,
+                0,
+            ) {
+                return;
+            }
             let fired = if tmpl.open_bolt {
                 let n = self.magazine_ammo().min(tmpl.chamber_size);
                 self.set_magazine_ammo(self.magazine_ammo() - n);

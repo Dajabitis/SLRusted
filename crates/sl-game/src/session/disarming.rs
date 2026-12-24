@@ -1,3 +1,4 @@
+use super::plugin_decisions::{Subject, listen};
 use super::*;
 use crate::disarming::{Disarming, RELEASE_DISTANCE_SQUARED, REQUEST_DISTANCE_SQUARED};
 
@@ -45,6 +46,9 @@ impl Session {
                     .get(&conn)
                     .is_some_and(|r| crate::roles::is_human(r.role))
             {
+                if !self.may_cuff(conn, net_id, cuff, players) {
+                    return true;
+                }
                 self.disarming.release(target);
                 if target >= 0 {
                     self.pending_world_events.push(
@@ -62,6 +66,9 @@ impl Session {
             && inv.can_disarm(conn)
             && self.disarming.entries.len() < u8::MAX as usize
         {
+            if !self.may_cuff(conn, net_id, cuff, players) {
+                return true;
+            }
             self.disarming.entries.insert(target, conn);
             self.disarming.dirty = true;
             if target >= 0 {
@@ -77,6 +84,16 @@ impl Session {
         }
         self.sync_disarming(players, server, now);
         true
+    }
+
+    /// `PlayerEvents.Cuffing` and `PlayerEvents.Uncuffing`.
+    fn may_cuff(&self, conn: ConnectionId, target: u32, cuff: bool, players: &Players) -> bool {
+        let subject = Subject {
+            net_id: target,
+            detail: i32::from(cuff),
+            ..Subject::default()
+        };
+        self.plugin_allows(listen::CUFF, Some(conn), subject, [0.0; 3], players)
     }
 
     fn custody_allowed(&self, owner: ConnectionId, target: ConnectionId) -> bool {

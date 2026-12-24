@@ -45,21 +45,50 @@ pub mod listen {
     pub const SCP096_TARGET: i32 = 1 << 14;
     /// `ServerEvents.ProjectileExploding`.
     pub const EXPLODE: i32 = 1 << 15;
-    pub const ALL: i32 = (1 << 16) - 1;
+    /// `PlayerEvents.ChangingRole`, asked at once like all that follow.
+    pub const CHANGE_ROLE: i32 = 1 << 16;
+    /// `PlayerEvents.DroppingItem`.
+    pub const DROP_ITEM: i32 = 1 << 17;
+    /// `PlayerEvents.Cuffing` and `Uncuffing`.
+    pub const CUFF: i32 = 1 << 18;
+    /// `PlayerEvents.ShootingWeapon`.
+    pub const SHOOT: i32 = 1 << 19;
+    /// `PlayerEvents.ReloadingWeapon` and `UnloadingWeapon`.
+    pub const RELOAD: i32 = 1 << 20;
+    /// `PlayerEvents.ThrowingProjectile`.
+    pub const THROW: i32 = 1 << 21;
+    /// `PlayerEvents.InteractingScp330`.
+    pub const CANDY: i32 = 1 << 22;
+    /// `PlayerEvents.TriggeringTesla`.
+    pub const TESLA: i32 = 1 << 23;
+    /// `PlayerEvents.EnteringPocketDimension`.
+    pub const POCKET: i32 = 1 << 24;
+    /// `WarheadEvents.Starting`.
+    pub const WARHEAD_START: i32 = 1 << 25;
+    /// `WarheadEvents.Stopping`.
+    pub const WARHEAD_STOP: i32 = 1 << 26;
+    /// `ServerEvents.WaveRespawning`.
+    pub const WAVE: i32 = 1 << 27;
+    /// `ServerEvents.RoundEnding`.
+    pub const ROUND_END: i32 = 1 << 28;
+    pub const ALL: i32 = (1 << 29) - 1;
 }
 
 /// What a [`Question`] is about besides the player.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Subject {
-    /// The pickup, the projectile, or SCP-096's target.
+    /// The pickup, the projectile, the Tesla gate, or the player it is done to.
     pub net_id: u32,
     pub serial: u16,
-    /// `ItemType`, -1 for empty hands.
+    /// `ItemType`, -1 for empty hands. A plugin may change it when it is the new role or the
+    /// `RoundSummary.LeadingTeam`; for a wave it is the `Wave`.
     pub item: i32,
     /// The item held before.
     pub old_serial: u16,
     pub old_item: i32,
-    /// Charges a Jailbird has performed, or 1 for a target that looked at SCP-096.
+    /// Charges a Jailbird has performed, the candy, the size of a wave, or 1 for a target that
+    /// looked at SCP-096, cuffing, unloading, a strong throw and an automatic warhead. A plugin may
+    /// change the role's `RoleSpawnFlags` and whether an item is thrown (1) or dropped.
     pub detail: i32,
 }
 
@@ -71,6 +100,7 @@ pub struct Question {
     /// For hits and deaths. Only `damage` may be changed, and `health` is what the victim has.
     pub hit: Hit,
     pub player_net_id: u32,
+    /// For a role the reason of the change.
     pub effect: &'static str,
     /// 0 ends the effect.
     pub intensity: u8,
@@ -112,7 +142,7 @@ pub type Judge = Arc<dyn Fn(&mut Question) + Send + Sync>;
 
 /// Asks a plugin, if there is one that decides about the kind.
 #[derive(Clone, Default)]
-pub(crate) struct Asker {
+pub struct Asker {
     judge: Option<Judge>,
     kinds: i32,
 }
@@ -129,12 +159,35 @@ impl Asker {
         subject: Subject,
         position: [f32; 3],
     ) -> bool {
+        self.ask(kind, player, subject, position, "").is_some()
+    }
+
+    /// The subject as the plugin leaves it, or `None` when it refuses.
+    pub(crate) fn ask(
+        &self,
+        kind: i32,
+        player: u32,
+        subject: Subject,
+        position: [f32; 3],
+        reason: &'static str,
+    ) -> Option<Subject> {
         let Some(judge) = self.judge.as_ref().filter(|_| self.asks(kind)) else {
-            return true;
+            return Some(subject);
         };
-        let mut question = Question::about(kind, player, subject, position);
+        let mut question = Question {
+            effect: reason,
+            ..Question::about(kind, player, subject, position)
+        };
         judge(&mut question);
-        question.allowed
+        question.allowed.then_some(question.subject)
+    }
+}
+
+impl std::fmt::Debug for Asker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Asker")
+            .field("kinds", &self.kinds)
+            .finish_non_exhaustive()
     }
 }
 
@@ -247,6 +300,13 @@ pub(super) struct PluginDecisions {
 }
 
 impl PluginDecisions {
+    pub(super) fn asker(&self) -> Asker {
+        Asker {
+            judge: self.judge.clone(),
+            kinds: self.listening,
+        }
+    }
+
     fn hold(&mut self, mut held: Held) -> bool {
         if self.waiting.len() >= MAX_HELD {
             return false;
@@ -310,17 +370,37 @@ impl Session {
             .judge
             .clone()
             .filter(|_| mask & listen::EFFECTS != 0);
+        self.hand_out_asker();
+    }
+
+    /// For those who ask without the session. A new round may replace them.
+    fn hand_out_asker(&mut self) {
         let asker = self.plugin_asker();
+        if let Some(warhead) = &mut self.warhead {
+            warhead.asker.0 = asker.clone();
+        }
         if let Some(inventories) = &mut self.inventories {
             inventories.asker = asker;
         }
     }
 
     pub(super) fn plugin_asker(&self) -> Asker {
-        Asker {
-            judge: self.plugin_decisions.judge.clone(),
-            kinds: self.plugin_decisions.listening,
-        }
+        self.plugin_decisions.asker()
+    }
+
+    /// Asks about something a player does, where nothing but a refusal matters.
+    pub(super) fn plugin_allows(
+        &self,
+        kind: i32,
+        conn: Option<ConnectionId>,
+        subject: Subject,
+        position: [f32; 3],
+        players: &Players,
+    ) -> bool {
+        let player = conn
+            .and_then(|conn| players.get(conn))
+            .map_or(0, |player| player.net_id);
+        self.plugin_asker().allows(kind, player, subject, position)
     }
 
     /// Who answers questions. Which ones are asked is up to [`Self::plugin_listen`].
@@ -484,6 +564,7 @@ impl Session {
         if self.plugin_decisions.listening != 0 {
             self.plugin_decisions.seed = seed;
             self.plugin_decisions.flags.extend(flags);
+            self.hand_out_asker();
         }
     }
 
@@ -811,6 +892,32 @@ mod tests {
         new_role: -1,
         scenario: 0,
     };
+
+    fn asker(kinds: i32, judge: impl Fn(&mut Question) + Send + Sync + 'static) -> Asker {
+        Asker {
+            judge: Some(Arc::new(judge)),
+            kinds,
+        }
+    }
+
+    #[test]
+    fn a_plugin_changes_or_refuses_what_it_is_asked_about() {
+        let subject = Subject {
+            item: 1,
+            ..Subject::default()
+        };
+        let ask = |asker: &Asker, kind| {
+            asker
+                .ask(kind, 1, subject, [0.0; 3], "")
+                .map(|answer| answer.item)
+        };
+        let changes = asker(listen::CHANGE_ROLE, |question| question.subject.item = 8);
+        assert_eq!(ask(&changes, listen::CHANGE_ROLE), Some(8));
+        // Nobody listens for this one.
+        assert_eq!(ask(&changes, listen::DROP_ITEM), Some(1));
+        let refuses = asker(listen::CHANGE_ROLE, |question| question.allowed = false);
+        assert_eq!(ask(&refuses, listen::CHANGE_ROLE), None);
+    }
 
     #[test]
     fn a_refused_interaction_is_dropped_and_an_unanswered_one_goes_on() {

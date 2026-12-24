@@ -94,6 +94,7 @@ impl Session {
             );
         }
         if let Some(warhead) = &mut self.warhead {
+            warhead.asker.1 = self.scp079_net_ids.get(&conn).copied().unwrap_or(0);
             match action {
                 PanelAction::Start => {
                     if warhead.start(&self.schema, world, now, false) {
@@ -117,6 +118,7 @@ impl Session {
                 | PanelAction::Unlocked { .. }
                 | PanelAction::None => {}
             }
+            warhead.asker.1 = 0;
         }
     }
 

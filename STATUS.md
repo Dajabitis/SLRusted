@@ -261,7 +261,14 @@ client does. They got its screen of 14 cards, then the Jailbird's charges, the d
 countdowns of SCP-1576, SCP-268 and a thrown SCP-2176, and its hint. A listening plugin saw items picked
 up and changed (one change refused), a target of SCP-096, a refused flash grenade and a wave. How the
 cards look, and the cards for SCP-096, warnings, hits and kills, were not checked. Unit tests cover the
-screens and the hint message; they compile but were not run. None covers the new questions.
+screens and the hint message; they compile but were not run.
+
+The 51 events added after that were tried on an offline server with a listening plugin, two protocol
+bots and a dummy. Seen, each first refused and then allowed where that is possible: role changes (also
+changed by the plugin), shots, reloads, throws, drops, cuffing, Tesla gates, the pocket dimension by its
+effect, the warhead's start and stop, waves, and the end of the round with another winner. Not reached:
+candies, SCP-914, SCP-049, doors, elevators, lockers, generators, the radio, unloading and spectating.
+Two unit tests for the questions compile but were not run.
 
 ## Built-in map editor · 22 December 2026
 

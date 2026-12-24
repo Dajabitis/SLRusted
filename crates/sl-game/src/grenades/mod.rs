@@ -30,6 +30,15 @@ use crate::pickups::{
 };
 use crate::waypoints::{RelativePosition, Waypoints};
 
+/// `ThrowableItemCancellationMessage`: the client takes the item back in hand.
+const CANCELLATION: &str = "InventorySystem.Items.ThrowableProjectiles.ThrowableNetworkHandler+ThrowableItemCancellationMessage";
+
+pub(crate) fn cancellation(serial: u16) -> Vec<u8> {
+    let mut w = mirror_proto::NetworkWriter::new();
+    w.write_u16(serial);
+    mirror_proto::pack(mirror_proto::message_id(CANCELLATION), w.as_bytes())
+}
+
 pub const REQUEST: &str = "InventorySystem.Items.ThrowableProjectiles.ThrowableNetworkHandler+ThrowableItemRequestMessage";
 pub const AUDIO: &str =
     "InventorySystem.Items.ThrowableProjectiles.ThrowableNetworkHandler+ThrowableItemAudioMessage";

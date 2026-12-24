@@ -29,6 +29,9 @@ internal static class ServerTurn
             Waiting.Enqueue(action);
     }
 
+    /// <summary>With the next frame, after what the server is doing now.</summary>
+    public static void Later(Action action) => Waiting.Enqueue(action);
+
     /// <summary>As <see cref="Do"/>, without asking plugins about it.</summary>
     public static void DoSettled(Action action) => Do(() =>
     {

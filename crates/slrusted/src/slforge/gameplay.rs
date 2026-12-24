@@ -1715,6 +1715,8 @@ fn hit_amounts(hit: &Hit) -> [f32; HIT_AMOUNTS] {
 type JudgeFn = unsafe extern "C" fn(*mut i32, *mut f32, *const u8, i32) -> i32;
 
 const SUBJECT_VALUES: usize = 6;
+const SUBJECT_ITEM: usize = 3 + HIT_VALUES + 2;
+const SUBJECT_DETAIL: usize = 3 + HIT_VALUES + 5;
 const QUESTION_VALUES: usize = 3 + HIT_VALUES + SUBJECT_VALUES;
 const QUESTION_AMOUNTS: usize = 1 + HIT_AMOUNTS;
 
@@ -1754,6 +1756,8 @@ unsafe extern "C" fn set_judge(ctx: *mut (), judge: *mut ()) -> i32 {
                 effect.len() as i32,
             ) != 0;
             question.intensity = u8::try_from(values[2]).unwrap_or(question.intensity);
+            question.subject.item = values[SUBJECT_ITEM];
+            question.subject.detail = values[SUBJECT_DETAIL];
             question.duration = amounts[0];
             question.hit.damage = amounts[1];
         })));

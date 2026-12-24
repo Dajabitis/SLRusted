@@ -10,6 +10,7 @@ use sl_proto::{ObjectTemplate, Schema};
 
 use crate::decontamination::subtitle;
 use crate::objects::set_sync_var;
+use crate::session::plugin_decisions::{Asker, Subject, listen};
 
 pub const COMPONENT: &str = "AlphaWarheadController";
 pub const INTERNAL_PANEL: &str = "AlphaWarheadNukesitePanel";
@@ -436,6 +437,8 @@ pub struct Warhead {
     automatic_available: bool,
     kills: i32,
     events: Vec<Event>,
+    /// Asked before a start or a stop, and the net id of who does it, 0 for the server.
+    pub(crate) asker: (Asker, u32),
 }
 
 impl Warhead {
@@ -491,6 +494,7 @@ impl Warhead {
             locked: false,
             kills: 0,
             events: Vec::new(),
+            asker: Default::default(),
         })
     }
 
@@ -595,6 +599,24 @@ impl Warhead {
         self.sync(schema, world);
     }
 
+    fn can_start(&self, now: f64) -> bool {
+        !self.in_progress()
+            && self.cooldown_end <= now
+            && !self.locked
+            && now.is_finite()
+            && now > 0.0
+    }
+
+    /// `WarheadEvents.Starting` and `WarheadEvents.Stopping`.
+    fn may(&self, kind: i32, automatic: bool) -> bool {
+        let (asker, player) = &self.asker;
+        let subject = Subject {
+            detail: i32::from(automatic),
+            ..Subject::default()
+        };
+        asker.allows(kind, *player, subject, [0.0; 3])
+    }
+
     fn start_with(
         &mut self,
         schema: &Schema,
@@ -603,12 +625,12 @@ impl Warhead {
         automatic: bool,
         suppress_subtitles: bool,
     ) -> bool {
-        if self.in_progress()
-            || self.cooldown_end > now
-            || self.locked
-            || !now.is_finite()
-            || now <= 0.0
-        {
+        if !self.can_start(now) {
+            return false;
+        }
+        if !self.may(listen::WARHEAD_START, automatic) {
+            // It would ask again on every tick.
+            self.automatic_available &= !automatic;
             return false;
         }
         self.started = now;
@@ -663,6 +685,9 @@ impl Warhead {
     /// `CancelDetonation`: round the remaining time up to the closest resume scenario.
     pub fn cancel(&mut self, schema: &Schema, world: &mut World, now: f64) -> bool {
         if !self.in_progress() || self.remaining(now) <= INEVITABLE_TIME || self.locked {
+            return false;
+        }
+        if !self.may(listen::WARHEAD_STOP, false) {
             return false;
         }
         let remaining = self.remaining(now).min(f64::from(self.scenario().time)) as i32;

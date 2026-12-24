@@ -86,6 +86,7 @@ impl Session {
                 || self.scp106.get(&conn).is_some_and(|s| s.stalk_active)
                 || self.scp953_grappled(conn)
                 || self.rappelling(conn),
+            asker: self.plugin_asker(),
         }
     }
 

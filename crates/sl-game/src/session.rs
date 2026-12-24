@@ -3714,6 +3714,27 @@ impl Session {
             self.map_editor.next_object(serial, true);
             return true;
         }
+        let asker = self.plugin_asker();
+        let try_throw = if asker.asks(plugin_decisions::listen::DROP_ITEM) {
+            let item = self
+                .inventories
+                .as_ref()
+                .and_then(|inv| inv.item_by_serial(conn, serial));
+            let subject = plugin_decisions::Subject {
+                serial,
+                item: item.unwrap_or(crate::inventory::item::NONE),
+                detail: i32::from(try_throw),
+                ..Default::default()
+            };
+            let net_id = players.get(conn).map_or(0, |player| player.net_id);
+            let kind = plugin_decisions::listen::DROP_ITEM;
+            let Some(subject) = asker.ask(kind, net_id, subject, role.position, "") else {
+                return true;
+            };
+            subject.detail != 0
+        } else {
+            try_throw
+        };
         if self.start_visor_drop(conn, serial, players, world, server, now) {
             return true;
         }
@@ -6950,6 +6971,22 @@ impl Session {
         ranked.truncate(self.waves.capacity(wave, self.order.len()));
         ranked.shuffle(&mut rng);
         let count = ranked.len();
+        let subject = plugin_decisions::Subject {
+            item: wave as i32,
+            detail: count as i32,
+            ..Default::default()
+        };
+        let kind = plugin_decisions::listen::WAVE;
+        if count > 0 && !self.plugin_allows(kind, None, subject, [0.0; 3], players) {
+            // `WaveManager.Spawn`: the wave has had its turn, although nobody came.
+            if wave == Wave::Ntf {
+                self.ntf_return_at = None;
+            }
+            let spectators = self.spectators_among(ready_clients);
+            self.waves
+                .complete_spawn_with_spectators(wave, 0, spectators);
+            return 0;
+        }
         if count > 0
             && wave.primary() == Wave::Ntf
             && let Some(packet) = self.unit_names.add(&mut rng)
@@ -7031,13 +7068,17 @@ impl Session {
                     spawned: count as i32,
                 });
         }
-        let remaining = ready_clients
-            .iter()
-            .filter(|(c, _)| self.roles.get(c).is_some_and(|r| r.role == role::SPECTATOR))
-            .count();
+        let remaining = self.spectators_among(ready_clients);
         self.waves
             .complete_spawn_with_spectators(wave, count, remaining);
         count
+    }
+
+    fn spectators_among(&self, clients: &[(ConnectionId, String)]) -> usize {
+        clients
+            .iter()
+            .filter(|(c, _)| self.roles.get(c).is_some_and(|r| r.role == role::SPECTATOR))
+            .count()
     }
 
     /// `WaveManager.Spawn`: immediate spawn without animation, token or enable checks.
@@ -7143,15 +7184,25 @@ impl Session {
                     );
                 }
             }
+            let asker = self.plugin_decisions.asker();
             let connections = self.order.len() - 1; // the host is not a player
             if self.started_at.is_some()
                 && let Some(round_clock_started_at) = self.round_clock_started_at
                 && (self.config.end_round_on_one_player || connections >= 2)
-                && let Some(winner) = summary.end.try_finish(
+                && let Some(winner) = summary.end.try_finish_with(
                     finish,
                     round_clock_started_at,
                     self.config.auto_round_restart_time,
                     now,
+                    |winner| {
+                        let subject = plugin_decisions::Subject {
+                            item: winner as i32,
+                            ..Default::default()
+                        };
+                        let kind = plugin_decisions::listen::ROUND_END;
+                        let answer = asker.ask(kind, 0, subject, [0.0; 3], "")?;
+                        Some(round_end::Winner::from_team(answer.item).unwrap_or(winner))
+                    },
                 )
             {
                 self.lifecycle
@@ -7589,7 +7640,7 @@ impl Session {
             inv.expire_single_use_keycards(simulation_dt as f32, players, world, server, now);
             inv.expire_tape_uses(simulation_dt as f32, players, world, server, now);
             inv.update_with_contexts(now, self.voice.radio_speakers(now), |c| {
-                contexts.get(&c).copied().unwrap_or_default()
+                contexts.get(&c).cloned().unwrap_or_default()
             });
         }
         self.update_cola(players, world, server, now, simulation_now);
@@ -8152,6 +8203,41 @@ impl Session {
         let (r, spawn_flags) = {
             let mut r = r;
             let mut spawn_flags = spawn_flags;
+            let asker = self.plugin_asker();
+            if asker.asks(plugin_decisions::listen::CHANGE_ROLE) {
+                let subject = plugin_decisions::Subject {
+                    item: i32::from(r),
+                    old_item: i32::from(previous_role),
+                    detail: i32::from(spawn_flags),
+                    ..Default::default()
+                };
+                let answer = asker.ask(
+                    plugin_decisions::listen::CHANGE_ROLE,
+                    players.get(conn).map_or(0, |player| player.net_id),
+                    subject,
+                    previous.position,
+                    reason,
+                );
+                // As below, a death is only told.
+                if source != "damage" {
+                    let Some((role, flags)) = answer.and_then(|answer| {
+                        let role = i8::try_from(answer.item).ok()?;
+                        Some((role, u8::try_from(answer.detail).ok()?))
+                    }) else {
+                        return false;
+                    };
+                    let is_changed = role != r;
+                    if is_changed
+                        && (!crate::roles::is_supported(role)
+                            || (role == crate::roles::role::SCP_953 && !self.scp953_available())
+                            || (role == crate::roles::role::DRIVABLE_CHAOS_CAR
+                                && !self.chaoscar_available()))
+                    {
+                        return false;
+                    }
+                    (r, spawn_flags) = (role, flags);
+                }
+            }
             if source != "damage"
                 && server
                     .plugin_events()

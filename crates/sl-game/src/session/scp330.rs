@@ -139,21 +139,29 @@ impl Session {
         }
         let punish = uses.is_some_and(|(count, _)| count >= SAFE_TAKES)
             && !self.has_admin_flag(conn, super::admin::admin_flag::GOD_MODE);
+        let candy = Candy::random_for(
+            &mut rand::thread_rng(),
+            self.config.active_holiday == crate::seasonal::holiday::HALLOWEEN,
+        );
+        let can_take = self
+            .inventories
+            .as_ref()
+            .is_some_and(|inventory| inventory.candy_room(conn) > 0);
+        let subject = super::plugin_decisions::Subject {
+            net_id,
+            serial: u16::from(uses.map_or(0, |(count, _)| count)),
+            detail: candy as i32,
+            ..Default::default()
+        };
+        let kind = super::plugin_decisions::listen::CANDY;
+        if !can_take || !self.plugin_allows(kind, Some(conn), subject, role.position, players) {
+            return;
+        }
         let Some(inventory) = self.inventories.as_mut() else {
             return;
         };
         if inventory
-            .grant_candy(
-                conn,
-                Candy::random_for(
-                    &mut rand::thread_rng(),
-                    self.config.active_holiday == crate::seasonal::holiday::HALLOWEEN,
-                ),
-                players,
-                world,
-                server,
-                now,
-            )
+            .grant_candy(conn, candy, players, world, server, now)
             .is_none()
         {
             return;

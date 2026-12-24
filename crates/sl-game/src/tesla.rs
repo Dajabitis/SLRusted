@@ -282,6 +282,16 @@ impl TeslaGates {
 
     /// `TeslaGateController.FixedUpdate`; `players` must be in `ReferenceHub.AllHubs` order.
     pub fn update(&mut self, players: &[Player], fixed_delta: f32) -> Vec<Event> {
+        self.update_with(players, fixed_delta, |_, _, _| true)
+    }
+
+    /// `may_trigger` is asked with the gate, its position and the player.
+    pub fn update_with(
+        &mut self,
+        players: &[Player],
+        fixed_delta: f32,
+        may_trigger: impl Fn(u32, [f32; 3], ConnectionId) -> bool,
+    ) -> Vec<Event> {
         if !fixed_delta.is_finite() || fixed_delta < 0.0 {
             return Vec::new();
         }
@@ -298,6 +308,7 @@ impl TeslaGates {
                         p.alive
                             && can_shock(gate, p)
                             && distance(gate.position, p.position) < gate.config.trigger_radius
+                            && may_trigger(*id, gate.position, p.connection)
                     })
                 })
                 .flatten();

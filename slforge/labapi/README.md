@@ -36,8 +36,13 @@ it reaches one of these.
 - Events of players: joined, left, changed role, spawned, hurting, hurt, dying, death, updating an effect, using
   and used an item, picking up, changing and changed item, flipping a coin, escaping, escaped, using a door, a locker, a generator's lock or
   the warhead button.
-- Events of the server: waiting for players, round started, ended and restarted, wave respawned, a
-  projectile exploding, warhead detonated. SCP-096 adding a target.
+- Also of players: changing role, cuffing, dropping and picking up items, throwing, shooting, reloading,
+  the radio, candies, the pocket dimension, Tesla gates, doors, elevators, lockers, generators, the
+  warhead's lever, spectating, and coming into another room or zone.
+- Events of the server: waiting for players, round started, ending, ended and restarted, waves, a
+  projectile exploding, decontamination, generators, and the warhead. SCP-096 adding a target, SCP-049
+  reviving, SCP-914 starting and its knob. `LabApi/Events/LabEvent.cs` has the whole list.
+- `CustomEventsHandler` and `CustomHandlersManager`. The console names overridden events that are missing.
 - MEC coroutines. DisplayKit screens with boxes, texts and all styles. What is added to a screen after
   a player got it is not shown to them, as in the game.
 
@@ -46,8 +51,8 @@ item and flipping a coin, and decide about escapes. The server holds such an act
 frame; without an answer it goes on after 0.25 s. Only keycard permissions are granted that way, a
 locked door stays locked.
 
-`Hurting`, `Dying`, `UpdatingEffect`, `PickingUpItem`, `ChangingItem`, `ProjectileExploding` and SCP-096's
-`AddingTarget` are asked in the middle of what happens, so a plugin can change
+The other events that a plugin can refuse, such as `Hurting`, `ChangingRole`, `ShootingWeapon` or
+`WaveRespawning`, are asked in the middle of what happens, so a plugin can change
 the damage or the effect and stop a death. The server cannot be used at that moment: `Player` shows
 what was known last (health is exact), and what the plugin does to players happens on the next frame.
 Anything outside `Player` and the damage handler fails there. As in the game, a player whose death is
@@ -55,7 +60,12 @@ stopped has no health left until the plugin gives them some.
 
 `PickingUpItem` is not asked for armor, ammo and candies. A projectile whose explosion is refused goes
 away, while the game leaves it lying there. A Jailbird's charges are only known in `PickingUpItem` and
-`ChangingItem`. `WaveRespawned` does not say which wave it was or who came.
+`ChangingItem`.
+
+A role change after a death can be neither refused nor changed. `WaveRespawning` does not tell the
+players. A refused wave is spent, as in the game. `Tesla` only has a position and `Elevator` nothing.
+`InteractedDoor` and `InteractedLocker` only come when something moved. `RoomChanged` and `ZoneChanged`
+are looked for ten times a second.
 
 Every other event comes after the fact.
 

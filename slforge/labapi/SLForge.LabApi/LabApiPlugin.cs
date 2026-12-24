@@ -2,6 +2,7 @@ extern alias sdk;
 using CustomPlayerEffects;
 using DisplayKit.Elements;
 using LabApi.Events.Arguments.PlayerEvents;
+using LabApi.Events.Arguments.ServerEvents;
 using LabApi.Events.Handlers;
 using LabApi.Features.Console;
 using LabApi.Features.Wrappers;
@@ -28,6 +29,9 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
     private readonly Dictionary<uint, RoleTypeId> _escapedFrom = [];
     private const string EscapeReason = "scenario";
     private readonly HashSet<uint> _dummies = [];
+    /// <summary>Who came with the wave that the server is spawning.</summary>
+    private readonly List<Player> _respawned = [];
+    private readonly SeenRooms _seenRooms = new();
     private readonly PlayerActions _actions = new();
     private readonly SeenRoles _seenRoles = new();
     private PluginLoader? _loader;
@@ -68,6 +72,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             _actions.Update();
             Timing.Update();
             _seenRoles.Update();
+            _seenRooms.Update();
             DisplayCanvas.Flush(error => Logger.Write("LabAPI", "ERROR", $"A plugin failed when a screen was ready: {error}"));
         });
     }
@@ -84,10 +89,8 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             DisplayCanvas.DestroyAll();
         }
         catch (Exception e) { Logger.Write("LabAPI", "WARN", $"The server could not be told that the plugins are gone: {e.Message}"); }
-        PlayerEvents.Clear();
-        ServerEvents.Clear();
-        WarheadEvents.Clear();
-        Scp096Events.Clear();
+        AllEvents.Clear();
+        _respawned.Clear();
         Room.ForgetAll();
         Player.RoleSet = null;
         Player.ForgetAll();
@@ -123,7 +126,13 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
                     PlayerActions.ItemOf(player, (int)change.PreviousType, (ushort)change.PreviousSerial),
                     PlayerActions.ItemOf(player, (int)change.ItemType, (ushort)change.Serial)));
         }));
-        Events.Server.WaveSpawned(_ => TryPostToOwner(() => ServerEvents.WaveRespawned.Invoke(new())));
+        Events.Server.WaveSpawned(wave => TryPostToOwner(() =>
+        {
+            Player[] players = [.. _respawned.Where(player => !player.IsDestroyed)];
+            _respawned.Clear();
+            ServerEvents.WaveRespawned.Invoke(new WaveRespawnedEventArgs(RespawnWave.Of((int)wave.Wave), players));
+        }));
+        new MoreEvents(Events, action => TryPostToOwner(action)).Subscribe();
         Events.Player.Escaped(escaped => TryPostToOwner(() =>
             Escaped(escaped.NetId, (RoleTypeId)escaped.NewRole, (Escape.EscapeScenarioType)escaped.Scenario)));
         Events.Player.JoinedSnapshot(joined => TryPostToOwner(() =>
@@ -143,6 +152,8 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
                 return;
             Player known = Player.Of(player);
             known.Remember();
+            if (ReasonOf(change.ChangeReason) is RoleChangeReason.Respawn or RoleChangeReason.RespawnMiniwave)
+                _respawned.Add(known);
             RoleChanged(new PlayerChangedRoleEventArgs(
                 known, (RoleTypeId)change.PreviousRole, role, ReasonOf(change.ChangeReason), (RoleSpawnFlags)change.SpawnFlags));
             if (change.ChangeReason == EscapeReason)
@@ -194,7 +205,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
     }
 
     /// <summary>The server names its reasons itself, and only some of them.</summary>
-    private static RoleChangeReason ReasonOf(string reason) => reason switch
+    internal static RoleChangeReason ReasonOf(string reason) => reason switch
     {
         "role_assigner" => RoleChangeReason.RoundStart,
         "late_join_class_d" or "late_join_spectator" or "late_join_duplicate_dummy" => RoleChangeReason.LateJoin,

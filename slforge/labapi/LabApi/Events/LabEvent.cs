@@ -45,7 +45,14 @@ namespace LabApi.Events
         }
     }
 
-    public class LabEvent
+    internal interface IHandlers
+    {
+        void Clear();
+        void Add(Delegate handler);
+        void Remove(Delegate handler);
+    }
+
+    public class LabEvent : IHandlers
     {
         private readonly HandlerList<LabEventHandler> _handlers = new();
 
@@ -61,11 +68,13 @@ namespace LabApi.Events
             return labEvent;
         }
 
-        internal void Clear() => _handlers.Clear();
+        void IHandlers.Clear() => _handlers.Clear();
+        void IHandlers.Add(Delegate handler) => _handlers.Add((LabEventHandler)handler);
+        void IHandlers.Remove(Delegate handler) => _handlers.Remove((LabEventHandler)handler);
         internal void Invoke() => _handlers.Invoke(handler => handler());
     }
 
-    public class LabEvent<TEventArgs> where TEventArgs : EventArgs
+    public class LabEvent<TEventArgs> : IHandlers where TEventArgs : EventArgs
     {
         private readonly HandlerList<LabEventHandler<TEventArgs>> _handlers = new();
 
@@ -82,7 +91,9 @@ namespace LabApi.Events
         }
 
         internal bool IsUsed => !_handlers.IsEmpty;
-        internal void Clear() => _handlers.Clear();
+        void IHandlers.Clear() => _handlers.Clear();
+        void IHandlers.Add(Delegate handler) => _handlers.Add((LabEventHandler<TEventArgs>)handler);
+        void IHandlers.Remove(Delegate handler) => _handlers.Remove((LabEventHandler<TEventArgs>)handler);
         internal void Invoke(TEventArgs args) => _handlers.Invoke(handler => handler(args));
     }
 }
@@ -99,7 +110,9 @@ namespace LabApi.Events.Attributes
 namespace LabApi.Events.Handlers
 {
     using Arguments.PlayerEvents;
+    using Arguments.Scp049Events;
     using Arguments.Scp096Events;
+    using Arguments.Scp914Events;
     using Arguments.ServerEvents;
     using Arguments.WarheadEvents;
 
@@ -127,31 +140,45 @@ namespace LabApi.Events.Handlers
         public static LabEvent<PlayerUsedItemEventArgs> UsedItem = new();
         public static LabEvent<PlayerDyingEventArgs> Dying = new();
         public static LabEvent<PlayerDeathEventArgs> Death = new();
-
-        internal static void Clear()
-        {
-            Joined.Clear();
-            Left.Clear();
-            ChangedRole.Clear();
-            Spawned.Clear();
-            InteractingDoor.Clear();
-            InteractingLocker.Clear();
-            UnlockingGenerator.Clear();
-            UnlockingWarheadButton.Clear();
-            Escaping.Clear();
-            Escaped.Clear();
-            Hurting.Clear();
-            Hurt.Clear();
-            UpdatingEffect.Clear();
-            FlippingCoin.Clear();
-            PickingUpItem.Clear();
-            ChangingItem.Clear();
-            ChangedItem.Clear();
-            UsingItem.Clear();
-            UsedItem.Clear();
-            Dying.Clear();
-            Death.Clear();
-        }
+        public static LabEvent<PlayerChangingRoleEventArgs> ChangingRole = new();
+        public static LabEvent<PlayerEffectUpdatedEventArgs> UpdatedEffect = new();
+        public static LabEvent<PlayerCuffingEventArgs> Cuffing = new();
+        public static LabEvent<PlayerCuffedEventArgs> Cuffed = new();
+        public static LabEvent<PlayerUncuffingEventArgs> Uncuffing = new();
+        public static LabEvent<PlayerUncuffedEventArgs> Uncuffed = new();
+        public static LabEvent<PlayerDroppingItemEventArgs> DroppingItem = new();
+        public static LabEvent<PlayerDroppedItemEventArgs> DroppedItem = new();
+        public static LabEvent<PlayerPickedUpItemEventArgs> PickedUpItem = new();
+        public static LabEvent<PlayerThrowingProjectileEventArgs> ThrowingProjectile = new();
+        public static LabEvent<PlayerThrewProjectileEventArgs> ThrewProjectile = new();
+        public static LabEvent<PlayerShootingWeaponEventArgs> ShootingWeapon = new();
+        public static LabEvent<PlayerShotWeaponEventArgs> ShotWeapon = new();
+        public static LabEvent<PlayerDryFiredWeaponEventArgs> DryFiredWeapon = new();
+        public static LabEvent<PlayerReloadingWeaponEventArgs> ReloadingWeapon = new();
+        public static LabEvent<PlayerReloadedWeaponEventArgs> ReloadedWeapon = new();
+        public static LabEvent<PlayerUnloadingWeaponEventArgs> UnloadingWeapon = new();
+        public static LabEvent<PlayerUnloadedWeaponEventArgs> UnloadedWeapon = new();
+        public static LabEvent<PlayerCancelledUsingItemEventArgs> CancelledUsingItem = new();
+        public static LabEvent<PlayerToggledRadioEventArgs> ToggledRadio = new();
+        public static LabEvent<PlayerEnteringPocketDimensionEventArgs> EnteringPocketDimension = new();
+        public static LabEvent<PlayerEnteredPocketDimensionEventArgs> EnteredPocketDimension = new();
+        public static LabEvent<PlayerLeftPocketDimensionEventArgs> LeftPocketDimension = new();
+        public static LabEvent<PlayerTriggeringTeslaEventArgs> TriggeringTesla = new();
+        public static LabEvent<PlayerTriggeredTeslaEventArgs> TriggeredTesla = new();
+        public static LabEvent<PlayerInteractingScp330EventArgs> InteractingScp330 = new();
+        public static LabEvent<PlayerInteractedDoorEventArgs> InteractedDoor = new();
+        public static LabEvent<PlayerInteractedElevatorEventArgs> InteractedElevator = new();
+        public static LabEvent<PlayerInteractedLockerEventArgs> InteractedLocker = new();
+        public static LabEvent<PlayerOpenedGeneratorEventArgs> OpenedGenerator = new();
+        public static LabEvent<PlayerClosedGeneratorEventArgs> ClosedGenerator = new();
+        public static LabEvent<PlayerActivatedGeneratorEventArgs> ActivatedGenerator = new();
+        public static LabEvent<PlayerDeactivatedGeneratorEventArgs> DeactivatedGenerator = new();
+        public static LabEvent<PlayerUnlockedGeneratorEventArgs> UnlockedGenerator = new();
+        public static LabEvent<PlayerUnlockedWarheadButtonEventArgs> UnlockedWarheadButton = new();
+        public static LabEvent<PlayerInteractedWarheadLeverEventArgs> InteractedWarheadLever = new();
+        public static LabEvent<PlayerChangedSpectatorEventArgs> ChangedSpectator = new();
+        public static LabEvent<PlayerRoomChangedEventArgs> RoomChanged = new();
+        public static LabEvent<PlayerZoneChangedEventArgs> ZoneChanged = new();
     }
 
     public static class ServerEvents
@@ -162,29 +189,50 @@ namespace LabApi.Events.Handlers
         public static LabEvent<RoundEndedEventArgs> RoundEnded = new();
         public static LabEvent<WaveRespawnedEventArgs> WaveRespawned = new();
         public static LabEvent<ProjectileExplodingEventArgs> ProjectileExploding = new();
-
-        internal static void Clear()
-        {
-            WaitingForPlayers.Clear();
-            RoundStarted.Clear();
-            RoundRestarted.Clear();
-            RoundEnded.Clear();
-            WaveRespawned.Clear();
-            ProjectileExploding.Clear();
-        }
+        public static LabEvent<RoundEndingEventArgs> RoundEnding = new();
+        public static LabEvent<WaveRespawningEventArgs> WaveRespawning = new();
+        public static LabEvent<ProjectileExplodedEventArgs> ProjectileExploded = new();
+        public static LabEvent<LczDecontaminationAnnouncedEventArgs> LczDecontaminationAnnounced = new();
+        public static LabEvent<GeneratorActivatedEventArgs> GeneratorActivated = new();
     }
 
     public static class Scp096Events
     {
         public static LabEvent<Scp096AddingTargetEventArgs> AddingTarget = new();
+    }
 
-        internal static void Clear() => AddingTarget.Clear();
+    public static class Scp914Events
+    {
+        public static LabEvent<Scp914ActivatedEventArgs> Activated = new();
+        public static LabEvent<Scp914KnobChangedEventArgs> KnobChanged = new();
+    }
+
+    public static class Scp049Events
+    {
+        public static LabEvent<Scp049ResurrectedBodyEventArgs> ResurrectedBody = new();
     }
 
     public static class WarheadEvents
     {
         public static LabEvent<WarheadDetonatedEventArgs> Detonated = new();
+        public static LabEvent<WarheadStartingEventArgs> Starting = new();
+        public static LabEvent<WarheadStartedEventArgs> Started = new();
+        public static LabEvent<WarheadStoppingEventArgs> Stopping = new();
+        public static LabEvent<WarheadStoppedEventArgs> Stopped = new();
+    }
 
-        internal static void Clear() => Detonated.Clear();
+    internal static class AllEvents
+    {
+        public static readonly Type[] Groups =
+        [
+            typeof(PlayerEvents), typeof(ServerEvents), typeof(WarheadEvents), typeof(Scp049Events), typeof(Scp096Events), typeof(Scp914Events),
+        ];
+
+        /// <summary>Forgets every handler.</summary>
+        public static void Clear()
+        {
+            foreach (FieldInfo field in Groups.SelectMany(group => group.GetFields(BindingFlags.Public | BindingFlags.Static)))
+                ((IHandlers)field.GetValue(null)!).Clear();
+        }
     }
 }

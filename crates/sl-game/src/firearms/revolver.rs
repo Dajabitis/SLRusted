@@ -708,6 +708,13 @@ impl State {
                 } else {
                     self.chambers.iter().any(|c| *c != Chamber::Empty)
                 };
+            let allowed = allowed
+                && ctx.allows(
+                    crate::session::plugin_decisions::listen::RELOAD,
+                    serial,
+                    item_type,
+                    i32::from(!reload),
+                );
             if !allowed {
                 out.push(tmpl.reloader_rpc(reloader::REQUEST_REJECTED, To::Owner));
                 if !self.reloading() {
@@ -1000,6 +1007,16 @@ impl State {
             out.push(tmpl.cocked_rpc(false));
         }
         let live = self.chambers.first() == Some(&Chamber::Live);
+        if live
+            && !ctx.allows(
+                crate::session::plugin_decisions::listen::SHOOT,
+                serial,
+                item_type,
+                0,
+            )
+        {
+            return;
+        }
         if live {
             self.chambers[0] = Chamber::Discharged;
             let mut w = NetworkWriter::new();

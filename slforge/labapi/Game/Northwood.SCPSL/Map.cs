@@ -43,3 +43,8 @@ namespace MapGeneration.Holidays
         public static bool IsAnyHolidayActive(bool mustBeForced = false) => GetActiveHoliday() != HolidayType.None;
     }
 }
+
+namespace Scp914
+{
+    public enum Scp914KnobSetting : byte { Rough, Coarse, OneToOne, Fine, VeryFine }
+}

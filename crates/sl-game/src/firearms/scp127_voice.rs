@@ -889,7 +889,7 @@ mod tests {
         let second = OwnerContext {
             net_id: 22,
             player_id: 8,
-            ..first
+            ..first.clone()
         };
         let mut state = State::default();
         let mut effects = Vec::new();

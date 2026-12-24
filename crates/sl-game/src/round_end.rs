@@ -25,6 +25,19 @@ pub enum Winner {
     Draw = 4,
 }
 
+impl Winner {
+    pub fn from_team(team: i32) -> Option<Self> {
+        const ALL: [Winner; 5] = [
+            Winner::FacilityForces,
+            Winner::ChaosInsurgency,
+            Winner::Anomalies,
+            Winner::Flamingos,
+            Winner::Draw,
+        ];
+        ALL.into_iter().find(|winner| *winner as i32 == team)
+    }
+}
+
 /// `RoundSummary.SumInfo_ClassList`, in its wire order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClassList {
@@ -269,6 +282,18 @@ impl RoundEnd {
         restart_time: i32,
         now: f64,
     ) -> Option<Winner> {
+        self.try_finish_with(finish, started_at, restart_time, now, Some)
+    }
+
+    /// `decide` may change the winner, or keep the round going (`ServerEvents.RoundEnding`).
+    pub fn try_finish_with(
+        &mut self,
+        finish: ClassList,
+        started_at: f64,
+        restart_time: i32,
+        now: f64,
+        decide: impl FnOnce(Winner) -> Option<Winner>,
+    ) -> Option<Winner> {
         if !self.playing() || self.locked || now - self.loaded_at < MIN_SCENE_AGE {
             return None;
         }
@@ -280,6 +305,7 @@ impl RoundEnd {
         } else {
             finish.winner()?
         };
+        let winner = decide(winner)?;
         let summary = Summary {
             start: self.starting,
             finish,
@@ -331,6 +357,20 @@ impl RoundEnd {
 mod tests {
     use super::*;
     use mirror_proto::NetworkReader;
+
+    #[test]
+    fn a_plugin_keeps_the_round_going_or_changes_the_winner() {
+        let one = ClassList {
+            class_ds: 1,
+            ..ClassList::default()
+        };
+        let mut end = RoundEnd::new(0.0);
+        assert_eq!(end.try_finish_with(one, 0.0, 10, 100.0, |_| None), None);
+        assert!(end.playing());
+        let changed = end.try_finish_with(one, 0.0, 10, 100.0, |_| Some(Winner::Draw));
+        assert_eq!(changed, Some(Winner::Draw));
+        assert!(!end.playing());
+    }
 
     #[test]
     fn sole_surviving_faction_wins_independently_of_escapes() {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 51 more events for LabAPI plugins · unpublished, 2026-12-24
+
+- LabAPI plugins hear of 51 more events: weapons, thrown and dropped items, handcuffs, doors, lockers, generators, rooms, the pocket dimension, Tesla gates, SCP-914, SCP-049, waves, the warhead and more.
+- They can refuse a role change, a drop, cuffing, a shot, a reload, a throw, a candy, a Tesla gate, the pocket dimension, the warhead's start and stop, a wave and the end of the round. They can change the new role and the winner.
+- Plugins built on `CustomEventsHandler` load, and say which of their events the bridge lacks.
+- SLForge plugins can decide the same through thirteen new `DecisionKinds`.
+
 ## Screens, hints and more events for LabAPI plugins · unpublished, 2026-12-24
 
 - LabAPI plugins can build whole DisplayKit screens of boxes and texts with all styles, for chosen players, and send hints. `UsefulHints` 2.0.0 works.

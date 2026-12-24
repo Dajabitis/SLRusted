@@ -1362,7 +1362,7 @@ impl Inventories {
         let mut ctx = self
             .players
             .get(&conn)
-            .map_or_else(OwnerContext::default, |p| p.owner_context);
+            .map_or_else(OwnerContext::default, |p| p.owner_context.clone());
         ctx.conn = Some(conn);
         if let Some(handle) = players.get(conn) {
             ctx.net_id = handle.net_id;
@@ -2968,7 +2968,7 @@ impl Inventories {
             let ctx = self
                 .players
                 .get(&conn)
-                .map(|p| p.owner_context)
+                .map(|p| p.owner_context.clone())
                 .unwrap_or_default();
             return self.firearms.on_equipped_with_context(serial, &ctx, now);
         }

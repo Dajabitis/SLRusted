@@ -61,6 +61,8 @@
 13. `UsefulHints`, with custom DisplayKit elements allowed in the client: the cards at the bottom look
     right, slide in and out and count down (Jailbird, SCP-207, SCP-268, SCP-1576, SCP-2176); looking at
     SCP-096, hitting a teammate and killing show theirs; the texts of the other plugins still look right.
+14. With the usual plugins: shooting, reloading, unloading, throwing, dropping, cuffing, candies, Tesla
+    gates, SCP-106's attack, SCP-914, the warhead, a wave and the end of the round work as before.
 
 ## Player actions of plugins · pending (23 December 2026)
 

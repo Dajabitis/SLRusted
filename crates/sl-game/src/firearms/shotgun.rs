@@ -628,8 +628,8 @@ impl State {
         _inacc_state: &mut inaccuracy::State,
         _audio_tmpl: &audio_penalty::Template,
         _audio_state: &mut audio_penalty::State,
-        _serial: u16,
-        _item_type: i32,
+        serial: u16,
+        item_type: i32,
         code: u32,
         sync_id: u8,
         r: &mut NetworkReader,
@@ -702,6 +702,13 @@ impl State {
                 } else {
                     self.magazine_ammo() > 0 || self.chambered > 0
                 };
+            let allowed = allowed
+                && ctx.allows(
+                    crate::session::plugin_decisions::listen::RELOAD,
+                    serial,
+                    item_type,
+                    i32::from(!reload),
+                );
             if !allowed {
                 out.push(tmpl.reloader_rpc(reloader::REQUEST_REJECTED, To::Owner));
                 if self.reload.is_none() {
@@ -994,6 +1001,14 @@ impl State {
             while let Some(backtrack) = self.queue.pop_front() {
                 if now - backtrack.created >= SHOT_TIMEOUT {
                     continue;
+                }
+                if !ctx.allows(
+                    crate::session::plugin_decisions::listen::SHOOT,
+                    serial,
+                    item_type,
+                    0,
+                ) {
+                    break;
                 }
                 self.pull_trigger(
                     tmpl,

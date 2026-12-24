@@ -2,12 +2,13 @@ extern alias sdk;
 using CustomPlayerEffects;
 using Interactables.Interobjects.DoorUtils;
 using InventorySystem.Items;
-using InventorySystem.Items.Jailbird;
 using InventorySystem.Items.Keycards;
 using LabApi.Events.Arguments.Interfaces;
+using InventorySystem.Items.Usables.Scp330;
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Arguments.Scp096Events;
 using LabApi.Events.Arguments.ServerEvents;
+using LabApi.Events.Arguments.WarheadEvents;
 using LabApi.Events.Handlers;
 using LabApi.Features.Console;
 using LabApi.Features.Wrappers;
@@ -54,7 +55,21 @@ internal sealed class PlayerActions
         Add(PlayerEvents.PickingUpItem.IsUsed, DecisionKinds.PickUp);
         Add(PlayerEvents.ChangingItem.IsUsed, DecisionKinds.ChangeItem);
         Add(Scp096Events.AddingTarget.IsUsed, DecisionKinds.Scp096Target);
-        Add(ServerEvents.ProjectileExploding.IsUsed, DecisionKinds.Explode);
+        Add(PlayerEvents.UpdatedEffect.IsUsed, DecisionKinds.Effects);
+        Add(ServerEvents.ProjectileExploding.IsUsed || ServerEvents.ProjectileExploded.IsUsed, DecisionKinds.Explode);
+        Add(PlayerEvents.ChangingRole.IsUsed, DecisionKinds.ChangeRole);
+        Add(PlayerEvents.DroppingItem.IsUsed, DecisionKinds.DropItem);
+        Add(PlayerEvents.Cuffing.IsUsed || PlayerEvents.Cuffed.IsUsed || PlayerEvents.Uncuffing.IsUsed || PlayerEvents.Uncuffed.IsUsed, DecisionKinds.Cuff);
+        Add(PlayerEvents.ShootingWeapon.IsUsed, DecisionKinds.Shoot);
+        Add(PlayerEvents.ReloadingWeapon.IsUsed || PlayerEvents.UnloadingWeapon.IsUsed, DecisionKinds.Reload);
+        Add(PlayerEvents.ThrowingProjectile.IsUsed, DecisionKinds.Throw);
+        Add(PlayerEvents.InteractingScp330.IsUsed, DecisionKinds.Candy);
+        Add(PlayerEvents.TriggeringTesla.IsUsed || PlayerEvents.TriggeredTesla.IsUsed, DecisionKinds.Tesla);
+        Add(PlayerEvents.EnteringPocketDimension.IsUsed, DecisionKinds.Pocket);
+        Add(WarheadEvents.Starting.IsUsed || WarheadEvents.Started.IsUsed, DecisionKinds.WarheadStart);
+        Add(WarheadEvents.Stopping.IsUsed || WarheadEvents.Stopped.IsUsed, DecisionKinds.WarheadStop);
+        Add(ServerEvents.WaveRespawning.IsUsed, DecisionKinds.Wave);
+        Add(ServerEvents.RoundEnding.IsUsed, DecisionKinds.RoundEnd);
         return wanted;
     }
 
@@ -91,7 +106,10 @@ internal sealed class PlayerActions
 
     /// <summary>What the server asks about at once.</summary>
     private const DecisionKinds Judged = DecisionKinds.Hurting | DecisionKinds.Dying | DecisionKinds.Effects
-        | DecisionKinds.PickUp | DecisionKinds.ChangeItem | DecisionKinds.Scp096Target | DecisionKinds.Explode;
+        | DecisionKinds.PickUp | DecisionKinds.ChangeItem | DecisionKinds.Scp096Target | DecisionKinds.Explode
+        | DecisionKinds.ChangeRole | DecisionKinds.DropItem | DecisionKinds.Cuff | DecisionKinds.Shoot | DecisionKinds.Reload
+        | DecisionKinds.Throw | DecisionKinds.Candy | DecisionKinds.Tesla | DecisionKinds.Pocket | DecisionKinds.WarheadStart
+        | DecisionKinds.WarheadStop | DecisionKinds.Wave | DecisionKinds.RoundEnd;
 
     public void Start()
     {
@@ -111,24 +129,25 @@ internal sealed class PlayerActions
     {
         if (ServerTurn.IsSettled)
             return;
-        if (question.Kind == DecisionKinds.Explode)
+        if (question.Kind is DecisionKinds.Explode or DecisionKinds.WarheadStart or DecisionKinds.WarheadStop
+            or DecisionKinds.Wave or DecisionKinds.RoundEnd)
         {
-            ServerTurn.Answer(() => question.IsAllowed = Raise(ServerEvents.ProjectileExploding, new ProjectileExplodingEventArgs(
-                Player.Find(question.PlayerNetId), GrenadeOf(question.Subject))).IsAllowed);
+            ServerTurn.Answer(() => question.IsAllowed = JudgeServer(question));
             return;
         }
         if (Player.Find(question.PlayerNetId) is not { } player)
             return;
-        if (question.Kind is DecisionKinds.PickUp or DecisionKinds.ChangeItem or DecisionKinds.Scp096Target)
-        {
-            ServerTurn.Answer(() => question.IsAllowed = Judge(question.Kind, player, question.Subject));
-            return;
-        }
         if (question.Kind == DecisionKinds.Effects)
         {
             string name = question.Effect[(question.Effect.LastIndexOf('.') + 1)..];
             if (player.TryGetEffect(name, out StatusEffectBase? effect) && effect.name == name)
                 (question.IsAllowed, question.Intensity, question.Duration) = Judge(effect, question.Intensity, question.Duration);
+            return;
+        }
+
+        if (question.Kind is not (DecisionKinds.Hurting or DecisionKinds.Dying))
+        {
+            ServerTurn.Answer(() => question.IsAllowed = Judge(question, player));
             return;
         }
 
@@ -142,22 +161,100 @@ internal sealed class PlayerActions
         question.Damage = handler.Damage;
     }
 
-    private static bool Judge(DecisionKinds kind, Player player, QuestionSubject subject)
+    /// <summary>What the server does, or a player who may be gone.</summary>
+    private static bool JudgeServer(Question question)
     {
-        switch (kind)
+        QuestionSubject subject = question.Subject;
+        Player? player = Player.Find(question.PlayerNetId);
+        switch (question.Kind)
         {
+            case DecisionKinds.Explode:
+                TimedGrenadeProjectile grenade = GrenadeOf(subject);
+                return Told(Raise(ServerEvents.ProjectileExploding, new ProjectileExplodingEventArgs(player, grenade)).IsAllowed,
+                    ServerEvents.ProjectileExploded, () => new(grenade, player));
+            case DecisionKinds.WarheadStart:
+                player ??= Host;
+                return Told(Raise(WarheadEvents.Starting, new WarheadStartingEventArgs(subject.IsSet, player)).IsAllowed,
+                    WarheadEvents.Started, () => new(subject.IsSet, player));
+            case DecisionKinds.WarheadStop:
+                player ??= Host;
+                return Told(Raise(WarheadEvents.Stopping, new WarheadStoppingEventArgs(player)).IsAllowed,
+                    WarheadEvents.Stopped, () => new(player));
+            case DecisionKinds.Wave:
+                return Raise(ServerEvents.WaveRespawning, new WaveRespawningEventArgs(RespawnWave.Of(subject.ItemType))).IsAllowed;
+            default:
+                RoundEndingEventArgs ending = Raise(ServerEvents.RoundEnding, new RoundEndingEventArgs((RoundSummary.LeadingTeam)question.Winner));
+                question.Winner = (int)ending.LeadingTeam;
+                return ending.IsAllowed;
+        }
+    }
+
+    private static Player? Host => Player.List.FirstOrDefault(player => player.IsHost);
+
+    /// <summary>Tells plugins afterwards that what they have been asked about has happened.</summary>
+    private static bool Told<T>(bool isAllowed, global::LabApi.Events.LabEvent<T> happened, Func<T> args) where T : EventArgs
+    {
+        if (isAllowed && happened.IsUsed)
+            ServerTurn.Later(() => happened.Invoke(args()));
+        return isAllowed;
+    }
+
+    private static bool Judge(Question question, Player player)
+    {
+        QuestionSubject subject = question.Subject;
+        switch (question.Kind)
+        {
+            case DecisionKinds.ChangeRole:
+                PlayerChangingRoleEventArgs role = Raise(PlayerEvents.ChangingRole, new PlayerChangingRoleEventArgs(player,
+                    new PlayerRoleBase((RoleTypeId)subject.OldItemType), (RoleTypeId)question.NewRole,
+                    LabApiPlugin.ReasonOf(question.Effect), (RoleSpawnFlags)question.SpawnFlags));
+                (question.NewRole, question.SpawnFlags) = ((int)role.NewRole, (int)role.SpawnFlags);
+                return role.IsAllowed;
+            case DecisionKinds.DropItem:
+                if (ItemOf(player, subject.ItemType, subject.Serial) is not { } dropped)
+                    return true;
+                PlayerDroppingItemEventArgs drop = Raise(PlayerEvents.DroppingItem, new PlayerDroppingItemEventArgs(player, dropped, question.IsThrown));
+                question.IsThrown = drop.Throw;
+                return drop.IsAllowed;
+            case DecisionKinds.Cuff:
+                if (Player.Find(subject.NetId) is not { } other)
+                    return true;
+                return subject.IsSet
+                    ? Told(Raise(PlayerEvents.Cuffing, new PlayerCuffingEventArgs(player, other)).IsAllowed, PlayerEvents.Cuffed, () => new(player, other))
+                    : Told(Raise(PlayerEvents.Uncuffing, new PlayerUncuffingEventArgs(player, other)).IsAllowed, PlayerEvents.Uncuffed, () => new(player, other));
+            case DecisionKinds.Shoot:
+                return ItemOf(player, subject.ItemType, subject.Serial) is not FirearmItem gun
+                    || Raise(PlayerEvents.ShootingWeapon, new PlayerShootingWeaponEventArgs(player, gun)).IsAllowed;
+            case DecisionKinds.Reload:
+                if (ItemOf(player, subject.ItemType, subject.Serial) is not FirearmItem weapon)
+                    return true;
+                return subject.IsSet
+                    ? Raise(PlayerEvents.UnloadingWeapon, new PlayerUnloadingWeaponEventArgs(player, weapon)).IsAllowed
+                    : Raise(PlayerEvents.ReloadingWeapon, new PlayerReloadingWeaponEventArgs(player, weapon)).IsAllowed;
+            case DecisionKinds.Throw:
+                return ItemOf(player, subject.ItemType, subject.Serial) is not ThrowableItem thrown
+                    || Raise(PlayerEvents.ThrowingProjectile, new PlayerThrowingProjectileEventArgs(player, thrown, subject.IsSet)).IsAllowed;
+            case DecisionKinds.Candy:
+                return Raise(PlayerEvents.InteractingScp330,
+                    new PlayerInteractingScp330EventArgs(player, subject.Serial, (CandyKindID)subject.Detail)).IsAllowed;
+            case DecisionKinds.Tesla:
+                Tesla gate = new(At(subject));
+                return Told(Raise(PlayerEvents.TriggeringTesla, new PlayerTriggeringTeslaEventArgs(player, gate)).IsAllowed,
+                    PlayerEvents.TriggeredTesla, () => new(player, gate));
+            case DecisionKinds.Pocket:
+                return Raise(PlayerEvents.EnteringPocketDimension, new PlayerEnteringPocketDimensionEventArgs(player)).IsAllowed;
             case DecisionKinds.PickUp:
-                Pickup pickup = Pickup.Of((ItemType)subject.ItemType, subject.Serial, subject.NetId, At(subject), subject.JailbirdCharges);
+                Pickup pickup = Pickup.Of((ItemType)subject.ItemType, subject.Serial, subject.NetId, At(subject), subject.Detail);
                 return Raise(PlayerEvents.PickingUpItem, new PlayerPickingUpItemEventArgs(player, pickup)).IsAllowed;
             case DecisionKinds.ChangeItem:
                 Item? taken = ItemOf(player, subject.ItemType, subject.Serial);
-                if (taken?.Base is JailbirdItem jailbird)
-                    jailbird.TotalChargesPerformed = subject.JailbirdCharges;
+                if (taken?.Base is InventorySystem.Items.Jailbird.JailbirdItem jailbird)
+                    jailbird.TotalChargesPerformed = subject.Detail;
                 Item? held = ItemOf(player, subject.OldItemType, subject.OldSerial);
                 return Raise(PlayerEvents.ChangingItem, new PlayerChangingItemEventArgs(player, held, taken)).IsAllowed;
             default:
                 return Player.Find(subject.NetId) is not { } target
-                    || Raise(Scp096Events.AddingTarget, new Scp096AddingTargetEventArgs(player, target, subject.WasLooking)).IsAllowed;
+                    || Raise(Scp096Events.AddingTarget, new Scp096AddingTargetEventArgs(player, target, subject.IsSet)).IsAllowed;
         }
     }
 
@@ -178,6 +275,7 @@ internal sealed class PlayerActions
         ServerTurn.Answer(() => PlayerEvents.UpdatingEffect.Invoke(args));
         if (args.IsAllowed)
             effect.Known = intensity == 0 ? (byte)0 : args.Intensity;
+        Told(args.IsAllowed, PlayerEvents.UpdatedEffect, () => new(player, effect, effect.Known, args.Duration));
         return (args.IsAllowed, args.Intensity, args.Duration);
     }
 

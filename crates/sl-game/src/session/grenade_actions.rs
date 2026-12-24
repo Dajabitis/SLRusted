@@ -93,6 +93,19 @@ impl Session {
                 }),
                 Request::Full(pose) | Request::Weak(pose),
             ) if primed == serial && now >= config.ready_at(since, primed_speed) => {
+                let subject = Subject {
+                    serial,
+                    item,
+                    detail: i32::from(matches!(request, Request::Full(_))),
+                    ..Subject::default()
+                };
+                let at = state.position;
+                if !self.plugin_allows(listen::THROW, Some(conn), subject, at, players) {
+                    self.grenades.held.remove(&conn);
+                    let packet = crate::grenades::cancellation(serial);
+                    server.send_packed(conn, &packet, RELIABLE, now);
+                    return true;
+                }
                 let Some(attacker) = self.attacker(conn, players) else {
                     return true;
                 };

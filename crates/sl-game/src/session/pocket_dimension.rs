@@ -261,6 +261,7 @@ impl Session {
                 .rooms_named(room_name::POCKET)
                 .first()
                 .and_then(|&room| self.room_position(room))
+            && self.may_enter_pocket(victim, position, players)
         {
             entrance[1] += 1.5;
             if intensity >= 106 || self.teleport(victim, entrance, server, now) {
@@ -288,6 +289,12 @@ impl Session {
         );
     }
 
+    /// `PlayerEvents.EnteringPocketDimension`.
+    fn may_enter_pocket(&self, victim: ConnectionId, at: [f32; 3], players: &Players) -> bool {
+        let kind = super::plugin_decisions::listen::POCKET;
+        self.plugin_allows(kind, Some(victim), Default::default(), at, players)
+    }
+
     /// Called by SCP-106's validated attack subroutine after the target receives its initial hit.
     /// A target already carrying Corroding is captured on the next successful hit.
     #[allow(clippy::too_many_arguments)]
@@ -309,7 +316,9 @@ impl Session {
         else {
             return false;
         };
-        if !self.teleport(victim, pocket_position, server, now) {
+        if !self.may_enter_pocket(victim, position, players)
+            || !self.teleport(victim, pocket_position, server, now)
+        {
             return false;
         }
         self.pocket_dimension

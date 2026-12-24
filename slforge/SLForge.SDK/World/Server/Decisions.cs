@@ -41,6 +41,32 @@ public enum DecisionKinds
     Scp096Target = 16384,
     /// <summary>A grenade, SCP-018 or SCP-2176 that goes off. When refused, it is gone without an effect.</summary>
     Explode = 32768,
+    /// <summary>A role change, asked like all that follow. <see cref="Question.NewRole"/> and
+    /// <see cref="Question.SpawnFlags"/> may be changed, but after a death nothing can.</summary>
+    ChangeRole = 1 << 16,
+    /// <summary>Dropping or throwing an item, see <see cref="Question.IsThrown"/>.</summary>
+    DropItem = 1 << 17,
+    /// <summary>A player who cuffs another one or, without <see cref="QuestionSubject.IsSet"/>, frees them.</summary>
+    Cuff = 1 << 18,
+    /// <summary>A shot, when the weapon is ready.</summary>
+    Shoot = 1 << 19,
+    /// <summary>A reload or, with <see cref="QuestionSubject.IsSet"/>, an unload that the game allows.</summary>
+    Reload = 1 << 20,
+    /// <summary>Throwing a grenade or the like, with <see cref="QuestionSubject.IsSet"/> at full force.</summary>
+    Throw = 1 << 21,
+    /// <summary>Taking a candy. <see cref="QuestionSubject.Detail"/> is its kind, the serial how many were taken before.</summary>
+    Candy = 1 << 22,
+    /// <summary>A player who sets off a Tesla gate.</summary>
+    Tesla = 1 << 23,
+    /// <summary>A player whom SCP-106 takes to its pocket dimension.</summary>
+    Pocket = 1 << 24,
+    /// <summary>The start of the Alpha Warhead, with <see cref="QuestionSubject.IsSet"/> by itself. Without a player for the server.</summary>
+    WarheadStart = 1 << 25,
+    WarheadStop = 1 << 26,
+    /// <summary>A respawn wave: the item is the <c>WaveKind</c>, the detail its size.</summary>
+    Wave = 1 << 27,
+    /// <summary>The end of the round. <see cref="Question.Winner"/> may be changed.</summary>
+    RoundEnd = 1 << 28,
 }
 
 [Flags]
@@ -74,39 +100,47 @@ public readonly record struct PendingDecision(int Id, DecisionKinds Kind, uint P
 /// Something the server asks about in the middle of it. The game cannot be used until the answer,
 /// which is given by changing the question.
 /// </summary>
-public sealed class Question
+public sealed class Question(DecisionKinds kind, uint playerNetId, HitReport hit, string effect, QuestionSubject subject)
 {
-    internal Question(DecisionKinds kind, uint playerNetId, in HitReport hit, string effect, in QuestionSubject subject) =>
-        (Kind, PlayerNetId, Hit, Effect, Subject) = (kind, playerNetId, hit, effect, subject);
-
-    public DecisionKinds Kind { get; }
+    public DecisionKinds Kind { get; } = kind;
     /// <summary>For <see cref="DecisionKinds.Explode"/> 0 when the thrower is gone.</summary>
-    public uint PlayerNetId { get; }
-    public QuestionSubject Subject { get; }
+    public uint PlayerNetId { get; } = playerNetId;
+    public QuestionSubject Subject { get; } = subject;
     /// <summary>For hits and deaths. <c>Health</c> is what the victim has, and nothing is absorbed yet.</summary>
-    public HitReport Hit { get; }
+    public HitReport Hit { get; } = hit;
     /// <summary>For hits: before armor. -1 kills.</summary>
     public float Damage { get; set; }
-    /// <summary>For effects: the full name of the game's class.</summary>
-    public string Effect { get; }
+    /// <summary>For effects: the full name of the game's class. For a role change its reason.</summary>
+    public string Effect { get; } = effect;
     /// <summary>For effects. 0 ends the effect, and then stays 0.</summary>
     public byte Intensity { get; set; }
     /// <summary>For effects, in seconds. 0 is without an end.</summary>
     public float Duration { get; set; }
     public bool IsAllowed { get; set; } = true;
+
+    internal int Item { get; private set; } = subject.ItemType;
+    internal int Detail { get; private set; } = subject.Detail;
+    /// <summary>For <see cref="DecisionKinds.ChangeRole"/>. The role so far is <see cref="QuestionSubject.OldItemType"/>.</summary>
+    public int NewRole { get => Item; set => Item = value; }
+    /// <summary>For <see cref="DecisionKinds.ChangeRole"/>.</summary>
+    public int SpawnFlags { get => Detail; set => Detail = value; }
+    /// <summary>For <see cref="DecisionKinds.DropItem"/>.</summary>
+    public bool IsThrown { get => Detail != 0; set => Detail = value ? 1 : 0; }
+    /// <summary>For <see cref="DecisionKinds.RoundEnd"/>: the game's <c>LeadingTeam</c>.</summary>
+    public int Winner { get => Item; set => Item = value; }
 }
 
 /// <summary>What a question from <see cref="DecisionKinds.PickUp"/> on is about.</summary>
-/// <param name="NetId">The pickup, the projectile, or the target of SCP-096.</param>
+/// <param name="NetId">The pickup, the projectile, the Tesla gate, or the player it is done to.</param>
 /// <param name="Serial">Of the item, 0 for none.</param>
 /// <param name="ItemType">Of the item, -1 for none.</param>
 /// <param name="OldSerial">Of the item in hand so far.</param>
 /// <param name="OldItemType">Of the item in hand so far.</param>
-/// <param name="JailbirdCharges">For a Jailbird that is picked up or taken in hand, the charges it has made.</param>
-/// <param name="WasLooking">The target looked at SCP-096, rather than hurt it.</param>
+/// <param name="Detail">See the kinds. For a Jailbird that is picked up or taken in hand, the charges it has made.</param>
+/// <param name="IsSet">The detail is not 0. For SCP-096 the target looked, rather than hurt it.</param>
 /// <param name="Position">Of the pickup or the projectile.</param>
 public readonly record struct QuestionSubject(uint NetId, ushort Serial, int ItemType, ushort OldSerial, int OldItemType,
-    int JailbirdCharges, bool WasLooking, Vector3 Position);
+    int Detail, bool IsSet, Vector3 Position);
 
 /// <summary>A hit the game accepted. Ids of 0 stand for nobody, a weapon or room of -1 for none.</summary>
 public readonly record struct HitReport(uint VictimNetId, uint AttackerNetId, int Kind, int Translation, int Subtype,
@@ -178,6 +212,7 @@ public static class Decisions
             };
             judge(question);
             (values[2], amounts[0], amounts[1]) = (question.Intensity, question.Duration, question.Damage);
+            (values[15], values[18]) = (question.Item, question.Detail);
             return question.IsAllowed;
         });
     }

@@ -92,7 +92,22 @@ impl Session {
             });
         }
         self.teslas.set_player_role_state(&mut active);
-        let events = self.teslas.update(&active, fixed_delta);
+        let asker = self.plugin_asker();
+        let events = self
+            .teslas
+            .update_with(&active, fixed_delta, |gate, position, conn| {
+                let subject = super::plugin_decisions::Subject {
+                    net_id: gate,
+                    ..Default::default()
+                };
+                let player = players.get(conn).map_or(0, |player| player.net_id);
+                asker.allows(
+                    super::plugin_decisions::listen::TESLA,
+                    player,
+                    subject,
+                    position,
+                )
+            });
         for id in self.teslas.gate_ids().collect::<Vec<_>>() {
             self.teslas.sync_inactive_time(id, &self.schema, world);
         }

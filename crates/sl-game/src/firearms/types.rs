@@ -37,7 +37,7 @@ pub trait AmmoBank {
 
 /// Per-owner runtime context passed into firearm commands and frame updates (`Inaccuracy`,
 /// `Scp1853`, `Scp127` kill/leveling, movement state).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct OwnerContext {
     pub conn: Option<ConnectionId>,
     /// `ReferenceHub.netId`: the tier record and SCP-127 friendship identity.
@@ -64,6 +64,20 @@ pub struct OwnerContext {
     /// item is blocked (a disguised SCP-3114, a stalking SCP-106, or `BlockedInteraction.All`
     /// from the grapple/rappelling effects). `TapeItem.ServerProcessCmd` reads this flag.
     pub item_primary_action_blocked: bool,
+    pub asker: crate::session::plugin_decisions::Asker,
+}
+
+impl OwnerContext {
+    /// Whether plugins let the owner shoot or reload.
+    pub(crate) fn allows(&self, kind: i32, serial: u16, item: i32, detail: i32) -> bool {
+        let subject = crate::session::plugin_decisions::Subject {
+            serial,
+            item,
+            detail,
+            ..Default::default()
+        };
+        self.asker.allows(kind, self.net_id, subject, [0.0; 3])
+    }
 }
 
 /// `InstantStatusSubEffect` percent deltas for weapon parameters used by the server.
@@ -269,7 +283,10 @@ pub enum To {
 #[allow(clippy::large_enum_variant)]
 pub enum Effect {
     /// An Autosync RPC of the owner's firearm: the subcomponent's sync id and bytes.
-    Rpc { to: To, payload: Vec<u8> },
+    Rpc {
+        to: To,
+        payload: Vec<u8>,
+    },
     /// An Autosync RPC carrying its explicit `(serial, item_type)` (usable even when dropped!).
     SerialRpc {
         serial: u16,
@@ -278,7 +295,9 @@ pub enum Effect {
         payload: Vec<u8>,
     },
     /// Cosmetic magazine drop, resolved against the owning player's pose in the Session.
-    DropMagazineClutter { sync_id: u8 },
+    DropMagazineClutter {
+        sync_id: u8,
+    },
     /// `AttachmentCodeSync.ServerSetCode`.
     AttachmentCode(u32),
     /// The owner's reserve ammo changed.
@@ -295,7 +314,10 @@ pub enum Effect {
     ToolShot,
     ToolReload,
     /// A reload lifecycle transition (phase: 0 started, 1 completed, 2 cancelled).
-    ReloadPhase { phase: i32, unloading: bool },
+    ReloadPhase {
+        phase: i32,
+        unloading: bool,
+    },
     /// `AudioModule` clip broadcast.
     Audio(AudioRequest),
     /// `A7BurnEffectModule.OnFired`: apply `Burned` inside a sphere centred
