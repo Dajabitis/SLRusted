@@ -143,7 +143,8 @@ public sealed class LifecycleTests
             "a numerically older session cannot be installed");
         Assert.Equal(current, source.Current, "the rejected older session leaves the current epoch unchanged");
 
-        var equal = Assert.Throws<InvalidOperationException>(() => source.BeginSession(7));
+        var equal = Assert.Throws<InvalidOperationException>(() => source.BeginSession(7),
+            "an equal session cannot be installed");
         Assert.Contains("already the current server session", equal.Message,
             "an equal session keeps the existing rejection message");
         Assert.Equal(current, source.Current, "the rejected equal session leaves the current epoch unchanged");
