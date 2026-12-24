@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import os
 import tarfile
 import sys
@@ -170,6 +171,59 @@ class PackageTests(unittest.TestCase):
     def test_source_epoch_override_is_used(self):
         with mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1700000000"}):
             self.assertEqual(package.source_epoch(), 1_700_000_000)
+
+    def make_slforge_payload(self, root, *, commit="head", version="1.0.0",
+                             target="x86_64-pc-windows-msvc"):
+        payload = root / "payload"
+        host = payload / "host"
+        host.mkdir(parents=True)
+        for name in package.SLFORGE_REQUIRED_HOST_FILES:
+            (host / name).write_bytes(b"synthetic host " + name.encode())
+        (payload / "nethost").mkdir()
+        (payload / "nethost" / "nethost.dll").write_bytes(b"synthetic nethost")
+        manifest = {
+            "product_version": version,
+            "git_commit": commit,
+            "target": target,
+            "abi": {"contract_generation": 2, "fingerprint": "synthetic"},
+            "host_entry": "host/SLForge.Host.Game.dll",
+            "nethost": {"win-x64": "nethost/nethost.dll"},
+            "runtime": {"self_contained": False},
+        }
+        (payload / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return payload
+
+    def test_slforge_payload_is_accepted_for_the_matching_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = self.make_slforge_payload(Path(tmp))
+            metadata, host, nethost = package.load_slforge_payload(
+                payload, "head", "1.0.0", "x86_64-pc-windows-msvc", "windows")
+        self.assertEqual(metadata["git_commit"], "head")
+        self.assertEqual(metadata["abi"]["contract_generation"], 2)
+        self.assertEqual(host, payload / "host")
+        self.assertEqual(nethost.name, "nethost.dll")
+
+    def test_slforge_payload_from_another_revision_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = self.make_slforge_payload(Path(tmp), commit="other")
+            with self.assertRaisesRegex(SystemExit, "different Git revision"):
+                package.load_slforge_payload(
+                    payload, "head", "1.0.0", "x86_64-pc-windows-msvc", "windows")
+
+    def test_slforge_payload_with_another_version_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = self.make_slforge_payload(Path(tmp), version="9.9.9")
+            with self.assertRaisesRegex(SystemExit, "product version"):
+                package.load_slforge_payload(
+                    payload, "head", "1.0.0", "x86_64-pc-windows-msvc", "windows")
+
+    def test_incomplete_slforge_host_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = self.make_slforge_payload(Path(tmp))
+            (payload / "host" / "SLForge.Host.Packages.dll").unlink()
+            with self.assertRaisesRegex(SystemExit, "incomplete"):
+                package.load_slforge_payload(
+                    payload, "head", "1.0.0", "x86_64-pc-windows-msvc", "windows")
 
 
 if __name__ == "__main__":
