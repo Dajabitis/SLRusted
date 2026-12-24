@@ -8,8 +8,9 @@ Steps (no server build, no repo SDK):
   4. Install the built plugin into a *copy* of a clean server install.
   5. Start the server loopback-only, wait for the SLForge startup line, issue
      `slforge list`, `slforge info <id>` and the template's public `hello`
-     command on stdin, then `quit`.
-  6. Assert the plugin loaded, is listed, answers, and the server shuts down.
+     command on stdin, unload the plugin, request a fresh list, then `quit`.
+  6. Assert the plugin loaded, is listed, answers, retired, and is absent from
+     the fresh list before the server shuts down.
 
 The clean server install layout:
     <dir>/slrusted[.exe]
@@ -168,6 +169,31 @@ def roster_generation(text: str, plugin_id: str, dependencies: list[str] | None 
     return None
 
 
+def unload_confirmed(text: str, plugin_id: str) -> bool:
+    messages = log_messages(text)
+    goodbye = f"[SLForge:{plugin_id}] INFO: Goodbye from {plugin_id}."
+    retired = f"SLForge: Greenfield plugin '{plugin_id}' retired"
+    return (messages.count(goodbye) == 1 and messages.count(retired) == 1
+            and messages.index(goodbye) < messages.index(retired)
+            and not any(message.startswith("SLForge: unload ") for message in messages))
+
+
+def empty_plugin_roster(text: str) -> bool:
+    messages = log_messages(text)
+    return ("SLForge: No active plugins." in messages
+            and not any(re.fullmatch(r"SLForge: .+ generation=\d+", message) for message in messages))
+
+
+def verify_unload(observe: Callable[[str, Callable[[str], bool]], str | None],
+                  plugin_id: str) -> tuple[bool, bool]:
+    """The clean one-plugin install must become empty before quit is sent."""
+    retirement = observe(f"slforge unload {plugin_id}", lambda text: unload_confirmed(text, plugin_id))
+    if retirement is None:
+        return False, False
+    fresh_list = observe("slforge list", empty_plugin_roster)
+    return True, fresh_list is not None
+
+
 def wait_for_output(path: Path, offset: int, predicate: Callable[[str], bool],
                     timeout: float, process: subprocess.Popen[bytes]) -> str | None:
     """Observe only complete lines appended after the command was issued."""
@@ -191,7 +217,7 @@ def wait_for_output(path: Path, offset: int, predicate: Callable[[str], bool],
 def e2e_passed(results: dict) -> bool:
     return (all(results.get(key) is True for key in (
         "started", "plugin_load_line", "plugin_enabled_log", "greenfield_start_complete",
-        "listed", "info", "hello_reply", "quit_sent", "clean_shutdown",
+        "listed", "info", "hello_reply", "unloaded", "empty_roster", "quit_sent", "clean_shutdown",
     )) and results.get("exit_code") == 0 and results.get("forced_kill") is False
         and "command_error" in results and results["command_error"] is None)
 
@@ -329,8 +355,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             results = {
                 "started": started, "listed": False, "info": False, "hello_reply": False,
+                "unloaded": False, "empty_roster": False,
                 "quit_sent": False, "forced_kill": False, "command_error": None,
-                "listed_generation": None, "command_offsets": {},
+                "listed_generation": None, "command_offsets": [],
             }
             transcript = [" ".join(command)]
 
@@ -345,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
             def observe(item: str, predicate: Callable[[str], bool]) -> str | None:
                 offset = host_log.stat().st_size
                 send(item)
-                results["command_offsets"][item] = offset
+                results["command_offsets"].append({"command": item, "offset": offset})
                 return wait_for_output(host_log, offset, predicate, args.command_timeout, process)
 
             if started:
@@ -362,6 +389,8 @@ def main(argv: list[str] | None = None) -> int:
                     if results["info"]:
                         reply = observe("hello e2e", lambda text: has_message(text, "Hello, e2e!"))
                         results["hello_reply"] = reply is not None
+                    if results["hello_reply"]:
+                        results["unloaded"], results["empty_roster"] = verify_unload(observe, args.plugin_id)
                 except OSError as error:
                     results["command_error"] = str(error)
                 if process.poll() is None:
@@ -404,7 +433,7 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps(results, indent=2, sort_keys=True))
     if not e2e_passed(results):
         fail(f"E2E assertions failed; see {host_log} and {out / 'results.json'}")
-    print(f"E2E PASS: {args.plugin_id} loaded and answered on {args.rid}")
+    print(f"E2E PASS: {args.plugin_id} loaded, answered, and unloaded on {args.rid}")
     return 0
 
 

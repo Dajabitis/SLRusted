@@ -157,7 +157,7 @@ class CommandEvidenceTests(unittest.TestCase):
 
     def test_final_pass_requires_every_command_and_a_normal_exit(self) -> None:
         keys = ("started", "plugin_load_line", "plugin_enabled_log", "greenfield_start_complete",
-                "listed", "info", "hello_reply", "quit_sent", "clean_shutdown")
+                "listed", "info", "hello_reply", "unloaded", "empty_roster", "quit_sent", "clean_shutdown")
         accepted = dict.fromkeys(keys, True)
         accepted.update(exit_code=0, forced_kill=False, command_error=None)
         self.assertTrue(e2e_plugin.e2e_passed(accepted))
@@ -174,6 +174,59 @@ class CommandEvidenceTests(unittest.TestCase):
             missing = dict(accepted)
             del missing[key]
             self.assertFalse(e2e_plugin.e2e_passed(missing))
+
+
+class UnloadEvidenceTests(unittest.TestCase):
+    disabled = "[SLForge:e2e.hello] INFO: Goodbye from e2e.hello.\n"
+    retired = "[2026-12-24 09:23:09.730 +03:00] SLForge: Greenfield plugin 'e2e.hello' retired\n"
+    empty = "[2026-12-24 09:23:10.111 +03:00] SLForge: No active plugins.\n"
+    active = "[2026-12-24 09:23:10.111 +03:00] SLForge: e2e.hello generation=8\n"
+    failure = "SLForge: unload failed or retirement is incomplete; the plugin may already be inactive\n"
+
+    def run_mock(self, outputs: list[str]) -> tuple[tuple[bool, bool], list[str]]:
+        sent = []
+        def observe(command, predicate):
+            sent.append(command)
+            output = outputs[len(sent)-1]
+            return output if predicate(output) else None
+        return e2e_plugin.verify_unload(observe, "e2e.hello"), sent
+
+    def test_retirement_and_fresh_empty_list_both_required(self) -> None:
+        result, sent = self.run_mock([self.disabled + self.retired, self.empty])
+        self.assertEqual(result, (True, True))
+        self.assertEqual(sent, ["slforge unload e2e.hello", "slforge list"])
+
+    def test_failed_or_incomplete_retirement_never_promoted_by_empty_list(self) -> None:
+        for output in (self.failure, self.disabled, self.retired,
+                       self.retired + self.disabled, self.disabled + self.retired + self.failure):
+            with self.subTest(output=output):
+                result, sent = self.run_mock([output, self.empty])
+                self.assertEqual(result, (False, False))
+                self.assertEqual(sent, ["slforge unload e2e.hello"])
+
+    def test_absence_requires_fresh_positive_empty_marker_without_active_row(self) -> None:
+        for output in (self.active, "", "slforge list\n", self.active + self.empty,
+                       self.empty + self.active, self.empty.replace("No active plugins.", "No active plugins?") ):
+            with self.subTest(output=output):
+                result, sent = self.run_mock([self.disabled + self.retired, output])
+                self.assertEqual(result, (True, False))
+                self.assertEqual(sent, ["slforge unload e2e.hello", "slforge list"])
+
+    def test_stale_retirement_and_empty_list_before_offset_cannot_pass(self) -> None:
+        class ExitedProcess:
+            @staticmethod
+            def poll() -> int:
+                return 0
+
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "console.log"
+            stale = (self.disabled + self.retired + self.empty).encode("utf-8")
+            log.write_bytes(stale + self.failure.encode("utf-8"))
+            self.assertIsNone(e2e_plugin.wait_for_output(log, len(stale),
+                lambda text: e2e_plugin.unload_confirmed(text, "e2e.hello"), 1, ExitedProcess()))
+            log.write_bytes(stale + self.active.encode("utf-8"))
+            self.assertIsNone(e2e_plugin.wait_for_output(log, len(stale), e2e_plugin.empty_plugin_roster,
+                                                        1, ExitedProcess()))
 
 
 if __name__ == "__main__":
