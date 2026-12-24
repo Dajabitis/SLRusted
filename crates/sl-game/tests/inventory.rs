@@ -1,4 +1,6 @@
-//! Loadouts on round start and the held keycard's permissions (skipped without extracted data).
+//! Loadouts on round start and the held keycard's permissions.
+
+mod fixture_guard;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -31,8 +33,8 @@ fn guard_gets_a_loadout_and_its_keycard_opens_doors() {
         "world/items.json",
     ];
     let paths: Vec<_> = names.iter().map(|n| root.join(n)).collect();
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -66,7 +68,8 @@ fn guard_gets_a_loadout_and_its_keycard_opens_doors() {
     );
     session.set_inventories(Inventories::new(items));
     let mut ready = Vec::new();
-    for conn in [1, 2, 3] {
+    let connections = [1, 2, 3, 4, 5];
+    for conn in connections {
         server.on_connected(conn, 0.0);
         players
             .on_add_player(&mut world, &mut server, conn, 0.0)
@@ -79,8 +82,9 @@ fn guard_gets_a_loadout_and_its_keycard_opens_doors() {
     session.force_start(&mut world, 0.0);
     session.update(&players, &mut world, &mut server, &ready, 1.0);
 
-    // The queue 4,0,1 gives an SCP, a Class-D and a guard.
-    let guard = [1, 2, 3]
+    // The PB2 default queue 4,0,3,4,1 gives one SCP and four humans:
+    // Class-D, scientist, Class-D and guard.
+    let guard = connections
         .into_iter()
         .find(|c| session.role(*c).unwrap().role == role::FACILITY_GUARD)
         .expect("a guard");
