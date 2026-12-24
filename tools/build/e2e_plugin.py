@@ -4,8 +4,8 @@
 Steps (no server build, no repo SDK):
   1. Extract both kits to a temporary directory.
   2. Use the DevTools CLI and the exported SLForge.SDK.dll to scaffold a plugin.
-  3. Build the plugin with the DevTools CLI.
-  4. Install the built plugin into a *copy* of a clean server install.
+  3. Build the plugin, then pack and validate its flat manifest/DLL distribution.
+  4. Install the verified archive contents into a *copy* of a clean server install.
   5. Start the server loopback-only, wait for the SLForge startup line, issue
      `slforge list`, `slforge info <id>` and the template's public `slforge-sdk-hello`
      command on stdin, unload, explicitly load, reload, and unload again.
@@ -28,6 +28,8 @@ install's root; the shipped kit uses the default scopes instead.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
 import json
 import os
 import re
@@ -223,6 +225,51 @@ def lifecycle_transition(text: str, plugin_id: str, action: str) -> bool:
             and not any(message.startswith(f"SLForge: {command} ") for message in messages))
 
 
+def install_plugin_archive(archive: Path, staged: Path, target: Path, manifest: dict,
+                           packed: dict, validated: dict) -> str:
+    """Install the documented flat .sfpkg payload, after exported CLI validation."""
+    if (packed.get("ok") is not True or packed.get("format") != "sfpkg"
+            or packed.get("pluginId") != manifest["id"] or packed.get("entryAssembly") != manifest["entryAssembly"]):
+        fail("pack receipt does not identify the staged plugin")
+    if (validated.get("ok") is not True or validated.get("valid") is not True
+            or validated.get("kind") != "sfpkg-archive" or validated.get("checks") != "manifest+payload"
+            or (validated.get("manifest") or {}).get("id") != manifest["id"]
+            or (validated.get("manifest") or {}).get("entryAssembly") != manifest["entryAssembly"]):
+        fail("archive validation did not accept the staged plugin payload")
+    if target.exists() or target.is_symlink():
+        fail(f"plugin install target already exists: {target}")
+    inputs = list(staged.iterdir())
+    if any(not item.is_file() or item.is_symlink() or
+           (item.name != "plugin.json" and item.suffix.lower() != ".dll") for item in inputs):
+        fail("staged E2E plugin must contain only regular manifest and DLL files")
+    expected = {item.name: item.read_bytes() for item in inputs}
+    if "plugin.json" not in expected or manifest["entryAssembly"] not in expected:
+        fail("staged E2E plugin is incomplete")
+    entries = packed.get("entries", [])
+    expected_entries = {name: (len(data), hashlib.sha256(data).hexdigest()) for name, data in expected.items()}
+    actual_entries = {entry["name"]: (entry["size"], entry["sha256"]) for entry in entries}
+    if len(actual_entries) != len(entries) or actual_entries != expected_entries:
+        fail("pack receipt member list/size/SHA-256 does not match staged plugin")
+    raw = archive.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != packed.get("archiveSha256"):
+        fail("plugin archive SHA-256 does not match pack receipt")
+    # The CLI validated path safety; install only the exact expected flat names
+    # from the pinned archive, never extract unknown entries or copy from stage.
+    with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
+        entries = bundle.namelist()
+        if len(entries) != len(expected) or set(entries) != set(expected):
+            fail("plugin archive files differ from staged plugin")
+        payload = {name: bundle.read(name) for name in expected}
+    if payload != expected:
+        fail("plugin archive member bytes differ from staged plugin")
+    target.mkdir(parents=True)
+    for name, data in payload.items():
+        with (target / name).open("xb") as stream:
+            stream.write(data)
+    return digest
+
+
 def verify_operator_cycle(observe: Callable[[str, Callable[[str], bool]], str | None],
                           plugin_id: str, dependencies: list[str], previous_generation: int) -> dict:
     """After the original unload, prove explicit load and reload, each with a fresh generation."""
@@ -284,7 +331,7 @@ def e2e_passed(results: dict) -> bool:
         "started", "plugin_load_line", "plugin_enabled_log", "greenfield_start_complete",
         "listed", "info", "hello_reply", "unloaded", "empty_roster", "quit_sent", "clean_shutdown",
         "explicit_load", "loaded_info", "loaded_hello", "explicit_reload", "reloaded_info", "reloaded_hello",
-        "final_unloaded", "final_empty_roster",
+        "final_unloaded", "final_empty_roster", "package_validated", "plugin_installed_from_archive",
     )) and isinstance(results.get("listed_generation"), int)
         and isinstance(results.get("loaded_generation"), int)
         and isinstance(results.get("reloaded_generation"), int)
@@ -411,7 +458,25 @@ def main(argv: list[str] | None = None) -> int:
         fail(f"slforge build failed; see {out / 'build.log'}")
     built = find_file(plugin, entry_assembly)
 
-    # Clean-copy the server install, verify the plugin roots are empty, then install.
+    # The CLI packs an already-built flat manifest/DLL directory, not the dev project.
+    staged = out / "plugin-package-input"
+    staged.mkdir()
+    for item in sorted(built.parent.glob("*.dll")):
+        if item.name.casefold() == "slforge.sdk.dll":
+            continue
+        shutil.copyfile(item, staged / item.name)
+    shutil.copyfile(plugin / "plugin.json", staged / "plugin.json")
+    plugin_archive = out / "plugin.sfpkg"
+    packed = run([sys.executable, "-I", str(cli), "pack", str(staged), "--out", str(plugin_archive), "--json"],
+                 cwd=out, env=environment, log_path=out / "pack.log", timeout=120)
+    if packed.returncode != 0:
+        fail(f"slforge pack failed; see {out / 'pack.log'}")
+    validated = run([sys.executable, "-I", str(cli), "validate", str(plugin_archive), "--json"],
+                    cwd=out, env=environment, log_path=out / "validate-package.log", timeout=120)
+    if validated.returncode != 0:
+        fail(f"slforge validate failed; see {out / 'validate-package.log'}")
+
+    # Clean-copy the server install, verify the plugin roots are empty, then install the archive.
     server_copy = out / "server-install"
     shutil.copytree(install, server_copy)
     copy_plugin_root = server_copy / plugin_root.resolve().relative_to(install.resolve())
@@ -419,12 +484,8 @@ def main(argv: list[str] | None = None) -> int:
     if existing:
         fail(f"server install is not clean: plugin files already present: {existing[:3]}")
     target_dir = copy_plugin_root / args.plugin_id
-    target_dir.mkdir(parents=True, exist_ok=True)
-    for item in sorted(built.parent.glob("*.dll")):
-        if item.name.casefold() == "slforge.sdk.dll":
-            continue
-        shutil.copyfile(item, target_dir / item.name)
-    shutil.copyfile(plugin / "plugin.json", target_dir / "plugin.json")
+    plugin_archive_sha = install_plugin_archive(plugin_archive, staged, target_dir, manifest,
+                                                json.loads(packed.stdout), json.loads(validated.stdout))
 
     host_log = out / "host.log"
     manual = out / "console-sent.txt"
@@ -444,6 +505,8 @@ def main(argv: list[str] | None = None) -> int:
             started = startup_state == "started"
             results = {
                 "startup_state": startup_state, "startup_error": startup_error,
+                "package_validated": True, "plugin_installed_from_archive": True,
+                "plugin_archive": str(plugin_archive), "plugin_archive_sha256": plugin_archive_sha,
                 "started": started, "listed": False, "info": False, "hello_reply": False,
                 "unloaded": False, "empty_roster": False,
                 "explicit_load": False, "loaded_generation": None, "loaded_info": False, "loaded_hello": False,

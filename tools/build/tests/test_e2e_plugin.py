@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import sys
 import re
+import hashlib
+import json
+import subprocess
+import zipfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -195,7 +199,7 @@ class CommandEvidenceTests(unittest.TestCase):
         keys = ("started", "plugin_load_line", "plugin_enabled_log", "greenfield_start_complete",
                 "listed", "info", "hello_reply", "unloaded", "empty_roster", "quit_sent", "clean_shutdown",
                 "explicit_load", "loaded_info", "loaded_hello", "explicit_reload", "reloaded_info", "reloaded_hello",
-                "final_unloaded", "final_empty_roster")
+                "final_unloaded", "final_empty_roster", "package_validated", "plugin_installed_from_archive")
         accepted = dict.fromkeys(keys, True)
         accepted.update(exit_code=0, forced_kill=False, command_error=None, startup_state="started", startup_error=None,
                         listed_generation=1, loaded_generation=2, reloaded_generation=3)
@@ -398,6 +402,60 @@ class BuiltInCommandCollisionTests(unittest.TestCase):
         self.assertNotIn(e2e_plugin.HELLO_COMMAND, builtins)
         self.assertEqual(e2e_plugin.HELLO_COMMAND, "slforge-sdk-hello")
         self.assertIn('return $"Hello, {target}!";', scaffold)
+
+
+class PluginArchiveInstallationTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.work = Path(self._tmp.name)
+        self.stage = self.work / "stage"
+        self.stage.mkdir()
+        self.manifest = {"id": "e2e.hello", "entryAssembly": "Example.dll", "entryType": "Example.Plugin",
+                         "apiVersion": 2, "dependencies": [], "sharedAssemblies": []}
+        (self.stage / "plugin.json").write_text(json.dumps(self.manifest), encoding="utf-8")
+        (self.stage / "Example.dll").write_bytes(b"synthetic DLL bytes, never loaded")
+        self.archive = self.work / "example.sfpkg"
+        self.target = self.work / "install" / "e2e.hello"
+        cli = Path(__file__).resolve().parents[3] / "tools/slforge-cli/slforge.py"
+        self.packed = json.loads(subprocess.run(
+            [sys.executable, "-I", str(cli), "pack", str(self.stage), "--out", str(self.archive), "--json"],
+            capture_output=True, text=True, check=True).stdout)
+        self.validated = json.loads(subprocess.run(
+            [sys.executable, "-I", str(cli), "validate", str(self.archive), "--json"],
+            capture_output=True, text=True, check=True).stdout)
+
+    def install(self):
+        return e2e_plugin.install_plugin_archive(self.archive, self.stage, self.target, self.manifest,
+                                                 self.packed, self.validated)
+
+    def test_existing_cli_pack_validate_and_fresh_archive_install(self):
+        self.assertEqual(self.install(), self.packed["archiveSha256"])
+        self.assertEqual({p.name: p.read_bytes() for p in self.target.iterdir()},
+                         {p.name: p.read_bytes() for p in self.stage.iterdir()})
+        with self.assertRaisesRegex(SystemExit, "already exists"):
+            self.install()
+
+    def test_bad_validation_is_not_installable(self):
+        self.validated["valid"] = False
+        with self.assertRaisesRegex(SystemExit, "archive validation"):
+            self.install()
+        self.assertFalse(self.target.exists())
+
+    def test_changed_archive_after_cli_receipt_is_not_installable(self):
+        self.archive.write_bytes(self.archive.read_bytes() + b"changed")
+        with self.assertRaisesRegex(SystemExit, "archive SHA-256"):
+            self.install()
+        self.assertFalse(self.target.exists())
+
+    def test_archive_payload_cannot_be_substituted_even_with_updated_outer_hash(self):
+        with zipfile.ZipFile(self.archive, "w") as bundle:
+            bundle.writestr("plugin.json", (self.stage / "plugin.json").read_bytes())
+            bundle.writestr("Example.dll", b"different bytes")
+        self.packed["archiveSha256"] = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(SystemExit, "member bytes"):
+            self.install()
+        self.assertFalse(self.target.exists())
 
 
 if __name__ == "__main__":
