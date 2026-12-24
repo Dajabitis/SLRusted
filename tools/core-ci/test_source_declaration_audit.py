@@ -18,6 +18,11 @@ class SourceAuditTests(unittest.TestCase):
         self.assertEqual([x["leaf"] for x in found], ["ordinary_test", "conditional", "macro_hint"])
         self.assertEqual(unmatched, [10])
 
+    def test_multiline_cfg_attribute_is_a_source_hint_not_admission(self):
+        found, unmatched = audit.declarations('#[test]\n#[cfg(all(\n    feature = "interop",\n    target_arch = "x86_64"\n))]\nfn conditional() {}\n')
+        self.assertEqual(found, [{"leaf": "conditional", "attribute": "test", "line": 6}])
+        self.assertEqual(unmatched, [])
+
     def test_target_scopes_and_ambiguous_leaf_hints(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d).resolve()

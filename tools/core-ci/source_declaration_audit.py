@@ -21,7 +21,7 @@ ATTRIBUTE = r"(?:test|[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*::test(
 TEST_ATTRIBUTE = re.compile(r"(?m)^[ \t]*#\[(" + ATTRIBUTE + r")\][ \t]*$")
 TEST_DECLARATION = re.compile(
     r"(?m)^[ \t]*#\[(?P<attribute>" + ATTRIBUTE + r")\][ \t]*\n"
-    r"(?:[ \t]*#\[[^\n]*\][ \t]*\n|[ \t]*//[^\n]*\n|[ \t]*\n)*"
+    r"(?:[ \t]*#\[[^\]]*\][ \t]*\n|[ \t]*//[^\n]*\n|[ \t]*\n)*"
     r"[ \t]*(?:pub(?:\([^\n]*\))?[ \t]+)?(?:async[ \t]+)?fn[ \t]+(?P<name>[A-Za-z_][A-Za-z0-9_]*)[ \t]*\(")
 PATH_ATTRIBUTE = re.compile(r'(?m)^\s*#\[path\s*=\s*"([^"\n]+)"\s*\]')
 MODULE = re.compile(r"(?m)^[ \t]*(?:pub(?:\([^\n]*\))?[ \t]+)?mod[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*;")
