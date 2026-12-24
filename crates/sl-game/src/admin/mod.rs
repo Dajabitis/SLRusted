@@ -886,7 +886,7 @@ pub fn run_block_commands(ctx: &mut Ctx) -> Vec<String> {
 
 /// `ServerConsole.EnterCommand` → `GameCore.Console.TypeCommand` for the server console:
 /// `/command` runs a Remote Admin command, `@message` writes to the admin chat, anything else
-/// is a server console command.
+/// is a server console command, or a Remote Admin one when the console has none of that name.
 pub fn console_command(ctx: &mut Ctx, line: &str) {
     let sender = Sender::Console;
     if !ctx.accepts_delegated_sender(&sender) {
@@ -940,6 +940,11 @@ pub fn console_command(ctx: &mut Ctx, line: &str) {
                     },
                 );
             }
+            return;
+        }
+        // The game insists on the slash here.
+        if ctx.handlers.remote_admin.get(first).is_some() {
+            process_query(ctx, &sender, line.trim());
             return;
         }
         ctx.log_color(

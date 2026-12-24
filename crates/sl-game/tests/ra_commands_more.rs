@@ -5273,3 +5273,22 @@ fn dummy_item_group_order_follows_dictionary_slot_reuse_after_drop_and_give() {
         "the new medkit reuses the coin's slot: {panel}"
     );
 }
+
+/// `SetHealthCommand` sets `HealthStat.CurValue`, which the maximum does not limit; healing it does.
+#[test]
+fn health_can_be_set_past_the_maximum_with_or_without_the_slash() {
+    let Some(mut f) = fixture() else { return };
+    let id = f.players.get(1).unwrap().player_id;
+    let max = f.session.health(1).unwrap().max_health;
+    for line in [format!("/hp {id} 1111"), format!("sethp {id} 1111")] {
+        f.console(&format!("/hp {id} 1"));
+        f.console(&line);
+        let health = f.session.health(1).unwrap();
+        assert_eq!((health.health, health.max_health), (1111.0, max), "{line}");
+    }
+    f.console(&format!("/heal {id} 5"));
+    assert_eq!(f.session.health(1).unwrap().health, max);
+    f.console(&format!("/hp {id} 1111"));
+    f.console(&format!("/hp {id} 0"));
+    assert_eq!(f.session.health(1).unwrap().health, max);
+}
