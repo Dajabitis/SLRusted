@@ -926,6 +926,37 @@ def output_paths() -> dict[str, Path]:
     }
 
 
+def normalize_newlines(text: str) -> str:
+    """Normalize CRLF/CR to LF for generated-output comparisons.
+
+    Windows checkouts with ``core.autocrlf=true`` store the generated files with
+    CRLF while this generator emits LF. The bytes differ only in line endings, so
+    a raw comparison would report every generated file as stale on Windows. This
+    normalization ignores line-ending differences only; real content drift still
+    fails the check.
+    """
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def display_path(path: Path) -> str:
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+def stale_generated_outputs(outputs: dict[str, str], paths: dict[str, Path]) -> list[str]:
+    stale: list[str] = []
+    for key, path in paths.items():
+        if not path.exists():
+            stale.append(f"{display_path(path)} (missing)")
+            continue
+        actual = normalize_newlines(path.read_bytes().decode("utf-8"))
+        if actual != normalize_newlines(outputs[key]):
+            stale.append(display_path(path))
+    return stale
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate SLForge NextGen contracts.")
     parser.add_argument("--check", action="store_true", help="verify files are up-to-date; do not write")
@@ -945,14 +976,7 @@ def main(argv: list[str] | None = None) -> int:
 
     paths = output_paths()
     if args.check:
-        stale = []
-        for key, path in paths.items():
-            if not path.exists():
-                stale.append(f"{path.relative_to(ROOT)} (missing)")
-                continue
-            actual = path.read_bytes().decode("utf-8")
-            if actual != outputs[key]:
-                stale.append(str(path.relative_to(ROOT)))
+        stale = stale_generated_outputs(outputs, paths)
         if stale:
             print("STALE generated contract files:")
             for item in stale:

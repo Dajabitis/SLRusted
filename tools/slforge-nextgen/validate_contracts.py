@@ -544,8 +544,9 @@ def main() -> int:
         if not path.exists():
             check(f"generated {key} exists", False, str(path))
             continue
-        actual = path.read_bytes().decode("utf-8")
-        check(f"{path.relative_to(ROOT)} matches generator output", actual == outputs[key], "stale; run generate_contracts.py")
+        actual = generator.normalize_newlines(path.read_bytes().decode("utf-8"))
+        expected = generator.normalize_newlines(outputs[key])
+        check(f"{path.relative_to(ROOT)} matches generator output", actual == expected, "stale; run generate_contracts.py")
 
     section("C#/Rust strict generated identity gate")
     csharp_text = CSHARP_PATH.read_text(encoding="utf-8") if CSHARP_PATH.exists() else ""
