@@ -34,6 +34,7 @@ SLFORGE_BUILD = ROOT / "tools" / "build" / "slforge_build.py"
 SDK_PACKAGE = ROOT / "tools" / "build" / "package_slforge.py"
 SERVER_PACKAGE = ROOT / "tools" / "release" / "package.py"
 VERIFY = ROOT / "tools" / "release" / "verify.py"
+RELEASE_VERIFY = ROOT / "tools" / "build" / "verify_release.py"
 PYTHON = sys.executable
 
 
@@ -158,7 +159,7 @@ def package_sdk(rid: str, payload: Path, env: dict[str, str], e2e: bool,
 
 def verify_release(version: str) -> None:
     commit = output(["git", "rev-parse", "HEAD"])
-    run([PYTHON, "-I", str(VERIFY), "release", str(DIST),
+    run([PYTHON, "-I", str(RELEASE_VERIFY), "--dist", str(DIST),
          "--version", version, "--commit", commit])
 
 
