@@ -63,22 +63,28 @@ worktree и не требует ручного переноса артефакт
 Пользовательские команды (одинаковый набор фаз на Windows и Linux):
 
 ```
-./build.ps1                      # Windows: полная сборка + тесты + упаковка + smoke
-./build.ps1 -SkipTests           # без тестов (только сборка/)
-./build.ps1 -Only core,slforge   # подмножество компонентов
-./build.ps1 -StrictFixtures      # явный строгий fixture-gate для упаковки
+./build.ps1 -Tests               # Windows: сборка runtime + тесты + 4 комплекта + verify
+./build.ps1                      # без тестов (быстрая пересборка ради упаковки)
+./build.ps1 -StrictFixtures      # строгий fixture-gate для упаковки (нужны PB2 data)
+./build.ps1 -Smoke -Data <dir>   # smoke-запуск сервера из свежего архива на данных
+./build.ps1 -E2E                 # plugin create/build/install/run через SDK kit
+./build.ps1 -SkipSdk             # только серверный комплект
+./build.ps1 -SkipServer          # только SDK и Developer Tools
 
-./build.sh                       # Linux: то же самое (bash)
-./build.sh --skip-tests
-./build.sh --only core,slforge
+./build.sh --tests               # Linux: то же самое (bash)
 ./build.sh --strict-fixtures
+./build.sh --smoke --data <dir>
+./build.sh --e2e
 ```
 
-Фазы: `preflight` → `core` → `slforge` (SDK generation, Host, CoreCLR,
-NextGen, C# SDK, Rust SDK) → `tools` → `abi-check` → `tests` (если не
-`-SkipTests`) → `package` → `verify` (содержимое архивов, checksums, smoke) →
-`install-smoke` (чистая папка) → `plugin-e2e` (создание/сборка/установка/
-запуск плагина с использованием экспортированного SDK).
+Фазы (общий `tools/build/pipeline.py`):
+`preflight` → `tests` (опционально) → `slforge` (SDK generation, Host, CoreCLR,
+NextGen, C# SDK, Rust SDK, встроенный `abi-check`) → `server` (release-сборка
+ядра с `rapier-parallel` + серверный комплект) → `sdk` (SDK и Developer Tools) →
+`verify` (архивы, sidecar-манифесты, checksums, allowlist/denylist) и опционально
+`smoke` (запуск сервера из архива на данных). `--e2e` запускает плагинный
+E2E на упакованном SDK. Clean-folder приёмка и независимый повтор выполняются
+отдельными скриптами приёмки на готовых архивах.
 
 Тяжёлые операции — по одной за раз (`--jobs 2` для cargo), только loopback,
 без Central Server и публикации.
@@ -95,24 +101,30 @@ NextGen, C# SDK, Rust SDK) → `tools` → `abi-check` → `tests` (если н�
 - Dev Tools: Python CLI (`tools/slforge-cli`), `SLForge.ManifestTool`,
   анализаторы; шаблоны из `templates/plugins`.
 - Результаты сборки складываются в `artifacts/build/<rid>/` (не коммитятся).
-- .NET-сборки: `dotnet publish -c Release -r <rid> --self-contained false`
-  (или как определено Agent 4) — runtime поставляет пользователь; это
-  фиксируется в `INSTALLATION.md`/манифесте.
+- .NET-сборки: `dotnet publish -c Release -r <rid>`; self-contained используется,
+  если runtime pack доступен офлайн, иначе framework-dependent (.NET 8). Выбор
+  фиксируется в `slforge/manifest.json` (`runtime.self_contained`),
+  `INSTALLATION.md` и `release-manifest.json`.
 
 ## 6. Комплекты поставки
 
-1. `SLRusted-Server-<ver>-windows-x86_64.zip`
-   — `slrusted.exe`, SLForge host payload для win-x64, launcher,
-   `slrusted.example.toml`, `INSTALLATION.md`, `CHANGELOG.md`,
-   `LICENSE-NOTICE.txt`, `THIRD-PARTY-NOTICES/`, `release-manifest.json`,
-   `SHA256SUMS`.
-2. `SLRusted-Server-<ver>-linux-x86_64.tar.gz` — то же для Linux.
-3. `SLForge-SDK-<ver>.zip` — C# SDK DLL/XML, сгенерированная контрактная
+1. `SLRusted-v<ver>-windows-x86_64.zip`
+   — `slrusted.exe`, `slforge/` (host payload для win-x64, `nethost.dll`,
+   `plugins/README.md`, `payload-manifest.json`), launcher,
+   `slrusted.example.toml` (с включённым `[slforge]`), `INSTALLATION.md`,
+   `CHANGELOG.md`, `LICENSE-NOTICE.txt`, `THIRD-PARTY-NOTICES/`,
+   `release-manifest.json` (секция `slforge` с ABI и версией).
+2. `SLRusted-v<ver>-linux-x86_64.tar.gz` — то же для Linux (`libnethost.so`).
+3. `SLForge-SDK-v<ver>.zip` — C# SDK DLL/XML, сгенерированная контрактная
    сборка, анализаторы, Rust SDK (исходники крейтов и/или публичные артефакты),
-   документация, `sdk-manifest.json`, checksums.
-4. `SLForge-DeveloperTools-<ver>.zip` — CLI `slforge`, шаблоны,
+   документация, `sdk-manifest.json`.
+4. `SLForge-DeveloperTools-v<ver>.zip` — CLI `slforge`, шаблоны,
    ManifestTool, инспектор/инвентарь, валидаторы контрактов, документация,
-   `devtools-manifest.json`, checksums.
+   `devtools-manifest.json`.
+
+Для каждого архива рядом в `dist/` пишется sidecar `<имя>.json`; общий
+`SHA256SUMS.txt` и `release-manifest.json` собираются шагом `verify`.
+Готовые архивы никогда не перезаписываются молча.
 
 Не входят в комплекты: `data/` (закрытые ассеты), приватные ключи,
 `benchmarks/` и `slforge/lab/` (остаются инфраструктурой разработки),

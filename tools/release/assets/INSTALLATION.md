@@ -1,8 +1,8 @@
-# SLRusted core archive: installation checklist
+# SLRusted server archive: installation checklist
 
-This archive contains the native server executable, example configuration, launcher,
-notices and release metadata. It is not a complete managed SLForge distribution
-or evidence that a specific game version has passed installed acceptance.
+This archive contains the native server executable, the matching SLForge managed
+runtime, example configuration, launcher, notices and release metadata. It is not
+evidence that a specific game version has passed installed acceptance.
 
 1. Choose the archive for your operating system and x86-64 architecture. Compare
    its SHA-256, source commit, target and build method with the accompanying
@@ -19,18 +19,23 @@ or evidence that a specific game version has passed installed acceptance.
    working directory. Running a binary or getting a successful version response
    does not establish original-client or full gameplay acceptance.
 
-## Optional SLForge managed host
+## Included SLForge managed runtime
 
-The managed host is not included in this core archive. Obtain the matching
-separately built and verified Greenfield payload: SLForge.Host.Game.dll,
-SLForge.SDK.dll, SLForge.Host.Loader.dll, SLForge.Host.Packages.dll, the matching
-managed dependency and runtime configuration files, platform x86-64 nethost and
-.NET 8 runtime. Use the corresponding SDK v10 developer kit and manifest
-apiVersion 2; do not install a private SDK copy with a plugin. Do not mix
-assemblies produced from different revisions.
+The archive embeds the matching managed payload under `slforge/`:
+`slforge/host/SLForge.Host.Game.dll`, `SLForge.SDK.dll`, `SLForge.Host.Loader.dll`,
+`SLForge.Host.Packages.dll`, the managed dependency and runtime configuration
+files, and the platform x86-64 nethost library (`slforge/nethost.dll` on Windows,
+`slforge/libnethost.so` on Linux). The example configuration enables the host
+with relative paths. If the payload is framework-dependent, install the .NET 8
+runtime; the release manifest records whether the payload is self-contained.
 
-Enable the optional host only after its complete payload and the game data have
-passed validation. The installed host must register the complete expected event
+Plugin projects must build against the exported SLForge SDK from the matching
+kit and manifest apiVersion 2. Do not install a private SDK copy with a plugin
+and do not mix assemblies produced from different revisions. Install plugins in
+`slforge/plugins/`.
+
+Enable the host only after its complete payload and the game data have passed
+validation. The installed host must register the complete expected event
 profile and command provider. Verify plugin discovery, load, reload, unload and
 cleanup on the target operating system. Local SDK or loader-only test fixtures
 are not deployable server packages or proof of the complete installed host.

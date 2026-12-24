@@ -10,4 +10,11 @@ data = "data"
 listing = false
 refresh_keys = false
 
-# Enable the optional host in the generated SLForge/slforge.toml.
+# SLForge managed runtime shipped with this kit. Paths are relative to the
+# working directory. Requires the .NET 8 runtime unless the payload is
+# self-contained.
+[slforge]
+enabled = true
+host = "slforge/host/SLForge.Host.Game.dll"
+nethost = "slforge/@NETHOST@"
+plugins = "slforge/plugins"

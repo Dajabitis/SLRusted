@@ -41,6 +41,19 @@ PLATFORMS = {
 }
 EXECUTABLES = {"slrusted", "slrusted.exe", "start-server.sh"}
 RELEASE_DOCS = ("INSTALLATION.md",)
+RIDS = {"windows": "win-x64", "linux": "linux-x64"}
+NETHOST = {"windows": "nethost.dll", "linux": "libnethost.so"}
+# The unified server kit embeds one SLForge runtime payload. These host assemblies
+# must all come from that payload; a partial publish is never packaged.
+SLFORGE_REQUIRED_HOST_FILES = (
+    "SLForge.Host.Game.dll",
+    "SLForge.Host.Game.runtimeconfig.json",
+    "SLForge.Host.Loader.dll",
+    "SLForge.Host.Packages.dll",
+    "SLForge.SDK.dll",
+)
+# The managed host must agree with the native binary on the product version.
+PRODUCT_VERSION_FILE = ROOT / "VERSION"
 
 # Files that must never enter a release archive (closed assets, secrets, local config).
 FORBIDDEN_PARTS = ("data", "AppData", "slrusted.toml")
@@ -219,6 +232,52 @@ def copy_file(source: Path, destination: Path) -> None:
     shutil.copyfile(source, destination)
 
 
+def copy_tree(source: Path, destination: Path) -> int:
+    """Copy a payload directory without symlinks; return the file count."""
+    if source.is_symlink() or not source.is_dir():
+        raise SystemExit(f"refusing to stage a non-directory payload: {source}")
+    count = 0
+    for entry in sorted(source.rglob("*")):
+        if entry.is_symlink():
+            raise SystemExit(f"refusing to stage a symbolic link: {entry}")
+        if entry.is_dir():
+            continue
+        if not entry.is_file():
+            raise SystemExit(f"refusing to stage a non-regular file: {entry}")
+        target = destination / entry.relative_to(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(entry, target)
+        count += 1
+    return count
+
+
+def load_slforge_payload(payload: Path, head: str, pkg_version: str,
+                         target: str, os_name: str) -> tuple[dict, Path, Path]:
+    metadata = json.loads((payload / "manifest.json").read_text(encoding="utf-8"))
+    if metadata.get("git_commit") != head:
+        raise SystemExit("SLForge payload was built from a different Git revision")
+    if metadata.get("product_version") != pkg_version:
+        raise SystemExit("SLForge payload product version differs from the server")
+    if metadata.get("target") != target:
+        raise SystemExit("SLForge payload target differs from the server")
+    if not isinstance(metadata.get("abi"), dict):
+        raise SystemExit("SLForge payload does not record the ABI contract")
+    host = payload / "host"
+    for name in SLFORGE_REQUIRED_HOST_FILES:
+        if not (host / name).is_file():
+            raise SystemExit(f"SLForge host payload is incomplete: missing {name}")
+    nethost = metadata.get("nethost", {}).get(RIDS[os_name], "")
+    if not nethost:
+        raise SystemExit("SLForge payload does not name its nethost library")
+    nethost_path = (payload / nethost).resolve()
+    if payload.resolve() not in nethost_path.parents or not nethost_path.is_file():
+        raise SystemExit("SLForge payload nethost library is missing or unsafe")
+    host_entry = metadata.get("host_entry", "host/SLForge.Host.Game.dll")
+    if host_entry != "host/SLForge.Host.Game.dll":
+        raise SystemExit("SLForge host entry must be host/SLForge.Host.Game.dll")
+    return metadata, payload / "host", nethost_path
+
+
 def write_json(path: Path, value: dict) -> None:
     with path.open("x", encoding="utf-8", newline="\n") as f:
         json.dump(value, f, indent=2, sort_keys=True)
@@ -261,6 +320,13 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "dist"))
     ap.add_argument("--skip-build", action="store_true")
+    ap.add_argument("--core-only", action="store_true",
+                    help="explicitly build a legacy core-only archive without the SLForge runtime")
+    ap.add_argument("--slforge-payload", type=Path,
+                    help="staging directory produced by tools/build/slforge_build.py")
+    ap.add_argument("--features", default="rapier-parallel",
+                    help="cargo features for the accepted server build (default: rapier-parallel)")
+    ap.add_argument("--offline", action="store_true", help="build with the local Cargo cache only")
     args = ap.parse_args()
 
     head = git_head()
@@ -274,14 +340,29 @@ def main() -> None:
     if run("rustc", "-vV").splitlines().count(f"host: {target}") != 1:
         raise SystemExit(f"expected a native Rust toolchain for {target}")
     build = ["cargo", "build", "--locked", "--release", "-p", "slrusted", "--jobs", "2"]
+    if args.offline:
+        build.append("--offline")
+    if args.features:
+        build.extend(["--features", args.features])
     if not args.skip_build:
         subprocess.check_call(build, cwd=ROOT)
     fixture_gate = require_release_fixtures()
     require_clean_source(head)
+    if not args.slforge_payload and not args.core_only:
+        raise SystemExit("a unified server kit requires --slforge-payload; "
+                         "pass --core-only to explicitly build a legacy core-only archive")
     metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
                               "--filter-platform", target))
     server = next(p for p in metadata["packages"] if p["name"] == "slrusted")
     pkg_version = server["version"]
+    product_version = PRODUCT_VERSION_FILE.read_text(encoding="utf-8").strip()
+    if product_version != pkg_version:
+        raise SystemExit(f"VERSION ({product_version}) differs from the Cargo workspace "
+                         f"package version ({pkg_version})")
+    payload_metadata = host_payload = nethost_path = None
+    if args.slforge_payload:
+        payload_metadata, host_payload, nethost_path = load_slforge_payload(
+            args.slforge_payload.resolve(), head, pkg_version, target, os_name)
     binary = Path(metadata["target_directory"]) / "release" / binary_name()
     version = subprocess.check_output([binary, "--version"], text=True).strip()
     if version != f"slrusted {pkg_version} ({head})":
@@ -302,14 +383,21 @@ def main() -> None:
         stage.mkdir()
         copy_file(binary, stage / binary_name())
         launchers = ("start-server.cmd",) if system == "Windows" else ("start-server.sh", "slrusted.service")
-        for filename in (*launchers, "slrusted.example.toml", "LICENSE-NOTICE.txt"):
+        for filename in (*launchers, "LICENSE-NOTICE.txt"):
             copy_file(DIST_FILES / filename, stage / filename)
+        example = (DIST_FILES / "slrusted.example.toml").read_text(encoding="utf-8")
+        nethost_name = NETHOST[os_name]
+        example = example.replace("@NETHOST@", nethost_name)
+        if payload_metadata is None:
+            example = example.replace("enabled = true", "enabled = false")
+        (stage / "slrusted.example.toml").write_text(example, encoding="utf-8", newline="\n")
         copy_file(ROOT / "CHANGELOG.md", stage / "CHANGELOG.md")
         for doc in RELEASE_DOCS:
             copy_file(DIST_FILES / doc, stage / doc)
         stage_dependency_notices(stage, metadata, server["id"])
         manifest = {
             "version": pkg_version,
+            "product_version": product_version,
             "git_commit": head,
             "target": target,
             "source_date_utc": timestamp,
@@ -322,7 +410,33 @@ def main() -> None:
             },
             "binary": {"name": binary.name, "size": binary.stat().st_size,
                        "sha256": sha256(stage / binary_name())},
+            "slforge": {"included": payload_metadata is not None},
         }
+        if payload_metadata is not None:
+            slforge = stage / "slforge"
+            host_files = copy_tree(host_payload, slforge / "host")
+            copy_file(nethost_path, slforge / nethost_name)
+            copy_file(args.slforge_payload.resolve() / "manifest.json",
+                      slforge / "payload-manifest.json")
+            (slforge / "plugins").mkdir(parents=True, exist_ok=True)
+            (slforge / "plugins" / "README.md").write_text(
+                "# SLForge plugins\n\n"
+                "Install plugin packages (plugin.json + assemblies) in this directory.\n"
+                "This directory is empty in a fresh server kit.\n",
+                encoding="utf-8", newline="\n",
+            )
+            manifest["slforge"] = {
+                "included": True,
+                "product_version": payload_metadata["product_version"],
+                "git_commit": payload_metadata["git_commit"],
+                "host_entry": "slforge/host/SLForge.Host.Game.dll",
+                "nethost": f"slforge/{nethost_name}",
+                "abi": payload_metadata["abi"],
+                "payload_manifest": "slforge/payload-manifest.json",
+                "payload_manifest_sha256": sha256(slforge / "payload-manifest.json"),
+                "host_file_count": host_files,
+                "runtime": payload_metadata.get("runtime", {}),
+            }
         write_json(stage / "release-manifest.json", manifest)
         (stage / "REQUIRED-LOCAL-FILES.txt").write_text(
             "Supply the matching trusted local files (see INSTALLATION.md).\n"
