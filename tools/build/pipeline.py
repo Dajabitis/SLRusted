@@ -225,7 +225,7 @@ def main() -> None:
     else:
         env.setdefault("SLRUSTED_RELEASE_FIXTURE_PREFLIGHT", "hosted-data-free")
 
-    if args.tests and not args.skip_tests:
+    if args.tests:
         run_tests(env, offline=not args.no_offline)
 
     payload = build_slforge(rid)
