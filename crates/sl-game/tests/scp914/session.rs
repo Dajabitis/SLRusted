@@ -225,6 +225,24 @@ impl Fixture {
             );
             previous = time;
         }
+        // PB1's controller consumes the frame delta after sampling the phase
+        // thresholds and finishes the cycle only once RemainingCooldown becomes
+        // negative. Reaching `total_sequence_time` exactly therefore leaves the
+        // cycle active for one more frame; the real server loop always ticks
+        // past that boundary. Advance one 120 Hz frame (the same cadence used
+        // by `run_cycle`) before requiring the cycle to be complete. This does
+        // not relax the assertion: a cycle that never ends still fails here.
+        if self.station().controller.upgrading() {
+            let total = self.config.total_sequence_time;
+            self.session.update_scp914(
+                &self.players,
+                &mut self.world,
+                &mut self.server,
+                &mut self.doors,
+                total + 1.0 / 120.0,
+                1.0 / 120.0,
+            );
+        }
         assert!(!self.station().controller.upgrading());
     }
 }
