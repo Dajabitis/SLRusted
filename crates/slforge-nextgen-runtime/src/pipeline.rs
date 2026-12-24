@@ -16,7 +16,9 @@ use crate::payload::{
     AfterDamageArgs, BeforeDamageArgs, DamageCommit, DamageCommitRequest, DamageOutcome,
     DamageRequest, DamageSnapshot, EntityId,
 };
-use crate::result::{ErrorCode, OperationError, OperationOutcome, OperationResult, OperationStatus};
+use crate::result::{
+    ErrorCode, OperationError, OperationOutcome, OperationResult, OperationStatus,
+};
 use crate::revision::Revision;
 
 /// The authoritative damageable state.
@@ -155,7 +157,10 @@ impl DamageValidator {
         if !snapshot.alive {
             return DamageValidationResult::invalid(
                 DamageInvariantFailure::VictimDead,
-                format!("victim {} at generation {} is not alive", request.victim, snapshot.generation),
+                format!(
+                    "victim {} at generation {} is not alive",
+                    request.victim, snapshot.generation
+                ),
             );
         }
 
@@ -421,7 +426,13 @@ impl<W: DamageWorld> DamagePipeline<W> {
         );
         if !validation.is_valid() {
             let failure = validation.failure();
-            let error = error_for(failure, request, &state, validation.message(), current.as_ref());
+            let error = error_for(
+                failure,
+                request,
+                &state,
+                validation.message(),
+                current.as_ref(),
+            );
             return reject(state, status_for(failure), error);
         }
 
@@ -447,10 +458,9 @@ impl<W: DamageWorld> DamagePipeline<W> {
             } else {
                 commit_result.status()
             };
-            let error = commit_result
-                .error()
-                .cloned()
-                .unwrap_or_else(|| OperationError::new(ErrorCode::Rejected, "the world rejected the commit"));
+            let error = commit_result.error().cloned().unwrap_or_else(|| {
+                OperationError::new(ErrorCode::Rejected, "the world rejected the commit")
+            });
             state.committed = false;
             if let Some(snapshot) = &current {
                 state.revision = snapshot.revision;
@@ -507,7 +517,9 @@ fn reject(
 fn status_for(failure: DamageInvariantFailure) -> OperationStatus {
     match failure {
         DamageInvariantFailure::EntityNotFound => OperationStatus::NotFound,
-        DamageInvariantFailure::StaleEntity | DamageInvariantFailure::RoundExpired => OperationStatus::Stale,
+        DamageInvariantFailure::StaleEntity | DamageInvariantFailure::RoundExpired => {
+            OperationStatus::Stale
+        }
         DamageInvariantFailure::RevisionMismatch => OperationStatus::RevisionMismatch,
         DamageInvariantFailure::InvalidAmount | DamageInvariantFailure::InvalidDamageType => {
             OperationStatus::ValidationFailed
@@ -524,16 +536,27 @@ fn error_for(
     message: Option<&str>,
     current: Option<&DamageSnapshot>,
 ) -> OperationError {
-    let text = message.map(str::to_owned).unwrap_or_else(|| format!("damage validation failed: {failure:?}"));
+    let text = message
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("damage validation failed: {failure:?}"));
     match failure {
-        DamageInvariantFailure::RevisionMismatch => OperationError::new(ErrorCode::RevisionMismatch, text)
-            .with_detail("expectedRevision", state.expected_revision.value().to_string())
-            .with_detail(
-                "actualRevision",
-                current.map_or(state.revision.value(), |s| s.revision.value()).to_string(),
-            ),
-        DamageInvariantFailure::EntityNotFound => OperationError::new(ErrorCode::EntityNotFound, text)
-            .with_detail("victim", request.victim.value().to_string()),
+        DamageInvariantFailure::RevisionMismatch => {
+            OperationError::new(ErrorCode::RevisionMismatch, text)
+                .with_detail(
+                    "expectedRevision",
+                    state.expected_revision.value().to_string(),
+                )
+                .with_detail(
+                    "actualRevision",
+                    current
+                        .map_or(state.revision.value(), |s| s.revision.value())
+                        .to_string(),
+                )
+        }
+        DamageInvariantFailure::EntityNotFound => {
+            OperationError::new(ErrorCode::EntityNotFound, text)
+                .with_detail("victim", request.victim.value().to_string())
+        }
         DamageInvariantFailure::StaleEntity => OperationError::new(ErrorCode::StaleEntity, text)
             .with_detail("expectedGeneration", request.victim_generation.to_string())
             .with_detail(

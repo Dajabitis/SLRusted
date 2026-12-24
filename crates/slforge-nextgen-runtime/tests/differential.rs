@@ -103,9 +103,11 @@ fn revision_precondition_reports_expected_and_actual_details() {
     assert_eq!(error.code(), ErrorCode::RevisionMismatch);
     assert_eq!(error.detail("expectedRevision"), Some("1"));
     assert_eq!(error.detail("actualRevision"), Some("3"));
-    assert!(RevisionPrecondition::Exact(Revision::new(3))
-        .check(Revision::new(3))
-        .is_none());
+    assert!(
+        RevisionPrecondition::Exact(Revision::new(3))
+            .check(Revision::new(3))
+            .is_none()
+    );
 }
 
 /// D5 guard: C# defines `IsSuccess` as "the error is null". The Rust mirror now
@@ -214,10 +216,7 @@ impl Fixture {
             }
         }
 
-        Fixture {
-            sections,
-            handlers,
-        }
+        Fixture { sections, handlers }
     }
 
     fn section(&self, name: &str) -> BTreeMap<String, String> {
@@ -617,8 +616,7 @@ fn run_fixture(path: &Path) {
     if let Some(damage_type) = get(&request_section, "damageType") {
         request.damage_type = damage_type.to_owned();
     }
-    request.expected_revision =
-        get_u64(&request_section, "expectedRevision").map(Revision::new);
+    request.expected_revision = get_u64(&request_section, "expectedRevision").map(Revision::new);
     request.expected_round_epoch = get_u64(&request_section, "expectedRoundEpoch");
 
     // Subscribe in fixture listing order; the bus, not the listing order,
@@ -635,20 +633,14 @@ fn run_fixture(path: &Path) {
             "before" => {
                 let action_list = actions.clone();
                 let shared = world.clone();
-                bus.subscribe_before(
-                    &owner,
-                    spec.priority,
-                    spec.name.as_deref(),
-                    move |args| run_before_actions(&action_list, args, &shared),
-                )
+                bus.subscribe_before(&owner, spec.priority, spec.name.as_deref(), move |args| {
+                    run_before_actions(&action_list, args, &shared)
+                })
             }
             "after" => {
                 for action in &actions {
                     assert!(
-                        matches!(
-                            action,
-                            Action::Noop | Action::Panic | Action::Capture
-                        ),
+                        matches!(action, Action::Noop | Action::Panic | Action::Capture),
                         "{id}: after handlers only support none/capture/panic actions"
                     );
                 }
@@ -712,10 +704,7 @@ fn run_fixture(path: &Path) {
 
     // Canonical scalar observables.
     let mut actual: BTreeMap<String, String> = BTreeMap::new();
-    actual.insert(
-        "status".to_owned(),
-        format!("{:?}", outcome.status()),
-    );
+    actual.insert("status".to_owned(), format!("{:?}", outcome.status()));
     actual.insert("isSuccess".to_owned(), outcome.is_success().to_string());
     if let Some(error) = outcome.error() {
         actual.insert("errorCode".to_owned(), format!("{:?}", error.code()));
@@ -756,10 +745,7 @@ fn run_fixture(path: &Path) {
             "expectedRevision".to_owned(),
             record.expected_revision().value().to_string(),
         );
-        actual.insert(
-            "revision".to_owned(),
-            record.revision().value().to_string(),
-        );
+        actual.insert("revision".to_owned(), record.revision().value().to_string());
         actual.insert("roundEpoch".to_owned(), record.round_epoch().to_string());
         actual.insert(
             "postDispatchTruncated".to_owned(),
@@ -794,14 +780,8 @@ fn run_fixture(path: &Path) {
                 state.revision.value().to_string(),
             );
             actual.insert("world.alive".to_owned(), state.alive.to_string());
-            actual.insert(
-                "world.roundEpoch".to_owned(),
-                state.round_epoch.to_string(),
-            );
-            actual.insert(
-                "world.generation".to_owned(),
-                state.generation.to_string(),
-            );
+            actual.insert("world.roundEpoch".to_owned(), state.round_epoch.to_string());
+            actual.insert("world.generation".to_owned(), state.generation.to_string());
         }
     }
 
@@ -895,7 +875,9 @@ fn compare_trace(
 ) {
     let wanted = expected_trace(expected, prefix);
     if wanted != actual {
-        mismatches.push(format!("{prefix} trace: expected {wanted:?}, got {actual:?}"));
+        mismatches.push(format!(
+            "{prefix} trace: expected {wanted:?}, got {actual:?}"
+        ));
     }
 }
 

@@ -240,12 +240,7 @@ pub(super) unsafe fn subscribe_after_damage(
             let status = callbacks.with_call(|| {
                 // SAFETY: this exact owner guard and table outlive the synchronous
                 // call; the post payload is a borrowed stack value.
-                unsafe {
-                    publish(
-                        std::ptr::without_provenance_mut(token),
-                        &post,
-                    )
-                }
+                unsafe { publish(std::ptr::without_provenance_mut(token), &post) }
             });
             // A managed post failure is isolated: the native commit is already
             // authoritative. Report it for diagnosis and continue.

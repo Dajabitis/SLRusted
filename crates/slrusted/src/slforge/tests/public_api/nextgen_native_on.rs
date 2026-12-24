@@ -94,10 +94,13 @@ fn nextgen_native_on_applies_pre_and_posts_once() {
                 ),
                 (PLAYER, net_id, player_id, incarnation)
             );
-            after_observations
-                .lock()
-                .unwrap()
-                .push((e.damage_id, e.original_amount, e.applied_amount, e.killed, e.victim));
+            after_observations.lock().unwrap().push((
+                e.damage_id,
+                e.original_amount,
+                e.applied_amount,
+                e.killed,
+                e.victim,
+            ));
         })
         .unwrap();
 
@@ -115,12 +118,24 @@ fn nextgen_native_on_applies_pre_and_posts_once() {
     assert_eq!(after.len(), 1, "exactly one native AfterDamage emission");
     let (damage, cancelled, before_id) = before[0];
     let (after_id, original, applied, killed, after_victim) = after[0];
-    assert_eq!(damage, 5.0, "the native pre event must see the legacy-adjusted amount");
+    assert_eq!(
+        damage, 5.0,
+        "the native pre event must see the legacy-adjusted amount"
+    );
     assert!(!cancelled, "the witness handlers must not veto the hit");
     assert_ne!(before_id, 0, "the v2 admission id must be issued");
-    assert_eq!(after_id, before_id, "pre and post must correlate by damage id");
-    assert_eq!(original, 10.0, "the native admission amount must be preserved");
-    assert_eq!(applied, 5.0, "the committed amount must match the final pre amount");
+    assert_eq!(
+        after_id, before_id,
+        "pre and post must correlate by damage id"
+    );
+    assert_eq!(
+        original, 10.0,
+        "the native admission amount must be preserved"
+    );
+    assert_eq!(
+        applied, 5.0,
+        "the committed amount must match the final pre amount"
+    );
     assert!(!killed);
     assert_eq!(after_victim, PLAYER);
 

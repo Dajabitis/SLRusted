@@ -36,6 +36,7 @@ jobs:
           rustup show
           rustc --version
           cargo --version
+          rustfmt --version
 
       - name: Cache cargo
         uses: actions/cache@v4
@@ -49,6 +50,22 @@ jobs:
       - name: Format check
         id: fmt
         run: cargo fmt --all -- --check
+
+      - name: NextGen generated contracts are current
+        id: nextgen_generator_check
+        run: python -I -B tools/slforge-nextgen/generate_contracts.py --check
+
+      - name: NextGen formatter compatibility
+        id: nextgen_format_compatibility
+        run: python -I -B tools/slforge-nextgen/tests/test_generated_newlines.py
+
+      - name: NextGen contract validation
+        id: nextgen_contract_validation
+        run: python -I -B tools/slforge-nextgen/validate_contracts.py
+
+      - name: NextGen strict generated identity and negative controls
+        id: nextgen_identity
+        run: python -I -B tools/slforge-nextgen/contract_identity_gate.py --self-test
 
       - name: Clippy (no warnings)
         id: clippy
@@ -232,6 +249,10 @@ jobs:
           SLFORGE_ANALYZERS: ${{ steps.slforge_analyzers.outcome }}
           SLFORGE_ANALYZER_CONTRACT: ${{ steps.slforge_analyzer_contract.outcome }}
           FMT: ${{ steps.fmt.outcome }}
+          NEXTGEN_GENERATOR: ${{ steps.nextgen_generator_check.outcome }}
+          NEXTGEN_FORMAT: ${{ steps.nextgen_format_compatibility.outcome }}
+          NEXTGEN_CONTRACTS: ${{ steps.nextgen_contract_validation.outcome }}
+          NEXTGEN_IDENTITY: ${{ steps.nextgen_identity.outcome }}
           CLIPPY: ${{ steps.clippy.outcome }}
           BUILD: ${{ steps.build.outcome }}
           SMOKE: ${{ steps.smoke.outcome }}
@@ -249,7 +270,7 @@ jobs:
           COVERAGE_SCAN: ${{ steps.coverage_scan.outcome }}
           COVERAGE_REPORT: ${{ steps.coverage_report.outcome }}
           COVERAGE_GATE: ${{ steps.coverage_gate.outcome }}
-        run: python -I -c "import json,os,pathlib; p=pathlib.Path('target/ci'); p.mkdir(parents=True,exist_ok=True); (p/'checks.json').write_text(json.dumps({k:os.environ.get(k,'') for k in ('SLFORGE_ABI','SLFORGE_SDK','SLFORGE_NEXTGEN','SLFORGE_GREENFIELD_GAME','SLFORGE_GREENFIELD_LOADER','SLFORGE_ANALYZERS','SLFORGE_ANALYZER_CONTRACT','FMT','CLIPPY','BUILD','SMOKE','FUZZ','FUZZ_TRANSPORT','BOT','TESTS','TEST_INVENTORY','TEST_COVERAGE_VALIDATOR','EXPERIMENTAL','AUDIT_TESTS','DIFF_TESTS','CLI_TESTS','RELEASE_TESTS','COVERAGE_SCAN','COVERAGE_REPORT','COVERAGE_GATE')},indent=2),encoding='utf-8')"
+        run: python -I -c "import json,os,pathlib; p=pathlib.Path('target/ci'); p.mkdir(parents=True,exist_ok=True); (p/'checks.json').write_text(json.dumps({k:os.environ.get(k,'') for k in ('SLFORGE_ABI','SLFORGE_SDK','SLFORGE_NEXTGEN','SLFORGE_GREENFIELD_GAME','SLFORGE_GREENFIELD_LOADER','SLFORGE_ANALYZERS','SLFORGE_ANALYZER_CONTRACT','FMT','NEXTGEN_GENERATOR','NEXTGEN_FORMAT','NEXTGEN_CONTRACTS','NEXTGEN_IDENTITY','CLIPPY','BUILD','SMOKE','FUZZ','FUZZ_TRANSPORT','BOT','TESTS','TEST_INVENTORY','TEST_COVERAGE_VALIDATOR','EXPERIMENTAL','AUDIT_TESTS','DIFF_TESTS','CLI_TESTS','RELEASE_TESTS','COVERAGE_SCAN','COVERAGE_REPORT','COVERAGE_GATE')},indent=2),encoding='utf-8')"
 
       - name: Record toolchain version
         if: always()

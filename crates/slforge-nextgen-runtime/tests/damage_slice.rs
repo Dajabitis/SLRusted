@@ -242,7 +242,9 @@ fn pre_cancel_is_sticky_and_prevents_commit_and_post() {
     let mut bus = bus();
     let owner = owner("alpha", 1);
     let post_calls = Arc::new(AtomicUsize::new(0));
-    subscribe_pre(&mut bus, &owner, 100, "double", |args| args.set_amount(99.0));
+    subscribe_pre(&mut bus, &owner, 100, "double", |args| {
+        args.set_amount(99.0)
+    });
     subscribe_pre(&mut bus, &owner, 50, "veto", |args| {
         args.cancel(Some("immune"));
         args.set_amount(1.0);
@@ -271,7 +273,11 @@ fn pre_cancel_is_sticky_and_prevents_commit_and_post() {
     assert!(outcome.after_handlers().is_empty());
 
     assert_eq!(pipeline.world().apply_calls, 0, "no world write on veto");
-    assert_eq!(post_calls.load(Ordering::SeqCst), 0, "no post event on veto");
+    assert_eq!(
+        post_calls.load(Ordering::SeqCst),
+        0,
+        "no post event on veto"
+    );
     assert_eq!(pipeline.world().snapshot().health, 100.0);
     assert_eq!(pipeline.world().snapshot().revision, INITIAL_REVISION);
 }
@@ -352,7 +358,11 @@ fn panicking_pre_handler_rolls_back_and_later_handlers_see_baseline() {
     assert_eq!(code, None);
     let outcome = outcome.expect("outcome");
     assert!(outcome.committed());
-    assert_eq!(*seen_after_fault.lock().unwrap(), Some(25.0), "staged amount rolled back");
+    assert_eq!(
+        *seen_after_fault.lock().unwrap(),
+        Some(25.0),
+        "staged amount rolled back"
+    );
     assert_eq!(outcome.applied_amount(), 30.0);
     assert_eq!(outcome.damage_type(), "generic");
     assert_eq!(pipeline.world().apply_calls, 1);
@@ -367,8 +377,14 @@ fn panicking_pre_handler_rolls_back_and_later_handlers_see_baseline() {
 
     let before = outcome.before_handlers();
     assert_eq!(before.len(), 2);
-    assert_eq!(before[0].outcome, slforge_nextgen_runtime::HandlerOutcome::Faulted);
-    assert_eq!(before[1].outcome, slforge_nextgen_runtime::HandlerOutcome::Completed);
+    assert_eq!(
+        before[0].outcome,
+        slforge_nextgen_runtime::HandlerOutcome::Faulted
+    );
+    assert_eq!(
+        before[1].outcome,
+        slforge_nextgen_runtime::HandlerOutcome::Completed
+    );
 }
 
 // A pre-handler may adjust the proposal; commit happens once against the adjustment,
@@ -421,7 +437,11 @@ fn adjusted_amount_commits_once_and_post_reflects_committed_state() {
     assert_eq!(status, OperationStatus::RevisionMismatch);
     assert_eq!(code, Some(ErrorCode::RevisionMismatch));
     assert!(!outcome.expect("decision record").committed());
-    assert_eq!(pipeline.world().apply_calls, 1, "a stale retry never reaches the world");
+    assert_eq!(
+        pipeline.world().apply_calls,
+        1,
+        "a stale retry never reaches the world"
+    );
     assert_eq!(pipeline.world().snapshot().health, 60.0);
 }
 
@@ -480,8 +500,15 @@ fn post_handler_panic_is_isolated_and_commit_stands() {
     let outcome = outcome.expect("outcome");
     assert!(outcome.committed());
     assert_eq!(outcome.after_handlers().len(), 2);
-    assert_eq!(outcome.after_handlers()[0].outcome, slforge_nextgen_runtime::HandlerOutcome::Faulted);
-    assert_eq!(later_post.load(Ordering::SeqCst), 1, "later post handler still runs");
+    assert_eq!(
+        outcome.after_handlers()[0].outcome,
+        slforge_nextgen_runtime::HandlerOutcome::Faulted
+    );
+    assert_eq!(
+        later_post.load(Ordering::SeqCst),
+        1,
+        "later post handler still runs"
+    );
     assert_eq!(outcome.faults().len(), 1);
     assert_eq!(outcome.faults()[0].message, "after boom");
     assert_eq!(outcome.post_dispatch_truncated(), false);
@@ -529,12 +556,20 @@ fn owner_deactivate_and_revoke_stop_future_dispatch() {
     let mut pipeline = DamagePipeline::new(bus, TestWorld::with_victim(100.0));
     let (status, _, _) = outcome_for(&mut pipeline, &request());
     assert_eq!(status, OperationStatus::Applied);
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "only the live third handler ran");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "only the live third handler ran"
+    );
 
     // Dispatch reads the shared owner state, so `first` (moved into the bus) being
     // cloned by the handle in this test is the same AtomicBool.
     assert!(!first.is_active());
-    assert_eq!(pipeline.bus().subscription_count(), 2, "inactive first is skipped but not auto-revoked");
+    assert_eq!(
+        pipeline.bus().subscription_count(),
+        2,
+        "inactive first is skipped but not auto-revoked"
+    );
     assert_eq!(pipeline.bus_mut().revoke_inactive(), 1);
     assert_eq!(pipeline.bus().subscription_count(), 1);
 
@@ -628,7 +663,11 @@ fn round_advanced_by_pre_handler_rejects_without_commit_or_post() {
     assert!(!outcome.committed());
     assert_eq!(outcome.round_epoch(), ROUND + 1);
     assert_eq!(outcome.expected_revision(), INITIAL_REVISION);
-    assert_eq!(post_calls.load(Ordering::SeqCst), 0, "no post event for a stale action");
+    assert_eq!(
+        post_calls.load(Ordering::SeqCst),
+        0,
+        "no post event for a stale action"
+    );
 
     let world = shared.lock().unwrap();
     assert_eq!(world.apply_calls, 0, "the world never saw the commit");
@@ -655,7 +694,9 @@ fn zero_amount_is_valid_and_invalid_amount_or_type_never_commit() {
     // A pre-handler making the amount negative fails validation before commit.
     let mut event_bus = bus();
     let negative_owner = owner("alpha", 1);
-    subscribe_pre(&mut event_bus, &negative_owner, 100, "negative", |args| args.set_amount(-1.0));
+    subscribe_pre(&mut event_bus, &negative_owner, 100, "negative", |args| {
+        args.set_amount(-1.0)
+    });
     let mut pipeline = DamagePipeline::new(event_bus, TestWorld::with_victim(100.0));
     let (status, code, outcome) = outcome_for(&mut pipeline, &request());
     assert_eq!(status, OperationStatus::ValidationFailed);
@@ -676,7 +717,13 @@ fn zero_amount_is_valid_and_invalid_amount_or_type_never_commit() {
     // A pre-handler clearing the damage type fails validation.
     let mut event_bus = bus();
     let clear_type_owner = owner("alpha", 1);
-    subscribe_pre(&mut event_bus, &clear_type_owner, 100, "clear-type", |args| args.set_damage_type(""));
+    subscribe_pre(
+        &mut event_bus,
+        &clear_type_owner,
+        100,
+        "clear-type",
+        |args| args.set_damage_type(""),
+    );
     let mut pipeline = DamagePipeline::new(event_bus, TestWorld::with_victim(100.0));
     let (status, code, outcome) = outcome_for(&mut pipeline, &request());
     assert_eq!(status, OperationStatus::ValidationFailed);
@@ -702,11 +749,16 @@ fn contract_parity_canonical_damage_decisions() {
     // cancelled (veto before commit)
     let mut event_bus = bus();
     let owner = owner("alpha", 1);
-    subscribe_pre(&mut event_bus, &owner, 100, "veto", |args| args.cancel(Some("no")));
+    subscribe_pre(&mut event_bus, &owner, 100, "veto", |args| {
+        args.cancel(Some("no"))
+    });
     let mut pipeline = DamagePipeline::new(event_bus, TestWorld::with_victim(100.0));
     let cancelled = pipeline.apply_damage(&request());
     assert_eq!(cancelled.status(), OperationStatus::Cancelled);
-    assert_eq!(cancelled.error().map(OperationError::code), Some(ErrorCode::Cancelled));
+    assert_eq!(
+        cancelled.error().map(OperationError::code),
+        Some(ErrorCode::Cancelled)
+    );
     let cancelled = cancelled.into_value().expect("cancelled record");
     assert!(cancelled.was_cancelled());
     assert_eq!(cancelled.cancel_reason(), Some("no"));
@@ -718,7 +770,10 @@ fn contract_parity_canonical_damage_decisions() {
     stale.expected_revision = Some(Revision::new(1));
     let mismatch = pipeline.apply_damage(&stale);
     assert_eq!(mismatch.status(), OperationStatus::RevisionMismatch);
-    assert_eq!(mismatch.error().map(OperationError::code), Some(ErrorCode::RevisionMismatch));
+    assert_eq!(
+        mismatch.error().map(OperationError::code),
+        Some(ErrorCode::RevisionMismatch)
+    );
 
     // stale generation, expired round, missing victim, validation failure
     let mut pipeline = DamagePipeline::new(bus(), TestWorld::with_victim(100.0));
@@ -726,28 +781,40 @@ fn contract_parity_canonical_damage_decisions() {
     req.victim_generation = 1;
     let stale_entity = pipeline.apply_damage(&req);
     assert_eq!(stale_entity.status(), OperationStatus::Stale);
-    assert_eq!(stale_entity.error().map(OperationError::code), Some(ErrorCode::StaleEntity));
+    assert_eq!(
+        stale_entity.error().map(OperationError::code),
+        Some(ErrorCode::StaleEntity)
+    );
 
     let mut pipeline = DamagePipeline::new(bus(), TestWorld::with_victim(100.0));
     let mut req = request();
     req.expected_round_epoch = Some(ROUND + 1);
     let expired = pipeline.apply_damage(&req);
     assert_eq!(expired.status(), OperationStatus::Stale);
-    assert_eq!(expired.error().map(OperationError::code), Some(ErrorCode::Expired));
+    assert_eq!(
+        expired.error().map(OperationError::code),
+        Some(ErrorCode::Expired)
+    );
 
     let mut pipeline = DamagePipeline::new(bus(), TestWorld::with_victim(100.0));
     let mut req = request();
     req.victim = EntityId::new(12345);
     let missing = pipeline.apply_damage(&req);
     assert_eq!(missing.status(), OperationStatus::NotFound);
-    assert_eq!(missing.error().map(OperationError::code), Some(ErrorCode::EntityNotFound));
+    assert_eq!(
+        missing.error().map(OperationError::code),
+        Some(ErrorCode::EntityNotFound)
+    );
 
     let mut pipeline = DamagePipeline::new(bus(), TestWorld::with_victim(100.0));
     let mut req = request();
     req.amount = -5.0;
     let invalid = pipeline.apply_damage(&req);
     assert_eq!(invalid.status(), OperationStatus::ValidationFailed);
-    assert_eq!(invalid.error().map(OperationError::code), Some(ErrorCode::ValidationFailed));
+    assert_eq!(
+        invalid.error().map(OperationError::code),
+        Some(ErrorCode::ValidationFailed)
+    );
     assert_eq!(pipeline.world().apply_calls, 0);
 
     // The generated id is stable input to both phases and reported on the decision record.
@@ -775,7 +842,10 @@ fn post_payload_is_shared_read_only_view() {
     let seen_b = Arc::clone(&seen);
     subscribe_post(&mut bus, &owner, 50, "b", move |args| {
         // A second post handler observes the same committed values.
-        seen_b.lock().unwrap().push(format!("{:.1}", args.applied_amount()));
+        seen_b
+            .lock()
+            .unwrap()
+            .push(format!("{:.1}", args.applied_amount()));
     });
 
     let mut pipeline = DamagePipeline::new(bus, TestWorld::with_victim(100.0));
@@ -783,6 +853,9 @@ fn post_payload_is_shared_read_only_view() {
     assert_eq!(result.status(), OperationStatus::Applied);
     let outcome = result.into_value().expect("outcome");
     assert_eq!(seen.lock().unwrap().len(), 2);
-    assert_eq!(seen.lock().unwrap()[0], format!("{}|7|4|25.0", outcome.damage_id()));
+    assert_eq!(
+        seen.lock().unwrap()[0],
+        format!("{}|7|4|25.0", outcome.damage_id())
+    );
     assert_eq!(seen.lock().unwrap()[1], "25.0");
 }

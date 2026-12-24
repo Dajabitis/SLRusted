@@ -18,9 +18,9 @@
 use std::any::Any;
 use std::cmp::Ordering;
 use std::fmt;
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use slforge_nextgen_contracts::EventKind;
 
@@ -252,7 +252,13 @@ impl EventBus {
     where
         F: FnMut(&mut BeforeDamageArgs) + Send + 'static,
     {
-        self.subscribe(owner, EventKind::BeforeDamage, priority, name, Handler::Before(Box::new(handler)))
+        self.subscribe(
+            owner,
+            EventKind::BeforeDamage,
+            priority,
+            name,
+            Handler::Before(Box::new(handler)),
+        )
     }
 
     /// Subscribes to `AfterDamage`. Returns `OwnerInactive` if the owner is inactive.
@@ -266,7 +272,13 @@ impl EventBus {
     where
         F: FnMut(&AfterDamageArgs) + Send + 'static,
     {
-        self.subscribe(owner, EventKind::AfterDamage, priority, name, Handler::After(Box::new(handler)))
+        self.subscribe(
+            owner,
+            EventKind::AfterDamage,
+            priority,
+            name,
+            Handler::After(Box::new(handler)),
+        )
     }
 
     fn subscribe(
@@ -310,7 +322,9 @@ impl EventBus {
 
     /// Revokes every registration owned by `plugin_id` at `generation`.
     pub fn revoke_owner(&mut self, plugin_id: &str, generation: u64) -> usize {
-        self.revoke_where(|entry| entry.owner.plugin_id() == plugin_id && entry.owner.generation() == generation)
+        self.revoke_where(|entry| {
+            entry.owner.plugin_id() == plugin_id && entry.owner.generation() == generation
+        })
     }
 
     /// Revokes every registration owned by `plugin_id` at any generation.
@@ -377,29 +391,31 @@ impl EventBus {
             let mut staged = baseline.clone();
             let was_cancelled = baseline.is_cancelled();
             let outcome = match &mut entry.handler {
-                Handler::Before(callback) => match catch_unwind(AssertUnwindSafe(|| callback(&mut staged))) {
-                    Ok(()) => {
-                        baseline.merge_from(&staged);
-                        if !was_cancelled && baseline.is_cancelled() {
-                            HandlerOutcome::Cancelled
-                        } else {
-                            HandlerOutcome::Completed
+                Handler::Before(callback) => {
+                    match catch_unwind(AssertUnwindSafe(|| callback(&mut staged))) {
+                        Ok(()) => {
+                            baseline.merge_from(&staged);
+                            if !was_cancelled && baseline.is_cancelled() {
+                                HandlerOutcome::Cancelled
+                            } else {
+                                HandlerOutcome::Completed
+                            }
+                        }
+                        Err(payload) => {
+                            // Rollback: the staged copy is dropped; baseline is untouched.
+                            faults.push(EventFault {
+                                kind,
+                                plugin_id: plugin_id.clone(),
+                                generation,
+                                priority,
+                                sequence,
+                                handler_name: handler_name.clone(),
+                                message: panic_message(payload),
+                            });
+                            HandlerOutcome::Faulted
                         }
                     }
-                    Err(payload) => {
-                        // Rollback: the staged copy is dropped; baseline is untouched.
-                        faults.push(EventFault {
-                            kind,
-                            plugin_id: plugin_id.clone(),
-                            generation,
-                            priority,
-                            sequence,
-                            handler_name: handler_name.clone(),
-                            message: panic_message(payload),
-                        });
-                        HandlerOutcome::Faulted
-                    }
-                },
+                }
                 Handler::After(_) => continue,
             };
 
@@ -461,7 +477,8 @@ impl EventBus {
             let handler_name = entry.name.clone();
 
             let outcome = match &mut entry.handler {
-                Handler::After(callback) => match catch_unwind(AssertUnwindSafe(|| callback(args))) {
+                Handler::After(callback) => match catch_unwind(AssertUnwindSafe(|| callback(args)))
+                {
                     Ok(()) => HandlerOutcome::Completed,
                     Err(payload) => {
                         faults.push(EventFault {

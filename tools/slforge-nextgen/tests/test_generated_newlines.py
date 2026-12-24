@@ -14,14 +14,19 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 GENERATOR = HERE.parent / "generate_contracts.py"
+IDENTITY_GATE = HERE.parent / "contract_identity_gate.py"
 
 
-def load_generator():
-    spec = importlib.util.spec_from_file_location("slforge_nextgen_generate_contracts", GENERATOR)
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)
     return module
+
+
+def load_generator():
+    return load_module("slforge_nextgen_generate_contracts", GENERATOR)
 
 
 class GeneratedNewlineTests(unittest.TestCase):
@@ -60,6 +65,31 @@ class GeneratedNewlineTests(unittest.TestCase):
             stale = self.gen.stale_generated_outputs({"csharp": "class A {}\n"}, paths)
             self.assertEqual(len(stale), 1)
             self.assertTrue(stale[0].endswith("Generated.cs (missing)"))
+
+
+class FormattedRustIdentityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        gen = load_generator()
+        cls.gate = load_module("slforge_nextgen_identity_gate", IDENTITY_GATE)
+        cls.compact = gen.render_rust_generated(gen.load_contract())
+        cls.formatted = gen.format_rust(cls.compact)
+
+    def test_rustfmt_preserves_every_descriptor_and_enum(self) -> None:
+        # Includes multiline alias arrays, trailing commas, and the complete
+        # ordered 682-descriptor catalog, not only a synthetic small case.
+        self.assertNotEqual(self.compact, self.formatted)
+        self.assertEqual(self.gate._rs_model(self.compact), self.gate._rs_model(self.formatted))
+
+    def test_unconsumed_tokens_and_alias_syntax_are_rejected(self) -> None:
+        start = self.formatted.index("pub static EVENTS:")
+        marker = self.formatted.index("    EventDescriptor {", start)
+        with self.assertRaisesRegex(self.gate.GateError, "unparseable text"):
+            self.gate._rs_model(self.formatted[:marker] + "    UnexpectedToken,\n" + self.formatted[marker:])
+        aliases = '"exiled:Player.DroppedItem",'
+        self.assertIn(aliases, self.formatted)
+        with self.assertRaisesRegex(self.gate.GateError, "unparseable text"):
+            self.gate._rs_model(self.formatted.replace(aliases, aliases[:-1], 1))
 
 
 if __name__ == "__main__":

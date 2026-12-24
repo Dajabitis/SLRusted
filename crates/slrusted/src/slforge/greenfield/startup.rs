@@ -271,10 +271,10 @@ impl ManagedRuntime {
         let generator_requested = route_enabled("SLFORGE_PRIVATE_GENERATOR_COHORT");
         let facility_requested = route_enabled("SLFORGE_PRIVATE_FACILITY_COHORT");
         let damage_requested = route_enabled("SLFORGE_PRIVATE_BEFORE_DAMAGE");
-        let nextgen_active = std::env::var_os("SLFORGE_NEXTGEN_BEFORE_DAMAGE")
-            .is_some_and(|value| value == "1");
-        let after_damage_explicit = std::env::var_os("SLFORGE_PRIVATE_AFTER_DAMAGE")
-            .is_some_and(|value| value == "1");
+        let nextgen_active =
+            std::env::var_os("SLFORGE_NEXTGEN_BEFORE_DAMAGE").is_some_and(|value| value == "1");
+        let after_damage_explicit =
+            std::env::var_os("SLFORGE_PRIVATE_AFTER_DAMAGE").is_some_and(|value| value == "1");
         let after_damage_requested =
             after_damage_requested(full_routes, nextgen_active, after_damage_explicit);
         let round_requested = route_enabled("SLFORGE_PRIVATE_ROUND_COHORT");
@@ -1371,11 +1371,7 @@ fn absolute_scope(path: &Path) -> Result<PathBuf, String> {
 /// callback. Full routes cover the legacy route set; the additive v2/post table is
 /// offered only while the host's NextGen bridge is active. An explicit private
 /// request still demands the callback, so the negotiation check stays fail-closed.
-fn after_damage_requested(
-    full_routes: bool,
-    nextgen_active: bool,
-    explicit_request: bool,
-) -> bool {
+fn after_damage_requested(full_routes: bool, nextgen_active: bool, explicit_request: bool) -> bool {
     explicit_request || (full_routes && nextgen_active)
 }
 

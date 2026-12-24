@@ -49,7 +49,5 @@ pub use payload::{
 pub use pipeline::{
     DamageInvariantFailure, DamagePipeline, DamageValidationResult, DamageValidator, DamageWorld,
 };
-pub use result::{
-    ErrorCode, OperationError, OperationOutcome, OperationResult, OperationStatus,
-};
+pub use result::{ErrorCode, OperationError, OperationOutcome, OperationResult, OperationStatus};
 pub use revision::{Revision, RevisionPrecondition};

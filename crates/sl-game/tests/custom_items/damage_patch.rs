@@ -223,7 +223,10 @@ fn after_damage_is_emitted_once_for_accepted_commits_with_the_pre_id() {
     assert_ne!(pre_ids[0], 0, "a real admission issues a non-zero id");
     let first = post.lock().unwrap().clone();
     assert_eq!(first.len(), 1, "one post event for one accepted commit");
-    assert_eq!(first[0].0, pre_ids[0], "pre and post share the admission id");
+    assert_eq!(
+        first[0].0, pre_ids[0],
+        "pre and post share the admission id"
+    );
     assert_eq!(first[0].1, 1);
     assert_eq!(first[0].2, 5., "applied_amount is the real health removed");
     let first_revision = first[0].3;
@@ -276,7 +279,14 @@ fn after_damage_is_emitted_once_for_accepted_commits_with_the_pre_id() {
         fatal.2, fatal_hp_before,
         "fatal applied_amount is the health actually removed by the lethal commit"
     );
-    assert!(fatal.2 > 0., "the fatal event reports a positive amount actually removed");
-    assert_eq!(fatal.3, first_revision + 1, "the accepted fatal commit advances the revision");
+    assert!(
+        fatal.2 > 0.,
+        "the fatal event reports a positive amount actually removed"
+    );
+    assert_eq!(
+        fatal.3,
+        first_revision + 1,
+        "the accepted fatal commit advances the revision"
+    );
     assert!(fatal.4, "the fatal post reports killed");
 }

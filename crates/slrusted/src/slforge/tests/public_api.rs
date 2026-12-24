@@ -39,13 +39,13 @@ mod before_damage_optin;
     target_arch = "x86_64",
     target_endian = "little"
 ))]
-mod nextgen_native_on;
+mod greenfield_healed_boot;
 #[cfg(all(
     feature = "greenfield-game-interop",
     target_arch = "x86_64",
     target_endian = "little"
 ))]
-mod greenfield_healed_boot;
+mod nextgen_native_on;
 
 #[cfg(all(
     feature = "greenfield-game-interop",

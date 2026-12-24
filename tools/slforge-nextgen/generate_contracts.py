@@ -16,8 +16,9 @@ Usage:
   python tools/slforge-nextgen/generate_contracts.py --print-csharp
   python tools/slforge-nextgen/generate_contracts.py --print-rust
 
-The generator is stdlib-only and produces byte-identical output on every run and
-on every platform (UTF-8, LF, no timestamps). It never reads the research catalog
+The generator uses Python standard-library modules and the rustfmt component
+of the pinned Rust toolchain. It produces byte-identical output on every run
+and platform (UTF-8, LF, no timestamps). It never reads the research catalog
 or the SDK; those are provenanced by events.v3.json.
 """
 
@@ -26,7 +27,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -904,10 +907,22 @@ def render_golden(contract: dict, csharp: str, rust_generated: str, rust_lib: st
 # ---------------------------------------------------------------------------
 
 
+def format_rust(text: str) -> str:
+    """Use exactly the same pinned formatter as the workspace format gate."""
+    with (ROOT / "rust-toolchain.toml").open("rb") as config:
+        channel = tomllib.load(config)["toolchain"]["channel"]
+    result = subprocess.run(
+        ["rustup", "run", channel, "rustfmt", "--edition", "2024", "--emit", "stdout",
+         "--config", "newline_style=Unix"],
+        cwd=ROOT, input=text.encode("utf-8"), stdout=subprocess.PIPE, check=True,
+    )
+    return normalize_newlines(result.stdout.decode("utf-8"))
+
+
 def render_all(contract: dict) -> dict[str, str]:
     csharp = render_csharp(contract)
-    rust_generated = render_rust_generated(contract)
-    rust_lib = RUST_LIB
+    rust_generated = format_rust(render_rust_generated(contract))
+    rust_lib = format_rust(RUST_LIB)
     golden = render_golden(contract, csharp, rust_generated, rust_lib)
     return {
         "csharp": csharp,

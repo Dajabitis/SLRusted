@@ -67,19 +67,22 @@ _CS_DESCRIPTOR_RE = re.compile(
     rf"(?P<payloadType>{_QUOTED}), "
     r"(?P<implemented>true|false)\),$"
 )
+# Match one complete Rust descriptor, regardless of rustfmt line wrapping.
+# Only whitespace and Rust's optional trailing commas may vary; fields and
+# their order remain exact, and quoted literals are never whitespace-normalized.
 _RS_DESCRIPTOR_RE = re.compile(
-    r"^    EventDescriptor \{ "
-    rf"id: (?P<id>{_QUOTED}), "
-    rf"public_name: (?P<publicName>{_QUOTED}), "
-    r"aliases: &\[(?P<aliases>.*?)\], "
-    rf"route: (?P<route>None|Some\({_QUOTED}\)), "
-    r"event_kind: (?P<eventKind>None|Some\(EventKind::[A-Za-z_][A-Za-z0-9_]*\)), "
-    rf"public_method: (?P<publicMethod>None|Some\({_QUOTED}\)), "
-    rf"domain: (?P<domain>{_QUOTED}), "
-    rf"phase: (?P<phase>{_QUOTED}), "
-    r"cancellable: (?P<cancellable>true|false), "
-    rf"payload_type: (?P<payloadType>{_QUOTED}), "
-    r"implemented: (?P<implemented>true|false) \},$"
+    r"\s*EventDescriptor \{\s*"
+    rf"id: (?P<id>{_QUOTED}),\s*"
+    rf"public_name: (?P<publicName>{_QUOTED}),\s*"
+    rf"aliases: &\[\s*(?P<aliases>(?:{_QUOTED}(?:\s*,\s*{_QUOTED})*\s*,?)?)\s*\],\s*"
+    rf"route: (?P<route>None|Some\({_QUOTED}\)),\s*"
+    r"event_kind: (?P<eventKind>None|Some\(EventKind::[A-Za-z_][A-Za-z0-9_]*\)),\s*"
+    rf"public_method: (?P<publicMethod>None|Some\({_QUOTED}\)),\s*"
+    rf"domain: (?P<domain>{_QUOTED}),\s*"
+    rf"phase: (?P<phase>{_QUOTED}),\s*"
+    r"cancellable: (?P<cancellable>true|false),\s*"
+    rf"payload_type: (?P<payloadType>{_QUOTED}),\s*"
+    r"implemented: (?P<implemented>true|false)\s*,?\s*\},"
 )
 _CS_ENUM_VARIANT_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\d+),\s*$")
 _CS_COUNT_RE = re.compile(r"^    public const int Count = (\d+);$", re.MULTILINE)
@@ -230,7 +233,29 @@ def _cs_aliases(expr: str) -> list[str]:
 
 
 def _rs_aliases(inner: str) -> list[str]:
-    return _parse_string_list(inner, _decode_rust_string)
+    # The complete alias expression is validated by _RS_DESCRIPTOR_RE.
+    return [_decode_rust_string(literal) for literal in re.findall(_QUOTED, inner)]
+
+
+def _rs_descriptor_matches(text: str) -> list[re.Match[str]]:
+    marker = "pub static EVENTS: [EventDescriptor; EVENT_COUNT] = [\n"
+    start = text.find(marker)
+    if start < 0:
+        raise GateError("Rust descriptors: descriptor block start not found")
+    pos = start + len(marker)
+    end = text.find("\n];", pos)
+    if end < 0:
+        raise GateError("Rust descriptors: descriptor block end not found")
+    matches: list[re.Match[str]] = []
+    while pos < end:
+        match = _RS_DESCRIPTOR_RE.match(text, pos, end)
+        if match is None:
+            if not text[pos:end].strip():
+                break
+            raise GateError(f"Rust descriptors: unparseable text at descriptor {len(matches) + 1}: {text[pos:pos + 120]!r}")
+        matches.append(match)
+        pos = match.end()
+    return matches
 
 
 def _cs_model(text: str) -> dict:
@@ -283,19 +308,8 @@ def _rs_model(text: str) -> dict:
     if len(count_matches) != 1:
         raise GateError(f"Rust EVENT_COUNT not found exactly once (found {len(count_matches)})")
 
-    block = _block_lines(
-        text,
-        "pub static EVENTS: [EventDescriptor; EVENT_COUNT] = [\n",
-        "];",
-        "Rust descriptors",
-    )
     events: list[dict] = []
-    for line_no, line in enumerate(block, 1):
-        if not line.strip():
-            raise GateError(f"Rust descriptors: blank line {line_no} inside descriptor block")
-        match = _RS_DESCRIPTOR_RE.match(line)
-        if not match:
-            raise GateError(f"Rust descriptors: unparseable line {line_no}: {line!r}")
+    for match in _rs_descriptor_matches(text):
         kind_expr = match.group("eventKind")
         route_expr = match.group("route")
         method_expr = match.group("publicMethod")
@@ -492,17 +506,17 @@ def evaluate(csharp_text: str, rust_text: str, contract: dict) -> list[str]:
     return errors
 
 
-def _event_line_index(lines: list[str], event_id: str, csharp: bool) -> int:
-    needle = f'new("{event_id}"' if csharp else f'EventDescriptor {{ id: "{event_id}"'
+def _event_line_index(lines: list[str], event_id: str) -> int:
+    needle = f'new("{event_id}"'
     matches = [index for index, line in enumerate(lines) if needle in line]
     if len(matches) != 1:
         raise GateError(f"expected one generated line for {event_id}, found {len(matches)}")
     return matches[0]
 
 
-def _event_line(text: str, event_id: str, csharp: bool) -> tuple[list[str], int, str]:
+def _event_line(text: str, event_id: str) -> tuple[list[str], int, str]:
     lines = text.splitlines(keepends=True)
-    index = _event_line_index(lines, event_id, csharp)
+    index = _event_line_index(lines, event_id)
     return lines, index, lines[index]
 
 
@@ -526,12 +540,17 @@ def _replace_line_at(text: str, index: int, line: str) -> str:
     return "".join(lines)
 
 
-def _swap_event_lines(text: str, event_a: str, event_b: str, csharp: bool) -> str:
-    lines = text.splitlines(keepends=True)
-    index_a = _event_line_index(lines, event_a, csharp)
-    index_b = _event_line_index(lines, event_b, csharp)
-    lines[index_a], lines[index_b] = lines[index_b], lines[index_a]
-    return "".join(lines)
+def _rust_event_span(text: str, event_id: str) -> tuple[int, int]:
+    matches = [match for match in _rs_descriptor_matches(text)
+               if _decode_rust_string(match.group("id")) == event_id]
+    if len(matches) != 1:
+        raise GateError(f"expected one Rust descriptor for {event_id}, found {len(matches)}")
+    return matches[0].span()
+
+
+def _swap_rust_descriptors(text: str, event_a: str, event_b: str) -> str:
+    a, b = sorted((_rust_event_span(text, event_a), _rust_event_span(text, event_b)))
+    return text[:a[0]] + text[b[0]:b[1]] + text[a[1]:b[0]] + text[a[0]:a[1]] + text[b[1]:]
 
 
 def negative_drift_tests(csharp_text: str, rust_text: str, contract: dict) -> tuple[int, list[str]]:
@@ -544,18 +563,19 @@ def negative_drift_tests(csharp_text: str, rust_text: str, contract: dict) -> tu
     total = 0
 
     def mutate_cs(event_id: str, transform) -> str:
-        lines, index, line = _event_line(csharp_text, event_id, True)
+        lines, index, line = _event_line(csharp_text, event_id)
         changed = transform(line)
         if changed == line:
             raise GateError(f"C# mutation for {event_id} did not change the line")
         return _replace_line_at(csharp_text, index, changed)
 
     def mutate_rs(event_id: str, transform) -> str:
-        lines, index, line = _event_line(rust_text, event_id, False)
-        changed = transform(line)
-        if changed == line:
-            raise GateError(f"Rust mutation for {event_id} did not change the line")
-        return _replace_line_at(rust_text, index, changed)
+        start, end = _rust_event_span(rust_text, event_id)
+        descriptor = rust_text[start:end]
+        changed = transform(descriptor)
+        if changed == descriptor:
+            raise GateError(f"Rust mutation for {event_id} did not change the descriptor")
+        return rust_text[:start] + changed + rust_text[end:]
 
     mutations: list[tuple[str, str, str]] = []
 
@@ -588,7 +608,7 @@ def negative_drift_tests(csharp_text: str, rust_text: str, contract: dict) -> tu
         (
             "Rust descriptor-order drift",
             csharp_text,
-            _swap_event_lines(rust_text, "SLF3.INVENTORY.DROP_ITEM.POST", "SLF3.INVENTORY.DROP_ITEM.PRE", False),
+            _swap_rust_descriptors(rust_text, "SLF3.INVENTORY.DROP_ITEM.POST", "SLF3.INVENTORY.DROP_ITEM.PRE"),
         )
     )
     # 5. EventKind drift.

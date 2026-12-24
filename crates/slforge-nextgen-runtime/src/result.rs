@@ -142,7 +142,10 @@ impl<T> OperationResult<T> {
 
     /// A non-applied result with no value.
     pub fn failed(status: OperationStatus, error: OperationError) -> Self {
-        debug_assert!(!status.is_applied(), "use OperationResult::applied for success");
+        debug_assert!(
+            !status.is_applied(),
+            "use OperationResult::applied for success"
+        );
         OperationResult {
             status,
             value: None,
@@ -200,7 +203,10 @@ impl<T> OperationOutcome<T> {
 
     /// A failed outcome, optionally carrying a decision record as `value`.
     pub fn failure(status: OperationStatus, error: OperationError, value: Option<T>) -> Self {
-        debug_assert!(!status.is_applied(), "use OperationOutcome::success for success");
+        debug_assert!(
+            !status.is_applied(),
+            "use OperationOutcome::success for success"
+        );
         OperationOutcome {
             status,
             value,
