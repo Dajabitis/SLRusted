@@ -255,7 +255,11 @@ public sealed class ContractParityTests
 
     private static string Sha256OfText(string text)
     {
-        var bytes = Encoding.UTF8.GetBytes(text);
+        // The golden hashes are written by generate_contracts.py from LF text. A
+        // Windows checkout with core.autocrlf=true returns CRLF from ReadAllText;
+        // normalise so the same commit hashes identically on every platform.
+        var normalized = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        var bytes = Encoding.UTF8.GetBytes(normalized);
         return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     }
 }
