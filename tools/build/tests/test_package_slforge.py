@@ -203,6 +203,20 @@ class ToolkitSidecarTests(unittest.TestCase):
                     "win-x64": {"manifest_sha256": "first-source-digest"},
                     "linux-x64": {"manifest_sha256": "second-source-digest"},
                 })
+                self.assertEqual(recorded["target"], "linux-x64")
+
+                reverse = out / "reverse"
+                reverse.mkdir()
+                package_slforge.package_one(
+                    kit, name, reverse, "linux-x64", version, head, False, populate,
+                    source_build={"manifest_sha256": "second-source-digest"},
+                )
+                package_slforge.package_one(
+                    kit, name, reverse, "win-x64", version, head, False, populate,
+                    source_build={"manifest_sha256": "first-source-digest"},
+                )
+                self.assertEqual((reverse / archive.name).read_bytes(), original)
+                self.assertEqual((reverse / sidecar.name).read_bytes(), sidecar.read_bytes())
 
 class SdkSourceTests(unittest.TestCase):
     def setUp(self) -> None:

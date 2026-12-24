@@ -498,6 +498,9 @@ def write_sidecar(sidecar: Path, data: dict[str, object]) -> None:
             data["source_build"] = {**existing["source_build"], **data["source_build"]}
     else:
         data["targets"] = [data["target"]]
+    # The singular target is a compatibility representative, not the last writer.
+    # A two-RID sidecar must not depend on which identical archive arrived first.
+    data["target"] = data["targets"][0]
     write_text(sidecar, json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
