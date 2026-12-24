@@ -95,11 +95,12 @@ def fail(message: str) -> NoReturn:
     raise BuildError(message)
 
 
-def run(args: list[str], *, env: dict[str, str], capture: bool = False) -> str:
+def run(args: list[str], *, env: dict[str, str], capture: bool = False,
+        cwd: Path | None = None) -> str:
     say("+ " + " ".join(args))
     # The dotnet CLI resolves global.json from its working directory, not
     # the absolute project path. Keep Rust/generator commands at REPO.
-    cwd = DOTNET_WORKDIR if args[0] == "dotnet" else REPO
+    cwd = DOTNET_WORKDIR if args[0] == "dotnet" else (cwd or REPO)
     if capture:
         completed = subprocess.run(args, cwd=cwd, env=env, text=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -240,7 +241,11 @@ def run_abi_checks(env: dict[str, str]) -> dict[str, object]:
 def generate_sdk(env: dict[str, str]) -> dict[str, Path]:
     if GENERATED_DIR.exists():
         shutil.rmtree(GENERATED_DIR)
-    run([str(export_binary()), str(GENERATED_DIR), str(SDK_PROJECT)], env=env)
+    # The exporter itself invokes dotnet build for the generated Counter.
+    # Its project and output arguments are absolute, so give the child CLI
+    # the same global.json context as our direct managed commands.
+    run([str(export_binary()), str(GENERATED_DIR), str(SDK_PROJECT)],
+        env=env, cwd=DOTNET_WORKDIR)
     generated = {
         "counter_project": GENERATED_DIR / "SLForge.Counter" / "Generated.csproj",
         "counter_dll": GENERATED_DIR / "SLForge.Counter" / "bin" / "Release" / "net8.0" /

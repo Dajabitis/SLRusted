@@ -39,6 +39,29 @@ class ManagedSdkResolutionTests(unittest.TestCase):
                 slforge_build.run(args, env={})
                 self.assertEqual(run.call_args.kwargs["cwd"], slforge_build.REPO)
 
+    def test_counter_exporter_inherits_pinned_managed_sdk_context(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            generated = base / "generated"
+            exporter = base / "slforge-export"
+
+            def emit(args, **kwargs):
+                project = generated / "SLForge.Counter" / "Generated.csproj"
+                dll = project.parent / "bin" / "Release" / "net8.0" / "SLForge.Counter.dll"
+                dll.parent.mkdir(parents=True)
+                project.write_text("test", encoding="utf-8")
+                dll.write_bytes(b"test")
+                return ""
+
+            with patch.object(slforge_build, "GENERATED_DIR", generated), patch.object(
+                slforge_build, "export_binary", return_value=exporter
+            ), patch.object(slforge_build, "run", side_effect=emit) as run:
+                slforge_build.generate_sdk({})
+                run.assert_called_once_with(
+                    [str(exporter), str(generated), str(slforge_build.SDK_PROJECT)],
+                    env={}, cwd=slforge_build.DOTNET_WORKDIR,
+                )
+
     def test_sdk_version_readback_requires_expected_stable_major(self) -> None:
         with patch.object(slforge_build, "run", return_value="8.0.428\n") as run:
             self.assertEqual(slforge_build.managed_sdk_version({}, 8), "8.0.428")
