@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    SLForge NextGen runtime foundation (net8.0, nullable enabled).
+    No PackageReference: contract, result, revision, lifecycle and scheduler
+    primitives depend only on the base class library.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>SLForge.NextGen.Runtime</AssemblyName>
+    <RootNamespace>SLForge.NextGen.Runtime</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SLForge.NextGen.Contracts\SLForge.NextGen.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

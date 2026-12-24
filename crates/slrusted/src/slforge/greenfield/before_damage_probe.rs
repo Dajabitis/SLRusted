@@ -1,7 +1,12 @@
 //! Synchronous BeforeDamage bridge; installed only by explicit owner opt-in.
-use super::wire::{BeforeDamageInput, BeforeDamageProposal, DecisionStatus, Events};
+use super::wire::{
+    AfterDamagePostV1, BeforeDamageInput, BeforeDamageInputV2, BeforeDamageProposal,
+    DecisionStatus, Events,
+};
 use core::ffi::c_void;
-use sl_plugin_api::{BeforeDamage, Cancellable, EventBus, MAX_PLUGIN_DAMAGE, SubscriptionId};
+use sl_plugin_api::{
+    AfterDamage, BeforeDamage, Cancellable, EventBus, MAX_PLUGIN_DAMAGE, SubscriptionId,
+};
 use slforge_host::callbacks::OwnerCallbacks;
 use std::sync::{Arc, Weak};
 
@@ -54,6 +59,26 @@ fn snapshot(event: &BeforeDamage) -> BeforeDamageInput {
     }
 }
 
+fn snapshot_v2(event: &BeforeDamage) -> BeforeDamageInputV2 {
+    BeforeDamageInputV2 {
+        victim_incarnation: event.victim_incarnation(),
+        attacker_incarnation: event.attacker_incarnation(),
+        victim: event.victim(),
+        victim_net_id: event.victim_net_id(),
+        victim_player_id: event.victim_player_id(),
+        attacker: event.attacker().unwrap_or_default(),
+        attacker_net_id: event.attacker_net_id(),
+        attacker_player_id: event.attacker_player_id(),
+        has_attacker: i32::from(event.attacker().is_some()),
+        kind_tag: i32::from(event.kind_tag()),
+        translation: i32::from(event.translation()),
+        victim_role: i32::from(event.victim_role()),
+        victim_is_scp: i32::from(event.victim_is_scp()),
+        victim_god_mode: i32::from(event.victim_is_god_mode()),
+        damage_id: event.damage_id(),
+    }
+}
+
 fn accept(
     event: &mut BeforeDamage,
     status: i32,
@@ -94,9 +119,13 @@ pub(super) unsafe fn subscribe(
     lifetime: Weak<()>,
     #[cfg(test)] inject_fault: bool,
 ) -> Result<Option<SubscriptionId>, String> {
-    let Some(decide) = table.before_damage else {
+    // Prefer the v2 decision (adds the admission damage id); an older host that
+    // only advertises the v1 callback keeps working with its original path.
+    let decide_v2 = table.before_damage_with_id;
+    let decide_v1 = table.before_damage;
+    if decide_v2.is_none() && decide_v1.is_none() {
         return Ok(None);
-    };
+    }
     let table = Arc::downgrade(table);
     let callbacks = Arc::downgrade(callbacks);
     let token = owner.addr();
@@ -105,7 +134,14 @@ pub(super) unsafe fn subscribe(
             let (Some(_table), Some(callbacks)) = (table.upgrade(), callbacks.upgrade()) else {
                 return;
             };
-            let input = snapshot(event);
+            // Snapshot outside the callback so the mutable event stays free for the
+            // accept step after the managed response returns.
+            let input_v2 = decide_v2.map(|_| snapshot_v2(event));
+            let input_v1 = if decide_v2.is_none() {
+                decide_v1.map(|_| snapshot(event))
+            } else {
+                None
+            };
             #[cfg(test)]
             let original_damage = event.damage();
             let mut proposal = BeforeDamageProposal {
@@ -116,13 +152,24 @@ pub(super) unsafe fn subscribe(
                 #[cfg(test)]
                 CROSSINGS.with(|count| count.set(count.get() + 1));
                 // SAFETY: this exact owner guard and table outlive the synchronous
-                // call; request and response are borrowed stack values.
+                // call; request and response are borrowed stack values. v2 wins when
+                // both are offered; the v1 fallback remains for older hosts.
                 unsafe {
-                    decide(
-                        std::ptr::without_provenance_mut(token),
-                        &input,
-                        &mut proposal,
-                    )
+                    if let (Some(decide), Some(input)) = (decide_v2, input_v2.as_ref()) {
+                        decide(
+                            std::ptr::without_provenance_mut(token),
+                            input,
+                            &mut proposal,
+                        )
+                    } else if let (Some(decide), Some(input)) = (decide_v1, input_v1.as_ref()) {
+                        decide(
+                            std::ptr::without_provenance_mut(token),
+                            input,
+                            &mut proposal,
+                        )
+                    } else {
+                        DecisionStatus::HostError as i32
+                    }
                 }
             });
             // Corrupt only after the real managed callback returns OK. Exercise both
@@ -141,6 +188,73 @@ pub(super) unsafe fn subscribe(
                 status.and_then(|status| accept(event, status, proposal).map_err(str::to_owned));
             if let Err(error) = result {
                 crate::log(format!("SLForge greenfield BeforeDamage: {error}"));
+            }
+        })
+        .map_err(|why| why.to_string())?;
+    Ok(Some(route))
+}
+
+/// Subscribe once to the native post-commit damage report. Only the managed host
+/// that advertises the optional callback (after explicit route opt-in) receives it.
+/// The report is observational: no managed result can alter the native commit.
+/// # Safety
+/// Keep the bound provider, owner ID and admission guard from the same
+/// managed generation alive while any call is in progress.
+pub(super) unsafe fn subscribe_after_damage(
+    bus: &mut EventBus,
+    callbacks: &Arc<OwnerCallbacks>,
+    table: &Arc<Events>,
+    owner: *mut c_void,
+    lifetime: Weak<()>,
+) -> Result<Option<SubscriptionId>, String> {
+    let Some(publish) = table.after_damage else {
+        return Ok(None);
+    };
+    let table = Arc::downgrade(table);
+    let callbacks = Arc::downgrade(callbacks);
+    let token = owner.addr();
+    let route = bus
+        .subscribe_scoped(None, 0, lifetime, move |event: &mut AfterDamage| {
+            let (Some(_table), Some(callbacks)) = (table.upgrade(), callbacks.upgrade()) else {
+                return;
+            };
+            let post = AfterDamagePostV1 {
+                damage_id: event.damage_id,
+                victim_incarnation: event.victim_incarnation,
+                attacker_incarnation: event.attacker_incarnation,
+                victim: event.victim,
+                victim_net_id: event.victim_net_id,
+                victim_player_id: event.victim_player_id,
+                attacker: event.attacker.unwrap_or_default(),
+                attacker_net_id: event.attacker_net_id,
+                attacker_player_id: event.attacker_player_id,
+                has_attacker: i32::from(event.attacker.is_some()),
+                kind_tag: i32::from(event.kind_tag),
+                translation: i32::from(event.translation),
+                killed: i32::from(event.killed),
+                reserved: 0,
+                original_amount: f64::from(event.original_amount),
+                applied_amount: f64::from(event.applied_amount),
+                victim_revision: event.victim_revision,
+            };
+            let status = callbacks.with_call(|| {
+                // SAFETY: this exact owner guard and table outlive the synchronous
+                // call; the post payload is a borrowed stack value.
+                unsafe {
+                    publish(
+                        std::ptr::without_provenance_mut(token),
+                        &post,
+                    )
+                }
+            });
+            // A managed post failure is isolated: the native commit is already
+            // authoritative. Report it for diagnosis and continue.
+            if let Ok(code) = status
+                && code != 0
+            {
+                crate::log(format!(
+                    "SLForge greenfield AfterDamage: managed callback refused ({code})"
+                ));
             }
         })
         .map_err(|why| why.to_string())?;

@@ -1,6 +1,9 @@
 //! Server operations over the running binary: config hot reload during an active round and
 //! the query server executing commands. Skipped without extracted data.
 
+#[path = "../../sl-game/tests/fixture_guard/mod.rs"]
+mod fixture_guard;
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -265,8 +268,15 @@ fn unix_now() -> i64 {
 
 fn data_present() -> Option<PathBuf> {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-    (data.join("schema/schema.json").exists() && data.join("world/identities.json").exists())
-        .then_some(data)
+    let paths = [
+        data.join("schema/schema.json"),
+        data.join("world/identities.json"),
+    ];
+    if let Some(path) = paths.iter().find(|path| !path.exists()) {
+        fixture_guard::missing(path.display());
+        return None;
+    }
+    Some(data)
 }
 
 #[cfg(windows)]
@@ -298,7 +308,6 @@ fn wait_for_roaming_query(server: &mut Server, port: u16, log: &Path) -> QueryCl
 fn roaming_config_drives_live_server_and_remote_admin() {
     let _serial = server_ops_guard();
     let Some(data) = data_present() else {
-        eprintln!("skipped: extracted data missing");
         return;
     };
     let data = std::fs::canonicalize(data).unwrap();
@@ -455,7 +464,6 @@ fn roaming_config_drives_live_server_and_remote_admin() {
 fn configpath_and_cli_overrides_survive_reload() {
     let _serial = server_ops_guard();
     let Some(data) = data_present() else {
-        eprintln!("skipped: extracted data missing");
         return;
     };
     let reservation = reserve_game_port();
@@ -565,7 +573,6 @@ fn wait_server_name(client: &mut UdpHost, net_id: u32, name: &str) -> bool {
 fn config_hot_reload_during_an_active_round() {
     let _serial = server_ops_guard();
     let Some(data) = data_present() else {
-        eprintln!("skipped: extracted data missing");
         return;
     };
     let (mut server, config, app, port) = start(
@@ -686,7 +693,6 @@ fn config_hot_reload_during_an_active_round() {
 fn query_server_executes_commands_with_permissions() {
     let _serial = server_ops_guard();
     let Some(data) = data_present() else {
-        eprintln!("skipped: extracted data missing");
         return;
     };
     // The query port is the game port + shift. Start the server first (the helper picks the
@@ -801,7 +807,6 @@ fn query_server_executes_commands_with_permissions() {
 fn query_permissions_are_enforced() {
     let _serial = server_ops_guard();
     let Some(data) = data_present() else {
-        eprintln!("skipped: extracted data missing");
         return;
     };
     let query_port = std::net::TcpListener::bind("127.0.0.1:0")

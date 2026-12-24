@@ -1,0 +1,39 @@
+# SLForge NextGen - static validation report
+
+- Generated: 2026-12-23T21:02:13Z
+- Repo root: `D:\SLRusted-Coordination\SLForge-NextGen`
+- Scope: static source checks only. No build, test execution, game/server, or network was invoked by this script.
+
+| Area | Status | Detail |
+|---|---|---|
+| layout | PASS | runtime project directory: D:\SLRusted-Coordination\SLForge-NextGen\slforge\nextgen\SLForge.NextGen.Runtime |
+| layout | PASS | contracts project directory: D:\SLRusted-Coordination\SLForge-NextGen\slforge\nextgen\SLForge.NextGen.Contracts |
+| layout | PASS | tests project directory: D:\SLRusted-Coordination\SLForge-NextGen\slforge\nextgen\SLForge.NextGen.Tests |
+| layout | PASS | tests project file: D:\SLRusted-Coordination\SLForge-NextGen\slforge\nextgen\SLForge.NextGen.Tests\SLForge.NextGen.Tests.csproj |
+| layout | PASS | solution file: D:\SLRusted-Coordination\SLForge-NextGen\slforge\nextgen\SLForge.NextGen.sln |
+| contracts | PASS | Python contract identity validator passed. |
+| markers | PASS | No TODO/FIXME/HACK/STUB/NotImplementedException markers in 52 runtime+contracts C# file(s). |
+| projects | PASS | SLForge.NextGen.Contracts.csproj: zero PackageReference (no NuGet dependencies). |
+| projects | PASS | SLForge.NextGen.Contracts.csproj: targets net8.0. |
+| projects | PASS | SLForge.NextGen.Runtime.csproj: zero PackageReference (no NuGet dependencies). |
+| projects | PASS | SLForge.NextGen.Runtime.csproj: targets net8.0. |
+| references | PASS | Runtime project references SLForge.NextGen.Contracts. |
+| projects | PASS | SLForge.NextGen.Tests.csproj: zero PackageReference (no NuGet dependencies). |
+| projects | PASS | SLForge.NextGen.Tests.csproj: targets net8.0. |
+| references | PASS | Tests project references SLForge.NextGen.Runtime. |
+| references | PASS | Tests project references SLForge.NextGen.Contracts. |
+| references | PASS | Tests project ProjectReference(s): ..\SLForge.NextGen.Runtime\SLForge.NextGen.Runtime.csproj, ..\SLForge.NextGen.Contracts\SLForge.NextGen.Contracts.csproj, ..\SLForge.Testing\SLForge.Testing.csproj, ..\..\greenfield\SLForge.Host.Game\SLForge.Host.Game.csproj |
+| references | PASS | solution includes SLForge.NextGen.Contracts |
+| references | PASS | solution includes SLForge.NextGen.Runtime |
+| references | PASS | solution includes SLForge.NextGen.Tests |
+| encoding | PASS | All 98 NextGen text files decode as UTF-8. |
+| naming | PASS | Runtime/contracts/test C# files use the SLForge.NextGen.* namespace prefix. |
+| naming | PASS | C# file names are PascalCase. |
+| tests | PASS | Found 162 [Test] method(s) across 26 test-bearing file(s) (30 C# files in the tests project). This is a static inventory, not a test run. |
+| tests | PASS | No constant assertions, skip markers or sleep-based timing detected. |
+| tests | PASS | Discovery guard: every [Test] is a public instance void method on a non-abstract, non-static, non-interface type. |
+| tests | PASS | Discovery guard self-test: bad fixtures rejected (11 violation(s)); good fixture accepted with 0 violation(s). Temporary fixtures removed. |
+| coverage | PASS | All 16 required scenario markers are present in test sources (static check only). |
+| contracts | PASS | Rust runtime tests directory contains 2 test file(s). |
+
+**Summary:** 29 passed, 0 warning(s), 0 failed.

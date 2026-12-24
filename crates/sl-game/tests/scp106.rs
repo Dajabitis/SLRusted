@@ -2,18 +2,7 @@
 //! stalk submerges and drains vigor, the vigor stat syncs, and the pocket decay kills a captive.
 //! Needs the extracted data (skipped otherwise).
 
-// Strict fixture mode (REV-0601): a missing fixture must fail instead of
-// reporting a silent PASS; the default developer run still records the skip.
-macro_rules! strict_fixture_missing {
-    () => {{
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
-        );
-        eprintln!("skipped: missing fixture");
-    }};
-}
+mod fixture_guard;
 mod scp_fixtures;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -103,7 +92,7 @@ fn fixture_with_config(config: SessionConfig) -> Option<Fixture> {
         root.join("world/roles.json"),
     ];
     if paths.iter().any(|p| !p.exists()) {
-        scp_fixtures::missing("extracted data missing");
+        fixture_guard::missing("extracted data missing");
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -119,7 +108,7 @@ fn fixture_with_config(config: SessionConfig) -> Option<Fixture> {
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
     let Some(params) = Scp106Params::from_roles(&roles) else {
-        scp_fixtures::missing("roles.json predates the SCP-106 stalk speed");
+        fixture_guard::missing("roles.json predates the SCP-106 stalk speed");
         return None;
     };
     let mut rng = rand::thread_rng();
@@ -247,10 +236,7 @@ impl Fixture {
 
 #[test]
 fn pb1_corroding_outline_is_targeted_replayed_and_removed_on_expiry() {
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     let victim = f.players.get(2).unwrap().net_id;
     let add = message_id("Effects.Outlines.OutlineAddMessage");
     let remove = message_id("Effects.Outlines.OutlineRemoveMessage");
@@ -375,10 +361,7 @@ fn attack_payload(target_id: i32, target_z: f32) -> Vec<u8> {
 
 #[test]
 fn attack_corrodes_then_captures_into_the_pocket() {
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 1.0, 32768);
     f.update(1.0);
@@ -424,10 +407,7 @@ fn attack_corrodes_then_captures_into_the_pocket() {
 
 #[test]
 fn pocket_decay_kills_a_captive() {
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 1.0, 32768);
     f.update(1.0);
@@ -449,14 +429,11 @@ fn pocket_decay_kills_a_captive() {
 
 #[test]
 fn pocket_exit_preserves_carried_item_and_clears_corrosion() {
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     let root = scp_fixtures::root();
     let items = root.join("world/items.json");
     if !items.exists() {
-        scp_fixtures::missing("items.json");
+        fixture_guard::missing("items.json");
         return;
     }
     let data =
@@ -514,14 +491,11 @@ fn pocket_exit_preserves_carried_item_and_clears_corrosion() {
 
 #[test]
 fn pocket_decay_drops_the_carried_item_and_clears_corrosion() {
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     let root = scp_fixtures::root();
     let items = root.join("world/items.json");
     if !items.exists() {
-        scp_fixtures::missing("items.json");
+        fixture_guard::missing("items.json");
         return;
     }
     let schema = sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap();
@@ -705,10 +679,7 @@ fn public_sdk_reads_live_scp106_vigor_and_submerge_cooldown() {
 
 #[test]
 fn stalk_submerges_and_drains_vigor() {
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     let now = start_stalk(&mut f);
     // After 3.1 s the sinkhole is fully submerged.
     let mut t = now + 0.1;
@@ -810,10 +781,7 @@ fn stalk_submerges_and_drains_vigor() {
 
 #[test]
 fn corroding_ticks_damage_from_the_attacker() {
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 1.0, 32768);
     f.update(1.0);
@@ -831,10 +799,7 @@ fn corroding_ticks_damage_from_the_attacker() {
 
 #[test]
 fn atlas_teleports_to_a_room() {
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     // Anchor a waypoint at a generated room so the SCP-106 can stand there with in-range
     // relative positions (the fixture's origin waypoints are far from the real rooms).
     let room_pos = f.session.room_position(0).unwrap();
@@ -896,10 +861,7 @@ fn atlas_teleports_to_a_room() {
 
 #[test]
 fn changing_the_role_resets_scp106() {
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 0.0, 0);
     f.update(1.0);
     f.session.set_role(
@@ -920,17 +882,14 @@ fn changing_the_role_resets_scp106() {
 
 #[test]
 fn scp106_spawn_position_survives_the_relative_encoding() {
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     // The role sync carries the spawn as a RelativePosition; FpcStandardRoleBase.ReadSpawnData
     // ignores waypoint 0 entirely, and a clamped (out of range) offset lands in the void.
     // Build the waypoints the way the server does, from the map's NetIdWaypoint objects.
     let anchors: Vec<(u32, [f32; 3])> = match fixture_waypoint_anchors() {
         Some(a) => a,
         None => {
-            scp_fixtures::missing("waypoints");
+            fixture_guard::missing("waypoints");
             return;
         }
     };
@@ -992,7 +951,7 @@ fn dist(a: &[f32; 3], b: [f32; 3]) -> f32 {
 #[test]
 fn scp106_spawn_waypoint_table_is_not_saturated() {
     let Some(anchors) = fixture_waypoint_anchors() else {
-        scp_fixtures::missing("fixture_waypoint_anchors");
+        fixture_guard::missing("fixture_waypoint_anchors");
         return;
     };
     // NetIdWaypoint ids start at 32 and the table holds 255 entries, so at most 223 anchors
@@ -1014,20 +973,17 @@ fn scp106_spawn_waypoint_table_is_not_saturated() {
 
 #[test]
 fn scp106_spawn_keeps_him_on_the_floor_over_the_first_ticks() {
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     // Real collision world, built the way the server builds it from colliders.json.
     let Some(physics) = fixture_physics() else {
-        scp_fixtures::missing("fixture_physics");
+        fixture_guard::missing("fixture_physics");
         return;
     };
     f.session.set_physics(physics, &f.world);
     f.session.waypoints = match fixture_waypoint_anchors() {
         Some(a) => Waypoints::from_net_ids(a),
         None => {
-            scp_fixtures::missing("waypoints");
+            fixture_guard::missing("waypoints");
             return;
         }
     };
@@ -1105,10 +1061,7 @@ fn fixture_physics() -> Option<sl_physics::PhysicsWorld> {
 
 #[test]
 fn scp106_spawns_at_the_hcz106_spawnpoint_not_the_void() {
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     // The fixture set SCP-106 at 0.5 s. Its spawnpoint is the Hcz106 room (RoomName 20),
     // local point (21, 0.9, -7) rotated by the room's yaw. The spawn must land there, not at
     // the origin / in the void.
@@ -1152,12 +1105,9 @@ fn scp106_spawns_at_the_hcz106_spawnpoint_not_the_void() {
 
 #[test]
 fn pocket_exit_lands_next_to_a_connector_of_the_capture_zone() {
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     let Some(physics) = fixture_physics() else {
-        scp_fixtures::missing("fixture_physics");
+        fixture_guard::missing("fixture_physics");
         return;
     };
     f.session.set_physics(physics, &f.world);
@@ -1197,7 +1147,6 @@ fn pocket_exit_lands_next_to_a_connector_of_the_capture_zone() {
 fn refused_hit_has_no_corrosion_or_cooldown_and_can_retry() {
     use sl_game::session::admin::admin_flag;
     let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
         return;
     };
     place(&mut f.session, 1, 0.0, 0);
@@ -1246,7 +1195,6 @@ fn refused_hit_has_no_corrosion_or_cooldown_and_can_retry() {
 #[test]
 fn last_human_dies_instead_of_entering_pocket_during_round() {
     let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
         return;
     };
     assert!(f.session.force_start(&mut f.world, 0.6));
@@ -1272,10 +1220,7 @@ fn last_human_dies_instead_of_entering_pocket_during_round() {
 fn last_human_tracker_publishes_orb_syncvars() {
     use sl_game::damage::{DamageHandler, KILL, translation};
 
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     let root = scp_fixtures::root();
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
     let templates =
@@ -1394,7 +1339,6 @@ fn active_ability_does_not_survive_death_reconnect_role_change_or_fast_restart()
     use sl_game::damage::{DamageHandler, KILL, translation};
     for event in ["death", "reconnect", "role", "restart"] {
         let Some(mut f) = fixture() else {
-            strict_fixture_missing!();
             return;
         };
         let now = start_stalk(&mut f) + 0.5;
@@ -1460,10 +1404,7 @@ fn scp106_passes_through_a_closed_passable_door() {
     use sl_physics::math::Affine;
     use sl_physics::{Layers, PhysicsWorld, Shape};
 
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     let root = scp_fixtures::root();
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
     let templates =
@@ -1665,10 +1606,7 @@ fn scp106_passes_through_a_closed_passable_door() {
 fn submerged_scp106_takes_no_firearm_or_blast_damage() {
     use sl_game::damage::{DamageHandler, Hitbox, Kind, translation};
 
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     f.session.config.spawn_protect.enabled = false;
     let now = start_stalk(&mut f);
     let toggle = now + 0.1;
@@ -1780,10 +1718,7 @@ fn submerged_scp106_takes_no_firearm_or_blast_damage() {
 fn atlas_candidates_are_passable_doors_registered_to_the_room() {
     use sl_game::doors::Doors;
 
-    let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(mut f) = fixture() else { return };
     let root = scp_fixtures::root();
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
     let templates =
@@ -1829,10 +1764,7 @@ fn atlas_candidates_are_passable_doors_registered_to_the_room() {
 /// prefab values (see the SCP-096 counterpart).
 #[test]
 fn extracted_scp106_params_match_the_15_prefab() {
-    let Some(f) = fixture() else {
-        strict_fixture_missing!();
-        return;
-    };
+    let Some(f) = fixture() else { return };
     let p = &f.params;
     assert_eq!(
         (p.sinkhole, p.attack, p.stalk, p.visibility, p.atlas),

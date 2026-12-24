@@ -11,6 +11,9 @@
 //! role change) and inspect the outgoing Mirror messages and their order. They cannot execute the
 //! Unity client itself; the wire-level ordering they assert is what keeps the client from reaching
 //! the throwing path. A manual acceptance checklist accompanies the fix.
+
+mod fixture_guard;
+
 use mirror_proto::{Message, NetworkReader, NetworkWriter, function_hash, message_id, unbatch};
 use sl_game::{
     damage::{DamageHandler, translation},
@@ -102,6 +105,7 @@ fn death_drop_uses_camera_and_pickup_prefab_rotation() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let colliders = root.join("world/colliders.json");
     if !colliders.exists() {
+        fixture_guard::missing(colliders.display());
         return;
     }
     let Some(mut f) = Fixture::new() else { return };
@@ -190,11 +194,7 @@ fn ordinary_throw_uses_prefab_mass_camera_velocity_and_torque() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let colliders = root.join("world/colliders.json");
     if !colliders.exists() {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "ordinary throw regression requires extracted colliders"
-        );
+        fixture_guard::missing(colliders.display());
         return;
     }
     let position = [20.0, 100.0, 30.0];
@@ -361,12 +361,11 @@ impl Fixture {
         let items = root.join("world/items.json");
         let roles = root.join("world/roles.json");
         let mapgen = root.join("world/mapgen.json");
-        if !schema_path.exists() || !identities.exists() || !items.exists() || !roles.exists() {
-            assert_ne!(
-                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-                Ok("1"),
-                "SCP-1576 wire regression requires extracted schema, identities, items and roles"
-            );
+        if let Some(path) = [&schema_path, &identities, &items, &roles]
+            .into_iter()
+            .find(|path| !path.exists())
+        {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&schema_path).unwrap());

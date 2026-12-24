@@ -1,0 +1,8 @@
+{
+  "id": "lab.welcome",
+  "entryAssembly": "WelcomePlugin.dll",
+  "entryType": "SLForge.Lab.Welcome.WelcomePlugin",
+  "apiVersion": 2,
+  "dependencies": [],
+  "sharedAssemblies": []
+}

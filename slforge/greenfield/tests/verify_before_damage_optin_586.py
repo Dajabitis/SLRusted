@@ -73,7 +73,8 @@ def run_arm(root, name, exe, host, nethost, data, probe):
                SLFORGE_GAMEPLAY_HOST=str(host), SLFORGE_BEFORE_DAMAGE_CASE=name)
     for flag in ("SLFORGE_PRIVATE_GENERATOR_COHORT", "SLFORGE_PRIVATE_FACILITY_COHORT",
                  "SLFORGE_PRIVATE_GREENFIELD_COMMANDS", "SLFORGE_PRIVATE_BEFORE_DAMAGE",
-                 "SLFORGE_PRIVATE_ROUND_COHORT"):
+                 "SLFORGE_PRIVATE_ROUND_COHORT", "SLFORGE_NEXTGEN_BEFORE_DAMAGE",
+                 "SLFORGE_PRIVATE_AFTER_DAMAGE"):
         env.pop(flag, None)
     env.update(flags)
     argv = [str(exe), CASE, "--exact", "--ignored", "--nocapture", "--test-threads=1"]

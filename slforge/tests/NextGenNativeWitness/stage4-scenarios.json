@@ -1,0 +1,153 @@
+{
+  "schemaVersion": 1,
+  "manifest": "slforge-nextgen-stage4-native-scenarios",
+  "gate": "S4-03",
+  "stage": "stage-4",
+  "description": "Platform-neutral inventory of native NextGen ON scenarios. The single-plugin witness has been migrated statically to the supported registration route and its package declares the host-pinned NextGen shared contracts. Only the Stage 3 Windows witness has runtime evidence; Linux Q-05 and all Stage 4 scenarios are NOT RUN.",
+  "stage4RuntimeStatus": "NOT RUN",
+  "linuxQ05": "NOT RUN",
+  "supportedRegistrationWitness": {
+    "prepared": true,
+    "runtimeVerified": false,
+    "api": "SLForge.NextGen.Runtime.Hosting.INextGenPluginRegistration",
+    "obtainedThrough": "Context.Services.Get<INextGenPluginRegistration>()",
+    "registrationMethods": [
+      "RegisterBeforeDamage",
+      "RegisterAfterDamage"
+    ],
+    "requiredMarkerPhase": "registration",
+    "reflectionSeamRemoved": true
+  },
+  "sharedContracts": {
+    "prepared": true,
+    "runtimeVerified": false,
+    "declarations": [
+      "SLForge.NextGen.Runtime.dll",
+      "SLForge.NextGen.Contracts.dll"
+    ],
+    "manifestField": "sharedAssemblies",
+    "loaderRoute": "plugin.json sharedAssemblies -> SidecarPackages.Pin -> SharedContracts.Capture",
+    "source": "the green host directory beside SLForge.Host.Game.dll",
+    "staging": "the verifier validates both host-pinned DLLs, copies them into q05/plugins/conformance.q05, and declares them in plugin.json before the witness",
+    "evidence": "command.json, summary.json, and the result row record the declarations, loader route, and source/package SHA-256 hashes",
+    "runtimeOnlyRisk": "The first runtime gate must confirm SharedContracts.Capture/Admit accepts the Runtime -> Contracts reference identity and platform BCL references for the staged bytes."
+  },
+  "preparedArtifacts": {
+    "runner": "slforge/greenfield/tests/run_nextgen_native_on.py",
+    "verifier": "slforge/greenfield/tests/verify_nextgen_native_on.py",
+    "witnessSource": "slforge/tests/NextGenNativeWitness/NextGenNativeWitness.cs",
+    "witnessProject": "slforge/tests/NextGenNativeWitness/NextGenNativeWitness.csproj"
+  },
+  "registrationRoutes": {
+    "witness-only-reflection": {
+      "supported": false,
+      "stage4AcceptanceAllowed": false,
+      "historicalStage3Only": true,
+      "description": "The Stage 3 NextGenNativeWitness fixture found the live host and bridge through a reflection test seam. Its evidence is retained as the historical Windows baseline only. The current fixture no longer uses this route, and the verifier refuses a fixture without the supported-registration marker."
+    },
+    "supported-production": {
+      "supported": true,
+      "stage4AcceptanceAllowed": true,
+      "owner": "Agent 1 (S4-01)",
+      "description": "The host publishes INextGenPluginRegistration through Context.Services when NextGen routes are active. The migrated fixture obtains that service and installs both handlers through RegisterBeforeDamage and RegisterAfterDamage; no host, bridge, EventBus, owner-map or generation reflection is used."
+    }
+  },
+  "scenarios": [
+    {
+      "id": "stage3-single-plugin-witness",
+      "title": "Stage 3 single-plugin native ON witness",
+      "registration": "witness-only-reflection",
+      "pluginCount": 1,
+      "ownerCount": 1,
+      "dependsOn": [],
+      "stage4AcceptanceEligible": false,
+      "retainedBaseline": true,
+      "checks": [
+        "native BeforeDamage enters managed NextGen pre once",
+        "legacy Hurting subscriber observes the mapped value once",
+        "native AfterDamage reports the correlated original and applied values once",
+        "one witness plugin starts and the runtime stops cleanly"
+      ],
+      "platforms": {
+        "windows-x64": {
+          "status": "RUNTIME VERIFIED",
+          "scope": "Stage 3 witness-only, reflection seam, single plugin; retained unchanged",
+          "evidence": "stage3-windows/q05-verify.log and stage3-windows/q05-run-1/summary.json (external 2026-12-23 archive)"
+        },
+        "linux-x64": {
+          "status": "NOT RUN",
+          "scope": "historical baseline only",
+          "reason": "No Linux native witness run is authorized in the Stage 4 static phase."
+        }
+      }
+    },
+    {
+      "id": "stage4-single-plugin-supported",
+      "title": "Single-plugin native ON through the supported registration route",
+      "registration": "supported-production",
+      "pluginCount": 1,
+      "ownerCount": 1,
+      "dependsOn": [
+        "S4-01"
+      ],
+      "stage4AcceptanceEligible": true,
+      "retainedBaseline": false,
+      "prepared": true,
+      "checks": [
+        "the fixture registers only through INextGenPluginRegistration from Context.Services",
+        "the fixture emits the phase=registration marker and uses no reflection seam",
+        "the fixture package declares sharedAssemblies and carries the two host-pinned NextGen DLLs",
+        "the verifier pins source and package hashes for both shared contracts before and after the run",
+        "native BeforeDamage enters managed NextGen pre once",
+        "legacy Hurting observes the mapped value and native AfterDamage correlates it",
+        "one plugin starts and the runtime stops cleanly"
+      ],
+      "platforms": {
+        "windows-x64": {
+          "status": "NOT RUN",
+          "scope": "supported-route witness prepared; build and native run not executed",
+          "reason": "Stage 4 is static-only; the migrated witness must be rebuilt and exercised through the strict verifier."
+        },
+        "linux-x64": {
+          "status": "NOT RUN",
+          "scope": "supported-route witness prepared; build and native run not executed",
+          "reason": "Stage 4 is static-only; Linux Q-05 remains NOT RUN."
+        }
+      }
+    },
+    {
+      "id": "stage4-multi-plugin-supported",
+      "title": "Multi-plugin native ON through the supported registration route",
+      "registration": "supported-production",
+      "pluginCount": 2,
+      "ownerCount": 2,
+      "dependsOn": [
+        "S4-01",
+        "S4-02"
+      ],
+      "stage4AcceptanceEligible": true,
+      "retainedBaseline": false,
+      "prepared": false,
+      "checks": [
+        "two distinct plugin owners register through the supported route",
+        "NextGen pre dispatch order is deterministic across both owners",
+        "cancellation by one owner is handled without corrupting the other owner",
+        "an exception from one owner is isolated from the other owner and the legacy loop",
+        "unloading one owner removes only that owner from later dispatches",
+        "native AfterDamage observes the correlated result on both platforms"
+      ],
+      "platforms": {
+        "windows-x64": {
+          "status": "NOT RUN",
+          "scope": "blocked on S4-01 registration and S4-02 multi-plugin dispatch",
+          "reason": "No two-plugin native witness or runtime gate has been prepared or run in this work item."
+        },
+        "linux-x64": {
+          "status": "NOT RUN",
+          "scope": "blocked on S4-01 registration and S4-02 multi-plugin dispatch",
+          "reason": "No two-plugin native witness or runtime gate has been prepared or run in this work item."
+        }
+      }
+    }
+  ]
+}

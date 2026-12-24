@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <PropertyGroup>
+    <!-- No private runtime closure: the Q-05 verifier stages the host-pinned shared contracts. -->
+    <WitnessHostDirectory Condition="'$(WitnessHostDirectory)' == '' and '$(WitnessSdkAssembly)' != ''">$([System.IO.Path]::GetDirectoryName('$(WitnessSdkAssembly)'))</WitnessHostDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SLForge.SDK">
+      <HintPath>$(WitnessSdkAssembly)</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SLForge.NextGen.Runtime">
+      <HintPath>$([System.IO.Path]::Combine('$(WitnessHostDirectory)', 'SLForge.NextGen.Runtime.dll'))</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SLForge.NextGen.Contracts">
+      <HintPath>$([System.IO.Path]::Combine('$(WitnessHostDirectory)', 'SLForge.NextGen.Contracts.dll'))</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequirePinnedWitnessAssemblies" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(WitnessSdkAssembly)' == '' or !Exists('$(WitnessSdkAssembly)')"
+           Text="WitnessSdkAssembly must be the exact SDK beside the pinned SLForge.Host.Game.dll." />
+    <Error Condition="'$(WitnessHostDirectory)' == '' or !Exists('$(WitnessHostDirectory)/SLForge.NextGen.Runtime.dll')"
+           Text="SLForge.NextGen.Runtime.dll must be pinned beside the exact SDK and host." />
+    <Error Condition="'$(WitnessHostDirectory)' == '' or !Exists('$(WitnessHostDirectory)/SLForge.NextGen.Contracts.dll')"
+           Text="SLForge.NextGen.Contracts.dll must be pinned beside the exact SDK and host." />
+  </Target>
+</Project>

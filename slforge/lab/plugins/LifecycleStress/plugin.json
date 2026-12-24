@@ -1,0 +1,8 @@
+{
+  "id": "lab.lifecycle-stress",
+  "entryAssembly": "LifecycleStress.dll",
+  "entryType": "SLForge.Lab.LifecycleStress.LifecycleStress",
+  "apiVersion": 2,
+  "dependencies": [],
+  "sharedAssemblies": []
+}

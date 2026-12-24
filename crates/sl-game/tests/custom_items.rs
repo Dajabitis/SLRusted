@@ -5,6 +5,8 @@
 //! round restart (fresh Session) through the native packet/update paths.
 //! Needs the extracted data.
 
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -130,13 +132,8 @@ fn fixture_from(root: &Path) -> Option<Fixture> {
         "world/items.json",
     ];
     let paths: Vec<_> = names.iter().map(|n| root.join(n)).collect();
-    if paths.iter().any(|p| !p.exists()) {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "required extracted data missing under SLRUSTED_STRICT_FIXTURES=1"
-        );
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());

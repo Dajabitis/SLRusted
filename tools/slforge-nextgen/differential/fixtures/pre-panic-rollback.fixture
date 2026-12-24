@@ -1,0 +1,53 @@
+# F04 — a panicking pre-handler is isolated and its staged changes roll back.
+[scenario]
+id = pre-panic-rollback
+description = Faulting handler stages 999/corrupted then panics; later handler sees baseline and sets 30.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-fault
+attacker = 1
+victim = 7
+generation = 2
+amount = 25
+damageType = generic
+
+[handlers]
+1 = before | alpha | 1 | 100 | faults | setAmount:999;setType:corrupted;panic
+2 = before | alpha | 1 | 50 | recovers | setAmount:30
+
+[expected]
+status = Applied
+isSuccess = true
+damageId = dmg-fixture-fault
+damageType = generic
+originalAmount = 25
+appliedAmount = 30
+killed = false
+committed = true
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 4
+roundEpoch = 5
+postDispatchTruncated = false
+before.1 = before|alpha|1|100|1|faults|Faulted
+before.2 = before|alpha|1|50|2|recovers|Completed
+fault.1 = before|alpha|1|100|1|faults
+world.exists = true
+world.health = 70
+world.revision = 4
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 2
+world.applyCalls = 1
+world.committedCount = 1

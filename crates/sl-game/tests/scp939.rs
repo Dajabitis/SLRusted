@@ -2,6 +2,8 @@
 //! kills, the amnestic cloud amnesias a player inside, and the damaged effect fires. Needs the
 //! extracted data (skipped otherwise).
 
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -98,8 +100,8 @@ fn fixture() -> Option<Fixture> {
         root.join("world/mapgen.json"),
         root.join("world/roles.json"),
     ];
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -110,7 +112,7 @@ fn fixture() -> Option<Fixture> {
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
     let Some(params) = Scp939Params::from_roles(&roles) else {
-        eprintln!("skipped: roles.json predates the SCP-939 cloud instance");
+        fixture_guard::missing("roles.json predates the SCP-939 cloud instance");
         return None;
     };
     let mut rng = rand::thread_rng();
@@ -776,11 +778,6 @@ fn mimic_point_is_replayed_to_late_join_and_removed_at_max_distance() {
 #[test]
 fn normal_mimic_point_removal_replays_only_to_the_fresh_ready_hub() {
     let Some(mut f) = fixture() else {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing SCP-939 fixtures"
-        );
         return;
     };
     let data = sl_game::spawnpoints::base_role(&f.roles, i32::from(role::SCP_939)).unwrap();
@@ -922,11 +919,6 @@ fn claw_damages_and_kills() {
 #[test]
 fn grounded_focus_jump_starts_lunge_before_following_fast_client_positions() {
     let Some(mut f) = fixture() else {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing SCP-939 fixtures"
-        );
         return;
     };
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/colliders.json");
@@ -1444,6 +1436,7 @@ fn a_second_failed_cloud_does_not_orphan_the_first_network_identity() {
 
     let Some(mut f) = fixture() else { return };
     let Some(asset) = f.session.scp939_cloud_asset_for_test() else {
+        fixture_guard::missing("SCP-939 cloud asset");
         return;
     };
     let mut held = NetworkWriter::new();

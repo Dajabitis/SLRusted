@@ -1,0 +1,55 @@
+# F23 - A pre-handler veto emits no AfterDamage; the capture handler must not run.
+[scenario]
+id = no-post-after-cancel
+description = Cancelled action: after capture subscription exists but no post event is emitted.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-no-post-cancel
+attacker = 1
+victim = 7
+generation = 2
+amount = 25
+damageType = generic
+
+[handlers]
+1 = before | alpha | 1 | 100 | veto | cancel:immune
+2 = after | alpha | 1 | 100 | capture | capture
+
+[expected]
+status = Cancelled
+errorCode = Cancelled
+isSuccess = false
+damageId = dmg-fixture-no-post-cancel
+damageType = generic
+originalAmount = 25
+appliedAmount = 0
+killed = false
+committed = false
+wasCancelled = true
+cancelReason = immune
+expectedRevision = 3
+revision = 3
+roundEpoch = 5
+postDispatchTruncated = false
+errorDetail.cancelReason = immune
+errorDetail.damageId = dmg-fixture-no-post-cancel
+before.1 = before|alpha|1|100|1|veto|Cancelled
+world.exists = true
+world.health = 100
+world.revision = 3
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 1
+world.applyCalls = 0
+world.committedCount = 0
+post.count = 0

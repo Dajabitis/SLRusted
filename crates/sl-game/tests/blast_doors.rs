@@ -4,18 +4,8 @@
 //! server-side leaves shut; between rounds they spawn open and their pockets must not leave an
 //! invisible wall. Needs the extracted data (skipped otherwise).
 
-// Strict fixture mode (REV-0601): a missing fixture must fail instead of
-// reporting a silent PASS; the default developer run still records the skip.
-macro_rules! strict_fixture_missing {
-    () => {{
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
-        );
-        eprintln!("skipped: missing fixture");
-    }};
-}
+mod fixture_guard;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -68,8 +58,8 @@ impl Fixture {
             root.join("world/mapgen.json"),
             root.join("world/colliders.json"),
         ];
-        if paths.iter().any(|p| !p.exists()) {
-            eprintln!("skipped: extracted data missing");
+        if let Some(path) = paths.iter().find(|p| !p.exists()) {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -272,7 +262,6 @@ fn doorway(gate: &[Leaf]) -> Option<[f32; 3]> {
 #[test]
 fn blast_doors_spawn_open_and_leave_the_gate_clear() {
     let Some(f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let states = f.doors.blast_doors();
@@ -331,11 +320,10 @@ fn blast_doors_spawn_open_and_leave_the_gate_clear() {
 #[test]
 fn session_shuts_blast_doors_before_detonation_and_they_block() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     if f.blast.is_empty() {
-        eprintln!("skipped: no blast doors extracted");
+        fixture_guard::missing("extracted blast doors");
         return;
     }
     let warhead_template = f
@@ -467,10 +455,10 @@ fn session_shuts_blast_doors_before_detonation_and_they_block() {
 #[test]
 fn blast_door_travel_reverses_and_is_tick_rate_independent() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let Some(&(id, _, _)) = f.doors.blast_doors().first() else {
+        fixture_guard::missing("extracted blast doors");
         return;
     };
     // Close for about half the closing clip, then open again: the leaves go back to the pockets.
@@ -520,7 +508,6 @@ fn blast_door_travel_reverses_and_is_tick_rate_independent() {
 #[test]
 fn blast_doors_reopen_after_a_round_restart() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let states = f.doors.blast_doors();

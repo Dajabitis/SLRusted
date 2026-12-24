@@ -1,0 +1,5 @@
+{
+  "HealAmount": 25.0,
+  "BroadcastMaxSeconds": 30.0,
+  "AllowRoundLock": true
+}

@@ -271,6 +271,7 @@ impl ManagedRuntime {
         let generator_requested = route_enabled("SLFORGE_PRIVATE_GENERATOR_COHORT");
         let facility_requested = route_enabled("SLFORGE_PRIVATE_FACILITY_COHORT");
         let damage_requested = route_enabled("SLFORGE_PRIVATE_BEFORE_DAMAGE");
+        let after_damage_requested = route_enabled("SLFORGE_PRIVATE_AFTER_DAMAGE");
         let round_requested = route_enabled("SLFORGE_PRIVATE_ROUND_COHORT");
         let arrival_requested = route_enabled("SLFORGE_PRIVATE_PLAYER_ARRIVAL");
         let facility_props_post_requested = route_enabled("SLFORGE_PRIVATE_FACILITY_PROPS_POST");
@@ -366,6 +367,19 @@ impl ManagedRuntime {
         }
         if damage_requested && (events.bytes < 56 || events.before_damage.is_none()) {
             return Err("explicit Greenfield BeforeDamage unsupported: expected negotiated >=56 and non-null +40".into());
+        }
+        if after_damage_requested
+            && (events.bytes < 688
+                || events.before_damage_with_id.is_none()
+                || events.after_damage.is_none())
+        {
+            // Additive negotiation: a host with the shorter table simply never
+            // receives AfterDamage; requesting it explicitly is a startup error,
+            // not a silent downgrade. The old BeforeDamage path stays valid.
+            return Err(
+                "explicit Greenfield AfterDamage unsupported: expected negotiated >=688 with non-null v2 pre + after callbacks"
+                    .into(),
+            );
         }
         if pocket_requested && !events.has_pocket_post_offer() {
             return Err("private Greenfield pocket post cohort requested but its full event prefix is unsupported".into());
@@ -587,6 +601,19 @@ impl ManagedRuntime {
                     scope.clone(),
                     #[cfg(test)]
                     super::before_damage_probe::requested_fault().unwrap_or(false),
+                )
+            }?;
+            self.routes.extend(route);
+        }
+        if after_damage_requested && !self.sealed_empty_roster {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            let route = unsafe {
+                super::before_damage_probe::subscribe_after_damage(
+                    bus,
+                    self.callbacks.view(),
+                    &events,
+                    self.events.token(),
+                    scope.clone(),
                 )
             }?;
             self.routes.extend(route);

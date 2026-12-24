@@ -1,0 +1,57 @@
+# F24 - A rejected world commit emits no AfterDamage; the capture handler must not run.
+[scenario]
+id = no-post-after-failed-commit
+description = External revision bump makes the commit fail; no post event is emitted and the world is unchanged.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-no-post-fail
+attacker = 1
+victim = 7
+generation = 2
+amount = 20
+damageType = generic
+
+[hook]
+beforeApply = bumpRevision
+
+[handlers]
+1 = after | alpha | 1 | 100 | capture | capture
+
+[expected]
+status = RevisionMismatch
+errorCode = RevisionMismatch
+isSuccess = false
+damageId = dmg-fixture-no-post-fail
+damageType = generic
+originalAmount = 20
+appliedAmount = 0
+killed = false
+committed = false
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 3
+roundEpoch = 5
+postDispatchTruncated = false
+errorDetail.expectedRevision = 3
+errorDetail.actualRevision = 4
+errorDetail.damageId = dmg-fixture-no-post-fail
+world.exists = true
+world.health = 100
+world.revision = 4
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 2
+world.applyCalls = 1
+world.committedCount = 0
+post.count = 0

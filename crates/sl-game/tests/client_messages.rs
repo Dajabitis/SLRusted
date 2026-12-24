@@ -2,18 +2,8 @@
 //! `Scp1344StatusMessage` and `NicknameSync.CmdSetNick`. Needs the extracted data for the
 //! player prefab (skipped when absent).
 
-// Strict fixture mode (REV-0601): a missing fixture must fail instead of
-// reporting a silent PASS; the default developer run still records the skip.
-macro_rules! strict_fixture_missing {
-    () => {{
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
-        );
-        eprintln!("skipped: missing fixture");
-    }};
-}
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -47,8 +37,8 @@ impl Fixture {
             "world/roles.json",
         ];
         let paths: Vec<_> = files.iter().map(|file| data.join(file)).collect();
-        if paths.iter().any(|path| !path.exists()) {
-            eprintln!("skipped: extracted data missing");
+        if let Some(path) = paths.iter().find(|path| !path.exists()) {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -154,7 +144,6 @@ fn scp1344(serial: u16, state: u8) -> Vec<u8> {
 #[test]
 fn scp1344_detects_enemies_in_range_and_clears_after_movement_or_role_change() {
     let Some(mut f) = Fixture::new(false) else {
-        strict_fixture_missing!();
         return;
     };
     f.session.on_player_added(1);
@@ -206,7 +195,6 @@ fn scp1344_detects_enemies_in_range_and_clears_after_movement_or_role_change() {
 #[test]
 fn scp1344_detected_clears_when_the_last_observer_disconnects() {
     let Some(mut f) = Fixture::new(false) else {
-        strict_fixture_missing!();
         return;
     };
     f.session.on_player_added(1);
@@ -266,7 +254,6 @@ fn the_message_ids_and_the_command_hash_match_the_1429_schema() {
 #[test]
 fn voice_chat_privacy_flags_are_kept_per_connection() {
     let Some(mut f) = Fixture::new(false) else {
-        strict_fixture_missing!();
         return;
     };
     assert_eq!(f.session.vc_privacy_flags(1), None);
@@ -287,7 +274,6 @@ fn voice_chat_privacy_flags_are_kept_per_connection() {
 #[test]
 fn scp1344_status_messages_are_accepted_and_short_ones_are_not() {
     let Some(mut f) = Fixture::new(false) else {
-        strict_fixture_missing!();
         return;
     };
     // `Inventory.OnLocalClientStarted`: the join-time Idle with serial 0.
@@ -321,11 +307,10 @@ fn scp1344_applies_wearable_status_and_allows_canceling_removal() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let item_path = data.join("world/items.json");
     if !item_path.exists() {
-        strict_fixture_missing!();
+        fixture_guard::missing(item_path.display());
         return;
     }
     let Some(mut f) = Fixture::new(false) else {
-        strict_fixture_missing!();
         return;
     };
     let schema = sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap();
@@ -468,7 +453,6 @@ fn scp1344_applies_wearable_status_and_allows_canceling_removal() {
 #[test]
 fn the_first_nickname_command_sanitizes_and_the_next_ones_are_ignored() {
     let Some(mut f) = Fixture::new(false) else {
-        strict_fixture_missing!();
         return;
     };
     let before = f.nickname();
@@ -500,7 +484,6 @@ fn nickname_command_fallbacks_match_the_original() {
         (encoded_string(&"y".repeat(1025)), "(too long)"),
     ] {
         let Some(mut f) = Fixture::new(false) else {
-            strict_fixture_missing!();
             return;
         };
         let empty = expected == "Empty Name";
@@ -520,7 +503,6 @@ fn nickname_command_fallbacks_match_the_original() {
 #[test]
 fn a_nickname_command_that_does_not_deserialize_disconnects() {
     let Some(mut f) = Fixture::new(false) else {
-        strict_fixture_missing!();
         return;
     };
     let before = f.nickname();
@@ -533,7 +515,6 @@ fn a_nickname_command_that_does_not_deserialize_disconnects() {
 #[test]
 fn online_mode_ignores_the_nickname_command() {
     let Some(mut f) = Fixture::new(true) else {
-        strict_fixture_missing!();
         return;
     };
     let before = f.nickname();

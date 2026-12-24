@@ -50,6 +50,17 @@ internal sealed class ManagedEventOwner
 
     internal bool IsRouteEnabled(GameRouteOptions route) => (routes & route) != GameRouteOptions.None;
 
+    /// <summary>True only when NextGen pre-damage activation succeeded on this host.</summary>
+    internal bool NextGenBeforeDamageEnabled => installedHost?.NextGenBeforeDamage is not null;
+
+    /// <summary>
+    /// True only when NextGen pre-damage activated successfully, the post route was
+    /// captured, and the dispatcher exists. This is exactly when a native AfterDamage
+    /// report may be delivered.
+    /// </summary>
+    internal bool NextGenAfterDamageEnabled =>
+        installedHost?.NextGenAfterDamage is not null && IsRouteEnabled(GameRouteOptions.AfterDamage);
+
     internal void RecordPolicyCost(string id, string operation, long started) => costs?.Record(id, operation, started);
 
     // Only the trusted native bootstrap issues IDs, from its never-reused process-wide issuer.

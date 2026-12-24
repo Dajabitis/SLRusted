@@ -1,17 +1,7 @@
 //! `ServerDropAmmo` and `AmmoSearchCompletor` edge cases (skipped without extracted data).
 
-// Strict fixture mode (REV-0601): a missing fixture must fail instead of
-// reporting a silent PASS; the default developer run still records the skip.
-macro_rules! strict_fixture_missing {
-    () => {{
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
-        );
-        eprintln!("skipped: missing fixture");
-    }};
-}
+mod fixture_guard;
+
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id};
@@ -41,7 +31,7 @@ fn fixture() -> Option<Fixture> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let items_path = root.join("world/items.json");
     if !items_path.exists() {
-        eprintln!("skipped: extracted data missing");
+        fixture_guard::missing(items_path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).ok()?);
@@ -106,7 +96,6 @@ fn extracted_ammo_rest_on_support_without_blocking_players_at_each_tick_rate() {
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world");
     if !root.join("items.json").exists() || !root.join("colliders.json").exists() {
-        strict_fixture_missing!();
         return;
     }
     let items: serde_json::Value =
@@ -283,7 +272,6 @@ fn weights(f: &Fixture, item_type: i32) -> Vec<f32> {
 #[test]
 fn command_drop_applies_check_minimals_and_clamps_to_the_reserve() {
     let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
         return;
     };
     f.inv.give(
@@ -336,7 +324,6 @@ fn command_drop_applies_check_minimals_and_clamps_to_the_reserve() {
 #[test]
 fn dropped_ammo_is_split_at_the_pickup_max_and_weighs_the_prefab_default() {
     let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
         return;
     };
     f.inv.give(
@@ -384,7 +371,6 @@ fn dropped_ammo_is_split_at_the_pickup_max_and_weighs_the_prefab_default() {
 #[test]
 fn an_unusable_pickup_template_keeps_the_ammo_in_reserve() {
     let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
         return;
     };
     let mut broken = f
@@ -432,7 +418,6 @@ fn an_unusable_pickup_template_keeps_the_ammo_in_reserve() {
 #[test]
 fn whole_inventory_drop_does_not_raise_small_stacks() {
     let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
         return;
     };
     f.inv.give(
@@ -473,7 +458,6 @@ fn request(target: u32) -> Vec<u8> {
 #[test]
 fn an_empty_ammo_pickup_is_destroyed_on_collection() {
     let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
         return;
     };
     let template = f.searches.template(item::AMMO_9).unwrap().0.clone();

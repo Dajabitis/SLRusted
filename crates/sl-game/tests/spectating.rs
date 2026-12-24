@@ -1,15 +1,5 @@
-// Strict fixture mode (REV-0601): a missing fixture must fail instead of
-// reporting a silent PASS; the default developer run still records the skip.
-macro_rules! strict_fixture_missing {
-    () => {{
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
-        );
-        eprintln!("skipped: missing fixture");
-    }};
-}
+mod fixture_guard;
+
 use mirror_proto::NetworkWriter;
 use mirror_proto::{NetworkReader, message_id, unbatch, unpack};
 use sl_game::damage::{DamageHandler, translation};
@@ -114,8 +104,8 @@ fn session_sends_private_stats_to_owner_and_every_spectator() {
         "world/roles.json",
     ];
     let paths: Vec<_> = files.iter().map(|file| data.join(file)).collect();
-    if paths.iter().any(|path| !path.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|path| !path.exists()) {
+        fixture_guard::missing(path.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -350,8 +340,8 @@ fn entering_spectator_refreshes_every_living_players_stats() {
         "world/roles.json",
     ];
     let paths: Vec<_> = files.iter().map(|file| data.join(file)).collect();
-    if paths.iter().any(|path| !path.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|path| !path.exists()) {
+        fixture_guard::missing(path.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -613,7 +603,8 @@ fn fixture() -> Option<Fixture> {
         "world/roles.json",
     ];
     let paths: Vec<_> = files.iter().map(|file| data.join(file)).collect();
-    if paths.iter().any(|path| !path.exists()) {
+    if let Some(path) = paths.iter().find(|path| !path.exists()) {
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -678,7 +669,6 @@ impl Fixture {
 #[test]
 fn hidden_spectatables_are_broadcast_and_replayed() {
     let Some(mut f) = fixture() else {
-        eprintln!("skipped: extracted data missing");
         return;
     };
     for conn in [1, 2, 3] {
@@ -750,7 +740,6 @@ fn hidden_spectatables_are_broadcast_and_replayed() {
 #[test]
 fn hidden_module_rejects_spectator_selection_and_allows_overwatch() {
     let Some(mut f) = fixture() else {
-        strict_fixture_missing!();
         return;
     };
     f.join(1, 0.0);
@@ -787,7 +776,6 @@ fn hidden_module_rejects_spectator_selection_and_allows_overwatch() {
 #[test]
 fn overwatch_role_is_obfuscated_without_gameplay_data() {
     let Some(mut f) = fixture() else {
-        eprintln!("skipped: extracted data missing");
         return;
     };
     for conn in [1, 2, 3] {
@@ -850,7 +838,6 @@ fn overwatch_role_is_obfuscated_without_gameplay_data() {
 #[test]
 fn filmmaker_has_no_body_health_or_spectatable_module() {
     let Some(mut f) = fixture() else {
-        eprintln!("skipped: extracted data missing");
         return;
     };
     for conn in [1, 2, 3] {

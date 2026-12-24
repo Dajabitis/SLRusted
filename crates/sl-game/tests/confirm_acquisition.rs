@@ -4,18 +4,8 @@
 //! its attachment code. Repeats and foreign serials do nothing; a malformed payload disconnects.
 //! Needs the extracted data (skipped otherwise).
 
-// Strict fixture mode (REV-0601): a missing fixture must fail instead of
-// reporting a silent PASS; the default developer run still records the skip.
-macro_rules! strict_fixture_missing {
-    () => {{
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
-        );
-        eprintln!("skipped: missing fixture");
-    }};
-}
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -45,8 +35,11 @@ impl Fixture {
         let schema_path = root.join("schema/schema.json");
         let identities_path = root.join("world/identities.json");
         let items_path = root.join("world/items.json");
-        if !schema_path.exists() || !identities_path.exists() || !items_path.exists() {
-            eprintln!("skipped: extracted data missing");
+        if let Some(path) = [&schema_path, &identities_path, &items_path]
+            .into_iter()
+            .find(|path| !path.exists())
+        {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&schema_path).unwrap());
@@ -134,7 +127,6 @@ impl Fixture {
 #[test]
 fn radio_confirmation_sends_the_status_once() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let radio = f
@@ -171,7 +163,6 @@ fn radio_confirmation_sends_the_status_once() {
 #[test]
 fn firearm_confirmation_resends_the_attachment_code() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let gun = f
@@ -214,7 +205,6 @@ fn firearm_confirmation_resends_the_attachment_code() {
 #[test]
 fn scp330_bag_confirmation_refreshes_or_removes_the_bag() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let bag = f
@@ -239,7 +229,6 @@ fn scp330_bag_confirmation_refreshes_or_removes_the_bag() {
 #[test]
 fn foreign_serials_are_skipped() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let mine = f
@@ -298,7 +287,6 @@ fn foreign_serials_are_skipped() {
 #[test]
 fn malformed_payloads_disconnect() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let radio = f
@@ -363,7 +351,6 @@ fn malformed_payloads_disconnect() {
 #[test]
 fn empty_array_is_a_noop() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     f.inv.take_item_messages();

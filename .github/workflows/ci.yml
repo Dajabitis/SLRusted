@@ -90,6 +90,10 @@ jobs:
         id: slforge_sdk
         run: dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests
 
+      - name: NextGen managed runtime tests
+        id: nextgen_managed
+        run: dotnet run -c Release --project slforge/nextgen/SLForge.NextGen.Tests/SLForge.NextGen.Tests.csproj
+
       - name: Build release
         id: build
         run: cargo build --locked --release -p slrusted --jobs 2
@@ -250,6 +254,30 @@ jobs:
         with:
           name: results-${{ matrix.os }}
           path: target/ci/
+
+  # Static NextGen contract gates. These commands use only Python and the checked-in
+  # sources; they do not restore packages, build, run game fixtures or call the network.
+  # The validator also cross-checks generator freshness and the generated C#/Rust
+  # identity, but the explicit freshness and --self-test steps keep those gates visible
+  # as separate CI results.
+  nextgen-contract-static:
+    name: NextGen contract static gates
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate NextGen contracts
+        run: python -I -B tools/slforge-nextgen/validate_contracts.py
+
+      - name: Check NextGen generated contracts are current
+        run: python -I -B tools/slforge-nextgen/generate_contracts.py --check
+
+      - name: Strict NextGen C#/Rust identity gate
+        run: python -I -B tools/slforge-nextgen/contract_identity_gate.py --self-test
 
   # The closed Northwood assets are never downloaded or committed. This job documents how to
   # run the asset-dependent suites locally; it does not pretend to run them in CI.

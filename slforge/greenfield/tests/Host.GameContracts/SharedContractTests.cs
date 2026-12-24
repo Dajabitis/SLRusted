@@ -20,6 +20,20 @@ internal static unsafe class SharedContractTests
         string data = Directory.CreateDirectory(Path.Combine(root, "Data")).FullName;
         string leaf = Path.GetFileName(contract);
         File.Copy(contract, Path.Combine(dependencies, leaf));
+        // A pinned shared contract whose bytes equal an assembly already loaded by
+        // a non-collectible host context must reuse that assembly instance. A
+        // byte-identical second copy would split CLR Type identity between the host
+        // and the plugin (the Q-05 registration service is exchanged across it).
+        var hostNextGen = typeof(SLForge.NextGen.Runtime.Hosting.INextGenPluginRegistration).Assembly;
+        var hostContracts = typeof(SLForge.NextGen.Contracts.BeforeDamageArgs).Assembly;
+        string hostSharedDirectory = Path.GetDirectoryName(hostNextGen.Location)!;
+        var hostPins = SharedContracts.Capture(hostSharedDirectory, [],
+            ["SLForge.NextGen.Runtime.dll", "SLForge.NextGen.Contracts.dll"]);
+        var hostPlatform = SLForge.PackageModel.EmbeddedAssemblyPlan.ReadTrustedContracts(typeof(Plugin).Assembly);
+        var hostBound = SharedContracts.Bind(typeof(Plugin).Assembly, hostPlatform, hostPins);
+        if (!ReferenceEquals(hostBound[hostNextGen.GetName().Name!].Loaded, hostNextGen) ||
+            !ReferenceEquals(hostBound[hostContracts.GetName().Name!].Loaded, hostContracts))
+            throw new InvalidOperationException("A byte-identical host-loaded shared contract was not reused; host and plugin Type identity would diverge.");
         Stage("provider", "Provider", []);
         Stage("consumer", "Consumer", ["provider"]);
         var scopes = JsonSerializer.SerializeToUtf8Bytes(new[] { new { plugins, dependencies = new[] { dependencies }, configs, data } });

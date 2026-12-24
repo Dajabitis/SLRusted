@@ -4,18 +4,8 @@
 //! colliders; the client addresses `component.Target.netIdentity`, so the server has to resolve
 //! the same way. Needs the extracted data (skipped otherwise).
 
-// Strict fixture mode (REV-0601): a missing fixture must fail instead of
-// reporting a silent PASS; the default developer run still records the skip.
-macro_rules! strict_fixture_missing {
-    () => {{
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
-        );
-        eprintln!("skipped: missing fixture");
-    }};
-}
+mod fixture_guard;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -62,8 +52,8 @@ impl Fixture {
             root.join("world/identities.json"),
             root.join("world/mapgen.json"),
         ];
-        if paths.iter().any(|p| !p.exists()) {
-            eprintln!("skipped: extracted data missing");
+        if let Some(path) = paths.iter().find(|p| !p.exists()) {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(Schema::load(&paths[0]).unwrap());
@@ -235,7 +225,6 @@ impl Fixture {
 #[test]
 fn a_panel_on_a_sibling_object_opens_the_nested_door() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let Some((child, collider, point, host)) = f.nested_panel() else {
@@ -287,7 +276,6 @@ fn a_panel_on_a_sibling_object_opens_the_nested_door() {
 #[test]
 fn the_scp330_chamber_panel_opens_the_inner_door() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let panel = f.spawns.iter().find_map(|spawn| {
@@ -348,7 +336,6 @@ fn the_scp330_chamber_panel_opens_the_inner_door() {
 #[test]
 fn a_door_collider_on_its_own_object_still_works() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let Some((net_id, collider, point)) = f.own_panel() else {

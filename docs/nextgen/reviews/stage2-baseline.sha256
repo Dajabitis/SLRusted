@@ -1,0 +1,19 @@
+# Stage 2 ABI/dependency baseline (SHA-256) at Stage 1 control point f826636f2fafcb237035905b9840e8243fa89d52
+# Captured by Agent 6 before Stage 2 implementation landed.
+1215d73562a67ddce6f0173ff405cb94d93e6f8564bb753218bf483ddd396fb2  slforge/greenfield/SLForge.Host.Game/Events/Player/BeforeDamageIngress.cs
+864d4a90b48d84c0fe1eebebc5c0d6514fe64d1fc881644d305194a20c56f419  slforge/greenfield/SLForge.Host.Game/Events/Player/PlayerNotifications.cs
+d2ea74459e2b258184d451ec320a2acc99e498235988e0f7a4015c8ccf07af04  slforge/greenfield/SLForge.Host.Game/Hosting/GetGameEvents.cs
+a40b6b9c9e9a6d4977079096748f76faac1ff7ac39ccd459516232159a8d2b50  slforge/greenfield/SLForge.Host.Game/Hosting/GameRouteOptions.cs
+cdfe3b251153da1982dea1e17b5e43fcd0d3b2b2400afeede133d7a6542a93b9  slforge/greenfield/SLForge.Host.Game/Hosting/GameHost.cs
+# Correction (Agent 6, final audit): the original capture listed a non-existent
+# host path and recorded MISSING. The actual BeforeDamageEvent.cs is in the NextGen
+# Runtime; it existed at f826636f and is unchanged. Its f826636f/current hash is:
+0502c3b920a6e8218a38e784c4fb7cefd5b81954aa8530d4c3aee2f208070671  slforge/nextgen/SLForge.NextGen.Runtime/Events/BeforeDamageEvent.cs
+b36e9566323ecd6f0ab34982fb0dbc34b502e718090307c744defcdf45628086  slforge/SLForge.SDK/SLForge.SDK.csproj
+c0fd4b9cfaabfa208ba66f603aa24751d214cb8991a9aa53d214be7ebc644368  slforge/nextgen/SLForge.NextGen.sln
+bdc3ba084d5a75fbc53f40294a3a65174da427dc1c330ae65d42f49f725de541  slforge/nextgen/SLForge.NextGen.Runtime/SLForge.NextGen.Runtime.csproj
+febb0ee1fc5c3d34b050f5aa3f53a1b28ad93f12f77eeff69cfe715f472f2618  slforge/nextgen/SLForge.NextGen.Tests/SLForge.NextGen.Tests.csproj
+a66db197555143c1ee1db3456b707f358f56ea139be1759100661cb148f9abef  crates/sl-plugin-api/src/lib.rs
+14750de93f85910d1619ed48080076e4c0bdddf3cadde824e22db9554d8b2bab  crates/sl-game/src/slforge_sdk.rs
+6cd5d8ed0fbd0d3939adf382cd25ab3c33308eb67bd40c44d01d23ab30935260  crates/slrusted/src/slforge/greenfield/wire.rs
+158b6c5cb2346d9faf958ae266cd99da56135e5f69462ccb7b0d76b26f5d30da  crates/slrusted/src/slforge/greenfield/before_damage_probe.rs

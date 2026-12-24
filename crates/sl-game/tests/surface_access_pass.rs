@@ -1,18 +1,8 @@
 //! `SingleUseKeycardItem` on the Surface Access Pass: the extracted permission, the one-shot
 //! use, the destroy timer and the absence of a pickup after a used pass is dropped.
 
-// Strict fixture mode (REV-0601): a missing fixture must fail instead of
-// reporting a silent PASS; the default developer run still records the skip.
-macro_rules! strict_fixture_missing {
-    () => {{
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
-        );
-        eprintln!("skipped: missing fixture");
-    }};
-}
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -40,8 +30,8 @@ fn fixture() -> Option<Fixture> {
         "world/items.json",
     ];
     let paths: Vec<_> = names.iter().map(|n| root.join(n)).collect();
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -89,7 +79,6 @@ fn surface_access_pass_grants_exit_gates_from_the_extracted_prefab() {
         card,
     }) = fixture()
     else {
-        strict_fixture_missing!();
         return;
     };
     assert_eq!(card.permissions, permission::EXIT_GATES);
@@ -136,7 +125,6 @@ fn a_used_pass_grants_nothing_and_is_destroyed_instead_of_dropped() {
         card,
     }) = fixture()
     else {
-        strict_fixture_missing!();
         return;
     };
     let serial = inv
@@ -190,7 +178,6 @@ fn a_used_pass_holstered_before_the_timer_is_removed_immediately() {
         ..
     }) = fixture()
     else {
-        strict_fixture_missing!();
         return;
     };
     let serial = inv

@@ -1,0 +1,56 @@
+# F15 — a revoked subscription and a deactivated owner are skipped before dispatch.
+[scenario]
+id = lifecycle-revocation
+description = Subscription 2 is revoked and owner gamma#1 deactivated; only alpha runs.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-revocation
+attacker = 1
+victim = 7
+generation = 2
+amount = 10
+damageType = generic
+
+[revocations]
+revokeSubscription = 2
+deactivateOwner = gamma:1
+
+[handlers]
+1 = before | alpha | 1 | 100 | live | none
+2 = before | beta | 1 | 50 | revoked | none
+3 = before | gamma | 1 | 10 | unloading | none
+
+[expected]
+status = Applied
+isSuccess = true
+damageId = dmg-fixture-revocation
+damageType = generic
+originalAmount = 10
+appliedAmount = 10
+killed = false
+committed = true
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 4
+roundEpoch = 5
+postDispatchTruncated = false
+before.1 = before|alpha|1|100|1|live|Completed
+world.exists = true
+world.health = 90
+world.revision = 4
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 2
+world.applyCalls = 1
+world.committedCount = 1

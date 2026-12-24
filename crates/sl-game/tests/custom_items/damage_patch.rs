@@ -18,10 +18,10 @@ use sl_game::slforge_sdk::{
     DamagePatch, DamagePatchError, DamagePrefix, Error, Game, Plugin, Plugins, Registration,
     Result as PluginResult,
 };
-use sl_plugin_api::{BeforeDamage, Cancellable};
+use sl_plugin_api::{AfterDamage, BeforeDamage, Cancellable};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 fn local_fixture() -> Option<Fixture> {
     match std::env::var_os("SLRUSTED_TEST_DATA") {
@@ -168,4 +168,115 @@ fn rust_damage_patch_changes_once_and_retires_before_reload() {
     assert_eq!(second.load(Ordering::Relaxed), 1);
     plugins.shutdown(&mut game(&mut f));
     hit(&mut f, 1., 1.);
+}
+
+#[test]
+fn after_damage_is_emitted_once_for_accepted_commits_with_the_pre_id() {
+    let Some(mut f) = local_fixture() else {
+        return;
+    };
+    let pre = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let post = Arc::new(Mutex::new(Vec::<(u64, i32, f32, u64, bool)>::new()));
+    {
+        let seen = Arc::clone(&pre);
+        f.server
+            .plugin_events()
+            .subscribe::<BeforeDamage>(move |event| {
+                seen.lock().unwrap().push(event.damage_id());
+            })
+            .unwrap();
+    }
+    {
+        let seen = Arc::clone(&post);
+        f.server
+            .plugin_events()
+            .subscribe::<AfterDamage>(move |event| {
+                seen.lock().unwrap().push((
+                    event.damage_id,
+                    event.victim,
+                    event.applied_amount,
+                    event.victim_revision,
+                    event.killed,
+                ));
+            })
+            .unwrap();
+    }
+    let hp_before = f.session.health(1).unwrap().health;
+    let (outcome, applied) = f.session.deal_damage(
+        1,
+        DamageHandler::universal(5., translation::UNKNOWN),
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now,
+    );
+    assert!(matches!(outcome, Outcome::Damaged { .. }));
+    assert_eq!(applied, 5.);
+    assert_eq!(
+        hp_before - f.session.health(1).unwrap().health,
+        5.,
+        "the native commit applies the damaged amount once"
+    );
+    let pre_ids = pre.lock().unwrap().clone();
+    assert_eq!(pre_ids.len(), 1);
+    assert_ne!(pre_ids[0], 0, "a real admission issues a non-zero id");
+    let first = post.lock().unwrap().clone();
+    assert_eq!(first.len(), 1, "one post event for one accepted commit");
+    assert_eq!(first[0].0, pre_ids[0], "pre and post share the admission id");
+    assert_eq!(first[0].1, 1);
+    assert_eq!(first[0].2, 5., "applied_amount is the real health removed");
+    let first_revision = first[0].3;
+    assert!(first_revision >= 1, "accepted commits advance the revision");
+    assert!(!first[0].4);
+
+    // A cancelled attempt keeps its admission id but must never reach AfterDamage.
+    let cancel = f
+        .server
+        .plugin_events()
+        .subscribe::<BeforeDamage>(|event| event.cancel())
+        .unwrap();
+    let (outcome, applied) = f.session.deal_damage(
+        1,
+        DamageHandler::universal(5., translation::UNKNOWN),
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now,
+    );
+    assert_eq!(outcome, Outcome::Nothing);
+    assert_eq!(applied, 0.);
+    assert_eq!(pre.lock().unwrap().len(), 2, "the attempt still had an id");
+    assert_eq!(post.lock().unwrap().len(), 1, "cancel emits no post event");
+    assert!(f.server.plugin_events().unsubscribe(cancel));
+
+    // A fatal commit is still one authoritative post event, with killed set.
+    let fatal_hp_before = f.session.health(1).unwrap().health;
+    let (outcome, applied) = f.session.deal_damage(
+        1,
+        DamageHandler::universal(1000., translation::UNKNOWN),
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now,
+    );
+    assert!(matches!(outcome, Outcome::Death));
+    assert!(applied > 0.);
+    let all = post.lock().unwrap().clone();
+    assert_eq!(all.len(), 2, "fatal commit emits exactly one post event");
+    let fatal = all[1];
+    assert_eq!(fatal.0, pre.lock().unwrap()[2]);
+    // AfterDamage.applied_amount is the authoritative health actually removed by
+    // the commit, not the handler's requested damage (host-integration contract).
+    // For this lethal overkill hit it is the victim's pre-hit health, while
+    // deal_damage continues to return the requested 1000 damage.
+    assert_eq!(
+        fatal.2, fatal_hp_before,
+        "fatal applied_amount is the health actually removed by the lethal commit"
+    );
+    assert!(fatal.2 > 0., "the fatal event reports a positive amount actually removed");
+    assert_eq!(fatal.3, first_revision + 1, "the accepted fatal commit advances the revision");
+    assert!(fatal.4, "the fatal post reports killed");
 }

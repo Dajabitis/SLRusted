@@ -3,18 +3,8 @@
 //! and a player walking through a closing door is not corrected while the leaves are still apart.
 //! Needs the extracted data (skipped otherwise).
 
-// Strict fixture mode (REV-0601): a missing fixture must fail instead of
-// reporting a silent PASS; the default developer run still records the skip.
-macro_rules! strict_fixture_missing {
-    () => {{
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
-        );
-        eprintln!("skipped: missing fixture");
-    }};
-}
+mod fixture_guard;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -63,8 +53,8 @@ impl DoorFixture {
             root.join("world/mapgen.json"),
             root.join("world/colliders.json"),
         ];
-        if paths.iter().any(|p| !p.exists()) {
-            eprintln!("skipped: extracted data missing");
+        if let Some(path) = paths.iter().find(|p| !p.exists()) {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -259,7 +249,6 @@ fn lcz_door_state_machine_matches_unity_open_close_and_reversals() {
 #[test]
 fn closing_door_does_not_block_while_the_leaves_are_apart() {
     let Some(mut f) = DoorFixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let (id, comp) = f.door("LCZ BreakableDoor");
@@ -340,7 +329,6 @@ fn closing_door_does_not_block_while_the_leaves_are_apart() {
 #[test]
 fn opening_door_slides_its_colliders_with_the_panel() {
     let Some(mut f) = DoorFixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let (id, comp) = f.door("LCZ BreakableDoor");
@@ -391,7 +379,6 @@ fn opening_door_slides_its_colliders_with_the_panel() {
 #[test]
 fn door_animation_is_tick_rate_independent() {
     let Some(mut f) = DoorFixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let (id, comp) = f.door("EZ BreakableDoor");
@@ -418,7 +405,6 @@ fn door_animation_is_tick_rate_independent() {
 #[test]
 fn destroyed_door_disables_and_repair_restores_colliders() {
     let Some(mut f) = DoorFixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let (id, comp) = f.door("LCZ BreakableDoor");
@@ -464,7 +450,6 @@ fn destroyed_door_disables_and_repair_restores_colliders() {
 #[test]
 fn every_door_family_opens_to_the_considered_open_state() {
     let Some(mut f) = DoorFixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let names = [
@@ -528,7 +513,6 @@ fn every_door_family_opens_to_the_considered_open_state() {
 #[test]
 fn fog_waits_for_the_considered_open_threshold_not_the_first_animation_tick() {
     let Some(mut f) = DoorFixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let (id, comp) = f.door("LCZ BreakableDoor");
@@ -617,8 +601,8 @@ fn walk_door_scenario_in(room: Option<&str>, object_name: &str, room_embedded: b
         "world/items.json",
     ]
     .map(|p| root.join(p));
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -675,7 +659,9 @@ fn walk_door_scenario_in(room: Option<&str>, object_name: &str, room_embedded: b
     }
     doors.initialize_airlocks(&mut world, &owners);
     let Some((door_id, comp, center, forward)) = chosen else {
-        eprintln!("skipped: no {object_name} (room_embedded={room_embedded})");
+        fixture_guard::missing(format!(
+            "{object_name} (room_embedded={room_embedded}) in the generated facility"
+        ));
         return;
     };
     let panels = doors.panel_motions();
@@ -897,7 +883,6 @@ fn walk_door_scenario_in(room: Option<&str>, object_name: &str, room_embedded: b
 #[test]
 fn every_door_group_with_colliders_registers_panels() {
     let Some(f) = DoorFixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let panels = f.doors.panel_motions();
@@ -927,11 +912,10 @@ fn every_door_group_with_colliders_registers_panels() {
 #[test]
 fn checkpoint_sub_doors_animate_together() {
     let Some(mut f) = DoorFixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let Some(keys) = f.by_name.get("Checkpoint Single") else {
-        eprintln!("skipped: no Checkpoint Single in this facility");
+        fixture_guard::missing("Checkpoint Single in this facility");
         return;
     };
     let key = keys[0];
@@ -950,7 +934,6 @@ fn checkpoint_sub_doors_animate_together() {
 #[test]
 fn interrupt_threshold_defers_basic_but_not_elevator_reversal() {
     let Some(mut f) = DoorFixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     // LCZ (BasicDoor, threshold 0.85): fully open, ask to close, then immediately ask to open
@@ -974,6 +957,7 @@ fn interrupt_threshold_defers_basic_but_not_elevator_reversal() {
 
     // Elevator (threshold 0): reverses immediately even at the open pose.
     let Some(keys) = f.by_name.get("Elevator Door") else {
+        fixture_guard::missing("Elevator Door in this facility");
         return;
     };
     let ekey = keys[0];

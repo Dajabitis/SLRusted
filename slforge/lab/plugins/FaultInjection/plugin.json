@@ -1,0 +1,8 @@
+{
+  "id": "lab.fault-injection",
+  "entryAssembly": "FaultInjection.dll",
+  "entryType": "SLForge.Lab.FaultInjection.FaultInjection",
+  "apiVersion": 2,
+  "dependencies": [],
+  "sharedAssemblies": []
+}

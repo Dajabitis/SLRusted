@@ -69,6 +69,26 @@ public static unsafe partial class GameIngress
             bound = Max(bound, EventProvider.OfferScp914ItemOutcome(ref advertised, owner.IsRouteEnabled(GameRouteOptions.Scp914ItemOutcome), capacity));
             bound = Max(bound, EventProvider.OfferFacilityPropsPost(ref advertised, owner.IsRouteEnabled(GameRouteOptions.FacilityPropsPost), capacity));
             bound = Max(bound, EventProvider.OfferCustomEffectTick(ref advertised, owner.IsRouteEnabled(GameRouteOptions.CustomEffectTick), capacity));
+            // Appended optional callbacks: only present when the older table's bytes
+            // cover the new tail. An older host never sees them and keeps the old path.
+            // Both rows belong to NextGen; with NextGen OFF neither is offered, so the
+            // legacy path remains byte-for-byte unchanged even when the private route
+            // env flags are set. EventProvider.Create's dynamic default is cleared here
+            // before the gate because only this host decides what is advertised.
+            advertised.AfterDamage = null;
+            if (capacity >= 688 && owner.NextGenBeforeDamageEnabled)
+            {
+                if (owner.IsRouteEnabled(GameRouteOptions.BeforeDamage))
+                {
+                    advertised.BeforeDamageWithId = &BeforeDamageWithId;
+                    bound = Max(bound, 688);
+                }
+                if (owner.NextGenAfterDamageEnabled)
+                {
+                    advertised.AfterDamage = &AfterDamage;
+                    bound = Max(bound, 688);
+                }
+            }
             int used = (int)(capacity < bound ? capacity : bound);
             used -= used % sizeof(nint);
             if (owner.IsRouteEnabled(GameRouteOptions.BeforeDamage) && used >= 56) advertised.BeforeDamage = &BeforeDamage;

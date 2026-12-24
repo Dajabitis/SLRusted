@@ -1,6 +1,8 @@
 //! Marshmallow Man's server attack against the extracted prefab: the credited swing damages
 //! a target inside the small sphere, sends the swing/hit RPCs and a direct hitmarker.
 
+mod fixture_guard;
+
 use std::{path::Path, sync::Arc};
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
@@ -44,11 +46,11 @@ fn fixture_with_holiday(victim_role: i8, active_holiday: i32) -> Option<Fixture>
         "world/roles.json",
     ]
     .map(|p| root.join(p));
-    if [&schema, &identities, &items, &roles]
+    if let Some(path) = [&schema, &identities, &items, &roles]
         .iter()
-        .any(|p| !p.exists())
+        .find(|p| !p.exists())
     {
-        eprintln!("skipped: extracted data missing");
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&schema).unwrap());

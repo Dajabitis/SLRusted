@@ -92,6 +92,8 @@ internal static unsafe class EventProvider
         AdminToyInteracted = &GameIngress.AdminToyInteracted,
         AudioLogPlaybackStarted = &GameIngress.AudioLogPlaybackStarted,
         CustomEffectTicked = &GameIngress.CustomEffectTicked,
+        BeforeDamageWithId = null,
+        AfterDamage = &GameIngress.AfterDamage,
     };
 
     internal static nuint OfferCustomEffectTick(ref Events events, bool enabled, nuint capacity)

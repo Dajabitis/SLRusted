@@ -6,18 +6,8 @@
 //! doors' panel motions registered, so a fix undoing another fails here. Needs the extracted
 //! data (skipped otherwise).
 
-// Strict fixture mode (REV-0601): a missing fixture must fail instead of
-// reporting a silent PASS; the default developer run still records the skip.
-macro_rules! strict_fixture_missing {
-    () => {{
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
-        );
-        eprintln!("skipped: missing fixture");
-    }};
-}
+mod fixture_guard;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -59,8 +49,8 @@ impl Fixture {
             root.join("world/mapgen.json"),
             root.join("world/colliders.json"),
         ];
-        if paths.iter().any(|p| !p.exists()) {
-            eprintln!("skipped: extracted data missing");
+        if let Some(path) = paths.iter().find(|p| !p.exists()) {
+            fixture_guard::missing(path.display());
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -170,7 +160,6 @@ impl Fixture {
 #[test]
 fn door_panels_register_once_and_never_duplicate_as_static() {
     let Some(f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let panels = f.doors.panel_motions();
@@ -260,7 +249,6 @@ fn door_panels_register_once_and_never_duplicate_as_static() {
 #[allow(clippy::type_complexity)]
 fn open_doors_clear_their_doorway_against_probuilder_walls() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     // Close everything first (SCP-914's doors spawn open) and let the animations settle.
@@ -414,7 +402,6 @@ fn open_doors_clear_their_doorway_against_probuilder_walls() {
 #[test]
 fn hcz_wall_panels_stay_static_beside_animated_doors() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     assert!(!f.walls.is_empty(), "no wallable connectors detected");
@@ -503,7 +490,6 @@ fn hcz_wall_panels_stay_static_beside_animated_doors() {
 #[test]
 fn hcz_bitmasks_match_the_oracle_with_animated_doors() {
     let Some(f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/oracle-12345");
@@ -605,7 +591,6 @@ fn hcz_bitmasks_match_the_oracle_with_animated_doors() {
 #[test]
 fn scp914_doors_animate_and_the_controller_has_both_colliders() {
     let Some(mut f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let keys = f
@@ -672,8 +657,11 @@ fn scp914_interaction_colliders_survive_the_door_animation_merge() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let schema_path = root.join("schema/schema.json");
     let identities_path = root.join("world/identities.json");
-    if !schema_path.exists() || !identities_path.exists() {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = [&schema_path, &identities_path]
+        .into_iter()
+        .find(|path| !path.exists())
+    {
+        fixture_guard::missing(path.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&schema_path).unwrap());
@@ -721,8 +709,8 @@ fn breakable_windows_keep_their_lossy_scale_and_colliders() {
         root.join("world/mapgen.json"),
         root.join("world/colliders.json"),
     ];
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -779,7 +767,6 @@ fn breakable_windows_keep_their_lossy_scale_and_colliders() {
 #[test]
 fn probuilder_walls_present_and_seasonal_colliders_absent() {
     let Some(f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     // Seasonal holders destroyed by ClutterSpawner on a no-holiday map.
@@ -798,7 +785,7 @@ fn probuilder_walls_present_and_seasonal_colliders_absent() {
     assert_eq!(seasonal, 0, "{seasonal} seasonal colliders in the world");
     // ProBuilder walls: HCZ_939's Architecture/Wall* colliders exist and are solid.
     let Some(room) = f.facility.rooms.iter().find(|r| r.prefab == "HCZ_939") else {
-        eprintln!("skipped: HCZ_939 not on this seed");
+        fixture_guard::missing("HCZ_939 on seed 12345");
         return;
     };
     let walls: Vec<_> = f
@@ -844,14 +831,13 @@ fn probuilder_walls_present_and_seasonal_colliders_absent() {
 #[test]
 fn pickups_rest_on_probuilder_floors() {
     let Some(f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let items_path = root.join("world/items.json");
     let schema_path = root.join("schema/schema.json");
     if !items_path.exists() {
-        eprintln!("skipped: items.json missing");
+        fixture_guard::missing(items_path.display());
         return;
     }
     let db = sl_world::ItemDatabase::load(&items_path, &schema_path).unwrap();
@@ -864,7 +850,7 @@ fn pickups_rest_on_probuilder_floors() {
         .expect("flashlight pickup asset");
     let mut physics = f.physics;
     if physics.dynamics().is_none() {
-        eprintln!("skipped: no rigid-body data; regenerate colliders.json");
+        fixture_guard::missing("rigid-body data in colliders.json");
         return;
     }
     let mask = physics.layers().mask(&["Default"]);
@@ -934,7 +920,6 @@ fn pickups_rest_on_probuilder_floors() {
 #[test]
 fn merged_data_keeps_every_fixs_extraction() {
     let Some(f) = Fixture::new() else {
-        strict_fixture_missing!();
         return;
     };
     // 1. Wallable connector: wall_panel colliders + raycast origins.

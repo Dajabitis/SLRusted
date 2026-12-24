@@ -1,0 +1,53 @@
+# F16 — a panicking post-handler is isolated; the commit stands and later post handlers run.
+[scenario]
+id = after-panic-commit-stands
+description = First after-handler panics; second observes; outcome is still Applied.
+
+[world]
+exists = true
+victim = 7
+generation = 2
+revision = 3
+health = 100
+alive = true
+roundEpoch = 5
+
+[request]
+damageId = dmg-fixture-post-fault
+attacker = 1
+victim = 7
+generation = 2
+amount = 20
+damageType = generic
+
+[handlers]
+1 = after | alpha | 2 | 100 | faulty | panic
+2 = after | alpha | 2 | 50 | observer | none
+
+[expected]
+status = Applied
+isSuccess = true
+damageId = dmg-fixture-post-fault
+damageType = generic
+originalAmount = 20
+appliedAmount = 20
+killed = false
+committed = true
+wasCancelled = false
+cancelReason = -
+expectedRevision = 3
+revision = 4
+roundEpoch = 5
+postDispatchTruncated = false
+after.1 = after|alpha|2|100|1|faulty|Faulted
+after.2 = after|alpha|2|50|2|observer|Completed
+fault.1 = after|alpha|2|100|1|faulty
+world.exists = true
+world.health = 80
+world.revision = 4
+world.alive = true
+world.roundEpoch = 5
+world.generation = 2
+world.readCalls = 2
+world.applyCalls = 1
+world.committedCount = 1

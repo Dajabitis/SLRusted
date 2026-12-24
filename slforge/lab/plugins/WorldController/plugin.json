@@ -1,0 +1,8 @@
+{
+  "id": "lab.world-controller",
+  "entryAssembly": "WorldController.dll",
+  "entryType": "SLForge.Lab.WorldController.WorldController",
+  "apiVersion": 2,
+  "dependencies": [],
+  "sharedAssemblies": []
+}
