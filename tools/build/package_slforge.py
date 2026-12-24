@@ -23,8 +23,10 @@ and contract validators. ManifestTool and inventory are built from canonical
 sources with the local .NET SDK unless prebuilt directories are supplied with
 --manifest-tool-dir / --inventory-dir.
 
-Archives are deterministic for the same inputs (sorted entries, commit
-timestamp, fixed permissions) and are never silently overwritten. A repeated
+Archives use ordinal POSIX path ordering, commit timestamp, fixed permissions,
+and exact Git blob bytes for clean tracked source payloads (not checkout-specific
+line endings). Managed build outputs retain their original bytes and provenance.
+Archives are never silently overwritten. A repeated
 packaging of the same bytes for another RID only adds that RID to the sidecar's
 "targets" list.
 """
@@ -123,11 +125,37 @@ def copy_tree_regular(source: Path, destination: Path, *, suffix_exclude: set[st
 
 def tracked_files(relative_dir: str) -> list[Path]:
     output = subprocess.check_output(["git", "ls-files", "-z", "--", relative_dir], cwd=ROOT)
-    items = [ROOT / entry for entry in output.decode("utf-8").split("\0") if entry]
-    return [item for item in items if item.is_file()]
+    return [ROOT / entry for entry in output.decode("utf-8").split("\0") if entry]
 
 
-def copy_tracked(relative_dir: str, destination: Path, *, skip_segments: set[str] | None = None) -> int:
+def copy_repository_source(source: Path, destination: Path, *, clean_commit: str | None) -> None:
+    if clean_commit is None:
+        copy_regular(source, destination)
+        return
+    if source.is_symlink() or not source.is_file():
+        fail(f"refusing to stage a non-regular file: {source}")
+    relative = source.relative_to(ROOT).as_posix()
+    # Use the exact committed bytes, not a platform-specific smudged checkout.
+    data = subprocess.check_output(["git", "cat-file", "blob", f"{clean_commit}:{relative}"], cwd=ROOT)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(data)
+
+
+def sdk_document_files() -> list[Path]:
+    docs = ROOT / "docs"
+    files = sorted(
+        (path for path in tracked_files("docs")
+         if path.parent == docs and path.name.casefold().startswith("slforge-sdk-")
+         and path.suffix.casefold() == ".md"),
+        key=lambda path: path.name,
+    )
+    if len({path.name.casefold() for path in files}) != len(files):
+        fail("SDK documentation contains case-insensitive filename collisions")
+    return files
+
+
+def copy_tracked(relative_dir: str, destination: Path, *, clean_commit: str | None,
+                 skip_segments: set[str] | None = None) -> int:
     skip = skip_segments or set()
     count = 0
     prefix = ROOT / relative_dir
@@ -135,7 +163,7 @@ def copy_tracked(relative_dir: str, destination: Path, *, skip_segments: set[str
         relative = source.relative_to(prefix)
         if any(part in skip for part in relative.parts):
             continue
-        copy_regular(source, destination / relative)
+        copy_repository_source(source, destination / relative, clean_commit=clean_commit)
         count += 1
     return count
 
@@ -166,7 +194,7 @@ def check_stage(stage: Path) -> None:
 
 def stage_manifest_files(stage: Path, manifest_name: str) -> list[dict[str, object]]:
     items = []
-    for path in sorted(stage.rglob("*")):
+    for path in sorted(stage.rglob("*"), key=lambda path: path.relative_to(stage).as_posix()):
         if not path.is_file():
             continue
         relative = path.relative_to(stage).as_posix()
@@ -198,7 +226,7 @@ def finalize_manifest(stage: Path, kind: str, manifest_name: str, version: str, 
     write_text(stage / manifest_name, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     lines = [
         f"{sha256_file(path)}  {path.relative_to(stage).as_posix()}"
-        for path in sorted(stage.rglob("*"))
+        for path in sorted(stage.rglob("*"), key=lambda path: path.relative_to(stage).as_posix())
         if path.is_file() and path.name != "SHA256SUMS.txt"
     ]
     write_text(stage / "SHA256SUMS.txt", "\n".join(lines) + "\n")
@@ -210,7 +238,8 @@ def write_archive(stage: Path, archive: Path, epoch: int) -> None:
         fail(f"refusing to overwrite an existing artifact: {archive}")
     date = datetime.fromtimestamp(epoch, timezone.utc)
     timestamp = (date.year, date.month, date.day, date.hour, date.minute, date.second)
-    entries = [path for path in sorted(stage.rglob("*")) if path.is_file()]
+    entries = sorted((path for path in stage.rglob("*") if path.is_file()),
+                     key=lambda path: path.relative_to(stage).as_posix())
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
         for path in entries:
             relative = path.relative_to(stage)
@@ -375,12 +404,14 @@ def stage_sdk(stage: Path, sdk_dir: Path, version: str, head: str, dirty: bool,
     exported = {path: entry for path, entry in sdk_files.items()
                 if Path(path).suffix.casefold() != ".pdb"}
     verify_sdk_files(stage / "csharp", exported)
+    clean_commit = None if dirty else head
     rust = 0
     for relative in RUST_SDK_CRATES:
-        rust += copy_tracked("crates/" + relative, stage / "rust-sdk" / relative)
+        rust += copy_tracked("crates/" + relative, stage / "rust-sdk" / relative,
+                             clean_commit=clean_commit)
     docs = 0
-    for item in sorted((ROOT / "docs").glob("SLFORGE-SDK-*.md")):
-        copy_regular(item, stage / "docs" / item.name)
+    for item in sdk_document_files():
+        copy_repository_source(item, stage / "docs" / item.name, clean_commit=clean_commit)
         docs += 1
     write_text(stage / "README.md", sdk_readme(version, head))
     check_stage(stage)
@@ -413,21 +444,22 @@ def stage_devtools(stage: Path, manifest_tool_dir: Path, inventory_dir: Path,
     if missing:
         fail("DevTools build output is incomplete; missing: " + ", ".join(missing))
 
+    clean_commit = None if dirty else head
     copy_tree_regular(manifest_tool_dir, stage / "manifest-tool", suffix_exclude={".pdb"})
-    copy_regular(ROOT / "slforge" / "SLForge.ManifestTool" / "README.md", stage / "manifest-tool" / "README.md")
+    copy_repository_source(ROOT / "slforge" / "SLForge.ManifestTool" / "README.md",
+                           stage / "manifest-tool" / "README.md", clean_commit=clean_commit)
     if (ROOT / "slforge" / "SLForge.ManifestTool" / "templates").is_dir():
-        copy_tree_regular(
-            ROOT / "slforge" / "SLForge.ManifestTool" / "templates",
-            stage / "manifest-tool" / "templates",
-        )
+        copy_tracked("slforge/SLForge.ManifestTool/templates", stage / "manifest-tool" / "templates",
+                     clean_commit=clean_commit)
     copy_tree_regular(inventory_dir, stage / "tools" / "slforge-inventory", suffix_exclude={".pdb"})
 
-    cli = copy_tracked("tools/slforge-cli", stage / "tools" / "slforge-cli", skip_segments={"tests"})
-    templates = copy_tracked("templates/plugins", stage / "templates" / "plugins")
+    cli = copy_tracked("tools/slforge-cli", stage / "tools" / "slforge-cli",
+                       clean_commit=clean_commit, skip_segments={"tests"})
+    templates = copy_tracked("templates/plugins", stage / "templates" / "plugins", clean_commit=clean_commit)
     inspector = copy_tracked(
         "tools/slforge-inspector",
         stage / "tools" / "slforge-inspector",
-        skip_segments={"tests", "fixtures", "__pycache__"},
+        clean_commit=clean_commit, skip_segments={"tests", "fixtures", "__pycache__"},
     )
     validators = 0
     for source in tracked_files("tools/slforge-nextgen"):
@@ -436,7 +468,8 @@ def stage_devtools(stage: Path, manifest_tool_dir: Path, inventory_dir: Path,
             continue
         if source.suffix.casefold() not in {".py", ".ps1", ".md", ".txt"}:
             continue
-        copy_regular(source, stage / "tools" / "slforge-nextgen" / relative)
+        copy_repository_source(source, stage / "tools" / "slforge-nextgen" / relative,
+                               clean_commit=clean_commit)
         validators += 1
     write_text(stage / "README.md", devtools_readme(version, head))
     check_stage(stage)

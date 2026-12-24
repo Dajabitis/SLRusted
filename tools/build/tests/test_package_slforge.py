@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -35,6 +36,113 @@ class ManagedToolSdkTests(unittest.TestCase):
                 self.assertEqual(command[:3], ["dotnet", "publish", str(project)])
                 self.assertEqual(command[-2:], ["-o", str(output)])
 
+
+class CanonicalSourceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.root = self.base / "repository"
+        self.root.mkdir()
+        root_patch = patch.object(package_slforge, "ROOT", self.root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+        self.git("init", "-q")
+        self.git("config", "core.autocrlf", "false")
+        self.git("config", "core.eol", "lf")
+        self.write(".gitattributes", b"*.md text\n*.rs text\n*.bin -text\n")
+        self.write("docs/SLFORGE-SDK-UPPER.md", b"upper\n")
+        self.write("docs/slforge-sdk-lower.md", b"lower\n")
+        self.write("docs/other.md", b"other\n")
+        self.write("docs/nested/SLFORGE-SDK-nested.md", b"nested\n")
+        self.write("sources/library.rs", b"// canonical source\n")
+        self.write("sources/binary.bin", b"a\r\nb\x00\r\n")
+        self.git("add", ".")
+        self.git("-c", "user.name=Toolkit Test", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "Synthetic tracked payload")
+        self.head = self.git("rev-parse", "HEAD").decode().strip()
+
+    def git(self, *args: str) -> bytes:
+        return subprocess.check_output(["git", *args], cwd=self.root)
+
+    def write(self, relative: str, data: bytes) -> Path:
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def test_selects_only_tracked_direct_docs_regardless_of_case(self) -> None:
+        self.write("docs/SLFORGE-SDK-untracked.md", b"not tracked\n")
+        self.assertEqual([path.name for path in package_slforge.sdk_document_files()],
+                         ["SLFORGE-SDK-UPPER.md", "slforge-sdk-lower.md"])
+
+    def test_case_colliding_document_names_are_rejected(self) -> None:
+        docs = self.root / "docs"
+        with patch.object(package_slforge, "tracked_files", return_value=[
+            docs / "SLFORGE-SDK-colliding.md", docs / "slforge-sdk-COLLIDING.md",
+        ]), self.assertRaisesRegex(SystemExit, "filename collisions"):
+            package_slforge.sdk_document_files()
+
+    def test_clean_source_payload_uses_git_bytes_and_preserves_binary(self) -> None:
+        checkout = self.base / "crlf-checkout"
+        subprocess.check_output(["git", "clone", "-q", "--no-hardlinks", "--config", "core.autocrlf=true",
+                                 "--config", "core.eol=crlf", str(self.root), str(checkout)])
+        self.assertEqual((checkout / "sources/library.rs").read_bytes(), b"// canonical source\r\n")
+        self.assertEqual(subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout), b"")
+        destination = self.base / "clean"
+        with patch.object(package_slforge, "ROOT", checkout):
+            self.assertEqual(package_slforge.copy_tracked("sources", destination,
+                                                          clean_commit=self.head), 2)
+        self.assertEqual((destination / "library.rs").read_bytes(), b"// canonical source\n")
+        self.assertEqual((destination / "binary.bin").read_bytes(), b"a\r\nb\x00\r\n")
+
+    def test_sdk_stage_preserves_receipted_export_bytes_and_includes_lowercase_doc(self) -> None:
+        sdk_dir = self.base / "export"
+        files = {}
+        for name in package_slforge.REQUIRED_SDK_FILES:
+            path = sdk_dir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = name.encode() + b"\r\n"
+            path.write_bytes(data)
+            files[name] = {"size": len(data), "sha256": package_slforge.sha256_bytes(data)}
+        stage = self.base / "sdk-stage"
+        stage.mkdir()
+        with patch.object(package_slforge, "source_epoch", return_value=1700000000):
+            package_slforge.stage_sdk(stage, sdk_dir, "test", self.head, False, files)
+        self.assertEqual((stage / "docs/slforge-sdk-lower.md").read_bytes(), b"lower\n")
+        for name in files:
+            self.assertEqual((stage / "csharp" / name).read_bytes(), (sdk_dir / name).read_bytes())
+    def test_dirty_development_source_is_not_silently_replaced(self) -> None:
+        self.write("sources/library.rs", b"// modified source\r\n")
+        destination = self.base / "dirty"
+        package_slforge.copy_tracked("sources", destination, clean_commit=None)
+        self.assertEqual((destination / "library.rs").read_bytes(), b"// modified source\r\n")
+
+    def test_missing_tracked_file_fails_instead_of_silently_omitting(self) -> None:
+        (self.root / "sources/library.rs").unlink()
+        with self.assertRaisesRegex(SystemExit, "non-regular file"):
+            package_slforge.copy_tracked("sources", self.base / "missing", clean_commit=self.head)
+
+
+class OrdinalArchiveTests(unittest.TestCase):
+    def test_manifest_checksums_and_zip_share_ordinal_posix_path_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage = root / "kit"
+            stage.mkdir()
+            for name in ("a.txt", "Z.txt", "Mixed.md"):
+                (stage / name).write_bytes(name.encode())
+            manifest = package_slforge.finalize_manifest(stage, "sdk", "sdk-manifest.json",
+                                                          "test", "head", False, 1700000000)
+            self.assertEqual([row["path"] for row in manifest["files"]],
+                             ["Mixed.md", "Z.txt", "a.txt"])
+            checksum_paths = [line.split("  ", 1)[1] for line in
+                              (stage / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(checksum_paths, sorted(checksum_paths))
+            archive = root / "kit.zip"
+            package_slforge.write_archive(stage, archive, 1700000000)
+            with zipfile.ZipFile(archive) as bundle:
+                self.assertEqual(bundle.namelist(), sorted(bundle.namelist()))
 
 class ToolkitSidecarTests(unittest.TestCase):
     def test_exact_archive_size_and_identical_repeat_for_both_kits(self) -> None:
