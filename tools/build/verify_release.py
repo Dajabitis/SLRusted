@@ -4,7 +4,10 @@
 Checks every present kit (Windows/Linux server, SDK, Developer Tools):
 archive name and sidecar digest, revision and version, the archive allowlist,
 the embedded SLForge payload manifest, internal checksums and the data/private
-denylist.  Writes dist/SHA256SUMS.txt and dist/release-manifest.json.
+denylist.  Writes dist/SHA256SUMS.txt and dist/release-manifest.json. A separate
+provenance status checks per-platform receipts and matching server/SDK source
+manifests. Missing kits are INCOMPLETE; blocked receipts produce a report and
+nonzero exit independently of structural verification.
 
 This does not runtime-test the kits; use tools/release/verify.py smoke and the
 clean-install acceptance for that.
@@ -15,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import tarfile
 import sys
 import tempfile
@@ -26,7 +30,7 @@ DIST = ROOT / "dist"
 
 # Share the server runtime manifest checks with the single-kit verifier.
 sys.path.insert(0, str(ROOT / "tools" / "release"))
-from package import PLATFORMS, verify_embedded_runtime
+from package import PLATFORMS, RIDS, verify_embedded_runtime
 
 DENIED_PARTS = {"data", "appdata", "benchmarks", "bench", "lab", "experiments",
                 "fixtures", "obj", "bin"}
@@ -188,7 +192,51 @@ def verify_server(archive: Path, sidecar: dict, version: str, commit: str,
     archive_info = sidecar["archive"]
     return {"kind": "server", "target": inner["target"], "name": name,
             "sha256": archive_info["sha256"], "size": archive_info["size"],
-            "version": version, "git_commit": commit}
+            "version": version, "git_commit": commit,
+            "rid": RIDS[os_name],
+            "source_build_manifest_sha256": inner["slforge"]["source_build_manifest_sha256"]}
+
+
+def valid_digest(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def toolkit_provenance(sidecar: dict, kind: str, version: str, commit: str) -> dict:
+    """Validate declared per-platform receipts independently of archive structure."""
+    known = set(RIDS.values())
+    blockers = []
+    declared = sidecar.get("targets")
+    if (not isinstance(declared, list) or not declared
+            or any(not isinstance(rid, str) or rid not in known for rid in declared)
+            or len(set(declared)) != len(declared) or sidecar.get("target") not in declared):
+        blockers.append(f"{kind}: invalid or missing target inventory")
+        return {"targets": [], "source_build": {}, "provenance_blockers": blockers}
+    receipts = sidecar.get("source_build")
+    if not isinstance(receipts, dict):
+        receipts = {}
+    if receipts.keys() - set(declared):
+        blockers.append(f"{kind}: source receipts for undeclared targets")
+    verified = {}
+    for rid in sorted(declared):
+        receipt = receipts.get(rid)
+        if not isinstance(receipt, dict):
+            blockers.append(f"{kind}/{rid}: missing source receipt")
+            continue
+        if kind == "sdk":
+            digest = receipt.get("manifest_sha256")
+            if (not valid_digest(digest) or receipt.get("target") != rid
+                    or receipt.get("git_commit") != commit or receipt.get("product_version") != version):
+                blockers.append(f"{kind}/{rid}: invalid source manifest digest or build identity")
+                continue
+            verified[rid] = {"manifest_sha256": digest, "target": rid,
+                             "git_commit": commit, "product_version": version}
+        else:
+            if receipt.get("status") != "BUILT_CURRENT_SOURCE":
+                status = "HOLD" if receipt.get("status") == "HOLD" else "unknown"
+                blockers.append(f"{kind}/{rid}: tool build provenance {status}")
+                continue
+            verified[rid] = {"status": "BUILT_CURRENT_SOURCE"}
+    return {"targets": sorted(declared), "source_build": verified, "provenance_blockers": blockers}
 
 
 def verify_sdk_kit(archive: Path, sidecar: dict, version: str, commit: str,
@@ -198,7 +246,7 @@ def verify_sdk_kit(archive: Path, sidecar: dict, version: str, commit: str,
         expect_kit = "sdk"
         manifest_name = "sdk-manifest.json"
         required = ["csharp/SLForge.SDK.dll", "csharp/SLForge.SDK.xml",
-                    "csharp/SLForge.Counter.dll"]
+                    "csharp/SLForge.Counter.dll", "csharp/analyzers/SLForge.Analyzers.dll"]
     else:
         root = f"SLForge-DeveloperTools-v{version}"
         expect_kit = "devtools"
@@ -256,7 +304,8 @@ def verify_sdk_kit(archive: Path, sidecar: dict, version: str, commit: str,
         fail(f"{archive.name} SHA256SUMS does not cover exactly the archived files")
     return {"kind": expect_kit, "target": sidecar.get("target"), "name": archive.name,
             "sha256": sidecar["sha256"], "size": sidecar["size"],
-            "version": version, "git_commit": commit}
+            "version": version, "git_commit": commit,
+            **toolkit_provenance(sidecar, expect_kit, version, commit)}
 
 
 def combined_manifest(version: str, commit: str, kits: list[dict]) -> dict:
@@ -267,11 +316,35 @@ def combined_manifest(version: str, commit: str, kits: list[dict]) -> dict:
         f"SLForge-SDK-v{version}.zip": "sdk",
         f"SLForge-DeveloperTools-v{version}.zip": "devtools",
     }
-    present = {kit["name"] for kit in kits}
-    missing = sorted(kind for name, kind in expected.items() if name not in present)
+    present = {expected[kit["name"]]: kit for kit in kits if kit["name"] in expected}
+    missing = sorted(set(expected.values()) - present.keys())
+    blockers = [issue for kit in kits for issue in kit.get("provenance_blockers", [])]
+    matched = []
+    sdk = present.get("sdk")
+    devtools = present.get("devtools")
+    for os_name, rid in RIDS.items():
+        server = present.get(f"server-{os_name}")
+        if server is None:
+            continue
+        source_digest = server.get("source_build_manifest_sha256")
+        if server.get("rid") != rid or not valid_digest(source_digest):
+            blockers.append(f"server/{rid}: missing verified source manifest digest")
+            continue
+        if sdk is not None:
+            receipt = sdk.get("source_build", {}).get(rid)
+            if receipt is None:
+                blockers.append(f"sdk/{rid}: no verified receipt for present server")
+            elif source_digest != receipt.get("manifest_sha256"):
+                blockers.append(f"sdk/{rid}: source manifest digest differs from server")
+            else:
+                matched.append(rid)
+        if devtools is not None and rid not in devtools.get("source_build", {}):
+            blockers.append(f"devtools/{rid}: no verified receipt for present server")
+    status = "BLOCKED" if blockers else "INCOMPLETE" if missing else "MATCHED"
     return {"version": version, "git_commit": commit, "kits": kits,
             "kit_set_status": "INCOMPLETE" if missing else "COMPLETE_STRUCTURAL",
-            "missing_kits": missing}
+            "missing_kits": missing, "provenance_status": status,
+            "provenance_blockers": sorted(set(blockers)), "matched_sdk_server_rids": sorted(matched)}
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -314,8 +387,13 @@ def main() -> None:
         json.dumps(combined, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     print(f"structurally verified {len(kits)} present kit(s) for {version} at {args.commit}")
     print(f"kit set: {combined['kit_set_status']}; missing: {', '.join(combined['missing_kits']) or 'none'}")
+    print(f"toolkit provenance: {combined['provenance_status']}")
+    for issue in combined["provenance_blockers"]:
+        print(f"  HOLD: {issue}")
     for kit in kits:
         print(f"  {kit['kind']:8} {kit['name']}  {kit['sha256']}")
+    if combined["provenance_status"] == "BLOCKED":
+        fail("toolkit provenance blocked; see release-manifest.json (structural checks completed)")
 
 
 if __name__ == "__main__":
