@@ -253,7 +253,7 @@ def copy_tree(source: Path, destination: Path) -> int:
 
 def load_slforge_payload(payload: Path, head: str, pkg_version: str,
                          target: str, os_name: str) -> tuple[dict, Path, Path]:
-    metadata = json.loads((payload / "manifest.json").read_text(encoding="utf-8"))
+    metadata = json.loads((payload / "manifest.json").read_text(encoding="utf-8-sig"))
     if metadata.get("git_commit") != head:
         raise SystemExit("SLForge payload was built from a different Git revision")
     if metadata.get("product_version") != pkg_version:

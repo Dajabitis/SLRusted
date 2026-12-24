@@ -22,6 +22,8 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -114,7 +116,31 @@ def package_server(rid: str, payload: Path, env: dict[str, str], offline: bool) 
     run(command, env=env)
 
 
-def package_sdk(rid: str, payload: Path, env: dict[str, str], e2e: bool) -> None:
+def unpack_server(rid: str, version: str) -> Path:
+    windows = platform.system() == "Windows"
+    os_name = "windows" if windows else "linux"
+    archive = DIST / (f"SLRusted-v{version}-{os_name}-x86_64"
+                      + (".zip" if windows else ".tar.gz"))
+    if not archive.is_file():
+        raise SystemExit("--e2e needs the server kit; run without --skip-server")
+    install = BUILD / rid / "install"
+    if install.exists():
+        shutil.rmtree(install)
+    install.mkdir(parents=True)
+    if windows:
+        with zipfile.ZipFile(archive) as bundle:
+            bundle.extractall(install)
+    else:
+        with tarfile.open(archive, "r:gz") as bundle:
+            bundle.extractall(install, filter="data")
+    roots = [entry for entry in install.iterdir() if entry.is_dir()]
+    if len(roots) != 1:
+        raise SystemExit("server kit does not contain exactly one root directory")
+    return roots[0]
+
+
+def package_sdk(rid: str, payload: Path, env: dict[str, str], e2e: bool,
+                install: Path | None = None) -> None:
     if not SDK_PACKAGE.is_file():
         raise SystemExit("SDK packager is missing: tools/build/package_slforge.py")
     command = [
@@ -125,6 +151,8 @@ def package_sdk(rid: str, payload: Path, env: dict[str, str], e2e: bool) -> None
     ]
     if e2e:
         command.append("--e2e")
+    if install is not None:
+        command.extend(["--server-install", str(install)])
     run(command, env=env)
 
 
@@ -174,7 +202,13 @@ def main() -> None:
     if not args.skip_server:
         package_server(rid, payload, env, offline=not args.no_offline)
     if not args.skip_sdk:
-        package_sdk(rid, payload, env, e2e=args.e2e)
+        install = None
+        if args.e2e:
+            if args.skip_server:
+                raise SystemExit("--e2e requires the server kit; do not pass --skip-server")
+            install = unpack_server(rid, version)
+            print(f"server kit unpacked for plugin E2E: {install}")
+        package_sdk(rid, payload, env, e2e=args.e2e, install=install)
 
     if args.smoke_data:
         data = args.smoke_data.resolve(strict=True)
