@@ -318,7 +318,7 @@ impl Session {
             .get(&conn)
             .and_then(|role| self.spawnpoints.stats(role.role as i32))
             .map_or((0.36, 1.8), |stats| (stats.radius, stats.height));
-        let scale = self.scale(conn);
+        let scale = self.size(conn);
         (radius * scale[0].max(scale[2]), height * scale[1])
     }
 }

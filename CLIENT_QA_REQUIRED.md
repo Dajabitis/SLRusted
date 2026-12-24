@@ -51,6 +51,10 @@
    Track is not stored.
 8. `EffectKeeper`: drink SCP-207, change role or escape: the effect goes on, on screen too, and health
    still drops; dying ends it.
+9. `ScpItemBuffs`: SCP-207 hurts less than usual, and SCP-500 also ends the plugin's effects.
+10. `BetterCoin`: flip coins, or use `bettercoin trigger <effect> <player>`. Look at `LiveGrenade`,
+   `TrollFlash`, `PrimedVase`, `ShitPants`, `LightsOut`, `CoinRain`, `PinkCandy`, `UpsideDownScale` (also
+   shoot that player) and `ScpCabinetAccess`.
 
 ## Player actions of plugins · pending (23 December 2026)
 

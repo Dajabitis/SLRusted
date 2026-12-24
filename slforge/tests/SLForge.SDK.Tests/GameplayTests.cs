@@ -92,6 +92,8 @@ internal static unsafe partial class Program
             PlayerFlags = &GFlagsRead, MapInfo = &GMapInfo, RoomPrefab = &GRoomPrefab,
             EffectAssign = &GEffectAssign, EffectEnd = &GEffectEnd, Dummies = &GDummies,
             SetJudge = &GSetJudge, PlayerStamina = &GStamina, PlayerSetStamina = &GSetStamina,
+            EffectExtend = &GEffectExtend, ItemRemove = &GItemSpend, ItemCandies = &GItemCandies, ItemEnergy = &GItemEnergy,
+            GrenadeSpawn = &GGrenade, TantrumSpawn = &GTantrum, VaseSpawn = &GVase, DoorTag = &GDoorTag,
         };
 
     static void CheckGameplayApi()
@@ -177,6 +179,7 @@ internal static unsafe partial class Program
         Check(Intercom.TrySetState(IntercomState.Cooldown) && lastIntercomState == 3, "intercom state delegates");
         Check(Facility.TryEngageAllGenerators(), "engage all generators delegates");
         Check(p.Movement.TrySetScale(new(2, 3, 4)) && lastVec3 == (2f, 3f, 4f), "scale delegates");
+        Check(p.Movement.TrySetScale(new(1, -1, 1)) && lastVec3 == (1f, -1f, 1f), "a mirrored scale delegates");
         Expect<ArgumentOutOfRangeException>(() => p.Movement.TrySetScale(default));
         Check(p.Movement.TrySetGravity(new(0, -9.8f, 0)) && lastVec3 == (0f, -9.8f, 0f), "gravity delegates");
         Check(p.TrySetAdminFlag(AdminFlag.GodMode, true) && lastAdminFlag == 2u && lastAdminOn == 1, "admin flag delegates");
@@ -336,6 +339,20 @@ internal static unsafe partial class Program
     static int GStamina(IntPtr c, EntityHandle h, float* stamina) { *stamina = 1; return GPlayer(h); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GSetStamina(IntPtr c, EntityHandle h, float stamina) => GPlayer(h);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectExtend(IntPtr c, EntityHandle h, byte* p, int len, int intensity, float duration) => GPlayer(h);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GItemCandies(IntPtr c, EntityHandle h, int serial, byte* candies, int len) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GItemEnergy(IntPtr c, EntityHandle h, int serial, float energy) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GGrenade(IntPtr c, EntityHandle h, int item, float x, float y, float z, float fuse) => GPlayer(h);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GTantrum(IntPtr c, float x, float y, float z) => 0;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GVase(IntPtr c, int item, float x, float y, float z) => 0;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GDoorTag(IntPtr c, uint id, uint component, byte* p, int len, int* count) => 2;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GListen(IntPtr c, int mask) => 0;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

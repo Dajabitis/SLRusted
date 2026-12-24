@@ -53,6 +53,7 @@ public struct Vector4(float x, float y, float z, float w)
 public struct Quaternion(float x, float y, float z, float w)
 {
     public float x = x, y = y, z = z, w = w;
+    public static Quaternion identity => new(0, 0, 0, 1);
 }
 
 public struct Color(float r, float g, float b, float a)
@@ -68,6 +69,10 @@ public struct Color32(byte r, byte g, byte b, byte a)
 
 public static class Mathf
 {
+    public static float Sqrt(float f) => MathF.Sqrt(f);
+    public static float Sin(float f) => MathF.Sin(f);
+    public static float Cos(float f) => MathF.Cos(f);
+    public static float Abs(float f) => MathF.Abs(f);
     public static float Max(float a, float b) => a > b ? a : b;
     public static int Max(int a, int b) => a > b ? a : b;
     public static float Min(float a, float b) => a < b ? a : b;
@@ -80,6 +85,13 @@ public static class Mathf
     public static int CeilToInt(float f) => (int)MathF.Ceiling(f);
 }
 
+public struct LayerMask
+{
+    public int value { get; set; }
+    public static implicit operator int(LayerMask mask) => mask.value;
+    public static implicit operator LayerMask(int intVal) => new() { value = intVal };
+}
+
 public static class Random
 {
     /// <summary>The maximum can come up, unlike in the version for whole numbers.</summary>
@@ -88,6 +100,25 @@ public static class Random
     public static int Range(int minInclusive, int maxExclusive) =>
         maxExclusive <= minInclusive ? minInclusive : System.Random.Shared.Next(minInclusive, maxExclusive);
     public static float value => System.Random.Shared.NextSingle();
+
+    public static Vector3 onUnitSphere
+    {
+        get
+        {
+            float y = Range(-1f, 1f), angle = Range(0f, MathF.Tau), ring = MathF.Sqrt(1 - y * y);
+            return new(ring * MathF.Cos(angle), y, ring * MathF.Sin(angle));
+        }
+    }
+
+    public static Quaternion rotation
+    {
+        get
+        {
+            Vector3 axis = onUnitSphere;
+            var (sin, cos) = MathF.SinCos(Range(0f, MathF.PI));
+            return new(axis.x * sin, axis.y * sin, axis.z * sin, cos);
+        }
+    }
 }
 
 public static class Time

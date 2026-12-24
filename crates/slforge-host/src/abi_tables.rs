@@ -113,6 +113,14 @@ game_tables! {
         pub set_judge: unsafe extern "C" fn(*mut (), *mut ()) -> i32,
         pub player_stamina: unsafe extern "C" fn(*mut (), Handle, *mut f32) -> i32,
         pub player_set_stamina: unsafe extern "C" fn(*mut (), Handle, f32) -> i32,
+        pub effect_extend: unsafe extern "C" fn(*mut (), Handle, *const u8, i32, i32, f32) -> i32,
+        pub item_remove: unsafe extern "C" fn(*mut (), Handle, i32) -> i32,
+        pub item_candies: unsafe extern "C" fn(*mut (), Handle, i32, *const u8, i32) -> i32,
+        pub item_energy: unsafe extern "C" fn(*mut (), Handle, i32, f32) -> i32,
+        pub grenade_spawn: unsafe extern "C" fn(*mut (), Handle, i32, f32, f32, f32, f32) -> i32,
+        pub tantrum_spawn: unsafe extern "C" fn(*mut (), f32, f32, f32) -> i32,
+        pub vase_spawn: unsafe extern "C" fn(*mut (), i32, f32, f32, f32) -> i32,
+        pub door_tag: unsafe extern "C" fn(*mut (), u32, u32, *mut u8, i32, *mut i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

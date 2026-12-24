@@ -138,6 +138,8 @@ struct Locker {
     opened_index: usize,
     /// `CheckTogglePerms` is always false: the Micro-HID pedestal never opens.
     toggleable: bool,
+    /// `PedestalScpLocker`.
+    is_pedestal: bool,
     chambers: Vec<Chamber>,
     /// Interactable colliders, the collider id being the chamber index.
     colliders: Vec<LockerCollider>,
@@ -233,6 +235,7 @@ impl Lockers {
                 component,
                 opened_index,
                 toggleable: !data.is_micro_hid_pedestal(),
+                is_pedestal: data.script == "MapGeneration.Distributors.PedestalScpLocker",
                 chambers,
                 colliders,
                 denied_until: 0.0,
@@ -253,6 +256,10 @@ impl Lockers {
 
     pub fn is_empty(&self) -> bool {
         self.lockers.is_empty()
+    }
+
+    pub fn is_scp_pedestal(&self, net_id: u32) -> bool {
+        self.lockers.get(&net_id).is_some_and(|l| l.is_pedestal)
     }
 
     pub fn handles(&self, net_id: u32) -> bool {
@@ -1342,6 +1349,7 @@ mod tests {
                 component: 0,
                 opened_index: 0,
                 toggleable: true,
+                is_pedestal: false,
                 chambers: vec![Chamber {
                     permissions: 0,
                     has_door: true,
@@ -1530,6 +1538,7 @@ mod tests {
                 component: 0,
                 opened_index: 0,
                 toggleable: true,
+                is_pedestal: false,
                 chambers: vec![Chamber {
                     permissions: 0,
                     has_door: true,

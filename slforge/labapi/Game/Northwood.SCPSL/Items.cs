@@ -21,6 +21,8 @@ namespace InventorySystem.Items
         KeycardCustomMetalCase, MarshmallowItem, SCP1509, Scp021J,
     }
 
+    public enum ItemAddReason { Undefined, PickedUp, AdminCommand, StartingItem, Scp914Upgrade, StatusEffect, Scp2536 }
+
     /// <summary>An item in a player's inventory. It only names the item; it has none of the game's modules.</summary>
     public abstract class ItemBase : MonoBehaviour
     {
@@ -83,6 +85,16 @@ namespace InventorySystem.Items.Keycards
             Given.Clear();
         }
     }
+}
+
+namespace InventorySystem.Items.Usables.Scp244
+{
+    public enum Scp244State : byte { Idle, Active, Destroyed, PickedUp }
+}
+
+namespace InventorySystem.Items.Usables.Scp330
+{
+    public enum CandyKindID : byte { None, Rainbow, Yellow, Purple, Red, Green, Blue, Pink, Orange, White, Gray, Black, Brown, Evil }
 }
 
 namespace InventorySystem.Items.Usables.Scp1344

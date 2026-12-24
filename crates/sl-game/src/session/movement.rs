@@ -580,7 +580,7 @@ impl Session {
         let motor = self.motors.get(&conn)?;
         let physics = self.physics.as_ref()?;
         let layer = physics.layers().index("Player")?;
-        let scale = self.scale(conn);
+        let scale = self.size(conn);
         let (height, center) = motor
             .crouch
             .capsule(stats.height, stats.height * stats.crouch_height_ratio);
@@ -619,7 +619,7 @@ impl Session {
             .layers()
             .index("Player")
             .map(|layer| physics.layers().colliding_with(layer))?;
-        let scale = self.scale(conn);
+        let scale = self.size(conn);
         let radius = stats.radius * scale[0].max(scale[2]);
         let height = stats.height * scale[1];
         let position = self
@@ -670,6 +670,12 @@ impl Session {
     /// `FpcScaleController.Scale`: the player's scale, `Vector3.one` unless changed.
     pub fn scale(&self, conn: ConnectionId) -> Vec3 {
         self.scales.get(&conn).copied().unwrap_or([1.0; 3])
+    }
+
+    /// The scale for sizes. A negative scale mirrors the player, and Unity's
+    /// `CharacterController` keeps its size then.
+    pub(crate) fn size(&self, conn: ConnectionId) -> Vec3 {
+        self.scale(conn).map(f32::abs)
     }
 
     /// `FpcScaleController.Scale` setter: remember the value and send
@@ -854,7 +860,7 @@ impl Session {
             ) else {
                 continue;
             };
-            let scale = self.scale(conn);
+            let scale = self.size(conn);
             let radius = stats.radius * scale[0].max(scale[2]);
             let (height, center) = motor
                 .crouch
@@ -983,7 +989,7 @@ impl Session {
                     } else {
                         self.waypoints.world(&fpc.position)
                     };
-                    let scale = self.scale(conn);
+                    let scale = self.size(conn);
                     let capsule = Capsule {
                         radius: stats.radius * scale[0].max(scale[2]),
                         height: stats.height * scale[1],
@@ -1134,7 +1140,7 @@ impl Session {
         };
         // FpcScaleController: the hub's localScale scales the CharacterController's world
         // radius and height (Unity applies lossyScale to both).
-        let scale = self.scale(conn);
+        let scale = self.size(conn);
         let radius = stats.radius * scale[0].max(scale[2]);
         let height = stats.height * scale[1];
         let role_started_at = self.role_started_at.get(&conn).copied().unwrap_or(now);

@@ -339,6 +339,31 @@ impl Session {
         true
     }
 
+    /// `StatusEffectBase.ServerSetState` that adds to the time the effect has.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_extend_effect(
+        &mut self,
+        conn: ConnectionId,
+        name: &str,
+        intensity: u8,
+        duration: f32,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(effect) = Self::plugin_effect(name)
+            .filter(|_| duration.is_finite() && duration >= 0.0 && self.roles.contains_key(&conn))
+        else {
+            return false;
+        };
+        self.set_stock_effect_with_room_visuals(
+            conn, effect, intensity, duration, true, now, players, world,
+        );
+        self.drain_effect_changes(server, players);
+        true
+    }
+
     /// `StatusEffectBase.Intensity`: how long the effect lasts stays as it is.
     #[allow(clippy::too_many_arguments)]
     pub fn plugin_assign_effect(
@@ -848,9 +873,9 @@ impl Session {
             };
             let stats = self.spawnpoints.stats(state.role as i32);
             let (radius0, height0) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
-            let scale = self.scale(conn);
-            let radius = radius0 * scale[0].max(scale[2]);
-            let height = height0 * scale[1];
+            let (scale, size) = (self.scale(conn), self.size(conn));
+            let radius = radius0 * size[0].max(size[2]);
+            let height = height0 * size[1];
             let yaw = self.view_yaw(conn, state.yaw);
             let center = state.position;
             let stretch = self.hitbox_capsule_scale(conn, state.role);

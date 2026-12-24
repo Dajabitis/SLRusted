@@ -598,7 +598,7 @@ impl Session {
             let stats = self.spawnpoints.stats(r.role as i32);
             let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
             // FpcScaleController: the hub's localScale scales the CharacterController too.
-            let scale = self.scale(conn);
+            let scale = self.size(conn);
             let radius = radius * scale[0].max(scale[2]);
             let height = height * scale[1];
             let yaw = self.view_yaw(conn, r.yaw);

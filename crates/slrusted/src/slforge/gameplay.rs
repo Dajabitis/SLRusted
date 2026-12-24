@@ -1100,7 +1100,7 @@ unsafe extern "C" fn player_set_scale(ctx: *mut (), handle: Handle, x: f32, y: f
         let components = [x, y, z];
         if !components
             .iter()
-            .all(|v| v.is_finite() && *v > 0.0 && *v <= 1000.0)
+            .all(|v| v.is_finite() && *v != 0.0 && v.abs() <= 1000.0)
         {
             return 3;
         }
@@ -2409,6 +2409,182 @@ unsafe extern "C" fn dummies(ctx: *mut (), out: *mut Handle, cap: i32, count: *m
     })
 }
 
+unsafe extern "C" fn effect_extend(
+    ctx: *mut (),
+    handle: Handle,
+    name: *const u8,
+    len: i32,
+    intensity: i32,
+    duration: f32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let (Some(name), Ok(intensity)) = (text(name, len), u8::try_from(intensity)) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_extend_effect(
+            conn,
+            &name,
+            intensity,
+            duration,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn item_remove(ctx: *mut (), handle: Handle, serial: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Ok(serial) = u16::try_from(serial) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_remove_item(
+            conn,
+            serial,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+/// The ids of `CandyKindID`, one byte each.
+unsafe extern "C" fn item_candies(
+    ctx: *mut (),
+    handle: Handle,
+    serial: i32,
+    candies: *const u8,
+    len: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let (Ok(serial), Ok(len @ 1..=sl_game::scp330::MAX_CANDIES)) =
+            (u16::try_from(serial), usize::try_from(len))
+        else {
+            return 3;
+        };
+        if candies.is_null() {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        // SAFETY: the caller gives `len` readable bytes.
+        let candies = std::slice::from_raw_parts(candies, len);
+        accepted((&mut *api.session).plugin_set_candies(
+            conn,
+            serial,
+            candies,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn item_energy(ctx: *mut (), handle: Handle, serial: i32, energy: f32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(serial) = u16::try_from(serial).ok().filter(|_| energy.is_finite()) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_set_energy(conn, serial, energy))
+    })
+}
+
+/// A negative fuse keeps the grenade's own.
+unsafe extern "C" fn grenade_spawn(
+    ctx: *mut (),
+    owner: Handle,
+    item: i32,
+    x: f32,
+    y: f32,
+    z: f32,
+    fuse: f32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if ![x, y, z, fuse].iter().all(|value| value.is_finite()) {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, owner) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_spawn_grenade(
+            conn,
+            item,
+            [x, y, z],
+            (fuse >= 0.0).then_some(f64::from(fuse)),
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn tantrum_spawn(ctx: *mut (), x: f32, y: f32, z: f32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if ![x, y, z].iter().all(|value| value.is_finite()) {
+            return 3;
+        }
+        accepted((&mut *api.session).plugin_spawn_tantrum(
+            [x, y, z],
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn vase_spawn(ctx: *mut (), item: i32, x: f32, y: f32, z: f32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if ![x, y, z].iter().all(|value| value.is_finite()) {
+            return 3;
+        }
+        let vase = (&mut *api.session).plugin_spawn_vase(
+            item,
+            [x, y, z],
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        );
+        accepted(vase.is_some())
+    })
+}
+
+/// `DoorNametagExtension.GetName`.
+unsafe extern "C" fn door_tag(
+    ctx: *mut (),
+    net_id: u32,
+    component: u32,
+    out: *mut u8,
+    capacity: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if api.doors.is_null() {
+            return 1;
+        }
+        let doors = (&*api.doors).ra_doors(&*api.world);
+        let name = doors
+            .into_iter()
+            .find(|door| (door.net_id, door.component) == (net_id, component as usize))
+            .and_then(|door| door.name);
+        let Some(name) = name else {
+            return 2;
+        };
+        copy_player_buffer(name.as_bytes(), out, capacity, count, 256)
+    })
+}
+
 pub(super) fn table() -> GameplayApiV1 {
     GameplayApiV1 {
         set_role,
@@ -2511,6 +2687,14 @@ pub(super) fn table() -> GameplayApiV1 {
         set_judge,
         player_stamina,
         player_set_stamina,
+        effect_extend,
+        item_remove,
+        item_candies,
+        item_energy,
+        grenade_spawn,
+        tantrum_spawn,
+        vase_spawn,
+        door_tag,
     }
 }
 

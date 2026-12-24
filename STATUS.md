@@ -243,6 +243,14 @@ Dummies were checked on an offline server: two spawned, one given effects, a rol
 removed. SLForge logs no error, and LabAPI plugins see them in `Player.List` and hear of their roles,
 hits, death and leaving. The console calls their connections -2 and lower; -1 stands for nobody.
 
+`BetterCoin` was checked on an offline server by triggering its effects on a dummy, one after another.
+Read back and as expected: health, effects, scale, items, ammo, disarming, position, role, locked doors
+and both deaths. Triggered without an error but not looked at: lights, live grenades, the open SCP-244,
+the puddle, the coin rain, pedestal access and more damage. Its teleport to the escape door was refused, since the extracted surface map names that door only
+in the Christmas version. Its disguise and Remote Admin menu do nothing. Mirrored players
+(negative scale) keep their collision size; hits on them were not tried. No automated test covers the
+new item, grenade and door calls.
+
 ## Built-in map editor · 22 December 2026
 
 ProjectMER's formats, editing commands, Tool Gun and HUD are ported ([guide](docs/MAP-EDITOR.md)). Checked with unit

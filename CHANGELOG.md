@@ -1,5 +1,10 @@
 # Changelog
 
+## Items, doors and grenades for LabAPI plugins · unpublished, 2026-12-24
+
+- LabAPI plugins can change items, ammo, scale and doors, turn off lights, and create pickups, live grenades, an open SCP-244 and SCP-173's puddle. They hear when a player spawns. `BetterCoin` works, apart from its disguise and its Remote Admin menu.
+- SLForge plugins can do the same, and find doors by name. A player's scale may be negative, which mirrors the player.
+
 ## Damage, deaths, effects and items for LabAPI plugins · unpublished, 2026-12-24
 
 - LabAPI plugins can change or stop damage, stop a death, change effects, and refuse using an item or flipping a coin. They can also give and end effects and set stamina. `ScpItemBuffs` works.

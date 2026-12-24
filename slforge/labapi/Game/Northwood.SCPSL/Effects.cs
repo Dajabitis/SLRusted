@@ -97,9 +97,9 @@ namespace CustomPlayerEffects
 
         public void ServerSetState(byte intensity, float duration = 0f, bool addDuration = false)
         {
-            if (addDuration && IsEnabled)
-                throw new NotSupportedException("The time an effect has left cannot be extended yet");
-            Change(intensity, duration, (value, seconds) => Effects.TrySet(name, value, seconds));
+            Change(intensity, duration, addDuration
+                ? (value, seconds) => Effects.TryExtend(name, value, seconds)
+                : (value, seconds) => Effects.TrySet(name, value, seconds));
         }
 
         private void Change(byte intensity, float duration, Action<byte, float> apply)

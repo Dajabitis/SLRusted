@@ -379,8 +379,8 @@ public static unsafe partial class SlForgeGame
     {
         EnsureGameplayApi();
         if (!float.IsFinite(scale.X) || !float.IsFinite(scale.Y) || !float.IsFinite(scale.Z)
-            || scale.X <= 0 || scale.Y <= 0 || scale.Z <= 0
-            || scale.X > 1000 || scale.Y > 1000 || scale.Z > 1000)
+            || scale.X == 0 || scale.Y == 0 || scale.Z == 0
+            || MathF.Abs(scale.X) > 1000 || MathF.Abs(scale.Y) > 1000 || MathF.Abs(scale.Z) > 1000)
             throw new ArgumentOutOfRangeException(nameof(scale));
         return Accepted(gameplayApi.PlayerSetScale(Api.Ctx, h, scale.X, scale.Y, scale.Z));
     }
@@ -546,6 +546,63 @@ public static unsafe partial class SlForgeGame
 
     internal const int QuestionValues = 13;
     internal const int QuestionAmounts = 8;
+
+    internal static bool ExtendEffect(EntityHandle h, string name, byte intensity, float duration)
+    {
+        EnsureGameplayApi();
+        var bytes = System.Text.Encoding.UTF8.GetBytes(name);
+        fixed (byte* p = bytes)
+            return Accepted(gameplayApi.EffectExtend(Api.Ctx, h, p, bytes.Length, intensity, duration));
+    }
+
+    internal static bool RemoveItem(EntityHandle h, ushort serial)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.ItemRemove(Api.Ctx, h, serial));
+    }
+
+    internal static bool SetCandies(EntityHandle h, ushort serial, ReadOnlySpan<byte> candies)
+    {
+        EnsureGameplayApi();
+        fixed (byte* p = candies)
+            return Accepted(gameplayApi.ItemCandies(Api.Ctx, h, serial, p, candies.Length));
+    }
+
+    internal static bool SetEnergy(EntityHandle h, ushort serial, float energy)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.ItemEnergy(Api.Ctx, h, serial, energy));
+    }
+
+    internal static bool SpawnGrenade(EntityHandle owner, ItemTypeId type, Vector3 at, float fuse)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.GrenadeSpawn(Api.Ctx, owner, (int)type, at.X, at.Y, at.Z, fuse));
+    }
+
+    internal static bool SpawnTantrum(Vector3 at)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.TantrumSpawn(Api.Ctx, at.X, at.Y, at.Z));
+    }
+
+    internal static bool SpawnVase(ItemTypeId type, Vector3 at)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.VaseSpawn(Api.Ctx, (int)type, at.X, at.Y, at.Z));
+    }
+
+    internal static bool TryDoorTag(uint netId, uint component, out string tag)
+    {
+        EnsureGameplayApi();
+        Span<byte> bytes = stackalloc byte[256];
+        int count = 0;
+        bool ok;
+        fixed (byte* p = bytes)
+            ok = Accepted(gameplayApi.DoorTag(Api.Ctx, netId, component, p, bytes.Length, &count));
+        tag = ok ? System.Text.Encoding.UTF8.GetString(bytes[..count]) : string.Empty;
+        return ok;
+    }
 
     internal static bool TryPlayerStamina(EntityHandle h, out float stamina)
     {

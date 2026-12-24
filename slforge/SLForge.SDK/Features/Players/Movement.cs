@@ -83,7 +83,7 @@ public readonly struct Movement : IEquatable<Movement>
     /// <summary>False for a stale handle.</summary>
     public bool TryGetGravity(out Vector3 gravity) => SlForgeGame.TryPlayerGravity(Handle, out gravity);
 
-    /// <summary>Every component must be finite and in (0, 1000]. FPC roles only.</summary>
+    /// <summary>Every component must be finite, not zero, and at most 1000 either way; negative ones mirror the player. FPC roles only.</summary>
     public bool TrySetScale(Vector3 scale) => SlForgeGame.PlayerSetScale(Handle, scale);
     public void SetScale(Vector3 scale)
     {

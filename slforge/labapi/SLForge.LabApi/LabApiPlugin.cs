@@ -131,7 +131,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
                 return;
             Player known = Player.Of(player);
             known.Remember();
-            PlayerEvents.ChangedRole.Invoke(new PlayerChangedRoleEventArgs(
+            RoleChanged(new PlayerChangedRoleEventArgs(
                 known, (RoleTypeId)change.PreviousRole, role, ReasonOf(change.ChangeReason), (RoleSpawnFlags)change.SpawnFlags));
             if (change.ChangeReason == EscapeReason)
             {
@@ -195,10 +195,19 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         _ => RoleChangeReason.None,
     };
 
+    private static void RoleChanged(PlayerChangedRoleEventArgs change)
+    {
+        PlayerEvents.ChangedRole.Invoke(change);
+        RoleTypeId role = change.NewRole.RoleTypeId;
+        // SCP-079 has no body, and a handler may have changed the role once more.
+        if (role.IsAlive() && role != RoleTypeId.Scp079 && change.Player.Role == role)
+            PlayerEvents.Spawned.Invoke(new PlayerSpawnedEventArgs(change.Player, role, change.SpawnFlags.HasFlag(RoleSpawnFlags.UseSpawnpoint)));
+    }
+
     private void OnRoleSet(Player player, RoleTypeId old, RoleChangeReason reason, RoleSpawnFlags flags)
     {
         RoleTypeId role = player.Role;
         _raised.Add((player.NetworkId, role));
-        PlayerEvents.ChangedRole.Invoke(new PlayerChangedRoleEventArgs(player, old, role, reason, flags));
+        RoleChanged(new PlayerChangedRoleEventArgs(player, old, role, reason, flags));
     }
 }

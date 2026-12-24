@@ -1344,7 +1344,7 @@ impl Session {
                 };
                 let stats = self.spawnpoints.stats(r.role as i32);
                 let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
-                let scale = self.scale(other);
+                let scale = self.size(other);
                 let radius = radius * scale[0].max(scale[2]);
                 let height = height * scale[1];
                 if let Some(d) =

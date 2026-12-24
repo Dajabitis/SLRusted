@@ -2378,6 +2378,23 @@ impl Inventories {
         Some(candy)
     }
 
+    /// Replaces what is in a bag the player carries.
+    pub(crate) fn set_candies(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        candies: Vec<Candy>,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if self.item_by_serial(conn, serial) != Some(item::SCP330) {
+            return false;
+        }
+        self.candy_bags.insert(serial, candies);
+        self.send_candies(conn, serial, server, now);
+        true
+    }
+
     pub(crate) fn take_candies(&mut self, serial: u16) -> Vec<Candy> {
         self.candy_bags.remove(&serial).unwrap_or_default()
     }

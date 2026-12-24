@@ -229,6 +229,11 @@ public readonly partial struct Inventory : IEquatable<Inventory>
     }
 
     /// <summary>Drops a carried item by serial through the client drop path (jar/primed side effects included).</summary>
+    public bool TryRemove(ushort serial) => SlForgeGame.RemoveItem(Handle, serial);
+    /// <summary>Replaces what is in a bag of SCP-330: one to six ids of the game's <c>CandyKindID</c>.</summary>
+    public bool TrySetCandies(ushort serial, ReadOnlySpan<byte> candies) => SlForgeGame.SetCandies(Handle, serial, candies);
+    /// <summary>The energy of a Micro-HID, from 0 to 1.</summary>
+    public bool TrySetEnergy(ushort serial, float energy) => SlForgeGame.SetEnergy(Handle, serial, energy);
     public bool TryDrop(ushort serial) => SlForgeGame.PlayerDropItem(Handle, serial);
 
     public void Drop(ushort serial)

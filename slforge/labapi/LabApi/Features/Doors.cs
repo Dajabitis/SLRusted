@@ -1,0 +1,81 @@
+extern alias sdk;
+using Interactables.Interobjects.DoorUtils;
+using UnityEngine;
+using SdkDoor = sdk::SLForge.SDK.World.Door;
+using SdkDoors = sdk::SLForge.SDK.World.Doors;
+using SdkLockReason = sdk::SLForge.SDK.World.DoorLockReason;
+
+namespace LabApi.Features.Enums
+{
+    public enum DoorName
+    {
+        None, LczPc, LczWc, LczCheckpointA, LczCheckpointB, LczArmory, Lcz173Bottom, Lcz173Gate, Lcz173Connector,
+        Lcz173Armory, LczGr18Inner, LczGr18Gate, Lcz914Gate, Lcz330, Lcz330Chamber, Hcz079FirstGate, Hcz079SecondGate,
+        Hcz079Armory, Hcz096, Hcz939Cryo, HczArmory, Hcz049Armory, HczHidChamber, HczHidUpper, HczHidLower,
+        HczNukeArmory, Hcz106Primiary, Hcz106Secondary, HczCheckpoint, Hcz127Lab, EzIntercom, EzGateA, EzGateB,
+        SurfaceGate, SurfaceNuke, SurfaceEscapePrimary, SurfaceEscapeSecondary, SurfaceEscapeFinal,
+    }
+}
+
+namespace LabApi.Features.Wrappers
+{
+    using Enums;
+
+    public class Door
+    {
+        private readonly SdkDoor? _door;
+
+        /// <summary>A door that a player uses. <see cref="Base"/> knows it as it was then.</summary>
+        internal Door(DoorVariant door) =>
+            (Base, _door) = (door, SdkDoors.List.Where(known => known.NetId == door.netId).Select(known => (SdkDoor?)known).FirstOrDefault());
+
+        internal Door(SdkDoor door) =>
+            (Base, _door) = (new DoorVariant(door.NetId, default, door.TargetOpen), door);
+
+        public static IReadOnlyCollection<Door> List => [.. SdkDoors.List.Select(door => new Door(door))];
+
+        public static Door? Get(string nametag)
+        {
+            foreach (SdkDoor door in SdkDoors.List)
+                if (door.TryGetName(out string name) && string.Equals(name, nametag, StringComparison.OrdinalIgnoreCase))
+                    return new Door(door);
+            return null;
+        }
+
+        public static Door? Get(DoorName doorName) => Get(doorName switch
+        {
+            DoorName.EzGateA => "GATE_A",
+            DoorName.EzGateB => "GATE_B",
+            DoorName.SurfaceEscapePrimary => "ESCAPE_PRIMARY",
+            DoorName.SurfaceEscapeSecondary => "ESCAPE_SECONDARY",
+            DoorName.SurfaceEscapeFinal => "ESCAPE_FINAL",
+            _ => throw new NotSupportedException($"The door {doorName} can only be found by its name tag"),
+        });
+
+        public DoorVariant Base { get; }
+        public DoorPermissionFlags Permissions => Base.RequiredPermissions.RequiredPermissions;
+        public Vector3 Position => _door is { } door ? new(door.Position.X, door.Position.Y, door.Position.Z) : default;
+        public bool IsDestroyed => Now is null;
+        public bool IsLocked => LockReason != DoorLockReason.None;
+        public DoorLockReason LockReason => Now is { } door ? (DoorLockReason)door.Locks : DoorLockReason.None;
+
+        public bool IsOpened
+        {
+            get => Now is { } door ? door.TargetOpen : Base.TargetState;
+            set => _door?.TrySetOpen(value);
+        }
+
+        /// <summary>Only <see cref="DoorLockReason.AdminCommand"/>: the other locks are the server's own.</summary>
+        public void Lock(DoorLockReason reason, bool enabled)
+        {
+            if (reason != DoorLockReason.AdminCommand)
+                throw new NotSupportedException($"A plugin cannot lock doors as {reason}, only as {DoorLockReason.AdminCommand}");
+            _door?.TrySetLock((SdkLockReason)reason, enabled);
+        }
+
+        private SdkDoor? Now => _door is { } door && door.TryRefresh(out SdkDoor now) ? now : null;
+
+        public override bool Equals(object? obj) => obj is Door other && other.Base.netId == Base.netId;
+        public override int GetHashCode() => Base.netId.GetHashCode();
+    }
+}

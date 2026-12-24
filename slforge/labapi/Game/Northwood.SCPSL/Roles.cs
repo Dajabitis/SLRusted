@@ -39,8 +39,24 @@ public class PlayerRoleBase : MonoBehaviour
     public virtual Team Team => RoleTypeId.GetTeam();
 }
 
+public enum Faction : byte { SCP, FoundationStaff, FoundationEnemy, Unclassified, Flamingos }
+
 public static class PlayerRolesUtils
 {
+    public static RoleTypeId GetRoleId(this ReferenceHub hub) => ReferenceHub.RoleOf(hub);
+    public static Team GetTeam(this ReferenceHub hub) => hub.GetRoleId().GetTeam();
+    public static Faction GetFaction(this ReferenceHub hub) => hub.GetTeam().GetFaction();
+    public static bool IsAlive(this ReferenceHub hub) => hub.GetRoleId().IsAlive();
+    public static Faction GetFaction(this RoleTypeId role) => role.GetTeam().GetFaction();
+    public static Faction GetFaction(this Team team) => team switch
+    {
+        Team.SCPs => Faction.SCP,
+        Team.Flamingos => Faction.Flamingos,
+        Team.FoundationForces or Team.Scientists => Faction.FoundationStaff,
+        Team.ChaosInsurgency or Team.ClassD => Faction.FoundationEnemy,
+        _ => Faction.Unclassified,
+    };
+
     /// <summary>As <c>sl_game::roles::team_of</c>.</summary>
     public static Team GetTeam(this RoleTypeId role) => role switch
     {

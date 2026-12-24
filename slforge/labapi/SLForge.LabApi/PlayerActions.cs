@@ -168,9 +168,9 @@ internal sealed class PlayerActions
         IAccessEvent access = pending.Kind switch
         {
             DecisionKinds.Door => Raise(PlayerEvents.InteractingDoor, new(player,
-                new Door(new DoorVariant(pending.TargetNetId, policy, pending.IsOpen), pending.IsLocked), pending.CanOpen)),
+                new Door(new DoorVariant(pending.TargetNetId, policy, pending.IsOpen)), pending.CanOpen)),
             DecisionKinds.Locker => Raise(PlayerEvents.InteractingLocker, new(player,
-                new LockerChamber(new(policy, pending.IsOpen), pending.ColliderId), pending.CanOpen)),
+                pending.IsScpPedestal ? new PedestalLocker() : new Locker(), new LockerChamber(new(policy, pending.IsOpen), pending.ColliderId), pending.CanOpen)),
             DecisionKinds.Generator => Raise(PlayerEvents.UnlockingGenerator, new(player,
                 new Generator(new GeneratorBase(pending.TargetNetId, policy)), pending.CanOpen)),
             _ => Raise(PlayerEvents.UnlockingWarheadButton, new PlayerUnlockingWarheadButtonEventArgs(player, pending.CanOpen)),

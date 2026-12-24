@@ -2,6 +2,8 @@ extern alias sdk;
 using CommandSystem;
 using InventorySystem;
 using Mirror;
+using PlayerRoles;
+using System.Text.RegularExpressions;
 using SdkPlayer = sdk::SLForge.SDK.Features.Players.Player;
 
 /// <summary>The game's object of a player. Only its identity is here; use LabAPI's <c>Player</c>.</summary>
@@ -16,6 +18,13 @@ public sealed class ReferenceHub : NetworkBehaviour, IEquatable<ReferenceHub>
     }
 
     internal SdkPlayer Player { get; }
+
+    /// <summary>LabAPI's players. There is one object for each, so it cannot be made here.</summary>
+    internal static Func<IEnumerable<ReferenceHub>> Everyone = () => [];
+    /// <summary>The role LabAPI knows, which also answers while the server cannot be asked.</summary>
+    internal static Func<ReferenceHub, PlayerRoles.RoleTypeId> RoleOf = _ => PlayerRoles.RoleTypeId.None;
+
+    public static HashSet<ReferenceHub> AllHubs => [.. Everyone()];
 
     public Inventory inventory = new();
     public PlayerEffectsController playerEffectsController;
@@ -46,6 +55,7 @@ public abstract class CommandSender : ICommandSender
     public abstract bool FullPermissions { get; }
     public virtual string LogName => Nickname;
     public abstract void Print(string text);
+    public virtual void RaReply(string text, bool success, bool logToConsole, string overrideDisplay) => Print(text);
     public virtual void Respond(string message, bool success = true) => Print(message);
 }
 
@@ -58,9 +68,73 @@ public class ServerConsoleSender : CommandSender
     public override void Print(string text) => Console.WriteLine(text);
 }
 
+public static class RandomElement
+{
+    public static T RandomItem<T>(this T[] array) => array[UnityEngine.Random.Range(0, array.Length)];
+    public static T RandomItem<T>(this List<T> list) => list[UnityEngine.Random.Range(0, list.Count)];
+}
+
+public enum ExplosionType { Grenade, SCP018, PinkCandy, Cola, Disruptor, Jailbird, Custom }
+
 public static class CollectionExtensions
 {
     public static T At<T>(this ArraySegment<T> segment, int index) => segment[index];
+    public static bool Contains<T>(this T[] array, T obj) => Array.IndexOf(array, obj) >= 0;
+    public static bool Contains(this string[] array, string str, StringComparison comparison = StringComparison.Ordinal) =>
+        Array.Exists(array, item => string.Equals(item, str, comparison));
+    public static bool Contains(this List<string> list, string str, StringComparison comparison = StringComparison.Ordinal) =>
+        list.Exists(item => string.Equals(item, str, comparison));
+}
+
+public static class HitboxIdentity
+{
+    public static bool IsEnemy(ReferenceHub attacker, ReferenceHub victim) => IsEnemy(attacker.GetTeam(), victim.GetTeam());
+    public static bool IsEnemy(RoleTypeId attackerRole, RoleTypeId victimRole) => IsEnemy(attackerRole.GetTeam(), victimRole.GetTeam());
+    public static bool IsEnemy(Team attackerTeam, Team victimTeam) =>
+        attackerTeam != Team.Dead && victimTeam != Team.Dead && attackerTeam.GetFaction() != victimTeam.GetFaction();
+}
+
+namespace Utils
+{
+    public static class RAUtils
+    {
+        /// <summary>Players by <c>1.2.3</c>, <c>Name.Other</c>, or <c>@Name.</c> and <c>@"Name with spaces".</c></summary>
+        public static List<ReferenceHub>? ProcessPlayerIdOrNamesList(ArraySegment<string> args, int startindex, out string[]? newargs, bool keepEmptyEntries = false)
+        {
+            newargs = null;
+            if (startindex < 0 || startindex >= args.Count)
+                return null;
+            StringSplitOptions split = keepEmptyEntries ? StringSplitOptions.None : StringSplitOptions.RemoveEmptyEntries;
+            ReferenceHub[] everyone = [.. ReferenceHub.Everyone()];
+            string text = string.Join(' ', args.Skip(startindex));
+            if (text.StartsWith('@'))
+            {
+                List<ReferenceHub> named = [];
+                text = Regex.Replace(text, @"@""(.*?)""\.|@([^\s.]+)\.", match =>
+                {
+                    string name = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+                    ReferenceHub[] same = [.. everyone.Where(hub => hub.Player.Nickname == name)];
+                    if (same.Length == 1)
+                        named.Add(same[0]);
+                    return string.Empty;
+                });
+                newargs = text.Split(' ', split);
+                return [.. named.Distinct()];
+            }
+
+            string[] wanted = args[startindex].Split('.', StringSplitOptions.RemoveEmptyEntries);
+            newargs = [.. args.Skip(startindex + 1)];
+            return [.. wanted.SelectMany(who => everyone.Where(hub =>
+                int.TryParse(who, out int id) ? hub.PlayerId == id : hub.Player.Nickname == who)).Distinct()];
+        }
+    }
+
+    public static class ExplosionUtils
+    {
+        /// <summary>Always the blast of a frag grenade, as in the game; there the type only names the cause.</summary>
+        public static void ServerExplode(ReferenceHub hub, ExplosionType explosionType) =>
+            ServerTurn.Do(() => hub.Player.TryExplode());
+    }
 }
 
 namespace RemoteAdmin

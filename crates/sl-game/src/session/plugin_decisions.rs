@@ -102,6 +102,7 @@ pub struct Held {
     /// The player's role; the `ItemType` for a coin or an item.
     pub role: i8,
     /// `Escape.EscapeScenarioType`, 0 when the game itself would not let the player escape.
+    /// For lockers 1 is an SCP pedestal.
     pub scenario: u8,
     pub new_role: i8,
     conn: ConnectionId,
@@ -505,7 +506,7 @@ impl Session {
             collider_id,
             access,
             role: role.role,
-            scenario: 0,
+            scenario: u8::from(self.lockers.is_scp_pedestal(target)),
             new_role: -1,
             conn,
             action: Some(Action::Command(call.clone())),

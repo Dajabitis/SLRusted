@@ -1,6 +1,7 @@
 extern alias sdk;
 using Interactables.Interobjects.DoorUtils;
 using InventorySystem.Items;
+using InventorySystem.Items.Usables.Scp330;
 using MapGeneration;
 using MapGeneration.Distributors;
 using UnityEngine;
@@ -18,8 +19,10 @@ public class Item
     internal static Item Of(ItemBase item) => item.ItemTypeId switch
     {
         ItemType.Coin => new CoinItem(item),
+        ItemType.MicroHID => new MicroHIDItem(item),
+        ItemType.SCP330 => new Scp330Item(item),
         ItemType.Medkit or ItemType.Adrenaline or ItemType.Painkillers or ItemType.SCP500 or ItemType.SCP207
-            or ItemType.AntiSCP207 or ItemType.SCP268 or ItemType.SCP1853 or ItemType.SCP1576 or ItemType.SCP330
+            or ItemType.AntiSCP207 or ItemType.SCP268 or ItemType.SCP1853 or ItemType.SCP1576
             or ItemType.SCP244a or ItemType.SCP244b or ItemType.SCP1344 => new UsableItem(item),
         _ => new Item(item),
     };
@@ -27,6 +30,8 @@ public class Item
     public ItemBase Base { get; }
     public ItemType Type => Base.ItemTypeId;
     public ushort Serial => Base.ItemSerial;
+    /// <summary>No longer in the inventory it was in.</summary>
+    public bool IsDestroyed => !Base.Holder.Exists || !Base.Holder.Inventory.TryGetItem(Serial, out _);
 }
 
 public class CoinItem : Item { internal CoinItem(ItemBase item) : base(item) { } }
@@ -34,13 +39,40 @@ public class CoinItem : Item { internal CoinItem(ItemBase item) : base(item) { }
 /// <summary>An item with a use of its own, such as a medkit.</summary>
 public class UsableItem : Item { internal UsableItem(ItemBase item) : base(item) { } }
 
-/// <summary>A door that a player uses. It knows the door as it was then.</summary>
-public class Door
+/// <summary>The bag of candies.</summary>
+public class Scp330Item : UsableItem
 {
-    internal Door(DoorVariant door, bool isLocked) => (Base, IsLocked) = (door, isLocked);
-    public DoorVariant Base { get; }
-    public bool IsLocked { get; }
-    public DoorPermissionFlags Permissions => Base.RequiredPermissions.RequiredPermissions;
+    internal Scp330Item(ItemBase item) : base(item) { }
+
+    public void SetCandies(IEnumerable<CandyKindID> candies, bool sync = true) =>
+        Base.Holder.Inventory.TrySetCandies(Serial, [.. candies.Select(candy => (byte)candy)]);
+}
+
+public class MicroHIDItem : Item
+{
+    internal MicroHIDItem(ItemBase item) : base(item) { }
+
+    /// <summary>From 0 to 1.</summary>
+    public float Energy { set => Base.Holder.Inventory.TrySetEnergy(Serial, value); }
+}
+
+public static class Map
+{
+    public static IReadOnlyCollection<Room> Rooms => [.. SdkMap.Rooms.Select(Room.Of)];
+
+    public static void TurnOffLights(float duration)
+    {
+        foreach (SdkRoom room in SdkMap.Rooms)
+            if (room.HasLight)
+                room.TryBlackout(duration, out _);
+    }
+
+    public static void TurnOffLights(float duration, FacilityZone zone)
+    {
+        foreach (SdkRoom room in SdkMap.Rooms)
+            if (room.HasLight && room.ZoneId == (int)zone)
+                room.TryBlackout(duration, out _);
+    }
 }
 
 public class Generator
@@ -48,6 +80,11 @@ public class Generator
     internal Generator(GeneratorBase generator) => Base = generator;
     public GeneratorBase Base { get; }
 }
+
+public class Locker { internal Locker() { } }
+
+/// <summary>One of the pedestals that hold SCP items.</summary>
+public class PedestalLocker : Locker { internal PedestalLocker() { } }
 
 public class LockerChamber
 {
@@ -91,6 +128,7 @@ public class Room
 
     public RoomName Name => (RoomName)_room.RoomNameId;
     public FacilityZone Zone => (FacilityZone)_room.ZoneId;
+    public IEnumerable<Door> Doors => _room.TryGetDoors(out var doors) ? doors.Select(door => new Door(door)) : [];
     public Vector3 Position => new(_room.Position.X, _room.Position.Y, _room.Position.Z);
 
     /// <summary>Only its name is there, which the server takes from the room's prefab.</summary>

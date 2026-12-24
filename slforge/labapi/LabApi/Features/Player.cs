@@ -2,11 +2,14 @@ extern alias sdk;
 using System.Diagnostics.CodeAnalysis;
 using CommandSystem;
 using CustomPlayerEffects;
+using InventorySystem.Items;
 using PlayerRoles;
 using RemoteAdmin;
 using UnityEngine;
 using SdkDecisions = sdk::SLForge.SDK.World.Decisions;
 using SdkFlags = sdk::SLForge.SDK.World.PlayerFlags;
+using AdminFlag = sdk::SLForge.SDK.Features.Players.AdminFlag;
+using SdkItemType = sdk::SLForge.SDK.Features.Items.ItemTypeId;
 using SdkPlayer = sdk::SLForge.SDK.Features.Players.Player;
 using SdkPlayers = sdk::SLForge.SDK.Features.Players.Players;
 using SdkSpawnFlags = sdk::SLForge.SDK.Features.Roles.RoleSpawnFlags;
@@ -47,6 +50,14 @@ public class Player
 
     private SdkFlags Flags =>
         CanAsk ? _flags = SdkDecisions.TryGetPlayerFlags(_player, out SdkFlags flags) ? flags : SdkFlags.DoNotTrack : _flags;
+
+    internal SdkPlayer Sdk => _player;
+
+    static Player()
+    {
+        ReferenceHub.Everyone = () => List.Select(player => player.ReferenceHub);
+        ReferenceHub.RoleOf = hub => Get(hub)?.Role ?? RoleTypeId.None;
+    }
 
     private Player(SdkPlayer player)
     {
@@ -99,6 +110,13 @@ public class Player
     public static Player? Get(string? userId) =>
         string.IsNullOrEmpty(userId) ? null : List.FirstOrDefault(player => player.UserId == userId);
     public static bool TryGet(string? userId, [NotNullWhen(true)] out Player? player) => (player = Get(userId)) is not null;
+
+    public static Player? GetByDisplayName(string input, bool requireFullMatch = false) => GetByName(input, requireFullMatch, player => player.DisplayName);
+    public static Player? GetByNickname(string input, bool requireFullMatch = false) => GetByName(input, requireFullMatch, player => player.Nickname);
+    public static Player? GetByName(string input, bool requireFullMatch, Func<Player, string> propertySelector) =>
+        List.OrderBy(propertySelector).FirstOrDefault(player => requireFullMatch
+            ? propertySelector(player).Equals(input, StringComparison.OrdinalIgnoreCase)
+            : propertySelector(player).StartsWith(input, StringComparison.OrdinalIgnoreCase));
 
     public ReferenceHub ReferenceHub { get; }
     public int PlayerId => _player.PlayerId;
@@ -213,7 +231,27 @@ public class Player
     /// <summary>Asked servers not to keep data about them. Also true while that is not known.</summary>
     public bool DoNotTrack => Flags.HasFlag(SdkFlags.DoNotTrack);
     public bool RemoteAdminAccess => Flags.HasFlag(SdkFlags.RemoteAdmin);
-    public bool IsDisarmed => Flags.HasFlag(SdkFlags.Disarmed);
+    public bool IsDisarmed
+    {
+        get => Flags.HasFlag(SdkFlags.Disarmed);
+        set
+        {
+            _flags = value ? _flags | SdkFlags.Disarmed : _flags & ~SdkFlags.Disarmed;
+            ServerTurn.Do(() => _ = value ? _player.TryDisarm() : _player.TryRelease());
+        }
+    }
+
+    public bool IsGodModeEnabled
+    {
+        get => CanAsk && _player.TryGetAdminFlags(out AdminFlag flags) && flags.HasFlag(AdminFlag.GodMode);
+        set => ServerTurn.Do(() => _player.TrySetAdminFlag(AdminFlag.GodMode, value));
+    }
+
+    public Vector3 Scale
+    {
+        get => CanAsk && _player.Movement.TryGetScale(out var scale) ? new Vector3(scale.X, scale.Y, scale.Z) : Vector3.one;
+        set => ServerTurn.Do(() => _player.Movement.TrySetScale(new(value.x, value.y, value.z)));
+    }
 
     public IEnumerable<Item> Items
     {
@@ -238,6 +276,52 @@ public class Player
             return _currentItem;
         }
     }
+
+    public bool IsInventoryFull => Items.Count() >= MaxItems;
+    private const int MaxItems = 8;
+
+    /// <summary>Null when there is no room, or when it has to wait for the server.</summary>
+    public Item? AddItem(ItemType item, ItemAddReason reason = ItemAddReason.AdminCommand)
+    {
+        Item? added = null;
+        ServerTurn.Do(() =>
+        {
+            if (_player.Inventory.TryGive((SdkItemType)item, out ushort serial) && serial != 0)
+                added = ItemOf((int)item, serial);
+        });
+        return added;
+    }
+
+    public void RemoveItem(Item item) => RemoveItem(item.Base);
+    public void RemoveItem(ItemBase item) => ServerTurn.Do(() => _player.Inventory.TryRemove(item.ItemSerial));
+    public void RemoveItem(ItemType item, int maxAmount = 1) => ServerTurn.Do(() =>
+    {
+        while (maxAmount-- > 0 && _player.Inventory.TryRemoveFirst((SdkItemType)item)) { }
+    });
+
+    /// <summary>The pickup only tells what and where.</summary>
+    public Pickup DropItem(Item item) => DropItem(item.Base);
+    public Pickup DropItem(ItemBase item)
+    {
+        ServerTurn.Do(() => _player.Inventory.TryDrop(item.ItemSerial));
+        return new Pickup(item.ItemTypeId, Position);
+    }
+    public IEnumerable<Pickup> DropAllItems() => [.. Items.ToArray().Select(DropItem)];
+
+    public void ClearInventory(bool clearAmmo = true, bool clearItems = true) => ServerTurn.Do(() =>
+    {
+        if (clearAmmo)
+            foreach (var ammo in _player.Inventory.Ammo)
+                _player.Inventory.TrySetAmmo(ammo.Type, 0);
+        if (clearItems)
+            foreach (var item in _player.Inventory.Snapshots)
+                _player.Inventory.TryRemove((ushort)item.Serial);
+    });
+
+    /// <summary>A copy; use <see cref="SetAmmo"/> to change it.</summary>
+    public Dictionary<ItemType, ushort> Ammo =>
+        CanAsk && _player.Exists ? _player.Inventory.Ammo.ToDictionary(ammo => (ItemType)ammo.ItemTypeId, ammo => (ushort)ammo.Amount) : [];
+    public void SetAmmo(ItemType item, ushort amount) => ServerTurn.Do(() => _player.Inventory.TrySetAmmo((SdkItemType)item, amount));
 
     internal Item ItemOf(int type, ushort serial) =>
         Item.Of(InventorySystem.Items.ItemBase.Of(_player, (InventorySystem.Items.ItemType)type, serial));
@@ -303,6 +387,15 @@ public class Player
         bool isKilled = true;
         ServerTurn.Do(() => isKilled = _player.TryKill(reason));
         return isKilled;
+    }
+    /// <summary>The reason is only shown when it kills. True also when it has to wait for the server.</summary>
+    public bool Damage(float amount, string reason, string cassieAnnouncement = "")
+    {
+        bool isHurt = true;
+        ServerTurn.Do(() => isHurt = amount >= Health
+            ? _player.TryKill(reason)
+            : _player.TryDamage(amount, out _));
+        return isHurt;
     }
     public void Heal(float amount) => ServerTurn.Do(() => _player.TryHeal(amount));
 

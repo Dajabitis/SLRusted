@@ -53,6 +53,21 @@ namespace LabApi.Events.Arguments.PlayerEvents
         public RoleSpawnFlags SpawnFlags { get; }
     }
 
+    /// <summary>Comes right after <see cref="PlayerChangedRoleEventArgs"/>, for roles with a body.</summary>
+    public class PlayerSpawnedEventArgs : EventArgs, IPlayerEvent
+    {
+        internal PlayerSpawnedEventArgs(Player player, RoleTypeId role, bool useSpawnPoint)
+        {
+            (Player, Role) = (player, new PlayerRoleBase(role));
+            (UseSpawnPoint, SpawnLocation) = (useSpawnPoint, player.Position);
+        }
+
+        public Player Player { get; }
+        public PlayerRoleBase Role { get; }
+        public bool UseSpawnPoint { get; }
+        public Vector3 SpawnLocation { get; }
+    }
+
     public class PlayerInteractingDoorEventArgs : EventArgs, IAccessEvent
     {
         internal PlayerInteractingDoorEventArgs(Player player, Door door, bool canOpen) => (Player, Door, CanOpen) = (player, door, canOpen);
@@ -64,8 +79,14 @@ namespace LabApi.Events.Arguments.PlayerEvents
 
     public class PlayerInteractingLockerEventArgs : EventArgs, IAccessEvent
     {
-        internal PlayerInteractingLockerEventArgs(Player player, LockerChamber chamber, bool canOpen) => (Player, Chamber, CanOpen) = (player, chamber, canOpen);
+        internal PlayerInteractingLockerEventArgs(Player player, Locker locker, LockerChamber chamber, bool canOpen)
+        {
+            (Player, CanOpen) = (player, canOpen);
+            (Locker, Chamber) = (locker, chamber);
+        }
+
         public Player Player { get; }
+        public Locker Locker { get; }
         public LockerChamber Chamber { get; }
         public bool CanOpen { get; set; }
         public bool IsAllowed { get; set; } = true;

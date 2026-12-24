@@ -108,6 +108,7 @@ namespace LabApi.Events.Handlers
         public static LabEvent<PlayerJoinedEventArgs> Joined = new();
         public static LabEvent<PlayerLeftEventArgs> Left = new();
         public static LabEvent<PlayerChangedRoleEventArgs> ChangedRole = new();
+        public static LabEvent<PlayerSpawnedEventArgs> Spawned = new();
         public static LabEvent<PlayerInteractingDoorEventArgs> InteractingDoor = new();
         public static LabEvent<PlayerInteractingLockerEventArgs> InteractingLocker = new();
         public static LabEvent<PlayerUnlockingGeneratorEventArgs> UnlockingGenerator = new();
@@ -128,6 +129,7 @@ namespace LabApi.Events.Handlers
             Joined.Clear();
             Left.Clear();
             ChangedRole.Clear();
+            Spawned.Clear();
             InteractingDoor.Clear();
             InteractingLocker.Clear();
             UnlockingGenerator.Clear();

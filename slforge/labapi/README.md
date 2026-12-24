@@ -25,9 +25,15 @@ it reaches one of these.
 
 - Settings, properties and translations, priorities, commands with parent commands, permissions, log.
 - `Player`: identity, role, health, position, spectators, console messages. `SetRole`.
-- `Player`: items, held item, room, disarmed, Do Not Track, Remote Admin access. Read only.
-- `Player`: effects and stamina. An effect's remaining time can be set but not extended or read.
-- Events of players: joined, left, changed role, hurting, hurt, dying, death, updating an effect, using
+- `Player`: room, Do Not Track, Remote Admin access. Read only.
+- `Player`: adding, removing and dropping items, ammo, disarming, scale, god mode, damage with a reason.
+- `Player`: effects and stamina. An effect's remaining time can be set and extended but not read.
+- Candies of an SCP-330 bag and the energy of a Micro-HID. Both can only be set.
+- Doors: position, opening, `AdminCommand` locks, and finding them by name tag, room or the `DoorName`
+  of a gate or escape door. Not every map has every name.
+- `Map.TurnOffLights`, new pickups, live frag and flash grenades, SCP-173's puddle, an open SCP-244,
+  explosions and raycasts against the map.
+- Events of players: joined, left, changed role, spawned, hurting, hurt, dying, death, updating an effect, using
   and used an item, flipping a coin, escaping, escaped, using a door, a locker, a generator's lock or
   the warhead button.
 - Events of the server: waiting for players, round started, ended and restarted, warhead detonated.
@@ -48,7 +54,12 @@ Every other event comes after the fact.
 
 - Harmony patches, see below.
 
-Not yet: the other events, changing items or doors, Unity components.
+Not yet: the other events, attachments and other item details, moving pickups, Unity components.
+
+Two things load but do nothing: entries that plugins add to Remote Admin's dummy menu, and showing a
+player with another role to others (`RoleSyncEvent`).
+
+In events that hold an action, `AddItem` returns null because the item only comes on the next frame.
 
 ## Harmony
 

@@ -57,6 +57,8 @@ public readonly record struct PendingDecision(int Id, DecisionKinds Kind, uint P
     public ushort ItemSerial => (ushort)TargetNetId;
     /// <summary>For <see cref="DecisionKinds.Coin"/> and <see cref="DecisionKinds.UseItem"/>.</summary>
     public int ItemType => Role;
+    /// <summary>For <see cref="DecisionKinds.Locker"/>: one of the pedestals that hold SCP items.</summary>
+    public bool IsScpPedestal => Kind == DecisionKinds.Locker && EscapeScenario != 0;
 }
 
 /// <summary>
