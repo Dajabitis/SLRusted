@@ -57,7 +57,7 @@ public static unsafe partial class GameIngress
             reservation = ManagedEventOwner.BeginStart(eventToken, host, costs, lease);
             var (refused, recapture) = batch.Activate(host.Plugins);
             foreach (var item in refused)
-                Log($"refused '{item.Id ?? "<unknown>"}' in '{item.Origin}': {item.Reason}");
+                Log(DescribeRefusal(item.Id, item.Origin, item.Reason));
             int activeCount = reservation.CompleteStart(recapture,
                 inputs.FullRoutes == 1 ? request => batch.Load(host.Plugins, request) : null);
             Log($"started: {activeCount} active, {refused.Count} refused.", information: true);
@@ -147,6 +147,14 @@ public static unsafe partial class GameIngress
     {
         try { Console.Error.WriteLine($"SLForge: {operation}: {error}"); }
         catch (Exception) { Log(operation + ": exception details unavailable."); }
+    }
+
+    /// <summary>"refused 7777/Hello.zip (example.hello): reason", without the ID when the package could not tell it.</summary>
+    private static string DescribeRefusal(string? id, string origin, string reason)
+    {
+        string scope = Path.GetFileName(Path.GetDirectoryName(origin)) ?? "";
+        string plugin = id is null ? "" : $" ({id})";
+        return $"refused {scope}/{Path.GetFileName(origin)}{plugin}: {reason}";
     }
 
     private static void Log(string message, bool information = false)

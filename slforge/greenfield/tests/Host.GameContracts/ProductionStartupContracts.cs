@@ -128,9 +128,9 @@ internal static unsafe class ProductionStartupContracts
             edges.All(row => row.GetProperty("serial").GetInt32()==3501 && row.GetProperty("connection").GetInt32()==17 &&
                 row.GetProperty("incarnation").GetUInt64()==4), "Wrong real ADS payload.");
         var refused = errors.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
-        Need(refused.Length == 3 && refused.Count(line => line.Contains("refused 'witness.duplicate'", StringComparison.Ordinal)) == 2 &&
+        Need(refused.Length == 3 && refused.Count(line => line.Contains("(witness.duplicate): ", StringComparison.Ordinal)) == 2 &&
             refused.Any(line => line.Contains("dup-a", StringComparison.Ordinal)) && refused.Any(line => line.Contains("dup-b", StringComparison.Ordinal)) &&
-            refused.Any(line => line.Contains("refused 'witness.reserved'", StringComparison.Ordinal) &&
+            refused.Any(line => line.Contains("(witness.reserved): ", StringComparison.Ordinal) &&
                 line.Contains("reserved for embedded plugin storage", StringComparison.Ordinal)), "Wrong duplicate or storage collision inventory.");
         for (int i=0; i<12 && contexts.Any(reference => reference.IsAlive); i++)
         { GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); }
@@ -233,8 +233,8 @@ internal static unsafe class ProductionStartupContracts
             !File.Exists(legacyLog) && output.ToString().Contains("started: 1 active, 2 refused.", StringComparison.Ordinal),
             "Wrong Greenfield active roster or SDK2 lifecycle.");
         Need(refusals.Length == 2 && refusals.Any(line => line.Contains(
-                $"refused '<unknown>' in '{duplicate}': Duplicate sidecar manifest field.", StringComparison.Ordinal)) &&
-            refusals.Any(line => line.Contains($"refused 'old-sdk' in '{incompatible}': Trusted contract mismatch.", StringComparison.Ordinal) &&
+                $"refused {Path.GetFileName(Path.GetDirectoryName(duplicate))}/{Path.GetFileName(duplicate)}: Duplicate sidecar manifest field.", StringComparison.Ordinal)) &&
+            refusals.Any(line => line.Contains($"refused {Path.GetFileName(Path.GetDirectoryName(incompatible))}/{Path.GetFileName(incompatible)} (old-sdk): Trusted contract mismatch.", StringComparison.Ordinal) &&
                 line.EndsWith(expectedContractMismatch, StringComparison.Ordinal)),
             "Sidecar ambiguity or the SDK assembly contract was not refused at the expected boundary.");
         Console.WriteLine("PASS: Greenfield refused duplicate sidecar fields and the old SDK reference; mixed-case SDK2 witness activated and stopped.");

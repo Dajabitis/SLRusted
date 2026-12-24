@@ -885,7 +885,7 @@ internal static unsafe partial class EmptyRosterContracts
         }
         finally { Console.SetError(previous); previous.Write(errors.ToString()); }
         string[] refusals = errors.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
-        Check(refusals.Length == 2 && refusals.All(line => line.Contains("refused 'refused.same'", StringComparison.Ordinal)) &&
+        Check(refusals.Length == 2 && refusals.All(line => line.Contains("(refused.same): ", StringComparison.Ordinal)) &&
             refusals.Any(line => line.Contains("duplicate-a", StringComparison.Ordinal)) &&
             refusals.Any(line => line.Contains("duplicate-b", StringComparison.Ordinal)), "Expected both duplicate refusals.");
         BindCosts(token);
