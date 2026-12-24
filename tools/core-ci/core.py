@@ -61,6 +61,8 @@ def policy(path):
 
 def declarations(output):
     """Parse the entire libtest --list, not a pre-filtered subset."""
+    require(re.fullmatch(r"(?:[ -~\t]|\r?\n)*", output),
+            "listing contains invalid characters or line endings")
     names = []
     summaries = []
     for line in output.splitlines():

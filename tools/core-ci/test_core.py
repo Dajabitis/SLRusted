@@ -57,6 +57,34 @@ class CoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 core.declarations(text)
 
+    def test_listing_capture_rejects_non_ascii_and_control_characters(self):
+        for malformed in ("\u0660 tests, 0 benchmarks\n", "\x0c0 tests, 0 benchmarks\n",
+                          "\u00a00 tests, 0 benchmarks\n", "0 tests, 0 benchmarks\r"):
+            with self.subTest(malformed=repr(malformed)):
+                raw = malformed.encode("utf-8")
+                stderr = b"private diagnostic"
+                with patch.object(core, "run_listing", return_value=subprocess.CompletedProcess(
+                        [], 0, stdout=raw, stderr=stderr)):
+                    text, names, evidence = core.capture_listing("key", "list", None, ("exe", "."), {})
+                self.assertIsNone(text)
+                self.assertIsNone(names)
+                self.assertEqual(evidence["status"], "FAIL")
+                self.assertEqual(evidence["stdout"], core.byte_receipt(raw))
+                self.assertEqual(evidence["stderr"], core.byte_receipt(stderr))
+                self.assertNotIn("text", evidence)
+                self.assertNotIn("membership", evidence)
+                self.assertNotIn("private diagnostic", json.dumps(evidence))
+
+    def test_listing_capture_preserves_valid_crlf(self):
+        raw = b"abc: test\r\n\t \r\n1 test, 0 benchmarks\r\n"
+        with patch.object(core, "run_listing", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=raw, stderr=b"")):
+            text, names, evidence = core.capture_listing("key", "list", None, ("exe", "."), {})
+        self.assertEqual(text.encode("utf-8"), raw)
+        self.assertEqual(names, {"abc"})
+        self.assertEqual(evidence["status"], "CAPTURED")
+        self.assertEqual(evidence["stdout"], core.byte_receipt(raw))
+
     def test_same_test_double_or_false_green(self):
         good = "test abc ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out\n"
         core.verify_run(good, "", ["abc"])
