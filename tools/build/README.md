@@ -23,7 +23,10 @@ Optional switches:
 - `--self-contained auto|true|false` — `auto` (default) uses a matching offline
   .NET runtime pack when one is installed or in the NuGet cache. Otherwise the
   host is published framework-dependent. The effective mode is always recorded
-  in `manifest.json`.
+  in `manifest.json`. A framework-dependent publish (`false`) needs only the
+  .NET targeting pack and the host/runtime configuration files; it does not
+  need a runtime pack at publish time, for either RID. The target machine must
+  then supply the .NET 8 runtime.
 - `--nethost PATH` — explicit `nethost.dll` / `libnethost.so` (useful for a
   cross-build). `SLFORGE_NETHOST` is also honored.
 - `--allow-dirty` — local probe only. A recorded build requires a clean commit;
