@@ -82,7 +82,7 @@
   <Target Name="SLForgeReproduciblePortable" BeforeTargets="CoreCompile"
           DependsOnTargets="GenerateGlobalUsings;GenerateAssemblyInfo;GenerateTargetFrameworkMonikerAttribute"
           Condition="'$(SLForgePortableBuild)' == 'true'">
-    <Error Condition="'$(MSBuildProjectName)' != 'SLForge.SDK' and '$(MSBuildProjectName)' != 'SLForge.ManifestTool' and '$(MSBuildProjectName)' != 'SLForge.Inventory'"
+    <Error Condition="'$(MSBuildProjectName)' != 'SLForge.SDK' and '$(MSBuildProjectName)' != 'SLForge.ManifestTool' and '$(MSBuildProjectName)' != 'SLForge.Inventory' and '$(MSBuildProjectName)' != 'SLForge.Analyzers'"
            Text="Unqualified project in SLForge portable build graph." />
     <Error Condition="'$(SLForgePortableRoot)' == '' or '$(SLForgePortableScript)' == '' or '$(SLForgePortablePython)' == '' or '$(SLForgePortableReceiptDir)' == ''"
            Text="Missing portable build input paths." />
@@ -101,5 +101,9 @@
     </ItemGroup>
     <SLForgeCanonicalCompile Items="@(Compile)" OriginalSorted="@(_SLForgeOrderedCompile)" SourceRoot="$(SLForgePortableRoot)" />
     <WriteLinesToFile File="$(SLForgePortableReceiptDir)/$(MSBuildProjectName).compile.txt" Lines="@(Compile->'%(FullPath)')" Overwrite="true" Encoding="UTF-8" />
+    <!-- Record, but never replace or normalize, Analyzer release-tracking inputs. -->
+    <WriteLinesToFile Condition="'$(MSBuildProjectName)' == 'SLForge.Analyzers'"
+                      File="$(SLForgePortableReceiptDir)/SLForge.Analyzers.additional.txt"
+                      Lines="@(AdditionalFiles->'%(FullPath)')" Overwrite="true" Encoding="UTF-8" />
   </Target>
 </Project>

@@ -1,7 +1,8 @@
 """Canonical source inputs for the portable SDK and managed Developer Tools.
 
-The native Host, generated Counter, and Analyzer are not enabled by this
-policy until independently qualified. This module never rewrites assemblies.
+The native Host and generated Counter are not enabled by this policy.
+Analyzer admission is an experimental standalone build until independently
+qualified; its packaging path remains unchanged. This module never rewrites assemblies.
 """
 from __future__ import annotations
 
@@ -14,7 +15,10 @@ import re
 import subprocess
 import sys
 
+ANALYZER_PROJECT = "slforge/analyzers/SLForge.Analyzers/SLForge.Analyzers.csproj"
+ANALYZER_ADDITIONAL_FILES = ("AnalyzerReleases.Shipped.md", "AnalyzerReleases.Unshipped.md")
 PROJECTS = frozenset({
+    ANALYZER_PROJECT,
     "slforge/SLForge.SDK/SLForge.SDK.csproj",
     "slforge/SLForge.ManifestTool/SLForge.ManifestTool.csproj",
     "tools/slforge-inventory/SLForge.Inventory.csproj",
@@ -22,6 +26,7 @@ PROJECTS = frozenset({
 SOURCE_PATHS = (
     "slforge/global.json", "slforge/SLForge.SDK", "slforge/SLForge.ManifestTool",
     "slforge/ManifestFormat", "tools/slforge-inventory",
+    "slforge/analyzers/SLForge.Analyzers",
     "tools/build/portable_managed.py", "slforge/build/ReproduciblePortable.targets",
 )
 TARGETS = "slforge/build/ReproduciblePortable.targets"
@@ -218,8 +223,30 @@ def portable_receipt(repo: Path, snapshot: Path, commit: str, receipt_dir: Path,
     require(names and len(names) == len(set(names)) and
             names == sorted(names, key=lambda value: value.encode("utf-16-be")),
             "portable Compile receipt is not a unique ordinal source list")
-    return {"policy": "canonical-git-generated-lf-ordinal-v1", "project": project,
-            "git_commit": commit, "generated": generated, "compile": paths}
+    receipt = {"policy": "canonical-git-generated-lf-ordinal-v1", "project": project,
+               "git_commit": commit, "generated": generated, "compile": paths}
+    if project == ANALYZER_PROJECT:
+        project_dir = (snapshot / project).parent
+        expected = [(project_dir / name).relative_to(snapshot).as_posix()
+                    for name in ANALYZER_ADDITIONAL_FILES]
+        actual = []
+        rows = []
+        roster = tracked_roster(repo, commit)
+        for line in (receipt_dir / "SLForge.Analyzers.additional.txt").read_text(
+                encoding="utf-8-sig").splitlines():
+            original = Path(line)
+            path = original.resolve(strict=True)
+            require(original.absolute() == path and snapshot in path.parents
+                    and path.is_file() and path.stat().st_nlink == 1,
+                    f"unsafe Analyzer AdditionalFiles entry: {line}")
+            relative = path.relative_to(snapshot).as_posix()
+            require(relative in expected and relative in roster,
+                    f"unexpected or untracked Analyzer AdditionalFiles entry: {relative}")
+            actual.append(relative)
+            rows.append({"path": relative, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+        require(actual == expected, "Analyzer AdditionalFiles roster/order differs from project contract")
+        receipt["additional_files"] = rows
+    return receipt
 
 
 def canonical_text(source: Path, destination: Path) -> dict[str, str]:

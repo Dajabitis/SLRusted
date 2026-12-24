@@ -26,6 +26,9 @@ class PortableInputsTests(unittest.TestCase):
         for path in (*portable.PROJECTS, portable.TARGETS, portable.SCRIPT, "slforge/global.json",
                      "slforge/SLForge.SDK/Existing.cs", "slforge/ManifestFormat/Shared.cs"):
             self.write(path, b"canonical\n")
+        for name in portable.ANALYZER_ADDITIONAL_FILES:
+            self.write(str(Path(portable.ANALYZER_PROJECT).parent / name), b"release tracking\n")
+        self.write(str(Path(portable.ANALYZER_PROJECT).parent / "Rule.cs"), b"rule\n")
         self.git("add", ".")
         self.git("-c", "user.name=Portable Test", "-c", "user.email=test@example.invalid",
                  "-c", "commit.gpgsign=false", "commit", "-qm", "portable fixture")
@@ -144,6 +147,39 @@ class PortableInputsTests(unittest.TestCase):
         with self.assertRaisesRegex(portable.PortableBuildError, "unsafe generated source"):
             portable.normalize_generated(snapshot, project_dir, obj, receipt,
                                          [(project_dir / "Existing.cs", True)])
+
+    def test_analyzer_experimental_source_and_additional_file_receipt(self):
+        snapshot = self.snapshot()
+        p = portable.ANALYZER_PROJECT
+        project = (snapshot / p).parent
+        obj = project / "obj/Release/netstandard2.0"
+        obj.mkdir(parents=True)
+        receipt = self.root / "analyzer-receipts"
+        args = portable.portable_arguments(snapshot, p, self.commit, receipt)
+        self.assertIn(f"-p:PathMap={snapshot}=/_/src", args)
+        a, b = obj / ".NETStandard.AssemblyAttributes.cs", obj / "AssemblyInfo.cs"
+        a.write_bytes(b"a\r\n")
+        b.write_bytes(b"b\r\n")
+        portable.normalize_generated(snapshot, project, obj, receipt,
+                                     [(obj / "GlobalUsings.g.cs", False), (a, True), (b, True)])
+        self.assertFalse((obj / "GlobalUsings.g.cs").exists())
+        compile_file = receipt / "SLForge.Analyzers.compile.txt"
+        compile_file.write_text("\n".join(str(x) for x in [project / "Rule.cs", a, b]) + "\n")
+        inputs = [project / n for n in portable.ANALYZER_ADDITIONAL_FILES]
+        additional = receipt / "SLForge.Analyzers.additional.txt"
+        additional.write_text("\n".join(str(x) for x in inputs) + "\n")
+        result = portable.portable_receipt(self.repo, snapshot, self.commit, receipt, p)
+        self.assertEqual(len(result["generated"]), 2)
+        self.assertEqual([x["path"] for x in result["additional_files"]],
+                         [x.relative_to(snapshot).as_posix() for x in inputs])
+        for invalid in [inputs[::-1], inputs[:1], [inputs[0], inputs[0]], inputs + [project / "Rule.cs"]]:
+            additional.write_text("\n".join(str(x) for x in invalid) + "\n")
+            with self.assertRaisesRegex(portable.PortableBuildError, "Analyzer AdditionalFiles"):
+                portable.portable_receipt(self.repo, snapshot, self.commit, receipt, p)
+        additional.write_text("\n".join(str(x) for x in inputs) + "\n")
+        inputs[0].write_bytes(b"tampered")
+        with self.assertRaisesRegex(portable.PortableBuildError, "tracked source drift"):
+            portable.portable_receipt(self.repo, snapshot, self.commit, receipt, p)
 
     def test_only_allowlisted_generated_text_is_normalized(self):
         a = self.root / "SLForge.SDK.xml"
