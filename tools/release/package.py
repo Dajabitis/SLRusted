@@ -86,15 +86,46 @@ def require_clean_source(head: str) -> None:
         raise SystemExit("refusing to package: Git HEAD changed during the build")
 
 
-def require_release_fixtures() -> None:
-    """The standard packager always executes the release fixture preflight."""
-    env = os.environ.copy()
-    env["SLRUSTED_STRICT_FIXTURES"] = "1"
-    subprocess.check_call(
-        ["cargo", "test", "--locked", "-p", "sl-proto", "--test",
-         "release_fixture_preflight", "--jobs", "2", "--",
-         "strict_release_workspace_fixtures", "--exact"],
-        cwd=ROOT, env=env,
+def require_release_fixtures() -> str:
+    """Select the release fixture gate explicitly; there is no implicit waiver.
+
+    REV-0600: the strict preflight needs original PB2 data and host binaries,
+    which a GitHub-hosted tag runner does not have. The packager therefore
+    requires the caller to declare one of two modes:
+
+      strict            run `strict_release_workspace_fixtures` (fails closed on
+                        any missing input). Used in the controlled fixture env.
+      hosted-data-free  record that the strict preflight was NOT RUN and that
+                        this tag is qualified only by the data-free release
+                        gate (fmt, clippy, synthetic workspace tests, package
+                        self-tests). Must be explicitly declared by the tag
+                        workflow and is written into the release manifest.
+
+    Any other value (including unset) is an error. This prevents both an
+    accidental release without the strict gate and an accidental hard failure
+    of the tag workflow whose inputs cannot exist on a hosted runner.
+    """
+    mode = os.environ.get("SLRUSTED_RELEASE_FIXTURE_PREFLIGHT", "")
+    if mode == "strict":
+        env = os.environ.copy()
+        env["SLRUSTED_STRICT_FIXTURES"] = "1"
+        subprocess.check_call(
+            ["cargo", "test", "--locked", "-p", "sl-proto", "--test",
+             "release_fixture_preflight", "--jobs", "2", "--",
+             "strict_release_workspace_fixtures", "--exact"],
+            cwd=ROOT, env=env,
+        )
+        return "strict-preflight-passed"
+    if mode == "hosted-data-free":
+        print(
+            "release fixture gate: hosted-data-free; strict preflight NOT RUN "
+            "(requires original data; Full Parity remains a separate local gate)"
+        )
+        return "hosted-data-free-strict-preflight-not-run"
+    raise SystemExit(
+        "SLRUSTED_RELEASE_FIXTURE_PREFLIGHT must be 'strict' or "
+        "'hosted-data-free' (got %r); refusing to package without declaring "
+        "how fixture verification is handled" % (mode,)
     )
 
 
@@ -245,7 +276,7 @@ def main() -> None:
     build = ["cargo", "build", "--locked", "--release", "-p", "slrusted", "--jobs", "2"]
     if not args.skip_build:
         subprocess.check_call(build, cwd=ROOT)
-    require_release_fixtures()
+    fixture_gate = require_release_fixtures()
     require_clean_source(head)
     metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
                               "--filter-platform", target))
@@ -284,6 +315,11 @@ def main() -> None:
             "source_date_utc": timestamp,
             "rust": run("rustc", "--version"),
             "build_method": "existing_binary_unverified" if args.skip_build else "cargo_build_locked",
+            "fixture_gate": {
+                "mode": os.environ.get("SLRUSTED_RELEASE_FIXTURE_PREFLIGHT", ""),
+                "result": fixture_gate,
+                "strict_release_workspace_fixtures": "PASS" if fixture_gate == "strict-preflight-passed" else "NOT RUN",
+            },
             "binary": {"name": binary.name, "size": binary.stat().st_size,
                        "sha256": sha256(stage / binary_name())},
         }

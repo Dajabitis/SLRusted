@@ -11,6 +11,13 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
+  # REV-0600: a hosted tag runner cannot supply the original PB2 data and host
+  # binaries required by strict_release_workspace_fixtures. Declare that
+  # explicitly: the package manifest records the strict preflight as NOT RUN and
+  # the tag is qualified only by the data-free release gate. Full Parity with
+  # the strict preflight remains a separate mandatory local gate (docs/OPERATIONS.md).
+  SLRUSTED_RELEASE_FIXTURE_PREFLIGHT: hosted-data-free
+  SLRUSTED_STRICT_FIXTURES: "0"
 
 jobs:
   native:
@@ -48,6 +55,8 @@ jobs:
       - name: Workspace tests with synthetic and public fixtures
         run: cargo test --locked --workspace --jobs 2
       - run: python -I tools/release/tests/test_package.py
+      - name: Fixture-gate accounting (no silent skips)
+        run: python -I -B tools/ci/fixture_gate_inventory.py --out target/ci/fixture-gates.json
       - name: Build, package and run the extracted binary
         env:
           PLATFORM: ${{ matrix.platform }}

@@ -31,12 +31,27 @@ class PackageTests(unittest.TestCase):
         for name in package.RELEASE_DOCS:
             self.assertTrue((package.DIST_FILES / name).is_file())
 
-    def test_release_preflight_forces_strict_mode_and_propagates_failure(self):
-        with mock.patch.object(package.subprocess, "check_call", side_effect=RuntimeError("failure")) as call:
+    def test_release_preflight_requires_explicit_mode(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SLRUSTED_RELEASE_FIXTURE_PREFLIGHT", None)
+            with self.assertRaises(SystemExit):
+                package.require_release_fixtures()
+
+    def test_release_preflight_strict_forces_strict_mode_and_propagates_failure(self):
+        with mock.patch.dict(os.environ, {"SLRUSTED_RELEASE_FIXTURE_PREFLIGHT": "strict"}), \
+                mock.patch.object(package.subprocess, "check_call", side_effect=RuntimeError("failure")) as call:
             with self.assertRaises(RuntimeError):
                 package.require_release_fixtures()
         self.assertEqual(call.call_args.kwargs["env"]["SLRUSTED_STRICT_FIXTURES"], "1")
         self.assertIn("release_fixture_preflight", call.call_args.args[0])
+
+    def test_release_preflight_hosted_mode_never_claims_strict_pass(self):
+        with mock.patch.dict(os.environ, {"SLRUSTED_RELEASE_FIXTURE_PREFLIGHT": "hosted-data-free"}), \
+                mock.patch.object(package.subprocess, "check_call") as call:
+            result = package.require_release_fixtures()
+        call.assert_not_called()
+        self.assertEqual(result, "hosted-data-free-strict-preflight-not-run")
+        self.assertIn("strict-preflight-not-run", result)
 
     def test_skip_build_does_not_skip_release_preflight(self):
         with (mock.patch.object(sys, "argv", ["package.py", "--skip-build"]),
