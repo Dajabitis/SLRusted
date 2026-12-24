@@ -47,6 +47,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from managed_sdk import ManagedSdkError, probe_version
 SDK_API_VERSION = 2
 SDK_CONTRACT_VERSION = "2.0.0"
 RUST_SDK_CRATES = ("sl-plugin-api", "slforge-modules", "sl-game/src/slforge_sdk")
@@ -425,9 +427,14 @@ def build_dotnet_tool(csproj: Path, out_dir: Path, dotnet: str) -> None:
         "-p:UseAppHost=false", "-o", str(out_dir),
     ]
     environment = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
-    # Use the pinned .NET 8 SDK in slforge/global.json for both managed tools.
     # ManifestTool references MSBuild assemblies from the selected SDK.
-    completed = subprocess.run(command, cwd=str(ROOT / "slforge"), env=environment,
+    workdir = ROOT / "slforge"
+    try:
+        version = probe_version(dotnet, workdir, environment)
+    except ManagedSdkError as error:
+        fail(str(error))
+    print(f"Managed tool SDK: {version}")
+    completed = subprocess.run(command, cwd=workdir, env=environment,
                                text=True, capture_output=True)
     sys.stdout.write(completed.stdout)
     sys.stderr.write(completed.stderr)

@@ -66,7 +66,7 @@ class ManagedSdkResolutionTests(unittest.TestCase):
         with patch.object(slforge_build, "run", return_value="8.0.428\n") as run:
             self.assertEqual(slforge_build.managed_sdk_version({}, 8), "8.0.428")
             run.assert_called_once_with(["dotnet", "--version"], env={}, capture=True)
-        for invalid in ("10.0.405", "8.0.428-preview", "8.1.1", "", "warning\n8.0.428"):
+        for invalid in ("10.0.405", "8.0.419", "8.0.429", "8.0.428-preview", "8.1.1", "", "warning\n8.0.428"):
             with self.subTest(invalid=invalid), patch.object(slforge_build, "run", return_value=invalid):
                 with self.assertRaises(slforge_build.BuildError):
                     slforge_build.managed_sdk_version({}, 8)

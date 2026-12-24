@@ -40,6 +40,8 @@ from typing import NoReturn
 
 REPO = Path(__file__).resolve().parents[2]
 DOTNET_WORKDIR = REPO / "slforge"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from managed_sdk import ManagedSdkError, validate_version
 # Share the native component runtimeconfig contract with release verification.
 sys.path.insert(0, str(REPO / "tools" / "release"))
 from package import read_component_runtime
@@ -116,8 +118,12 @@ def run(args: list[str], *, env: dict[str, str], capture: bool = False,
 
 def managed_sdk_version(env: dict[str, str], major: int) -> str:
     version = run(["dotnet", "--version"], env=env, capture=True).strip()
-    if not re.fullmatch(rf"{major}\.0\.\d+", version):
-        fail(f"unexpected SDK version from {DOTNET_WORKDIR}: {version!r}")
+    try:
+        validate_version(DOTNET_WORKDIR, version)
+    except ManagedSdkError as error:
+        fail(str(error))
+    if not version.startswith(f"{major}."):
+        fail(f"SDK {version} does not match target framework major {major}")
     say(f"managed compiler SDK: {version}")
     return version
 
@@ -127,9 +133,14 @@ def build_env() -> dict[str, str]:
     env.setdefault("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
     env.setdefault("DOTNET_NOLOGO", "1")
     path = env.get("PATH", "")
-    for candidate in (Path.home() / ".cargo" / "bin", Path.home() / ".dotnet"):
-        if candidate.is_dir():
-            path = str(candidate) + os.pathsep + path
+    cargo_bin = Path.home() / ".cargo" / "bin"
+    if cargo_bin.is_dir():
+        path = str(cargo_bin) + os.pathsep + path
+    # Respect the caller-selected dotnet on PATH. Only use the conventional
+    # per-user SDK directory if there is no CLI on PATH at all.
+    user_dotnet = Path.home() / ".dotnet"
+    if shutil.which("dotnet", path=path) is None and user_dotnet.is_dir():
+        path = str(user_dotnet) + os.pathsep + path
     env["PATH"] = path
     return env
 

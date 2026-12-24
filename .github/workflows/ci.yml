@@ -77,27 +77,36 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          global-json-file: slforge/global.json
+
+      - name: Verify the exact managed SDK selection
+        working-directory: slforge
+        run: python -I -B ../tools/build/managed_sdk.py
 
       - name: SLForge managed SDK tests
         id: slforge_sdk
-        run: dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests
+        working-directory: slforge
+        run: dotnet run -c Release --project tests/SLForge.SDK.Tests
 
       - name: SLForge NextGen managed tests
         id: slforge_nextgen
-        run: dotnet run -c Release --project slforge/nextgen/SLForge.NextGen.Tests/SLForge.NextGen.Tests.csproj
+        working-directory: slforge
+        run: dotnet run -c Release --project nextgen/SLForge.NextGen.Tests/SLForge.NextGen.Tests.csproj
 
       - name: SLForge Greenfield Host.Game contracts
         id: slforge_greenfield_game
-        run: dotnet run -c Release --project slforge/greenfield/tests/Host.GameContracts/Host.GameContracts.csproj
+        working-directory: slforge
+        run: dotnet run -c Release --project greenfield/tests/Host.GameContracts/Host.GameContracts.csproj
 
       - name: SLForge Greenfield Host.Loader contracts
         id: slforge_greenfield_loader
-        run: dotnet run -c Release --project slforge/greenfield/tests/Host.LoaderContracts/Host.LoaderContracts.csproj
+        working-directory: slforge
+        run: dotnet run -c Release --project greenfield/tests/Host.LoaderContracts/Host.LoaderContracts.csproj
 
       - name: SLForge analyzer tests
         id: slforge_analyzers
-        run: dotnet test slforge/analyzers/SLForge.Analyzers.Tests/SLForge.Analyzers.Tests.csproj -c Release --nologo
+        working-directory: slforge
+        run: dotnet test analyzers/SLForge.Analyzers.Tests/SLForge.Analyzers.Tests.csproj -c Release --nologo
 
       - name: SLForge analyzer contract checks
         id: slforge_analyzer_contract
@@ -107,11 +116,12 @@ jobs:
         id: slforge_cli
         run: python -I -m unittest discover -s tools/slforge-cli/tests -v
       - name: Build benchmark projects
+        working-directory: slforge
         run: |
-          dotnet build -c Release --nologo benchmarks/event/SLForge.Benchmarks.Event/SLForge.Benchmarks.Event.csproj
-          dotnet build -c Release --nologo benchmarks/interop/SLForge.Benchmarks.Interop/SLForge.Benchmarks.Interop.csproj
-          dotnet build -c Release --nologo benchmarks/scheduler/SLForge.Benchmarks.Scheduler/SLForge.Benchmarks.Scheduler.csproj
-          dotnet build -c Release --nologo benchmarks/lifecycle/SLForge.Benchmarks.Lifecycle/SLForge.Benchmarks.Lifecycle.csproj
+          dotnet build -c Release --nologo ../benchmarks/event/SLForge.Benchmarks.Event/SLForge.Benchmarks.Event.csproj
+          dotnet build -c Release --nologo ../benchmarks/interop/SLForge.Benchmarks.Interop/SLForge.Benchmarks.Interop.csproj
+          dotnet build -c Release --nologo ../benchmarks/scheduler/SLForge.Benchmarks.Scheduler/SLForge.Benchmarks.Scheduler.csproj
+          dotnet build -c Release --nologo ../benchmarks/lifecycle/SLForge.Benchmarks.Lifecycle/SLForge.Benchmarks.Lifecycle.csproj
 
       - name: Build release
         id: build

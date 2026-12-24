@@ -29,12 +29,24 @@ class ManagedToolSdkTests(unittest.TestCase):
             ) as run:
                 project = root / relative
                 output = root / "unused-test-output"
-                run.return_value = subprocess.CompletedProcess([], 0, "", "")
+                run.side_effect = [subprocess.CompletedProcess([], 0, "8.0.428\n", ""),
+                                   subprocess.CompletedProcess([], 0, "", "")]
                 package_slforge.build_dotnet_tool(project, output, "dotnet")
+                self.assertEqual(run.call_args_list[0].args[0], ["dotnet", "--version"])
+                self.assertEqual(run.call_args_list[0].kwargs["cwd"], pinned)
                 command = run.call_args.args[0]
-                self.assertEqual(run.call_args.kwargs["cwd"], str(pinned))
+                self.assertEqual(run.call_args.kwargs["cwd"], pinned)
                 self.assertEqual(command[:3], ["dotnet", "publish", str(project)])
                 self.assertEqual(command[-2:], ["-o", str(output)])
+
+
+    def test_wrong_sdk_patch_rejected_before_tool_publish(self) -> None:
+        with patch.object(package_slforge.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "8.0.419\n", "")
+            with self.assertRaises(SystemExit):
+                package_slforge.build_dotnet_tool(package_slforge.ROOT / "tool.csproj",
+                                                 package_slforge.ROOT / "unused", "dotnet")
+            self.assertEqual(run.call_count, 1)
 
 
 class CanonicalSourceTests(unittest.TestCase):

@@ -27,6 +27,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from managed_sdk import ManagedSdkError, probe_version, validate_version
 DIST = ROOT / "dist"
 BUILD = ROOT / "artifacts" / "build"
 VERSION_FILE = ROOT / "VERSION"
@@ -91,7 +93,11 @@ def preflight(version: str) -> None:
     print(f"  revision: {output(['git', 'rev-parse', 'HEAD'])}")
     print(f"  platform: {current_rid()}")
     print(f"  python:   {PYTHON}")
-    print(f"  dotnet:   {output(['dotnet', '--version'])}")
+    try:
+        sdk = probe_version("dotnet", ROOT / "slforge")
+    except ManagedSdkError as error:
+        raise SystemExit(str(error)) from error
+    print(f"  dotnet:   {sdk} (pinned managed SDK)")
     print(f"  rustc:    {output(['rustc', '--version'])}")
 
 
@@ -106,6 +112,10 @@ def build_slforge(rid: str) -> Path:
         raise SystemExit("SLForge payload was not built from the current revision")
     if not isinstance(metadata.get("abi"), dict):
         raise SystemExit("SLForge payload lacks ABI metadata")
+    try:
+        validate_version(ROOT / "slforge", str(metadata.get("dotnet_sdk", "")))
+    except ManagedSdkError as error:
+        raise SystemExit(str(error)) from error
     print(f"SLForge payload ready: {payload}")
     return payload
 

@@ -46,6 +46,9 @@ from typing import Callable
 # Python -I intentionally excludes the script directory; this is our own E2E helper.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import private_e2e_runtime
+from managed_sdk import ManagedSdkError, probe_version
+
+BUILD_SDK_PIN = Path(__file__).resolve().parents[2] / "slforge" / "global.json"
 
 HELLO_COMMAND = "slforge-sdk-hello"
 
@@ -68,6 +71,17 @@ def run(command: list[str], cwd: Path | None = None, log_path: Path | None = Non
             encoding="utf-8",
         )
     return completed
+
+
+def pin_test_plugin_sdk(plugin: Path, dotnet: str, env: dict[str, str]) -> str:
+    # Only the temporary E2E scaffold receives the repository build pin.
+    # Shipped templates, CLI and user plugin projects remain independent.
+    try:
+        with (plugin / "global.json").open("xb") as pin:
+            pin.write(BUILD_SDK_PIN.read_bytes())
+        return probe_version(dotnet, plugin, env)
+    except (OSError, ManagedSdkError) as error:
+        fail(f"E2E plugin SDK pin: {error}")
 
 
 def extract(archive: Path, destination: Path) -> Path:
@@ -524,11 +538,13 @@ def main(argv: list[str] | None = None) -> int:
     if not data_dir.is_dir():
         fail(f"world data directory not found; pass --data-dir: {data_dir}")
 
-    dotnet = args.dotnet or shutil.which("dotnet")
+    dotnet = shutil.which(args.dotnet or "dotnet")
     if not dotnet:
         fail("dotnet was not found on PATH; pass --dotnet")
     environment = dict(os.environ)
-    environment["DOTNET_ROOT"] = environment.get("DOTNET_ROOT") or str(Path(dotnet).resolve().parent)
+    dotnet_dir = str(Path(dotnet).resolve().parent)
+    environment["DOTNET_ROOT"] = environment.get("DOTNET_ROOT") or dotnet_dir
+    environment["PATH"] = dotnet_dir + os.pathsep + environment.get("PATH", "")
     environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
     environment["DOTNET_NOLOGO"] = "1"
 
@@ -549,6 +565,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     if new.returncode != 0:
         fail(f"slforge new failed; see {out / 'new.log'}")
+    sdk_compiler_version = pin_test_plugin_sdk(plugin, dotnet, environment)
+    (out / "plugin-sdk-version.txt").write_text(sdk_compiler_version + "\n", encoding="utf-8")
     manifest = json.loads((plugin / "plugin.json").read_text(encoding="utf-8"))
     entry_assembly = manifest["entryAssembly"]
 
@@ -605,6 +623,7 @@ def main(argv: list[str] | None = None) -> int:
             results = {
                 "startup_state": startup_state, "startup_error": startup_error,
                 "package_validated": True, "plugin_installed_from_archive": True,
+                "sdk_compiler_version": sdk_compiler_version,
                 "plugin_archive": str(plugin_archive), "plugin_archive_sha256": plugin_archive_sha,
                 "started": started, "listed": False, "info": False, "hello_reply": False,
                 "unloaded": False, "empty_roster": False,

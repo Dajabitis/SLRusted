@@ -20,6 +20,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e_plugin  # noqa: E402
 
 
+class TestPluginSdkPin(unittest.TestCase):
+    def test_temporary_scaffold_receives_exact_pin_and_probes_its_own_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin = Path(tmp) / "plugin"
+            plugin.mkdir()
+            env = {"PATH": "selected-dotnet"}
+            with patch.object(e2e_plugin, "probe_version", return_value="8.0.428") as probe:
+                self.assertEqual(e2e_plugin.pin_test_plugin_sdk(plugin, "dotnet", env), "8.0.428")
+                probe.assert_called_once_with("dotnet", plugin, env)
+            self.assertEqual((plugin / "global.json").read_bytes(), e2e_plugin.BUILD_SDK_PIN.read_bytes())
+
+    def test_existing_temporary_pin_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin = Path(tmp)
+            pin = plugin / "global.json"
+            pin.write_bytes(b"existing pin")
+            with patch.object(e2e_plugin, "probe_version") as probe:
+                with self.assertRaises(SystemExit):
+                    e2e_plugin.pin_test_plugin_sdk(plugin, "dotnet", {})
+                probe.assert_not_called()
+            self.assertEqual(pin.read_bytes(), b"existing pin")
+
+
 class PluginRootTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
