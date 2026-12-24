@@ -95,6 +95,17 @@ fn identity(f: &Harness, conn: ConnectionId) -> String {
 #[test]
 #[ignore = "one process for exact pinned Named witness and stock PB1 game data"]
 fn installed_named_tesla_is_windup_not_damage() {
+    installed_tesla_is_windup_not_damage("sharedassets2.assets:405182");
+}
+
+#[test]
+#[ignore = "one process for exact pinned Greenfield witness and PB2 diagnostic fixture"]
+fn installed_pb2_tesla_is_windup_not_damage() {
+    // PB2 build 27538155, non-seasonal HCZ_Tesla_Rework, verified from the original asset.
+    installed_tesla_is_windup_not_damage("sharedassets2.assets:415739");
+}
+
+fn installed_tesla_is_windup_not_damage(source_key: &str) {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_TESLA_NAMED_CASE").expect("explicit Named arm");
     let deliver = super::session_observations_boot::case_delivers(&case);
@@ -139,7 +150,7 @@ fn installed_named_tesla_is_windup_not_damage() {
     .unwrap();
     let template = assets
         .nested_by_source
-        .get("sharedassets2.assets:405182")
+        .get(source_key)
         .expect("authored non-seasonal HCZ Tesla gate");
     assert_eq!(
         (template.asset_id, template.object.as_str()),
