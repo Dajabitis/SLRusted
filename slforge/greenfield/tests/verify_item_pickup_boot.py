@@ -49,11 +49,16 @@ def run(args, image, name, host, subscribed, host_sha256, environment):
             cwd=run_dir, env=env, stdout=out, stderr=err, timeout=60, check=False,
         ).returncode
     output = (run_dir / "stdout.txt").read_text(encoding="utf-8", errors="replace")
+    return score_output(output, code, name, subscribed, host_sha256, run_dir)
+
+
+def score_output(output, code, name, subscribed, host_sha256, run_dir):
     matches = re.findall(r"SLFORGE_ITEM_PICKUP_BOOT=(\{[^\r\n]+\})", output)
     if code or len(matches) != 1 or "test result: ok. 1 passed;" not in output:
         raise ValueError(f"{run_dir}: exit={code}, exact-run receipt missing; see stdout.txt and stderr.txt")
     receipt = json.loads(matches[0])
-    if (receipt["case"] != name or receipt["managed_route_at_start"] != subscribed
+    if (receipt["case"] != name or receipt["managed_route_at_start"] is not subscribed
+            or type(receipt["managed_calls"]) is not int
             or receipt["managed_calls"] != int(subscribed)):
         raise ValueError(f"{run_dir}: wrong owner/route or managed delivery count")
     for phase in ["before_stop", "after_stop"]:
@@ -68,8 +73,14 @@ def run(args, image, name, host, subscribed, host_sha256, environment):
         for _, _, _, payload in rows[1:2]:
             if decode_fields(payload) != receipt["native_before_stop"]:
                 raise ValueError(f"{run_dir}: managed pickup differs from independently checked native fields")
-    elif rows or "ItemPickedUp native-only" not in output:
-        raise ValueError(f"{run_dir}: the empty owner did not prove the route was absent")
+    else:
+        # Greenfield's startup label changed at eb67d5f3. Its sealed-empty
+        # roster is an independent check, while the native selector verifies
+        # has_handlers before its own subscription, zero costs, and shutdown.
+        if (rows or output.count("SLForge: started: 0 active, 0 refused.") != 1
+                or len(re.findall(r"(?m)^SLForge: greenfield startup complete; managed routes: [0-9]+ registered, empty roster sealed\r?$", output)) != 1
+                or output.count("SLForge: greenfield shutdown acknowledged") != 1):
+            raise ValueError(f"{run_dir}: the empty owner did not prove the route was absent")
     receipt["managed_order"] = [row[2] for row in rows]
     receipt["host_sha256"] = host_sha256
     return receipt
