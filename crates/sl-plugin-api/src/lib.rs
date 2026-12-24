@@ -1982,7 +1982,7 @@ mod tests {
             ));
         })
         .unwrap();
-        let mut pre = BeforeDamage::new(1, Some(2), 10.0);
+        let pre = BeforeDamage::new(1, Some(2), 10.0);
         assert_eq!(pre.damage_id(), 0, "direct construction has no issued id");
         let pre = pre.with_damage_id(41);
         assert_eq!(pre.damage_id(), 41);

@@ -822,7 +822,7 @@ def render_rust_generated(contract: dict) -> str:
         "pub fn resolve(public_name_or_alias: &str) -> Option<&'static EventDescriptor> {\n"
         "    EVENTS.iter().find(|event| {\n"
         "        event.public_name == public_name_or_alias\n"
-        "            || event.aliases.iter().any(|alias| *alias == public_name_or_alias)\n"
+        "            || event.aliases.contains(&public_name_or_alias)\n"
         "    })\n"
         "}\n"
         "\n"

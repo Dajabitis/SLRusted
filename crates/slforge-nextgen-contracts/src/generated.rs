@@ -9510,11 +9510,7 @@ pub fn events() -> &'static [EventDescriptor] {
 /// Resolve by canonical public name or any compatibility alias (exact, case-sensitive).
 pub fn resolve(public_name_or_alias: &str) -> Option<&'static EventDescriptor> {
     EVENTS.iter().find(|event| {
-        event.public_name == public_name_or_alias
-            || event
-                .aliases
-                .iter()
-                .any(|alias| *alias == public_name_or_alias)
+        event.public_name == public_name_or_alias || event.aliases.contains(&public_name_or_alias)
     })
 }
 
