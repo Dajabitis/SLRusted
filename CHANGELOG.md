@@ -6,7 +6,7 @@
 
 ## Supported game version · unpublished, 2026-12-24
 
-- The server says at start which version of SCP:SL it supports.
+- The server says at start which version of SCP:SL it supports. The version is the full one of the current game, 15.0.0-public-beta-2-78f82a89, also in `buildinfo` and the server logs.
 
 ## Plugins from ZIP archives · unpublished, 2026-12-24
 

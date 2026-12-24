@@ -5,7 +5,7 @@
 //! is client-side), and the other client-only debug commands.
 
 use sl_admin::PermissionsHandler;
-use sl_admin::config_file::GAME_VERSION;
+use sl_admin::config_file::{GAME_BUILD_TIMESTAMP, GAME_VERSION};
 use sl_admin::logs::{LogType, Module};
 use sl_admin::permissions::{PERMISSION_CODES, perm, permission_type, permission_type_color};
 
@@ -1005,7 +1005,7 @@ fn noop(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
     (true, String::new())
 }
 
-/// `BuildInfoCommand`: separate the process from the PB1 Dedicated reference.
+/// `BuildInfoCommand`: separate the process from the Dedicated reference.
 fn build_info(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
     (
         true,
@@ -1033,16 +1033,16 @@ fn build_info_text(data_version: Option<&str>, active_holiday: i32) -> String {
         "Build info:\n\
          Game version: {GAME_VERSION}\n\
          Loaded data version: {loaded}\n\
-         Preauth version: {GAME_VERSION}\n\
+         Preauth version: 15.0.0\n\
          SLRusted version: {}\n\
          Holiday type: {holiday}\n\
          Headless: True\n\
          Modded: True\n\
          Build GUID: (none, SLRusted)\n\
          Unity version: Not applicable (Rust server)\n\n\
-         Dedicated reference version: 15.0.0-public-beta-1-0b66881b\n\
+         Dedicated reference version: {GAME_VERSION}\n\
          Reference build type: PublicBeta\n\
-         Reference build timestamp: 2026-12-13 23:31:04Z\n\
+         Reference build timestamp: {GAME_BUILD_TIMESTAMP}\n\
          Reference public beta: True",
         env!("CARGO_PKG_VERSION")
     )
@@ -2002,17 +2002,18 @@ mod tests {
     }
 
     #[test]
-    fn pb1_build_info_distinguishes_runtime_from_dedicated_reference() {
+    fn build_info_distinguishes_runtime_from_dedicated_reference() {
         let output = build_info_text(Some("15.0.0"), crate::seasonal::holiday::CHRISTMAS);
         for expected in [
-            "Game version: 15.0.0",
+            "Game version: 15.0.0-public-beta-2-78f82a89",
+            "Preauth version: 15.0.0",
             "Loaded data version: 15.0.0",
             "Holiday type: Christmas",
             "Build GUID: (none, SLRusted)",
             "Unity version: Not applicable (Rust server)",
-            "Dedicated reference version: 15.0.0-public-beta-1-0b66881b",
+            "Dedicated reference version: 15.0.0-public-beta-2-78f82a89",
             "Reference build type: PublicBeta",
-            "Reference build timestamp: 2026-12-13 23:31:04Z",
+            "Reference build timestamp: 2026-12-19 22:11:24Z",
             "Reference public beta: True",
         ] {
             assert!(output.lines().any(|line| line == expected), "{expected}");

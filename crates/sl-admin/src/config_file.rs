@@ -25,7 +25,10 @@ use crate::time;
 
 /// `GameCore.Version.VersionString` of the game this server ports (written by the config
 /// validator into the files it amends).
-pub const GAME_VERSION: &str = "15.0.0";
+pub const GAME_VERSION: &str = "15.0.0-public-beta-2-78f82a89";
+
+/// `BuildData.BuildTimestamp` of that game.
+pub const GAME_BUILD_TIMESTAMP: &str = "2026-12-19 22:11:24Z";
 
 /// `YamlConfig._rolevars`: per-group keys the validator adds as `default` when missing.
 pub const ROLE_VARS: [&str; 6] = [

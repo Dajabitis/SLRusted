@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, FixedOffset, Local, Utc};
 
-use crate::config_file::GAME_VERSION;
+use crate::config_file::{GAME_BUILD_TIMESTAMP, GAME_VERSION};
 use crate::fileio::{self, NEWLINE};
 use crate::time;
 
@@ -151,12 +151,12 @@ pub struct LogStartInfo {
 }
 
 impl Default for LogStartInfo {
-    /// The values of the official 14.2.9 dedicated server (`VersionType.Release`, headless).
+    /// The values of the official dedicated server (`VersionType.PublicBeta`, headless).
     fn default() -> Self {
         Self {
             version: GAME_VERSION.to_owned(),
-            build_type: "Release".to_owned(),
-            build_timestamp: "2026-11-04 22:12:14Z".to_owned(),
+            build_type: "PublicBeta".to_owned(),
+            build_timestamp: GAME_BUILD_TIMESTAMP.to_owned(),
             headless: true,
         }
     }
@@ -387,7 +387,7 @@ mod tests {
         let written = logs.flush().unwrap();
         assert_eq!(written.len(), 6);
         assert!(written[0].ends_with("| Game logic     | Started logging."));
-        assert!(written[1].ends_with("Game version: 15.0.0."));
+        assert!(written[1].ends_with(&format!("Game version: {GAME_VERSION}.")));
         assert!(written[4].ends_with("Headless: True."));
         assert!(written[5].ends_with("| Door           | opened"));
         let first = logs_dir.join("Round 2026-11-14 12.00.01.txt");
