@@ -68,6 +68,7 @@ worktree и не требует ручного переноса артефакт
 ./build.ps1 -StrictFixtures      # строгий fixture-gate для упаковки (нужны PB2 data)
 ./build.ps1 -Smoke -Data <dir>   # smoke-запуск сервера из свежего архива на данных
 ./build.ps1 -E2E                 # plugin create/build/install/run через SDK kit
+./build.ps1 -E2E -E2EData <dir>  # то же с явным каталогом world data
 ./build.ps1 -SkipSdk             # только серверный комплект
 ./build.ps1 -SkipServer          # только SDK и Developer Tools
 

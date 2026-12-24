@@ -56,6 +56,21 @@ def output(command: list[str]) -> str:
     return subprocess.check_output(command, cwd=ROOT, text=True).strip()
 
 
+def e2e_data(args: argparse.Namespace) -> Path:
+    source = args.e2e_data or args.smoke_data
+    if source is None:
+        value = os.environ.get("SLRUSTED_TEST_DATA") or os.environ.get(
+            "SLRUSTED_PB2_SESSION_DATA_ROOT")
+        if not value:
+            raise SystemExit("--e2e needs world data: pass --e2e-data, --smoke-data, "
+                             "or set SLRUSTED_TEST_DATA")
+        source = Path(value)
+    source = source.resolve(strict=True)
+    if not source.is_dir():
+        raise SystemExit(f"world data root is not a directory: {source}")
+    return source
+
+
 def preflight(version: str) -> None:
     if not VERSION_FILE.is_file():
         raise SystemExit("VERSION is missing")
@@ -117,7 +132,13 @@ def package_server(rid: str, payload: Path, env: dict[str, str], offline: bool) 
     run(command, env=env)
 
 
-def unpack_server(rid: str, version: str) -> Path:
+def unpack_server(rid: str, version: str, data: Path) -> Path:
+    """Unpack the fresh server kit and turn it into a clean E2E install.
+
+    The kit ships slrusted.example.toml (no slrusted.toml, no AppData and no
+    world data), so the E2E install copies the example to slrusted.toml, points
+    its world data at the caller's data root and creates the empty AppData.
+    """
     windows = platform.system() == "Windows"
     os_name = "windows" if windows else "linux"
     archive = DIST / (f"SLRusted-v{version}-{os_name}-x86_64"
@@ -137,7 +158,14 @@ def unpack_server(rid: str, version: str) -> Path:
     roots = [entry for entry in install.iterdir() if entry.is_dir()]
     if len(roots) != 1:
         raise SystemExit("server kit does not contain exactly one root directory")
-    return roots[0]
+    root = roots[0]
+    example = (root / "slrusted.example.toml").read_text(encoding="utf-8")
+    config = example.replace('data = "data"', f'data = "{data.as_posix()}"')
+    if config == example:
+        raise SystemExit("example configuration has no world data line to redirect")
+    (root / "slrusted.toml").write_text(config, encoding="utf-8", newline="\n")
+    (root / "AppData").mkdir()
+    return root
 
 
 def package_sdk(rid: str, payload: Path, env: dict[str, str], e2e: bool,
@@ -177,6 +205,8 @@ def main() -> None:
     parser.add_argument("--skip-verify", action="store_true")
     parser.add_argument("--e2e", action="store_true",
                         help="run plugin create/build/install/run against the packaged SDK")
+    parser.add_argument("--e2e-data", type=Path,
+                        help="world data root for the plugin E2E (falls back to --smoke-data or SLRUSTED_TEST_DATA)")
     parser.add_argument("--no-offline", action="store_true",
                         help="allow Cargo to access the network (not reproducible)")
     args = parser.parse_args()
@@ -207,7 +237,8 @@ def main() -> None:
         if args.e2e:
             if args.skip_server:
                 raise SystemExit("--e2e requires the server kit; do not pass --skip-server")
-            install = unpack_server(rid, version)
+            data = e2e_data(args)
+            install = unpack_server(rid, version, data)
             print(f"server kit unpacked for plugin E2E: {install}")
         package_sdk(rid, payload, env, e2e=args.e2e, install=install)
 

@@ -21,7 +21,8 @@ param(
     [switch]$SkipSdk,
     [switch]$SkipServer,
     [switch]$SkipVerify,
-    [switch]$E2E
+    [switch]$E2E,
+    [string]$E2EData = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,7 +46,10 @@ if ($Smoke) { $pipelineArgs += "--smoke-data"; $pipelineArgs += $(if ($Data) { $
 if ($SkipSdk) { $pipelineArgs += "--skip-sdk" }
 if ($SkipServer) { $pipelineArgs += "--skip-server" }
 if ($SkipVerify) { $pipelineArgs += "--skip-verify" }
-if ($E2E) { $pipelineArgs += "--e2e" }
+if ($E2E) {
+    $pipelineArgs += "--e2e"
+    if ($E2EData) { $pipelineArgs += "--e2e-data"; $pipelineArgs += $E2EData }
+}
 
 & $python -I $pipeline @pipelineArgs
 exit $LASTEXITCODE

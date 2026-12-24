@@ -4,7 +4,8 @@
 # pushed, published or uploaded. The worktree must be clean.
 #
 # Usage: ./build.sh [--tests] [--strict-fixtures] [--smoke --data DIR]
-#                   [--skip-sdk] [--skip-server] [--skip-verify] [--e2e]
+#                   [--skip-sdk] [--skip-server] [--skip-verify]
+#                   [--e2e [--e2e-data DIR]]
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,6 +37,12 @@ while [ "$#" -gt 0 ]; do
         --skip-server) pipeline_args+=(--skip-server); shift ;;
         --skip-verify) pipeline_args+=(--skip-verify); shift ;;
         --e2e) pipeline_args+=(--e2e); shift ;;
+        --e2e-data)
+            if [ "$#" -lt 2 ]; then
+                echo "--e2e-data requires DIR" >&2
+                exit 2
+            fi
+            pipeline_args+=(--e2e-data "$2"); shift 2 ;;
         --help|-h)
             sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
             exit 0 ;;
