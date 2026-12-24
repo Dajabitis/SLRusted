@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""End-to-end plugin test for the packaged SLForge SDK and Developer Tools kits.
+
+Steps (no server build, no repo SDK):
+  1. Extract both kits to a temporary directory.
+  2. Use the DevTools CLI and the exported SLForge.SDK.dll to scaffold a plugin.
+  3. Build the plugin with the DevTools CLI.
+  4. Install the built plugin into a *copy* of a clean server install.
+  5. Start the server loopback-only, wait for the SLForge startup line, issue
+     `slforge list`, `slforge info <id>` and the template's public `hello`
+     command on stdin, then `quit`.
+  6. Assert the plugin loaded, is listed, answers, and the server shuts down.
+
+The clean server install layout:
+    <dir>/slrusted[.exe]
+    <dir>/slrusted.toml      (slforge.enabled = true, hybrid mode, host + nethost)
+    <dir>/AppData/           (empty SLForge plugin roots)
+    <dir>/data/              (optional world data; otherwise pass --data-dir)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+
+def fail(message: str) -> None:
+    raise SystemExit(f"FAIL: {message}")
+
+
+def run(command: list[str], cwd: Path | None = None, log_path: Path | None = None,
+        timeout: int | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    completed = subprocess.run(
+        command, cwd=str(cwd) if cwd else None, env=env, text=True,
+        capture_output=True, timeout=timeout,
+    )
+    if log_path is not None:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text(
+            f"$ {' '.join(command)}\n--- exit {completed.returncode} ---\n"
+            f"--- stdout ---\n{completed.stdout}\n--- stderr ---\n{completed.stderr}\n",
+            encoding="utf-8",
+        )
+    return completed
+
+
+def extract(archive: Path, destination: Path) -> Path:
+    with zipfile.ZipFile(archive) as bundle:
+        bundle.extractall(destination)
+    roots = [item for item in destination.iterdir() if item.is_dir()]
+    if len(roots) != 1:
+        fail(f"expected one top-level directory in {archive}, found {[item.name for item in roots]}")
+    return roots[0]
+
+
+def find_file(root: Path, name: str) -> Path:
+    matches = sorted(root.rglob(name))
+    if not matches:
+        fail(f"{name} was not found under {root}")
+    return matches[0]
+
+
+def server_binary(install: Path) -> Path:
+    for name in ("slrusted.exe", "slrusted"):
+        candidate = install / name
+        if candidate.is_file():
+            return candidate
+    fail(f"no slrusted binary in {install}")
+
+
+def wait_for_text(path: Path, needle: str, timeout: float, process: subprocess.Popen[bytes]) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.is_file():
+            try:
+                if needle in path.read_text(encoding="utf-8", errors="replace"):
+                    return True
+            except OSError:
+                pass
+        if process.poll() is not None:
+            return False
+        time.sleep(1.0)
+    return False
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run the packaged SDK/DevTools plugin E2E.")
+    parser.add_argument("--sdk-archive", type=Path, required=True)
+    parser.add_argument("--devtools-archive", type=Path, required=True)
+    parser.add_argument("--rid", choices=("win-x64", "linux-x64"), required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--server-install", type=Path, required=True)
+    parser.add_argument("--data-dir", type=Path, help="World data used for --data (default: <install>/data).")
+    parser.add_argument("--port", type=int, default=7777)
+    parser.add_argument("--plugin-id", default="e2e.hello")
+    parser.add_argument("--template", default="hello-world")
+    parser.add_argument("--dotnet", help="dotnet executable (default: discover on PATH).")
+    parser.add_argument("--startup-timeout", type=float, default=240.0)
+    parser.add_argument("--http-timeout", type=float, default=30.0)
+    args = parser.parse_args(argv)
+
+    if sys.platform.startswith("win") and args.rid != "win-x64":
+        fail(f"--rid {args.rid} cannot be executed on {sys.platform}")
+    if sys.platform.startswith("linux") and args.rid != "linux-x64":
+        fail(f"--rid {args.rid} cannot be executed on {sys.platform}")
+
+    out = args.out.resolve()
+    if out.exists():
+        fail(f"output directory already exists: {out}")
+    out.mkdir(parents=True)
+    install = args.server_install.resolve()
+    if not install.is_dir():
+        fail(f"--server-install is not a directory: {install}")
+    server = server_binary(install)
+    config = install / "slrusted.toml"
+    if not config.is_file():
+        fail(f"missing slrusted.toml in server install: {install}")
+    if not (install / "AppData").is_dir():
+        fail(f"missing AppData directory in server install: {install}")
+    slforge_config = install / "AppData" / "SLForge" / "slforge.toml"
+    if slforge_config.is_file():
+        config_text = slforge_config.read_text(encoding="utf-8")
+        if "enabled = true" not in config_text:
+            fail(f"{slforge_config} does not enable SLForge")
+        if not (install / "AppData" / "SLForge" / "runtime").is_dir():
+            fail("server install has no AppData/SLForge/runtime host payload")
+    else:
+        legacy = config.read_text(encoding="utf-8")
+        if "[slforge]" not in legacy or "enabled = true" not in legacy:
+            fail("server install neither has AppData/SLForge/slforge.toml nor an enabled [slforge] in slrusted.toml")
+    if args.data_dir:
+        data_dir = args.data_dir.resolve()
+    elif (install / "data").is_dir():
+        data_dir = install / "data"
+    else:
+        match = re.search(r'^data\s*=\s*"([^"]+)"', config.read_text(encoding="utf-8"), re.MULTILINE)
+        if not match:
+            fail("world data directory not found; pass --data-dir")
+        data_dir = Path(match.group(1))
+    if not data_dir.is_dir():
+        fail(f"world data directory not found; pass --data-dir: {data_dir}")
+
+    dotnet = args.dotnet or shutil.which("dotnet")
+    if not dotnet:
+        fail("dotnet was not found on PATH; pass --dotnet")
+    environment = dict(os.environ)
+    environment["DOTNET_ROOT"] = environment.get("DOTNET_ROOT") or str(Path(dotnet).resolve().parent)
+    environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
+    environment["DOTNET_NOLOGO"] = "1"
+
+    sdk_root = extract(args.sdk_archive.resolve(), out / "kit-sdk")
+    tools_root = extract(args.devtools_archive.resolve(), out / "kit-devtools")
+    sdk_dll = sdk_root / "csharp" / "SLForge.SDK.dll"
+    if not sdk_dll.is_file():
+        fail(f"exported SDK assembly not found: {sdk_dll}")
+    cli = tools_root / "tools" / "slforge-cli" / "slforge.py"
+    if not cli.is_file():
+        fail(f"CLI not found in DevTools kit: {cli}")
+
+    plugin = out / "plugin"
+    new = run(
+        [sys.executable, "-I", str(cli), "new", args.plugin_id, "--template", args.template,
+         "--sdk", str(sdk_dll), "--out", str(plugin), "--templates-root", str(tools_root / "templates" / "plugins")],
+        cwd=out, env=environment, log_path=out / "new.log", timeout=120,
+    )
+    if new.returncode != 0:
+        fail(f"slforge new failed; see {out / 'new.log'}")
+    manifest = json.loads((plugin / "plugin.json").read_text(encoding="utf-8"))
+    entry_assembly = manifest["entryAssembly"]
+
+    build = run(
+        [sys.executable, "-I", str(cli), "build", "--project", str(plugin), "--configuration", "Release"],
+        cwd=out, env=environment, log_path=out / "build.log", timeout=600,
+    )
+    if build.returncode != 0:
+        fail(f"slforge build failed; see {out / 'build.log'}")
+    built = find_file(plugin, entry_assembly)
+
+    # Clean-copy the server install, verify the plugin roots are empty, then install.
+    server_copy = out / "server-install"
+    shutil.copytree(install, server_copy)
+    plugin_root = server_copy / "AppData" / "SLForge" / "plugins"
+    existing = [p for p in plugin_root.rglob("*") if p.is_file()] if plugin_root.is_dir() else []
+    if existing:
+        fail(f"server install is not clean: plugin files already present: {existing[:3]}")
+    target_dir = plugin_root / str(args.port) / args.plugin_id
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for item in sorted(built.parent.glob("*.dll")):
+        if item.name.casefold() == "slforge.sdk.dll":
+            continue
+        shutil.copyfile(item, target_dir / item.name)
+    shutil.copyfile(plugin / "plugin.json", target_dir / "plugin.json")
+
+    host_log = out / "host.log"
+    manual = out / "console-sent.txt"
+    command = [
+        str(server_copy / server.name), "--offline", "--bind", "127.0.0.1",
+        "--port", str(args.port), "--tickrate", "120", "--config", "slrusted.toml",
+        "--data", str(data_dir), "-appdatapath", str(server_copy / "AppData"),
+    ]
+    manual.write_text(" ".join(command) + "\n", encoding="utf-8")
+    with host_log.open("wb") as log_handle:
+        process = subprocess.Popen(
+            command, cwd=str(server_copy), env=environment, stdin=subprocess.PIPE,
+            stdout=log_handle, stderr=subprocess.STDOUT,
+        )
+        try:
+            started = wait_for_text(
+                host_log, "SLForge: greenfield startup complete", args.startup_timeout, process
+            )
+            results = {"started": started}
+            commands = ["slforge list", f"slforge info {args.plugin_id}", "hello e2e", "quit"]
+            transcript: list[str] = []
+            if started:
+                assert process.stdin is not None
+                for item in commands:
+                    transcript.append(item)
+                    process.stdin.write((item + "\n").encode("utf-8"))
+                    process.stdin.flush()
+                    time.sleep(1.5)
+                manual.write_text("\n".join(transcript) + "\n", encoding="utf-8")
+                try:
+                    process.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+                    results["forced_kill"] = True
+            else:
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+            results["exit_code"] = process.returncode
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+
+    text = host_log.read_text(encoding="utf-8", errors="replace")
+    results.update(
+        {
+            "rid": args.rid,
+            "plugin_id": args.plugin_id,
+            "template": args.template,
+            "sdk_dll": str(sdk_dll),
+            "server_binary": str(server),
+            "built_entry": str(built),
+            "plugin_load_line": f"SLForge: started: 1 active, 0 refused." in text,
+            "plugin_enabled_log": f"[SLForge:{args.plugin_id}]" in text,
+            "greenfield_start_complete": "greenfield startup complete" in text,
+            "listed": args.plugin_id in text and "slforge list" in text,
+            "hello_reply": "Hello, e2e!" in text,
+            "clean_shutdown": "Greenfield shutdown acknowledged" in text,
+        }
+    )
+    (out / "results.json").write_text(json.dumps(results, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(json.dumps(results, indent=2, sort_keys=True))
+    if not all(
+        results[key] for key in (
+            "started", "plugin_load_line", "plugin_enabled_log", "greenfield_start_complete",
+            "hello_reply", "clean_shutdown",
+        )
+    ):
+        fail(f"E2E assertions failed; see {host_log} and {out / 'results.json'}")
+    print(f"E2E PASS: {args.plugin_id} loaded and answered on {args.rid}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

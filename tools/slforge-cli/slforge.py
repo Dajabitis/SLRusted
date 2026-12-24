@@ -28,6 +28,7 @@ import sys
 import unicodedata
 import zipfile
 from dataclasses import dataclass, field
+from xml.sax.saxutils import escape as xml_escape
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -988,13 +989,17 @@ def cmd_new(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "proposed templates may reference extension points that do not exist yet."
         )
 
+    sdk_is_assembly = False
     if args.sdk:
         sdk = Path(args.sdk).expanduser()
         if not sdk.is_absolute():
             sdk = Path.cwd() / sdk
         sdk = sdk.resolve()
         if not sdk.is_file():
-            raise CliError(f"--sdk does not name an existing project file: {sdk}")
+            raise CliError(f"--sdk does not name an existing project or SDK assembly: {sdk}")
+        sdk_is_assembly = sdk.suffix.lower() == ".dll"
+        if sdk.suffix.lower() not in (".csproj", ".dll"):
+            raise CliError(f"--sdk must name a .csproj project or an exported SLForge.SDK.dll: {sdk}")
     else:
         sdk = default_sdk_project()
         if not sdk.is_file():
@@ -1045,6 +1050,28 @@ def cmd_new(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "SDK_PROJECT": sdk_relative,
     }
     rendered = render_template(metadata, template.files, values, args.template)
+
+    if sdk_is_assembly:
+        # An exported SDK is a set of assemblies, not a project. Replace the
+        # template's ProjectReference with an explicit SDK DLL reference so
+        # plugins can be built from the extracted SDK archive.
+        project_reference = f'<ProjectReference Include="{sdk_relative}" />'.encode("utf-8")
+        assembly_reference = (
+            '<Reference Include="SLForge.SDK">\n'
+            f'      <HintPath>{xml_escape(sdk_relative)}</HintPath>\n'
+            '      <Private>false</Private>\n'
+            '    </Reference>'
+        ).encode("utf-8")
+        replaced = False
+        for rendered_name, content in list(rendered.items()):
+            if rendered_name.endswith(".csproj") and project_reference in content:
+                rendered[rendered_name] = content.replace(project_reference, assembly_reference)
+                replaced = True
+        if not replaced:
+            raise CliError(
+                "--sdk naming an exported .dll requires a template whose .csproj contains "
+                "the {{SDK_PROJECT}} reference."
+            )
 
     warnings: list[str] = []
     if "plugin.json" not in rendered:
@@ -1424,7 +1451,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_new.add_argument("--name", help="PLUGIN_NAME placeholder value (default: the plugin id).")
     p_new.add_argument("--namespace", help="ROOT_NAMESPACE placeholder value.")
     p_new.add_argument("--entry-type", dest="entry_type", help="ENTRY_TYPE placeholder value.")
-    p_new.add_argument("--sdk", help="Path to the SLForge.SDK .csproj to reference.")
+    p_new.add_argument(
+        "--sdk",
+        help="Path to the SLForge.SDK .csproj, or to an exported SLForge.SDK.dll (uses a HintPath reference).",
+    )
     p_new.add_argument("--out", help="Output directory (default: ./<plugin-id>).")
     p_new.add_argument("--templates-root", dest="templates_root", help="Override the templates/plugins root.")
     p_new.add_argument("--allow-proposed", action="store_true", help="Allow generating a PROPOSED template.")
