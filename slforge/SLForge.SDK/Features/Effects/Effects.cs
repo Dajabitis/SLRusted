@@ -74,6 +74,11 @@ public readonly partial struct Effects : IEquatable<Effects>
     /// <summary>Requests a native effect. Its own restrictions and clamping still apply. Zero duration uses server semantics.</summary>
     public bool TrySet(string name, byte intensity, float duration = 0) => SlForgeGame.SetEffect(Handle, name, intensity, duration);
 
+    /// <summary>Changes only the intensity. An effect switched off this way and on again goes on for the time it had left.</summary>
+    public bool TrySetIntensity(string name, byte intensity) => SlForgeGame.AssignEffect(Handle, name, intensity);
+    /// <summary>Ends an effect. While <see cref="World.DecisionKinds.RoleEffects"/> waits, what the new role has brought stays.</summary>
+    public bool TryEnd(string name) => SlForgeGame.EndEffect(Handle, name);
+
     public void Set(string name, byte intensity, float duration = 0)
     {
         if (!TrySet(name, intensity, duration))

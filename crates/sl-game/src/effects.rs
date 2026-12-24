@@ -1,7 +1,7 @@
 //! `StatusEffectBase` states, timed or (duration 0) until disabled, and the ticks of
 //! `TickingEffectBase`. The player's SyncList carries their intensities.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mirror_proto::{NetworkWriter, RemoteCall, function_hash};
 use sl_net::server::RELIABLE;
@@ -739,6 +739,11 @@ pub(crate) struct Effects {
     /// Every authoritative mutation path records here exactly once per actual
     /// change; disconnect cleanup (`forget`) deliberately does not.
     pub(crate) pending_changes: Vec<(ConnectionId, Effect, u8)>,
+    /// Effects of a player whose role has changed, while a plugin decides which of them end.
+    /// One that is set again since belongs to the new role and leaves the set.
+    before_role: HashMap<ConnectionId, HashSet<Effect>>,
+    /// `TimeLeft` of effects switched off through `Intensity`, which leaves it as it is.
+    paused: HashMap<(ConnectionId, Effect), f64>,
 }
 
 impl Effects {
@@ -922,6 +927,10 @@ impl Effects {
         } else {
             f64::INFINITY
         };
+        if let Some(old) = self.before_role.get_mut(&conn) {
+            old.remove(&effect);
+        }
+        self.paused.remove(&(conn, effect));
         self.expires.insert((conn, effect), expires);
         self.durations.insert((conn, effect), duration);
         // `ServerSetState` sets `Intensity` first; `Enabled()` and the tick reset only run when the
@@ -1397,33 +1406,144 @@ impl Effects {
         world: &mut World,
         keep: Option<Effect>,
     ) {
+        self.before_role.remove(&conn);
+        self.prismatic_saves.remove(&conn);
+        self.end(conn, players, world, |effect| Some(effect) != keep);
+    }
+
+    /// Leaves the player's effects on after a role change until [`Self::end_before_role`] or
+    /// [`Self::keep_before_role`]. False without any effect.
+    pub(crate) fn hold_before_role(&mut self, conn: ConnectionId) -> bool {
+        let old: HashSet<Effect> = self
+            .intensities
+            .iter()
+            .filter(|&(&(owner, _), &intensity)| owner == conn && intensity > 0)
+            .map(|(&(_, effect), _)| effect)
+            .collect();
+        !old.is_empty() && self.before_role.insert(conn, old).is_none()
+    }
+
+    pub(crate) fn is_held_before_role(&self, conn: ConnectionId) -> bool {
+        self.before_role.contains_key(&conn)
+    }
+
+    pub(crate) fn keep_before_role(&mut self, conn: ConnectionId) {
+        self.before_role.remove(&conn);
+    }
+
+    /// `StatusEffectBase.OnRoleChanged` for what the player had before the role change.
+    pub(crate) fn end_before_role(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        keep: Option<Effect>,
+    ) {
+        if let Some(old) = self.before_role.remove(&conn) {
+            self.end(conn, players, world, |effect| {
+                Some(effect) != keep && old.contains(&effect)
+            });
+        }
+    }
+
+    /// `StatusEffectBase.DisableEffect` called by a plugin. While it decides about a role change,
+    /// what the new role has brought stays.
+    pub(crate) fn end_one(
+        &mut self,
+        conn: ConnectionId,
+        effect: Effect,
+        players: &Players,
+        world: &mut World,
+    ) {
+        if let Some(old) = self.before_role.get_mut(&conn)
+            && !old.remove(&effect)
+        {
+            return;
+        }
+        self.end(conn, players, world, |other| other == effect);
+    }
+
+    /// `StatusEffectBase.Intensity` set by a plugin, which leaves `TimeLeft` as it is.
+    pub(crate) fn assign_intensity(
+        &mut self,
+        conn: ConnectionId,
+        effect: Effect,
+        intensity: u8,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) {
+        let key = (conn, effect);
+        match (self.intensity(conn, effect), intensity) {
+            (0, 0) => {}
+            (0, _) => {
+                let left = self.paused.remove(&key).filter(|left| left.is_finite());
+                let total = self.durations.get(&key).copied();
+                // A duration of 0 is without an end.
+                let left = left.map_or(0.0, |left| left as f32);
+                self.set_state(conn, effect, intensity, left, now, players, world);
+                if let Some(total) = total.filter(|_| left > 0.0) {
+                    self.durations.insert(key, total);
+                }
+            }
+            (_, 0) => {
+                let left = self.expires.get(&key).map(|expires| expires - now);
+                self.disable(conn, effect, players, world);
+                if let Some(left) = left.filter(|left| *left > 0.0) {
+                    self.paused.insert(key, left);
+                }
+            }
+            _ => {
+                self.set_intensity(conn, effect, intensity, now, players, world);
+            }
+        }
+    }
+
+    fn end(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        ends: impl Fn(Effect) -> bool,
+    ) {
         let cleared: Vec<Effect> = self
             .intensities
             .iter()
             .filter_map(|(&(owner, effect), &intensity)| {
-                (owner == conn && intensity > 0 && Some(effect) != keep).then_some(effect)
+                (owner == conn && intensity > 0 && ends(effect)).then_some(effect)
             })
             .collect();
         for effect in cleared {
             self.pending_changes.push((conn, effect, 0));
         }
-        self.marshmallow_holsters.retain(|&owner| owner != conn);
-        self.exhausted_clamps.retain(|&owner| owner != conn);
+        if ends(Effect::MarshmallowEffect) {
+            self.marshmallow_holsters.retain(|&owner| owner != conn);
+        }
+        if ends(Effect::Exhausted) {
+            self.exhausted_clamps.retain(|&owner| owner != conn);
+        }
         self.ticks
-            .retain(|&(owner, effect), _| owner != conn || Some(effect) == keep);
-        self.bleed_damage.remove(&conn);
-        self.scp956_enabled_at.remove(&conn);
-        self.pit_death_enabled_at.remove(&conn);
-        self.prismatic_saves.remove(&conn);
+            .retain(|&(owner, effect), _| owner != conn || !ends(effect));
+        if ends(Effect::Bleeding) {
+            self.bleed_damage.remove(&conn);
+        }
+        if ends(Effect::Scp956Target) {
+            self.scp956_enabled_at.remove(&conn);
+        }
+        if ends(Effect::PitDeath) {
+            self.pit_death_enabled_at.remove(&conn);
+        }
+        self.paused
+            .retain(|&(owner, effect), _| owner != conn || !ends(effect));
         self.expires.retain(|&(owner, effect), _| {
-            if owner != conn || Some(effect) == keep {
+            if owner != conn || !ends(effect) {
                 return true;
             }
             Self::sync(conn, effect, 0, players, world);
             false
         });
         self.intensities
-            .retain(|&(owner, effect), _| owner != conn || Some(effect) == keep);
+            .retain(|&(owner, effect), _| owner != conn || !ends(effect));
     }
 
     pub(crate) fn forget(&mut self, conn: ConnectionId) {
@@ -1434,6 +1554,8 @@ impl Effects {
         self.exhausted_clamps.retain(|&owner| owner != conn);
         self.expires.retain(|&(owner, _), _| owner != conn);
         self.durations.retain(|&(owner, _), _| owner != conn);
+        self.before_role.remove(&conn);
+        self.paused.retain(|&(owner, _), _| owner != conn);
         self.intensities.retain(|&(owner, _), _| owner != conn);
         self.ticks.retain(|&(owner, _), _| owner != conn);
         self.bleed_damage.retain(|&owner, _| owner != conn);

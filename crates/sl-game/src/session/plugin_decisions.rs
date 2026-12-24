@@ -14,6 +14,7 @@ use sl_net::world::World;
 use super::Session;
 use crate::damage::{DamageHandler, Kind};
 use crate::doors::{AccessCheck, Doors, Interactor};
+use crate::effects::Effect;
 use crate::players::Players;
 
 /// Bits of [`Session::plugin_listen`].
@@ -24,7 +25,9 @@ pub mod listen {
     pub const WARHEAD_BUTTON: i32 = 1 << 3;
     pub const ESCAPE: i32 = 1 << 4;
     pub const HITS: i32 = 1 << 5;
-    pub const ALL: i32 = (1 << 6) - 1;
+    /// What a role change ends: `PlayerEffectsController.OnRoleChanged`.
+    pub const ROLE_EFFECTS: i32 = 1 << 6;
+    pub const ALL: i32 = (1 << 7) - 1;
 }
 
 pub mod player_flag {
@@ -113,6 +116,8 @@ pub(super) struct PluginDecisions {
     next_id: i32,
     waiting: VecDeque<Held>,
     released: Vec<Released>,
+    /// Players whose effects are kept, or not, after a role change.
+    role_effects: Vec<(ConnectionId, i8, bool)>,
     /// The role an answer was made for, and the answer.
     escapes: HashMap<ConnectionId, (i8, Answer)>,
     granted: Option<ConnectionId>,
@@ -133,6 +138,11 @@ impl PluginDecisions {
     }
 
     fn release(&mut self, held: Held, answer: Option<Answer>) {
+        if held.kind == listen::ROLE_EFFECTS {
+            let keep = answer.is_some_and(|answer| answer.allow);
+            self.role_effects.push((held.conn, held.new_role, keep));
+            return;
+        }
         match (held.call, answer) {
             (Some(_), Some(answer)) if !answer.allow => {}
             (Some(call), answer) => self.released.push(Released {
@@ -158,6 +168,7 @@ impl PluginDecisions {
     fn forget(&mut self, conn: ConnectionId) {
         self.waiting.retain(|held| held.conn != conn);
         self.released.retain(|released| released.conn != conn);
+        self.role_effects.retain(|&(owner, ..)| owner != conn);
         self.escapes.remove(&conn);
         self.flags.remove(&conn);
     }
@@ -331,6 +342,64 @@ impl Session {
         None
     }
 
+    /// Ends the player's effects as the role changes, unless a plugin decides about them.
+    pub(super) fn end_role_effects(
+        &mut self,
+        conn: ConnectionId,
+        role: i8,
+        new_role: i8,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) {
+        if self.effects.is_held_before_role(conn) {
+            // The role has changed again before the answer.
+            self.plugin_decisions
+                .waiting
+                .retain(|held| held.conn != conn || held.kind != listen::ROLE_EFFECTS);
+            self.plugin_decisions
+                .role_effects
+                .retain(|&(owner, ..)| owner != conn);
+            self.effects.end_before_role(conn, players, world, None);
+        }
+        if self.plugin_listens(listen::ROLE_EFFECTS)
+            && let Some(player) = players.get(conn)
+            && self.effects.hold_before_role(conn)
+        {
+            let is_held = self.plugin_decisions.hold(Held {
+                id: 0,
+                kind: listen::ROLE_EFFECTS,
+                player_net_id: player.net_id,
+                target_net_id: 0,
+                collider_id: 0,
+                access: AccessCheck::default(),
+                role,
+                scenario: 0,
+                new_role,
+                conn,
+                call: None,
+                since: now,
+            });
+            if is_held {
+                return;
+            }
+        }
+        self.effects
+            .reset(conn, players, world, kept_effect(new_role));
+    }
+
+    /// Carries out the answers about effects.
+    pub(super) fn finish_role_effects(&mut self, players: &Players, world: &mut World) {
+        for (conn, new_role, keep) in std::mem::take(&mut self.plugin_decisions.role_effects) {
+            if keep {
+                self.effects.keep_before_role(conn);
+            } else {
+                self.effects
+                    .end_before_role(conn, players, world, kept_effect(new_role));
+            }
+        }
+    }
+
     /// The first action that waits after the one with this id.
     pub fn plugin_next_held(&self, after: i32) -> Option<&Held> {
         self.plugin_decisions
@@ -406,6 +475,12 @@ impl Session {
     }
 }
 
+/// `BecomingFlamingo.OnRoleChanged` calls the base only for an `Scp1507Role`, so the effect
+/// survives becoming a flamingo but is cleared on every other role change.
+fn kept_effect(new_role: i8) -> Option<Effect> {
+    crate::roles::is_flamingo(new_role).then_some(Effect::BecomingFlamingo)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,6 +533,21 @@ mod tests {
             (role, answer.allow, answer.new_role, answer.scenario),
             (1, true, 8, 1)
         );
+    }
+
+    #[test]
+    fn unanswered_effects_end_and_allowed_ones_stay() {
+        let mut decisions = PluginDecisions::default();
+        let mut effects = held(1, 0);
+        effects.kind = listen::ROLE_EFFECTS;
+        effects.call = None;
+        decisions.release(effects.clone(), None);
+        let allowed = Answer {
+            allow: true,
+            ..REFUSED
+        };
+        decisions.release(effects, Some(allowed));
+        assert_eq!(decisions.role_effects, [(1, 8, false), (1, 8, true)]);
     }
 
     #[test]

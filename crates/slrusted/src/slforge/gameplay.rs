@@ -301,6 +301,55 @@ unsafe extern "C" fn set_effect(
     })
 }
 
+/// `StatusEffectBase.Intensity`: without a duration of its own.
+unsafe extern "C" fn effect_assign(
+    ctx: *mut (),
+    handle: Handle,
+    name: *const u8,
+    len: i32,
+    intensity: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(name) = text(name, len) else {
+            return 3;
+        };
+        let Ok(intensity) = u8::try_from(intensity) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_assign_effect(
+            conn,
+            &name,
+            intensity,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+/// `StatusEffectBase.DisableEffect`.
+unsafe extern "C" fn effect_end(ctx: *mut (), handle: Handle, name: *const u8, len: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(name) = text(name, len) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_end_effect(
+            conn,
+            &name,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+        ))
+    })
+}
+
 unsafe extern "C" fn clear_effects(ctx: *mut (), handle: Handle) -> i32 {
     with_player_api(ctx, true, |api| unsafe {
         let Some(conn) = resolve_player_v1(api, handle) else {
@@ -2366,6 +2415,8 @@ pub(super) fn table() -> GameplayApiV1 {
         player_flags,
         map_info,
         room_prefab,
+        effect_assign,
+        effect_end,
     }
 }
 

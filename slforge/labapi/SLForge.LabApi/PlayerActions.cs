@@ -4,6 +4,7 @@ using InventorySystem.Items.Keycards;
 using LabApi.Events.Arguments.Interfaces;
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Handlers;
+using LabApi.Features.Console;
 using LabApi.Features.Wrappers;
 using MapGeneration.Distributors;
 using PlayerRoles;
@@ -19,7 +20,10 @@ namespace SLForge.LabApi;
 /// <summary>Asks the plugins about what players do, and tells them who was hit.</summary>
 internal sealed class PlayerActions
 {
+    private const int FramesBetweenPatchChecks = 60;
+
     private DecisionKinds _listening;
+    private int _frames;
 
     /// <summary>Players whom a plugin lets escape in a way of its own.</summary>
     public HashSet<uint> CustomEscapes { get; } = [];
@@ -35,16 +39,31 @@ internal sealed class PlayerActions
         Add(PlayerEvents.UnlockingWarheadButton.IsUsed, DecisionKinds.WarheadButton);
         Add(PlayerEvents.Escaping.IsUsed, DecisionKinds.Escape);
         Add(PlayerEvents.Hurt.IsUsed || PlayerEvents.Dying.IsUsed || PlayerEvents.Death.IsUsed, DecisionKinds.Hits);
+        Add(HarmonyPatches.ChangesRoleEffects, DecisionKinds.RoleEffects);
         return wanted;
     }
 
     public void Update()
     {
+        // Plugins may patch at any time.
+        if (_frames++ % FramesBetweenPatchChecks == 0)
+            HarmonyPatches.Refresh();
+        if (InventorySystem.Inventory.IsRead)
+            foreach (Player player in Player.List)
+                player.ReferenceHub.inventory.Refresh(player.ReferenceHub.Player);
         DecisionKinds wanted = Wanted();
         if (wanted != _listening && Decisions.TryListen(wanted))
             _listening = wanted;
         for (int last = 0; Decisions.TryNext(last, out PendingDecision pending); last = pending.Id)
-            Decide(pending);
+        {
+            // A failing patch must not hold up the other decisions.
+            try { Decide(pending); }
+            catch (Exception e)
+            {
+                Logger.Write("LabAPI", "ERROR", $"A plugin failed to decide about {pending.Kind}: {e}");
+                Decisions.TryAnswer(pending.Id, pending.Kind != DecisionKinds.RoleEffects);
+            }
+        }
         while (Decisions.TryTakeHit(out HitReport hit))
             Report(hit);
     }
@@ -58,6 +77,14 @@ internal sealed class PlayerActions
         if (pending.Kind == DecisionKinds.Escape)
         {
             DecideEscape(pending, player);
+            return;
+        }
+
+        if (pending.Kind == DecisionKinds.RoleEffects)
+        {
+            // Without an answer the server ends every effect.
+            player.ReferenceHub.playerEffectsController.ChangeRole((RoleTypeId)pending.Role, (RoleTypeId)pending.EscapeRole);
+            Decisions.TryAnswer(pending.Id, true);
             return;
         }
 

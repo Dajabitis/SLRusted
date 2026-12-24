@@ -225,8 +225,16 @@ card in the bag opens and closes a door and unlocks a generator and a locker, no
 single use card is used up, a disarmed player escapes to the plugin's role, damage numbers show and
 go, a death reports the role and room of the victim, a round end names its winner. `Stats` was only
 run without its database. The damage numbers were fed made-up hits, real shots were not tried. The
-warhead button and the detonation event were not seen. Three unit tests cover holding and answering
+warhead button and the detonation event were not seen. Four unit tests cover holding and answering
 actions; they compile but were not run.
+
+Harmony patches load. `EffectKeeper` was checked with two bots: after a role change SCP-207, Movement
+Boost and Ghostly stay and Bleeding ends, a restarted effect still ends on time, death ends all, and it
+is the same after a reload. Without the plugin a role change ends every effect as before. Reloading
+the bridge costs about 10 MB each time, with or without Harmony.
+
+Known: SLForge's host refuses events about dummies (`role_change_completed failed: 1`), so plugins do
+not hear of them.
 
 ## Built-in map editor · 22 December 2026
 

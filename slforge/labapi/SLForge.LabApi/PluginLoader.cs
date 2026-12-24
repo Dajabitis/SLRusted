@@ -45,6 +45,8 @@ internal sealed class PluginLoader(SdkPlugin.IPluginCommands commands)
             catch (Exception e) { Log("ERROR", $"{plugin.Name} could not be enabled: {Explain(e)}"); }
             Logger.Running = null;
         }
+        HarmonyPatches.Refresh();
+        InventorySystem.Inventory.IsRead = _assemblies.Assemblies.Any(PluginAssemblies.ReadsInventory);
         Log("INFO", $"{_enabled.Count} of {files.Count} plugins enabled{(files.Count == 0 ? $" ({PathManager.Plugins.FullName} is empty)" : "")}");
     }
 
@@ -88,12 +90,14 @@ internal sealed class PluginLoader(SdkPlugin.IPluginCommands commands)
 
         plugin.LoadConfigs();
         List<IDisposable> registered = LabCommand.Register(commands, TypesOf(plugin.GetType().Assembly), problem => Log("ERROR", $"{plugin.Name}: {problem}"));
+        HarmonyPatches.Running = plugin.GetType().Assembly;
         try { plugin.Enable(); }
         catch
         {
             registered.ForEach(command => command.Dispose());
             throw;
         }
+        finally { HarmonyPatches.Running = null; }
         _enabled.Add((plugin, registered));
         Log("INFO", $"Enabled {plugin.Name} {plugin.Version} by {plugin.Author}");
     }
@@ -109,6 +113,13 @@ internal sealed class PluginLoader(SdkPlugin.IPluginCommands commands)
             Logger.Running = null;
         }
         _enabled.Clear();
+        InventorySystem.Inventory.IsRead = false;
+        try
+        {
+            if (_assemblies is not null)
+                HarmonyPatches.Remove(_assemblies);
+        }
+        catch (Exception e) { Log("ERROR", $"Some Harmony patches could not be taken back: {Explain(e)}"); }
         _assemblies?.Unload();
         _assemblies = null;
     }
@@ -116,7 +127,9 @@ internal sealed class PluginLoader(SdkPlugin.IPluginCommands commands)
     /// <summary>The cause in one line, without the wrappers that reflection and static constructors add.</summary>
     public static string Explain(Exception error)
     {
-        while (error is TargetInvocationException or TypeInitializationException && error.InnerException is { } inner)
+        // Harmony's exceptions say only that a patch failed.
+        while ((error is TargetInvocationException or TypeInitializationException || error.GetType().Name == "HarmonyException")
+               && error.InnerException is { } inner)
             error = inner;
         // The runtime wraps what the load context threw.
         if (error is FileLoadException or FileNotFoundException && error.InnerException is NotSupportedException cause)

@@ -7741,6 +7741,7 @@ impl Session {
         logs.extend(self.update_scp953(players, world, server, now, dt));
         if tick {
             logs.extend(self.update_tantrums(players, world, server, now, dt));
+            self.finish_role_effects(players, world);
             logs.extend(self.update_escapes(players, world, server, ready_clients, now));
         }
         self.update_detached_scp939_clouds(players, world, server, now);
@@ -8220,13 +8221,10 @@ impl Session {
         self.reset_scp1576(conn, players, world, server, now);
         self.reset_scp268(conn, players, world, server, now);
         self.reset_throw(conn, players, world, server, now);
-        // `BecomingFlamingo.OnRoleChanged` calls the base only for an `Scp1507Role`, so the
-        // effect survives becoming a flamingo but is cleared on every other role change.
-        let keep = crate::roles::is_flamingo(r).then_some(Status::BecomingFlamingo);
         if let Some(d) = &mut self.deployment {
             d.forget(conn);
         }
-        self.effects.reset(conn, players, world, keep);
+        self.end_role_effects(conn, previous_role, r, now, players, world);
         self.clear_custom_effects_on_role_change(conn, server);
         self.pit_contacts.remove(&conn);
         self.pocket_dimension.forget(conn);

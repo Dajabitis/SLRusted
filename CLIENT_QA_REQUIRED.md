@@ -49,6 +49,8 @@
 6. `CuffedEscapeSwap`: a disarmed guard or MTF escapes as Chaos and the other way round.
 7. `Stats` with its database: kills, deaths, escapes and rounds are counted once; a player with Do Not
    Track is not stored.
+8. `EffectKeeper`: drink SCP-207, change role or escape: the effect goes on, on screen too, and health
+   still drops; dying ends it.
 
 ## Player actions of plugins · pending (23 December 2026)
 

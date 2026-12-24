@@ -14,8 +14,6 @@ namespace SLForge.LabApi;
 /// </summary>
 internal sealed class PluginAssemblies : AssemblyLoadContext
 {
-    private const string Harmony = "0Harmony";
-
     /// <summary>The game's assemblies as the bridge has them, by one type of each.</summary>
     private static readonly Dictionary<string, Assembly> Game = new Type[]
     {
@@ -23,6 +21,8 @@ internal sealed class PluginAssemblies : AssemblyLoadContext
         typeof(Mirror.NetworkBehaviour), typeof(CommandSystem.ICommand), typeof(ReferenceHub), typeof(Logger),
         typeof(MapGeneration.Holidays.HolidayType), typeof(YamlDotNet.Serialization.ISerializer),
     }.ToDictionary(type => type.Assembly.GetName().Name!, type => type.Assembly, StringComparer.OrdinalIgnoreCase);
+
+    public static bool IsStandIn(Assembly assembly) => Game.ContainsValue(assembly);
 
     private readonly Dictionary<string, string> _files = new(StringComparer.OrdinalIgnoreCase);
 
@@ -37,8 +37,8 @@ internal sealed class PluginAssemblies : AssemblyLoadContext
     {
         if (Game.TryGetValue(name.Name!, out Assembly? game))
             return game;
-        if (string.Equals(name.Name, Harmony, StringComparison.OrdinalIgnoreCase))
-            throw new NotSupportedException("Harmony patches are not supported yet");
+        if (string.Equals(name.Name, HarmonyPatches.AssemblyName, StringComparison.OrdinalIgnoreCase))
+            return HarmonyPatches.Load();
         return _files.TryGetValue(name.Name!, out string? file) ? Read(file) : null;
     }
 
@@ -77,6 +77,17 @@ internal sealed class PluginAssemblies : AssemblyLoadContext
             catch (Exception e) when (e is BadImageFormatException or ArgumentException or NotSupportedException) { }
         }
         return [.. missing];
+    }
+
+    /// <summary>Whether the assembly reads what its owner carries through the game's own fields.</summary>
+    public static unsafe bool ReadsInventory(Assembly assembly)
+    {
+        if (!assembly.TryGetRawMetadata(out byte* blob, out int length))
+            return false;
+        MetadataReader reader = new(blob, length);
+        return reader.MemberReferences.Select(reader.GetMemberReference).Any(member =>
+            NameOf(reader, member.Parent) == nameof(InventorySystem.InventoryInfo)
+            && reader.GetString(member.Name) == nameof(InventorySystem.InventoryInfo.Items));
     }
 
     /// <summary>The name of a type in one of the game's assemblies; null for any other.</summary>

@@ -1,5 +1,6 @@
 extern alias sdk;
 using Interactables.Interobjects.DoorUtils;
+using InventorySystem.Items;
 using UnityEngine;
 using SdkDecisions = sdk::SLForge.SDK.World.Decisions;
 using SdkPlayer = sdk::SLForge.SDK.Features.Players.Player;
@@ -30,7 +31,8 @@ namespace InventorySystem.Items
         internal static ItemBase Of(SdkPlayer holder, ItemType type, ushort serial)
         {
             bool known = SdkDecisions.TryGetItemAccess(holder, serial, false, out ushort permissions, out bool isSingleUse);
-            ItemBase item = !known || (permissions == 0 && !isSingleUse) ? new PlainItem()
+            ItemBase item = type == ItemType.SCP1344 ? new Usables.Scp1344.Scp1344Item()
+                : !known || (permissions == 0 && !isSingleUse) ? new PlainItem()
                 : isSingleUse ? new Keycards.SingleUseKeycardItem() : new Keycards.KeycardItem();
             (item.Holder, item.ItemTypeId, item.ItemSerial) = (holder, type, serial);
             return item;
@@ -83,14 +85,52 @@ namespace InventorySystem.Items.Keycards
     }
 }
 
-namespace CustomPlayerEffects
+namespace InventorySystem.Items.Usables.Scp1344
 {
-    /// <summary>Names an effect for <c>Player.HasEffect</c>.</summary>
-    public abstract class StatusEffectBase : MonoBehaviour { internal StatusEffectBase() { } }
-    public class AmnesiaVision : StatusEffectBase { internal AmnesiaVision() { } }
-    public class Bleeding : StatusEffectBase { internal Bleeding() { } }
-    public class MovementBoost : StatusEffectBase { internal MovementBoost() { } }
-    public class Scp1853 : StatusEffectBase { internal Scp1853() { } }
-    public class Scp207 : StatusEffectBase { internal Scp207() { } }
-    public class Traumatized : StatusEffectBase { internal Traumatized() { } }
+    public enum Scp1344Status : byte { Idle, Equipping, Activating, Stabbing, Active, Dropping, Deactivating, CancelingDeactivation, Inspecting }
+
+    /// <summary>The goggles. The server runs their states itself; a plugin can only switch the vision on.</summary>
+    public class Scp1344Item : ItemBase
+    {
+        internal Scp1344Item() { }
+
+        public Scp1344Status Status
+        {
+            set
+            {
+                if (value != Scp1344Status.Active)
+                    throw new NotSupportedException($"SCP-1344 cannot be set to {value} by a plugin");
+                Holder.Effects.TrySetIntensity(nameof(CustomPlayerEffects.Scp1344), 1);
+            }
+        }
+    }
+}
+
+namespace InventorySystem
+{
+    /// <summary>What a player carries, as of the last frame. Changing it changes nothing.</summary>
+    public class InventoryInfo
+    {
+        public Dictionary<ushort, ItemBase> Items = [];
+    }
+
+    public class Inventory : Mirror.NetworkBehaviour
+    {
+        internal Inventory() { }
+
+        /// <summary>A loaded plugin reads the items, which are fields and so have to be kept up to date.</summary>
+        internal static bool IsRead { get; set; }
+
+        public InventoryInfo UserInventory = new();
+
+        internal void Refresh(SdkPlayer player)
+        {
+            var carried = player.Exists ? player.Inventory.Snapshots.ToDictionary(item => (ushort)item.Serial, item => (ItemType)item.ItemTypeId) : [];
+            foreach (ushort gone in UserInventory.Items.Keys.Where(serial => !carried.ContainsKey(serial)).ToArray())
+                UserInventory.Items.Remove(gone);
+            foreach (var (serial, type) in carried)
+                if (!UserInventory.Items.TryGetValue(serial, out ItemBase? known) || known.ItemTypeId != type)
+                    UserInventory.Items[serial] = ItemBase.Of(player, type, serial);
+        }
+    }
 }

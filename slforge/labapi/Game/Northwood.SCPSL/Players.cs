@@ -1,5 +1,6 @@
 extern alias sdk;
 using CommandSystem;
+using InventorySystem;
 using Mirror;
 using SdkPlayer = sdk::SLForge.SDK.Features.Players.Player;
 
@@ -11,9 +12,13 @@ public sealed class ReferenceHub : NetworkBehaviour, IEquatable<ReferenceHub>
         Player = player;
         netId = player.NetId;
         connectionToClient = new NetworkConnectionToClient(player.ConnectionId);
+        playerEffectsController = new PlayerEffectsController(this);
     }
 
     internal SdkPlayer Player { get; }
+
+    public Inventory inventory = new();
+    public PlayerEffectsController playerEffectsController;
 
     public int PlayerId => Player.PlayerId;
     public NetworkConnectionToClient connectionToClient { get; }

@@ -8,6 +8,9 @@
     <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" Aliases="sdk" Private="false" />
     <ProjectReference Include="../Game/DigitalDust/DigitalDust.csproj" />
     <ProjectReference Include="../LabApi/LabApi.csproj" />
+    <!-- Carried inside and loaded once for the whole server, see HarmonyPatches. -->
+    <PackageReference Include="Lib.Harmony" Version="2.4.2" ExcludeAssets="all" PrivateAssets="all" GeneratePathProperty="true" />
+    <EmbeddedResource Include="$(PkgLib_Harmony)/lib/net10.0/0Harmony.dll" LogicalName="0Harmony.dll" />
     <None Include="plugin.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

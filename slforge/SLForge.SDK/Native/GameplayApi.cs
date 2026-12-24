@@ -108,6 +108,22 @@ public static unsafe partial class SlForgeGame
             return Accepted(gameplayApi.SetEffect(Api.Ctx, h, p, bytes.Length, intensity, duration));
     }
 
+    internal static bool AssignEffect(EntityHandle h, string name, byte intensity)
+    {
+        EnsureGameplayApi();
+        byte[] bytes = EffectName(name);
+        fixed (byte* p = bytes)
+            return Accepted(gameplayApi.EffectAssign(Api.Ctx, h, p, bytes.Length, intensity));
+    }
+
+    internal static bool EndEffect(EntityHandle h, string name)
+    {
+        EnsureGameplayApi();
+        byte[] bytes = EffectName(name);
+        fixed (byte* p = bytes)
+            return Accepted(gameplayApi.EffectEnd(Api.Ctx, h, p, bytes.Length));
+    }
+
     internal static bool ClearEffects(EntityHandle h)
     {
         EnsureGameplayApi();

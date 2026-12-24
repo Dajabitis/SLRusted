@@ -36,7 +36,25 @@ about escapes. The server holds such an action until the next frame; without an 
 after 0.25 s. Every other event comes after the fact: `Dying` cannot be stopped, and changing damage
 does nothing. Only keycard permissions are granted that way, a locked door stays locked.
 
-Not yet: Harmony patches, the other events, changing items or doors, Unity components.
+- Harmony patches, see below.
+
+Not yet: the other events, changing items or doors, Unity components.
+
+## Harmony
+
+Plugins get Harmony 2.4.2, carried inside `SLForge.LabApi.dll` (MIT, Andreas Pardeike). It is loaded once
+and stays until the server stops; the patches of plugins are taken back on a reload.
+
+The game's code does not run here, so a patch only does something on a method that the server calls
+on purpose:
+
+| Method | Called |
+|---|---|
+| `PlayerEffectsController.OnRoleChanged` | When a player with effects changes role and something patches it. Effects stay on until it has run, on the next frame |
+
+Any other method of a stand-in can be patched too, but only calls from plugins reach the patch. The
+console names such patches. A patch of a method that the stand-ins lack fails, and its plugin with it.
+A stand-in gets such a method by calling it from the bridge and marking it `ServerCalls`.
 
 ## Scanner
 

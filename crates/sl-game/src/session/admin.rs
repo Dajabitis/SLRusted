@@ -339,6 +339,51 @@ impl Session {
         true
     }
 
+    /// `StatusEffectBase.Intensity`: how long the effect lasts stays as it is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_assign_effect(
+        &mut self,
+        conn: ConnectionId,
+        name: &str,
+        intensity: u8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        use crate::effects::Effect;
+        let Some(effect) = Self::plugin_effect(name).filter(|_| self.roles.contains_key(&conn))
+        else {
+            return false;
+        };
+        if matches!(effect, Effect::PocketCorroding | Effect::Hypothermia) {
+            self.set_effect(conn, effect, intensity, 0.0, now, players, world, server);
+        } else {
+            self.effects
+                .assign_intensity(conn, effect, intensity, now, players, world);
+            self.drain_effect_changes(server, players);
+        }
+        true
+    }
+
+    /// `StatusEffectBase.DisableEffect`.
+    pub fn plugin_end_effect(
+        &mut self,
+        conn: ConnectionId,
+        name: &str,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+    ) -> bool {
+        let Some(effect) = Self::plugin_effect(name).filter(|_| self.roles.contains_key(&conn))
+        else {
+            return false;
+        };
+        self.effects.end_one(conn, effect, players, world);
+        self.drain_effect_changes(server, players);
+        true
+    }
+
     /// Drops a carried item by serial through the client drop path (jar,
     /// primed-grenade and holster side effects included). False when the
     /// player does not carry the serial or dropping it is not allowed.

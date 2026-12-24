@@ -1,5 +1,10 @@
 # Changelog
 
+## Harmony patches for LabAPI plugins · unpublished, 2026-12-24
+
+- LabAPI plugins can use Harmony. So far one method of the game can really be changed: what a role change does to a player's effects. `EffectKeeper` works; the console names patches that can have no effect.
+- SLForge plugins can decide the same through `DecisionKinds.RoleEffects`, and change an effect's intensity without its duration.
+
 ## Doors, hits and escapes for LabAPI plugins · unpublished, 2026-12-24
 
 - LabAPI plugins hear of hits, deaths, escapes, round ends and the use of doors, lockers, generators and the warhead button, and can decide about that use and about escapes. `RemoteKeycard`, `CuffedEscapeSwap`, `DamageNumbers` and `Stats` load.

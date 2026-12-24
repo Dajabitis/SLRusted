@@ -16,6 +16,12 @@ public enum DecisionKinds
     /// <summary>A living player in the escape zone, also one the game would not let escape.</summary>
     Escape = 16,
     Hits = 32,
+    /// <summary>
+    /// What a player's role change does to the effects they had. They stay on until the answer: allowing
+    /// keeps those that <see cref="Features.Effects.Effects.TryEnd"/> has not ended, anything else ends them all.
+    /// Only for players with an effect. <see cref="PendingDecision.EscapeRole"/> is the new role.
+    /// </summary>
+    RoleEffects = 64,
 }
 
 [Flags]
