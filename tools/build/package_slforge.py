@@ -331,7 +331,10 @@ def build_dotnet_tool(csproj: Path, out_dir: Path, dotnet: str) -> None:
         "-p:UseAppHost=false", "-o", str(out_dir),
     ]
     environment = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
-    completed = subprocess.run(command, cwd=str(ROOT), env=environment, text=True, capture_output=True)
+    # Use the pinned .NET 8 SDK in slforge/global.json for both managed tools.
+    # ManifestTool references MSBuild assemblies from the selected SDK.
+    completed = subprocess.run(command, cwd=str(ROOT / "slforge"), env=environment,
+                               text=True, capture_output=True)
     sys.stdout.write(completed.stdout)
     sys.stderr.write(completed.stderr)
     if completed.returncode != 0:
