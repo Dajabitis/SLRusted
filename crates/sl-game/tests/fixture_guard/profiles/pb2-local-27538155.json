@@ -1,0 +1,64 @@
+{
+  "dataset": "pb2",
+  "version": "78f82a89",
+  "build": 27538155,
+  "app_id": 996560,
+  "admission_basis": "local-diagnostic-only",
+  "independent_pair_admission": false,
+  "redistributable": false,
+  "description": "PB2 local diagnostic candidate (SCP:SL 15.0 public-beta-2 78f82a89, Steam build 27538155). The 13 file pins are copied from the verified SEM-PB2-LOCAL-SMOKE-PROFILE.json whose data receipt is 4ff277bf5c8e1d8acb42b09d1363c88ef6f3090b77d3a98a226eab9959875a2d. The candidate receipt declares independent_pair_admission:false and redistributable:false, so this admits a local diagnostic root only; it is not independent authority. No game data is stored here.",
+  "files": {
+    "schema/schema.json": {
+      "sha256": "e058b413aa472839fa7b408e96c0cbd9ed7ec481e7b6ea235fd4f2acd2af7214",
+      "size": 132753
+    },
+    "world/cassie.json": {
+      "sha256": "c6b057f5c04c454928cd6c3148214e087bfc2d0d2f096f7905b0114873aee7f7",
+      "size": 59670
+    },
+    "world/chopper.json": {
+      "sha256": "3c45ac1a9fb80cf073d20097b765bc9c121d56451e5f1169f81cb17febb3d987",
+      "size": 13074
+    },
+    "world/colliders.json": {
+      "sha256": "eec0c81657dafe40b1b9aad9f2ca93badf0f2894a26bb1190f6c62d13862ab8a",
+      "size": 33070299
+    },
+    "world/disguises.json": {
+      "sha256": "d473f74cae94f82a0cbb4f13e2c5e948cafe4609eac9433316c7e6f2671ecace",
+      "size": 5231
+    },
+    "world/elevators.json": {
+      "sha256": "d17c8be8846e42d6f19208600211442ab4788bef6264952747460e50959b14c9",
+      "size": 133363
+    },
+    "world/emergency.json": {
+      "sha256": "1d770359ecf9c162aa54c03c4b50eea38d8cb923d274e302d8140a69c19c88e7",
+      "size": 2521
+    },
+    "world/identities.json": {
+      "sha256": "3f9084fa9f9b201ecfa8ff7b722ca76800c155a2e86abec3418afd8e642c0420",
+      "size": 4674558
+    },
+    "world/items.json": {
+      "sha256": "9f10fa091c5b152bd5b765977602d8afe64509bbe3b38fc62c1c7e97e89279e8",
+      "size": 1655119
+    },
+    "world/locker_anim.json": {
+      "sha256": "41ca8dc2af7a1c412e0ceedf61222b4f99052d9ed1628d0a9ecd9e32fb4ddf67",
+      "size": 1429867
+    },
+    "world/mapgen.json": {
+      "sha256": "9e3eb76017b6a8eceaf08c33faee5523618d06abf0305d309f36b7723b07a39c",
+      "size": 19724203
+    },
+    "world/roles.json": {
+      "sha256": "99c56d6cecf7a888056937663ba627be7a42fbdc40ef0fb7159166ff64ffeb3c",
+      "size": 817878
+    },
+    "world/server_roles.json": {
+      "sha256": "588e3fb58789e6989bc1e30792d5d7fb344b84300da1d5cbd940f25757bcaf09",
+      "size": 2612
+    }
+  }
+}

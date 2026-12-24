@@ -62,3 +62,4 @@ profiling = [
 network-thread-experiment = ["sl-net/network-thread-experiment"]
 
 [dev-dependencies]
+sha2 = { workspace = true }

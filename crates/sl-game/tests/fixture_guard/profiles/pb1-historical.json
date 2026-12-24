@@ -1,0 +1,36 @@
+{
+  "dataset": "pb1-historical",
+  "version": "pb1-historical",
+  "build": null,
+  "description": "PB1-historical fixture admission pins. Hashes are the PB1 core-file identities verified byte-for-byte across three PB1 data trees: SLRusted-FullParity/data, SLRusted-Morning/data and Parity-Morning/data (EVIDENCE-CUSTODY.md section 5.3). PB1 snapshots carry no PB2 game build id. These pins admit a PB1 root for preserved historical tests only; they never authorize PB2 siblings. No game data is stored here.",
+  "files": {
+    "schema/schema.json": {
+      "sha256": "07f8d82b084e9a84fae4d08c60473715ff00b0fb885cefa1880ba0b0bff92eff",
+      "size": 620197
+    },
+    "world/colliders.json": {
+      "sha256": "41bf6cc6d20e15d08431c27f1c880b45d43ef91afafa880e9fc4a3749bf28c7b",
+      "size": 32383340
+    },
+    "world/identities.json": {
+      "sha256": "2ce6546ace20bca2e183f24ecd4fae0130ae9563d050dcd136e99bfd672db9c5",
+      "size": 15476176
+    },
+    "world/items.json": {
+      "sha256": "184c24d380aca04adec15a1860c9de0e9899bdf4d21f3963850e9d4a977f8218",
+      "size": 1588547
+    },
+    "world/locker_anim.json": {
+      "sha256": "e3066495c62e551075c110fb6f44502852a08172487bf747bf68a39e6531bffd",
+      "size": 913890
+    },
+    "world/mapgen.json": {
+      "sha256": "0e71cb2351fca1732bc044b50f1699fec59e8452468b519f7e6c2589b7a43cc7",
+      "size": 18922373
+    },
+    "world/roles.json": {
+      "sha256": "b84eff64ef8cb479c256ed6bf9a0cf16e24e720860108653585d9b783f82add2",
+      "size": 817805
+    }
+  }
+}
