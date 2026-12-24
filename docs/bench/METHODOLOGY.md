@@ -22,8 +22,12 @@ fixed input makes the pair not comparable.
 
 Phases:
 
-1. **cold** — no benchmark-loop warmup; the first batch includes first-call JIT
-   and cache costs.
+1. **cold** — a fresh process with no benchmark-loop warmup; the first measured
+   batch includes first-call JIT and cache costs. Every measured batch is
+   retained as a per-batch sample; only the first sample is a first-call cold
+   sample and the later samples in that same process are warm-core. Cold
+   percentiles are over the retained per-batch samples of that cold process and
+   must be reported with this contract, never as nine cold repetitions.
 2. **warm** — fixed warmup followed by measured repetitions.
 
 The worker's code must be built once in Release. Do not rebuild between phases
@@ -36,8 +40,9 @@ never merged.
   projects. For comparison, both lanes use the same settings.
 - One `(caseId, lane, phase)` per process. Do not interleave legacy/NextGen in
   one process.
-- Before measurement: force a full blocking collection and wait for finalizers.
-  This is outside the timed region.
+- Before measurement: force one full blocking collection and wait for finalizers
+  before the phase begins. This is outside the timed region and is the only
+  forced collection; do not repeat it per sample or per repetition.
 - Do not call `GC.Collect` between samples or inside a measured loop.
 - Use workstation, non-concurrent GC by default. If a scenario requires another
   mode, it is a separate configuration and case ID; never compare across modes.
@@ -50,10 +55,12 @@ never merged.
 ## 4. Time and allocations
 
 - Timer: `Stopwatch.GetTimestamp`, converted with the host's frequency.
-- Record a batch (`ops`, `elapsedNs`, `allocatedBytes`). Derive per-batch ns/op
-  and throughput samples. Latency percentiles are distributions of these
-  per-batch samples, not individual call durations, unless a scenario explicitly
-  measures per-call latency and says so.
+- Retain every measured batch as a sample (`ops`, `elapsedNs`, `allocatedBytes`).
+  A run retains `repetitions * ceil(measuredOps / batchOps)` samples whose `ops`
+  sum to `measuredOps * repetitions`. Derive per-batch ns/op and throughput
+  samples. Latency percentiles are distributions of these per-batch samples, not
+  individual call durations, unless a scenario explicitly measures per-call
+  latency and says so. One aggregate sample per repetition is NOT the protocol.
 - Percentiles: nearest-rank, p50/p95/p99. Report the number of samples with
   every percentile.
 - Allocation accounting must state the method. Single-threaded cases use

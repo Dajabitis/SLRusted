@@ -41,8 +41,14 @@ internal static class SchedulerMeasurement
             long executed = 0;
             long cancelled = 0;
             long pendingAfter = 0;
-            var samples = new List<Sample>(context.Repetitions);
+            var samples = new List<Sample>(context.Repetitions * measuredCycles);
             double nanosecondsPerTick = 1_000_000_000d / Stopwatch.Frequency;
+
+            // The one allowed full blocking collection runs before the phase, never
+            // between samples or repetitions (REV-0605).
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
 
             for (int repetition = 0; repetition < context.Repetitions; repetition++)
             {
@@ -54,12 +60,9 @@ internal static class SchedulerMeasurement
                     pendingAfter += warmup.PendingAfter;
                 }
 
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                GC.Collect();
-
-                long elapsedNs = 0;
-                long allocatedBytes = 0;
+                // A scheduler batch is one complete fixed-tick cycle: cycles cannot be
+                // split without changing the workload. Each measured cycle is retained
+                // as its own per-batch sample; the effective batchOps is UnitsPerCycle.
                 for (int index = 0; index < measuredCycles; index++)
                 {
                     long beforeAllocated = GC.GetAllocatedBytesForCurrentThread();
@@ -71,14 +74,11 @@ internal static class SchedulerMeasurement
                     executed += result.Executed;
                     cancelled += result.Cancelled;
                     pendingAfter += result.PendingAfter;
-                    elapsedNs += (long)Math.Round((after - before) * nanosecondsPerTick);
-                    allocatedBytes += Math.Max(0L, afterAllocated - beforeAllocated);
+                    samples.Add(new Sample(
+                        workload.UnitsPerCycle,
+                        Math.Max(1L, (long)Math.Round((after - before) * nanosecondsPerTick)),
+                        Math.Max(0L, afterAllocated - beforeAllocated)));
                 }
-
-                samples.Add(new Sample(
-                    measuredCycles * workload.UnitsPerCycle,
-                    Math.Max(1L, elapsedNs),
-                    Math.Max(0L, allocatedBytes)));
             }
 
             if (executed != totalCycles * workload.ExpectedExecutedPerCycle)
@@ -112,10 +112,12 @@ internal static class SchedulerMeasurement
                 recordedTypes,
                 checks,
                 "Real NextGen DeferredScheduler workload on a fixed GameClock through public APIs. " +
-                "Each sample runs complete scenario cycles; fixed scenario inputs and timer counts are preserved. " +
-                "This is a standalone-lane measurement: the pair remains NOT COMPARABLE because no public " +
-                "legacy fixed-clock drain boundary exists. No pair comparison or performance claim is valid " +
-                "from this file alone.");
+                "Each retained per-batch sample is one complete fixed-tick scenario cycle; the effective " +
+                "batchOps equals the cycle's timer/work units because a cycle cannot be split. Fixed scenario inputs " +
+                "and timer counts are preserved. This is a standalone-lane measurement: the pair remains " +
+                "NOT COMPARABLE because no public legacy fixed-clock drain boundary exists. No pair comparison " +
+                "or performance claim is valid from this file alone.",
+                effectiveBatchOps: workload.UnitsPerCycle);
         }
         catch (BenchmarkConfigurationException error)
         {

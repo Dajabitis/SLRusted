@@ -56,8 +56,10 @@ def not_run(**overrides):
 def measured(*, lane="legacy", phase="warm", ns_values=None, inputs=None, synthetic=False, **overrides):
     ns_values = ns_values if ns_values is not None else [1, 2, 3, 4, 5, 6, 7, 8, 9]
     inputs = dict(INPUTS) if inputs is None else inputs
+    # Per-batch samples: one 1000-op batch per value, a single repetition.
+    batch_ops = 1000
     samples = [
-        {"ops": 1000, "elapsedNs": value * 1000, "allocatedBytes": 100}
+        {"ops": batch_ops, "elapsedNs": value * 1000, "allocatedBytes": 100}
         for value in ns_values
     ]
     document = {
@@ -72,9 +74,11 @@ def measured(*, lane="legacy", phase="warm", ns_values=None, inputs=None, synthe
         "inputsDigest": report.compute_inputs_digest(inputs),
         "environment": dict(ENV),
         "warmupOps": 2000,
-        "measuredOps": 20480,
-        "batchOps": 256,
-        "repetitions": len(samples),
+        "measuredOps": batch_ops * len(ns_values),
+        "batchOps": batch_ops,
+        "repetitions": 1,
+        "sampleGranularity": "per-batch",
+        "coldContract": "synthetic cold contract; first per-batch sample is the cold sample",
         "allocationsKind": "thread-net",
         "samples": samples,
     }
@@ -114,7 +118,36 @@ class ValidationTests(unittest.TestCase):
     def test_measured_requires_repetition_count(self):
         document = measured()
         document["repetitions"] = 8
-        with self.assertRaisesRegex(report.GuardError, "repetitions == len\\(samples\\)"):
+        with self.assertRaisesRegex(report.GuardError, "batchesPerRepetition"):
+            report.validate_result(document)
+
+    def test_repetition_aggregate_sample_is_rejected(self):
+        # REV-0605: one aggregate sample per repetition is not the documented
+        # per-batch denominator and must not validate as a measurement.
+        document = measured()
+        document["measuredOps"] = 9 * 1000
+        document["batchOps"] = 1000
+        document["repetitions"] = 9
+        with self.assertRaisesRegex(report.GuardError, "batchesPerRepetition"):
+            report.validate_result(document)
+
+    def test_retained_ops_must_match_denominator(self):
+        document = measured()
+        document["samples"][0]["ops"] = 999
+        document["samples"][1]["ops"] = 999
+        with self.assertRaisesRegex(report.GuardError, "sum\\(samples\\[\\]\\.ops\\)"):
+            report.validate_result(document)
+
+    def test_missing_sample_granularity_is_rejected(self):
+        document = measured()
+        del document["sampleGranularity"]
+        with self.assertRaisesRegex(report.GuardError, "sampleGranularity"):
+            report.validate_result(document)
+
+    def test_cold_requires_explicit_contract(self):
+        document = measured(phase="cold")
+        del document["coldContract"]
+        with self.assertRaisesRegex(report.GuardError, "coldContract"):
             report.validate_result(document)
 
     def test_measured_requires_allocations_kind(self):

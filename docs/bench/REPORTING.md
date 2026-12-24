@@ -54,9 +54,11 @@ covers structure. The Python tool additionally enforces the semantic guards belo
   tool exits with code 3 and prints no metric.
 - **`INVALID`** — a run was attempted but is rejected (for example a failed integration check or a
   contaminated lane). Requires `invalidReason`; produces no metric and cannot be compared.
-- **`MEASURED`** — a real, authorized run produced retained samples. Requires non-empty samples,
-  `repetitions == len(samples)`, `allocationsKind`, and no `NOT COMPARABLE` marker. Only this
-  status may yield numbers.
+- **`MEASURED`** — a real, authorized run produced retained per-batch samples. Requires
+  `sampleGranularity == "per-batch"`, `len(samples) == repetitions * ceil(measuredOps / batchOps)`,
+  `sum(samples[].ops) == measuredOps * repetitions`, each `samples[].ops <= batchOps`,
+  `allocationsKind`, a non-empty `coldContract` for cold-phase results, and no `NOT COMPARABLE`
+  marker. Only this status may yield numbers.
 
 A harness must not emit `MEASURED` on this branch. Changing a case from `NOT RUN` requires a real
 authorized run, the heavy slot, and an accepted comparability review.

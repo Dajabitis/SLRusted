@@ -74,7 +74,8 @@ and fixed inputs, constructs the production `EventBus` and registers the fixed h
 through public `SubscribeBeforeDamage`. Dispatch runs through public
 `ProposalOnlyBeforeDamageBridge.Propose`. For the subscribe/revoke case it subscribes, dispatches
 and revokes the owner for each operation. It measures `measuredOps = 20480` operations per
-sample in 256-operation batches, records all 9 samples (one per repetition), and verifies handler
+repetition in 256-operation batches and retains every measured batch as its own sample
+(9 repetitions × 80 batches = 720 per-batch samples with 184,320 retained ops), and verifies handler
 invocation, cancellation and subscription counts against the fixed inputs before writing a
 `MEASURED` envelope. Cold and warm phases follow the fixed `warmupOps` values. The file records
 the scenario's `NOT COMPARABLE` pair status separately; it omits a pair comparability marker, so

@@ -12,6 +12,9 @@
     "minimumMeasuredOps": 20000,
     "repetitions": 9,
     "batchOps": 256,
+    "sampleGranularity": "per-batch",
+    "retainedSamples": "repetitions * ceil(measuredOps / batchOps); ops sum = measuredOps * repetitions",
+    "coldContract": "fresh process, no warmup; first per-batch sample is first-call cold, later samples in the same process are warm-core",
     "nullCalibration": true,
     "timer": "Stopwatch.GetTimestamp (single-thread instrumentation only)"
   },

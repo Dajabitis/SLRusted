@@ -126,9 +126,12 @@ internal static class BenchmarkSupport
 
     /// <summary>
     /// Runs the caller's real operation for the fixed warmup and measured volume.
-    /// One retained sample is one repetition; each repetition is timed in fixed
-    /// batches so the allocation and timer probes are outside the per-operation
-    /// hot path. No sample is dropped.
+    /// One retained sample is one measured batch (not one repetition): the
+    /// deterministic denominator is <c>repetitions * ceil(measuredOps / batchOps)</c>
+    /// samples whose ops sum to <c>measuredOps * repetitions</c>. The allocation
+    /// and timer probes are outside the per-operation hot path. No sample is
+    /// dropped, and the only full blocking collection is taken once before the
+    /// phase begins; no collection runs between samples or repetitions.
     /// </summary>
     public static Sample[] Measure(
         int warmupOps,
@@ -137,8 +140,15 @@ internal static class BenchmarkSupport
         int repetitions,
         Action<int> runBatch)
     {
-        var samples = new List<Sample>(repetitions);
+        int batchesPerRepetition = (measuredOps + batchOps - 1) / batchOps;
+        var samples = new List<Sample>(repetitions * batchesPerRepetition);
         double nanosecondsPerTick = 1_000_000_000d / Stopwatch.Frequency;
+
+        // The one allowed full blocking collection: before the phase, outside any
+        // timed region. It never runs between samples or repetitions.
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
 
         for (int repetition = 0; repetition < repetitions; repetition++)
         {
@@ -149,12 +159,6 @@ internal static class BenchmarkSupport
                 done += ops;
             }
 
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
-
-            long elapsedNs = 0;
-            long allocatedBytes = 0;
             for (int done = 0; done < measuredOps;)
             {
                 int ops = Math.Min(batchOps, measuredOps - done);
@@ -164,12 +168,11 @@ internal static class BenchmarkSupport
                 long after = Stopwatch.GetTimestamp();
                 long afterAllocated = GC.GetAllocatedBytesForCurrentThread();
 
-                elapsedNs += (long)Math.Round((after - before) * nanosecondsPerTick);
-                allocatedBytes += Math.Max(0L, afterAllocated - beforeAllocated);
+                long elapsedNs = (long)Math.Round((after - before) * nanosecondsPerTick);
+                long allocatedBytes = Math.Max(0L, afterAllocated - beforeAllocated);
+                samples.Add(new Sample(ops, Math.Max(1L, elapsedNs), allocatedBytes));
                 done += ops;
             }
-
-            samples.Add(new Sample(measuredOps, Math.Max(1L, elapsedNs), Math.Max(0L, allocatedBytes)));
         }
 
         return samples.ToArray();
@@ -186,11 +189,24 @@ internal static class BenchmarkSupport
         Sample[] samples,
         IReadOnlyDictionary<string, string> recordedTypes,
         IReadOnlyDictionary<string, object?> semanticChecks,
-        string notes)
+        string notes,
+        int? effectiveBatchOps = null)
     {
-        if (samples.Length != context.Repetitions)
+        int batchOps = effectiveBatchOps ?? context.BatchOps;
+        if (batchOps <= 0)
+            throw new InvalidOperationException("Effective batchOps must be positive.");
+        int batchesPerRepetition = (context.MeasuredOps + batchOps - 1) / batchOps;
+        int expectedSamples = context.Repetitions * batchesPerRepetition;
+        if (samples.Length != expectedSamples)
             throw new InvalidOperationException(
-                $"Expected {context.Repetitions} samples, got {samples.Length}.");
+                $"Expected {expectedSamples} per-batch samples (repetitions {context.Repetitions} x {batchesPerRepetition} batches), got {samples.Length}.");
+        long retainedOps = 0;
+        foreach (Sample sample in samples)
+            retainedOps += sample.Ops;
+        long expectedOps = (long)context.MeasuredOps * context.Repetitions;
+        if (retainedOps != expectedOps)
+            throw new InvalidOperationException(
+                $"Expected retained ops {expectedOps}, got {retainedOps}.");
 
         var result = new Dictionary<string, object?>
         {
@@ -222,8 +238,16 @@ internal static class BenchmarkSupport
             ["recordedProductionTypes"] = recordedTypes,
             ["warmupOps"] = context.WarmupOps,
             ["measuredOps"] = context.MeasuredOps,
-            ["batchOps"] = context.BatchOps,
+            ["batchOps"] = batchOps,
+            ["effectiveBatchOpsNote"] = effectiveBatchOps is null
+                ? null
+                : "Scheduler cycles cannot be split; the effective batch is one complete fixed-tick cycle whose units equal this batchOps.",
             ["repetitions"] = context.Repetitions,
+            ["sampleGranularity"] = "per-batch",
+            ["batchesPerRepetition"] = batchesPerRepetition,
+            ["coldContract"] = context.Phase == "cold"
+                ? "No warmup. The first retained per-batch sample is the first-call (JIT/cache) cold sample; later samples in the same process are warm-core. Cold percentiles describe the retained per-batch samples of this cold process."
+                : "Warm phase: fixed warmup runs before the measured batches; all retained per-batch samples are warm.",
             ["allocationsKind"] = "thread-net",
             ["samples"] = samples,
             ["semanticChecks"] = semanticChecks,

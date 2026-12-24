@@ -188,11 +188,46 @@ def validate_result(document: Any, *, allow_synthetic: bool = False) -> dict[str
             fail("MEASURED must not carry a notRunReason")
         if allocations_kind not in ALLOCATION_KINDS:
             fail(f"MEASURED requires allocationsKind in {ALLOCATION_KINDS}")
+        if document.get("sampleGranularity") != "per-batch":
+            fail("MEASURED requires sampleGranularity == 'per-batch'")
+        if document.get("phase") == "cold" and not _nonempty_str(document.get("coldContract")):
+            fail("cold MEASURED results require a non-empty 'coldContract'")
         if isinstance(samples, list):
             if not samples:
                 fail("MEASURED requires at least one sample")
-            if _is_int(document["repetitions"]) and len(samples) != document["repetitions"]:
-                fail("MEASURED requires repetitions == len(samples)")
+            deterministic = (
+                _is_int(document["repetitions"])
+                and _is_int(document["measuredOps"])
+                and _is_int(document["batchOps"])
+                and document["batchOps"] > 0
+            )
+            if deterministic:
+                batches_per_repetition = math.ceil(
+                    document["measuredOps"] / document["batchOps"]
+                )
+                expected_samples = document["repetitions"] * batches_per_repetition
+                if len(samples) != expected_samples:
+                    fail(
+                        "MEASURED requires len(samples) == repetitions * batchesPerRepetition "
+                        f"({expected_samples}); got {len(samples)}"
+                    )
+                expected_ops = document["measuredOps"] * document["repetitions"]
+                retained_ops = sum(
+                    sample.get("ops", 0)
+                    for sample in samples
+                    if isinstance(sample, dict) and _is_int(sample.get("ops"))
+                )
+                if retained_ops != expected_ops:
+                    fail(
+                        "MEASURED requires sum(samples[].ops) == measuredOps * repetitions "
+                        f"({expected_ops}); got {retained_ops}"
+                    )
+                for index, sample in enumerate(samples):
+                    if isinstance(sample, dict) and _is_int(sample.get("ops")):
+                        if sample["ops"] > document["batchOps"]:
+                            fail(
+                                f"samples[{index}].ops exceeds batchOps ({document['batchOps']})"
+                            )
             for index, sample in enumerate(samples):
                 if not isinstance(sample, dict):
                     fail(f"samples[{index}] must be an object")
@@ -240,8 +275,9 @@ def _require_metrics_document(document: dict[str, Any], *, allow_synthetic: bool
 def compute_metrics(document: dict[str, Any], *, allow_synthetic: bool = False) -> dict[str, Any]:
     """Return derived metrics for one MEASURED envelope.
 
-    Percentiles are nearest-rank over per-sample ns/op. Throughput is
-    ``sum(ops) / sum(elapsedNs) * 1e9``. Samples are never trimmed.
+    Percentiles are nearest-rank over per-batch ns/op (each retained sample is one
+    measured batch). Throughput is ``sum(ops) / sum(elapsedNs) * 1e9``. Samples are
+    never trimmed.
     """
     _require_metrics_document(document, allow_synthetic=allow_synthetic)
     samples = document["samples"]
