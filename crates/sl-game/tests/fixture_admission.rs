@@ -217,6 +217,21 @@ fn empty_root_fails_against_production_pb1_profile() {
 }
 
 #[test]
+fn empty_root_fails_against_production_pb2_profile() {
+    // The committed PB2 profile is the only source of the production PB2
+    // version/build/pin contract. Exercise its parse and identity check through
+    // `admit_root`, not a synthetic profile, so a malformed or retargeted
+    // committed profile is refused before any PB2 root could be admitted.
+    let temp = TempRoot::new("production-pb2-missing-pin");
+    match admit_root(Dataset::Pb2, temp.path()) {
+        Err(AdmissionError::MissingFile { file }) => {
+            assert_eq!(file, "schema/schema.json");
+        }
+        other => panic!("empty root must not satisfy the PB2 production profile: {other:?}"),
+    }
+}
+
+#[test]
 fn pb1_shaped_root_is_refused_for_pb2_intent() {
     let temp = TempRoot::new("cross");
     temp.write("schema/schema.json", b"pb1-schema");
