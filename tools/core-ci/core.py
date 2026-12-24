@@ -65,11 +65,13 @@ def declarations(output):
     summaries = []
     for line in output.splitlines():
         if line.endswith(": test"):
-            names.append(line[:-6])
+            name = line[:-6]
+            require(IDENT.fullmatch(name), "invalid test declaration name")
+            names.append(name)
         elif (summary := re.fullmatch(r"(\d+) tests?, (\d+) benchmarks?", line)):
             summaries.append(tuple(map(int, summary.groups())))
         else:
-            require(not line.strip(), f"unrecognized listing: {line[:160]}")
+            require(not line.strip(), "unrecognized listing output")
     require(summaries == [(len(names), 0)] and len(set(names)) == len(names),
             "missing/mismatched summary, benchmark or duplicate test declaration")
     return set(names)
@@ -97,6 +99,106 @@ def classify(row, listing, ignored):
         classes["unreviewed_hold"] = {"declarations": membership(held), "ignored": membership(held_ignored)}
     require(ignored_names & expected == set(row.get("ignored", [])), f"{key}: ignored disposition drift")
     return classes
+
+
+
+def run_listing(argv, cwd, env, timeout):
+    """Keep the exact native listing bytes, including line endings, for inventory evidence."""
+    return subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=timeout, check=False)
+
+
+def byte_receipt(raw):
+    return {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def capture_listing(key, label, snapshot, binary, env):
+    """Capture safe validated listing text; malformed output/stderr remains digest-only."""
+    evidence = {"source": "snapshot UTF-8 text" if snapshot is not None else "native bytes", "status": "FAIL"}
+    try:
+        if snapshot is not None:
+            raw = snapshot[key][label].encode("utf-8")
+            stderr = b""
+            rc = 0
+        else:
+            exe, cwd = binary
+            flags = ["--list"] if label == "list" else ["--list", "--ignored"]
+            proc = run_listing([exe, *flags], cwd, env, 60)
+            raw, stderr, rc = proc.stdout, proc.stderr, proc.returncode
+        evidence.update(stdout=byte_receipt(raw), stderr=byte_receipt(stderr), exit=rc)
+        text = raw.decode("utf-8")
+        names = declarations(text)
+        # Only valid ASCII test identifiers, summary and whitespace passed the parser.
+        # JSON preserves line endings; encode as UTF-8 to recover the exact captured bytes.
+        evidence.update(text=text, membership=membership(names))
+        require(rc == 0, f"listing process exit {rc}")
+        require(not stderr.strip(), "unexpected listing stderr (digest only)")
+        evidence["status"] = "CAPTURED"
+        return text, names, evidence
+    except subprocess.TimeoutExpired as err:
+        evidence["error"] = "listing process timed out"
+        for field in ("stdout", "stderr"):
+            partial = getattr(err, field, None)
+            if isinstance(partial, bytes):
+                evidence[field] = byte_receipt(partial)
+    except UnicodeError:
+        evidence["error"] = "listing is not valid UTF-8"
+    except ValueError as err:
+        evidence["error"] = str(err)
+    except (AttributeError, KeyError, TypeError, OSError, subprocess.SubprocessError) as err:
+        evidence["error"] = f"listing unavailable ({type(err).__name__})"
+    return None, None, evidence
+
+
+def inventory_diagnostics(row, found, ignored_names):
+    expected = {name for kind in CLASSES for name in row.get(kind, [])}
+    expected_ignored = set(row.get("ignored", []))
+    return {"missing_reviewed": sorted(expected - found),
+            "unclassified_names": sorted(found - expected),
+            "ignored_not_in_listing": sorted(ignored_names - found),
+            "unexpected_reviewed_ignored": sorted((ignored_names & expected) - expected_ignored),
+            "missing_reviewed_ignored": sorted(expected_ignored - ignored_names),
+            "actual_held": {"declarations": membership(found - expected),
+                            "ignored": membership((found - expected) & ignored_names)},
+            "expected_hold": row.get("hold")}
+
+
+def collect_inventory(targets, binaries, snapshot, env, report):
+    """Try both listings for every bound target, then fail atomically before test execution."""
+    failed = []
+    for key, row in sorted(targets.items()):
+        entry = {"test_execution": "NOT RUN", "inventory_status": "FAIL", "listings": {}, "errors": []}
+        report["targets"][key] = entry
+        binary = binaries.get(key)
+        if snapshot is None:
+            try:
+                require(binary is not None, "no bound executable")
+                entry["executable_sha256"] = hashlib.sha256(binary[0].read_bytes()).hexdigest()
+            except (ValueError, TypeError, OSError) as err:
+                entry["errors"].append(f"executable inventory unavailable ({type(err).__name__})")
+        captured = {}
+        for label in ("list", "ignored"):
+            text, names, receipt = capture_listing(key, label, snapshot, binary, env)
+            entry["listings"][label] = receipt
+            if receipt["status"] == "CAPTURED":
+                captured[label] = (text, names)
+            else:
+                entry["errors"].append(f"{label}: {receipt['error']}")
+        if len(captured) == 2:
+            normal, found = captured["list"]
+            ignored, ignored_names = captured["ignored"]
+            entry["inventory_diagnostics"] = inventory_diagnostics(row, found, ignored_names)
+            try:
+                entry["classes"] = classify(row, normal, ignored)
+            except (ValueError, KeyError, TypeError) as err:
+                entry["errors"].append(f"classification: {err}")
+        if entry["errors"]:
+            failed.append(key)
+        else:
+            entry["inventory_status"] = "VERIFIED"
+    report["pretest_inventory"] = {"attempted_targets": len(targets),
+                                   "verified_targets": len(targets) - len(failed),
+                                   "failed_targets": failed}
+    require(not failed, f"pretest inventory failed for {len(failed)} target(s): {', '.join(failed)}")
 
 
 def selector_batches(names, budget=12000):
@@ -221,16 +323,7 @@ def root_main(argv=None):
             for k in ("SLBOT_TEST_QUIT_MARKER", "SLBOT_KEEP_SERVER_DIR"):
                 env.pop(k, None)
             binaries = {} if args.snapshot else cargo_graph(targets, env, ROOT)
-            for key, row in sorted(targets.items()):
-                if args.snapshot:
-                    normal = snapshot[key]["list"]
-                    ignored = snapshot[key]["ignored"]
-                else:
-                    exe, cwd = binaries[key]
-                    normal = run([exe, "--list"], cwd, env, 60).stdout
-                    ignored = run([exe, "--list", "--ignored"], cwd, env, 60).stdout
-                classes = classify(row, normal, ignored)
-                report["targets"][key] = {"classes": classes, "test_execution": "NOT RUN"}
+            collect_inventory(targets, binaries, snapshot if args.snapshot else None, env, report)
             held = sum(r["classes"].get("unreviewed_hold", {}).get("declarations", {}).get("count", 0)
                        for r in report["targets"].values())
             report["unreviewed_declarations"] = held
@@ -241,13 +334,16 @@ def root_main(argv=None):
                     exe, cwd = binaries[key]
                     result = report["targets"][key]
                     selectors = result["classes"]["core"]
+                    require(hashlib.sha256(exe.read_bytes()).hexdigest() == result["executable_sha256"],
+                            f"{key}: executable changed after inventory")
                     per_target = dict(env, PROPTEST_CASES="64" if row["name"] == "loopback" else "256")
                     for batch in selector_batches(selectors):
                         tested = run([exe, "--exact", *batch, "--test-threads=1", "--show-output"],
                                      cwd, per_target, 600)
                         verify_run(tested.stdout, tested.stderr, batch)
-                    result.update(test_execution="PASS", passed=len(selectors),
-                                  executable_sha256=hashlib.sha256(exe.read_bytes()).hexdigest())
+                    require(hashlib.sha256(exe.read_bytes()).hexdigest() == result["executable_sha256"],
+                            f"{key}: executable changed during execution")
+                    result.update(test_execution="PASS", passed=len(selectors))
         report["status"] = "CORE PASS" if args.mode == "run" else "INVENTORY VERIFIED"
         if args.mode == "audit" and held:
             report["status"] = "HOLD"

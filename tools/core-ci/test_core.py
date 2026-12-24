@@ -1,4 +1,5 @@
 """Black-box and parser checks for the Core tier; require only the standard library."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -52,7 +53,7 @@ class CoreTests(unittest.TestCase):
             core.declarations("abc: test\n2 tests, 0 benchmarks\n")
 
     def test_benchmark_or_unknown_output_fails(self):
-        for text in ["thing: benchmark\n0 tests, 1 benchmark\n", "unexpected output\n0 tests, 0 benchmarks\n"]:
+        for text in ["thing: benchmark\n0 tests, 1 benchmark\n", "unexpected output\n0 tests, 0 benchmarks\n", "private path: test\n1 test, 0 benchmarks\n"]:
             with self.assertRaises(ValueError):
                 core.declarations(text)
 
@@ -99,25 +100,97 @@ class CoreTests(unittest.TestCase):
             row1 = self.row | {"source": "src/lib.rs"}
             row2 = row1 | {"package": "second"}
             targets = {core.target_key(row): row for row in (row1, row2)}
-            binaries = {key: (Path(key.split("/")[0]), Path(d)) for key in targets}
+            binaries = {key: (Path(d) / key.split("/")[0], Path(d)) for key in targets}
+            for exe, _ in binaries.values():
+                exe.write_bytes(b"synthetic artifact")
             calls = []
             def invoke(args, *_):
-                calls.append(args)
-                if str(args[0]) == "git":
-                    value = "synthetic-commit"
-                elif "--ignored" in args:
-                    value = listing([])
-                elif "--list" in args:
-                    value = self.all if str(args[0]) == "example" else listing(["new"])
-                else:
+                if str(args[0]) != "git":
                     self.fail("no product tests should have run")
-                return subprocess.CompletedProcess(args, 0, stdout=value)
+                return subprocess.CompletedProcess(args, 0, stdout="synthetic-commit")
+            def invoke_listing(args, *_):
+                calls.append(args)
+                value = listing([]) if "--ignored" in args else (
+                    self.all if Path(args[0]).name == "example" else listing(["new"]))
+                return subprocess.CompletedProcess(args, 0, stdout=value.encode(), stderr=b"")
             with patch.object(core, "policy", return_value=targets), \
                  patch.object(core, "cargo_graph", return_value=binaries), \
-                 patch.object(core, "run", side_effect=invoke):
+                 patch.object(core, "run", side_effect=invoke), \
+                 patch.object(core, "run_listing", side_effect=invoke_listing):
                 output = Path(d) / "out.json"
                 self.assertEqual(core.root_main(["run", "--out", str(output)]), 1)
-                self.assertEqual(core.load(output)["status"], "FAIL")
+                result = core.load(output)
+                self.assertEqual(result["status"], "FAIL")
+                self.assertEqual(len(calls), 4)
+                self.assertEqual(result["pretest_inventory"]["failed_targets"], ["second/lib/example"])
+                self.assertTrue(all(v["test_execution"] == "NOT RUN" for v in result["targets"].values()))
+
+    def test_all_rosters_and_each_failure_are_captured_before_atomic_rejection(self):
+        with tempfile.TemporaryDirectory() as d:
+            rows = [self.row | {"package": package, "source": "src/lib.rs"}
+                    for package in ("a", "b", "c", "d")]
+            targets = {core.target_key(row): row for row in rows}
+            binaries = {key: (Path(d) / key.split("/")[0], Path(d)) for key in targets}
+            for exe, _ in binaries.values():
+                exe.write_bytes(b"synthetic artifact")
+            calls = []
+            raw_bad = b"malformed private diagnostic text\n"
+            def ordinary(args, *_):
+                self.assertEqual(args[0], "git", "no test execution permitted after any roster drift")
+                return subprocess.CompletedProcess(args, 0, stdout="synthetic-commit")
+            def discover(args, *_):
+                name = Path(args[0]).name
+                ignored = "--ignored" in args
+                calls.append((name, ignored))
+                if name == "b" and not ignored:
+                    return subprocess.CompletedProcess(args, 7, stdout=raw_bad, stderr=b"private error text")
+                names = (["abc"] if name == "c" else []) if ignored else (
+                    ["abc", "world", "child", "new_a"] if name == "a" else
+                    ["abc", "world", "child", "new_c"] if name == "c" else ["abc", "world", "child"])
+                return subprocess.CompletedProcess(args, 0, stdout=listing(names).replace("\n", "\r\n").encode(), stderr=b"")
+            with patch.object(core, "policy", return_value=targets), \
+                 patch.object(core, "cargo_graph", return_value=binaries), \
+                 patch.object(core, "run", side_effect=ordinary), \
+                 patch.object(core, "run_listing", side_effect=discover):
+                out = Path(d) / "report.json"
+                self.assertEqual(core.root_main(["run", "--out", str(out)]), 1)
+            result = core.load(out)
+            self.assertEqual(calls, [(n, ignored) for n in "abcd" for ignored in (False, True)])
+            self.assertEqual(result["pretest_inventory"], {"attempted_targets": 4, "verified_targets": 1,
+                             "failed_targets": [f"{n}/lib/example" for n in "abc"]})
+            entries = result["targets"]
+            self.assertTrue(all(v["test_execution"] == "NOT RUN" for v in entries.values()))
+            self.assertEqual(entries["a/lib/example"]["inventory_diagnostics"]["unclassified_names"], ["new_a"])
+            self.assertEqual(entries["c/lib/example"]["inventory_diagnostics"]["unclassified_names"], ["new_c"])
+            self.assertEqual(entries["c/lib/example"]["inventory_diagnostics"]["unexpected_reviewed_ignored"], ["abc"])
+            bad = entries["b/lib/example"]["listings"]["list"]
+            self.assertEqual(bad["exit"], 7)
+            self.assertEqual(bad["stdout"]["sha256"], hashlib.sha256(raw_bad).hexdigest())
+            self.assertNotIn("text", bad)
+            self.assertNotIn("private diagnostic text", out.read_text())
+            self.assertNotIn("private error text", out.read_text())
+            self.assertEqual(entries["b/lib/example"]["listings"]["ignored"]["status"], "CAPTURED")
+            good = entries["d/lib/example"]["listings"]["list"]
+            expected = self.all.replace("\n", "\r\n").encode()
+            self.assertEqual(good["text"].encode(), expected)
+            self.assertEqual(good["stdout"]["sha256"], hashlib.sha256(expected).hexdigest())
+
+    def test_snapshot_classification_preserves_all_issues_and_never_executes(self):
+        with tempfile.TemporaryDirectory() as d:
+            rows = [self.row | {"package": n} for n in ("a", "b")]
+            targets = {core.target_key(row): row for row in rows}
+            path, out = Path(d) / "snapshot.json", Path(d) / "report.json"
+            path.write_text(json.dumps({"a/lib/example": {"list": listing(["abc", "new"]), "ignored": listing([])},
+                                        "b/lib/example": {"list": self.all, "ignored": listing(["abc"])}}), encoding="utf-8")
+            with patch.object(core, "policy", return_value=targets), \
+                 patch.object(core, "run", side_effect=AssertionError("snapshot must not execute")), \
+                 patch.object(core, "run_listing", side_effect=AssertionError("snapshot must not list")):
+                self.assertEqual(core.root_main(["classify", "--snapshot", str(path), "--out", str(out)]), 1)
+            result = core.load(out)
+            self.assertEqual(result["pretest_inventory"]["failed_targets"], ["a/lib/example", "b/lib/example"])
+            self.assertEqual(result["targets"]["a/lib/example"]["inventory_diagnostics"]["missing_reviewed"], ["child", "world"])
+            self.assertEqual(result["targets"]["a/lib/example"]["listings"]["list"]["source"], "snapshot UTF-8 text")
+            self.assertTrue(all(row["test_execution"] == "NOT RUN" for row in result["targets"].values()))
 
     def test_explicit_mixed_hold_is_not_a_fixture_class(self):
         row = dict(self.row, hold={"declarations": core.membership(["unknown"]),
@@ -285,9 +358,14 @@ class CoreTests(unittest.TestCase):
                 return subprocess.run([sys.executable, "-I", "-c", "import sys; sys.stdout.write(sys.argv[1])",
                                        output], capture_output=True, text=True, check=True)
 
+            def stub_listing(argv, cwd, env, timeout):
+                result = stub(argv, cwd, env, timeout)
+                return subprocess.CompletedProcess(argv, result.returncode, result.stdout.encode(), result.stderr.encode())
+
             with patch.object(core, "policy", return_value={key: row}), \
                  patch.object(core, "cargo_graph", return_value={key: (Path(sys.executable), d)}), \
-                 patch.object(core, "run", side_effect=stub):
+                 patch.object(core, "run", side_effect=stub), \
+                 patch.object(core, "run_listing", side_effect=stub_listing):
                 self.assertEqual(core.root_main(["run", "--out", str(result)]), 0)
             report = core.load(result)
             self.assertEqual(report["targets"][key]["passed"], 1)

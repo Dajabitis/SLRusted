@@ -123,3 +123,26 @@ Only these four source-reviewed names are added to the existing Core roster (tot
 this scoped execution is not full product Core/FullParity, original-client or physical parity.
 The ordinary Core gate continues to classify the complete unfiltered and ignored roster
 and fails if any further declaration/ignore drift occurs.
+### Complete pretest roster evidence and source-only candidate hints
+
+After a successful build and exact Cargo artifact binding, discover **both** unfiltered and
+ignored lists for every enrolled native harness even when an earlier harness has drift or
+listing failure. The report lists each inventory status, error, actual membership and
+missing/unclassified/ignored differences. Only validated UTF-8 listing text is retained
+with exact stdout byte length and SHA-256 (JSON preserves line endings), and invalid or
+unexpected output is digest-only. Snapshot inventory is still read-only and records UTF-8
+text rather than pretending to be native bytes. Any inventory error fails the entire atomic
+pretest gate: no selectors execute, no target is silently skipped, no unknown case is admitted.
+
+For an inexpensive diagnostic pass before physical discovery, run:
+
+    python -I -B tools/core-ci/source_declaration_audit.py --out target/core-ci/source-hints.json
+
+The scanner uses tracked Rust blobs and approximate per-target source scopes, follows tracked
+explicit path/plain module hints and compares direct test-declaration **leaf** names against the
+catalog. It records source paths/lines/blobs for unmatched hints, ambiguous leaf mappings and
+catalogue selectors without direct source hints. It cannot resolve actual cfg/ignore state,
+macro expansion, module identity or every platform-specific declaration; it is intentionally
+not a gate, not a complete native roster, and does not change any catalog or source queue.
+The real unfiltered/ignored libtest inventory on both platforms remains authoritative. Never
+promote a candidate solely from a source hint or absence of one.

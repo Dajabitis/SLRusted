@@ -1,0 +1,48 @@
+"""Synthetic controls for conservative source-only hints, never runtime admission."""
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+spec = importlib.util.spec_from_file_location("audit", Path(__file__).with_name("source_declaration_audit.py"))
+audit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(audit)
+
+
+class SourceAuditTests(unittest.TestCase):
+    def test_direct_and_conditional_test_attributes(self):
+        text = ('// #[test]\nfn ordinary() {}\n#[test]\n#[ignore]\nfn ordinary_test() {}\n'
+                '#[cfg_attr(feature = "x", test)]\nfn conditional() {}\n#[custom::test]\n'
+                'async fn macro_hint() {}\n#[test]\nmacro_rules! unsupported {}\n')
+        found, unmatched = audit.declarations(text)
+        self.assertEqual([x["leaf"] for x in found], ["ordinary_test", "conditional", "macro_hint"])
+        self.assertEqual(unmatched, [10])
+
+    def test_target_scopes_and_ambiguous_leaf_hints(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            files = {"src/lib.rs": '#[path = "../tests/shared.rs"]\nmod shared;\n#[test]\nfn known() {}\n',
+                     "src/ordinary.rs": '#[test]\nfn known() {}\n#[test]\nfn new_name() {}\n',
+                     "src/bin/tool.rs": '#[test]\nfn tool_case() {}\n',
+                     "tests/shared.rs": '#[test]\nfn shared_case() {}\n',
+                     "tests/other.rs": '#[test]\nfn unrelated() {}\n'}
+            for path, text in files.items():
+                file = root / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(text, encoding="utf-8")
+            tracked = {p: "a" * 40 for p in files}
+            lib = {"source": "src/lib.rs", "kind": "lib", "core": ["tests::known"], "requires_game_data": []}
+            hint = audit.audit_target(root, lib, tracked, {})
+            self.assertEqual(hint["source_files_scanned"], 3)
+            self.assertEqual([x["leaf"] for x in hint["unmatched_source_leaves"]], ["new_name", "shared_case"])
+            self.assertIn("known", hint["ambiguous_leaves"])
+            self.assertEqual(hint["test_execution"], "NOT RUN")
+            self.assertEqual(hint["admission"], "NOT GRANTED")
+            bin_hint = audit.audit_target(root, lib | {"kind": "bin", "source": "src/bin/tool.rs", "core": []}, tracked, {})
+            self.assertEqual([x["leaf"] for x in bin_hint["unmatched_source_leaves"]], ["tool_case"])
+            test_hint = audit.audit_target(root, lib | {"kind": "test", "source": "tests/other.rs", "core": []}, tracked, {})
+            self.assertEqual([x["leaf"] for x in test_hint["unmatched_source_leaves"]], ["unrelated"])
+
+
+if __name__ == "__main__":
+    unittest.main()
