@@ -71,6 +71,41 @@ class ManagedSdkResolutionTests(unittest.TestCase):
                 with self.assertRaises(slforge_build.BuildError):
                     slforge_build.managed_sdk_version({}, 8)
 
+    def test_portable_analyzer_copies_only_direct_dll_and_attests_pdb(self) -> None:
+        for mismatch in (False, True):
+            with self.subTest(mismatch=mismatch), tempfile.TemporaryDirectory() as tmp:
+                staging = Path(tmp)
+                sdk_dir = staging / "sdk"
+                (sdk_dir / "analyzers").mkdir(parents=True)
+                def snapshot(repo, source, commit):
+                    # No managed compiler invoked by this fixture.
+                    project = source / slforge_build.PORTABLE_ANALYZER_PROJECT
+                    parent = project.parent
+                    for role in ("obj", "bin"):
+                        directory = parent / role / "Release" / "netstandard2.0"
+                        directory.mkdir(parents=True)
+                        for ext in ("dll", "pdb"):
+                            data = b"wrong" if mismatch and role == "obj" and ext == "pdb" else ext.encode()
+                            (directory / ("SLForge.Analyzers." + ext)).write_bytes(data)
+                    project.write_text("fixture", encoding="utf-8")
+                    return source
+                with patch.object(slforge_build, "canonical_snapshot", side_effect=snapshot), patch.object(
+                    slforge_build, "portable_arguments", return_value=["-p:SLForgePortableBuild=true"]
+                ), patch.object(slforge_build, "portable_receipt", return_value={"policy": "fixture"}), patch.object(
+                    slforge_build, "run", return_value=""
+                ) as run:
+                    if mismatch:
+                        with self.assertRaisesRegex(slforge_build.BuildError, "obj/bin output mismatch"):
+                            slforge_build.build_portable_analyzer(staging, sdk_dir, "fixture", {})
+                    else:
+                        receipt = slforge_build.build_portable_analyzer(staging, sdk_dir, "fixture", {})
+                        self.assertEqual(sorted(p.name for p in (sdk_dir / "analyzers").iterdir()), ["SLForge.Analyzers.dll"])
+                        self.assertEqual((sdk_dir / "analyzers" / "SLForge.Analyzers.dll").read_bytes(), b"dll")
+                        self.assertTrue(receipt["artifacts"]["SLForge.Analyzers.dll"]["staged"])
+                        self.assertFalse(receipt["artifacts"]["SLForge.Analyzers.pdb"]["staged"])
+                    self.assertIn("-p:SLForgePortableBuild=true", run.call_args.args[0])
+                    self.assertEqual(run.call_args.kwargs["env"]["DOTNET_CLI_UI_LANGUAGE"], "en-US")
+
     def test_manifest_records_observed_sdk_and_existing_payload_fields(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             staging = Path(tmp)

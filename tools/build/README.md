@@ -177,9 +177,9 @@ and private-runtime packages in different output directories.
 
 ### Portable managed kit inputs (clean builds)
 
-The clean SDK build and the ManifestTool/Inventory publishes use a fresh, temporary,
-Git-blob-verified source tree containing only the three portable project graphs.
-The original checkout, Host.Game, native server, runtime, Counter and analyzer build
+The clean SDK and Analyzer builds and ManifestTool/Inventory publishes use fresh, temporary,
+Git-blob-verified source trees containing only the four admitted portable project graphs.
+The original checkout, Host.Game, native server, runtime and RID-published Counter build
 paths remain unchanged. The internal opt-in `slforge/build/ReproduciblePortable.targets`
 sets process-local English CLI culture via its Python caller, normalizes CRLF only in
 standard generated C# inputs before CoreCompile, and orders the original Compile items
@@ -194,10 +194,14 @@ input raw/canonical SHA256, exact ordered Compile source list and hashes, text o
 hashes). Developer Tools sidecars record the corresponding receipts. Only the known
 produced SDK XML and tool deps/runtimeconfig JSON are canonicalized to LF before their
 inventory hashes are computed; DLL/PDB bytes remain untouched. Existing archive and
-source verification stays in force. Generated Counter and Analyzer are explicitly
-pending separate portability qualification; whole-kit cross-RID equality is not claimed.
+source verification stays in force. The Analyzer receipt preserves all four ordered release-file
+occurrences (the explicit project pair and the auto-included package pair), pins the qualified
+Microsoft.CodeAnalysis.Analyzers 3.3.4 target before and after compilation, and records DLL/PDB
+obj/bin hashes; only the unchanged DLL is staged, as before. Generated Counter remains on its
+separate RID-published path. ManifestTool's host MSBuild references remain per-RID; whole-kit
+cross-RID equality is not claimed.
 
 Acceptance: fresh Windows/Linux portable builds, actual Csc/source-graph and PDB
-verification, SDK/ManifestTool/Inventory tests, then independent Analyzer and nested
-Counter qualification, both native package clean-install E2E and functional regression
+verification, SDK/ManifestTool/Inventory/Analyzer tests, independent nested Counter
+qualification, both native package clean-install E2E and functional regression
 of all 82 routes. The source-only tests do not establish this acceptance.

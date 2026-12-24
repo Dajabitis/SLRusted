@@ -43,7 +43,7 @@ REPO = Path(__file__).resolve().parents[2]
 DOTNET_WORKDIR = REPO / "slforge"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from managed_sdk import ManagedSdkError, validate_version
-from portable_managed import (PortableBuildError, canonical_snapshot, canonical_text,
+from portable_managed import (ANALYZER_PROJECT as PORTABLE_ANALYZER_PROJECT, PortableBuildError, canonical_snapshot, canonical_text,
                               portable_arguments, portable_environment, portable_receipt)
 # Share the native component runtimeconfig contract with release verification.
 sys.path.insert(0, str(REPO / "tools" / "release"))
@@ -338,6 +338,36 @@ def publish_host(staging: Path, rid: str, env: dict[str, str]) -> None:
     run(args, env=env)
 
 
+def build_portable_analyzer(staging: Path, sdk_dir: Path, clean_commit: str, env: dict[str, str]) -> dict:
+    """Stage only the original portable analyzer DLL; retain its direct binary custody."""
+    project = PORTABLE_ANALYZER_PROJECT
+    with tempfile.TemporaryDirectory(prefix="portable-analyzer-", dir=staging) as temporary:
+        work = Path(temporary)
+        snapshot = canonical_snapshot(REPO, work / "source", clean_commit)
+        receipt_dir = work / "receipts"
+        args = portable_arguments(snapshot, project, clean_commit, receipt_dir)
+        run(["dotnet", "build", str(snapshot / project), "-c", "Release", "--nologo",
+             "-p:NuGetAudit=false", "-p:RestoreIgnoreFailedSources=true", *args], env=portable_environment(env))
+        portable = portable_receipt(REPO, snapshot, clean_commit, receipt_dir, project)
+        parent = (snapshot / project).parent
+        obj = parent / "obj" / "Release" / "netstandard2.0"
+        built = parent / "bin" / "Release" / "netstandard2.0"
+        portable["artifacts"] = {}
+        for name in ("SLForge.Analyzers.dll", "SLForge.Analyzers.pdb"):
+            source, direct = built / name, obj / name
+            if not all(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1
+                       for path in (source, direct)) or sha256(source) != sha256(direct):
+                fail(f"portable analyzer obj/bin output mismatch: {name}")
+            record = {"size": source.stat().st_size, "sha256": sha256(source)}
+            record["staged"] = name.endswith(".dll")  # Existing kit omits analyzer PDB.
+            portable["artifacts"][name] = record
+        destination = sdk_dir / "analyzers" / "SLForge.Analyzers.dll"
+        shutil.copy2(built / destination.name, destination)
+        if sha256(destination) != portable["artifacts"][destination.name]["sha256"]:
+            fail("portable analyzer staged DLL differs from compiler output")
+        return portable
+
+
 def build_sdk_assets(staging: Path, generated: dict[str, Path], rid: str,
                      env: dict[str, str], clean_commit: str | None = None) -> dict | None:
     sdk_dir = staging / "sdk"
@@ -357,8 +387,8 @@ def build_sdk_assets(staging: Path, generated: dict[str, Path], rid: str,
             portable = portable_receipt(REPO, snapshot, clean_commit, receipt_dir, project)
             shutil.copy2(sdk_output / "SLForge.SDK.dll", sdk_dir / "SLForge.SDK.dll")
             portable["text_output"] = canonical_text(sdk_output / "SLForge.SDK.xml", sdk_dir / "SLForge.SDK.xml")
-            # Counter and Analyzer stay on their existing separately qualified path.
-            portable["pending_projects"] = ["SLForge.Counter", "SLForge.Analyzers"]
+            # Counter is generated and RID-published on its existing separately qualified path.
+            portable["pending_projects"] = ["SLForge.Counter"]
     else:
         run(["dotnet", "build", str(SDK_PROJECT), "-c", "Release", "--nologo",
              "-p:GenerateDocumentationFile=true", "-p:NuGetAudit=false",
@@ -380,14 +410,18 @@ def build_sdk_assets(staging: Path, generated: dict[str, Path], rid: str,
     shutil.copy2(counter_dll, sdk_dir / "SLForge.Counter.dll")
     shutil.rmtree(counter_out)
 
-    run(["dotnet", "build", str(ANALYZER_PROJECT), "-c", "Release", "--nologo",
-         "-p:NuGetAudit=false", "-p:RestoreIgnoreFailedSources=true"], env=env)
-    analyzer = ANALYZER_PROJECT.parent / "bin" / "Release" / "netstandard2.0" / \
-        "SLForge.Analyzers.dll"
-    if not analyzer.is_file():
-        fail(f"missing analyzer output: {analyzer}")
     (sdk_dir / "analyzers").mkdir()
-    shutil.copy2(analyzer, sdk_dir / "analyzers" / "SLForge.Analyzers.dll")
+    if clean_commit is not None:
+        assert portable is not None
+        portable["analyzer_inputs"] = build_portable_analyzer(staging, sdk_dir, clean_commit, env)
+    else:
+        run(["dotnet", "build", str(ANALYZER_PROJECT), "-c", "Release", "--nologo",
+             "-p:NuGetAudit=false", "-p:RestoreIgnoreFailedSources=true"], env=env)
+        analyzer = ANALYZER_PROJECT.parent / "bin" / "Release" / "netstandard2.0" / \
+            "SLForge.Analyzers.dll"
+        if not analyzer.is_file():
+            fail(f"missing analyzer output: {analyzer}")
+        shutil.copy2(analyzer, sdk_dir / "analyzers" / "SLForge.Analyzers.dll")
     return portable
 
 

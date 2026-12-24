@@ -1,8 +1,8 @@
 """Canonical source inputs for the portable SDK and managed Developer Tools.
 
 The native Host and generated Counter are not enabled by this policy.
-Analyzer admission is an experimental standalone build until independently
-qualified; its packaging path remains unchanged. This module never rewrites assemblies.
+The SDK, ManifestTool, Inventory and Analyzer use the portable source policy.
+This module never rewrites assemblies.
 """
 from __future__ import annotations
 
@@ -17,6 +17,9 @@ import sys
 
 ANALYZER_PROJECT = "slforge/analyzers/SLForge.Analyzers/SLForge.Analyzers.csproj"
 ANALYZER_ADDITIONAL_FILES = ("AnalyzerReleases.Shipped.md", "AnalyzerReleases.Unshipped.md")
+ANALYZER_AUTO_INCLUDE_PACKAGE = "Microsoft.CodeAnalysis.Analyzers/3.3.4"
+ANALYZER_AUTO_INCLUDE_TARGET = "buildTransitive/Microsoft.CodeAnalysis.Analyzers.targets"
+ANALYZER_AUTO_INCLUDE_SHA256 = "8c4009b9cadc81d41948fee9b06265b6c5a539084c1427c4c1e790f2ddedfc1f"
 PROJECTS = frozenset({
     ANALYZER_PROJECT,
     "slforge/SLForge.SDK/SLForge.SDK.csproj",
@@ -200,6 +203,20 @@ def normalize_generated(snapshot: Path, project_dir: Path, obj: Path, receipt_di
         stream.write("\n")
 
 
+def analyzer_package_receipt(package_dir: Path, receipt_dir: Path) -> None:
+    """Pin the exact imported package target responsible for auto-includes before Csc."""
+    path = package_dir / ANALYZER_AUTO_INCLUDE_TARGET
+    require(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1,
+            "Analyzer auto-Include package target missing or nonordinary")
+    require(hashlib.sha256(path.read_bytes()).hexdigest() == ANALYZER_AUTO_INCLUDE_SHA256,
+            "Analyzer auto-Include package target differs from qualified input")
+    with (receipt_dir / "SLForge.Analyzers.package.json").open("x", encoding="utf-8", newline="\n") as stream:
+        json.dump({"package": ANALYZER_AUTO_INCLUDE_PACKAGE, "target": ANALYZER_AUTO_INCLUDE_TARGET,
+                   "sha256": ANALYZER_AUTO_INCLUDE_SHA256, "local_target": str(path.resolve(strict=True))},
+                  stream, sort_keys=True)
+        stream.write("\n")
+
+
 def portable_receipt(repo: Path, snapshot: Path, commit: str, receipt_dir: Path,
                      project: str) -> dict:
     for relative, oid in tracked_roster(repo, commit).items():
@@ -249,6 +266,15 @@ def portable_receipt(repo: Path, snapshot: Path, commit: str, receipt_dir: Path,
             rows.append({"path": relative, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
         require(actual == expected, "Analyzer AdditionalFiles roster/order differs from project contract")
         receipt["additional_files"] = rows
+        package = json.loads((receipt_dir / "SLForge.Analyzers.package.json").read_text(encoding="utf-8"))
+        local_target = Path(package.pop("local_target", ""))
+        require(package == {"package": ANALYZER_AUTO_INCLUDE_PACKAGE, "target": ANALYZER_AUTO_INCLUDE_TARGET,
+                            "sha256": ANALYZER_AUTO_INCLUDE_SHA256}, "Analyzer auto-Include package receipt drift")
+        require(local_target.is_absolute() and local_target.is_file() and not local_target.is_symlink()
+                and local_target.stat().st_nlink == 1 and local_target.resolve(strict=True) == local_target
+                and hashlib.sha256(local_target.read_bytes()).hexdigest() == ANALYZER_AUTO_INCLUDE_SHA256,
+                "Analyzer auto-Include package target changed during build")
+        receipt["additional_auto_include"] = package  # No local package path in the shipped manifest.
     return receipt
 
 
@@ -272,6 +298,7 @@ def main() -> None:
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("global-required", "assembly-required", "framework-required"):
         parser.add_argument("--" + name, default="false")
+    parser.add_argument("--analyzer-package-dir", default="")
     args = parser.parse_args()
     import os
     require(os.environ.get("DOTNET_CLI_UI_LANGUAGE") == "en-US", "portable CLI locale is not en-US")
@@ -279,6 +306,9 @@ def main() -> None:
                         [(args.global_usings, args.global_required.lower() == "true"),
                          (args.assembly, args.assembly_required.lower() == "true"),
                          (args.framework, args.framework_required.lower() == "true")])
+    if args.project.name == "SLForge.Analyzers":
+        require(bool(args.analyzer_package_dir), "Analyzer package directory not supplied by restored MSBuild graph")
+        analyzer_package_receipt(Path(args.analyzer_package_dir), args.receipt)
 
 
 if __name__ == "__main__":

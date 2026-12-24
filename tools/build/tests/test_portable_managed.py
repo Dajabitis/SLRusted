@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import portable_managed as portable
@@ -167,10 +168,27 @@ class PortableInputsTests(unittest.TestCase):
         compile_file.write_text("\n".join(str(x) for x in [project / "Rule.cs", a, b]) + "\n")
         inputs = [project / n for n in portable.ANALYZER_ADDITIONAL_FILES]
         additional = receipt / "SLForge.Analyzers.additional.txt"
+        # Package target provenance is mandatory for admission. This fixture uses
+        # a synthetic target digest, not a local NuGet installation.
+        package = self.root / "analyzer-package"
+        target = package / portable.ANALYZER_AUTO_INCLUDE_TARGET
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"qualified fixture target")
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(portable.PortableBuildError, "target differs"):
+            portable.analyzer_package_receipt(package, receipt)
+        self.enterContext(patch.object(portable, "ANALYZER_AUTO_INCLUDE_SHA256", digest))
+        portable.analyzer_package_receipt(package, receipt)
         occurrences = inputs * 2
         additional.write_text("\n".join(str(x) for x in occurrences) + "\n")
         result = portable.portable_receipt(self.repo, snapshot, self.commit, receipt, p)
         self.assertEqual(len(result["generated"]), 2)
+        self.assertEqual(result["additional_auto_include"]["sha256"], digest)
+        self.assertNotIn("local_target", result["additional_auto_include"])
+        target.write_bytes(b"changed")
+        with self.assertRaisesRegex(portable.PortableBuildError, "target changed during build"):
+            portable.portable_receipt(self.repo, snapshot, self.commit, receipt, p)
+        target.write_bytes(b"qualified fixture target")
         self.assertEqual([x["path"] for x in result["additional_files"]],
                          [x.relative_to(snapshot).as_posix() for x in occurrences])
         for invalid in [inputs, occurrences[:3], occurrences + inputs[:1], occurrences[::-1],
