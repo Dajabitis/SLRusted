@@ -1,18 +1,16 @@
 """Run one guarded, no-socket installed custom effect post proof after explicit slot approval."""
 import argparse
-import csv
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
-import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "greenfield/tests"))
 from boot_provenance import boot_environment, read_object, verify_file, verify_managed_product
+from witness_resource_guard import guarded_run
 
 FLAG = "SLFORGE_PRIVATE_CUSTOM_EFFECT_POST"
 PLUGIN = "witness.local.custom-effect-post"
@@ -54,33 +52,6 @@ def score(root, case):
         wanted += [f"typed;{row}" for _, row in native[:-2]]
     need(trace == wanted + ["disable"], "wrong callbacks, retirement, or zero-interest case")
     return {"native": native, "costs": int(calls[0])}
-
-
-def guarded_run(argv, root, env):
-    import psutil
-    with (root / "stdout.log").open("xb") as stdout, (root / "stderr.log").open("xb") as stderr, \
-         (root / "resources.csv").open("x", encoding="utf-8", newline="") as q:
-        w = csv.writer(q)
-        w.writerow(["time", "C_GiB", "D_GiB", "RAM_percent", "owned_pid"])
-        def guard(pid):
-            c, d = (shutil.disk_usage(x).free / 2**30 for x in ("C:/", "D:/"))
-            ram = psutil.virtual_memory().percent
-            w.writerow([time.time(), c, d, ram, pid])
-            q.flush()
-            need(c >= 25 and d >= 50 and ram <= 90, f"physical guard C={c} D={d} RAM={ram}")
-        guard("")
-        run = subprocess.Popen(argv, cwd=root, env=env, stdout=stdout, stderr=stderr)
-        try:
-            end = time.monotonic() + 120
-            while run.poll() is None:
-                guard(run.pid)
-                need(time.monotonic() < end, "one-process installed fixture exceeded 120 s")
-                time.sleep(.25)
-        finally:
-            if run.poll() is None:
-                run.kill()
-                run.wait(8)
-        return run.returncode
 
 
 def main():
