@@ -1,0 +1,125 @@
+extern alias sdk;
+using Interactables.Interobjects.DoorUtils;
+using InventorySystem.Items.Keycards;
+using LabApi.Events.Arguments.Interfaces;
+using LabApi.Events.Arguments.PlayerEvents;
+using LabApi.Events.Handlers;
+using LabApi.Features.Wrappers;
+using MapGeneration.Distributors;
+using PlayerRoles;
+using PlayerStatsSystem;
+using sdk::SLForge.SDK.World;
+using Door = LabApi.Features.Wrappers.Door;
+using Generator = LabApi.Features.Wrappers.Generator;
+using LockerChamber = LabApi.Features.Wrappers.LockerChamber;
+using Room = LabApi.Features.Wrappers.Room;
+
+namespace SLForge.LabApi;
+
+/// <summary>Asks the plugins about what players do, and tells them who was hit.</summary>
+internal sealed class PlayerActions
+{
+    private DecisionKinds _listening;
+
+    /// <summary>Players whom a plugin lets escape in a way of its own.</summary>
+    public HashSet<uint> CustomEscapes { get; } = [];
+
+    /// <summary>Only what a plugin has a handler for waits or is recorded.</summary>
+    private static DecisionKinds Wanted()
+    {
+        DecisionKinds wanted = DecisionKinds.None;
+        void Add(bool isUsed, DecisionKinds kind) => wanted |= isUsed ? kind : DecisionKinds.None;
+        Add(PlayerEvents.InteractingDoor.IsUsed, DecisionKinds.Door);
+        Add(PlayerEvents.InteractingLocker.IsUsed, DecisionKinds.Locker);
+        Add(PlayerEvents.UnlockingGenerator.IsUsed, DecisionKinds.Generator);
+        Add(PlayerEvents.UnlockingWarheadButton.IsUsed, DecisionKinds.WarheadButton);
+        Add(PlayerEvents.Escaping.IsUsed, DecisionKinds.Escape);
+        Add(PlayerEvents.Hurt.IsUsed || PlayerEvents.Dying.IsUsed || PlayerEvents.Death.IsUsed, DecisionKinds.Hits);
+        return wanted;
+    }
+
+    public void Update()
+    {
+        DecisionKinds wanted = Wanted();
+        if (wanted != _listening && Decisions.TryListen(wanted))
+            _listening = wanted;
+        for (int last = 0; Decisions.TryNext(last, out PendingDecision pending); last = pending.Id)
+            Decide(pending);
+        while (Decisions.TryTakeHit(out HitReport hit))
+            Report(hit);
+    }
+
+    public void Stop() => Decisions.TryListen(DecisionKinds.None);
+
+    private void Decide(PendingDecision pending)
+    {
+        if (Player.Find(pending.PlayerNetId) is not { } player)
+            return;
+        if (pending.Kind == DecisionKinds.Escape)
+        {
+            DecideEscape(pending, player);
+            return;
+        }
+
+        DoorPermissionsPolicy policy = new((DoorPermissionFlags)pending.RequiredPermissions, pending.RequiresAll);
+        IAccessEvent access = pending.Kind switch
+        {
+            DecisionKinds.Door => Raise(PlayerEvents.InteractingDoor, new(player,
+                new Door(new DoorVariant(pending.TargetNetId, policy, pending.IsOpen), pending.IsLocked), pending.CanOpen)),
+            DecisionKinds.Locker => Raise(PlayerEvents.InteractingLocker, new(player,
+                new LockerChamber(new(policy, pending.IsOpen), pending.ColliderId), pending.CanOpen)),
+            DecisionKinds.Generator => Raise(PlayerEvents.UnlockingGenerator, new(player,
+                new Generator(new GeneratorBase(pending.TargetNetId, policy)), pending.CanOpen)),
+            _ => Raise(PlayerEvents.UnlockingWarheadButton, new PlayerUnlockingWarheadButtonEventArgs(player, pending.CanOpen)),
+        };
+        // Refusing what the player may do drops it; what they may not do is refused by the game.
+        bool isRefused = !access.IsAllowed || (pending.CanOpen && !access.CanOpen);
+        Decisions.TryAnswer(pending.Id, !isRefused, grant: access.CanOpen && !pending.CanOpen);
+        SingleUseKeycardItem.SpendUsed();
+    }
+
+    private static T Raise<T>(global::LabApi.Events.LabEvent<T> labEvent, T args) where T : EventArgs
+    {
+        labEvent.Invoke(args);
+        return args;
+    }
+
+    private void DecideEscape(PendingDecision pending, Player player)
+    {
+        PlayerEscapingEventArgs args = Raise(PlayerEvents.Escaping, new(player, (RoleTypeId)pending.Role,
+            (RoleTypeId)pending.EscapeRole, (Escape.EscapeScenarioType)pending.EscapeScenario));
+        bool escapes = args.IsAllowed && args.EscapeScenario != Escape.EscapeScenarioType.None;
+        if (!escapes || !Decisions.TryAnswer(pending.Id, true, false, (int)args.EscapeScenario, (int)args.NewRole))
+        {
+            Decisions.TryAnswer(pending.Id, false);
+            return;
+        }
+        if (args.EscapeScenario == Escape.EscapeScenarioType.Custom)
+            CustomEscapes.Add(pending.PlayerNetId);
+    }
+
+    private static void Report(HitReport hit)
+    {
+        if (Player.Find(hit.VictimNetId) is not { } victim)
+            return;
+        Player? attacker = Player.Find(hit.AttackerNetId);
+        StandardDamageHandler handler = StandardDamageHandler.Of(hit.Kind, (byte)hit.Translation, hit.Subtype, hit.Weapon);
+        handler.Hitbox = (HitboxType)hit.Hitbox;
+        handler.Damage = hit.Damage;
+        handler.DealtHealthDamage = hit.Health;
+        handler.AbsorbedAhpDamage = hit.ArtificialHealth;
+        handler.AbsorbedHumeDamage = hit.HumeShield;
+
+        UnityEngine.Vector3 position = new(hit.VictimPosition.X, hit.VictimPosition.Y, hit.VictimPosition.Z);
+        if (!hit.Killed)
+        {
+            PlayerEvents.Hurt.Invoke(new PlayerHurtEventArgs(attacker, victim, handler));
+            return;
+        }
+        victim.AsTheyWere = ((RoleTypeId)hit.VictimRole, position, Room.At(hit.VictimRoom));
+        PlayerEvents.Hurt.Invoke(new PlayerHurtEventArgs(attacker, victim, handler));
+        PlayerEvents.Dying.Invoke(new PlayerDyingEventArgs(attacker, victim, handler));
+        victim.AsTheyWere = null;
+        PlayerEvents.Death.Invoke(new PlayerDeathEventArgs(attacker, victim, handler, (RoleTypeId)hit.VictimRole, position));
+    }
+}

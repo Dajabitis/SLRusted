@@ -582,6 +582,18 @@ struct Collider {
     point: [f32; 3],
 }
 
+/// What a player's use of a door, locker chamber, generator or warhead button would come to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AccessCheck {
+    /// `DoorPermissionsPolicy`.
+    pub required: u16,
+    pub require_all: bool,
+    pub can_open: bool,
+    /// `DoorVariant.ActiveLocks` is not 0.
+    pub locked: bool,
+    pub open: bool,
+}
+
 /// The player interacting: where it stands, whether it is alive and the door permissions it
 /// holds (the keycard in hand).
 #[derive(Clone, Copy, Debug)]
@@ -3227,6 +3239,51 @@ impl Doors {
             })
         });
         (result, feedback)
+    }
+
+    /// What using a door would come to, when the player can reach it and it is not moving.
+    pub fn access(
+        &self,
+        world: &World,
+        net_id: u32,
+        collider_id: u8,
+        player: Interactor,
+    ) -> Option<AccessCheck> {
+        let component = self
+            .templates
+            .get(&net_id)?
+            .behaviours
+            .iter()
+            .position(|b| b.door.is_some() && !b.path.contains('/'))?;
+        let key = (net_id, component);
+        let door = self.doors.get(&key)?;
+        let point = self
+            .colliders_by_door
+            .get(&(net_id, collider_id))
+            .copied()
+            .or_else(|| {
+                self.colliders
+                    .get(&net_id)?
+                    .iter()
+                    .find(|c| c.component == component && c.id == collider_id)
+                    .map(|c| c.point)
+            })?;
+        if crate::geometry::sqr_distance(player.position, point) > MAX_DISTANCE * MAX_DISTANCE
+            || !self.allows_activation(key)
+        {
+            return None;
+        }
+        let locks = self.locks_of(world, key);
+        let open = self.target_state(world, key);
+        let locked = locks > 0 && !player.bypass && !lock_allows(locks, open);
+        Some(AccessCheck {
+            required: door.permissions,
+            require_all: door.require_all,
+            can_open: !locked
+                && check_permissions(door.permissions, door.require_all, player.permissions),
+            locked: locks > 0,
+            open,
+        })
     }
 
     /// `CmdServerInteract(target, colliderId)` from a player.

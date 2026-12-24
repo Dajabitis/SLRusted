@@ -21,7 +21,7 @@ internal sealed class PluginAssemblies : AssemblyLoadContext
     {
         typeof(UnityEngine.Object), typeof(UnityEngine.UIElements.Length), typeof(UnityEngine.TextAnchor), typeof(MEC.Timing),
         typeof(Mirror.NetworkBehaviour), typeof(CommandSystem.ICommand), typeof(ReferenceHub), typeof(Logger),
-        typeof(YamlDotNet.Serialization.ISerializer),
+        typeof(MapGeneration.Holidays.HolidayType), typeof(YamlDotNet.Serialization.ISerializer),
     }.ToDictionary(type => type.Assembly.GetName().Name!, type => type.Assembly, StringComparer.OrdinalIgnoreCase);
 
     private readonly Dictionary<string, string> _files = new(StringComparer.OrdinalIgnoreCase);

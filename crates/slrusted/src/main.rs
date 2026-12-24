@@ -41,6 +41,7 @@ use sl_game::objects::{SceneConfig, spawn_scene_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::scp173::Scp173Params;
+use sl_game::session::plugin_decisions::player_flag;
 use sl_game::session::{NickCommand, Session};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
@@ -3604,15 +3605,36 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         let phase_start = Instant::now();
         #[cfg(feature = "profiling")]
         let _profile_events = sl_profiling::begin(sl_profiling::scopes::EVENTS);
+        // Interactions a plugin has decided about come first, as the player sent them.
+        let mut released = session.take_released_interactions(now).into_iter();
         loop {
-            #[cfg(not(feature = "network-thread-experiment"))]
-            let owner_event = driver.poll_owner_event();
-            #[cfg(feature = "network-thread-experiment")]
-            let owner_event = driver.mirror.poll_owner_event();
-            let Some(owner_event) = owner_event else {
-                break;
+            let answered = released.next();
+            session.grant_interaction(answered.as_ref().filter(|r| r.grant).map(|r| r.conn));
+            let is_answered = answered.is_some();
+            let (event, _receive_credit) = if let Some(answered) = answered {
+                let event = ServerEvent::Command {
+                    conn: answered.conn,
+                    call: answered.call,
+                };
+                (event, None)
+            } else {
+                #[cfg(not(feature = "network-thread-experiment"))]
+                let owner_event = driver.poll_owner_event();
+                #[cfg(feature = "network-thread-experiment")]
+                let owner_event = driver.mirror.poll_owner_event();
+                let Some(owner_event) = owner_event else {
+                    break;
+                };
+                let (event, receive_credit) = owner_event.into_parts();
+                (event, Some(receive_credit))
             };
-            let (event, _receive_credit) = owner_event.into_parts();
+            if !is_answered
+                && let ServerEvent::Command { conn, call } = &event
+                && call.function_hash == doors.command_hash()
+                && session.hold_interaction(*conn, call, &players, &doors, &world, now)
+            {
+                continue;
+            }
             if restart_at.is_some()
                 && !matches!(
                     event,
@@ -5092,6 +5114,16 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         for (admin, text) in session.take_admin_toy_console(&players, now) {
             auth.console(&mut driver.mirror, admin, &text, "green", now);
         }
+        session.set_plugin_view(
+            seed,
+            players.connections().into_iter().map(|conn| {
+                let flag = |on, bit| if on { bit } else { 0 };
+                let has_panel = roles.get(conn).is_some_and(|r| r.remote_admin);
+                let flags = flag(auth.do_not_track(conn), player_flag::DO_NOT_TRACK)
+                    | flag(has_panel, player_flag::REMOTE_ADMIN);
+                (conn, flags)
+            }),
+        );
         for (conn, text, color) in session.take_plugin_console() {
             auth.console(&mut driver.mirror, conn, &text, &color, now);
         }

@@ -96,8 +96,17 @@ game_tables! {
         pub player_console: unsafe extern "C" fn(*mut (), Handle, *const u8, i32, *const u8, i32) -> i32,
         pub player_spectated: unsafe extern "C" fn(*mut (), Handle, *mut u32) -> i32,
         pub player_show_text: unsafe extern "C" fn(*mut (), Handle, *const u8, i32, *const f32, i32, *mut i32) -> i32,
-        pub player_change_text: unsafe extern "C" fn(*mut (), Handle, i32, *const u8, i32) -> i32,
+        pub player_change_text: unsafe extern "C" fn(*mut (), Handle, i32, *const u8, i32, *const f32, i32) -> i32,
         pub player_hide_text: unsafe extern "C" fn(*mut (), Handle, i32) -> i32,
+        pub decisions_listen: unsafe extern "C" fn(*mut (), i32) -> i32,
+        pub decision_next: unsafe extern "C" fn(*mut (), i32, *mut i32, i32) -> i32,
+        pub decision_answer: unsafe extern "C" fn(*mut (), i32, i32, i32, i32, i32) -> i32,
+        pub hit_next: unsafe extern "C" fn(*mut (), *mut i32, i32, *mut f32, i32) -> i32,
+        pub item_access: unsafe extern "C" fn(*mut (), Handle, i32, i32, *mut i32, *mut i32) -> i32,
+        pub item_spend: unsafe extern "C" fn(*mut (), Handle, i32) -> i32,
+        pub player_flags: unsafe extern "C" fn(*mut (), Handle, *mut i32) -> i32,
+        pub map_info: unsafe extern "C" fn(*mut (), *mut i32, *mut i32) -> i32,
+        pub room_prefab: unsafe extern "C" fn(*mut (), u64, u32, *mut u8, i32, *mut i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

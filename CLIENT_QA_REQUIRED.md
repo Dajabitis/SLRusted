@@ -43,6 +43,12 @@
    list in the right place, and it goes when nobody watches.
 2. `ScpSwap`: `.scpswap list`, a swap by request between two SCPs, and one to an SCP nobody plays.
 3. `slforge reload slforge.labapi` during a round: texts and commands come back once, not twice.
+4. `RemoteKeycard`: doors, lockers, generators and the warhead button open with the card in the bag;
+   without one the door buzzes; a surface pass works once; no noticeable delay.
+5. `DamageNumbers`: shoot someone; the number is right, in the right place and color, and fades.
+6. `CuffedEscapeSwap`: a disarmed guard or MTF escapes as Chaos and the other way round.
+7. `Stats` with its database: kills, deaths, escapes and rounds are counted once; a player with Do Not
+   Track is not stored.
 
 ## Player actions of plugins · pending (23 December 2026)
 

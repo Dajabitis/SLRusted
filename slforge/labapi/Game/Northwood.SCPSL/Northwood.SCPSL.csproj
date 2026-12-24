@@ -7,6 +7,7 @@
     <ProjectReference Include="../../../SLForge.SDK/SLForge.SDK.csproj" Aliases="sdk" Private="false" />
     <ProjectReference Include="../CommandSystem.Core/CommandSystem.Core.csproj" />
     <ProjectReference Include="../Mirror/Mirror.csproj" />
+    <ProjectReference Include="../Northwood.Versioning/Northwood.Versioning.csproj" />
     <ProjectReference Include="../UnityEngine.CoreModule/UnityEngine.CoreModule.csproj" />
     <ProjectReference Include="../UnityEngine.TextRenderingModule/UnityEngine.TextRenderingModule.csproj" />
     <ProjectReference Include="../UnityEngine.UIElementsModule/UnityEngine.UIElementsModule.csproj" />

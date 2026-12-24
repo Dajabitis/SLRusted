@@ -11,7 +11,9 @@ use sl_net::{ConnectionId, MirrorServer};
 
 use super::Session;
 use crate::damage::{DamageHandler, Outcome, explosion_type};
-use crate::displaykit::{Length, ObserverStatus, StyleEnum, StyleLength, StyleTranslate};
+use crate::displaykit::{
+    Element, Length, ObserverStatus, StyleColor, StyleEnum, StyleLength, StyleScale, StyleTranslate,
+};
 use crate::players::Players;
 use crate::roles::{PlayerRole, role};
 
@@ -46,6 +48,46 @@ pub struct TextPlace {
     pub align: Option<i32>,
     /// `DisplayKit.Enums.FontType`.
     pub font: u8,
+    pub margin_left: Option<Length>,
+    /// Red, green, blue and alpha from 0 to 1.
+    pub color: Option<[f32; 4]>,
+    pub scale: Option<f32>,
+}
+
+impl TextPlace {
+    fn apply(&self, label: &mut Element) {
+        if let Some(top) = self.top {
+            label.set_position_top(StyleLength::value(top));
+        }
+        if let Some(right) = self.right {
+            label.set_position_right(StyleLength::value(right));
+        }
+        if let Some(bottom) = self.bottom {
+            label.set_position_bottom(StyleLength::value(bottom));
+        }
+        if let Some(left) = self.left {
+            label.set_position_left(StyleLength::value(left));
+        }
+        if let Some((x, y)) = self.translate {
+            label.set_transform_translate(StyleTranslate::value(x, y, 0.0));
+        }
+        if let Some(size) = self.font_size {
+            label.set_text_font_size(StyleLength::value(size));
+        }
+        if let Some(align) = self.align {
+            label.set_text_align(StyleEnum::value(align));
+        }
+        label.set_text_font(self.font);
+        if let Some(margin) = self.margin_left {
+            label.set_spacing_margin_left(StyleLength::value(margin));
+        }
+        if let Some(color) = self.color {
+            label.set_text_color(StyleColor::value(color));
+        }
+        if let Some(scale) = self.scale {
+            label.set_transform_scale(StyleScale::value([scale; 2]));
+        }
+    }
 }
 
 impl Session {
@@ -251,28 +293,7 @@ impl Session {
         let element = self.display_canvas_add_text(server, now, canvas, canvas, text)?;
         let label = self.display_canvas_element_mut(canvas, element)?;
         label.set_position_position(absolute);
-        if let Some(top) = place.top {
-            label.set_position_top(StyleLength::value(top));
-        }
-        if let Some(right) = place.right {
-            label.set_position_right(StyleLength::value(right));
-        }
-        if let Some(bottom) = place.bottom {
-            label.set_position_bottom(StyleLength::value(bottom));
-        }
-        if let Some(left) = place.left {
-            label.set_position_left(StyleLength::value(left));
-        }
-        if let Some((x, y)) = place.translate {
-            label.set_transform_translate(StyleTranslate::value(x, y, 0.0));
-        }
-        if let Some(size) = place.font_size {
-            label.set_text_font_size(StyleLength::value(size));
-        }
-        if let Some(align) = place.align {
-            label.set_text_align(StyleEnum::value(align));
-        }
-        label.set_text_font(place.font);
+        place.apply(label);
         self.display_canvas_spawn_to(server, now, canvas, conn);
         let text = ScreenText {
             conn,
@@ -284,7 +305,13 @@ impl Session {
     }
 
     /// Changes a text of [`Self::plugin_show_text`]. False when it is not that player's.
-    pub fn plugin_change_text(&mut self, conn: ConnectionId, canvas: i32, text: &str) -> bool {
+    pub fn plugin_change_text(
+        &mut self,
+        conn: ConnectionId,
+        canvas: i32,
+        text: &str,
+        place: Option<&TextPlace>,
+    ) -> bool {
         let Some(shown) = self.plugin_players.texts.get_mut(&canvas) else {
             return false;
         };
@@ -297,6 +324,9 @@ impl Session {
             return false;
         };
         label.set_content(Some(text.to_owned()));
+        if let Some(place) = place {
+            place.apply(label);
+        }
         true
     }
 

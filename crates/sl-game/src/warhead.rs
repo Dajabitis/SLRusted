@@ -252,6 +252,31 @@ impl Panels {
     }
 
     /// `AlphaWarheadActivationPanel.ServerInteractKeycard` and its permission callback.
+    /// What unlocking the start button would come to, when the player can reach its scanner.
+    pub fn access(
+        &self,
+        id: u32,
+        collider_id: u8,
+        player: crate::doors::Interactor,
+    ) -> Option<crate::doors::AccessCheck> {
+        let panel = self.entries.get(&id)?;
+        let near = panel.colliders.iter().any(|(collider, point)| {
+            *collider == collider_id
+                && crate::geometry::sqr_distance(*point, player.position)
+                    <= crate::doors::MAX_DISTANCE.powi(2)
+        });
+        let required = crate::doors::permission::ALPHA_WARHEAD;
+        (panel.script == ACTIVATION_PANEL
+            && collider_id == panel.scanner
+            && !panel.unlocked
+            && near)
+            .then(|| crate::doors::AccessCheck {
+                required,
+                can_open: player.permissions & required != 0,
+                ..Default::default()
+            })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn interact_with_feedback(
         &mut self,

@@ -297,6 +297,7 @@ mod movement;
 mod objectives;
 mod outlines;
 mod pit_death;
+pub mod plugin_decisions;
 pub mod plugin_players;
 mod pocket_dimension;
 mod scp021_j;
@@ -863,6 +864,7 @@ pub struct Session {
     /// without the admin state.
     gameplay_data: std::collections::HashSet<ConnectionId>,
     plugin_players: plugin_players::PluginPlayers,
+    plugin_decisions: plugin_decisions::PluginDecisions,
     pub(crate) ragdolls: Ragdolls,
     /// `BasicRagdoll` objects still spawned, with their `Info.CreationTime`.
     pub(crate) ragdolls_alive: Vec<(u32, f64)>,
@@ -1148,6 +1150,7 @@ impl Session {
             noclip_permitted: Default::default(),
             gameplay_data: Default::default(),
             plugin_players: Default::default(),
+            plugin_decisions: Default::default(),
             ragdolls: Ragdolls::default(),
             ragdolls_alive: Vec::new(),
             ragdoll_records: HashMap::new(),
@@ -6095,6 +6098,7 @@ impl Session {
         self.spectating.forget_hidden(conn);
         self.gameplay_data.remove(&conn);
         self.forget_plugin_appearance(conn);
+        self.forget_plugin_decisions(conn);
         self.map_editor.forget_user(conn);
         self.tool_guns.forget(conn);
         self.spectating.on_disconnected(conn, net_id);
@@ -6602,24 +6606,38 @@ impl Session {
                 continue;
             };
             let alive_time = now - started;
-            let Some(scenario) = Scenario::for_player(state.role, state.position, alive_time)
-                .and_then(|s| {
+            let (old_role, position) = (state.role, state.position);
+            let is_alive = state.is_alive();
+            let mut scenario =
+                Scenario::for_player(old_role, position, alive_time).and_then(|s| {
                     s.restrained(
                         self.is_disarmed(conn),
                         self.config.cuffed_escape_changes_team,
                     )
-                })
-            else {
-                continue;
+                });
+            // `PlayerEvents.Escaping` comes for everyone who walks into the zone.
+            let answer = if conn >= 0
+                && self.plugin_listens(plugin_decisions::listen::ESCAPE)
+                && crate::escape::in_zone(position)
+                && is_alive
+                && let Some(handle) = players.get(conn)
+            {
+                let own = scenario.map(|s| (s as u8, s.new_role()));
+                let Some(answer) = self.escape_answer(conn, handle.net_id, old_role, own, now)
+                else {
+                    continue;
+                };
+                scenario = Scenario::from_id(answer.scenario);
+                Some(answer)
+            } else {
+                None
             };
-            let role = scenario.new_role();
+            let (role, scenario_id) = match (answer, scenario) {
+                (Some(answer), _) => (answer.new_role, answer.scenario),
+                (None, Some(scenario)) => (scenario.new_role(), scenario as u8),
+                (None, None) => continue,
+            };
             // EscapeObjective: the footprint reports negative time; the wave timer advances positively.
-            let (wave, time) = match scenario {
-                Scenario::ClassD => (Wave::Chaos, -20.0),
-                Scenario::Scientist => (Wave::Ntf, -30.0),
-                Scenario::CuffedClassD => (Wave::Ntf, -10.0),
-                Scenario::CuffedScientist => (Wave::Chaos, -20.0),
-            };
             let committed = self.change_role_inner(
                 conn,
                 role,
@@ -6634,7 +6652,12 @@ impl Session {
                 "scenario",
                 |_, accepted, _, server| {
                     if accepted == role {
-                        server.send_packed(conn, &scenario.message(alive_time), RELIABLE, now);
+                        server.send_packed(
+                            conn,
+                            &crate::escape::message(scenario_id, alive_time),
+                            RELIABLE,
+                            now,
+                        );
                     }
                 },
             );
@@ -6644,6 +6667,20 @@ impl Session {
                 // not happen (the scenario re-evaluates next tick).
                 continue;
             }
+            // `EscapeScenarioType.Custom` is a plugin's own: the round does not count it.
+            let Some(scenario) = scenario else {
+                logs.push(format!(
+                    "connection {conn} escaped through a plugin, now {}",
+                    role_name(role)
+                ));
+                continue;
+            };
+            let (wave, time) = match scenario {
+                Scenario::ClassD => (Wave::Chaos, -20.0),
+                Scenario::Scientist => (Wave::Ntf, -30.0),
+                Scenario::CuffedClassD => (Wave::Ntf, -10.0),
+                Scenario::CuffedScientist => (Wave::Chaos, -20.0),
+            };
             if conn >= 0 {
                 self.pending_world_events
                     .push(admin::PendingWorldEvent::PlayerEscaped {
@@ -10284,6 +10321,8 @@ impl Session {
                 )
             })
         });
+        let hit_position = self.position_of(victim);
+        let hit_room = self.current_room(victim);
         let (kind_tag, translation) = handler.plugin_tag();
         // A single canonical hook; adapters must not apply the damage themselves.
         // Like the native Hurting event it runs before the damage-modifier
@@ -10363,6 +10402,7 @@ impl Session {
         // above return before this point and therefore never report a commit.
         let pre_health = stats.health;
         let pre_hume_shield = stats.hume_shield;
+        let pre_ahp = stats.ahp.value();
         // 0.0/0 mean "no accepted commit"; only the accepted branches below set them,
         // and only those branches bump the victim revision at the native commit.
         let mut applied_amount = 0.0_f32;
@@ -10537,6 +10577,23 @@ impl Session {
         };
         if let Some(fall_damage) = metal_fall {
             self.metal_fall_area(victim, fall_damage, players, world, server, now);
+        }
+        if accepted && self.plugin_listens(plugin_decisions::listen::HITS) {
+            let after = self.health.get(&victim).filter(|_| !killed);
+            let hit = plugin_decisions::Hit {
+                victim_net_id: victim_identity.map_or(0, |identity| identity.0),
+                attacker_net_id: attacker_identity.map_or(0, |identity| identity.0),
+                killed,
+                role,
+                health: (pre_health - after.map_or(0.0, |stats| stats.health)).max(0.0),
+                ahp: (pre_ahp - after.map_or(0.0, |stats| stats.ahp.value())).max(0.0),
+                hume_shield: (pre_hume_shield - after.map_or(0.0, |stats| stats.hume_shield))
+                    .max(0.0),
+                room: hit_room.map_or(-1, |room| room as i32),
+                position: hit_position,
+                ..Default::default()
+            };
+            self.record_hit(&handler, hit);
         }
         if accepted {
             // Exactly one post-commit report, only for a real Damage/Death commit and

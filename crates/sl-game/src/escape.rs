@@ -63,11 +63,27 @@ impl Scenario {
         }
     }
 
-    pub fn message(self, alive_time: f64) -> Vec<u8> {
-        let mut w = NetworkWriter::new();
-        w.write_u8(self as u8).write_u16(alive_time.ceil() as u16);
-        pack(message_id(MESSAGE), w.as_bytes())
+    pub fn from_id(id: u8) -> Option<Self> {
+        [
+            Self::ClassD,
+            Self::CuffedClassD,
+            Self::Scientist,
+            Self::CuffedScientist,
+        ]
+        .into_iter()
+        .find(|scenario| *scenario as u8 == id)
     }
+}
+
+pub fn in_zone(position: Vec3) -> bool {
+    ZONE.contains(position)
+}
+
+/// `Escape.EscapeMessage` with an `EscapeScenarioType`.
+pub fn message(scenario: u8, alive_time: f64) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_u8(scenario).write_u16(alive_time.ceil() as u16);
+    pack(message_id(MESSAGE), w.as_bytes())
 }
 
 #[cfg(test)]
@@ -88,7 +104,7 @@ mod tests {
             assert_eq!(free.restrained(true, false), None);
             assert_eq!(free.restrained(false, false), Some(free));
             assert_eq!(cuffed.new_role(), role);
-            let packet = cuffed.message(10.01);
+            let packet = message(cuffed as u8, 10.01);
             assert_eq!(&packet[2..], &[cuffed as u8, 11, 0]);
         }
     }

@@ -303,6 +303,36 @@ impl Generators {
         true
     }
 
+    /// What unlocking a generator would come to, when the player can reach it.
+    pub fn access(
+        &self,
+        net_id: u32,
+        collider_id: u8,
+        player: Interactor,
+        now: f64,
+    ) -> Option<crate::doors::AccessCheck> {
+        let g = self.entries.get(&net_id)?;
+        let collider = g.colliders.iter().find(|c| c.id == collider_id)?;
+        if collider_id != collider::DOOR
+            || g.flags & UNLOCKED != 0
+            || now < g.next_interaction
+            || geometry::sqr_distance(player.position, collider.point)
+                > crate::doors::MAX_DISTANCE * crate::doors::MAX_DISTANCE
+        {
+            return None;
+        }
+        Some(crate::doors::AccessCheck {
+            required: g.required_permission,
+            can_open: player.bypass
+                || crate::doors::check_permissions(
+                    g.required_permission,
+                    false,
+                    player.permissions,
+                ),
+            ..Default::default()
+        })
+    }
+
     /// `Scp079Generator.ServerInteract` collider ids.
     #[allow(clippy::too_many_arguments)]
     pub fn interact_with_feedback(

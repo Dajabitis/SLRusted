@@ -1007,7 +1007,7 @@ impl Session {
     /// `DoorVariant.TargetState` for requester-specific card permissions (`Some(true)` means
     /// the player is closing an open door).
     pub fn door_permissions_for(&self, conn: ConnectionId, target_open: Option<bool>) -> u16 {
-        if self.has_admin_flag(conn, admin_flag::BYPASS_MODE) {
+        if self.has_admin_flag(conn, admin_flag::BYPASS_MODE) || self.is_interaction_granted(conn) {
             return crate::doors::permission::ALL;
         }
         // `TemporaryBypass.GetPermissions`: intensity 1 grants `ScpOverride`, intensity 2
@@ -1038,6 +1038,10 @@ impl Session {
         conn: ConnectionId,
         feedback: &crate::doors::PermissionFeedback,
     ) {
+        // A plugin gave the access, not the card in hand.
+        if self.is_interaction_granted(conn) {
+            return;
+        }
         let role = self.roles.get(&conn).map(|r| r.role);
         if role.is_some_and(|r| crate::roles::is_scp(r) && r != crate::roles::role::SCP_3114) {
             return;

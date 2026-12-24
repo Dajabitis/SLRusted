@@ -3,6 +3,7 @@
 use super::{GameApiContext, copy_player_buffer, resolve_player_v1, with_player_api};
 use sl_game::displaykit::Length;
 use sl_game::respawn::Wave;
+use sl_game::session::plugin_decisions::{Answer, listen};
 use sl_game::session::plugin_players::TextPlace;
 use sl_net::server::RELIABLE;
 use slforge_host::game::{
@@ -1245,12 +1246,16 @@ unsafe extern "C" fn player_spectated(ctx: *mut (), handle: Handle, out: *mut u3
 }
 
 /// `top, right, bottom, left, translate x, translate y, font size` as value and
-/// `UnityEngine.UIElements.LengthUnit`, then `TextAnchor` and `FontType`. NaN is unset.
-const TEXT_PLACE_VALUES: usize = 16;
+/// `UnityEngine.UIElements.LengthUnit`, then `TextAnchor` and `FontType`, the left margin, a color
+/// and a scale. NaN is unset.
+const TEXT_PLACE_VALUES: usize = 23;
 
 fn text_place(values: &[f32; TEXT_PLACE_VALUES]) -> Option<TextPlace> {
-    let mut lengths = [None; 7];
-    for (length, pair) in lengths.iter_mut().zip(values.chunks_exact(2)) {
+    let mut lengths = [None; 8];
+    let pairs = values[..14]
+        .chunks_exact(2)
+        .chain(values[16..18].chunks_exact(2));
+    for (length, pair) in lengths.iter_mut().zip(pairs) {
         if pair[0].is_nan() {
             continue;
         }
@@ -1270,7 +1275,15 @@ fn text_place(values: &[f32; TEXT_PLACE_VALUES]) -> Option<TextPlace> {
         value if value.is_nan() => None,
         value => Some(whole(value, 9)?),
     };
-    let [top, right, bottom, left, x, y, font_size] = lengths;
+    let [top, right, bottom, left, x, y, font_size, margin_left] = lengths;
+    let color: [f32; 4] = values[18..22].try_into().ok()?;
+    let color = (!color[0].is_nan()).then_some(color);
+    let scale = Some(values[22]).filter(|scale| !scale.is_nan());
+    if color.is_some_and(|c| c.iter().any(|part| !(0.0..=1.0).contains(part)))
+        || scale.is_some_and(|scale| !scale.is_finite())
+    {
+        return None;
+    }
     Some(TextPlace {
         top,
         right,
@@ -1280,6 +1293,9 @@ fn text_place(values: &[f32; TEXT_PLACE_VALUES]) -> Option<TextPlace> {
         font_size,
         align,
         font: whole(values[15], 22)? as u8,
+        margin_left,
+        color,
+        scale,
     })
 }
 
@@ -1321,15 +1337,23 @@ unsafe extern "C" fn player_change_text(
     id: i32,
     text: *const u8,
     text_len: i32,
+    place: *const f32,
+    place_len: i32,
 ) -> i32 {
     with_player_api(ctx, true, |api| unsafe {
-        let Some(text) = broadcast_text(text, text_len) else {
+        if place.is_null() || place_len != TEXT_PLACE_VALUES as i32 {
+            return 3;
+        }
+        let (Some(text), Some(place)) = (
+            broadcast_text(text, text_len),
+            text_place(&place.cast::<[f32; TEXT_PLACE_VALUES]>().read_unaligned()),
+        ) else {
             return 3;
         };
         let Some(conn) = resolve_player_v1(api, handle) else {
             return 2;
         };
-        accepted((&mut *api.session).plugin_change_text(conn, id, &text))
+        accepted((&mut *api.session).plugin_change_text(conn, id, &text, Some(&place)))
     })
 }
 
@@ -1339,6 +1363,236 @@ unsafe extern "C" fn player_hide_text(ctx: *mut (), handle: Handle, id: i32) -> 
             return 2;
         };
         accepted((&mut *api.session).plugin_hide_text(conn, id, &mut *api.server, api.now))
+    })
+}
+
+unsafe extern "C" fn decisions_listen(ctx: *mut (), mask: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if mask & !listen::ALL != 0 {
+            return 3;
+        }
+        (&mut *api.session).plugin_listen(mask);
+        0
+    })
+}
+
+/// `id, kind, player, target, collider, required permissions, require all, can open, locked,
+/// open, role, scenario, new role`.
+const DECISION_VALUES: usize = 13;
+
+unsafe extern "C" fn decision_next(ctx: *mut (), after: i32, out: *mut i32, len: i32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() || len != DECISION_VALUES as i32 {
+            return 3;
+        }
+        let Some(held) = (&*api.session).plugin_next_held(after) else {
+            return 2;
+        };
+        out.cast::<[i32; DECISION_VALUES]>().write_unaligned([
+            held.id,
+            held.kind,
+            held.player_net_id as i32,
+            held.target_net_id as i32,
+            i32::from(held.collider_id),
+            i32::from(held.access.required),
+            i32::from(held.access.require_all),
+            i32::from(held.access.can_open),
+            i32::from(held.access.locked),
+            i32::from(held.access.open),
+            i32::from(held.role),
+            i32::from(held.scenario),
+            i32::from(held.new_role),
+        ]);
+        0
+    })
+}
+
+unsafe extern "C" fn decision_answer(
+    ctx: *mut (),
+    id: i32,
+    allow: i32,
+    grant: i32,
+    scenario: i32,
+    new_role: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        // `Escape.EscapeScenarioType` ends with Custom.
+        let (Ok(scenario @ 0..=5), Ok(new_role)) = (u8::try_from(scenario), i8::try_from(new_role))
+        else {
+            return 3;
+        };
+        if scenario != 0 && !sl_game::roles::is_supported(new_role) {
+            return 3;
+        }
+        accepted((&mut *api.session).plugin_answer(
+            id,
+            Answer {
+                allow: allow != 0,
+                grant: grant != 0,
+                new_role,
+                scenario,
+            },
+        ))
+    })
+}
+
+/// `victim, attacker, kind, translation, subtype, weapon, hitbox, killed, role, room`.
+const HIT_VALUES: usize = 10;
+/// `damage, health, artificial health, hume shield, x, y, z`.
+const HIT_AMOUNTS: usize = 7;
+
+unsafe extern "C" fn hit_next(
+    ctx: *mut (),
+    values: *mut i32,
+    values_len: i32,
+    amounts: *mut f32,
+    amounts_len: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if values.is_null()
+            || amounts.is_null()
+            || values_len != HIT_VALUES as i32
+            || amounts_len != HIT_AMOUNTS as i32
+        {
+            return 3;
+        }
+        let Some(hit) = (&mut *api.session).plugin_next_hit() else {
+            return 2;
+        };
+        values.cast::<[i32; HIT_VALUES]>().write_unaligned([
+            hit.victim_net_id as i32,
+            hit.attacker_net_id as i32,
+            i32::from(hit.kind),
+            i32::from(hit.translation),
+            i32::from(hit.subtype),
+            hit.weapon,
+            i32::from(hit.hitbox),
+            i32::from(hit.killed),
+            i32::from(hit.role),
+            hit.room,
+        ]);
+        let [x, y, z] = hit.position;
+        amounts.cast::<[f32; HIT_AMOUNTS]>().write_unaligned([
+            hit.damage,
+            hit.health,
+            hit.ahp,
+            hit.hume_shield,
+            x,
+            y,
+            z,
+        ]);
+        0
+    })
+}
+
+/// Bits of `player_flag`.
+unsafe extern "C" fn player_flags(ctx: *mut (), handle: Handle, out: *mut i32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        let flags =
+            resolve_player_v1(api, handle).and_then(|c| (&*api.session).plugin_player_flags(c));
+        let Some(flags) = flags else {
+            return 2;
+        };
+        out.write(flags);
+        0
+    })
+}
+
+unsafe extern "C" fn map_info(ctx: *mut (), seed: *mut i32, holiday: *mut i32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if seed.is_null() || holiday.is_null() {
+            return 3;
+        }
+        let (map_seed, active) = (&*api.session).plugin_map();
+        seed.write(map_seed);
+        holiday.write(active);
+        0
+    })
+}
+
+/// The name of a room's prefab, which its GameObject has too.
+unsafe extern "C" fn room_prefab(
+    ctx: *mut (),
+    world_id: u64,
+    index: u32,
+    out: *mut u8,
+    capacity: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let session = &*api.session;
+        let index = index as usize;
+        if room_state(session, index).is_none_or(|room| room.world_id != world_id) {
+            return 2;
+        }
+        let Some(prefab) = session.rooms_ref().room_prefab(index) else {
+            return 2;
+        };
+        copy_player_buffer(prefab.as_bytes(), out, capacity, count, 256)
+    })
+}
+
+/// The type of an item the player has.
+unsafe fn owned_item(api: &GameApiContext, conn: i32, serial: i32) -> Option<(u16, i32)> {
+    let serial = u16::try_from(serial).ok()?;
+    unsafe { &*api.session }
+        .inventory_items(conn)
+        .iter()
+        .find(|(own, _)| *own == serial)
+        .map(|&(serial, item)| (serial, item))
+}
+
+/// The door permissions of an item, and 0 for an item, 1 for a single use card, 2 for a used one.
+unsafe extern "C" fn item_access(
+    ctx: *mut (),
+    handle: Handle,
+    serial: i32,
+    door_open: i32,
+    permissions: *mut i32,
+    single_use: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if permissions.is_null() || single_use.is_null() {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let Some((serial, item)) = owned_item(api, conn, serial) else {
+            return 2;
+        };
+        let Some(inventories) = (&*api.session).inventories() else {
+            return 2;
+        };
+        permissions.write(i32::from(inventories.item_permissions(
+            serial,
+            item,
+            Some(door_open != 0),
+        )));
+        single_use.write(match inventories.single_use_keycard(serial, item) {
+            None => 0,
+            Some(used) => 1 + i32::from(used),
+        });
+        0
+    })
+}
+
+unsafe extern "C" fn item_spend(ctx: *mut (), handle: Handle, serial: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let Some((serial, item)) = owned_item(api, conn, serial) else {
+            return 2;
+        };
+        accepted(
+            (&mut *api.session)
+                .inventories_mut()
+                .is_some_and(|inventories| inventories.spend_single_use_keycard(serial, item)),
+        )
     })
 }
 
@@ -2103,6 +2357,15 @@ pub(super) fn table() -> GameplayApiV1 {
         player_show_text,
         player_change_text,
         player_hide_text,
+        decisions_listen,
+        decision_next,
+        decision_answer,
+        hit_next,
+        item_access,
+        item_spend,
+        player_flags,
+        map_info,
+        room_prefab,
     }
 }
 

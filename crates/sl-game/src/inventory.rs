@@ -2797,6 +2797,25 @@ impl Inventories {
         Some((0, item_type, w.into_bytes()))
     }
 
+    /// Whether an item is a `SingleUseKeycardItem`, and whether it has been used.
+    pub fn single_use_keycard(&self, serial: u16, item_type: i32) -> Option<bool> {
+        self.data
+            .single_use_keycards
+            .contains_key(&item_type)
+            .then(|| self.single_use.contains_key(&serial))
+    }
+
+    /// `SingleUseKeycardItem._destroyed = true`: the card is removed as after a use.
+    pub fn spend_single_use_keycard(&mut self, serial: u16, item_type: i32) -> bool {
+        let Some(card) = self.data.single_use_keycards.get(&item_type) else {
+            return false;
+        };
+        self.single_use
+            .entry(serial)
+            .or_insert(card.time_to_destroy);
+        true
+    }
+
     /// `KeycardItem.OnUsed`: notify every client about the currently held card.
     pub fn on_keycard_permission_used(
         &mut self,
@@ -3563,6 +3582,11 @@ impl Inventories {
         else {
             return 0;
         };
+        self.item_permissions(serial, t, target_open)
+    }
+
+    /// `IDoorPermissionProvider.GetPermissions` of an item, held or not.
+    pub fn item_permissions(&self, serial: u16, t: i32, target_open: Option<bool>) -> u16 {
         if t == item::MARSHMALLOW {
             // `MarshmallowItem.GetPermissions`: only an evil marshmallow is an
             // `IDoorPermissionProvider`, and it grants exactly `ScpOverride`.

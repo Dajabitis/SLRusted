@@ -1,5 +1,10 @@
 # Changelog
 
+## Doors, hits and escapes for LabAPI plugins · unpublished, 2026-12-24
+
+- LabAPI plugins hear of hits, deaths, escapes, round ends and the use of doors, lockers, generators and the warhead button, and can decide about that use and about escapes. `RemoteKeycard`, `CuffedEscapeSwap`, `DamageNumbers` and `Stats` load.
+- SLForge plugins can do the same through `Decisions`, and texts on a player's screen take a color, scale and left margin.
+
 ## First LabAPI plugins · unpublished, 2026-12-24
 
 - A SLForge plugin in `slforge/labapi` loads LabAPI plugins from `LabAPI/plugins`. Simple ones run; the console names what the others still lack. Harmony patches do not work yet.

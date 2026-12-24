@@ -87,6 +87,9 @@ internal static unsafe partial class Program
             PlayerSetGhost = &GGhostSet, PlayerGhost = &GGhostRead,
             PlayerConsole = &GConsole, PlayerSpectated = &GSpectated, PlayerShowText = &GShowText,
             PlayerChangeText = &GChangeText, PlayerHideText = &GHideText,
+            DecisionsListen = &GListen, DecisionNext = &GDecisionNext, DecisionAnswer = &GDecisionAnswer,
+            HitNext = &GHitNext, ItemAccess = &GItemAccess, ItemSpend = &GItemSpend,
+            PlayerFlags = &GFlagsRead, MapInfo = &GMapInfo, RoomPrefab = &GRoomPrefab,
         };
 
     static void CheckGameplayApi()
@@ -314,11 +317,29 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GSpectated(IntPtr c, EntityHandle h, uint* netId) { *netId = 0; return GPlayer(h); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GShowText(IntPtr c, EntityHandle h, byte* p, int len, float* place, int count, int* id) { *id = 7; return count == 16 ? GPlayer(h) : 3; }
+    static int GShowText(IntPtr c, EntityHandle h, byte* p, int len, float* place, int count, int* id) { *id = 7; return count == 23 ? GPlayer(h) : 3; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GChangeText(IntPtr c, EntityHandle h, int id, byte* p, int len) => id == 7 ? GPlayer(h) : 2;
+    static int GChangeText(IntPtr c, EntityHandle h, int id, byte* p, int len, float* place, int count) => id == 7 && count == 23 ? GPlayer(h) : 2;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GHideText(IntPtr c, EntityHandle h, int id) => id == 7 ? GPlayer(h) : 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GListen(IntPtr c, int mask) => 0;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GDecisionNext(IntPtr c, int after, int* values, int len) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GDecisionAnswer(IntPtr c, int id, int allow, int grant, int scenario, int role) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GHitNext(IntPtr c, int* values, int len, float* amounts, int count) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GItemAccess(IntPtr c, EntityHandle h, int serial, int open, int* permissions, int* single) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GItemSpend(IntPtr c, EntityHandle h, int serial) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GFlagsRead(IntPtr c, EntityHandle h, int* flags) { *flags = 0; return GPlayer(h); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GMapInfo(IntPtr c, int* seed, int* holiday) { *seed = 1; *holiday = 0; return 0; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRoomPrefab(IntPtr c, ulong world, uint index, byte* p, int capacity, int* count) => 2;
     static bool GName(byte* p, int len)
     {
         var name = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len));

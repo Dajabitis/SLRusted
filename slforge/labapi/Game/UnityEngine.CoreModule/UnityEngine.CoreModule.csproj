@@ -2,5 +2,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Northwood.SCPSL" />
     <InternalsVisibleTo Include="DigitalDust" />
+    <InternalsVisibleTo Include="LabApi" />
   </ItemGroup>
 </Project>

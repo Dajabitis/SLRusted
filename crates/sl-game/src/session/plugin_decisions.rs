@@ -1,0 +1,473 @@
+//! What a plugin that listens like a LabAPI one needs: actions of players that wait until it has
+//! decided, and the details of every hit.
+//!
+//! LabAPI's events let a plugin use the game while it decides. SLForge calls plugins between
+//! ticks only, so the action itself waits: it is held when the player asks for it, the plugin
+//! answers in its own turn, and the next tick carries it out through the normal path.
+
+use std::collections::{HashMap, VecDeque};
+
+use mirror_proto::RemoteCall;
+use sl_net::ConnectionId;
+use sl_net::world::World;
+
+use super::Session;
+use crate::damage::{DamageHandler, Kind};
+use crate::doors::{AccessCheck, Doors, Interactor};
+use crate::players::Players;
+
+/// Bits of [`Session::plugin_listen`].
+pub mod listen {
+    pub const DOOR: i32 = 1;
+    pub const LOCKER: i32 = 1 << 1;
+    pub const GENERATOR: i32 = 1 << 2;
+    pub const WARHEAD_BUTTON: i32 = 1 << 3;
+    pub const ESCAPE: i32 = 1 << 4;
+    pub const HITS: i32 = 1 << 5;
+    pub const ALL: i32 = (1 << 6) - 1;
+}
+
+pub mod player_flag {
+    /// `PlayerAuthenticationManager.DoNotTrack`.
+    pub const DO_NOT_TRACK: i32 = 1;
+    /// `ServerRoles.RemoteAdmin`.
+    pub const REMOTE_ADMIN: i32 = 1 << 1;
+    /// `DisarmedPlayers.IsDisarmed`, which the session adds itself.
+    pub const DISARMED: i32 = 1 << 2;
+}
+
+/// A plugin that does not answer must not stop the game: the action then goes on by itself.
+const ANSWER_TIME: f64 = 0.25;
+/// Actions that wait at once. Later ones are not held.
+const MAX_HELD: usize = 64;
+/// Hits kept for a plugin that does not take them.
+const MAX_HITS: usize = 1024;
+
+/// An action that waits for a plugin's answer.
+#[derive(Clone, Debug)]
+pub struct Held {
+    pub id: i32,
+    /// One bit of [`listen`].
+    pub kind: i32,
+    pub player_net_id: u32,
+    pub target_net_id: u32,
+    pub collider_id: u8,
+    pub access: AccessCheck,
+    pub role: i8,
+    /// `Escape.EscapeScenarioType`, 0 when the game itself would not let the player escape.
+    pub scenario: u8,
+    pub new_role: i8,
+    conn: ConnectionId,
+    call: Option<RemoteCall>,
+    since: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Answer {
+    /// The action goes on. An access the game refuses still needs `grant`.
+    pub allow: bool,
+    /// The player counts as holding every permission. Locks still stop them.
+    pub grant: bool,
+    pub new_role: i8,
+    pub scenario: u8,
+}
+
+/// An interaction to carry out, as the player sent it.
+pub struct Released {
+    pub conn: ConnectionId,
+    pub call: RemoteCall,
+    pub grant: bool,
+}
+
+/// One hit that the game accepted.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hit {
+    pub victim_net_id: u32,
+    /// 0 without an attacker.
+    pub attacker_net_id: u32,
+    /// `DamageHandler::plugin_tag`.
+    pub kind: u8,
+    pub translation: u8,
+    /// `AttackType` or `Subtype` of the handlers that have one.
+    pub subtype: u8,
+    /// `ItemType`, -1 without a weapon.
+    pub weapon: i32,
+    /// `HitboxType`.
+    pub hitbox: u8,
+    pub killed: bool,
+    /// The victim's role when hit.
+    pub role: i8,
+    /// The victim's room when hit, -1 for none.
+    pub room: i32,
+    /// `StandardDamageHandler.Damage` after everything that changes it; -1 kills.
+    pub damage: f32,
+    pub health: f32,
+    pub ahp: f32,
+    pub hume_shield: f32,
+    pub position: [f32; 3],
+}
+
+#[derive(Default)]
+pub(super) struct PluginDecisions {
+    listening: i32,
+    next_id: i32,
+    waiting: VecDeque<Held>,
+    released: Vec<Released>,
+    /// The role an answer was made for, and the answer.
+    escapes: HashMap<ConnectionId, (i8, Answer)>,
+    granted: Option<ConnectionId>,
+    hits: VecDeque<Hit>,
+    seed: i32,
+    flags: HashMap<ConnectionId, i32>,
+}
+
+impl PluginDecisions {
+    fn hold(&mut self, mut held: Held) -> bool {
+        if self.waiting.len() >= MAX_HELD {
+            return false;
+        }
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        held.id = self.next_id;
+        self.waiting.push_back(held);
+        true
+    }
+
+    fn release(&mut self, held: Held, answer: Option<Answer>) {
+        match (held.call, answer) {
+            (Some(_), Some(answer)) if !answer.allow => {}
+            (Some(call), answer) => self.released.push(Released {
+                conn: held.conn,
+                call,
+                grant: answer.is_some_and(|answer| answer.grant),
+            }),
+            (None, Some(answer)) => {
+                self.escapes.insert(held.conn, (held.role, answer));
+            }
+            (None, None) => {
+                let own = Answer {
+                    allow: held.scenario != 0,
+                    grant: false,
+                    new_role: held.new_role,
+                    scenario: held.scenario,
+                };
+                self.escapes.insert(held.conn, (held.role, own));
+            }
+        }
+    }
+
+    fn forget(&mut self, conn: ConnectionId) {
+        self.waiting.retain(|held| held.conn != conn);
+        self.released.retain(|released| released.conn != conn);
+        self.escapes.remove(&conn);
+        self.flags.remove(&conn);
+    }
+}
+
+impl Session {
+    /// Which actions wait for a plugin, as bits of [`listen`]. 0 lets everything waiting go on.
+    pub fn plugin_listen(&mut self, mask: i32) {
+        let decisions = &mut self.plugin_decisions;
+        decisions.listening = mask;
+        while let Some(held) = decisions.waiting.pop_front() {
+            decisions.release(held, None);
+        }
+        decisions.escapes.clear();
+        if mask & listen::HITS == 0 {
+            decisions.hits.clear();
+        }
+    }
+
+    /// What plugins ask about that the session does not know itself.
+    pub fn set_plugin_view(&mut self, seed: i32, flags: impl Iterator<Item = (ConnectionId, i32)>) {
+        if self.plugin_decisions.listening != 0 {
+            self.plugin_decisions.seed = seed;
+            self.plugin_decisions.flags.extend(flags);
+        }
+    }
+
+    /// Bits of [`player_flag`]. `None` until the server has told them.
+    pub fn plugin_player_flags(&self, conn: ConnectionId) -> Option<i32> {
+        let known = self.plugin_decisions.flags.get(&conn)?;
+        let disarmed = i32::from(self.is_disarmed(conn)) * player_flag::DISARMED;
+        Some(known | disarmed)
+    }
+
+    /// `SeedSynchronizer.Seed` and `HolidayUtils.GetActiveHoliday`.
+    pub fn plugin_map(&self) -> (i32, i32) {
+        (self.plugin_decisions.seed, self.config.active_holiday)
+    }
+
+    pub(super) fn plugin_listens(&self, kind: i32) -> bool {
+        self.plugin_decisions.listening & kind != 0
+    }
+
+    /// Holds a player's `CmdServerInteract` when a plugin decides about it and the player can
+    /// reach what they use. False lets the caller carry it out right away.
+    pub fn hold_interaction(
+        &mut self,
+        conn: ConnectionId,
+        call: &RemoteCall,
+        players: &Players,
+        doors: &Doors,
+        world: &World,
+        now: f64,
+    ) -> bool {
+        if self.plugin_decisions.listening == 0
+            || conn < 0
+            || players
+                .get(conn)
+                .is_none_or(|own| own.net_id != call.net_id)
+            || !self.can_interact(conn)
+        {
+            return false;
+        }
+        let Ok([a, b, c, d, collider_id]) = <[u8; 5]>::try_from(call.payload.as_slice()) else {
+            return false;
+        };
+        let target = u32::from_le_bytes([a, b, c, d]);
+        if self.elevator_handles(target) || self.admin_toy_handles(target) {
+            return false;
+        }
+        let role = self.role(conn).unwrap_or_default();
+        let player = |permissions| Interactor {
+            position: role.position,
+            alive: true,
+            permissions,
+            bypass: self.has_admin_flag(conn, super::admin::admin_flag::BYPASS_MODE),
+        };
+        let own = player(self.door_permissions(conn));
+        let (kind, access) = if self.lockers.handles(target) {
+            (
+                listen::LOCKER,
+                self.lockers.access(target, collider_id, own, now),
+            )
+        } else if self.generators.handles(target) {
+            (
+                listen::GENERATOR,
+                self.generators.access(target, collider_id, own, now),
+            )
+        } else if self.warhead_panels.handles(target) {
+            (
+                listen::WARHEAD_BUTTON,
+                self.warhead_panels.access(target, collider_id, own),
+            )
+        } else if doors.release_point(target, collider_id).is_some() {
+            return false;
+        } else {
+            let open = doors.interaction_target_state(world, &call.payload);
+            let player = player(self.door_permissions_for(conn, open));
+            (
+                listen::DOOR,
+                doors.access(world, target, collider_id, player),
+            )
+        };
+        let Some(access) = access.filter(|_| self.plugin_listens(kind)) else {
+            return false;
+        };
+        // Pressing again does not ask again.
+        if self
+            .plugin_decisions
+            .waiting
+            .iter()
+            .any(|held| held.conn == conn && held.target_net_id == target)
+        {
+            return true;
+        }
+        self.plugin_decisions.hold(Held {
+            id: 0,
+            kind,
+            player_net_id: call.net_id,
+            target_net_id: target,
+            collider_id,
+            access,
+            role: role.role,
+            scenario: 0,
+            new_role: -1,
+            conn,
+            call: Some(call.clone()),
+            since: now,
+        })
+    }
+
+    /// The answer about a player who stands in the escape zone. Asks for the next one.
+    pub(super) fn escape_answer(
+        &mut self,
+        conn: ConnectionId,
+        player_net_id: u32,
+        role: i8,
+        own: Option<(u8, i8)>,
+        now: f64,
+    ) -> Option<Answer> {
+        let decisions = &mut self.plugin_decisions;
+        let answer = decisions
+            .escapes
+            .remove(&conn)
+            .filter(|(asked, _)| *asked == role)
+            .map(|(_, answer)| answer);
+        if answer.is_some_and(|answer| answer.allow && answer.scenario != 0) {
+            return answer;
+        }
+        if !decisions
+            .waiting
+            .iter()
+            .any(|held| held.conn == conn && held.kind == listen::ESCAPE)
+        {
+            let (scenario, new_role) = own.unwrap_or((0, crate::roles::role::NONE));
+            decisions.hold(Held {
+                id: 0,
+                kind: listen::ESCAPE,
+                player_net_id,
+                target_net_id: 0,
+                collider_id: 0,
+                access: AccessCheck::default(),
+                role,
+                scenario,
+                new_role,
+                conn,
+                call: None,
+                since: now,
+            });
+        }
+        None
+    }
+
+    /// The first action that waits after the one with this id.
+    pub fn plugin_next_held(&self, after: i32) -> Option<&Held> {
+        self.plugin_decisions
+            .waiting
+            .iter()
+            .find(|held| held.id > after)
+    }
+
+    pub fn plugin_answer(&mut self, id: i32, answer: Answer) -> bool {
+        let decisions = &mut self.plugin_decisions;
+        let Some(at) = decisions.waiting.iter().position(|held| held.id == id) else {
+            return false;
+        };
+        let held = decisions.waiting.remove(at).expect("found above");
+        decisions.release(held, Some(answer));
+        true
+    }
+
+    /// The interactions to carry out now: those answered, and those that waited too long.
+    pub fn take_released_interactions(&mut self, now: f64) -> Vec<Released> {
+        let decisions = &mut self.plugin_decisions;
+        while decisions
+            .waiting
+            .front()
+            .is_some_and(|held| now - held.since > ANSWER_TIME)
+        {
+            let held = decisions.waiting.pop_front().expect("checked above");
+            decisions.release(held, None);
+        }
+        std::mem::take(&mut decisions.released)
+    }
+
+    /// Gives one player every permission while their released interaction runs.
+    pub fn grant_interaction(&mut self, conn: Option<ConnectionId>) {
+        self.plugin_decisions.granted = conn;
+    }
+
+    pub(super) fn is_interaction_granted(&self, conn: ConnectionId) -> bool {
+        self.plugin_decisions.granted == Some(conn)
+    }
+
+    pub(super) fn record_hit(&mut self, handler: &DamageHandler, mut hit: Hit) {
+        let (kind, translation) = handler.plugin_tag();
+        hit.kind = kind;
+        hit.translation = translation;
+        hit.damage = handler.damage;
+        hit.weapon = -1;
+        match &handler.kind {
+            Kind::Firearm { weapon, hitbox, .. }
+            | Kind::CustomReasonFirearm { weapon, hitbox, .. } => {
+                hit.weapon = *weapon;
+                hit.hitbox = *hitbox as u8;
+            }
+            Kind::Scp049 { attack_type } | Kind::Scp096 { attack_type } => {
+                hit.subtype = *attack_type;
+            }
+            Kind::Scp3114 { subtype, .. } => hit.subtype = *subtype,
+            _ => {}
+        }
+        let hits = &mut self.plugin_decisions.hits;
+        if hits.len() == MAX_HITS {
+            hits.pop_front();
+        }
+        hits.push_back(hit);
+    }
+
+    pub fn plugin_next_hit(&mut self) -> Option<Hit> {
+        self.plugin_decisions.hits.pop_front()
+    }
+
+    pub(super) fn forget_plugin_decisions(&mut self, conn: ConnectionId) {
+        self.plugin_decisions.forget(conn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn held(conn: ConnectionId, scenario: u8) -> Held {
+        Held {
+            id: 0,
+            kind: listen::DOOR,
+            player_net_id: 1,
+            target_net_id: 2,
+            collider_id: 0,
+            access: AccessCheck::default(),
+            role: 1,
+            scenario,
+            new_role: 8,
+            conn,
+            call: (scenario == 0).then(|| RemoteCall {
+                net_id: 1,
+                component_index: 0,
+                function_hash: 0,
+                payload: vec![2, 0, 0, 0, 0],
+            }),
+            since: 0.0,
+        }
+    }
+
+    const REFUSED: Answer = Answer {
+        allow: false,
+        grant: false,
+        new_role: -1,
+        scenario: 0,
+    };
+
+    #[test]
+    fn a_refused_interaction_is_dropped_and_an_unanswered_one_goes_on() {
+        let mut decisions = PluginDecisions::default();
+        decisions.release(held(1, 0), Some(REFUSED));
+        assert!(decisions.released.is_empty());
+        decisions.release(held(1, 0), None);
+        assert_eq!(decisions.released.len(), 1);
+        assert!(!decisions.released[0].grant);
+    }
+
+    #[test]
+    fn an_unanswered_escape_keeps_the_games_own_outcome() {
+        let mut decisions = PluginDecisions::default();
+        decisions.release(held(1, 1), None);
+        let (role, answer) = decisions.escapes[&1];
+        assert_eq!(
+            (role, answer.allow, answer.new_role, answer.scenario),
+            (1, true, 8, 1)
+        );
+    }
+
+    #[test]
+    fn a_full_queue_does_not_hold_and_leaving_empties_it() {
+        let mut decisions = PluginDecisions::default();
+        for _ in 0..MAX_HELD {
+            assert!(decisions.hold(held(1, 0)));
+        }
+        assert!(!decisions.hold(held(1, 0)));
+        decisions.forget(1);
+        assert!(decisions.waiting.is_empty());
+    }
+}

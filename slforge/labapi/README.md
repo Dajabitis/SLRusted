@@ -25,11 +25,18 @@ it reaches one of these.
 
 - Settings, properties and translations, priorities, commands with parent commands, permissions, log.
 - `Player`: identity, role, health, position, spectators, console messages. `SetRole`.
-- Events: joined, left, changed role, waiting for players, round started, round restarted.
+- `Player`: items, held item, room, effects, disarmed, Do Not Track, Remote Admin access. Read only.
+- Events of players: joined, left, changed role, hurt, dying, death, escaping, escaped, using a door,
+  a locker, a generator's lock or the warhead button.
+- Events of the server: waiting for players, round started, ended and restarted, warhead detonated.
 - MEC coroutines and DisplayKit texts.
 
-Not yet: Harmony patches, the other events, items, doors, Unity components. Events are raised right
-after SLForge's, so none of them can cancel anything.
+A plugin can refuse or allow the use of doors, lockers, generators and the warhead button, and decide
+about escapes. The server holds such an action until the next frame; without an answer it goes on
+after 0.25 s. Every other event comes after the fact: `Dying` cannot be stopped, and changing damage
+does nothing. Only keycard permissions are granted that way, a locked door stays locked.
+
+Not yet: Harmony patches, the other events, changing items or doors, Unity components.
 
 ## Scanner
 

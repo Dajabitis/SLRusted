@@ -28,9 +28,14 @@ public sealed record ScreenPlace
     /// <summary>The game's <c>DisplayKit.Enums.FontType</c>.</summary>
     public byte Font { get; init; }
 
+    public ScreenLength? MarginLeft { get; init; }
+    /// <summary>Red, green, blue and alpha from 0 to 1.</summary>
+    public System.Numerics.Vector4? Color { get; init; }
+    public float? Scale { get; init; }
+
     internal float[] ToWire()
     {
-        var wire = new float[16];
+        var wire = new float[23];
         ScreenLength?[] lengths = [Top, Right, Bottom, Left, MoveX, MoveY, FontSize];
         for (int i = 0; i < lengths.Length; i++)
         {
@@ -39,6 +44,11 @@ public sealed record ScreenPlace
         }
         wire[14] = Anchor is { } anchor ? (float)anchor : float.NaN;
         wire[15] = Font;
+        wire[16] = MarginLeft?.Value ?? float.NaN;
+        wire[17] = MarginLeft is { IsPercent: true } ? 1 : 0;
+        System.Numerics.Vector4 color = Color ?? new(float.NaN);
+        color.CopyTo(wire, 18);
+        wire[22] = Scale ?? float.NaN;
         return wire;
     }
 }
@@ -49,10 +59,13 @@ public readonly struct ScreenText
 {
     private readonly EntityHandle player;
     private readonly int id;
+    private static readonly ScreenPlace Unchanged = new();
 
     internal ScreenText(EntityHandle player, int id) => (this.player, this.id) = (player, id);
 
     /// <summary>False when the text or the player is gone.</summary>
-    public bool TryChange(string text) => SlForgeGame.PlayerChangeText(player, id, text);
+    /// <remarks>What <paramref name="place"/> leaves null stays as it is.</remarks>
+    public bool TryChange(string text, ScreenPlace? place = null) =>
+        SlForgeGame.PlayerChangeText(player, id, text, (place ?? Unchanged).ToWire());
     public bool TryHide() => SlForgeGame.PlayerHideText(player, id);
 }

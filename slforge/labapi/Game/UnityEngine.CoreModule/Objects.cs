@@ -5,6 +5,8 @@ public class Object
 {
     internal bool Destroyed { get; set; }
 
+    public string name { get; internal set; } = string.Empty;
+
     private static bool IsNull(Object? value) => value is null || value.Destroyed;
 
     public static bool operator ==(Object? x, Object? y) =>
@@ -13,6 +15,11 @@ public class Object
     public static implicit operator bool(Object? exists) => !IsNull(exists);
     public override bool Equals(object? other) => ReferenceEquals(this, other);
     public override int GetHashCode() => base.GetHashCode();
+}
+
+public sealed class GameObject : Object
+{
+    internal GameObject(string called) => name = called;
 }
 
 public class Component : Object;

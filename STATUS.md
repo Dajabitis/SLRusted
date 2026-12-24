@@ -218,8 +218,15 @@ or unported, none hidden:
 three protocol bots: `Test`, `SpectatorList` and `ScpSwap` load, a swap by request and one to a free
 SCP change the roles, the spectator text follows the watched player, and a reload during a round works.
 Not checked in the game client. No automated test covers the bridge, the new SLForge calls or the
-moved map editor cleanup, and the test suites were not run. Of 25 plugins tried, 5 enable; the rest
-need events, types or Harmony patches that are missing.
+moved map editor cleanup, and the test suites were not run.
+
+`RemoteKeycard`, `CuffedEscapeSwap`, `DamageNumbers` and `Stats` load too. Checked the same way: a
+card in the bag opens and closes a door and unlocks a generator and a locker, no card is refused, a
+single use card is used up, a disarmed player escapes to the plugin's role, damage numbers show and
+go, a death reports the role and room of the victim, a round end names its winner. `Stats` was only
+run without its database. The damage numbers were fed made-up hits, real shots were not tried. The
+warhead button and the detonation event were not seen. Three unit tests cover holding and answering
+actions; they compile but were not run.
 
 ## Built-in map editor · 22 December 2026
 

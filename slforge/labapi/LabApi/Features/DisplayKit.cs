@@ -22,6 +22,9 @@ public static class DisplayElementExtensions
         ((IDisplayElement)text).Place.Font = fontType;
         return text;
     }
+
+    public static DisplayText AddCenteredText(this DisplayElement element, string content, FontType fontType) =>
+        element.AddText(content, fontType).WithTextAlign(TextAnchor.MiddleCenter);
 }
 
 public static class ElementExtensions
@@ -29,6 +32,8 @@ public static class ElementExtensions
     private static T With<T>(T element, Action<ElementPlace> change) where T : IDisplayElement
     {
         change(element.Place);
+        if (element.Place.Text is { } text)
+            text.IsChanged = true;
         return element;
     }
 
@@ -42,4 +47,19 @@ public static class ElementExtensions
     public static T WithTextAlign<T>(this T element, TextAnchor anchor) where T : IDisplayElement => With(element, place => place.Align = anchor);
     public static T Translate<T>(this T element, Length x, Length y) where T : IDisplayElement =>
         With(element, place => (place.MoveX, place.MoveY) = (x, y));
+    public static T WithMarginLeft<T>(this T element, Length left) where T : IDisplayElement => With(element, place => place.MarginLeft = left);
+    public static T Scale<T>(this T element, float scalar) where T : IDisplayElement => With(element, place => place.Scale = scalar);
+    public static T WithVisibility<T>(this T element, bool visible) where T : IDisplayElement => With(element, place => place.IsHidden = !visible);
+
+    /// <summary>A color as <c>#RRGGBB</c> or <c>#RRGGBBAA</c>. Any other text leaves it as it is.</summary>
+    public static T WithTextColor<T>(this T element, string htmlString) where T : IDisplayElement
+    {
+        string hex = htmlString?.TrimStart('#') ?? string.Empty;
+        if (hex.Length == 6)
+            hex += "FF";
+        if (hex.Length != 8 || !uint.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out uint rgba))
+            return element;
+        System.Numerics.Vector4 color = new(rgba >> 24, rgba >> 16 & 255, rgba >> 8 & 255, rgba & 255);
+        return With(element, place => place.Color = color / 255);
+    }
 }

@@ -33,6 +33,12 @@ namespace DisplayKit.Elements
         public Length? Top, Right, Bottom, Left, MoveX, MoveY, FontSize;
         public TextAnchor? Align;
         public FontType Font;
+        public Length? MarginLeft;
+        public System.Numerics.Vector4? Color;
+        public float? Scale;
+        public bool IsHidden;
+        /// <summary>The text to send again after a change.</summary>
+        public DisplayText? Text;
 
         private static ScreenLength? Of(Length? length) =>
             length is { } given ? new ScreenLength(given.value, given.unit == LengthUnit.Percent) : null;
@@ -42,6 +48,7 @@ namespace DisplayKit.Elements
             Top = Of(Top), Right = Of(Right), Bottom = Of(Bottom), Left = Of(Left),
             MoveX = Of(MoveX), MoveY = Of(MoveY), FontSize = Of(FontSize),
             Anchor = (ScreenAnchor?)Align, Font = (byte)Font,
+            MarginLeft = Of(MarginLeft), Color = Color, Scale = Scale,
         };
     }
 
@@ -106,6 +113,14 @@ namespace DisplayKit.Elements
             }
         }
 
+        /// <summary>Sends what plugins changed, once a frame.</summary>
+        internal static void Flush()
+        {
+            foreach (DisplayCanvas canvas in Spawned)
+                foreach (DisplayText text in canvas.Texts.Where(text => text.IsChanged))
+                    text.Update();
+        }
+
         internal static void DestroyAll()
         {
             foreach (DisplayCanvas canvas in Spawned.ToArray())
@@ -123,6 +138,7 @@ namespace DisplayKit.Elements
         {
             (_canvas, _content) = (canvas, content);
             canvas.Texts.Add(this);
+            ((Interfaces.IDisplayElement)this).Place.Text = this;
         }
 
         public string Content
@@ -133,24 +149,33 @@ namespace DisplayKit.Elements
                 if (value == _content)
                     return;
                 _content = value;
-                foreach (ReferenceHub hub in _canvas.Viewers)
-                    Show(hub);
+                IsChanged = true;
             }
+        }
+
+        internal bool IsChanged { get; set; }
+
+        internal void Update()
+        {
+            IsChanged = false;
+            foreach (ReferenceHub hub in _canvas.Viewers)
+                Show(hub);
         }
 
         internal void Show(ReferenceHub hub)
         {
+            ElementPlace place = ((Interfaces.IDisplayElement)this).Place;
             bool isShown = _shown.TryGetValue(hub, out ScreenText text);
-            if (string.IsNullOrWhiteSpace(_content))
+            if (place.IsHidden || string.IsNullOrWhiteSpace(_content))
             {
                 if (_shown.Remove(hub))
                     text.TryHide();
             }
             else if (isShown)
             {
-                text.TryChange(_content);
+                text.TryChange(_content, place.ToScreen());
             }
-            else if (hub.Player.TryShowText(_content, ((Interfaces.IDisplayElement)this).Place.ToScreen(), out ScreenText shown))
+            else if (hub.Player.TryShowText(_content, place.ToScreen(), out ScreenText shown))
             {
                 _shown.Add(hub, shown);
             }

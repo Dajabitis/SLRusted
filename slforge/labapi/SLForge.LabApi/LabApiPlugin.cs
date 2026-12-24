@@ -22,6 +22,10 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
 
     /// <summary>Role changes that <see cref="Player.SetRole"/> has raised already.</summary>
     private readonly List<(uint NetId, RoleTypeId Role)> _raised = [];
+    /// <summary>What players who are escaping were.</summary>
+    private readonly Dictionary<uint, RoleTypeId> _escapedFrom = [];
+    private const string EscapeReason = "scenario";
+    private readonly PlayerActions _actions = new();
     private PluginLoader? _loader;
 
     public override string Name => "LabAPI";
@@ -50,7 +54,12 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             _loader = new PluginLoader(Commands);
             _loader.LoadAll();
         });
-        RunEvery(Frame, Timing.Update);
+        RunEvery(Frame, () =>
+        {
+            _actions.Update();
+            Timing.Update();
+            DisplayCanvas.Flush();
+        });
     }
 
     public override void OnDisabled()
@@ -58,10 +67,16 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         _loader?.UnloadAll();
         _loader = null;
         Timing.KillCoroutines();
-        try { DisplayCanvas.DestroyAll(); }
-        catch (Exception e) { Logger.Write("LabAPI", "WARN", $"Texts on screens could not be removed: {e.Message}"); }
+        try
+        {
+            _actions.Stop();
+            DisplayCanvas.DestroyAll();
+        }
+        catch (Exception e) { Logger.Write("LabAPI", "WARN", $"The server could not be told that the plugins are gone: {e.Message}"); }
         PlayerEvents.Clear();
         ServerEvents.Clear();
+        WarheadEvents.Clear();
+        Room.ForgetAll();
         Player.RoleSet = null;
         Player.ForgetAll();
     }
@@ -75,6 +90,11 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         Events.Server.WaitingForPlayersEntered(_ => TryPostToOwner(ServerEvents.WaitingForPlayers.Invoke));
         Events.Server.RoundStarted(_ => TryPostToOwner(ServerEvents.RoundStarted.Invoke));
         Events.Server.RoundRestarted(_ => TryPostToOwner(ServerEvents.RoundRestarted.Invoke));
+        Events.Server.RoundEnded(ended => TryPostToOwner(() =>
+            ServerEvents.RoundEnded.Invoke(new((RoundSummary.LeadingTeam)ended.Winner))));
+        Events.Facility.WarheadDetonated(_ => TryPostToOwner(() => WarheadEvents.Detonated.Invoke(new())));
+        Events.Player.Escaped(escaped => TryPostToOwner(() =>
+            Escaped(escaped.NetId, (RoleTypeId)escaped.NewRole, (Escape.EscapeScenarioType)escaped.Scenario)));
         Events.Player.JoinedSnapshot(joined => TryPostToOwner(() =>
         {
             if (!joined.TryGetPlayer(out SdkPlayer player))
@@ -87,6 +107,8 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         Events.Player.Leaving(leaving => TryPostToOwner(() =>
         {
             _raised.RemoveAll(change => change.NetId == leaving.NetId);
+            _escapedFrom.Remove(leaving.NetId);
+            _actions.CustomEscapes.Remove(leaving.NetId);
             if (Player.Find(leaving.NetId) is not { } player)
                 return;
             // Someone who never got in did not join either.
@@ -104,7 +126,19 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             known.Remember();
             PlayerEvents.ChangedRole.Invoke(new PlayerChangedRoleEventArgs(
                 known, (RoleTypeId)change.PreviousRole, role, ReasonOf(change.ChangeReason), (RoleSpawnFlags)change.SpawnFlags));
+            if (change.ChangeReason == EscapeReason)
+            {
+                _escapedFrom[change.NetId] = (RoleTypeId)change.PreviousRole;
+                if (_actions.CustomEscapes.Remove(change.NetId))
+                    Escaped(change.NetId, role, Escape.EscapeScenarioType.Custom);
+            }
         }));
+    }
+
+    private void Escaped(uint netId, RoleTypeId newRole, Escape.EscapeScenarioType scenario)
+    {
+        if (_escapedFrom.Remove(netId, out RoleTypeId oldRole) && Player.Find(netId) is { } player)
+            PlayerEvents.Escaped.Invoke(new PlayerEscapedEventArgs(player, oldRole, newRole, scenario));
     }
 
     /// <summary>The server names its reasons itself, and only some of them.</summary>
@@ -115,7 +149,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         "ntf" or "chaos" => RoleChangeReason.Respawn,
         "ntf_mini" or "chaos_mini" => RoleChangeReason.RespawnMiniwave,
         "death" => RoleChangeReason.Died,
-        "scenario" => RoleChangeReason.Escaped,
+        EscapeReason => RoleChangeReason.Escaped,
         "resurrection" => RoleChangeReason.Revived,
         "forcerole" or "overwatch_on" or "overwatch_off" => RoleChangeReason.RemoteAdmin,
         _ => RoleChangeReason.None,

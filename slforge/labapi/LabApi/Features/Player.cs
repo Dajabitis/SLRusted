@@ -4,8 +4,10 @@ using CommandSystem;
 using PlayerRoles;
 using RemoteAdmin;
 using UnityEngine;
-using SdkFlags = sdk::SLForge.SDK.Features.Roles.RoleSpawnFlags;
+using SdkDecisions = sdk::SLForge.SDK.World.Decisions;
+using SdkFlags = sdk::SLForge.SDK.World.PlayerFlags;
 using SdkPlayer = sdk::SLForge.SDK.Features.Players.Player;
+using SdkSpawnFlags = sdk::SLForge.SDK.Features.Roles.RoleSpawnFlags;
 using SdkRole = sdk::SLForge.SDK.Features.Roles.RoleTypeId;
 
 namespace LabApi.Features.Wrappers;
@@ -26,6 +28,12 @@ public class Player
     private string _nickname = string.Empty;
     private string _userId = string.Empty;
     private RoleTypeId _role = RoleTypeId.None;
+
+    /// <summary>Someone who dies is a spectator by the time plugins hear of it, and until this is
+    /// null again looks as they did when hit.</summary>
+    internal (RoleTypeId Role, Vector3 Position, Room? Room)? AsTheyWere;
+
+    private SdkFlags Flags => !IsDestroyed && SdkDecisions.TryGetPlayerFlags(_player, out SdkFlags flags) ? flags : SdkFlags.DoNotTrack;
 
     private Player(SdkPlayer player)
     {
@@ -71,7 +79,9 @@ public class Player
     public int PlayerId => _player.PlayerId;
     public uint NetworkId => _player.NetId;
     public bool IsHost => _player.ConnectionId == 0;
-    public bool IsPlayer => !IsHost;
+    public bool IsDummy => _player.ConnectionId < 0;
+    public bool IsNpc => IsDummy;
+    public bool IsPlayer => !IsHost && !IsNpc;
     public bool IsDestroyed { get; private set; }
     /// <summary>Has joined the game, rather than still being on the way in.</summary>
     public bool IsReady { get; internal set; }
@@ -104,6 +114,8 @@ public class Player
     {
         get
         {
+            if (AsTheyWere is { } before)
+                return before.Role;
             if (!IsDestroyed && _player.Role.TryRead(out var role))
                 _role = (RoleTypeId)role.Type;
             return _role;
@@ -134,9 +146,27 @@ public class Player
 
     public Vector3 Position
     {
-        get => _player.Movement.TryGetStoredPosition(out var at) ? new Vector3(at.X, at.Y, at.Z) : default;
+        get => AsTheyWere?.Position
+            ?? (_player.Movement.TryGetStoredPosition(out var at) ? new Vector3(at.X, at.Y, at.Z) : default);
         set => _player.Movement.TryTeleport(new(value.x, value.y, value.z));
     }
+
+    public Room? Room => AsTheyWere is { } before ? before.Room : _player.TryGetRoom(out var room) ? Room.Of(room) : null;
+
+    /// <summary>Asked servers not to keep data about them. Also true while that is not known.</summary>
+    public bool DoNotTrack => Flags.HasFlag(SdkFlags.DoNotTrack);
+    public bool RemoteAdminAccess => Flags.HasFlag(SdkFlags.RemoteAdmin);
+    public bool IsDisarmed => Flags.HasFlag(SdkFlags.Disarmed);
+
+    public IEnumerable<Item> Items =>
+        IsDestroyed || !_player.Exists ? [] : [.. _player.Inventory.Snapshots.Select(entry => ItemOf(entry.ItemTypeId, (ushort)entry.Serial))];
+    public Item? CurrentItem =>
+        !IsDestroyed && _player.Exists && _player.CurrentItem is { } item ? ItemOf((int)item.Type, item.Serial) : null;
+    private Item ItemOf(int type, ushort serial) =>
+        new(InventorySystem.Items.ItemBase.Of(_player, (InventorySystem.Items.ItemType)type, serial));
+
+    public bool HasEffect<T>() where T : CustomPlayerEffects.StatusEffectBase =>
+        !IsDestroyed && _player.Effects.IsEnabled(typeof(T).Name);
 
     /// <summary>The spectators who watch this player.</summary>
     public IEnumerable<Player> CurrentSpectators =>
@@ -145,7 +175,7 @@ public class Player
     public void SetRole(RoleTypeId newRole, RoleChangeReason reason = RoleChangeReason.RemoteAdmin, RoleSpawnFlags flags = RoleSpawnFlags.All)
     {
         RoleTypeId old = Role;
-        if (_player.TrySetRole((SdkRole)newRole, (SdkFlags)flags))
+        if (_player.TrySetRole((SdkRole)newRole, (SdkSpawnFlags)flags))
             RoleSet?.Invoke(this, old, reason, flags);
     }
 
@@ -177,4 +207,10 @@ public static class Round
 public static class Server
 {
     public static ushort Port { get; internal set; }
+
+    public static void SendBroadcast(string message, ushort duration, Broadcast.BroadcastFlags type = Broadcast.BroadcastFlags.Normal, bool shouldClearPrevious = false)
+    {
+        if (!string.IsNullOrWhiteSpace(message))
+            sdk::SLForge.SDK.World.Broadcasts.TrySend(message, duration, (sdk::SLForge.SDK.World.BroadcastFlags)type);
+    }
 }

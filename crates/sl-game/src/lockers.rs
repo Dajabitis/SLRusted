@@ -337,6 +337,34 @@ impl Lockers {
         self.lockers.get_mut(net_id)?.chambers.get_mut(chamber)
     }
 
+    /// What using a chamber would come to, when the player can reach it and it is not moving.
+    pub fn access(
+        &self,
+        net_id: u32,
+        collider_id: u8,
+        player: Interactor,
+        now: f64,
+    ) -> Option<crate::doors::AccessCheck> {
+        let locker = self.lockers.get(&net_id)?;
+        let collider = locker.colliders.iter().find(|c| c.chamber == collider_id)?;
+        let chamber = locker.chambers.get(usize::from(collider_id))?;
+        if crate::geometry::sqr_distance(player.position, collider.point)
+            > MAX_DISTANCE * MAX_DISTANCE
+            || !chamber.has_door
+            || now < chamber.busy_until
+        {
+            return None;
+        }
+        Some(crate::doors::AccessCheck {
+            required: chamber.permissions,
+            require_all: true,
+            can_open: locker.toggleable
+                && check_permissions(chamber.permissions, true, player.permissions),
+            locked: !locker.toggleable,
+            open: chamber.open,
+        })
+    }
+
     /// `Locker.ServerInteract` (`CmdServerInteract` with the chamber as the collider id), with
     /// the player's permissions from the held keycard.
     #[allow(clippy::too_many_arguments)]

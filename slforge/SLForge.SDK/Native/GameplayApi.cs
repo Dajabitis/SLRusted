@@ -450,18 +450,91 @@ public static unsafe partial class SlForgeGame
         return ok;
     }
 
-    internal static bool PlayerChangeText(EntityHandle h, int id, string text)
+    internal static bool PlayerChangeText(EntityHandle h, int id, string text, ReadOnlySpan<float> place)
     {
         EnsureGameplayApi();
         byte[] bytes = BroadcastText(text);
         fixed (byte* p = bytes)
-            return Accepted(gameplayApi.PlayerChangeText(Api.Ctx, h, id, p, bytes.Length));
+        fixed (float* values = place)
+            return Accepted(gameplayApi.PlayerChangeText(Api.Ctx, h, id, p, bytes.Length, values, place.Length));
     }
 
     internal static bool PlayerHideText(EntityHandle h, int id)
     {
         EnsureGameplayApi();
         return Accepted(gameplayApi.PlayerHideText(Api.Ctx, h, id));
+    }
+
+    internal static bool DecisionsListen(int mask)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.DecisionsListen(Api.Ctx, mask));
+    }
+
+    internal static bool TryDecisionNext(int after, Span<int> values)
+    {
+        EnsureGameplayApi();
+        fixed (int* p = values)
+            return Accepted(gameplayApi.DecisionNext(Api.Ctx, after, p, values.Length));
+    }
+
+    internal static bool DecisionAnswer(int id, bool allow, bool grant, int scenario, int role)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.DecisionAnswer(Api.Ctx, id, allow ? 1 : 0, grant ? 1 : 0, scenario, role));
+    }
+
+    internal static bool TryHitNext(Span<int> values, Span<float> amounts)
+    {
+        EnsureGameplayApi();
+        fixed (int* v = values)
+        fixed (float* a = amounts)
+            return Accepted(gameplayApi.HitNext(Api.Ctx, v, values.Length, a, amounts.Length));
+    }
+
+    internal static bool TryItemAccess(EntityHandle h, ushort serial, bool doorIsOpen, out int permissions, out int singleUse)
+    {
+        EnsureGameplayApi();
+        int held = 0, single = 0;
+        bool ok = Accepted(gameplayApi.ItemAccess(Api.Ctx, h, serial, doorIsOpen ? 1 : 0, &held, &single));
+        (permissions, singleUse) = (held, single);
+        return ok;
+    }
+
+    internal static bool ItemSpend(EntityHandle h, ushort serial)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.ItemSpend(Api.Ctx, h, serial));
+    }
+
+    internal static bool TryPlayerFlags(EntityHandle h, out int flags)
+    {
+        EnsureGameplayApi();
+        int raw = 0;
+        bool ok = Accepted(gameplayApi.PlayerFlags(Api.Ctx, h, &raw));
+        flags = raw;
+        return ok;
+    }
+
+    internal static bool TryMapInfo(out int seed, out int holiday)
+    {
+        EnsureGameplayApi();
+        int s = 0, active = 0;
+        bool ok = Accepted(gameplayApi.MapInfo(Api.Ctx, &s, &active));
+        (seed, holiday) = (s, active);
+        return ok;
+    }
+
+    internal static bool TryRoomPrefab(ulong world, uint index, out string name)
+    {
+        EnsureGameplayApi();
+        Span<byte> bytes = stackalloc byte[256];
+        int count = 0;
+        bool ok;
+        fixed (byte* p = bytes)
+            ok = Accepted(gameplayApi.RoomPrefab(Api.Ctx, world, index, p, bytes.Length, &count));
+        name = ok ? System.Text.Encoding.UTF8.GetString(bytes[..count]) : string.Empty;
+        return ok;
     }
 
     internal static bool TryPlayerMuteFlags(EntityHandle h, out VoiceMuteFlags flags)

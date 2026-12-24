@@ -28,6 +28,7 @@ namespace LabApi.Events
                 _handlers.RemoveAt(at);
         }
 
+        public bool IsEmpty => _handlers.Count == 0;
         public void Clear() => _handlers.Clear();
 
         public void Invoke(Action<T> call)
@@ -80,6 +81,7 @@ namespace LabApi.Events
             return labEvent;
         }
 
+        internal bool IsUsed => !_handlers.IsEmpty;
         internal void Clear() => _handlers.Clear();
         internal void Invoke(TEventArgs args) => _handlers.Invoke(handler => handler(args));
     }
@@ -97,6 +99,8 @@ namespace LabApi.Events.Attributes
 namespace LabApi.Events.Handlers
 {
     using Arguments.PlayerEvents;
+    using Arguments.ServerEvents;
+    using Arguments.WarheadEvents;
 
     // Only events the server raises are here, so that a plugin that needs another one says so when it loads.
     public static class PlayerEvents
@@ -104,12 +108,30 @@ namespace LabApi.Events.Handlers
         public static LabEvent<PlayerJoinedEventArgs> Joined = new();
         public static LabEvent<PlayerLeftEventArgs> Left = new();
         public static LabEvent<PlayerChangedRoleEventArgs> ChangedRole = new();
+        public static LabEvent<PlayerInteractingDoorEventArgs> InteractingDoor = new();
+        public static LabEvent<PlayerInteractingLockerEventArgs> InteractingLocker = new();
+        public static LabEvent<PlayerUnlockingGeneratorEventArgs> UnlockingGenerator = new();
+        public static LabEvent<PlayerUnlockingWarheadButtonEventArgs> UnlockingWarheadButton = new();
+        public static LabEvent<PlayerEscapingEventArgs> Escaping = new();
+        public static LabEvent<PlayerEscapedEventArgs> Escaped = new();
+        public static LabEvent<PlayerHurtEventArgs> Hurt = new();
+        public static LabEvent<PlayerDyingEventArgs> Dying = new();
+        public static LabEvent<PlayerDeathEventArgs> Death = new();
 
         internal static void Clear()
         {
             Joined.Clear();
             Left.Clear();
             ChangedRole.Clear();
+            InteractingDoor.Clear();
+            InteractingLocker.Clear();
+            UnlockingGenerator.Clear();
+            UnlockingWarheadButton.Clear();
+            Escaping.Clear();
+            Escaped.Clear();
+            Hurt.Clear();
+            Dying.Clear();
+            Death.Clear();
         }
     }
 
@@ -118,12 +140,21 @@ namespace LabApi.Events.Handlers
         public static LabEvent WaitingForPlayers = new();
         public static LabEvent RoundStarted = new();
         public static LabEvent RoundRestarted = new();
+        public static LabEvent<RoundEndedEventArgs> RoundEnded = new();
 
         internal static void Clear()
         {
             WaitingForPlayers.Clear();
             RoundStarted.Clear();
             RoundRestarted.Clear();
+            RoundEnded.Clear();
         }
+    }
+
+    public static class WarheadEvents
+    {
+        public static LabEvent<WarheadDetonatedEventArgs> Detonated = new();
+
+        internal static void Clear() => Detonated.Clear();
     }
 }
