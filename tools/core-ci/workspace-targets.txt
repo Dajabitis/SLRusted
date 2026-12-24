@@ -228,6 +228,7 @@ sl-worker-pool/test/pool	crates/sl-worker-pool/tests/pool.rs	default	test	-	-
 sl-world/lib/sl_world	crates/sl-world/src/lib.rs	default	test	doc	-
 sl-world/test/items_oracle	crates/sl-world/tests/items_oracle.rs	default	test	-	-
 sl-world/test/seasonal_items_catalog	crates/sl-world/tests/seasonal_items_catalog.rs	default	test	-	-
+slforge-host/example/private_runtime_witness	crates/slforge-host/examples/private_runtime_witness.rs	default	-	-	-
 slforge-host/lib/slforge_host	crates/slforge-host/src/lib.rs	default	test	doc	-
 slforge-modules/bin/slforge-export	crates/slforge-modules/src/bin/slforge-export.rs	default	test	-	-
 slforge-modules/lib/slforge_modules	crates/slforge-modules/src/lib.rs	default	test	doc	-
