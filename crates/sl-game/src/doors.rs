@@ -3344,7 +3344,7 @@ impl Doors {
             }
             return Interaction::Locked(net_id);
         }
-        let allowed = !destroyed && self.allows_activation((net_id, component));
+        let allowed = !destroyed && self.allows_activation(world, (net_id, component));
         if !allowed {
             if interact_trace() {
                 eprintln!(
@@ -3615,6 +3615,49 @@ mod tests {
         doors.update(&mut world, 51.0);
         assert_eq!(
             doors.press_release(999, &mut world, &mut server, false, false, 182.0),
+            Interaction::Opened(id)
+        );
+    }
+
+    /// `EmergencyDoorRelease.ServerInteract` defers to `_controlledDoor.AllowInteracting`:
+    /// a blocked target change (`BasicDoor._animationNeedsRefreshing`) or a running pry
+    /// animation (`PryableDoor.AllowInteracting`) refuses the click even when the animation
+    /// cooldown has elapsed.
+    #[test]
+    fn pb2_release_waits_for_the_controlled_door_allow_interacting() {
+        let (mut doors, mut world, id, key) = fixture();
+        doors.doors.get_mut(&key).unwrap().kind = Kind::Basic;
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let data =
+            br#"{"button":{"target":"door","door":0,"component":0,"timer":0.0,"collider":1}}"#;
+        let mut owners = HashMap::from([
+            ((3, "button".to_owned()), 999),
+            ((2, "door".to_owned()), id),
+        ]);
+        let positions = HashMap::from([(999, [1.0; 3])]);
+        // `bind_releases` resolves a button's target within the button's room.
+        owners.insert((3, "door".to_owned()), id);
+        assert_eq!(doors.bind_releases(data, &owners, &positions).unwrap(), 1);
+
+        let door = doors.doors.get_mut(&key).unwrap();
+        door.anim_cooldown = 0.0;
+        door.anim_pending = true;
+        assert_eq!(
+            doors.press_release(999, &mut world, &mut server, false, false, 0.0),
+            Interaction::Ignored
+        );
+
+        let door = doors.doors.get_mut(&key).unwrap();
+        door.anim_pending = false;
+        door.pry_cooldown = 1.0;
+        assert_eq!(
+            doors.press_release(999, &mut world, &mut server, false, false, 0.0),
+            Interaction::Ignored
+        );
+
+        doors.doors.get_mut(&key).unwrap().pry_cooldown = 0.0;
+        assert_eq!(
+            doors.press_release(999, &mut world, &mut server, false, false, 0.0),
             Interaction::Opened(id)
         );
     }

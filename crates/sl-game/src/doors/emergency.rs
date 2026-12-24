@@ -102,7 +102,7 @@ impl Doors {
         {
             return Interaction::Locked(key.0);
         }
-        if !self.allows_activation(key) {
+        if !self.allows_activation(world, key) {
             return Interaction::Ignored;
         }
         self.rpc(world, server, (id, b.component), CLICK, Vec::new(), now);
@@ -112,21 +112,28 @@ impl Doors {
         Interaction::Opened(key.0)
     }
 
-    pub(super) fn allows_activation(&self, key: (u32, usize)) -> bool {
+    pub(super) fn allows_activation(&self, world: &World, key: (u32, usize)) -> bool {
         let Some(door) = self.doors.get(&key) else {
             return false;
         };
         let free = |i: usize| {
-            self.doors
-                .get(&(key.0, i))
-                .is_some_and(|d| d.anim_cooldown <= 0.0)
+            let key = (key.0, i);
+            self.doors.get(&key).is_some_and(|d| {
+                // `BasicDoor.AllowInteracting` also refuses while a blocked target change is
+                // still pending; `PryableDoor` adds its pry animation and `BreakableDoor`
+                // refuses once destroyed. Checkpoint sub doors inherit those overrides.
+                d.anim_cooldown <= 0.0
+                    && !d.anim_pending
+                    && d.pry_cooldown <= 0.0
+                    && !self.destroyed(world, key)
+            })
         };
         match door.kind {
             Kind::Basic => free(key.1),
             Kind::Checkpoint => self
                 .checkpoints
                 .get(&key)
-                .is_some_and(|c| c.sequence == IDLE && c.sub_doors.iter().all(|i| free(*i))),
+                .is_some_and(|c| c.sequence == IDLE && c.sub_doors.iter().all(|&i| free(i))),
             Kind::NoInteraction => false,
         }
     }
