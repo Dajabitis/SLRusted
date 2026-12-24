@@ -143,6 +143,23 @@ def _safe_dated_branch_suffix(part):
     return True
 
 
+# The owner explicitly approved this exact name for public Git-log notices.
+# "private" here names the bundled .NET runtime; do not broaden the exception.
+APPROVED_PRIVATE_RUNTIME_BRANCH = "integration/sem-nextgen-private-final-20261224"
+
+
+def _branch_segment_allowed(branch, part, index, parts):
+    if not _risky(part):
+        return True
+    if index != len(parts) - 1:
+        return False
+    if branch == APPROVED_PRIVATE_RUNTIME_BRANCH:
+        # Only the fixed known segment may omit its harmless designation for
+        # the ordinary date/stem check. The emitted branch remains exact.
+        part = part.replace("-private-", "-", 1)
+    return _safe_dated_branch_suffix(part)
+
+
 def _branch(env, event):
     ref = env.get("GITHUB_REF", "")
     if ref != event.get("ref") or not ref.startswith("refs/heads/"):
@@ -154,7 +171,7 @@ def _branch(env, event):
     if not 1 <= len(parts) <= 4 or any(
             not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}", part)
             or ".." in part or part.endswith(".")
-            or (_risky(part) and not (index == len(parts) - 1 and _safe_dated_branch_suffix(part)))
+            or not _branch_segment_allowed(branch, part, index, parts)
             for index, part in enumerate(parts)):
         return None
     return branch

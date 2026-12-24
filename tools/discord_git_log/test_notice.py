@@ -203,7 +203,14 @@ class NoticeTests(unittest.TestCase):
                 "fix/private-notes-20261224", "fix/internal-notes-20261224", "fix/api-key-20261224",
                 "fix/credential-check-20261224", "fix/ghp_example-20261224", "fix/../physics-20261224",
                 "fix/physics@everyone-20261224", "fix/PRIVATE-notes-20261224", "fix/unsafe.-20261224",
-                "integration/sem-nextgen-private-final-20261224"):
+                "integration/sem-nextgen-private-final-20261225",
+                "integration/sem-nextgen-private-final-20261224-extra",
+                "integration/sem-nextgen-private-final-20261224/extra",
+                "integration/sem-nextgen-private-final-20261224/abcdef1234",
+                "integration/sem-nextgen-private-final-20261224/ghp_example",
+                "integration/sem-nextgen-PRIVATE-final-20261224",
+                "fix/sem-nextgen-private-final-20261224",
+                "integration/sem-nextgen-private-final-20260230"):
             with self.subTest(branch=branch):
                 env, event = inputs()
                 env["GITHUB_REF"] = event["ref"] = "refs/heads/" + branch
@@ -211,6 +218,26 @@ class NoticeTests(unittest.TestCase):
         env, event = inputs()
         env["GITHUB_ACTOR"] = "physics"
         env["GITHUB_REF"] = event["ref"] = "refs/heads/fix/physics-20261224"
+        self.assertIsNone(notice.push_request(env, event, TODAY))
+
+    def test_explicit_private_runtime_branch_only(self):
+        branch = "integration/sem-nextgen-private-final-20261224"
+        env, event = inputs()
+        env["GITHUB_REF"] = event["ref"] = "refs/heads/" + branch
+        request = notice.push_request(env, event, TODAY)
+        self.assertIsNotNone(request)
+        self.assertEqual(request["payload"]["embeds"][0]["fields"][0]["value"], branch)
+        self.assertEqual(request["payload"]["allowed_mentions"], {"parse": []})
+        get, rows, current = history_mock("push", branch)
+        current["path"] = notice.WORKFLOW + "@" + branch
+        self.assertTrue(notice.history_admits(env, event, request, get))
+        rows.append({**current, "id": 1001, "conclusion": "failure"})
+        self.assertFalse(notice.history_admits(env, event, request, get))
+        self.assertIsNone(notice._safe_subject("Update private runtime", set()))
+        env["GITHUB_ACTOR"] = "nextgen"
+        self.assertIsNone(notice.push_request(env, event, TODAY))
+        env, event = inputs()
+        env["GITHUB_REF"] = "refs/heads/" + branch
         self.assertIsNone(notice.push_request(env, event, TODAY))
 
     def test_branch_history_refuses_wrong_path_or_same_head_other_branch(self):
