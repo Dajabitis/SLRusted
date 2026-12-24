@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import NoReturn
 
 REPO = Path(__file__).resolve().parents[2]
+DOTNET_WORKDIR = REPO / "slforge"
 # Share the native component runtimeconfig contract with release verification.
 sys.path.insert(0, str(REPO / "tools" / "release"))
 from package import read_component_runtime
@@ -96,17 +97,28 @@ def fail(message: str) -> NoReturn:
 
 def run(args: list[str], *, env: dict[str, str], capture: bool = False) -> str:
     say("+ " + " ".join(args))
+    # The dotnet CLI resolves global.json from its working directory, not
+    # the absolute project path. Keep Rust/generator commands at REPO.
+    cwd = DOTNET_WORKDIR if args[0] == "dotnet" else REPO
     if capture:
-        completed = subprocess.run(args, cwd=REPO, env=env, text=True,
+        completed = subprocess.run(args, cwd=cwd, env=env, text=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if completed.returncode != 0:
             print(completed.stdout, end="", file=sys.stderr)
             fail(f"command failed ({completed.returncode}): {' '.join(args)}")
         return completed.stdout
-    completed = subprocess.run(args, cwd=REPO, env=env)
+    completed = subprocess.run(args, cwd=cwd, env=env)
     if completed.returncode != 0:
         fail(f"command failed ({completed.returncode}): {' '.join(args)}")
     return ""
+
+
+def managed_sdk_version(env: dict[str, str], major: int) -> str:
+    version = run(["dotnet", "--version"], env=env, capture=True).strip()
+    if not re.fullmatch(rf"{major}\.0\.\d+", version):
+        fail(f"unexpected SDK version from {DOTNET_WORKDIR}: {version!r}")
+    say(f"managed compiler SDK: {version}")
+    return version
 
 
 def build_env() -> dict[str, str]:
@@ -362,7 +374,7 @@ def check_staging(staging: Path, rid: str) -> None:
 
 
 def write_manifest(staging: Path, rid: str, version: str, commit: str,
-                   abi: dict[str, object], runtime: dict) -> None:
+                   abi: dict[str, object], runtime: dict, dotnet_sdk: str) -> None:
     files = []
     for path in sorted(staging.rglob("*"), key=lambda item: item.relative_to(staging).as_posix()):
         if path.is_file():
@@ -380,6 +392,7 @@ def write_manifest(staging: Path, rid: str, version: str, commit: str,
         "host_entry": "host/" + HOST_ENTRY,
         "nethost": {rid: "nethost/" + NETHOST_FILE[rid]},
         "runtime": runtime,
+        "dotnet_sdk": dotnet_sdk,
         "files": files,
     }
     (staging / "manifest.json").write_text(
@@ -389,6 +402,7 @@ def write_manifest(staging: Path, rid: str, version: str, commit: str,
 def build(rid: str, out: Path, env: dict[str, str], commit: str, version: str,
           framework: str, nethost_explicit: Path | None) -> None:
     major = int(framework.split(".", 1)[0].lstrip("net"))
+    dotnet_sdk = managed_sdk_version(env, major)
     if out.exists() and not out.is_dir():
         fail(f"--out exists and is not a directory: {out}")
     staging = out.with_name(out.name + ".staging")
@@ -416,7 +430,7 @@ def build(rid: str, out: Path, env: dict[str, str], commit: str, version: str,
 
         build_sdk_assets(staging, generated, rid, env)
         check_staging(staging, rid)
-        write_manifest(staging, rid, version, commit, abi, runtime)
+        write_manifest(staging, rid, version, commit, abi, runtime, dotnet_sdk)
         if out.exists():
             shutil.rmtree(out)
         staging.rename(out)
