@@ -1,0 +1,255 @@
+{
+  "schemaVersion": 1,
+  "suite": "slforge-bench",
+  "domain": "event",
+  "status": "NOT RUN",
+  "notRunReason": "Heavy slot was not open while the event package was prepared. Every event pair is also NOT COMPARABLE: the legacy managed dispatch boundary is internal and requires a live host/plugin composition, so no public paired dispatch operation exists without a benchmark-only adapter.",
+  "comparability": {
+    "status": "NOT COMPARABLE",
+    "summary": "The NextGen lane exposes a public in-process EventBus (subscribe, dispatch, revoke, cancellation) that a standalone harness can drive. The legacy lane exposes public subscription registration through Plugin.Events, but its dispatch/staging path is internal and requires a live game host and loaded plugin generation; no public standalone dispatch entry point exists.",
+    "evidence": [
+      "slforge/nextgen/SLForge.NextGen.Runtime/Events/EventBus.cs:43-131,205-238,522-547 - public EventBus, SubscribeBeforeDamage/SubscribeAfterDamage, RevokeOwner/RevokeAll and subscription entries.",
+      "slforge/nextgen/SLForge.NextGen.Runtime/Events/BeforeDamageEvent.cs - public dispatch surface for BeforeDamageArgs handlers.",
+      "slforge/nextgen/SLForge.NextGen.Contracts/Generated/GeneratedEventContracts.g.cs:141-203 - public BeforeDamageArgs constructor and cancellation surface.",
+      "slforge/SLForge.SDK/Events/Subscriptions/PlayerSubscriptions.cs:7-49 - public PlayerSubscriptions.Hurting subscription helper.",
+      "slforge/SLForge.SDK/Events/Internal/PluginEventSubscriptions.cs:3,224 - internal PluginEventSubscriptions and internal DispatchDamage; the managed dispatch loop is not public.",
+      "slforge/SLForge.SDK/Plugin/Plugin.cs:102 - Plugin.Events exposes subscriptions only; no public dispatch entry point exists."
+    ],
+    "notComparableAction": "No comparison, speedup or regression verdict may be computed from these cases. A future run requires a reviewed benchmark-only adapter that calls the real internal legacy dispatch path without changing access modifiers, copying production logic or substituting a reimplementation; until then the pair stays NOT COMPARABLE."
+  },
+  "source": {
+    "worktree": "D:/SLRusted-Coordination/SLForge-Bench",
+    "branch": "feature/slforge-bench",
+    "base": "b9e60ccf"
+  },
+  "sharedDefaults": "benchmarks/configs/defaults.json",
+  "sampling": {
+    "coldWarmupOps": 0,
+    "warmWarmupOps": 2000,
+    "measuredOps": 20480,
+    "batchOps": 256,
+    "repetitions": 9,
+    "timer": "Stopwatch.GetTimestamp",
+    "phases": ["cold", "warm"]
+  },
+  "isolation": {
+    "oneProcessPerCell": true,
+    "oneCell": "(caseId, lane, phase)",
+    "crossLaneInterleaving": false,
+    "coldDefinition": "Fresh process, warmupOps = 0, first measured batch includes first-call JIT.",
+    "warmDefinition": "Fresh process, fixed 2000 warmup operations before the measured batches."
+  },
+  "cases": [
+    {
+      "caseId": "event-dispatch-1-handler",
+      "category": "dispatch",
+      "description": "Dispatch one BeforeDamage event to a single subscribed handler.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "NextGen dispatch is public (EventBus.BeforeDamage.Dispatch). Legacy dispatch runs through the internal PluginEventSubscriptions.DispatchDamage and a live ManagedEventOwner/host composition; only subscription registration is public."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.SDK.Events.PlayerSubscriptions.Hurting(Action<BeforeDamageEvent>, int) for registration; internal SLForge.SDK.Events.Internal.PluginEventSubscriptions.DispatchDamage for dispatch",
+          "source": "slforge/SLForge.SDK/Events/Subscriptions/PlayerSubscriptions.cs:49; slforge/SLForge.SDK/Events/Internal/PluginEventSubscriptions.cs:224",
+          "operation": "register one handler, then dispatch one BeforeDamage event through the managed plugin event loop"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Events.EventBus.SubscribeBeforeDamage + EventBus.BeforeDamage.Dispatch(BeforeDamageArgs)",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Events/EventBus.cs:105-128; slforge/nextgen/SLForge.NextGen.Runtime/Events/BeforeDamageEvent.cs",
+          "operation": "register one handler, then dispatch one BeforeDamage event on the public bus"
+        }
+      },
+      "inputs": {
+        "handlerCount": 1,
+        "priorityMix": "all-0",
+        "payloadBytes": 64,
+        "seed": 41001,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000,
+        "cancellation": false
+      },
+      "observations": ["dispatch ns/op", "allocated bytes/op", "handler invocation count"],
+      "measurementPolicy": "Timing only after the lane pair is accepted; this checkpoint produces no samples."
+    },
+    {
+      "caseId": "event-dispatch-8-handlers",
+      "category": "dispatch",
+      "description": "Dispatch one BeforeDamage event to eight subscribed handlers.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "The legacy dispatch loop is internal and host-composed; this harness cannot call it from a standalone process, and the previously sketched reflection adapter was never implemented or reviewed. No surrogate dispatch loop may be substituted."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.SDK.Events.PlayerSubscriptions.Hurting(Action<BeforeDamageEvent>, int) for registration; internal SLForge.SDK.Events.Internal.PluginEventSubscriptions.DispatchDamage for dispatch",
+          "source": "slforge/SLForge.SDK/Events/Subscriptions/PlayerSubscriptions.cs:49; slforge/SLForge.SDK/Events/Internal/PluginEventSubscriptions.cs:224",
+          "operation": "register eight handlers with the fixed priority mix, then dispatch one BeforeDamage event"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Events.EventBus.SubscribeBeforeDamage + EventBus.BeforeDamage.Dispatch(BeforeDamageArgs)",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Events/EventBus.cs:105-128; slforge/nextgen/SLForge.NextGen.Runtime/Events/BeforeDamageEvent.cs",
+          "operation": "register eight handlers with the fixed priority mix, then dispatch one BeforeDamage event on the public bus"
+        }
+      },
+      "inputs": {
+        "handlerCount": 8,
+        "priorityMix": "0,1,2,3,4,5,6,7",
+        "payloadBytes": 64,
+        "seed": 41008,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000,
+        "cancellation": false
+      },
+      "observations": ["dispatch ns/op", "allocated bytes/op", "handler invocation count"],
+      "measurementPolicy": "Timing only after the lane pair is accepted; this checkpoint produces no samples."
+    },
+    {
+      "caseId": "event-dispatch-64-handlers",
+      "category": "dispatch",
+      "description": "Dispatch one BeforeDamage event to 64 subscribed handlers.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "Legacy dispatch is internal and requires a live host/plugin composition; NextGen dispatch is public. No public paired boundary exists without a reviewed adapter."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.SDK.Events.PlayerSubscriptions.Hurting(Action<BeforeDamageEvent>, int) for registration; internal SLForge.SDK.Events.Internal.PluginEventSubscriptions.DispatchDamage for dispatch",
+          "source": "slforge/SLForge.SDK/Events/Subscriptions/PlayerSubscriptions.cs:49; slforge/SLForge.SDK/Events/Internal/PluginEventSubscriptions.cs:224",
+          "operation": "register 64 handlers with the fixed priority mix, then dispatch one BeforeDamage event"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Events.EventBus.SubscribeBeforeDamage + EventBus.BeforeDamage.Dispatch(BeforeDamageArgs)",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Events/EventBus.cs:105-128; slforge/nextgen/SLForge.NextGen.Runtime/Events/BeforeDamageEvent.cs",
+          "operation": "register 64 handlers with the fixed priority mix, then dispatch one BeforeDamage event on the public bus"
+        }
+      },
+      "inputs": {
+        "handlerCount": 64,
+        "priorityMix": "0,1,2,3,4,5,6,7",
+        "payloadBytes": 64,
+        "seed": 41064,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000,
+        "cancellation": false
+      },
+      "observations": ["dispatch ns/op", "allocated bytes/op", "handler invocation count"],
+      "measurementPolicy": "Timing only after the lane pair is accepted; this checkpoint produces no samples."
+    },
+    {
+      "caseId": "event-dispatch-256-handlers",
+      "category": "dispatch",
+      "description": "Dispatch one BeforeDamage event to 256 subscribed handlers.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "Legacy dispatch is internal and requires a live host/plugin composition; NextGen dispatch is public. No public paired boundary exists without a reviewed adapter."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.SDK.Events.PlayerSubscriptions.Hurting(Action<BeforeDamageEvent>, int) for registration; internal SLForge.SDK.Events.Internal.PluginEventSubscriptions.DispatchDamage for dispatch",
+          "source": "slforge/SLForge.SDK/Events/Subscriptions/PlayerSubscriptions.cs:49; slforge/SLForge.SDK/Events/Internal/PluginEventSubscriptions.cs:224",
+          "operation": "register 256 handlers with the fixed priority mix, then dispatch one BeforeDamage event"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Events.EventBus.SubscribeBeforeDamage + EventBus.BeforeDamage.Dispatch(BeforeDamageArgs)",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Events/EventBus.cs:105-128; slforge/nextgen/SLForge.NextGen.Runtime/Events/BeforeDamageEvent.cs",
+          "operation": "register 256 handlers with the fixed priority mix, then dispatch one BeforeDamage event on the public bus"
+        }
+      },
+      "inputs": {
+        "handlerCount": 256,
+        "priorityMix": "0,1,2,3,4,5,6,7",
+        "payloadBytes": 64,
+        "seed": 41256,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000,
+        "cancellation": false
+      },
+      "observations": ["dispatch ns/op", "allocated bytes/op", "handler invocation count"],
+      "measurementPolicy": "Timing only after the lane pair is accepted; this checkpoint produces no samples."
+    },
+    {
+      "caseId": "event-subscribe-revoke",
+      "category": "subscribe-revoke",
+      "description": "Subscribe and revoke one handler repeatedly while one dispatch follows each registration.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "NextGen subscribe/revoke is public on EventBus. Legacy subscription registration is public, but revocation semantics and dispatch are tied to the internal plugin event loop and host-owned generation, so the observable operation cannot be matched without the internal adapter."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.SDK.Events.PlayerSubscriptions.Hurting(Action<BeforeDamageEvent>, int) + SLForge.SDK.Events.Internal.PluginEventSubscriptions dispatch/revocation",
+          "source": "slforge/SLForge.SDK/Events/Subscriptions/PlayerSubscriptions.cs:7-49; slforge/SLForge.SDK/Events/Internal/PluginEventSubscriptions.cs:3,224",
+          "operation": "register one handler, dispatch, revoke the owner, repeat"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Events.EventBus.SubscribeBeforeDamage + RevokeOwner + BeforeDamage.Dispatch",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Events/EventBus.cs:105-128,205-231",
+          "operation": "register one handler, dispatch, revoke the owner, repeat"
+        }
+      },
+      "inputs": {
+        "handlerCount": 1,
+        "priorityMix": "all-0",
+        "payloadBytes": 64,
+        "seed": 42001,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000,
+        "cycleCount": 1,
+        "cancellation": false
+      },
+      "observations": ["subscribe/revoke ns/op", "allocated bytes/op", "residual subscription count"],
+      "measurementPolicy": "Timing only after the lane pair is accepted; this checkpoint produces no samples."
+    },
+    {
+      "caseId": "event-cancel-before-damage",
+      "category": "cancellation",
+      "description": "Dispatch a BeforeDamage event whose first handler cancels the damage; later handlers must observe the sticky cancellation.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "NextGen exposes cancellation on the public bus. The legacy cancellation path runs inside the internal PluginEventSubscriptions dispatch loop and cannot be entered from a standalone harness; the cancellation work cannot be matched without the internal adapter."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.SDK.Events.PlayerSubscriptions.Hurting(Action<BeforeDamageEvent>, int) with cancellation set by the first handler; internal PluginEventSubscriptions.DispatchDamage",
+          "source": "slforge/SLForge.SDK/Events/Subscriptions/PlayerSubscriptions.cs:49; slforge/SLForge.SDK/Events/Internal/PluginEventSubscriptions.cs:224",
+          "operation": "dispatch one event through the managed loop with a cancelling first handler and observing handlers"
+        },
+        "nextgen": {
+          "target": "SLForge.NextGen.Runtime.Events.EventBus.SubscribeBeforeDamage + BeforeDamage.Dispatch with BeforeDamageArgs cancellation",
+          "source": "slforge/nextgen/SLForge.NextGen.Runtime/Events/EventBus.cs:105-128; slforge/nextgen/SLForge.NextGen.Contracts/Generated/GeneratedEventContracts.g.cs:141-203",
+          "operation": "dispatch one event through the public bus with a cancelling first handler and observing handlers"
+        }
+      },
+      "inputs": {
+        "handlerCount": 8,
+        "priorityMix": "0,1,2,3,4,5,6,7",
+        "payloadBytes": 64,
+        "seed": 43001,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000,
+        "cancellation": true
+      },
+      "observations": ["dispatch ns/op", "allocated bytes/op", "cancelled event count", "handler invocation count"],
+      "measurementPolicy": "Timing and semantic evidence only after the lane pair is accepted; this checkpoint produces no samples."
+    }
+  ]
+}

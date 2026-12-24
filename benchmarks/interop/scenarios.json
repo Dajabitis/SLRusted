@@ -1,0 +1,179 @@
+{
+  "schemaVersion": 1,
+  "suite": "slforge-bench",
+  "domain": "interop",
+  "status": "NOT RUN",
+  "notRunReason": "Heavy slot was not open while the interop package was prepared. No paired interop case has a real public non-game entry point on both lanes, so every case is NOT COMPARABLE and no measurements were taken.",
+  "comparability": {
+    "status": "NOT COMPARABLE",
+    "summary": "The legacy native boundaries are host-owned function-pointer ingress/callbacks, and the legacy plugin service API requires a live host. The NextGen runtime has no native ABI, P/Invoke, wire codec or exported Rust symbols; its native integration exists only in the Greenfield host behind internal ingress callbacks. No like-for-like pair can be executed by a standalone harness without a live game host or a surrogate.",
+    "evidence": [
+      "slforge/greenfield/SLForge.Host.Game/Events/Player/BeforeDamageIngress.cs - internal [UnmanagedCallersOnly] ingress callbacks.",
+      "slforge/greenfield/SLForge.Host.Game/Events/Player/AfterDamageIngress.cs - internal [UnmanagedCallersOnly] ingress callbacks.",
+      "slforge/greenfield/SLForge.Host.Game/Interop/Wire.g.cs - native function-pointer table entries for the ingress.",
+      "slforge/greenfield/SLForge.Host.Game/Events/Player/PlayerNotifications.cs - GameNotifications routes the legacy loop and the integrated NextGen managed bridge; it requires a live host composition.",
+      "slforge/SLForge.SDK/Plugin/Services.cs:53 - SlForgeNative.Invoke calls function pointers installed by the host; Configure is called from the Greenfield host.",
+      "slforge/SLForge.SDK/Plugin/Services.cs:283,311 - public AbiReader/AbiWriter frame little-endian scalars and length-prefixed UTF-8 strings; the codec is legacy-only.",
+      "slforge/nextgen - no managed ABI codec or wire serializer exists; slforge-nextgen-runtime is standard-library-only, forbids unsafe code and exposes no C ABI or byte-frame codec."
+    ],
+    "notComparableAction": "No comparison, speedup or regression verdict may be computed from these cases. A future run requires a real NextGen wire/ABI or service entry point and a public, non-game paired host boundary. A legacy-only result must never be compared with a rewritten NextGen stand-in."
+  },
+  "source": {
+    "worktree": "D:/SLRusted-Coordination/SLForge-Bench",
+    "branch": "feature/slforge-bench",
+    "base": "b9e60ccf"
+  },
+  "sharedDefaults": "benchmarks/configs/defaults.json",
+  "sampling": {
+    "coldWarmupOps": 0,
+    "warmWarmupOps": 2000,
+    "measuredOps": 20480,
+    "batchOps": 256,
+    "repetitions": 9,
+    "timer": "Stopwatch.GetTimestamp",
+    "phases": ["cold", "warm"]
+  },
+  "isolation": {
+    "oneProcessPerCell": true,
+    "oneCell": "(caseId, lane, phase)",
+    "crossLaneInterleaving": false,
+    "coldDefinition": "Fresh process, warmupOps = 0, first measured batch includes first-call JIT.",
+    "warmDefinition": "Fresh process, fixed 2000 warmup operations before the measured batches."
+  },
+  "cases": [
+    {
+      "caseId": "interop-rust-to-csharp-before-damage",
+      "category": "rust-to-csharp-ingress",
+      "description": "Native BeforeDamage ingress into the managed damage loop.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "Both lanes reach the ingress only through internal host callbacks that require a live ManagedEventOwner/GameHost composition. The legacy loop and the integrated NextGen managed bridge are not standalone entry points, and calling the bridge directly would not measure a Rust/C# transition."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.Greenfield.Game.GameIngress.BeforeDamage / BeforeDamageWithId -> GameNotifications.BeforeDamage",
+          "source": "slforge/greenfield/SLForge.Host.Game/Events/Player/BeforeDamageIngress.cs; slforge/greenfield/SLForge.Host.Game/Events/Player/PlayerNotifications.cs",
+          "operation": "native BeforeDamage ingress through the managed legacy loop"
+        },
+        "nextgen": {
+          "target": "SLForge.Greenfield.Game.GameIngress.BeforeDamage / BeforeDamageWithId -> GameNotifications.BeforeDamage -> SLForge.NextGen.Runtime.Hosting.ProposalOnlyBeforeDamageBridge.Propose",
+          "source": "slforge/greenfield/SLForge.Host.Game/Events/Player/BeforeDamageIngress.cs; slforge/greenfield/SLForge.Host.Game/Events/Player/PlayerNotifications.cs",
+          "operation": "native BeforeDamage ingress through the integrated NextGen managed bridge"
+        }
+      },
+      "inputs": {
+        "ingressKind": "BeforeDamage",
+        "handlerCount": 8,
+        "payloadBytes": 64,
+        "seed": 51001,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000
+      },
+      "observations": ["ingress ns/op", "allocated bytes/op", "damage decision parity"],
+      "measurementPolicy": "No measurement can be attributed until a real non-game host boundary or an approved host fixture exists."
+    },
+    {
+      "caseId": "interop-csharp-to-rust-service-call",
+      "category": "csharp-to-rust-service",
+      "description": "Managed plugin service invocation into a host-installed native callback.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "The legacy service invoke requires a host-installed function pointer and owner thread, and gives no standalone fixture. NextGen has no service invocation API, aligned wire frame or Rust callback entry, so there is no counterpart to pair."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.SDK.Plugin.SlForgeNative.Invoke / NegotiatedService.Bind + Invoke",
+          "source": "slforge/SLForge.SDK/Plugin/Services.cs:53; slforge/SLForge.SDK/Plugin/NegotiatedService.cs",
+          "operation": "managed plugin service call into the host callback"
+        },
+        "nextgen": {
+          "target": "none - no service invocation API or native callback entry exists",
+          "source": "slforge/nextgen - no counterpart found",
+          "operation": "not available"
+        }
+      },
+      "inputs": {
+        "service": "bench.interop.echo",
+        "payloadBytes": 64,
+        "seed": 52001,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000
+      },
+      "observations": ["service call ns/op", "allocated bytes/op"],
+      "measurementPolicy": "No measurement can be attributed; the NextGen counterpart does not exist."
+    },
+    {
+      "caseId": "interop-abi-scalar-string-marshal",
+      "category": "marshalling",
+      "description": "Little-endian scalar and length-prefixed UTF-8 string marshalling round-trip.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "The legacy AbiWriter/AbiReader codec is callable standalone, but NextGen exposes no managed ABI codec. Comparing the legacy codec with BCL Encoding/BinaryPrimitives would be a surrogate and is not allowed."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.SDK.Plugin.AbiWriter / SLForge.SDK.Plugin.AbiReader",
+          "source": "slforge/SLForge.SDK/Plugin/Services.cs:283,311",
+          "operation": "encode and decode scalars and length-prefixed UTF-8 strings"
+        },
+        "nextgen": {
+          "target": "none - no managed ABI codec or wire framing exists",
+          "source": "slforge/nextgen - no counterpart found; Rust crate exposes no byte-frame codec",
+          "operation": "not available"
+        }
+      },
+      "inputs": {
+        "payloadBytes": 256,
+        "fieldCount": 12,
+        "stringCount": 4,
+        "seed": 53001,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000
+      },
+      "observations": ["marshal ns/op", "allocated bytes/op"],
+      "measurementPolicy": "No measurement can be attributed; a BCL stand-in would be a surrogate."
+    },
+    {
+      "caseId": "interop-abi-envelope-serialization",
+      "category": "serialization",
+      "description": "Framed ABI envelope round-trip for a fixed payload shape.",
+      "status": "NOT RUN",
+      "paired": true,
+      "comparability": {
+        "status": "NOT COMPARABLE",
+        "reason": "Legacy has real AbiWriter/AbiReader framing and plugin settings JSON. NextGen has no settings/config mechanism or wire serialization entry point; host-managed BCL JSON is not lane code."
+      },
+      "lanes": {
+        "legacy": {
+          "target": "SLForge.SDK.Plugin.AbiWriter / AbiReader framed envelope round-trip",
+          "source": "slforge/SLForge.SDK/Plugin/Services.cs:283,311",
+          "operation": "serialize and parse a fixed framed payload"
+        },
+        "nextgen": {
+          "target": "none - no wire serialization or settings mechanism exists",
+          "source": "slforge/nextgen - no counterpart found",
+          "operation": "not available"
+        }
+      },
+      "inputs": {
+        "payloadBytes": 1024,
+        "fieldCount": 16,
+        "seed": 54001,
+        "batchSize": 256,
+        "measuredOps": 20480,
+        "warmupOps": 2000
+      },
+      "observations": ["round-trip ns/op", "allocated bytes/op"],
+      "measurementPolicy": "No measurement can be attributed; no NextGen serialization boundary exists."
+    }
+  ]
+}

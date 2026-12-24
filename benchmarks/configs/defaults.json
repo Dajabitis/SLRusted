@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "suite": "slforge-bench",
+  "lanes": ["legacy", "nextgen"],
+  "phases": ["cold", "warm"],
+  "processIsolation": {
+    "oneProcessPerLanePhaseCase": true,
+    "coldProcessWarmupOps": 0,
+    "warmProcessWarmupOps": 2000
+  },
+  "measurement": {
+    "minimumMeasuredOps": 20000,
+    "repetitions": 9,
+    "batchOps": 256,
+    "sampleGranularity": "per-batch",
+    "retainedSamples": "repetitions * ceil(measuredOps / batchOps); ops sum = measuredOps * repetitions",
+    "coldContract": "fresh process, no warmup; first per-batch sample is first-call cold, later samples in the same process are warm-core",
+    "nullCalibration": true,
+    "timer": "Stopwatch.GetTimestamp (single-thread instrumentation only)"
+  },
+  "gc": {
+    "forcedFullCollectionBeforePhase": true,
+    "collectInsideTimedRegion": false,
+    "collectBetweenSamples": false,
+    "measuredAs": "GC.CollectionCount per generation and GC.GetTotalAllocatedBytes"
+  },
+  "allocation": {
+    "singleThreadMetric": "GC.GetAllocatedBytesForCurrentThread at batch boundaries",
+    "multiThreadMetric": "GC.GetTotalAllocatedBytes(precise:false) at phase boundaries",
+    "claim": "net means, not a precise per-allocation profile"
+  },
+  "reporting": {
+    "percentiles": [50, 95, 99],
+    "percentileMethod": "nearest-rank over per-batch ns/op samples",
+    "outlierPolicy": "none; invalid samples are reported, never silently dropped",
+    "throughput": "sum(measuredOps) / sum(measuredNs) * 1e9"
+  },
+  "statusPolicy": {
+    "prepared": "NOT RUN",
+    "allowedRunStatuses": ["MEASURED", "INVALID", "NOT RUN"],
+    "unrunReason": "Heavy runtime/build slot not released; Stage 3 Q-02..Q-06, then DX Q-DX-03..06, have priority."
+  }
+}

@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Event benchmark harness.
+    Standalone console project: no PackageReference, no benchmark framework.
+    The NextGen lane measures the real EventBus through the public
+    ProposalOnlyBeforeDamageBridge. The legacy lane has no supported standalone
+    dispatch boundary and still emits NOT RUN. No pair comparison is available.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>SLForge.Benchmarks.Event</AssemblyName>
+    <RootNamespace>SLForge.Benchmarks.Event</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\shared\NotRunHarness.cs" Link="NotRunHarness.cs" />
+    <Compile Include="..\..\shared\BenchmarkSupport.cs" Link="BenchmarkSupport.cs" />
+    <ProjectReference Include="..\..\..\slforge\nextgen\SLForge.NextGen.Runtime\SLForge.NextGen.Runtime.csproj" />
+    <ProjectReference Include="..\..\..\slforge\nextgen\SLForge.NextGen.Contracts\SLForge.NextGen.Contracts.csproj" />
+    <ProjectReference Include="..\..\..\slforge\SLForge.SDK\SLForge.SDK.csproj" />
+  </ItemGroup>
+
+</Project>
