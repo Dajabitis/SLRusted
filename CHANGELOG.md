@@ -1,5 +1,9 @@
 # Changelog
 
+## Scanner for LabAPI plugins · unpublished, 2026-12-24
+
+- `slforge/labapi` has a tool that reads LabAPI plugins without running them and lists what they need from the game: members, events, patches and commands. It is the first step towards loading such plugins, which does not work yet.
+
 ## Buttons, triggers and animations in schematics · unpublished, 2026-12-24
 
 - Buttons and triggers of ProjectMER schematics run their actions: Remote Admin commands, animations, changes to other blocks and doors, and removing blocks. `config.yml` can turn this off and lists the commands that are never run.
