@@ -77,6 +77,13 @@ impl Level {
 /// The part of the server that a line without a named one comes from.
 pub const SERVER: &str = "Server";
 
+/// The server itself or one of its parts, such as `Server.Auth`.
+pub fn is_server(source: &str) -> bool {
+    source
+        .strip_prefix(SERVER)
+        .is_some_and(|part| part.is_empty() || part.starts_with('.'))
+}
+
 /// The console's own log file, which has every line.
 enum LogFile {
     /// Not opened yet: the lines so far, at most [`EARLY_LINES`].
@@ -294,7 +301,7 @@ impl Logger {
 /// How a line names its source where the format is LocalAdmin's or the game's. The server's own
 /// lines stay as the game writes them.
 fn with_source<'a>(source: &str, text: &'a str) -> std::borrow::Cow<'a, str> {
-    if source == SERVER {
+    if is_server(source) {
         text.into()
     } else {
         format!("{source}: {text}").into()

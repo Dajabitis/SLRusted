@@ -13,6 +13,6 @@ pub mod tcp_console;
 
 pub use args::{ArgsError, OutputKind, ServerArgs};
 pub use color::ConsoleColor;
-pub use console::{Console, ConsoleOutput, Level, LocalAdminLoss, Logger, SERVER};
+pub use console::{Console, ConsoleOutput, Level, LocalAdminLoss, Logger, SERVER, is_server};
 pub use query::{QueryClientId, QueryCommand, QueryEvent, QueryServer, QuerySettings};
 pub use tcp_console::{OutputCode, TcpConsole};

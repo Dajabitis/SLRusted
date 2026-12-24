@@ -1,5 +1,9 @@
 # Changelog
 
+## Parts of the server in the log · unpublished, 2026-12-24
+
+- Lines of the server name its part: `[Server.Auth]`, `[Server.Network]`, `[Server.Players]`, `[Server.Map]` or `[Server.Config]`. Starting and stopping stay `[Server]`.
+
 ## Merge of integration/sem-final-fdd-verified-20261224 · unpublished, 2026-12-24
 
 - Brings the PB2 gameplay corrections, SLForge NextGen, the plugin templates and the release pipeline. Its .NET projects and packaging now target .NET 10 as well. The SCP-953 terminal physics stays removed.

@@ -1435,9 +1435,13 @@ fn log_managed(line: &str) {
 
 fn log_entry(source: &str, level: Level, text: &str, color: ConsoleColor) {
     monitor_telemetry::note_log(text);
+    let source = match source {
+        SERVER => log_style::server_part(text),
+        source => source,
+    };
     match LOGGER.get() {
         Some(logger) => logger.entry(source, level, text, color),
-        None if source == SERVER => println!("{text}"),
+        None if sl_console::is_server(source) => println!("{text}"),
         None => println!("{source}: {text}"),
     }
 }

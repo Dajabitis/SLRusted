@@ -139,6 +139,118 @@ pub fn file_source(file: &str) -> &'static str {
     }
 }
 
+const AUTH: &[&str] = &[
+    "Player ",
+    "Nickname of ",
+    "preauthenticated ",
+    "rejected connection ",
+    "offline mode: ",
+    "Central Server ",
+    "cached Central Server ",
+    "no cached Central Server ",
+    "getting the Central Server key ",
+    "could not cache the token key",
+    "could not start the Central Server ",
+    "reading the ban lists failed",
+];
+
+const NETWORK: &[&str] = &[
+    "listening on ",
+    "network shutdown",
+    "experimental network ",
+    "metrics endpoint ",
+    "Redirecting players ",
+    "Dropped ",
+    "Query ",
+];
+
+const CONFIG: &[&str] = &[
+    "config ",
+    "config_",
+    "config reload",
+    "Config files loaded ",
+    "Configuration ",
+    "Explicit TOML settings ",
+    "Error during copying config file",
+    "-configpath ",
+    "app folder: ",
+    "created ",
+    "loaded ",
+    "permissions reload",
+    "translations ",
+    "Translations ",
+    "no Translations/",
+];
+
+const MAP: &[&str] = &[
+    "map ",
+    "generated ",
+    "spawned ",
+    "bound ",
+    "door ",
+    "door panels: ",
+    "collision ",
+    "could not start the collision ",
+    "chopper ",
+    "hitbox ",
+    "holiday objects ",
+    "reloading Facility",
+    "round restart removed ",
+    "world data ",
+    "world/",
+    "LCZ decontamination ",
+    "no colliders ",
+    "no elevators ",
+    "no template ",
+    "no world/",
+    "no CASSIE ",
+    "no LCZ ",
+    "no Alpha ",
+];
+
+/// Lines about a connection itself; the others are about what its player does.
+const CONNECTION: &[&str] = &[
+    " from ",
+    " disconnected",
+    " asked for ",
+    " malformed ",
+    " invalid ",
+    " sent ",
+    " called ",
+];
+
+/// The part of the server that one of its lines is about, such as `Server.Auth`. It goes by how a
+/// line starts, where no player's name can be.
+pub fn server_part(text: &str) -> &'static str {
+    let starts = |words: &[&str]| words.iter().any(|word| text.starts_with(word));
+    if text.starts_with('"') || is_join(text) || text.ends_with(" left before joining") {
+        return "Server.Players";
+    }
+    if text.starts_with("connection ") {
+        return match CONNECTION.iter().any(|word| text.contains(word)) {
+            true => "Server.Network",
+            false => "Server.Players",
+        };
+    }
+    if starts(AUTH) || text.contains("@steam authenticated from endpoint ") {
+        return "Server.Auth";
+    }
+    if starts(NETWORK) {
+        return "Server.Network";
+    }
+    if starts(CONFIG) {
+        return "Server.Config";
+    }
+    let count = text.starts_with(|c: char| c.is_ascii_digit())
+        && FILE_ONLY_COUNTS
+            .iter()
+            .any(|end| text.to_ascii_lowercase().ends_with(end));
+    if starts(MAP) || count {
+        return "Server.Map";
+    }
+    SERVER
+}
+
 /// The part of the server that a `log` record comes from, by its module. `None` for libraries.
 fn module_source(module: &str) -> Option<&'static str> {
     let (name, path) = module.split_once("::").unwrap_or((module, ""));
@@ -468,6 +580,44 @@ mod tests {
     fn start_time_is_in_seconds_and_milliseconds() {
         let time = std::time::Duration::from_micros(1_034_900);
         assert_eq!(seconds_and_millis(time), "1 s 34 ms");
+    }
+
+    #[test]
+    fn server_lines_name_their_part() {
+        for (line, part) in [
+            ("Central Server api: token key SHA-256 7810", "Server.Auth"),
+            (
+                "Player 7656@steam preauthenticated from endpoint 1.2.3.4:5.",
+                "Server.Auth",
+            ),
+            (
+                "7656@steam authenticated from endpoint 1.2.3.4:5. Player ID",
+                "Server.Auth",
+            ),
+            ("Nickname of 7656@steam is now map seed.", "Server.Auth"),
+            (
+                "\"config \" (7656@steam, 1.2.3.4:5) left after 1 s, 0/20 players",
+                "Server.Players",
+            ),
+            ("connection 1: door interaction Ignored", "Server.Players"),
+            ("connection 1 from 1.2.3.4:5", "Server.Network"),
+            (
+                "listening on UDP 0.0.0.0:7777 (20 slots, tickrate 60)",
+                "Server.Network",
+            ),
+            (
+                "config map_seed: 0 (source: slrusted.toml)",
+                "Server.Config",
+            ),
+            ("map seed 107142804", "Server.Map"),
+            ("974 CASSIE lines", "Server.Map"),
+            ("Server started in 0 s 839 ms", "Server"),
+            ("slrusted 0.1.0-alpha.5 (9828ccbf)", "Server"),
+        ] {
+            assert_eq!(server_part(line), part, "{line}");
+            assert!(sl_console::is_server(part));
+        }
+        assert!(!sl_console::is_server("ServerTools"));
     }
 
     #[test]
