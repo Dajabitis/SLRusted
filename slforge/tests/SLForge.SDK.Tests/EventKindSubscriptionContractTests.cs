@@ -4,14 +4,22 @@ internal static unsafe partial class Program
 {
     private static void EventKindSubscriptionContractTests()
     {
+        // The frozen typed SDK subscriptions cover 1..77. D-017 adds only
+        // AfterDamage = 78, registered through the separate NextGen surface.
+        const int typedEventKindCount = 77;
         var eventKindValues = Enum.GetValues<EventKind>();
-        var namesAndIds = string.Join("\n", eventKindValues.Select(static kind =>
+        var typedEventKindValues = eventKindValues.Take(typedEventKindCount).ToArray();
+        var namesAndIds = string.Join("\n", typedEventKindValues.Select(static kind =>
             ((int)kind).ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + kind));
         var signature = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(namesAndIds)));
         Check(signature == "D909D9E1F6BA1305581AD9FEF027A136DA9BC82C79910CC2F10F2A5CFA344221",
-            $"stable EventKind name-to-number mapping changed: {signature}");
-        foreach (var kind in eventKindValues)
+            $"stable EventKind 1..77 name-to-number mapping changed: {signature}");
+        Check(eventKindValues.Length == typedEventKindCount + 1
+            && (int)EventKind.AfterDamage == 78 && eventKindValues[^1] == EventKind.AfterDamage
+            && eventKindValues.Select((kind, index) => (int)kind == index + 1).All(static ok => ok),
+            "event kind registry preserves the sole D-017 append, AfterDamage = 78");
+        foreach (var kind in typedEventKindValues)
         {
             var payload = kind switch
             {
@@ -24,13 +32,16 @@ internal static unsafe partial class Program
             Check(payload is not null && (payload.GetMethod("Cancel", Type.EmptyTypes)?.ReturnType == typeof(void)) == isDecision,
                 $"{kind} preserves its numbered decision/notification distinction");
         }
-        var missing = eventKindValues.Where(static kind => !HasTypedSubscription(kind)).ToArray();
-        Check(eventKindValues.Length == 77
-            && eventKindValues.Select((kind, index) => (int)kind == index + 1).All(static ok => ok)
-            && missing.Length == 0,
-            $"event kind registry complete and sequential; missing or changed subscriptions: {string.Join(", ", missing)}");
+        var missing = typedEventKindValues.Where(static kind => !HasTypedSubscription(kind)).ToArray();
+        Check(typedEventKindValues.Length == typedEventKindCount && missing.Length == 0,
+            $"typed SDK event registry complete; missing or changed subscriptions: {string.Join(", ", missing)}");
 
         var contract = typeof(IPluginEvents);
+        Check(contract.Assembly.GetType("SLForge.SDK.Events.AfterDamageEvent") is null
+            && contract.GetMethods().All(static method => method.Name != nameof(EventKind.AfterDamage))
+            && contract.GetProperties().All(static group => group.PropertyType.GetMethods()
+                .All(static method => method.Name != nameof(EventKind.AfterDamage))),
+            "D-017 AfterDamage remains a NextGen-only post notification, not a legacy typed SDK subscription");
         var implementation = typeof(PluginEventSubscriptions);
         Check(contract.GetMethods().All(static method => method.IsAbstract),
             "typed SDK subscriptions and group getters are declarations, not default fallbacks");
