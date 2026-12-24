@@ -27,5 +27,5 @@ AppData/
 
 # Local release archives (tools/release/package.py).
 /dist/
-# Unified build staging output (build.ps1 / build.sh).
+# Unified build staging output (build.ps1 / build.sh / slforge_build.py).
 /artifacts/
