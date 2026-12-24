@@ -1,8 +1,7 @@
 name: Alpha 3 Linux package
 
 on:
-  push:
-    branches: ["feature/alpha3-gameplay-fixes"]
+  workflow_dispatch:
 
 permissions:
   contents: read
