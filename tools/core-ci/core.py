@@ -14,6 +14,7 @@ POLICY = Path(__file__).with_name("catalog.json")
 CLASSES = ("core", "requires_game_data", "requires_scoped_fixture", "helper_only",
            "manual_benchmark", "isolated_measurement", "excluded_by_project_scope")
 IDENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_:]*\Z")
+PLATFORMS = ("windows", "linux")
 
 
 def require(ok, message):
@@ -37,6 +38,36 @@ def target_key(row):
     return f"{row['package']}/{row['kind']}/{row['name']}"
 
 
+def platform_core_names(row):
+    if "platform_core" not in row:
+        return []
+    mapping = row["platform_core"]
+    require(isinstance(mapping, dict) and bool(mapping) and set(mapping) <= set(PLATFORMS),
+            f"{target_key(row)}: invalid or empty platform_core mapping")
+    for names in mapping.values():
+        require(isinstance(names, list) and bool(names) and
+                all(isinstance(n, str) and IDENT.fullmatch(n) for n in names),
+                f"{target_key(row)}: invalid platform_core selectors")
+    return [name for names in mapping.values() for name in names]
+
+
+def native_platform():
+    platform = "windows" if sys.platform == "win32" else sys.platform
+    require(platform in PLATFORMS, "unsupported native Core platform")
+    return platform
+
+
+def resolved_classes(row, platform):
+    classes = {kind: sorted(row.get(kind, [])) for kind in CLASSES}
+    inactive = []
+    if "platform_core" in row:
+        require(platform in PLATFORMS, "platform_core requires explicit supported platform")
+        mapping = row["platform_core"]
+        classes["core"] = sorted(classes["core"] + mapping.get(platform, []))
+        inactive = sorted(name for other, names in mapping.items() if other != platform for name in names)
+    return classes, inactive
+
+
 def policy(path):
     obj = load(path)
     require(obj["version"] == 1 and obj["targets"], "unsupported or empty policy")
@@ -45,7 +76,7 @@ def policy(path):
         key = target_key(row)
         require(key not in targets and row["kind"] in {"lib", "bin", "test"}, f"bad target {key}")
         require(bool(row["review"].strip()) and bool(row["core"]), f"unreviewed or empty {key}")
-        names = [name for kind in CLASSES for name in row.get(kind, [])]
+        names = [name for kind in CLASSES for name in row.get(kind, [])] + platform_core_names(row)
         require(len(names) == len(set(names)) and all(IDENT.fullmatch(n) for n in names),
                 f"overlap, duplicate or invalid test selector in {key}")
         reviewed_ignored = row.get("ignored", [])
@@ -84,11 +115,13 @@ def membership(names):
     return {"count": len(ordered), "sha256": hashlib.sha256("\n".join(ordered).encode()).hexdigest()}
 
 
-def classify(row, listing, ignored):
+def classify(row, listing, ignored, platform=None):
     found, ignored_names = declarations(listing), declarations(ignored)
-    classes = {kind: sorted(row.get(kind, [])) for kind in CLASSES}
+    classes, inactive = resolved_classes(row, platform)
     expected = {name for names in classes.values() for name in names}
     key = target_key(row)
+    require(not set(inactive) & (found | ignored_names),
+            f"{key}: unexpected platform selectors={sorted(set(inactive) & (found | ignored_names))}")
     require(expected <= found and ignored_names <= found, f"{key}: missing={sorted(expected-found)}")
     if row.get("hold") is None:
         require(found == expected, f"{key}: unreviewed={sorted(found-expected)}")
@@ -100,6 +133,8 @@ def classify(row, listing, ignored):
                 membership(held_ignored) == row["hold"]["ignored"], f"{key}: unreviewed inventory drift")
         classes["unreviewed_hold"] = {"declarations": membership(held), "ignored": membership(held_ignored)}
     require(ignored_names & expected == set(row.get("ignored", [])), f"{key}: ignored disposition drift")
+    if inactive:
+        classes["not_compiled_on_platform"] = inactive
     return classes
 
 
@@ -151,10 +186,11 @@ def capture_listing(key, label, snapshot, binary, env):
     return None, None, evidence
 
 
-def inventory_diagnostics(row, found, ignored_names):
-    expected = {name for kind in CLASSES for name in row.get(kind, [])}
+def inventory_diagnostics(row, found, ignored_names, platform=None):
+    classes, inactive = resolved_classes(row, platform)
+    expected = {name for names in classes.values() for name in names}
     expected_ignored = set(row.get("ignored", []))
-    return {"missing_reviewed": sorted(expected - found),
+    result = {"missing_reviewed": sorted(expected - found),
             "unclassified_names": sorted(found - expected),
             "ignored_not_in_listing": sorted(ignored_names - found),
             "unexpected_reviewed_ignored": sorted((ignored_names & expected) - expected_ignored),
@@ -162,9 +198,13 @@ def inventory_diagnostics(row, found, ignored_names):
             "actual_held": {"declarations": membership(found - expected),
                             "ignored": membership((found - expected) & ignored_names)},
             "expected_hold": row.get("hold")}
+    if inactive:
+        result["not_compiled_on_platform"] = inactive
+        result["unexpected_platform_selectors"] = sorted(set(inactive) & (found | ignored_names))
+    return result
 
 
-def collect_inventory(targets, binaries, snapshot, env, report):
+def collect_inventory(targets, binaries, snapshot, env, report, platform=None):
     """Try both listings for every bound target, then fail atomically before test execution."""
     failed = []
     for key, row in sorted(targets.items()):
@@ -188,9 +228,9 @@ def collect_inventory(targets, binaries, snapshot, env, report):
         if len(captured) == 2:
             normal, found = captured["list"]
             ignored, ignored_names = captured["ignored"]
-            entry["inventory_diagnostics"] = inventory_diagnostics(row, found, ignored_names)
+            entry["inventory_diagnostics"] = inventory_diagnostics(row, found, ignored_names, platform)
             try:
-                entry["classes"] = classify(row, normal, ignored)
+                entry["classes"] = classify(row, normal, ignored, platform)
             except (ValueError, KeyError, TypeError) as err:
                 entry["errors"].append(f"classification: {err}")
         if entry["errors"]:
@@ -307,6 +347,8 @@ def root_main(argv=None):
     ap.add_argument("mode", choices=["run", "inventory", "classify", "audit"])
     ap.add_argument("--out", type=Path, required=True, help="result JSON including exclusions and status")
     ap.add_argument("--snapshot", type=Path, help="read saved declarations; cannot execute tests")
+    ap.add_argument("--snapshot-platform", choices=PLATFORMS,
+                    help="platform of saved declarations; required for platform-specific policy rows")
     args = ap.parse_args(argv)
     report = {"scope": "enrolled native targets only", "status": "RUNNING",
               "mode": args.mode, "full_parity": "NOT RUN", "targets": {}}
@@ -315,17 +357,25 @@ def root_main(argv=None):
         targets = policy(POLICY)
         require(args.mode != "classify" or args.snapshot is not None, "classify requires --snapshot")
         require(args.mode in {"classify", "audit"} or args.snapshot is None, "--snapshot is read-only")
+        require(args.snapshot_platform is None or args.snapshot is not None,
+                "--snapshot-platform cannot override native discovery")
         if args.snapshot:
+            platform = args.snapshot_platform
+            require(platform is not None or not any("platform_core" in row for row in targets.values()),
+                    "platform-specific policy requires --snapshot-platform")
             snapshot = load(args.snapshot)
             require(set(snapshot) == set(targets), "snapshot has unknown/missing target")
         else:
+            platform = native_platform()
             report["source_revision"] = run(["git", "rev-parse", "HEAD"], ROOT, os.environ, 30).stdout.strip()
+        if platform is not None:
+            report["platform"] = platform
         with tempfile.TemporaryDirectory() as empty_world:
             env = dict(os.environ, SLRUSTED_STRICT_FIXTURES="1", SLRUSTED_TEST_DATA=empty_world)
             for k in ("SLBOT_TEST_QUIT_MARKER", "SLBOT_KEEP_SERVER_DIR"):
                 env.pop(k, None)
             binaries = {} if args.snapshot else cargo_graph(targets, env, ROOT)
-            collect_inventory(targets, binaries, snapshot if args.snapshot else None, env, report)
+            collect_inventory(targets, binaries, snapshot if args.snapshot else None, env, report, platform)
             held = sum(r["classes"].get("unreviewed_hold", {}).get("declarations", {}).get("count", 0)
                        for r in report["targets"].values())
             report["unreviewed_declarations"] = held

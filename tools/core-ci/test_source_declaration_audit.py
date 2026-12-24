@@ -23,6 +23,24 @@ class SourceAuditTests(unittest.TestCase):
         self.assertEqual(found, [{"leaf": "conditional", "attribute": "test", "line": 6}])
         self.assertEqual(unmatched, [])
 
+    def test_platform_core_source_hint_counts_all_platforms_without_admission(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = "tests/ordinary.rs"
+            (root / path).parent.mkdir()
+            (root / path).write_text(
+                "#[test]\nfn common() {}\n#[cfg(unix)]\n#[test]\nfn unix_case() {}\n",
+                encoding="utf-8")
+            row = {"package": "example", "name": "ordinary", "source": path, "kind": "test",
+                   "core": ["common"], "requires_game_data": [],
+                   "platform_core": {"linux": ["unix_case"]}}
+            result = audit.audit_target(root, row, {path: "a" * 40}, {})
+            self.assertEqual(result["catalog_selectors"], 2)
+            self.assertEqual(result["unmatched_source_leaves"], [])
+            self.assertEqual(result["catalog_selectors_without_direct_leaf_hint"], [])
+            self.assertEqual(result["test_execution"], "NOT RUN")
+            self.assertEqual(result["admission"], "NOT GRANTED")
+
     def test_target_scopes_and_ambiguous_leaf_hints(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d).resolve()

@@ -107,9 +107,10 @@ def audit_target(root, row, tracked, cache):
         for case in found:
             seen[case["leaf"]].append({**case, "source": path, "blob": tracked[path]})
     known = collections.defaultdict(list)
-    for kind in core.CLASSES:
-        for selector in row.get(kind, []):
-            known[selector.rsplit("::", 1)[-1]].append(selector)
+    selectors = [selector for kind in core.CLASSES for selector in row.get(kind, [])]
+    selectors.extend(core.platform_core_names(row))
+    for selector in selectors:
+        known[selector.rsplit("::", 1)[-1]].append(selector)
     unmatched = [case for leaf, cases in sorted(seen.items()) if leaf not in known for case in cases]
     ambiguous = {leaf: {"source_cases": cases, "catalog_selectors": sorted(known[leaf])}
                  for leaf, cases in sorted(seen.items()) if leaf in known and (len(cases) != 1 or len(known[leaf]) != 1)}

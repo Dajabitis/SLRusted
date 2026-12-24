@@ -40,6 +40,80 @@ class CoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ignored"):
             core.classify(self.row, self.all, listing(["abc"]))
 
+    def test_platform_core_exact_membership_and_disposition(self):
+        row = self.row | {"platform_core": {"linux": ["unix_case"], "windows": ["win_case"]}}
+        for platform, current, other in (("windows", "win_case", "unix_case"),
+                                         ("linux", "unix_case", "win_case")):
+            with self.subTest(platform=platform):
+                names = ["abc", "world", "child", current]
+                cls = core.classify(row, listing(names), listing([]), platform)
+                self.assertEqual(cls["core"], sorted(["abc", current]))
+                self.assertEqual(cls["not_compiled_on_platform"], [other])
+                diag = core.inventory_diagnostics(row, set(names), set(), platform)
+                self.assertEqual(diag["not_compiled_on_platform"], [other])
+                self.assertEqual(diag["unexpected_platform_selectors"], [])
+                self.assertEqual(diag["missing_reviewed"], [])
+                with self.assertRaisesRegex(ValueError, "missing"):
+                    core.classify(row, self.all, listing([]), platform)
+                with self.assertRaisesRegex(ValueError, "ignored"):
+                    core.classify(row, listing(names), listing([current]), platform)
+                with self.assertRaisesRegex(ValueError, "unexpected platform"):
+                    core.classify(row, listing(names + [other]), listing([]), platform)
+                diag = core.inventory_diagnostics(row, set(names), {other}, platform)
+                self.assertEqual(diag["unexpected_platform_selectors"], [other])
+                with self.assertRaisesRegex(ValueError, "unexpected platform"):
+                    core.classify(row, listing(names), listing([other]), platform)
+                # The exact mixed HOLD membership cannot authorize an inactive selector.
+                held = row | {"hold": {"declarations": core.membership([other]),
+                                       "ignored": core.membership([])}}
+                with self.assertRaisesRegex(ValueError, "unexpected platform"):
+                    core.classify(held, listing(names + [other]), listing([]), platform)
+
+    def test_platform_core_rejects_malformed_and_overlapping_policy(self):
+        row = self.row | {"source": "src/lib.rs", "review": "unit-test fixture"}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "policy.json"
+            def write(mapping, **extra):
+                path.write_text(json.dumps({"version": 1, "targets": [
+                    row | {"platform_core": mapping} | extra]}), encoding="utf-8")
+            write({"linux": ["unix_case"]})
+            core.policy(path)
+            for mapping in (None, {}, [], {"darwin": ["case"]}, {"linux": []},
+                            {"linux": "case"}, {"linux": [None]}, {"linux": ["bad case"]},
+                            {"linux": ["same", "same"]}, {"linux": ["same"], "windows": ["same"]},
+                            {"linux": ["abc"]}, {"windows": ["world"]}, {"linux": ["child"]}):
+                with self.subTest(mapping=mapping):
+                    write(mapping)
+                    with self.assertRaises(ValueError):
+                        core.policy(path)
+            write({"linux": ["unix_case"]}, ignored=["unix_case"])
+            with self.assertRaisesRegex(ValueError, "ignored"):
+                core.policy(path)
+
+    def test_platform_snapshot_explicit_and_native_cannot_override(self):
+        row = self.row | {"platform_core": {"linux": ["unix_case"]}}
+        key = core.target_key(row)
+        with tempfile.TemporaryDirectory() as d:
+            path, out = Path(d) / "snapshot.json", Path(d) / "report.json"
+            path.write_text(json.dumps({key: {"list": listing(["abc", "world", "child", "unix_case"]),
+                                              "ignored": listing([])}}), encoding="utf-8")
+            args = ["classify", "--snapshot", str(path), "--out", str(out)]
+            with patch.object(core, "policy", return_value={key: row}), \
+                 patch.object(core, "run", side_effect=AssertionError("snapshot must not execute")), \
+                 patch.object(core, "cargo_graph", side_effect=AssertionError("unexpected build")):
+                self.assertEqual(core.root_main(args), 1)
+                self.assertIn("requires --snapshot-platform", core.load(out)["error"])
+                self.assertEqual(core.root_main(args + ["--snapshot-platform", "windows"]), 1)
+                self.assertEqual(core.root_main(args + ["--snapshot-platform", "linux"]), 0)
+                self.assertEqual(core.load(out)["platform"], "linux")
+                self.assertEqual(core.load(out)["targets"][key]["test_execution"], "NOT RUN")
+                self.assertEqual(core.root_main(["inventory", "--out", str(out),
+                                                "--snapshot-platform", "linux"]), 1)
+                self.assertIn("cannot override native", core.load(out)["error"])
+                with patch.object(core.sys, "platform", "darwin"):
+                    self.assertEqual(core.root_main(["inventory", "--out", str(out)]), 1)
+                    self.assertIn("unsupported native", core.load(out)["error"])
+
     def test_duplicate_rows(self):
         with self.assertRaises(ValueError):
             core.declarations(listing(["abc", "abc"]))
