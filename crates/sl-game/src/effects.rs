@@ -2148,6 +2148,31 @@ mod tests {
         assert!(mobility(Effect::Strangled).sprinting_disabled);
     }
 
+    /// Row 4, PB2 sibling (data-independent, no fixture root). PB2 `BarbedWire`
+    /// (`CustomPlayerEffects\BarbedWire.cs:37-47`) implements the stamina, speed
+    /// and jump interfaces with speed 0.5, limit 1, sprinting disabled and jump
+    /// strength 0.5; `IStaminaModifier` leaves usage/regen at 1.
+    /// `Lightweight.JumpStrengthMultplier = 1 + intensity * 0.01`
+    /// (`CustomPlayerEffects\Lightweight.cs:7`), so intensity 20 is 1.2. The PB1
+    /// fixture-backed stack/clear test above is preserved unchanged.
+    #[test]
+    fn pb2_barbed_wire_static_modifiers_match_the_decompiled_contract() {
+        let lightweight = Effect::Lightweight.mobility(20, 0.0, 0.0);
+        assert_eq!(lightweight.movement_speed_multiplier, 1.0);
+        assert_eq!(lightweight.stamina_usage_multiplier, 1.0);
+        assert_eq!(lightweight.stamina_regen_multiplier, 1.0);
+        assert!(!lightweight.sprinting_disabled);
+        assert!((Effect::Lightweight.jump_multiplier(20) - 1.2).abs() < 1e-6);
+
+        let barbed = Effect::BarbedWire.mobility(1, 0.0, 0.0);
+        assert_eq!(barbed.movement_speed_multiplier, 0.5);
+        assert_eq!(barbed.movement_speed_limit, 1.0);
+        assert!(barbed.sprinting_disabled);
+        assert_eq!(barbed.stamina_usage_multiplier, 1.0);
+        assert_eq!(barbed.stamina_regen_multiplier, 1.0);
+        assert_eq!(Effect::BarbedWire.jump_multiplier(1), 0.5);
+    }
+
     #[test]
     fn barbed_wire_fpc_modifiers_stack_and_clear_with_the_effect() {
         let root = std::env::var_os("SLRUSTED_TEST_DATA").map_or_else(
