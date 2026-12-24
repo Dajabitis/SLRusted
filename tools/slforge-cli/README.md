@@ -90,6 +90,9 @@ python tools/slforge-cli/slforge.py new <plugin-id> --template <template-id>
   checkout. The generated project references it by a forward-slash path
   relative to the output directory, or by an absolute path when the output is
   on a different drive/volume. The SDK file must exist.
+  `--sdk` also accepts an exported `SLForge.SDK.dll` from the SDK kit: the
+  generated project then contains a `Reference` with a `HintPath` to that
+  assembly (`Private=false`) instead of a project reference.
 - `--templates-root` overrides `templates/plugins` for local development and
   tests.
 - **Proposed templates are gated:** a `template.json` with `"status":

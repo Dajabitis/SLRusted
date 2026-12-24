@@ -561,6 +561,36 @@ class TemplateRenderingTests(unittest.TestCase):
         self.assertEqual(resolved_ref.resolve(), cli.default_sdk_project().resolve())
         self.assertTrue(cli.default_sdk_project().is_file())
 
+    def test_new_accepts_exported_sdk_assembly(self):
+        sdk = self.tmp / "exported-sdk" / "SLForge.SDK.dll"
+        sdk.parent.mkdir(parents=True)
+        sdk.write_bytes(b"fake-sdk-assembly")
+        out = self.tmp / "out" / "exported"
+        completed, data = run_json(
+            [
+                "new",
+                "example.exported",
+                "--template",
+                "hello-sample",
+                "--out",
+                str(out),
+                "--sdk",
+                str(sdk),
+                "--templates-root",
+                str(FIXTURES),
+            ],
+            self.tmp,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertTrue(data["ok"])
+        csproj = (out / "Plugin.csproj").read_text(encoding="utf-8")
+        self.assertIn('<Reference Include="SLForge.SDK">', csproj)
+        hint = f"<HintPath>{data['values']['SDK_PROJECT']}</HintPath>"
+        self.assertIn(hint, csproj)
+        self.assertIn("<Private>false</Private>", csproj)
+        self.assertNotIn(f'<ProjectReference Include="{data["values"]["SDK_PROJECT"]}" />', csproj)
+        self.assertNotIn("{{SDK_PROJECT}}", csproj)
+
     def test_new_is_deterministic_for_same_inputs(self):
         outputs = []
         for name in ("one", "two"):

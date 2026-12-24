@@ -1,0 +1,512 @@
+#!/usr/bin/env python3
+"""Package the SLForge SDK and Developer Tools kits for one target RID.
+
+Pipeline entry point (docs/UNIFIED-BUILD.md section 6):
+
+    python -I tools/build/package_slforge.py \
+        --rid win-x64|linux-x64 \
+        --slforge-build artifacts/build/<rid>/slforge \
+        --out dist [--e2e]
+
+Outputs:
+    SLForge-SDK-v<version>.zip
+    SLForge-SDK-v<version>.json
+    SLForge-DeveloperTools-v<version>.zip
+    SLForge-DeveloperTools-v<version>.json
+
+The SDK kit is a developer kit: the exported C# SDK/analyzers, Rust SDK
+sources, and documentation. It never contains the server runtime, data/,
+demo/lab content, benchmarks, experiments, private keys or test fixtures.
+
+The DevTools kit ships the CLI, templates, ManifestTool, inspector, inventory
+and contract validators. ManifestTool and inventory are built from canonical
+sources with the local .NET SDK unless prebuilt directories are supplied with
+--manifest-tool-dir / --inventory-dir.
+
+Archives are deterministic for the same inputs (sorted entries, commit
+timestamp, fixed permissions) and are never silently overwritten. A repeated
+packaging of the same bytes for another RID only adds that RID to the sidecar's
+"targets" list.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SDK_API_VERSION = 2
+SDK_CONTRACT_VERSION = "2.0.0"
+RUST_SDK_CRATES = ("sl-plugin-api", "slforge-modules", "sl-game/src/slforge_sdk")
+TARGETS = ("win-x64", "linux-x64")
+PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----")
+
+
+def fail(message: str) -> None:
+    raise SystemExit(f"FAIL: {message}")
+
+
+def git(*args: str) -> str:
+    return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+
+
+def source_epoch() -> int:
+    raw = os.environ.get("SOURCE_DATE_EPOCH") or git("show", "-s", "--format=%ct", "HEAD")
+    try:
+        epoch = int(raw)
+        date = datetime.fromtimestamp(epoch, timezone.utc)
+    except (ValueError, OverflowError, OSError) as exc:
+        raise SystemExit(f"invalid SOURCE_DATE_EPOCH or Git commit timestamp: {raw!r}") from exc
+    if not 1980 <= date.year <= 2107:
+        fail("source timestamp is outside the ZIP date range (1980-2107)")
+    return epoch
+
+
+def product_version() -> str:
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    cargo = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    match = re.search(r'\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"', cargo, re.M | re.S)
+    if match is None or match.group(1) != version:
+        fail(f"VERSION ({version}) does not match [workspace.package].version in Cargo.toml")
+    return version
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def copy_regular(source: Path, destination: Path) -> None:
+    if source.is_symlink() or not source.is_file():
+        fail(f"refusing to stage a non-regular file: {source}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(source.read_bytes())
+
+
+def copy_tree_regular(source: Path, destination: Path, *, suffix_exclude: set[str] | None = None) -> int:
+    if not source.is_dir():
+        fail(f"missing directory: {source}")
+    excluded = suffix_exclude or set()
+    count = 0
+    for item in sorted(source.rglob("*")):
+        if item.is_dir():
+            continue
+        if item.is_symlink():
+            fail(f"refusing to package a symbolic link: {item}")
+        if item.suffix.casefold() in excluded:
+            continue
+        copy_regular(item, destination / item.relative_to(source))
+        count += 1
+    return count
+
+
+def tracked_files(relative_dir: str) -> list[Path]:
+    output = subprocess.check_output(["git", "ls-files", "-z", "--", relative_dir], cwd=ROOT)
+    items = [ROOT / entry for entry in output.decode("utf-8").split("\0") if entry]
+    return [item for item in items if item.is_file()]
+
+
+def copy_tracked(relative_dir: str, destination: Path, *, skip_segments: set[str] | None = None) -> int:
+    skip = skip_segments or set()
+    count = 0
+    prefix = ROOT / relative_dir
+    for source in tracked_files(relative_dir):
+        relative = source.relative_to(prefix)
+        if any(part in skip for part in relative.parts):
+            continue
+        copy_regular(source, destination / relative)
+        count += 1
+    return count
+
+
+def write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def check_stage(stage: Path) -> None:
+    for item in stage.rglob("*"):
+        if item.is_symlink():
+            fail(f"refusing to package a symbolic link: {item}")
+        relative = item.relative_to(stage)
+        parts = [part.casefold() for part in relative.parts]
+        if set(parts) & {"data", "appdata", ".git", "benchmarks", "experiments", "fixtures", "tests", "__pycache__"}:
+            fail(f"refusing to package forbidden path: {relative}")
+        if any(part in {"lab", "bench"} for part in parts):
+            fail(f"refusing to package lab/bench infrastructure: {relative}")
+        if item.name.casefold() in {"central_token_key.json", "slrusted.toml"}:
+            fail(f"refusing to package private/local file: {relative}")
+        if item.is_file() and item.suffix.casefold() in {
+            ".txt", ".md", ".json", ".cs", ".toml", ".py", ".targets", ".xml"
+        }:
+            if PRIVATE_KEY.search(item.read_text(encoding="utf-8", errors="ignore")):
+                fail(f"refusing to package a private key in: {relative}")
+
+
+def stage_manifest_files(stage: Path, manifest_name: str) -> list[dict[str, object]]:
+    items = []
+    for path in sorted(stage.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(stage).as_posix()
+        if relative in (manifest_name, "SHA256SUMS.txt"):
+            continue
+        items.append({"path": relative, "size": path.stat().st_size, "sha256": sha256_file(path)})
+    return items
+
+
+def finalize_manifest(stage: Path, kind: str, manifest_name: str, version: str, head: str,
+                      dirty: bool, epoch: int) -> dict[str, object]:
+    contents = sorted({path.relative_to(stage).parts[0] for path in stage.rglob("*") if path.is_file()})
+    manifest: dict[str, object] = {
+        "manifestVersion": 1,
+        "kit": kind,
+        "version": version,
+        "productVersion": version,
+        "sdkApiVersion": SDK_API_VERSION,
+        "sdkContractVersion": SDK_CONTRACT_VERSION,
+        "sdkAssemblyVersion": SDK_CONTRACT_VERSION,
+        "gitCommit": head,
+        "gitDirty": dirty,
+        "sourceDateUtc": datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "topLevelEntries": contents,
+        "files": stage_manifest_files(stage, manifest_name),
+    }
+    if kind == "sdk":
+        manifest["rustSdk"] = {"included": True, "crates": list(RUST_SDK_CRATES)}
+    write_text(stage / manifest_name, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    lines = [
+        f"{sha256_file(path)}  {path.relative_to(stage).as_posix()}"
+        for path in sorted(stage.rglob("*"))
+        if path.is_file() and path.name != "SHA256SUMS.txt"
+    ]
+    write_text(stage / "SHA256SUMS.txt", "\n".join(lines) + "\n")
+    return manifest
+
+
+def write_archive(stage: Path, archive: Path, epoch: int) -> None:
+    if archive.exists() or archive.is_symlink():
+        fail(f"refusing to overwrite an existing artifact: {archive}")
+    date = datetime.fromtimestamp(epoch, timezone.utc)
+    timestamp = (date.year, date.month, date.day, date.hour, date.minute, date.second)
+    entries = [path for path in sorted(stage.rglob("*")) if path.is_file()]
+    with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
+        for path in entries:
+            relative = path.relative_to(stage)
+            info = zipfile.ZipInfo(f"{stage.name}/{relative.as_posix()}", timestamp)
+            info.create_system = 3
+            executable = relative.name in {"slforge", "slforge.py", "inspector.py"}
+            info.external_attr = (0o100000 | (0o755 if executable else 0o644)) << 16
+            bundle.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+
+
+def sdk_readme(version: str, head: str) -> str:
+    return f"""# SLForge SDK {version}
+
+Product version: {version}
+SDK/API generation: {SDK_API_VERSION}
+`SLForge.SDK` contract assembly version: {SDK_CONTRACT_VERSION}
+Source commit: {head}
+
+## Contents
+
+- `csharp/` — exported SLForge SDK assembly and XML docs, generated
+  `SLForge.Counter`, and analyzer assemblies.
+- `rust-sdk/` — source of the Rust plugin SDK crates (`sl-plugin-api`,
+  `slforge-modules`, and the `sl-game::slforge_sdk` surface). These are
+  workspace members; build them inside an SLRusted workspace checkout.
+- `docs/` — SDK developer documentation.
+- `sdk-manifest.json` and `SHA256SUMS.txt` — inventory and checksums.
+
+This is a developer kit, not the server: it contains no host runtime, server
+configuration or data.
+
+## Build a C# plugin against this exported SDK
+
+Reference the extracted SDK assembly directly (do not copy it into the plugin
+output):
+
+```xml
+<ItemGroup>
+  <Reference Include="SLForge.SDK">
+    <HintPath>path/to/csharp/SLForge.SDK.dll</HintPath>
+    <Private>false</Private>
+  </Reference>
+  <Analyzer Include="path/to/csharp/analyzers/SLForge.Analyzers.dll" />
+</ItemGroup>
+```
+
+The DevTools `slforge new --sdk <path>/SLForge.SDK.dll` accepts this exported
+assembly and emits the reference above automatically. Set `apiVersion: 2` in
+`plugin.json` and keep the SDK assembly out of `sharedAssemblies`.
+"""
+
+
+def devtools_readme(version: str, head: str) -> str:
+    return f"""# SLForge Developer Tools {version}
+
+Product version: {version}
+SDK/API generation: {SDK_API_VERSION}
+Source commit: {head}
+
+## Contents
+
+- `tools/slforge-cli/` — the `slforge` developer CLI (Python 3, standard library).
+- `templates/plugins/` — plugin templates used by `slforge new`.
+- `manifest-tool/` — built SLForge ManifestTool and MSBuild targets.
+- `tools/slforge-inspector/` — runtime log inspector.
+- `tools/slforge-inventory/` — built inventory tool.
+- `tools/slforge-nextgen/` — contract validators and generator sources.
+- `devtools-manifest.json` and `SHA256SUMS.txt` — inventory and checksums.
+
+Run the CLI from the extracted kit root:
+
+```text
+python tools/slforge-cli/slforge.py doctor
+python tools/slforge-cli/slforge.py new example.hello --template hello-world --sdk <path>/SLForge.SDK.dll
+python tools/slforge-cli/slforge.py build --project ./example.hello
+python tools/slforge-cli/slforge.py validate ./example.hello
+```
+
+ManifestTool usage is documented in `manifest-tool/README.md`; the inventory
+tool runs as `dotnet tools/slforge-inventory/SLForge.Inventory.dll --help`.
+The contract validators operate on a repository checkout with the NextGen
+contract sources and generated outputs.
+
+The kit never includes `data/`, `slforge/lab/`, benchmarks, experiments, or
+test fixtures.
+"""
+
+
+def locate_sdk_dir(slforge_build: Path) -> Path:
+    for candidate in (slforge_build / "sdk", slforge_build):
+        if candidate.is_dir() and (candidate / "SLForge.SDK.dll").is_file():
+            return candidate
+    fail(f"no SDK export found under --slforge-build {slforge_build} (looked for sdk/SLForge.SDK.dll)")
+    raise AssertionError("unreachable")
+
+
+def stage_sdk(stage: Path, sdk_dir: Path, version: str, head: str, dirty: bool) -> None:
+    required = ["SLForge.SDK.dll", "SLForge.SDK.xml", "SLForge.Counter.dll"]
+    missing = [name for name in required if not (sdk_dir / name).is_file()]
+    analyzers = sorted((sdk_dir / "analyzers").glob("*.dll")) if (sdk_dir / "analyzers").is_dir() else []
+    if not analyzers:
+        missing.append("analyzers/*.dll")
+    if missing:
+        fail("SDK build output is incomplete; missing: " + ", ".join(missing))
+    copied = copy_tree_regular(sdk_dir, stage / "csharp", suffix_exclude={".pdb"})
+    rust = 0
+    for relative in RUST_SDK_CRATES:
+        rust += copy_tracked("crates/" + relative, stage / "rust-sdk" / relative)
+    docs = 0
+    for item in sorted((ROOT / "docs").glob("SLFORGE-SDK-*.md")):
+        copy_regular(item, stage / "docs" / item.name)
+        docs += 1
+    write_text(stage / "README.md", sdk_readme(version, head))
+    check_stage(stage)
+    finalize_manifest(stage, "sdk", "sdk-manifest.json", version, head, dirty, source_epoch())
+    print(f"sdk: staged {copied} csharp files, {rust} rust source files, {docs} docs")
+
+
+def build_dotnet_tool(csproj: Path, out_dir: Path, dotnet: str) -> None:
+    command = [
+        dotnet, "publish", str(csproj), "-c", "Release", "--nologo",
+        "-p:UseAppHost=false", "-o", str(out_dir),
+    ]
+    environment = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
+    completed = subprocess.run(command, cwd=str(ROOT), env=environment, text=True, capture_output=True)
+    sys.stdout.write(completed.stdout)
+    sys.stderr.write(completed.stderr)
+    if completed.returncode != 0:
+        fail(f"dotnet publish failed for {csproj} with exit code {completed.returncode}")
+
+
+def stage_devtools(stage: Path, manifest_tool_dir: Path, inventory_dir: Path,
+                   version: str, head: str, dirty: bool) -> None:
+    required = ["SLForge.ManifestTool.dll", "SLForge.PluginManifest.targets", "SLForge.EmbeddedManifest.targets"]
+    missing = [name for name in required if not (manifest_tool_dir / name).is_file()]
+    if not any((inventory_dir / name).is_file() for name in ("SLForge.Inventory.dll", "SLForge.Inventory.exe")):
+        missing.append("SLForge.Inventory.dll")
+    if missing:
+        fail("DevTools build output is incomplete; missing: " + ", ".join(missing))
+
+    copy_tree_regular(manifest_tool_dir, stage / "manifest-tool", suffix_exclude={".pdb"})
+    copy_regular(ROOT / "slforge" / "SLForge.ManifestTool" / "README.md", stage / "manifest-tool" / "README.md")
+    if (ROOT / "slforge" / "SLForge.ManifestTool" / "templates").is_dir():
+        copy_tree_regular(
+            ROOT / "slforge" / "SLForge.ManifestTool" / "templates",
+            stage / "manifest-tool" / "templates",
+        )
+    copy_tree_regular(inventory_dir, stage / "tools" / "slforge-inventory", suffix_exclude={".pdb"})
+
+    cli = copy_tracked("tools/slforge-cli", stage / "tools" / "slforge-cli", skip_segments={"tests"})
+    templates = copy_tracked("templates/plugins", stage / "templates" / "plugins")
+    inspector = copy_tracked(
+        "tools/slforge-inspector",
+        stage / "tools" / "slforge-inspector",
+        skip_segments={"tests", "fixtures", "__pycache__"},
+    )
+    validators = 0
+    for source in tracked_files("tools/slforge-nextgen"):
+        relative = source.relative_to(ROOT / "tools" / "slforge-nextgen")
+        if relative.parts[0] in {"differential", "tests"}:
+            continue
+        if source.suffix.casefold() not in {".py", ".ps1", ".md", ".txt"}:
+            continue
+        copy_regular(source, stage / "tools" / "slforge-nextgen" / relative)
+        validators += 1
+    write_text(stage / "README.md", devtools_readme(version, head))
+    check_stage(stage)
+    finalize_manifest(stage, "devtools", "devtools-manifest.json", version, head, dirty, source_epoch())
+    print(
+        f"devtools: staged {cli} cli files, {templates} template files, "
+        f"{inspector} inspector files, {validators} validator files"
+    )
+
+
+def write_sidecar(sidecar: Path, data: dict[str, object]) -> None:
+    if sidecar.exists():
+        existing = json.loads(sidecar.read_text(encoding="utf-8"))
+        if existing.get("sha256") != data["sha256"]:
+            fail(f"existing sidecar {sidecar} describes different bytes; refusing to overwrite")
+        targets = sorted(set(existing.get("targets", [existing.get("target")]) + [data["target"]]))
+        data["targets"] = targets
+    else:
+        data["targets"] = [data["target"]]
+    write_text(sidecar, json.dumps(data, indent=2, sort_keys=True) + "\n")
+
+
+def package_one(kit: str, name: str, out: Path, target: str, version: str, head: str,
+                dirty: bool, populate) -> dict[str, object]:
+    archive = out / f"{name}.zip"
+    sidecar = out / f"{name}.json"
+    epoch = source_epoch()
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp) / name
+        stage.mkdir()
+        populate(stage, dirty)
+        manifest_name = "sdk-manifest.json" if kit == "sdk" else "devtools-manifest.json"
+        manifest = json.loads((stage / manifest_name).read_text(encoding="utf-8"))
+        temporary_archive = Path(tmp) / f"{name}.zip"
+        write_archive(stage, temporary_archive, epoch)
+        new_sha = sha256_file(temporary_archive)
+        if archive.exists():
+            if sha256_file(archive) != new_sha:
+                fail(f"refusing to overwrite an existing artifact with different bytes: {archive}")
+            print(f"keeping existing identical artifact {archive.name}")
+        else:
+            shutil.move(str(temporary_archive), archive)
+    archive_sha = sha256_file(archive)
+    data: dict[str, object] = {
+        "name": archive.name,
+        "sha256": archive_sha,
+        "version": version,
+        "product_version": version,
+        "git_commit": head,
+        "target": target,
+        "kit": kit,
+        "sdk_contract_version": SDK_CONTRACT_VERSION,
+        "sdk_api_version": SDK_API_VERSION,
+        "archive_files": len(manifest["files"]) + 2,
+        "top_level": manifest.get("topLevelEntries", []),
+        "rust_sdk": manifest.get("rustSdk"),
+        "source_build": None,
+    }
+    write_sidecar(sidecar, data)
+    print(f"packaged {archive.name} sha256={archive_sha}")
+    return data
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Package SLForge SDK / Developer Tools kits for one RID.")
+    parser.add_argument("--rid", choices=TARGETS, required=True)
+    parser.add_argument("--slforge-build", type=Path, required=True)
+    parser.add_argument("--out", type=Path, default=ROOT / "dist")
+    parser.add_argument("--e2e", action="store_true", help="Run the plugin E2E against the built kits.")
+    parser.add_argument("--server-install", type=Path, help="Clean server install used by --e2e.")
+    parser.add_argument("--manifest-tool-dir", type=Path, help="Prebuilt SLForge.ManifestTool directory.")
+    parser.add_argument("--inventory-dir", type=Path, help="Prebuilt inventory output directory.")
+    parser.add_argument("--allow-dirty", action="store_true", help="Development only; sidecars record gitDirty=true.")
+    args = parser.parse_args(argv)
+
+    args.out = args.out.resolve()
+    if any(part.casefold() == "data" for part in args.out.parts):
+        fail("refusing to write a kit inside a data directory")
+    args.out.mkdir(parents=True, exist_ok=True)
+    version = product_version()
+    head = git("rev-parse", "HEAD")
+    dirty = bool(git("status", "--porcelain"))
+    if dirty and not args.allow_dirty:
+        fail("refusing to package an uncommitted or untracked working tree")
+    slforge_build = args.slforge_build.resolve()
+    sdk_dir = locate_sdk_dir(slforge_build)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        temp_root = Path(tmp)
+        manifest_tool_dir = args.manifest_tool_dir
+        inventory_dir = args.inventory_dir
+        if manifest_tool_dir is None or inventory_dir is None:
+            dotnet = shutil.which("dotnet")
+            if dotnet is None:
+                fail("dotnet is required to build ManifestTool/inventory (or pass their prebuilt directories)")
+            if manifest_tool_dir is None:
+                manifest_tool_dir = temp_root / "manifest-tool"
+                build_dotnet_tool(ROOT / "slforge" / "SLForge.ManifestTool" / "SLForge.ManifestTool.csproj", manifest_tool_dir, dotnet)
+            if inventory_dir is None:
+                inventory_dir = temp_root / "inventory"
+                build_dotnet_tool(ROOT / "tools" / "slforge-inventory" / "SLForge.Inventory.csproj", inventory_dir, dotnet)
+
+        sdk_name = f"SLForge-SDK-v{version}"
+        sdk_sidecar = package_one(
+            "sdk", sdk_name, args.out, args.rid, version, head, dirty,
+            lambda stage, current_dirty: stage_sdk(stage, sdk_dir, version, head, current_dirty),
+        )
+        tools_name = f"SLForge-DeveloperTools-v{version}"
+        tools_sidecar = package_one(
+            "devtools", tools_name, args.out, args.rid, version, head, dirty,
+            lambda stage, current_dirty: stage_devtools(
+                stage, manifest_tool_dir.resolve(), inventory_dir.resolve(), version, head, current_dirty
+            ),
+        )
+
+    if args.e2e:
+        e2e_script = ROOT / "tools" / "build" / "e2e_plugin.py"
+        if not e2e_script.is_file():
+            fail(f"--e2e requested but {e2e_script} does not exist")
+        command = [
+            sys.executable, "-I", str(e2e_script),
+            "--sdk-archive", str(args.out / f"{sdk_name}.zip"),
+            "--devtools-archive", str(args.out / f"{tools_name}.zip"),
+            "--rid", args.rid,
+            "--out", str(args.out / "e2e"),
+        ]
+        if args.server_install:
+            command += ["--server-install", str(args.server_install)]
+        completed = subprocess.run(command, cwd=str(ROOT))
+        if completed.returncode != 0:
+            fail(f"plugin E2E failed with exit code {completed.returncode}")
+        for sidecar, data in ((args.out / f"{sdk_name}.json", sdk_sidecar), (args.out / f"{tools_name}.json", tools_sidecar)):
+            data["e2e"] = {"status": "PASS", "out": str(args.out / "e2e")}
+            write_text(sidecar, json.dumps(data, indent=2, sort_keys=True) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
