@@ -18,8 +18,9 @@ mod object;
 
 pub use editor::edit::{Look, Part as TransformPart, Surface};
 pub use editor::gameplay::Teleported;
-pub use editor::live::{Pose, Spawned, Work};
+pub use editor::live::{Change, Pose, Spawned, Work};
 pub use editor::rooms::RoomFrame;
+pub use editor::scene::DoorChange;
 pub use editor::tool_gun::{Hud, Mode, SCHEMATIC_SETTING, Setting, settings};
 pub use editor::{MapEditor, Round, UNTITLED, User};
 pub use files::map::CREATABLE;

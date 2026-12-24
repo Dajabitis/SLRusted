@@ -1,5 +1,10 @@
 # Changelog
 
+## Buttons, triggers and animations in schematics · unpublished, 2026-12-24
+
+- Buttons and triggers of ProjectMER schematics run their actions: Remote Admin commands, animations, changes to other blocks and doors, and removing blocks. `config.yml` can turn this off and lists the commands that are never run.
+- Schematics exported from Unity 6 play their animations.
+
 ## Parts of the server in the log · unpublished, 2026-12-24
 
 - Lines of the server name its part: `[Server.Auth]`, `[Server.Network]`, `[Server.Players]`, `[Server.Map]` or `[Server.Config]`. Starting and stopping stay `[Server]`.

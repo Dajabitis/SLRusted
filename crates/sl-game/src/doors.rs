@@ -2268,6 +2268,20 @@ impl Doors {
         self.scp106_passable.insert(net_id, passable);
     }
 
+    /// `DoorVariant.RequiredPermissions` of every door component of an object.
+    pub fn set_permissions(
+        &mut self,
+        net_id: u32,
+        permissions: Option<u16>,
+        require_all: Option<bool>,
+    ) {
+        let parts = self.doors.iter_mut().filter(|((id, _), _)| *id == net_id);
+        for (_, door) in parts {
+            door.permissions = permissions.unwrap_or(door.permissions);
+            door.require_all = require_all.unwrap_or(door.require_all);
+        }
+    }
+
     /// `DoorVariant.ServerChangeLock` on every door component of an object.
     pub fn change_lock(&mut self, world: &mut World, net_id: u32, reason: u16, state: bool) {
         let keys: Vec<(u32, usize)> = self

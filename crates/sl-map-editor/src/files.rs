@@ -1,5 +1,7 @@
 //! The editor's files: ProjectMER maps (`.yml`) and schematics (`.json`), and `.obj` models.
 
+pub(crate) mod actions;
+pub(crate) mod animator;
 pub(crate) mod config;
 pub(crate) mod library;
 pub(crate) mod locker;

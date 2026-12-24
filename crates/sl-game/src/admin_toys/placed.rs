@@ -10,8 +10,8 @@ use sl_physics::PhysicsWorld;
 use sl_physics::body_batch::{BodyEdit, MAX_BODY_EDITS};
 
 use super::{
-    AdminToys, COLLIDER_SHAPES, HOST_CONNECTION, MAX_BOUNDS, PRIMITIVE_TYPES, Pose, ToyError,
-    ToyKind, color_json, vec3_json,
+    AdminToys, COLLIDER_SHAPES, HOST_CONNECTION, MAX_BOUNDS, PRIMITIVE_TYPES, Pose, Primitive,
+    Searchable, ToyError, ToyKind, color_json, vec3_json,
 };
 use crate::geometry::Vec3;
 use crate::waypoints::Waypoints;
@@ -275,6 +275,46 @@ impl AdminToys {
             self.attach_toy_bodies(&ids, physics, world);
         }
         results
+    }
+
+    /// Makes a placed toy look and work like `kind`, which is of the same kind as it was.
+    pub fn update_placed(
+        &mut self,
+        net_id: u32,
+        kind: &PlacedKind,
+        smoothing: u8,
+        world: &mut World,
+        physics: Option<&mut PhysicsWorld>,
+    ) -> bool {
+        let Some(toy) = self.toys.get_mut(&net_id) else {
+            return false;
+        };
+        if toy.kind != kind.toy() || !kind.valid() {
+            return false;
+        }
+        let rebuild = match *kind {
+            PlacedKind::Primitive { shape, flags, .. } => {
+                let old = toy.primitive.replace(Primitive { kind: shape, flags });
+                old.is_none_or(|old| (old.kind, old.flags) != (shape, flags))
+            }
+            PlacedKind::Interactable {
+                shape,
+                duration,
+                locked,
+            } => {
+                toy.searchable = Some(Searchable { duration, locked });
+                std::mem::replace(&mut toy.searchable_shape, shape) != shape
+            }
+            _ => false,
+        };
+        for (name, value) in kind.sync_vars() {
+            self.set_var(net_id, name, value, world);
+        }
+        self.set_smoothing(net_id, smoothing, world);
+        if rebuild {
+            self.rebuild_body(net_id, world, physics);
+        }
+        true
     }
 
     /// Destroys many toys at once. One at a time, each removal would rebuild the collision

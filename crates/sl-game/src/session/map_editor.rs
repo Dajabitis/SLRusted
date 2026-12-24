@@ -6,10 +6,11 @@ use sl_net::{ConnectionId, MirrorServer};
 
 use super::Session;
 use crate::admin_toys::PlacedToy;
-use crate::doors::Doors;
+use crate::doors::{Doors, lock};
 use crate::geometry::Vec3;
 use sl_map_editor::{
-    Catalog, Content, Look, MapEditor, PlacedKind, Pose, RoomFrame, Round, Spawned, Surface,
+    Catalog, Change, Content, DoorChange, Look, MapEditor, PlacedKind, Pose, RoomFrame, Round,
+    Spawned, Surface,
 };
 
 /// How far the tools look.
@@ -109,13 +110,15 @@ impl Session {
         }
     }
 
-    fn run_teleports(&mut self, server: &mut MirrorServer, now: f64) {
+    /// Players stepping into teleports and triggers, and what schematics do.
+    fn run_map_objects(&mut self, server: &mut MirrorServer, now: f64) {
         let players: Vec<_> = self
             .roles
             .iter()
             .filter(|(conn, role)| **conn != super::HOST_CONNECTION && role.is_alive())
             .map(|(conn, role)| (*conn, role.position))
             .collect();
+        self.map_editor.run_schematics(&players, now);
         for to in self.map_editor.enter_teleports(&players, now) {
             if self.teleport(to.user, to.position, server, now) {
                 self.send_rotation_override(to.user, to.look, server, now);
@@ -132,7 +135,7 @@ impl Session {
         now: f64,
     ) -> Vec<String> {
         self.update_tool_guns(server, now);
-        self.run_teleports(server, now);
+        self.run_map_objects(server, now);
         self.move_map_objects(doors, world, server, now);
         for (old, new) in self.take_moved_map_objects() {
             self.map_editor.renumbered(old, new);
@@ -183,6 +186,30 @@ impl Session {
                 self.scp079_cameras.move_toy(camera, to.position);
                 let room = self.rooms.main_coords(to.position, self.physics.as_ref());
                 self.admin_toys.set_camera_room(*id, room, world);
+            }
+        }
+        for (id, change) in &work.changes {
+            match change {
+                Change::Toy(kind, smoothing) => {
+                    self.admin_toys.update_placed(
+                        *id,
+                        kind,
+                        *smoothing,
+                        world,
+                        self.physics.as_mut(),
+                    );
+                }
+                Change::Door(change) if self.map_objects.contains(*id) => match *change {
+                    DoorChange::Open(open) => doors.set_open(world, *id, open),
+                    DoorChange::Locked(locked) => {
+                        doors.change_lock(world, *id, lock::SPECIAL_DOOR_FEATURE, locked);
+                    }
+                    DoorChange::Permissions(flags) => {
+                        doors.set_permissions(*id, Some(flags), None);
+                    }
+                    DoorChange::RequireAll(all) => doors.set_permissions(*id, None, Some(all)),
+                },
+                Change::Door(_) => {}
             }
         }
         let toys: Vec<PlacedToy> = work

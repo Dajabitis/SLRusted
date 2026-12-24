@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::files::animator;
 use crate::files::obj;
 use crate::files::schematic::Schematic;
 use crate::files::yaml::Yaml;
@@ -145,9 +146,18 @@ impl Library {
         let time = modified(&path);
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("Failed to load schematic data: {file}: {e}"))?;
-        let schematic = Schematic::parse(&text).map_err(|e| {
+        let mut schematic = Schematic::parse(&text).map_err(|e| {
             format!("Failed to load schematic data: File {file} has JSON errors!\n{e}")
         })?;
+        let companion = format!("{name}-Animators.json");
+        match std::fs::read_to_string(path.with_file_name(&companion)) {
+            Ok(text) => {
+                schematic.animators = animator::parse(&text)
+                    .map_err(|e| format!("File {companion} has JSON errors!\n{e}"))?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{companion}: {e}")),
+        }
         let schematic = Arc::new(schematic);
         self.parsed
             .insert(name.to_owned(), (path, time, schematic.clone()));

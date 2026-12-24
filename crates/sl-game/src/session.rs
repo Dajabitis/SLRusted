@@ -3901,10 +3901,13 @@ impl Session {
             return true;
         }
         if self.admin_toys.is_searchable_toy(target) {
+            let held = self.door_permissions(conn);
+            let allowed = self.map_editor.allows(target, held);
             if self.admin_toys.start_search(
                 conn,
                 request_id,
                 target,
+                allowed,
                 &self.roles,
                 world,
                 server,
@@ -4754,10 +4757,18 @@ impl Session {
     }
 
     /// The lines the toys sent to their spawner's game console, as `(admin, text)`.
-    pub fn take_admin_toy_console(&mut self, players: &Players) -> Vec<(ConnectionId, String)> {
+    /// Blocks of the map editor hear of them too.
+    pub fn take_admin_toy_console(
+        &mut self,
+        players: &Players,
+        now: f64,
+    ) -> Vec<(ConnectionId, String)> {
         let events = self.admin_toys.take_events();
         let mut lines = Vec::new();
         for event in events {
+            let held = self.door_permissions(event.actor);
+            self.map_editor
+                .use_button(event.toy, event.suffix, event.actor, held, now);
             if players.get(event.admin).is_none() {
                 continue;
             }

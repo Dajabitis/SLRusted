@@ -11,6 +11,9 @@ pub struct Config {
     pub auto_select: bool,
     pub use_always_global_coordinates: bool,
     pub backward_compatibility: bool,
+    /// Whether blocks of schematics run their actions.
+    pub action_enabled: bool,
+    pub banned_commands_for_actions: Vec<String>,
     pub on_waiting_for_players: Vec<String>,
     pub on_round_started: Vec<String>,
     pub on_lcz_decontamination_started: Vec<String>,
@@ -26,6 +29,8 @@ impl Default for Config {
             auto_select: true,
             use_always_global_coordinates: false,
             backward_compatibility: false,
+            action_enabled: true,
+            banned_commands_for_actions: BANNED.map(str::to_owned).to_vec(),
             on_waiting_for_players: Vec::new(),
             on_round_started: Vec::new(),
             on_lcz_decontamination_started: Vec::new(),
@@ -36,8 +41,22 @@ impl Default for Config {
     }
 }
 
+/// `Config.BannedCommandsForActions`.
+const BANNED: [&str; 10] = [
+    "exit",
+    "softrestart",
+    "restartnextround",
+    "quit",
+    "ban",
+    "offlineban",
+    "unban",
+    "setgroup",
+    "executeas",
+    "setspectatable",
+];
+
 /// Every option as a new file has it. What a file lacks is added to its end.
-const OPTIONS: [(&str, &str); 10] = [
+const OPTIONS: [(&str, &str); 12] = [
     (
         "enable_file_system_watcher",
         "# Reload a loaded map by itself when its file changes. A map with unsaved changes is left alone.\n\
@@ -57,6 +76,17 @@ const OPTIONS: [(&str, &str); 10] = [
         "# Saving a map also writes the doors, lockers, workstations, cameras, targets, capybaras and\n\
          # tesla gates of its schematics as objects of their own, for the original MapEditorReborn.\n\
          backward_compatibility: false\n",
+    ),
+    (
+        "action_enabled",
+        "# Whether buttons and triggers of schematics run their actions.\naction_enabled: true\n",
+    ),
+    (
+        "banned_commands_for_actions",
+        "# Remote Admin commands that schematics may not run, whatever their file says.\n\
+         banned_commands_for_actions:\n\
+         - exit\n- softrestart\n- restartnextround\n- quit\n- ban\n- offlineban\n- unban\n\
+         - setgroup\n- executeas\n- setspectatable\n",
     ),
     (
         "on_waiting_for_players",
@@ -89,10 +119,9 @@ const OPTIONS: [(&str, &str); 10] = [
 const BACKWARD_ALIAS: &str = "backward_\u{441}ompatibility";
 
 /// Options for what this server does not have, by the value that asks for nothing.
-const UNSUPPORTED: [(&str, &str); 3] = [
+const UNSUPPORTED: [(&str, &str); 2] = [
     ("use_client_side_static_toys", "false"),
     ("light_disabling_radius_scp2176", "16"),
-    ("action_enabled", "true"),
 ];
 
 impl Config {
@@ -155,8 +184,13 @@ impl Config {
             use_always_global_coordinates: flag("use_always_global_coordinates", false),
             backward_compatibility: flag("backward_compatibility", false)
                 || flag(BACKWARD_ALIAS, false),
+            action_enabled: flag("action_enabled", default.action_enabled),
             ..default
         };
+        if let Some(banned) = yaml.get("banned_commands_for_actions") {
+            let names = banned.items().iter().filter_map(Yaml::text);
+            config.banned_commands_for_actions = names.map(str::to_owned).collect();
+        }
         for (key, actions) in config.actions_mut() {
             for item in yaml.get(key).map(Yaml::items).unwrap_or_default() {
                 match item.text() {

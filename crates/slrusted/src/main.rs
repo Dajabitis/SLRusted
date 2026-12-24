@@ -4939,6 +4939,9 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             for command in session.map_editor().take_commands() {
                 admin::console_command(&mut admin_ctx!(now), &command);
             }
+            for problem in admin::run_block_commands(&mut admin_ctx!(now)) {
+                log_as("MapEditor", &problem);
+            }
             for pass in 0..2 {
                 let changed = doors.take_changed(&world);
                 for &(door, open) in &changed {
@@ -5086,7 +5089,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                 ConsoleColor::Yellow,
             );
         }
-        for (admin, text) in session.take_admin_toy_console(&players) {
+        for (admin, text) in session.take_admin_toy_console(&players, now) {
             auth.console(&mut driver.mirror, admin, &text, "green", now);
         }
         // What the commands asked for.

@@ -8,10 +8,12 @@ pub(crate) mod live;
 mod lockers;
 mod notes;
 pub(crate) mod rooms;
+pub(crate) mod scene;
 pub(crate) mod tool_gun;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use rand::Rng;
@@ -26,6 +28,7 @@ use crate::object::{Catalog, Content, Placement, SMOOTHING};
 use live::{Live, Part, Spawned, Spawner, Work};
 use notes::{Notes, Shown};
 use rooms::{RoomFrame, frames};
+use scene::Scene;
 
 /// The options after the file of `mp objimport`, and whether to overwrite.
 fn mesh_options(args: &[&str]) -> Result<(obj::Options, bool), String> {
@@ -100,6 +103,10 @@ pub struct MapEditor {
     next_look: f64,
     /// Console commands of actions, for the server to run.
     commands: Vec<String>,
+    /// Remote Admin commands of schematics, and whose doing they are.
+    block_commands: Vec<(String, Option<User>)>,
+    /// Problems of running schematics that were reported.
+    warned: HashSet<String>,
     steps: VecDeque<String>,
     resume_at: f64,
     seen: Round,
@@ -217,7 +224,28 @@ impl MapEditor {
             ..Shown::default()
         };
         let mut placements = Vec::new();
-        for &at in &frames {
+        let actions = self.config.action_enabled;
+        let mut scenes = Vec::new();
+        if let Some(schematic) = &schematic {
+            // One that is only moved goes on with what it was doing.
+            let live = self.maps.get_mut(map);
+            let live = live.and_then(|map| map.live.iter_mut().find(|live| live.id == id));
+            if let Some(live) = live
+                && live.scenes.len() == frames.len()
+                && live
+                    .schematic
+                    .as_ref()
+                    .is_some_and(|s| Arc::ptr_eq(s, schematic))
+            {
+                scenes = std::mem::take(&mut live.scenes);
+                for (scene, at) in scenes.iter_mut().zip(&frames) {
+                    scene.place(*at);
+                    placements.extend(scene.placements(placements.len()));
+                }
+            }
+        }
+        let moved = !scenes.is_empty();
+        for &at in frames.iter().filter(|_| !moved) {
             let single = |content: Content, position: Vec3| Placement {
                 content,
                 position,
@@ -250,18 +278,31 @@ impl MapEditor {
                         placements.push(single(content, add(at.position, offset)));
                     }
                 }
-                Body::Schematic(_) => schematic.as_ref().expect("read above").place(
-                    at,
-                    |name, placement| {
-                        let separate = self.config.backward_compatibility
-                            && map::separate(&placement.content).is_some()
-                            && self.object(name).is_some();
-                        if !separate {
-                            placements.push(placement);
-                        }
-                    },
-                    &mut shown.skipped,
-                ),
+                Body::Schematic(_) => {
+                    let schematic = schematic.as_ref().expect("read above");
+                    let mut scene = schematic.is_lively(actions).then(|| Scene::new(at));
+                    schematic.place(
+                        at,
+                        |visit| {
+                            let separate = self.config.backward_compatibility
+                                && visit.placement.as_ref().is_some_and(|placement| {
+                                    map::separate(&placement.content).is_some()
+                                        && self.object(visit.name).is_some()
+                                });
+                            match &mut scene {
+                                Some(scene) => scene.add(&visit, !separate, actions),
+                                None if separate => {}
+                                None => placements.extend(visit.placement),
+                            }
+                        },
+                        &mut shown.skipped,
+                    );
+                    if let Some(mut scene) = scene {
+                        scene.start();
+                        placements.extend(scene.placements(placements.len()));
+                        scenes.push(scene);
+                    }
+                }
                 Body::PlayerSpawn { .. } | Body::Teleport { .. } => {}
             }
         }
@@ -281,6 +322,8 @@ impl MapEditor {
         live.frames = frames;
         live.object = Some(body);
         live.scale = anchor.scale;
+        live.scenes = scenes;
+        live.schematic = schematic;
         self.spawner
             .replace(map, id, Part::Body, &mut live.body, placements);
         self.show_marks(map, id);
@@ -403,7 +446,10 @@ impl MapEditor {
             let mut blocks = Vec::new();
             schematic.place(
                 room.child(anchor.position, anchor.rotation, anchor.scale),
-                |name, placement| blocks.push((name.to_owned(), placement)),
+                |visit| {
+                    let block = visit.placement.map(|p| (visit.name.to_owned(), p));
+                    blocks.extend(block);
+                },
                 &mut BTreeMap::new(),
             );
             for (name, block) in blocks {
@@ -627,6 +673,70 @@ impl MapEditor {
         }
     }
 
+    /// Runs the animations, triggers and actions of the schematics in use.
+    pub fn run_schematics(&mut self, players: &[(User, Vec3)], now: f64) {
+        for live in self.maps.values_mut().flat_map(|map| &mut map.live) {
+            for scene in &mut live.scenes {
+                for (part, to) in scene.tick(players, now) {
+                    self.spawner.update(&mut live.body, part, to);
+                }
+                for (part, change) in scene.doors.drain(..) {
+                    self.spawner.change_door(&mut live.body, part, change);
+                }
+                for part in scene.removed.drain(..) {
+                    self.spawner.remove(&mut live.body, part);
+                }
+                self.block_commands.append(&mut scene.commands);
+                for problem in scene.messages.drain(..) {
+                    let name = match &live.object {
+                        Some(Body::Schematic(name)) => name.as_str(),
+                        _ => "",
+                    };
+                    let message = format!("schematic {name}: {problem}");
+                    // Triggers and buttons would repeat it forever.
+                    if self.warned.insert(message.clone()) {
+                        self.messages.push(message);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The schematic a spawned toy is part of, and its place there.
+    fn scene_of(&mut self, toy: u32) -> Option<(&mut Scene, usize)> {
+        let live = self.maps.values_mut().flat_map(|map| &mut map.live);
+        live.filter(|live| !live.scenes.is_empty())
+            .find_map(|live| {
+                let part = live.body.part_of(toy)?;
+                let scene = live.scenes.iter_mut().find(|scene| scene.has(part))?;
+                Some((scene, part))
+            })
+    }
+
+    /// Whether a player with these `DoorPermissionFlags` may use a button.
+    pub fn allows(&mut self, toy: u32, held: u16) -> bool {
+        self.scene_of(toy)
+            .is_none_or(|(scene, part)| scene.allows(part, held))
+    }
+
+    /// An `InvisibleInteractableToy` tells what a player does with it.
+    pub fn use_button(&mut self, toy: u32, event: &str, user: User, held: u16, now: f64) {
+        if let Some((scene, part)) = self.scene_of(toy) {
+            scene.use_button(part, event, user, held, now);
+        }
+    }
+
+    /// Remote Admin commands of blocks, and whose doing they are.
+    pub fn take_block_commands(&mut self) -> Vec<(String, Option<User>)> {
+        std::mem::take(&mut self.block_commands)
+    }
+
+    /// Whether blocks may not run a command with this name.
+    pub fn is_banned_for_blocks(&self, command: &str) -> bool {
+        let banned = &self.config.banned_commands_for_actions;
+        banned.iter().any(|name| name.eq_ignore_ascii_case(command))
+    }
+
     /// Console commands the actions asked for.
     pub fn take_commands(&mut self) -> Vec<String> {
         std::mem::take(&mut self.commands)
@@ -721,8 +831,7 @@ impl MapEditor {
                     .filter(|name| matches(pattern, name))
                     .collect();
                 if names.is_empty() {
-                    self.messages
-                        .push(format!("no map matches \"{pattern}\""));
+                    self.messages.push(format!("no map matches \"{pattern}\""));
                 }
                 for name in names {
                     let message = self.load(&name).unwrap_or_else(|e| e);
@@ -741,9 +850,7 @@ impl MapEditor {
                 let ms = argument.parse::<u32>().unwrap_or(0);
                 self.resume_at = now + f64::from(ms) / 1000.0;
             }
-            _ => self
-                .messages
-                .push(format!("unknown action \"{step}\"")),
+            _ => self.messages.push(format!("unknown action \"{step}\"")),
         }
     }
 }

@@ -1,14 +1,17 @@
 //! ProjectMER schematics: `<name>.json`, a block hierarchy exported from Unity.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::files::actions::{self, Event};
+use crate::files::animator::Controller;
 use crate::files::locker;
 use crate::files::values::{self, BAD_COLOR};
-use crate::math::Vec3;
 use crate::math::transform::Transform;
+use crate::math::{Vec3, euler};
 use crate::object::placed::PlacedKind;
 use crate::object::{self, Content, DoorSpec, GeneratorSpec, Placement, TeslaSpec};
 
@@ -54,10 +57,68 @@ struct Block {
 pub struct Schematic {
     root_object_id: i64,
     blocks: Vec<Block>,
+    /// Of its `-Animators.json`, by `AnimatorName`.
+    #[serde(skip)]
+    pub animators: HashMap<String, Arc<Controller>>,
 }
 
+/// A block of a schematic and where it goes.
+pub struct Visit<'a> {
+    pub id: i64,
+    pub parent: i64,
+    pub name: &'a str,
+    pub block_type: i32,
+    /// The local pose.
+    pub position: Vec3,
+    pub rotation: [f32; 4],
+    pub scale: Vec3,
+    /// What it spawns, in world space.
+    pub placement: Option<Placement>,
+    pub animator: Option<&'a Arc<Controller>>,
+    block: &'a Block,
+}
+
+/// Who may use an `Interactable` with actions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Access {
+    /// `DoorPermissionFlags`.
+    pub permissions: u16,
+    pub require_all: bool,
+}
+
+impl Visit<'_> {
+    pub fn events(&self) -> Vec<Event> {
+        let events = self.block.properties.as_ref();
+        let events = events.and_then(|p| p.get(ACTION_EVENTS));
+        events.map(actions::events).unwrap_or_default()
+    }
+
+    pub fn access(&self) -> Access {
+        let p = Properties(self.block.properties.as_ref());
+        let permissions = p.text("Permissions");
+        Access {
+            permissions: permissions
+                .and_then(|text| values::door_permissions(&text))
+                .unwrap_or(0),
+            require_all: p.boolean("RequireAll").unwrap_or(false),
+        }
+    }
+
+    /// The `PrimitiveType` and `TriggerTargetType` of a trigger.
+    pub fn trigger(&self) -> Option<(i32, i32)> {
+        let p = Properties(self.block.properties.as_ref());
+        (self.block_type == block::TRIGGER).then(|| {
+            let shape = p.choice("PrimitiveType", values::PRIMITIVE_TYPES);
+            let target = p.choice("TargetType", values::TRIGGER_TARGETS);
+            (shape.unwrap_or(3), target.unwrap_or(1))
+        })
+    }
+}
+
+const ACTION_EVENTS: &str = "ActionEvents";
+
 /// `BlockType`.
-mod block {
+pub(crate) mod block {
     pub const EMPTY: i32 = 0;
     pub const PRIMITIVE: i32 = 1;
     pub const LIGHT: i32 = 2;
@@ -73,6 +134,7 @@ mod block {
     pub const SHOOTING_TARGET: i32 = 32;
     pub const CAPYBARA: i32 = 34;
     pub const PLAYER_BLOCKER: i32 = 35;
+    pub const TRIGGER: i32 = 39;
     pub const GENERATOR: i32 = 42;
     pub const TESLA_GATE: i32 = 44;
 
@@ -85,7 +147,6 @@ mod block {
             36 => "CullingParent",
             37 => "MirrorPrefab",
             38 => "Clutter",
-            39 => "Trigger",
             40 => "AudioPlayer",
             41 => "CullingZone",
             43 => "CameraTransfer",
@@ -140,12 +201,28 @@ impl Schematic {
             .map_err(|e| e.to_string())
     }
 
-    /// Hands `out` the named blocks in world space under `root`. Blocks this server cannot make are counted in
+    /// Whether its blocks can move or do something after they spawned.
+    pub fn is_lively(&self, actions: bool) -> bool {
+        self.blocks.iter().any(|block| {
+            let properties = block.properties.as_ref();
+            self.animator(block).is_some()
+                || actions && properties.is_some_and(|p| p.contains_key(ACTION_EVENTS))
+        })
+    }
+
+    fn animator(&self, block: &Block) -> Option<&Arc<Controller>> {
+        // ProjectMER animates no lights by themselves.
+        let name = block.animator_name.as_ref();
+        name.filter(|_| block.block_type != block::LIGHT)
+            .and_then(|name| self.animators.get(name))
+    }
+
+    /// Hands `out` the blocks under `root`, parents before their children. Blocks this server cannot make are counted in
     /// `skipped`; their children still appear where they belong.
     pub fn place(
         &self,
         root: Transform,
-        mut out: impl FnMut(&str, Placement),
+        mut out: impl FnMut(Visit),
         skipped: &mut BTreeMap<&'static str, usize>,
     ) {
         let mut children: HashMap<i64, Vec<&Block>> = HashMap::new();
@@ -161,25 +238,30 @@ impl Schematic {
                     continue;
                 }
                 let mut scale = Vec3::from(block.scale);
-                if matches!(block.block_type, block::EMPTY | block::CAMERA) && scale == [0.0; 3] {
+                if matches!(
+                    block.block_type,
+                    block::EMPTY | block::CAMERA | block::TRIGGER
+                ) && scale == [0.0; 3]
+                {
                     scale = [1.0; 3];
                 }
                 let transform = parent.child(block.position.into(), block.rotation.into(), scale);
-                if block
+                let animator = self.animator(block);
+                let named = block
                     .animator_name
                     .as_deref()
-                    .is_some_and(|n| !n.is_empty())
-                {
+                    .is_some_and(|n| !n.is_empty());
+                if named && animator.is_none() {
                     *skipped.entry("animation").or_default() += 1;
                 }
-                match block.content() {
+                let placement = match block.content() {
                     Some(Some(content)) => {
                         let properties = Properties(block.properties.as_ref());
                         let is_static = properties.boolean("Static").unwrap_or(false);
                         let smoothing = properties
                             .number("MovementSmoothing")
                             .map_or(object::SMOOTHING, |v| v.clamp(0.0, 255.0) as u8);
-                        let placement = Placement {
+                        Some(Placement {
                             content,
                             position: transform.position,
                             rotation: transform.rotation,
@@ -191,12 +273,27 @@ impl Schematic {
                             },
                             smoothing: if is_static { 0 } else { smoothing },
                             is_static,
-                        };
-                        out(&block.name, placement);
+                        })
                     }
-                    Some(None) => {}
-                    None => *skipped.entry(block::name(block.block_type)).or_default() += 1,
-                }
+                    Some(None) => None,
+                    None => {
+                        *skipped.entry(block::name(block.block_type)).or_default() += 1;
+                        None
+                    }
+                };
+                let [x, y, z] = block.rotation.into();
+                out(Visit {
+                    id: block.object_id,
+                    parent: id,
+                    name: &block.name,
+                    block_type: block.block_type,
+                    position: block.position.into(),
+                    rotation: euler(x, y, z),
+                    scale,
+                    placement,
+                    animator,
+                    block,
+                });
                 // A nested schematic's blocks are not spawned twice.
                 if block.block_type != block::SCHEMATIC {
                     open.push((block.object_id, transform));
@@ -212,7 +309,7 @@ impl Block {
     fn content(&self) -> Option<Option<Content>> {
         let p = Properties(self.properties.as_ref());
         let kind = match self.block_type {
-            block::EMPTY => return Some(None),
+            block::EMPTY | block::TRIGGER => return Some(None),
             block::PRIMITIVE => {
                 let flags = p
                     .text("PrimitiveFlags")
@@ -383,7 +480,7 @@ mod tests {
         let schematic = Schematic::parse(JSON).unwrap();
         let root = Transform::new([10.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
         let (mut out, mut skipped) = (Vec::new(), BTreeMap::new());
-        schematic.place(root, |_, p| out.push(p), &mut skipped);
+        schematic.place(root, |v| out.extend(v.placement), &mut skipped);
         assert_eq!(skipped, BTreeMap::from([("MirrorPrefab", 1)]));
         assert_eq!(out.len(), 10);
         for content in [

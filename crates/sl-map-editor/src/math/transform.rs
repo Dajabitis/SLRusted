@@ -46,7 +46,11 @@ impl Transform {
     /// A child with a local position, Euler angles in degrees and scale.
     pub fn child(&self, position: Vec3, euler_angles: Vec3, scale: Vec3) -> Self {
         let [x, y, z] = euler_angles;
-        let local = euler(x, y, z);
+        self.turned_child(position, euler(x, y, z), scale)
+    }
+
+    /// A child with a local position, unit quaternion and scale.
+    pub fn turned_child(&self, position: Vec3, local: [f32; 4], scale: Vec3) -> Self {
         // Under a mirrored parent Unity mirrors the child's rotation too. A rotation axis is a
         // pseudovector, so each component flips with the other two axes' signs.
         let [sx, sy, sz] = self.lossy_scale().map(|s| if s < 0.0 { -1.0 } else { 1.0 });

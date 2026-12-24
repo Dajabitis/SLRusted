@@ -4,8 +4,10 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use super::LoadedMap;
+use super::scene::{DoorChange, Scene};
 use crate::Content;
 use crate::files::map::Body;
+use crate::files::schematic::Schematic;
 use crate::math::Vec3;
 use crate::math::transform::Transform;
 use crate::object::Placement;
@@ -45,7 +47,9 @@ pub enum Part {
 pub struct Group {
     parts: Vec<Placement>,
     toys: Vec<(usize, u32)>,
-    pickups: Vec<u32>,
+    pickups: Vec<(usize, u32)>,
+    /// Placements that were removed by themselves.
+    gone: Vec<usize>,
     /// Placements still queued.
     waiting: usize,
 }
@@ -63,6 +67,18 @@ impl Group {
         let toy = self.toys.iter_mut().find(|(_, id)| *id == old);
         toy.map(|(_, id)| *id = new).is_some()
     }
+
+    fn toy(&self, part: usize) -> Option<u32> {
+        // They are spawned in order.
+        let found = self.toys.binary_search_by_key(&part, |(part, _)| *part);
+        found.ok().map(|at| self.toys[at].1)
+    }
+
+    /// The placement a toy was made for.
+    pub fn part_of(&self, toy: u32) -> Option<usize> {
+        let found = self.toys.iter().find(|(_, id)| *id == toy);
+        found.map(|(part, _)| *part)
+    }
 }
 
 /// A map object in the world.
@@ -77,6 +93,17 @@ pub struct Live {
     pub marked: bool,
     pub body: Group,
     pub marks: Group,
+    /// The schematic it shows, one scene per room if something happens in it.
+    pub schematic: Option<Arc<Schematic>>,
+    pub scenes: Vec<Scene>,
+}
+
+/// Something about a spawned object that is not where it is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    /// What the toy looks and works like, with its `MovementSmoothing`.
+    Toy(PlacedKind, u8),
+    Door(DoorChange),
 }
 
 #[derive(Debug)]
@@ -95,6 +122,7 @@ pub struct Work {
     pub remove_pickups: Vec<u32>,
     /// Everything but pickups.
     pub moves: Vec<(u32, Pose)>,
+    pub changes: Vec<(u32, Change)>,
     pub(crate) jobs: Vec<(Job, Placement)>,
 }
 
@@ -112,6 +140,7 @@ pub struct Spawner {
     /// Only a toy's latest pose is sent; `move_order` keeps the queue fair.
     moves: HashMap<u32, Pose>,
     move_order: VecDeque<u32>,
+    changes: Vec<(u32, Change)>,
 }
 
 fn pose(p: &Placement) -> Pose {
@@ -182,7 +211,61 @@ impl Spawner {
         let group = std::mem::take(group);
         self.remove_toys
             .extend(group.toys.into_iter().map(|(_, toy)| toy));
-        self.remove_pickups.extend(group.pickups);
+        self.remove_pickups
+            .extend(group.pickups.into_iter().map(|(_, pickup)| pickup));
+    }
+
+    /// Changes one placement. Only toys move: everything else would have to be spawned again.
+    pub fn update(&mut self, group: &mut Group, part: usize, mut to: Placement) {
+        let toy = group.toy(part);
+        let Some(from) = group.parts.get_mut(part) else {
+            return;
+        };
+        let Content::Toy(kind) = &to.content else {
+            return;
+        };
+        if let Some(toy) = toy {
+            if (&from.content, from.smoothing) != (&to.content, to.smoothing) {
+                self.changes
+                    .push((toy, Change::Toy(kind.clone(), to.smoothing)));
+            }
+            if to.is_static {
+                (to.position, to.rotation, to.scale) = (from.position, from.rotation, from.scale);
+            } else if pose(from) != pose(&to) && self.moves.insert(toy, pose(&to)).is_none() {
+                self.move_order.push_back(toy);
+            }
+        }
+        *from = to;
+    }
+
+    pub fn change_door(&mut self, group: &mut Group, part: usize, change: DoorChange) {
+        if let Some(door) = group.toy(part) {
+            self.changes.push((door, Change::Door(change)));
+        }
+        if let Some(Placement {
+            content: Content::Door(door),
+            ..
+        }) = group.parts.get_mut(part)
+        {
+            match change {
+                DoorChange::Open(open) => door.open = open,
+                DoorChange::Locked(locked) => door.locked = locked,
+                DoorChange::Permissions(permissions) => door.permissions = permissions,
+                DoorChange::RequireAll(all) => door.require_all = all,
+            }
+        }
+    }
+
+    /// Removes one placement for good.
+    pub fn remove(&mut self, group: &mut Group, part: usize) {
+        if let Some(toy) = group.toy(part) {
+            self.remove_toys.push_back(toy);
+        }
+        let pickup = group.pickups.iter().find(|(p, _)| *p == part);
+        self.remove_pickups.extend(pickup.map(|(_, id)| *id));
+        group.toys.retain(|(p, _)| *p != part);
+        group.pickups.retain(|(p, _)| *p != part);
+        group.gone.push(part);
     }
 
     pub fn retire(&mut self, map: &str, mut live: Live) {
@@ -200,6 +283,8 @@ impl Spawner {
             .chain(&mut self.remove_toys)
             .filter(|id| **id == old)
             .for_each(|id| *id = new);
+        let changes = self.changes.iter_mut().filter(|(id, _)| *id == old);
+        changes.for_each(|(id, _)| *id = new);
     }
 
     pub fn is_idle(&self) -> bool {
@@ -207,6 +292,7 @@ impl Spawner {
             && self.remove_toys.is_empty()
             && self.remove_pickups.is_empty()
             && self.move_order.is_empty()
+            && self.changes.is_empty()
     }
 
     pub fn nothing_queued(&self) -> bool {
@@ -214,7 +300,10 @@ impl Spawner {
     }
 
     pub(super) fn take(&mut self, maps: &BTreeMap<String, LoadedMap>) -> Work {
-        let mut work = Work::default();
+        let mut work = Work {
+            changes: std::mem::take(&mut self.changes),
+            ..Work::default()
+        };
         let count = |len: usize, budget: usize| len.min(budget);
         let n = count(self.remove_toys.len(), REMOVE_BUDGET);
         work.remove_toys = self.remove_toys.drain(..n).collect();
@@ -251,7 +340,7 @@ impl Spawner {
                 Part::Body => &mut live.body,
                 Part::Marks => &mut live.marks,
             });
-        let Some(group) = group else {
+        let Some(group) = group.filter(|group| !group.gone.contains(&job.index)) else {
             match result {
                 Spawned::Toy(id) => self.remove_toys.push_back(id),
                 Spawned::Pickup(id) => self.remove_pickups.push_back(id),
@@ -262,7 +351,7 @@ impl Spawner {
         group.waiting = group.waiting.saturating_sub(1);
         match result {
             Spawned::Toy(id) => group.toys.push((job.index, id)),
-            Spawned::Pickup(id) => group.pickups.push(id),
+            Spawned::Pickup(id) => group.pickups.push((job.index, id)),
             Spawned::Nothing | Spawned::Failed(_) => {}
         }
     }

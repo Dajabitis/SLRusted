@@ -844,6 +844,46 @@ pub fn process_game_console_query(ctx: &mut Ctx, conn: ConnectionId, query: &str
     ctx.game_console(conn, &response, if success { "green" } else { "magenta" });
 }
 
+/// `ActionEventHostObject.ExecuteCommandAction`: Remote Admin commands of the map editor's
+/// schematics, run as the server. Returns why some did not run.
+pub fn run_block_commands(ctx: &mut Ctx) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (text, user) in ctx.session.map_editor().take_block_commands() {
+        let text = text.trim_start_matches('/');
+        let typed = text.split_whitespace().next().unwrap_or_default();
+        let Some(command) = ctx.handlers.remote_admin.get(typed) else {
+            problems.push(format!(
+                "a schematic wants to run {typed}, which is not a command"
+            ));
+            continue;
+        };
+        if [command.name, typed]
+            .iter()
+            .any(|name| ctx.session.map_editor().is_banned_for_blocks(name))
+        {
+            problems.push(format!(
+                "a schematic may not run {}: banned_commands_for_actions in config.yml",
+                command.name
+            ));
+            continue;
+        }
+        let player = user.and_then(|user| ctx.players.get(user));
+        let words = text.split_whitespace().map(|word| match player {
+            Some(player)
+                if ["[p_id]", "{p_id}"]
+                    .iter()
+                    .any(|p| word.eq_ignore_ascii_case(p)) =>
+            {
+                player.player_id.to_string()
+            }
+            _ => word.to_owned(),
+        });
+        let line = format!("/{}", words.collect::<Vec<_>>().join(" "));
+        console_command(ctx, &line);
+    }
+    problems
+}
+
 /// `ServerConsole.EnterCommand` → `GameCore.Console.TypeCommand` for the server console:
 /// `/command` runs a Remote Admin command, `@message` writes to the admin chat, anything else
 /// is a server console command.

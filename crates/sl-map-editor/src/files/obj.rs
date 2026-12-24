@@ -617,7 +617,7 @@ mod tests {
         let mut skipped = BTreeMap::new();
         Schematic::parse(&imported.json).unwrap().place(
             Transform::new([0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]),
-            |_, p| out.push(p),
+            |visit| out.extend(visit.placement),
             &mut skipped,
         );
         assert!(skipped.is_empty());

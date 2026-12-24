@@ -742,12 +742,12 @@ fn a_config_gets_the_options_it_lacks_and_keeps_its_own() {
     let folder = Folder::new();
     folder.write(
         "config.yml",
-        "# mine\nauto_select: false\non_round_started:\n- wait:1\naction_enabled: false",
+        "# mine\nauto_select: false\non_round_started:\n- wait:1\nuse_client_side_static_toys: true",
     );
     let editor = open(&folder);
     assert!(!editor.config.auto_select);
     assert_eq!(editor.config.on_round_started, ["wait:1"]);
-    assert!(editor.messages.iter().any(|m| m.contains("action_enabled")));
+    assert!(editor.messages.iter().any(|m| m.contains("use_client_side")));
     let path = folder.0.join("config.yml");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.starts_with("# mine\nauto_select: false\n"));

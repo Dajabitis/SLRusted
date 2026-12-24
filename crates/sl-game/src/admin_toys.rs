@@ -402,6 +402,7 @@ struct ToySearch {
 
 /// A line an `InvisibleInteractableToy` sends to its spawner's game console.
 pub struct ToyEvent {
+    pub toy: u32,
     /// `AdminToyBase.SpawnerFootprint.Hub`.
     pub admin: ConnectionId,
     /// The player that triggered the event.
@@ -1748,6 +1749,7 @@ impl AdminToys {
         if let Some(searchable) = searchable {
             if searchable.duration <= 0.0 {
                 self.events.push(ToyEvent {
+                    toy: net_id,
                     admin,
                     actor: conn,
                     suffix: "OnInteraction",
@@ -2228,13 +2230,14 @@ impl AdminToys {
     }
 
     /// `SearchSessionPipe.ReceiveRequest` for an `InvisibleInteractableToy`; returns whether a
-    /// search started.
+    /// search started. Without `allowed` only the toy's owner hears of it.
     #[allow(clippy::too_many_arguments)]
     pub fn start_search(
         &mut self,
         conn: ConnectionId,
         request_id: u8,
         target: u32,
+        allowed: bool,
         roles: &HashMap<ConnectionId, PlayerRole>,
         world: &World,
         server: &mut MirrorServer,
@@ -2263,15 +2266,28 @@ impl AdminToys {
             return false;
         };
         let (admin, position) = (toy.admin, self.resolve_pose(toy, world).0);
+        let in_range = roles
+            .get(&conn)
+            .is_some_and(|r| sqr_distance(r.position, position) <= SEARCH_DISTANCE_SQR);
+        if !allowed {
+            if in_range {
+                self.events.push(ToyEvent {
+                    toy: target,
+                    admin,
+                    actor: conn,
+                    suffix: "OnAccessDenied",
+                });
+            }
+            SearchMessage::invalidate(server, conn, request_id, now);
+            return false;
+        }
         self.events.push(ToyEvent {
+            toy: target,
             admin,
             actor: conn,
             suffix: "OnSearching",
         });
-        if roles
-            .get(&conn)
-            .is_none_or(|r| sqr_distance(r.position, position) > SEARCH_DISTANCE_SQR)
-        {
+        if !in_range {
             // `ValidateStart` failed: `SearchSessionPipe.Invalidate` aborts the request it still
             // holds and tells the client.
             SearchMessage::invalidate(server, conn, request_id, now);
@@ -2327,6 +2343,7 @@ impl AdminToys {
     fn abort_event(&mut self, target: u32, actor: ConnectionId) {
         if let Some(toy) = self.toys.get(&target) {
             self.events.push(ToyEvent {
+                toy: target,
                 admin: toy.admin,
                 actor,
                 suffix: "OnSearchAborted",
@@ -2363,6 +2380,7 @@ impl AdminToys {
             self.searches.remove(&conn);
             let admin = toy.admin;
             self.events.push(ToyEvent {
+                toy: search.target,
                 admin,
                 actor: conn,
                 suffix: "OnSearched",

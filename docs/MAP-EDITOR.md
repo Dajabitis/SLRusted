@@ -121,6 +121,29 @@ Changing the type brings back the defaults. Moving a locker or changing it close
 contents again. `is_interactable: false` makes a workstation a decoration. Lockers need
 `mapgen.json`, `locker_anim.json` and `colliders.json`.
 
+## Buttons, triggers and animations
+
+Schematics exported with SL-CustomObjects keep what their blocks do. An `Interactable` runs its actions
+on `OnInteracted` (or `OnSearching`, `OnSearched` and `OnSearchAborted` when it takes time) and on
+`OnAccessDenied` when the player lacks its permissions. A `Trigger` runs them on `OnTriggerEnter`,
+`OnTriggerStay` and `OnTriggerExit`. The actions:
+
+| Action | Effect |
+|---|---|
+| Command | Runs a Remote Admin command as the server; `[p_id]` is the player who caused it |
+| Animation | Plays a state, sets a parameter, pauses or resumes an animator |
+| SetComponentProperty | Changes a primitive, light, text, interactable, trigger or door |
+| Destroy | Removes a block with everything below it |
+
+`action_enabled: false` in `config.yml` turns actions off. `banned_commands_for_actions` lists commands
+that never run, by any of their names. A schematic can run every other Remote Admin command, so load
+only files you trust. The console names an action that cannot run, once.
+
+Animations come from `<schematic>-Animators.json`, which SL-CustomObjects writes on Unity 6; AssetBundles
+of older versions cannot be read. Only toys move: doors, generators, tesla gates, lockers, workstations
+and pickups stay where they were made. What an animation turns off becomes invisible. Moving a
+schematic does not start its animations over.
+
 ## Importing models
 
 Export a mesh from Blender as Wavefront `.obj` (Y up), put the `.obj` and its `.mtl` in the
@@ -154,8 +177,8 @@ Using the gun and its keys requires `FacilityManagement`, whoever picked it up.
 
 ## Differences from ProjectMER
 
-- **Not supported yet**: camera transfers, mirror and game prefabs, culling, triggers,
-  clutter, audio, animations, light flicker and block actions. `mp load` lists what it left out, and `mp save` keeps those
+- **Not supported yet**: camera transfers, mirror and game prefabs, culling,
+  clutter, audio, light flicker, damageable blocks and triggers that react to other triggers. `mp load` lists what it left out, and `mp save` keeps those
   sections of the file.
 - Doors in schematics use every door type and the keycard variants, like doors in maps. ProjectMER
   makes plain ones and turns the newer types into `Ez`. A moved door keeps its state.

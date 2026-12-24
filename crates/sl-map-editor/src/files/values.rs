@@ -32,6 +32,9 @@ pub const LIGHT_SHAPES: &[(&str, i32)] = &[("Cone", 0), ("Pyramid", 1), ("Box", 
 /// ProjectMER's `TargetType`.
 pub const TARGET_TYPES: &[(&str, i32)] = &[("Sport", 0), ("ClassD", 1), ("Binary", 2)];
 
+/// `TriggerTargetType`.
+pub const TRIGGER_TARGETS: &[(&str, i32)] = &[("None", 0), ("Player", 1), ("Trigger", 2)];
+
 /// ProjectMER's `CameraType`.
 pub const CAMERA_TYPES: &[(&str, i32)] =
     &[("Lcz", 0), ("Hcz", 1), ("Ez", 2), ("EzArm", 3), ("Sz", 4)];
