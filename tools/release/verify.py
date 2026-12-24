@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 
 # Running Python with -I removes the script directory from imports.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from package import PLATFORMS, RELEASE_DOCS, check_no_forbidden, sha256, write_json
+from package import PLATFORMS, RELEASE_DOCS, check_no_forbidden, sha256, write_json, verify_embedded_runtime
 
 
 def describe(path: Path) -> dict:
@@ -78,11 +78,15 @@ def verify(archive: Path, manifest_file: Path, destination: Path) -> tuple[dict,
         "THIRD-PARTY-NOTICES", "release-manifest.json", "slrusted.example.toml",
         *RELEASE_DOCS,
     }
+    if manifest.get("slforge", {}).get("included"):
+        expected.add("slforge")
     if {path.name for path in stage.iterdir()} != expected:
         raise SystemExit("unexpected release file list")
     inner = json.loads((stage / "release-manifest.json").read_text(encoding="utf-8"))
     if inner != {key: value for key, value in manifest.items() if key != "archive"}:
         raise SystemExit("inner and outer manifests differ")
+    if inner.get("slforge", {}).get("included"):
+        verify_embedded_runtime(stage, inner, os_name)
     if describe(stage / binary) != inner["binary"]:
         raise SystemExit("binary digest differs from the release manifest")
     if os_name == "linux" and b"\r" in (stage / "start-server.sh").read_bytes():

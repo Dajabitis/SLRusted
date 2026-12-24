@@ -281,6 +281,93 @@ def load_slforge_payload(payload: Path, head: str, pkg_version: str,
     return metadata, payload / "host", nethost_path
 
 
+def runtime_files(slforge: Path, os_name: str) -> list[dict]:
+    """Describe the installed host and native library, not the SDK export."""
+    host = slforge / "host"
+    nethost = slforge / NETHOST[os_name]
+    for name in SLFORGE_REQUIRED_HOST_FILES:
+        if not (host / name).is_file():
+            raise SystemExit(f"SLForge host payload is incomplete: missing {name}")
+    if not nethost.is_file():
+        raise SystemExit("embedded SLForge nethost library is missing")
+    paths = sorted([path for path in host.rglob("*") if path.is_file()] + [nethost])
+    return [{"path": path.relative_to(slforge).as_posix(),
+             "size": path.stat().st_size, "sha256": sha256(path)} for path in paths]
+
+
+def require_runtime_rows(slforge: Path, metadata: dict, os_name: str) -> None:
+    files = metadata.get("files")
+    if not isinstance(files, list) or not all(isinstance(row, dict) for row in files):
+        raise SystemExit("SLForge runtime manifest does not contain file rows")
+    actual = runtime_files(slforge, os_name)
+    listed = {row.get("path"): row for row in files}
+    if len(listed) != len(files) or listed != {row["path"]: row for row in actual}:
+        raise SystemExit("SLForge runtime manifest files or digests differ from the installed payload")
+
+
+def project_runtime_manifest(metadata: dict, slforge: Path, os_name: str,
+                             source_manifest_sha256: str) -> dict:
+    """Project a build staging manifest onto the actual server-kit layout.
+
+    SDK exports remain in the SDK kit, and the server installs nethost at
+    the slforge root. Keep the original digests rather than re-authoring them.
+    """
+    rid = RIDS[os_name]
+    nethost_path = metadata["nethost"][rid]
+    files = metadata.get("files")
+    if not isinstance(files, list):
+        raise SystemExit("SLForge build manifest does not contain file rows")
+    projected = []
+    for row in files:
+        path = row["path"]
+        if path.startswith("sdk/"):
+            continue
+        if path == nethost_path:
+            path = NETHOST[os_name]
+        projected.append({**row, "path": path})
+    result = {**metadata, "schema": "slforge-server-runtime-manifest-1",
+              "source_build_manifest_sha256": source_manifest_sha256,
+              "nethost": {rid: NETHOST[os_name]}, "files": projected}
+    require_runtime_rows(slforge, result, os_name)
+    return result
+
+
+def verify_embedded_runtime(stage: Path, manifest: dict, os_name: str) -> None:
+    """Verify the embedded runtime's own provenance and complete file inventory."""
+    runtime = manifest.get("slforge", {})
+    slforge = stage / "slforge"
+    rid, nethost = RIDS[os_name], NETHOST[os_name]
+    if not runtime.get("included"):
+        raise SystemExit("server kit does not embed the SLForge runtime")
+    if runtime.get("git_commit") != manifest.get("git_commit") or runtime.get("product_version") != manifest.get("product_version"):
+        raise SystemExit("embedded SLForge runtime revision/version differs from the server")
+    if not isinstance(runtime.get("abi"), dict):
+        raise SystemExit("server kit does not record the SLForge ABI contract")
+    expected = {"host", "payload-manifest.json", "plugins", nethost}
+    if not slforge.is_dir() or {entry.name for entry in slforge.iterdir()} != expected:
+        raise SystemExit("unexpected slforge payload layout")
+    payload_manifest = slforge / "payload-manifest.json"
+    if (runtime.get("payload_manifest") != "slforge/payload-manifest.json" or
+            sha256(payload_manifest) != runtime.get("payload_manifest_sha256")):
+        raise SystemExit("embedded SLForge payload manifest digest differs")
+    payload = json.loads(payload_manifest.read_text(encoding="utf-8-sig"))
+    if payload.get("schema") != "slforge-server-runtime-manifest-1":
+        raise SystemExit("unsupported embedded SLForge runtime manifest schema")
+    for key in ("git_commit", "product_version", "abi", "runtime"):
+        if payload.get(key) != runtime.get(key):
+            raise SystemExit(f"embedded SLForge {key} differs from the server manifest")
+    if (payload.get("target") != rid or payload.get("nethost") != {rid: nethost} or
+            payload.get("host_entry") != "host/SLForge.Host.Game.dll" or
+            runtime.get("nethost") != f"slforge/{nethost}" or
+            runtime.get("host_entry") != "slforge/host/SLForge.Host.Game.dll"):
+        raise SystemExit("embedded SLForge runtime target or entry points differ")
+    require_runtime_rows(slforge, payload, os_name)
+    if runtime.get("host_file_count") != len(payload["files"]) - 1:
+        raise SystemExit("embedded SLForge host file count differs")
+    plugins = slforge / "plugins"
+    if not plugins.is_dir() or {path.name for path in plugins.iterdir()} != {"README.md"} or not (plugins / "README.md").is_file():
+        raise SystemExit("SLForge plugin directory must contain only the installation marker")
+
 def write_json(path: Path, value: dict) -> None:
     with path.open("x", encoding="utf-8", newline="\n") as f:
         json.dump(value, f, indent=2, sort_keys=True)
@@ -419,8 +506,10 @@ def main() -> None:
             slforge = stage / "slforge"
             host_files = copy_tree(host_payload, slforge / "host")
             copy_file(nethost_path, slforge / nethost_name)
-            copy_file(args.slforge_payload.resolve() / "manifest.json",
-                      slforge / "payload-manifest.json")
+            source_manifest = args.slforge_payload.resolve() / "manifest.json"
+            runtime_manifest = project_runtime_manifest(
+                payload_metadata, slforge, os_name, sha256(source_manifest))
+            write_json(slforge / "payload-manifest.json", runtime_manifest)
             (slforge / "plugins").mkdir(parents=True, exist_ok=True)
             (slforge / "plugins" / "README.md").write_text(
                 "# SLForge plugins\n\n"

@@ -16,12 +16,17 @@ import argparse
 import hashlib
 import json
 import tarfile
+import sys
 import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "dist"
+
+# Share the server runtime manifest checks with the single-kit verifier.
+sys.path.insert(0, str(ROOT / "tools" / "release"))
+from package import verify_embedded_runtime
 
 DENIED_PARTS = {"data", "appdata", "benchmarks", "bench", "lab", "experiments",
                 "fixtures", "obj", "bin"}
@@ -169,33 +174,7 @@ def verify_server(archive: Path, sidecar: dict, version: str, commit: str,
     binary_hash = sha256(stage / binary)
     if inner["binary"]["sha256"] != binary_hash:
         fail("server binary digest differs from the manifest")
-    slforge = inner.get("slforge", {})
-    if not slforge.get("included"):
-        fail("server kit does not embed the SLForge runtime")
-    if slforge.get("git_commit") != commit or slforge.get("product_version") != version:
-        fail("embedded SLForge runtime revision/version differs from the server")
-    if not isinstance(slforge.get("abi"), dict):
-        fail("server kit does not record the SLForge ABI contract")
-    payload_manifest = stage / "slforge" / "payload-manifest.json"
-    if sha256(payload_manifest) != slforge.get("payload_manifest_sha256"):
-        fail("embedded SLForge payload manifest digest differs")
-    payload = load_json(payload_manifest)
-    if payload.get("git_commit") != commit or payload.get("product_version") != version:
-        fail("embedded SLForge payload revision/version differs from the manifest")
-    if payload.get("abi") != slforge.get("abi"):
-        fail("embedded SLForge ABI differs from the server manifest")
-    slforge_dir = stage / "slforge"
-    expected_payload = {"host", "payload-manifest.json", "plugins", "nethost.dll" if os_name == "windows" else "libnethost.so"}
-    if {entry.name for entry in slforge_dir.iterdir()} != expected_payload:
-        fail("unexpected slforge payload layout")
-    if not (slforge_dir / "host" / "SLForge.Host.Game.dll").is_file():
-        fail("SLForge host assembly is missing from the server kit")
-    if not (slforge_dir / "host" / "SLForge.Host.Game.runtimeconfig.json").is_file():
-        fail("SLForge host runtimeconfig is missing from the server kit")
-    if not (slforge_dir / "host" / "SLForge.SDK.dll").is_file():
-        fail("SLForge SDK assembly is missing from the server kit host payload")
-    if not (slforge_dir / "plugins" / "README.md").is_file():
-        fail("SLForge plugin directory marker is missing")
+    verify_embedded_runtime(stage, inner, os_name)
 
     example = (stage / "slrusted.example.toml").read_text(encoding="utf-8")
     for needle in ("enabled = true", 'host = "slforge/host/SLForge.Host.Game.dll"',

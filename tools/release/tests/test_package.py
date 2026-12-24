@@ -22,7 +22,7 @@ package = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(package)
 
 sys.path.insert(0, str(SCRIPT.parent))
-from verify import RELEASE_DOCS as VERIFIED_DOCS, unpack
+from verify import RELEASE_DOCS as VERIFIED_DOCS, unpack, verify
 
 
 class PackageTests(unittest.TestCase):
@@ -225,6 +225,124 @@ class PackageTests(unittest.TestCase):
                 package.load_slforge_payload(
                     payload, "head", "1.0.0", "x86_64-pc-windows-msvc", "windows")
 
+
+    def make_runtime_kit(self, root, os_name):
+        rid = package.RIDS[os_name]
+        nethost = package.NETHOST[os_name]
+        stage = root / "stage"
+        slforge = stage / "slforge"
+        host = slforge / "host"
+        host.mkdir(parents=True)
+        for name in package.SLFORGE_REQUIRED_HOST_FILES:
+            (host / name).write_bytes(b"synthetic host " + name.encode())
+        (slforge / nethost).write_bytes(b"synthetic nethost")
+        rows = package.runtime_files(slforge, os_name)
+        for row in rows:
+            if row["path"] == nethost:
+                row["path"] = f"nethost/{nethost}"
+        rows += [{"path": f"sdk/{name}", "size": 1, "sha256": "0" * 64}
+                 for name in ("SLForge.SDK.dll", "SLForge.SDK.xml", "SLForge.Counter.dll",
+                              "analyzers/SLForge.Analyzers.dll")]
+        metadata = {"schema": "slforge-runtime-manifest-1", "product_version": "1.0.0",
+                    "git_commit": "head", "target": rid, "abi": {"contract_generation": 2},
+                    "host_entry": "host/SLForge.Host.Game.dll", "nethost": {rid: f"nethost/{nethost}"},
+                    "runtime": {"self_contained": True}, "files": rows}
+        return stage, metadata
+
+    def write_embedded_runtime(self, stage, metadata, os_name):
+        slforge = stage / "slforge"
+        payload = package.project_runtime_manifest(metadata, slforge, os_name, "a" * 64)
+        package.write_json(slforge / "payload-manifest.json", payload)
+        (slforge / "plugins").mkdir()
+        (slforge / "plugins" / "README.md").write_text("synthetic marker")
+        runtime = {"included": True, "git_commit": "head", "product_version": "1.0.0",
+                   "host_entry": "slforge/host/SLForge.Host.Game.dll",
+                   "nethost": f"slforge/{package.NETHOST[os_name]}", "abi": metadata["abi"],
+                   "payload_manifest": "slforge/payload-manifest.json",
+                   "payload_manifest_sha256": package.sha256(slforge / "payload-manifest.json"),
+                   "host_file_count": len(package.SLFORGE_REQUIRED_HOST_FILES),
+                   "runtime": metadata["runtime"]}
+        return {"git_commit": "head", "product_version": "1.0.0", "slforge": runtime}
+
+    def test_project_runtime_manifest_excludes_exports_and_flattens_nethost(self):
+        for os_name in ("windows", "linux"):
+            with self.subTest(os_name=os_name), tempfile.TemporaryDirectory() as tmp:
+                stage, metadata = self.make_runtime_kit(Path(tmp), os_name)
+                manifest = self.write_embedded_runtime(stage, metadata, os_name)
+                payload = json.loads((stage / "slforge/payload-manifest.json").read_text())
+                self.assertEqual(payload["schema"], "slforge-server-runtime-manifest-1")
+                self.assertEqual(payload["nethost"], {package.RIDS[os_name]: package.NETHOST[os_name]})
+                self.assertEqual(len(payload["files"]), len(metadata["files"]) - 4)
+                self.assertEqual(payload["source_build_manifest_sha256"], "a" * 64)
+                self.assertFalse(any(row["path"].startswith("sdk/") for row in payload["files"]))
+                package.verify_embedded_runtime(stage, manifest, os_name)
+
+    def test_project_runtime_manifest_rejects_missing_duplicate_or_changed_source_row(self):
+        for fault in ("missing", "duplicate", "digest", "unexpected"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                stage, metadata = self.make_runtime_kit(Path(tmp), "windows")
+                rows = metadata["files"]
+                if fault == "missing":
+                    rows.pop(0)
+                elif fault == "duplicate":
+                    rows.append(rows[0].copy())
+                elif fault == "digest":
+                    rows[0]["sha256"] = "0" * 64
+                else:
+                    rows.append({**rows[0], "path": "elsewhere/file.dll"})
+                with self.assertRaisesRegex(SystemExit, "files or digests differ"):
+                    package.project_runtime_manifest(metadata, stage / "slforge", "windows", "a" * 64)
+
+    def test_embedded_runtime_verifier_rejects_changed_missing_or_unlisted_file(self):
+        for fault in ("changed", "missing", "unlisted", "plugin"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                stage, metadata = self.make_runtime_kit(Path(tmp), "windows")
+                manifest = self.write_embedded_runtime(stage, metadata, "windows")
+                slforge = stage / "slforge"
+                if fault == "changed":
+                    (slforge / "host/SLForge.SDK.dll").write_bytes(b"changed")
+                elif fault == "missing":
+                    (slforge / "nethost.dll").unlink()
+                elif fault == "unlisted":
+                    (slforge / "host/extra.dll").write_bytes(b"synthetic extra")
+                else:
+                    (slforge / "plugins/extra.dll").write_bytes(b"synthetic extra")
+                with self.assertRaises(SystemExit):
+                    package.verify_embedded_runtime(stage, manifest, "windows")
+
+    def test_single_and_combined_verifier_accept_runtime_only_kit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage, metadata = self.make_runtime_kit(root, "windows")
+            manifest = self.write_embedded_runtime(stage, metadata, "windows")
+            name = "SLRusted-v1.0.0-windows-x86_64"
+            renamed = stage.with_name(name)
+            stage.rename(renamed)
+            stage = renamed
+            for file in ("slrusted.exe", "CHANGELOG.md", "LICENSE-NOTICE.txt",
+                         "REQUIRED-LOCAL-FILES.txt", "start-server.cmd", "INSTALLATION.md"):
+                (stage / file).write_bytes(b"synthetic file")
+            (stage / "THIRD-PARTY-NOTICES").mkdir()
+            (stage / "THIRD-PARTY-NOTICES/INDEX.txt").write_text("synthetic notices")
+            (stage / "slrusted.example.toml").write_text(
+                'enabled = true\nhost = "slforge/host/SLForge.Host.Game.dll"\n'
+                'nethost = "slforge/nethost.dll"\nplugins = "slforge/plugins"\n')
+            manifest.update(version="1.0.0", target="x86_64-pc-windows-msvc",
+                            build_method="cargo_build_locked", binary={
+                                "name": "slrusted.exe", "size": (stage / "slrusted.exe").stat().st_size,
+                                "sha256": package.sha256(stage / "slrusted.exe")})
+            package.write_json(stage / "release-manifest.json", manifest)
+            archive = root / (name + ".zip")
+            package.write_archive(stage, archive, 1_700_000_000)
+            manifest["archive"] = {"name": archive.name, "size": archive.stat().st_size,
+                                   "sha256": package.sha256(archive)}
+            manifest_path = root / (name + ".json")
+            package.write_json(manifest_path, manifest)
+            self.assertEqual(verify(archive, manifest_path, root / "single")[0], manifest)
+            spec = importlib.util.spec_from_file_location("combined_verify", SCRIPT.parents[1] / "build/verify_release.py")
+            combined = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(combined)
+            self.assertEqual(combined.verify_server(archive, manifest, "1.0.0", "head", root / "combined")["kind"], "server")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
