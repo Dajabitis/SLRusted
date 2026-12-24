@@ -490,15 +490,27 @@ def main(argv: list[str] | None = None) -> int:
         e2e_script = ROOT / "tools" / "build" / "e2e_plugin.py"
         if not e2e_script.is_file():
             fail(f"--e2e requested but {e2e_script} does not exist")
+        server_install = args.server_install
+        if server_install is None:
+            env_install = os.environ.get("SLFORGE_E2E_SERVER_INSTALL")
+            candidates = [
+                Path(env_install) if env_install else None,
+                slforge_build / "server-install",
+                slforge_build.parent / "server-install",
+                slforge_build.parent / "server",
+            ]
+            server_install = next((item for item in candidates if item is not None and item.is_dir()), None)
+            if server_install is None:
+                fail("--e2e needs a clean server install: pass --server-install DIR or set SLFORGE_E2E_SERVER_INSTALL")
+            print(f"e2e: using clean server install {server_install}")
         command = [
             sys.executable, "-I", str(e2e_script),
             "--sdk-archive", str(args.out / f"{sdk_name}.zip"),
             "--devtools-archive", str(args.out / f"{tools_name}.zip"),
             "--rid", args.rid,
             "--out", str(args.out / "e2e"),
+            "--server-install", str(server_install.resolve()),
         ]
-        if args.server_install:
-            command += ["--server-install", str(args.server_install)]
         completed = subprocess.run(command, cwd=str(ROOT))
         if completed.returncode != 0:
             fail(f"plugin E2E failed with exit code {completed.returncode}")
