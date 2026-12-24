@@ -1549,12 +1549,14 @@ impl NetHandler for Frame<'_> {
             .process(addr, data, pending, Utc::now().timestamp(), &self.view)
         {
             Decision::Accept(p) => {
-                let who = if p.user_id.is_empty() {
-                    "(offline)".to_owned()
+                if p.user_id.is_empty() {
+                    log(format!("preauthenticated (offline) from {addr}"));
                 } else {
-                    p.user_id.clone()
-                };
-                log(format!("preauthenticated {who} from {addr}"));
+                    log_color(
+                        format!("Player {} preauthenticated from endpoint {addr}.", p.user_id),
+                        ConsoleColor::Cyan,
+                    );
+                }
                 // Entries whose connection never completed would otherwise accumulate
                 // forever (one per source address). Token expiration alone is not a
                 // bound (online tokens are unexpired by construction), so sweep by
@@ -4004,17 +4006,24 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                         {
                             listing.add_player(player);
                         }
-                        log(format!(
-                            "{} authenticated as {:?} (connection {})",
-                            j.user_id, j.nickname, j.conn
-                        ));
                         // They authenticate again in every round.
                         if !visits.contains_key(&j.conn) {
                             let address = addresses.get(&j.conn);
                             let visit = log_style::Visit::new(&j.nickname, &j.user_id, address);
-                            let line = visit.joined(visits.len() + 1, config.network.slots);
-                            log_color(line, ConsoleColor::Green);
                             visits.insert(j.conn, visit);
+                            let id = players.get(j.conn).map_or(0, |handle| handle.player_id);
+                            for line in [
+                                format!(
+                                    "{} authenticated from endpoint {}. Player ID assigned: {id}. \
+                                     Auth token serial number: {}.",
+                                    j.user_id,
+                                    log_style::address_text(address),
+                                    j.serial
+                                ),
+                                format!("Nickname of {} is now {}.", j.user_id, j.nickname),
+                            ] {
+                                log_color(line, ConsoleColor::Green);
+                            }
                         }
                         session.set_nickname(j.conn, j.nickname.clone());
                         // The `Footprint` of a later explosion detector keeps these.

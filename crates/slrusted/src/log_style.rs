@@ -105,7 +105,7 @@ const FILE_ONLY_COUNTS: &[&str] = &[
 /// Whether a line is a detail that the screen does without. Errors never are.
 pub fn is_detail(text: &str) -> bool {
     // The screen has `Visit`'s lines instead.
-    if text.contains(" authenticated as ") || is_join(text) {
+    if is_join(text) {
         return true;
     }
     let lower = text.to_ascii_lowercase();
@@ -241,7 +241,7 @@ pub fn left_early(user_id: Option<&str>, address: Option<&SocketAddr>) -> String
     format!("{user} ({}) left before joining", address_text(address))
 }
 
-fn address_text(address: Option<&SocketAddr>) -> String {
+pub fn address_text(address: Option<&SocketAddr>) -> String {
     address.map_or_else(|| "?".to_owned(), SocketAddr::to_string)
 }
 
@@ -279,8 +279,7 @@ pub fn rejection(reason: u8) -> &'static str {
 }
 
 pub fn default_color(text: &str) -> ConsoleColor {
-    // Lines with a nickname come first: a player's name must not choose the colour.
-    if text.contains(" authenticated as ") || is_join(text) {
+    if is_join(text) {
         return ConsoleColor::Green;
     }
     let lower = text.to_ascii_lowercase();
@@ -409,7 +408,6 @@ mod tests {
             "preauthenticated 7656@steam from 127.0.0.1:1",
             "connection 1 from 127.0.0.1:1",
             "player 2 joined on connection 1 (net id 838)",
-            "7656@steam authenticated as \"error\" (connection 1)",
             "connection 1 (127.0.0.1:1) disconnected",
             "connection 1: elevator rejected",
             "connection 1: door interaction Ignored",
@@ -491,13 +489,5 @@ mod tests {
             left_early(None, None),
             "unknown user (?) left before joining"
         );
-    }
-
-    #[test]
-    fn a_nickname_does_not_choose_the_colour() {
-        for name in ["error", "WARNING", "Shutting down"] {
-            let line = format!("7656@steam authenticated as {name:?} (connection 1)");
-            assert_eq!(default_color(&line), ConsoleColor::Green);
-        }
     }
 }

@@ -2,7 +2,7 @@
 
 ## Who joins and leaves · unpublished, 2026-12-24
 
-- The console says who joined and left in one line: nickname, user ID, IP address, time played and the number of players. Rejected connections say why. The technical lines about connections are only in the log file.
+- A player who joins gets the original server's three lines: preauthenticated, authenticated (with the player ID and token serial number) and the nickname. One line says who left: nickname, user ID, IP address, time played and the number of players. Rejected connections say why. The technical lines about connections are only in the log file.
 
 ## Smaller test builds · unpublished, 2026-12-23
 

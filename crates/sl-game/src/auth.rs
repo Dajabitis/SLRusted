@@ -139,6 +139,8 @@ pub struct Joined {
     pub conn: ConnectionId,
     pub user_id: String,
     pub nickname: String,
+    /// The authentication token's serial number.
+    pub serial: String,
     /// The token's `GlobalBan` when it is a global mute (`M1` voice, `M2` intercom).
     pub global_mute: Option<String>,
     /// The token's `BypassBans`.
@@ -634,7 +636,7 @@ impl Authentication {
                 ip: p.info.address.clone(),
                 request_ip: auth.token.request_ip,
                 asn: auth.token.asn.to_string(),
-                auth_serial: auth.token.serial,
+                auth_serial: auth.token.serial.clone(),
                 vac_session: auth.token.vac_session,
             });
         }
@@ -642,6 +644,7 @@ impl Authentication {
             conn,
             user_id: auth.user_id,
             nickname: nick,
+            serial: auth.token.serial,
             global_mute: auth.global_mute,
             bypass_bans: auth.token.bypass_bans,
         })
