@@ -23,7 +23,9 @@ param(
     [switch]$SkipServer,
     [switch]$SkipVerify,
     [switch]$E2E,
-    [string]$E2EData = ""
+    [string]$E2EData = "",
+    [string]$PrivateRuntimeArchive = "",
+    [string]$PrivateRuntimeReceipt = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,6 +52,13 @@ if ($Smoke) {
 if ($SkipSdk) { $pipelineArgs += "--skip-sdk" }
 if ($SkipServer) { $pipelineArgs += "--skip-server" }
 if ($SkipVerify) { $pipelineArgs += "--skip-verify" }
+if ([bool]$PrivateRuntimeArchive -ne [bool]$PrivateRuntimeReceipt) {
+    throw "-PrivateRuntimeArchive and -PrivateRuntimeReceipt must be supplied together"
+}
+if ($PrivateRuntimeArchive) {
+    $pipelineArgs += @("--private-runtime-archive", $PrivateRuntimeArchive,
+                      "--private-runtime-receipt", $PrivateRuntimeReceipt)
+}
 if ($E2E) {
     $pipelineArgs += "--e2e"
     if ($E2EData) { $pipelineArgs += "--e2e-data"; $pipelineArgs += $E2EData }

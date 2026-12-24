@@ -119,7 +119,8 @@ def run_tests(env: dict[str, str], offline: bool) -> None:
         env=env)
 
 
-def package_server(rid: str, payload: Path, env: dict[str, str], offline: bool) -> None:
+def package_server(rid: str, payload: Path, env: dict[str, str], offline: bool,
+                   private_archive: Path | None = None, private_receipt: Path | None = None) -> None:
     command = [
         PYTHON, "-I", str(SERVER_PACKAGE),
         "--slforge-payload", str(payload),
@@ -127,6 +128,9 @@ def package_server(rid: str, payload: Path, env: dict[str, str], offline: bool) 
     ]
     if offline:
         command.append("--offline")
+    if private_archive is not None and private_receipt is not None:
+        command.extend(["--private-runtime-archive", str(private_archive),
+                        "--private-runtime-receipt", str(private_receipt)])
     # The core binary must keep the accepted parallel-physics feature.
     command.extend(["--features", "rapier-parallel"])
     run(command, env=env)
@@ -208,9 +212,23 @@ def main() -> None:
                         help="run plugin create/build/install/run against the packaged SDK")
     parser.add_argument("--e2e-data", type=Path,
                         help="world data root for the plugin E2E (falls back to --smoke-data or SLRUSTED_TEST_DATA)")
+    parser.add_argument("--private-runtime-archive", type=Path, help="opt-in verified official .NET runtime archive")
+    parser.add_argument("--private-runtime-receipt", type=Path, help="publisher SHA-512 receipt JSON")
     parser.add_argument("--no-offline", action="store_true",
                         help="allow Cargo to access the network (not reproducible)")
     args = parser.parse_args()
+    if bool(args.private_runtime_archive) != bool(args.private_runtime_receipt):
+        parser.error("--private-runtime-archive and --private-runtime-receipt must be supplied together")
+    if args.private_runtime_archive:
+        if args.skip_server:
+            parser.error("private runtime packaging requires the server kit")
+        # Fail before any expensive build on missing/wrong publisher archive inputs.
+        sys.path.insert(0, str(SERVER_PACKAGE.parent))
+        from private_runtime import require_framework, validate_archive_input
+        private_input = validate_archive_input(args.private_runtime_archive, args.private_runtime_receipt, current_rid())
+        require_framework(private_input.identity, "8.0.0")
+        args.private_runtime_archive = args.private_runtime_archive.resolve(strict=True)
+        args.private_runtime_receipt = args.private_runtime_receipt.resolve(strict=True)
     if bool(args.smoke_data) != bool(args.smoke_profile):
         parser.error("--smoke-data and --smoke-profile must be supplied together")
     if args.smoke_profile:
@@ -241,7 +259,8 @@ def main() -> None:
     payload = build_slforge(rid)
 
     if not args.skip_server:
-        package_server(rid, payload, env, offline=not args.no_offline)
+        package_server(rid, payload, env, offline=not args.no_offline,
+                       private_archive=args.private_runtime_archive, private_receipt=args.private_runtime_receipt)
     if not args.skip_sdk:
         install = None
         if args.e2e:

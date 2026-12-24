@@ -87,7 +87,7 @@ def verify(archive: Path, manifest_file: Path, destination: Path) -> tuple[dict,
     if inner != {key: value for key, value in manifest.items() if key != "archive"}:
         raise SystemExit("inner and outer manifests differ")
     if inner.get("slforge", {}).get("included"):
-        verify_embedded_runtime(stage, inner, os_name)
+        verify_embedded_runtime(stage, inner, os_name, archive)
         verify_packaged_slforge_config(stage, os_name)
     if describe(stage / binary) != inner["binary"]:
         raise SystemExit("binary digest differs from the release manifest")

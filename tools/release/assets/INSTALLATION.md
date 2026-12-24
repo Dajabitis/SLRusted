@@ -27,10 +27,15 @@ The archive embeds the matching managed payload under `slforge/`:
 files, and the platform x86-64 nethost library (`slforge/nethost.dll` on Windows,
 `slforge/libnethost.so` on Linux). The example configuration enables the host
 with relative paths. This is a framework-dependent native-host component, not a
-self-contained executable. Install a matching .NET 8 x86-64 runtime before
-starting the server. The release manifest records the required framework and
-version from the component runtimeconfig; the server kit does not bundle a
-private .NET installation.
+self-contained executable. By default, install a matching .NET 8 x86-64 runtime
+before starting the server. If this kit includes `slforge/dotnet/` and its
+`slforge/dotnet-manifest.json`, it instead ships an explicitly selected official
+private runtime: preserve `dotnet_root = "slforge/dotnet"` when copying the
+example configuration. The host must refuse a missing or invalid selected root,
+not silently use a globally installed runtime. The release manifest records the
+required framework and, in private mode, the publisher archive SHA-512, RID,
+version and exact file inventory receipt; keep the accompanying runtime licenses.
+The private mode is still FDD and does not include a .NET SDK for building plugins.
 
 Plugin projects must build against the exported SLForge SDK from the matching
 kit and manifest apiVersion 2. Do not install a private SDK copy with a plugin

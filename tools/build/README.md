@@ -134,3 +134,34 @@ is not required on a game server.
 The script uses `cargo build --locked --offline --jobs 2` and local .NET packs or
 NuGet cache only. It records the exact commit, product version, ABI fingerprint,
 and per-file hashes. Run heavy builds one at a time under the team's heavy lock.
+
+## Optional private .NET runtime in the server kit
+
+The default native pipeline still emits an FDD component requiring an installed
+.NET runtime. For a fresh, isolated output directory, optionally supply both a
+verified Microsoft runtime archive for this exact native RID and its local
+publisher receipt:
+
+```powershell
+.\build.ps1 -PrivateRuntimeArchive C:\verified\dotnet-runtime-8.0.34-win-x64.zip `
+    -PrivateRuntimeReceipt C:\verified\dotnet-runtime-8.0.34-win-x64.zip.receipt.json
+```
+
+```sh
+./build.sh --private-runtime-archive /verified/dotnet-runtime-8.0.34-linux-x64.tar.gz \
+    --private-runtime-receipt /verified/dotnet-runtime-8.0.34-linux-x64.tar.gz.receipt.json
+```
+
+Packaging does not fetch files. Obtain and validate the official SHA-512 using
+Microsoft's publisher checksum before creating the local receipt (`version`,
+`name`, `bytes`, `source`, `publisher_checksum`, `expected_sha512`,
+`actual_sha512`, `sha256`). Both package preflight and staging validate archive
+bytes against that pin. The server kit records a separate immutable private
+runtime manifest and licenses without changing the existing SLForge build
+manifest, SDK or runtime ABI. Private mode writes an explicit
+`dotnet_root = "slforge/dotnet"` into the example configuration; it requires the
+native host's explicit-root support and should not be used until private-root
+positive/negative witnesses and clean-install E2E pass on the target RID. The
+build machine still needs a compatible SDK; the private runtime is not an SDK.
+Existing server archives are never overwritten, so preserve installed-runtime
+and private-runtime packages in different output directories.

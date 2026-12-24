@@ -33,6 +33,10 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+# Python -I excludes the script directory; resolve only this sibling helper.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import private_runtime
+
 ROOT = Path(__file__).resolve().parents[2]
 DIST_FILES = ROOT / "tools" / "release" / "assets"
 PLATFORMS = {
@@ -205,6 +209,7 @@ def write_archive(stage: Path, archive: Path, epoch: int) -> None:
         raise SystemExit("refusing to write an archive inside its own staging directory")
     if archive.exists() or archive.is_symlink():
         raise SystemExit(f"refusing to overwrite existing archive: {archive}")
+    runtime_modes = private_runtime.archive_file_modes(stage)
     entries = [p for p in sorted(stage.rglob("*")) if p.is_file()]
     with archive.open("xb") as output:
         if archive.name.endswith(".tar.gz"):
@@ -213,7 +218,8 @@ def write_archive(stage: Path, archive: Path, epoch: int) -> None:
                     for p in entries:
                         info = tarfile.TarInfo(p.relative_to(stage.parent).as_posix())
                         info.mtime = epoch
-                        info.mode = 0o755 if p.name in EXECUTABLES else 0o644
+                        info.mode = runtime_modes.get(p.relative_to(stage).as_posix(),
+                                                      0o755 if p.name in EXECUTABLES else 0o644)
                         info.size = p.stat().st_size
                         with p.open("rb") as source:
                             tar.addfile(info, source)
@@ -223,7 +229,8 @@ def write_archive(stage: Path, archive: Path, epoch: int) -> None:
             for p in entries:
                 info = zipfile.ZipInfo(p.relative_to(stage.parent).as_posix(), timestamp)
                 info.create_system = 3
-                mode = 0o755 if p.name in EXECUTABLES else 0o644
+                mode = runtime_modes.get(p.relative_to(stage).as_posix(),
+                                         0o755 if p.name in EXECUTABLES else 0o644)
                 info.external_attr = (0o100000 | mode) << 16
                 z.writestr(info, p.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 
@@ -370,8 +377,14 @@ def verify_packaged_slforge_config(stage: Path, os_name: str) -> None:
             settings.get("host") != "slforge/host/SLForge.Host.Game.dll" or
             settings.get("nethost") != f"slforge/{NETHOST[os_name]}" or "plugins" in settings):
         raise SystemExit("packaged SLForge configuration must enable the host and use default AppData plugin scopes")
+    bundled = (stage / private_runtime.ROOT).is_dir()
+    if bundled and settings.get("dotnet_root") != private_runtime.ROOT:
+        raise SystemExit("private runtime package must explicitly select its bundled .NET root")
+    if not bundled and "dotnet_root" in settings:
+        raise SystemExit("installed-runtime package must not select a private .NET root")
 
-def verify_embedded_runtime(stage: Path, manifest: dict, os_name: str) -> None:
+def verify_embedded_runtime(stage: Path, manifest: dict, os_name: str,
+                            archive: Path | None = None) -> None:
     """Verify the embedded runtime's own provenance and complete file inventory."""
     runtime = manifest.get("slforge", {})
     slforge = stage / "slforge"
@@ -383,6 +396,11 @@ def verify_embedded_runtime(stage: Path, manifest: dict, os_name: str) -> None:
     if not isinstance(runtime.get("abi"), dict):
         raise SystemExit("server kit does not record the SLForge ABI contract")
     expected = {"host", "payload-manifest.json", "plugins", nethost}
+    private = runtime.get("private_dotnet")
+    if "private_dotnet" in runtime:
+        if not isinstance(private, dict):
+            raise SystemExit("invalid private runtime server receipt")
+        expected.update({"dotnet", "dotnet-manifest.json"})
     if not slforge.is_dir() or {entry.name for entry in slforge.iterdir()} != expected:
         raise SystemExit("unexpected slforge payload layout")
     payload_manifest = slforge / "payload-manifest.json"
@@ -407,6 +425,9 @@ def verify_embedded_runtime(stage: Path, manifest: dict, os_name: str) -> None:
     require_runtime_rows(slforge, payload, os_name)
     if payload.get("runtime") != read_component_runtime(slforge / "host"):
         raise SystemExit("embedded runtime manifest differs from the SLForge component runtimeconfig")
+    if private is not None:
+        private_runtime.verify_runtime(stage, private, rid,
+                                       payload["runtime"]["required_runtime"]["version"], archive)
     if runtime.get("host_file_count") != len(payload["files"]) - 1:
         raise SystemExit("embedded SLForge host file count differs")
     plugins = slforge / "plugins"
@@ -459,10 +480,18 @@ def main() -> None:
                     help="explicitly build a legacy core-only archive without the SLForge runtime")
     ap.add_argument("--slforge-payload", type=Path,
                     help="staging directory produced by tools/build/slforge_build.py")
+    ap.add_argument("--private-runtime-archive", type=Path,
+                    help="opt-in verified official .NET runtime ZIP/tar.gz for this RID")
+    ap.add_argument("--private-runtime-receipt", type=Path,
+                    help="owner-provided verified publisher SHA-512 receipt JSON")
     ap.add_argument("--features", default="rapier-parallel",
                     help="cargo features for the accepted server build (default: rapier-parallel)")
     ap.add_argument("--offline", action="store_true", help="build with the local Cargo cache only")
     args = ap.parse_args()
+    if bool(args.private_runtime_archive) != bool(args.private_runtime_receipt):
+        ap.error("--private-runtime-archive and --private-runtime-receipt must be supplied together")
+    if args.private_runtime_archive and (args.core_only or not args.slforge_payload):
+        ap.error("private .NET runtime requires the unified SLForge payload")
 
     head = git_head()
     require_clean_source(head)
@@ -472,6 +501,11 @@ def main() -> None:
     if system not in PLATFORMS or platform.machine().lower() not in ("amd64", "x86_64"):
         raise SystemExit("release packaging requires a supported native x86_64 host")
     os_name, target, suffix = PLATFORMS[system]
+    private_input = None
+    if args.private_runtime_archive:
+        private_input = private_runtime.validate_archive_input(
+            args.private_runtime_archive, args.private_runtime_receipt, RIDS[os_name])
+        private_runtime.require_framework(private_input.identity, "8.0.0")
     if run("rustc", "-vV").splitlines().count(f"host: {target}") != 1:
         raise SystemExit(f"expected a native Rust toolchain for {target}")
     build = ["cargo", "build", "--locked", "--release", "-p", "slrusted", "--jobs", "2"]
@@ -525,6 +559,11 @@ def main() -> None:
         example = example.replace("@NETHOST@", nethost_name)
         if payload_metadata is None:
             example = example.replace("enabled = true", "enabled = false")
+        if private_input is not None:
+            example = example.replace("Requires an installed x64 .NET 8 runtime for this package.",
+                                      "Uses the explicitly bundled x64 .NET 8 runtime.")
+            example = example.replace(f'nethost = "slforge/{nethost_name}"',
+                                      f'nethost = "slforge/{nethost_name}"\ndotnet_root = "{private_runtime.ROOT}"')
         (stage / "slrusted.example.toml").write_text(example, encoding="utf-8", newline="\n")
         copy_file(ROOT / "CHANGELOG.md", stage / "CHANGELOG.md")
         for doc in RELEASE_DOCS:
@@ -578,6 +617,11 @@ def main() -> None:
                 "host_file_count": host_files,
                 "runtime": payload_metadata.get("runtime", {}),
             }
+            if private_input is not None:
+                manifest["slforge"]["private_dotnet"] = private_runtime.stage_runtime(
+                    private_input, stage, runtime_manifest["runtime"]["required_runtime"]["version"])
+            verify_embedded_runtime(stage, manifest, os_name)
+            verify_packaged_slforge_config(stage, os_name)
         write_json(stage / "release-manifest.json", manifest)
         (stage / "REQUIRED-LOCAL-FILES.txt").write_text(
             "Supply the matching trusted local files (see INSTALLATION.md).\n"

@@ -6,6 +6,7 @@
 # Usage: ./build.sh [--tests] [--strict-fixtures] [--smoke --data DIR --smoke-profile FILE]
 #                   [--skip-sdk] [--skip-server] [--skip-verify]
 #                   [--e2e [--e2e-data DIR]]
+#                   [--private-runtime-archive FILE --private-runtime-receipt FILE]
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,6 +40,12 @@ while [ "$#" -gt 0 ]; do
                 exit 2
             fi
             pipeline_args+=(--smoke-profile "$2"); shift 2 ;;
+        --private-runtime-archive|--private-runtime-receipt)
+            if [ "$#" -lt 2 ]; then
+                echo "$1 requires FILE" >&2
+                exit 2
+            fi
+            pipeline_args+=("$1" "$2"); shift 2 ;;
         --skip-sdk) pipeline_args+=(--skip-sdk); shift ;;
         --skip-server) pipeline_args+=(--skip-server); shift ;;
         --skip-verify) pipeline_args+=(--skip-verify); shift ;;

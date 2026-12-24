@@ -181,7 +181,7 @@ def verify_server(archive: Path, sidecar: dict, version: str, commit: str,
     binary_hash = sha256(stage / binary)
     if inner["binary"]["sha256"] != binary_hash:
         fail("server binary digest differs from the manifest")
-    verify_embedded_runtime(stage, inner, os_name)
+    verify_embedded_runtime(stage, inner, os_name, archive)
 
     verify_packaged_slforge_config(stage, os_name)
     archive_info = sidecar["archive"]
@@ -189,7 +189,9 @@ def verify_server(archive: Path, sidecar: dict, version: str, commit: str,
             "sha256": archive_info["sha256"], "size": archive_info["size"],
             "version": version, "git_commit": commit,
             "rid": RIDS[os_name],
-            "source_build_manifest_sha256": inner["slforge"]["source_build_manifest_sha256"]}
+            "source_build_manifest_sha256": inner["slforge"]["source_build_manifest_sha256"],
+            **({"private_dotnet": inner["slforge"]["private_dotnet"]}
+               if "private_dotnet" in inner["slforge"] else {})}
 
 
 def valid_digest(value: object) -> bool:
