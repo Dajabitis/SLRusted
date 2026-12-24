@@ -13,7 +13,7 @@ a plugin callback — never a static event aggregator:
 ```csharp
 public override void OnEnabled()
 {
-    Events.Player.Joined(ev => Log.Info($"{ev.Player.Name} joined."));
+    Events.Player.Joined(ev => Log.Info($"{ev.Player.Nickname} joined."));
     Events.Server.RoundStarted(_ => Log.Info("Round started."));
 
     // Higher priority runs first; equal priorities keep registration order.
