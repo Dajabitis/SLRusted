@@ -55,6 +55,9 @@
 10. `BetterCoin`: flip coins, or use `bettercoin trigger <effect> <player>`. Look at `LiveGrenade`,
    `TrollFlash`, `PrimedVase`, `ShitPants`, `LightsOut`, `CoinRain`, `PinkCandy`, `UpsideDownScale` (also
    shoot that player) and `ScpCabinetAccess`.
+11. `Disguise` with a second player: they see the other body, name color and unit, also after dying and
+    coming back; it ends after a minute, on death and on a role change. No doubled body stays.
+12. Health 1111 from the Remote Admin panel and with `sethp` in the console: the bar shows it.
 
 ## Player actions of plugins · pending (23 December 2026)
 

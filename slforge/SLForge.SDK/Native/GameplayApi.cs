@@ -424,6 +424,12 @@ public static unsafe partial class SlForgeGame
         return Accepted(gameplayApi.PlayerSetFakeRole(Api.Ctx, h, (int)role));
     }
 
+    internal static bool PlayerSetSeenRole(EntityHandle h, EntityHandle viewer, RoleTypeId role, int unit)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.PlayerSetSeenRole(Api.Ctx, h, viewer, (int)role, unit));
+    }
+
     internal static bool PlayerSetGhost(EntityHandle h, bool on)
     {
         EnsureGameplayApi();

@@ -12,6 +12,7 @@ public class NetworkWriter
 {
     private readonly List<byte> _bytes = [];
     internal NetworkWriter() { }
+    internal IReadOnlyList<byte> Written => _bytes;
     public void WriteByte(byte value) => _bytes.Add(value);
 }
 

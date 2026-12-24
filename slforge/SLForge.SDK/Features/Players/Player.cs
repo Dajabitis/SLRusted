@@ -194,6 +194,16 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     public bool TrySetFakeRole(RoleTypeId role) =>
         role != RoleTypeId.None && SlForgeGame.PlayerSetFakeRole(Handle, role);
     public bool TryResetFakeRole() => SlForgeGame.PlayerSetFakeRole(Handle, RoleTypeId.None);
+    /// <summary>Only <paramref name="viewer"/> sees the player as <paramref name="role"/>, whatever
+    /// <see cref="TrySetFakeRole"/> tells the others. Ends with <see cref="TryResetFakeRoleFor"/> or the
+    /// player's next role change. Setting the same again sends nothing.</summary>
+    /// <param name="viewer">A player, not a dummy.</param>
+    /// <param name="role">The role.</param>
+    /// <param name="unit">For Foundation forces, the number of the unit. Null keeps the player's own.</param>
+    public bool TrySetFakeRoleFor(Player viewer, RoleTypeId role, byte? unit = null) =>
+        role != RoleTypeId.None && SlForgeGame.PlayerSetSeenRole(Handle, viewer.Handle, role, unit ?? -1);
+    public bool TryResetFakeRoleFor(Player viewer) =>
+        SlForgeGame.PlayerSetSeenRole(Handle, viewer.Handle, RoleTypeId.None, -1);
     /// <summary>A ghost is invisible to the others and to spectators, is not heard nearby, takes
     /// no damage and does not set off Tesla gates. Ends with the next role change.</summary>
     public bool TrySetGhost(bool on) => SlForgeGame.PlayerSetGhost(Handle, on);

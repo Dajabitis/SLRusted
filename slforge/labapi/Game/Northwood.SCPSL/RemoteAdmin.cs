@@ -1,3 +1,4 @@
+using Mirror;
 using PlayerRoles;
 
 namespace RemoteAdmin.Communication
@@ -41,8 +42,33 @@ namespace PlayerRoles.FirstPersonControl
 
 namespace PlayerRoles.FirstPersonControl.NetworkMessages
 {
-    // Has no RoleSyncEvent: every player sees the same role of someone.
-    public static class FpcServerPositionDistributor { }
+    public static class FpcServerPositionDistributor
+    {
+        // Plugins reach for this field by its name.
+        private static Func<ReferenceHub, ReferenceHub, RoleTypeId, NetworkWriter, RoleTypeId>? _roleSyncEvent;
+
+        /// <summary>The role that the second player is told the first one has.</summary>
+        public static event Func<ReferenceHub, ReferenceHub, RoleTypeId, NetworkWriter, RoleTypeId> RoleSyncEvent
+        {
+            add => _roleSyncEvent += value;
+            remove => _roleSyncEvent -= value;
+        }
+
+        internal static bool IsRoleSyncUsed => _roleSyncEvent is not null;
+        internal static void Forget() => _roleSyncEvent = null;
+
+        /// <param name="unit">
+        /// What the plugin wrote first. The game puts that before the role's own data, which begins with the
+        /// unit for Foundation forces; the server writes the rest itself.
+        /// </param>
+        internal static RoleTypeId RoleFor(ReferenceHub target, ReferenceHub viewer, RoleTypeId role, out byte? unit)
+        {
+            NetworkWriter writer = new();
+            RoleTypeId seen = _roleSyncEvent?.Invoke(target, viewer, role, writer) ?? role;
+            unit = writer.Written.Count > 0 ? writer.Written[0] : null;
+            return seen;
+        }
+    }
 }
 
 namespace Respawning.NamingRules

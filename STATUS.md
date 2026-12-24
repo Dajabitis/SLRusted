@@ -247,9 +247,14 @@ hits, death and leaving. The console calls their connections -2 and lower; -1 st
 Read back and as expected: health, effects, scale, items, ammo, disarming, position, role, locked doors
 and both deaths. Triggered without an error but not looked at: lights, live grenades, the open SCP-244,
 the puddle, the coin rain, pedestal access and more damage. Its teleport to the escape door was refused, since the extracted surface map names that door only
-in the Christmas version. Its disguise and Remote Admin menu do nothing. Mirrored players
+in the Christmas version. Its Remote Admin menu does nothing. Mirrored players
 (negative scale) keep their collision size; hits on them were not tried. No automated test covers the
 new item, grenade and door calls.
+
+`RoleSyncEvent` was checked with `Disguise` and three bots: the living other player is told the shown role
+with its unit, the player and spectators the real one; it follows when the viewer dies or respawns and
+ends when the player's role changes. The end by time was not awaited, and the look was not seen in the
+client. The same run set 1111 health with `/sethp` and `/hp`, and the clients were told so.
 
 ## Built-in map editor · 22 December 2026
 

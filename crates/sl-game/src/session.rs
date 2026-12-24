@@ -11216,7 +11216,7 @@ impl Session {
             let (state, zombie) = if c == conn {
                 (state, self.zombie_health.get(&c).copied())
             } else {
-                self.role_for_others(c, state)
+                self.role_for(c, conn, state)
             };
             list.push((handle.net_id, state));
             if let Some(zombie) = zombie {

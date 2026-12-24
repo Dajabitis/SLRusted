@@ -1,8 +1,14 @@
 # Changelog
 
+## Health commands and roles that one player sees · unpublished, 2026-12-24
+
+- `hp` and `sethp` can set more health than the role's maximum, from Remote Admin and the console; before, the server cut it to the maximum. Healing still stops there.
+- The server console runs Remote Admin commands without the slash too, when it has no command of that name.
+- Plugins can show a player with another role to chosen players only: SLForge's `Player.TrySetFakeRoleFor` and LabAPI's `RoleSyncEvent`. The disguise of `BetterCoin` works.
+
 ## Items, doors and grenades for LabAPI plugins · unpublished, 2026-12-24
 
-- LabAPI plugins can change items, ammo, scale and doors, turn off lights, and create pickups, live grenades, an open SCP-244 and SCP-173's puddle. They hear when a player spawns. `BetterCoin` works, apart from its disguise and its Remote Admin menu.
+- LabAPI plugins can change items, ammo, scale and doors, turn off lights, and create pickups, live grenades, an open SCP-244 and SCP-173's puddle. They hear when a player spawns. `BetterCoin` works, apart from its Remote Admin menu.
 - SLForge plugins can do the same, and find doors by name. A player's scale may be negative, which mirrors the player.
 
 ## Damage, deaths, effects and items for LabAPI plugins · unpublished, 2026-12-24

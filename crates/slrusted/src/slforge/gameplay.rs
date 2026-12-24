@@ -1224,6 +1224,44 @@ unsafe extern "C" fn player_set_fake_role(ctx: *mut (), handle: Handle, role: i3
     })
 }
 
+/// `role` -1 tells the viewer what the others are told. `unit` -1 keeps the player's own unit.
+unsafe extern "C" fn player_set_seen_role(
+    ctx: *mut (),
+    handle: Handle,
+    viewer: Handle,
+    role: i32,
+    unit: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Ok(role) = i8::try_from(role) else {
+            return 3;
+        };
+        let unit_name_id = match unit {
+            -1 => None,
+            unit => match u8::try_from(unit) {
+                Ok(unit) => Some(unit),
+                Err(_) => return 3,
+            },
+        };
+        let (Some(conn), Some(viewer)) = (
+            resolve_player_v1(api, handle),
+            resolve_player_v1(api, viewer),
+        ) else {
+            return 2;
+        };
+        let seen = (role != sl_game::roles::role::NONE)
+            .then_some(sl_game::session::plugin_players::SeenRole { role, unit_name_id });
+        accepted((&mut *api.session).plugin_set_seen_role(
+            conn,
+            viewer,
+            seen,
+            &*api.players,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
 unsafe extern "C" fn player_set_ghost(ctx: *mut (), handle: Handle, on: i32) -> i32 {
     with_player_api(ctx, true, |api| unsafe {
         if !(0..=1).contains(&on) {
@@ -2694,6 +2732,7 @@ pub(super) fn table() -> GameplayApiV1 {
         grenade_spawn,
         tantrum_spawn,
         vase_spawn,
+        player_set_seen_role,
         door_tag,
     }
 }

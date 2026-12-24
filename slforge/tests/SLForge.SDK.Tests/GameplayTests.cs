@@ -83,7 +83,7 @@ internal static unsafe partial class Program
             CustomEffectUnregisterType = &GEffectUnregisterType, CustomEffectApply = &GEffectApply,
             CustomEffectRemove = &GEffectRemove, CustomEffectInfo = &GEffectInfo,
             CustomEffectSetState = &GEffectState, CustomEffectUpdateParams = &GEffectUpdate, CustomEffectList = &GEffectList,
-            PlayerExplode = &GSimple, PlayerKillReason = &GKillReason, PlayerSetFakeRole = &GFakeRole,
+            PlayerExplode = &GSimple, PlayerKillReason = &GKillReason, PlayerSetFakeRole = &GFakeRole, PlayerSetSeenRole = &GSeenRole,
             PlayerSetGhost = &GGhostSet, PlayerGhost = &GGhostRead,
             PlayerConsole = &GConsole, PlayerSpectated = &GSpectated, PlayerShowText = &GShowText,
             PlayerChangeText = &GChangeText, PlayerHideText = &GHideText,
@@ -313,6 +313,8 @@ internal static unsafe partial class Program
     static int GKillReason(IntPtr c, EntityHandle h, byte* p, int len) { killReason = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); return GPlayer(h); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GFakeRole(IntPtr c, EntityHandle h, int role) { fakeRole = role; return GPlayer(h); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSeenRole(IntPtr c, EntityHandle h, EntityHandle viewer, int role, int unit) => GPlayer(h);
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GGhostSet(IntPtr c, EntityHandle h, int on) { ghost = on; return GPlayer(h); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

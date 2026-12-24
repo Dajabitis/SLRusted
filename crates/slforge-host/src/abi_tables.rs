@@ -120,6 +120,7 @@ game_tables! {
         pub grenade_spawn: unsafe extern "C" fn(*mut (), Handle, i32, f32, f32, f32, f32) -> i32,
         pub tantrum_spawn: unsafe extern "C" fn(*mut (), f32, f32, f32) -> i32,
         pub vase_spawn: unsafe extern "C" fn(*mut (), i32, f32, f32, f32) -> i32,
+        pub player_set_seen_role: unsafe extern "C" fn(*mut (), Handle, Handle, i32, i32) -> i32,
         pub door_tag: unsafe extern "C" fn(*mut (), u32, u32, *mut u8, i32, *mut i32) -> i32,
     }
     WorldApiV1 {

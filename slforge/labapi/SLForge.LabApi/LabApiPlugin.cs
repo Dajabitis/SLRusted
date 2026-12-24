@@ -29,6 +29,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
     private const string EscapeReason = "scenario";
     private readonly HashSet<uint> _dummies = [];
     private readonly PlayerActions _actions = new();
+    private readonly SeenRoles _seenRoles = new();
     private PluginLoader? _loader;
 
     public override string Name => "LabAPI";
@@ -66,6 +67,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             FollowDummies();
             _actions.Update();
             Timing.Update();
+            _seenRoles.Update();
             DisplayCanvas.Flush();
         });
     }
@@ -78,6 +80,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         try
         {
             _actions.Stop();
+            _seenRoles.Stop();
             DisplayCanvas.DestroyAll();
         }
         catch (Exception e) { Logger.Write("LabAPI", "WARN", $"The server could not be told that the plugins are gone: {e.Message}"); }
@@ -195,9 +198,10 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         _ => RoleChangeReason.None,
     };
 
-    private static void RoleChanged(PlayerChangedRoleEventArgs change)
+    private void RoleChanged(PlayerChangedRoleEventArgs change)
     {
         PlayerEvents.ChangedRole.Invoke(change);
+        _seenRoles.AskNow();
         RoleTypeId role = change.NewRole.RoleTypeId;
         // SCP-079 has no body, and a handler may have changed the role once more.
         if (role.IsAlive() && role != RoleTypeId.Scp079 && change.Player.Role == role)

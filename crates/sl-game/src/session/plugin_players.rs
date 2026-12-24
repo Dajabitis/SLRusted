@@ -21,11 +21,20 @@ use crate::roles::{PlayerRole, role};
 #[derive(Default)]
 pub(super) struct PluginPlayers {
     fake_roles: HashMap<ConnectionId, i8>,
+    /// Roles that only one player is told, by `(player, viewer)`. They go before `fake_roles`.
+    seen_roles: HashMap<(ConnectionId, ConnectionId), SeenRole>,
     ghosts: HashSet<ConnectionId>,
     /// `(player, text, color)` for the players' own consoles.
     console: Vec<(ConnectionId, String, String)>,
     /// Texts on screens, by canvas.
     texts: HashMap<i32, ScreenText>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeenRole {
+    pub role: i8,
+    /// For roles with a unit name. `None` keeps the player's own unit, if there is one.
+    pub unit_name_id: Option<u8>,
 }
 
 struct ScreenText {
@@ -186,41 +195,101 @@ impl Session {
         };
         // The others build a new body, so they need the whole movement state again.
         self.clear_sent_position(conn);
-        let (state, zombie) = self.role_for_others(conn, self.role_with_live_yaw(conn));
         for &receiver in &self.order {
-            if receiver == HOST_CONNECTION || receiver == conn || !server.is_ready(receiver) {
-                continue;
+            if receiver != HOST_CONNECTION && receiver != conn && server.is_ready(receiver) {
+                self.tell_role(conn, target.net_id, receiver, server, now);
             }
-            let mut w = NetworkWriter::new();
-            crate::roles::write_role_sync(
-                &mut w,
-                target.net_id,
-                &state,
-                false,
-                self.gameplay_data(receiver),
-                &self.waypoints,
-                zombie,
-            );
-            let message = pack(self.network.role_sync_id, w.as_bytes());
-            server.send_packed(receiver, &message, RELIABLE, now);
         }
         true
     }
 
-    /// The role and zombie data everyone but the player is sent.
-    pub(super) fn role_for_others(
+    /// `FpcServerPositionDistributor.RoleSyncEvent`: tells one viewer that the player has another
+    /// role; `None` tells what the others are told. Ends as [`Self::plugin_set_fake_role`].
+    pub fn plugin_set_seen_role(
+        &mut self,
+        conn: ConnectionId,
+        viewer: ConnectionId,
+        seen: Option<SeenRole>,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let key = (conn, viewer);
+        if self.plugin_players.seen_roles.get(&key) == seen.as_ref() {
+            return true;
+        }
+        let (Some(state), Some(target)) = (self.roles.get(&conn), players.get(conn)) else {
+            return false;
+        };
+        if conn == viewer || viewer == HOST_CONNECTION || !server.is_ready(viewer) {
+            return false;
+        }
+        match seen {
+            Some(seen) => {
+                if !crate::roles::is_fpc(state.role)
+                    || seen.role == role::NONE
+                    || !crate::roles::is_supported(seen.role)
+                {
+                    return false;
+                }
+                self.plugin_players.seen_roles.insert(key, seen);
+            }
+            None => {
+                self.plugin_players.seen_roles.remove(&key);
+            }
+        }
+        if let Some(history) = self.sent.get_mut(&viewer) {
+            history.remove(&conn);
+        }
+        self.tell_role(conn, target.net_id, viewer, server, now);
+        true
+    }
+
+    /// `FpcServerPositionDistributor.SendRole` to someone other than the player.
+    fn tell_role(
         &self,
         conn: ConnectionId,
+        net_id: u32,
+        viewer: ConnectionId,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let (state, zombie) = self.role_for(conn, viewer, self.role_with_live_yaw(conn));
+        let mut w = NetworkWriter::new();
+        crate::roles::write_role_sync(
+            &mut w,
+            net_id,
+            &state,
+            false,
+            self.gameplay_data(viewer),
+            &self.waypoints,
+            zombie,
+        );
+        let message = pack(self.network.role_sync_id, w.as_bytes());
+        server.send_packed(viewer, &message, RELIABLE, now);
+    }
+
+    /// The role and zombie data that `viewer`, who is not the player, is sent.
+    pub(super) fn role_for(
+        &self,
+        conn: ConnectionId,
+        viewer: ConnectionId,
         state: PlayerRole,
     ) -> (PlayerRole, Option<(u16, bool)>) {
-        let Some(&fake) = self.plugin_players.fake_roles.get(&conn) else {
-            return (state, self.zombie_health.get(&conn).copied());
+        let plugin = &self.plugin_players;
+        let (fake, unit_name_id) = match (
+            plugin.seen_roles.get(&(conn, viewer)),
+            plugin.fake_roles.get(&conn),
+        ) {
+            (Some(seen), _) => (seen.role, seen.unit_name_id.unwrap_or(state.unit_name_id)),
+            (None, Some(&fake)) => (fake, 0),
+            (None, None) => return (state, self.zombie_health.get(&conn).copied()),
         };
         let max_health = self.health.get(&conn).map_or(0.0, |h| h.max_health);
         (
             PlayerRole {
                 role: fake,
-                unit_name_id: 0,
+                unit_name_id,
                 ..state
             },
             Some((max_health.ceil() as u16, true)),
@@ -384,6 +453,9 @@ impl Session {
         now: f64,
     ) {
         self.plugin_players.fake_roles.remove(&conn);
+        self.plugin_players
+            .seen_roles
+            .retain(|&(player, _), _| player != conn);
         if self.plugin_players.ghosts.remove(&conn) {
             self.set_spectatable_hidden(conn, false, players, server, now);
         }
@@ -391,6 +463,9 @@ impl Session {
 
     pub(super) fn forget_plugin_appearance(&mut self, conn: ConnectionId) {
         self.plugin_players.fake_roles.remove(&conn);
+        self.plugin_players
+            .seen_roles
+            .retain(|&(player, viewer), _| player != conn && viewer != conn);
         self.plugin_players.ghosts.remove(&conn);
         self.plugin_players.console.retain(|line| line.0 != conn);
         let left: Vec<i32> = self

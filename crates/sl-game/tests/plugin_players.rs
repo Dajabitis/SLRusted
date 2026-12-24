@@ -10,6 +10,7 @@ use sl_game::fpc::{FPC_POSITION, read_player_id};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::{ROLE_SYNC_INFO, role};
+use sl_game::session::plugin_players::SeenRole;
 use sl_game::session::spectating::SPECTATABLE_VISIBILITY_MESSAGE;
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
@@ -127,6 +128,21 @@ impl Game {
             .plugin_set_fake_role(conn, fake, &self.players, &mut self.server, self.now)
     }
 
+    fn seen_role(&mut self, conn: i32, viewer: i32, seen: Option<i8>) -> bool {
+        let seen = seen.map(|role| SeenRole {
+            role,
+            unit_name_id: None,
+        });
+        self.session.plugin_set_seen_role(
+            conn,
+            viewer,
+            seen,
+            &self.players,
+            &mut self.server,
+            self.now,
+        )
+    }
+
     fn ghost(&mut self, conn: i32, on: bool) -> bool {
         self.session
             .plugin_set_ghost(conn, on, &self.players, &mut self.server, self.now)
@@ -200,6 +216,33 @@ fn only_the_others_are_told_a_fake_role_until_the_role_changes() {
             .iter()
             .all(|(_, told)| *told == role::SCIENTIST)
     );
+}
+
+#[test]
+fn one_viewer_can_be_told_another_role_than_the_rest() {
+    let Some(mut game) = Game::new() else { return };
+    assert!(game.seen_role(1, 2, Some(role::SCIENTIST)));
+    assert_eq!(game.told_roles(1), [(2, role::SCIENTIST)]);
+    // Told once, not every time it is set.
+    assert!(game.seen_role(1, 2, Some(role::SCIENTIST)));
+    assert!(game.told_roles(1).is_empty());
+
+    assert!(game.fake_role(1, Some(role::SCP_173)));
+    let mut told = game.told_roles(1);
+    told.sort_unstable();
+    assert_eq!(told, [(2, role::SCIENTIST), (3, role::SCP_173)]);
+    assert!(game.seen_role(1, 2, None));
+    assert_eq!(game.told_roles(1), [(2, role::SCP_173)]);
+
+    assert!(game.seen_role(1, 2, Some(role::SCIENTIST)));
+    game.messages("");
+    game.set_role(1, role::CHAOS_CONSCRIPT);
+    let told = game.told_roles(1);
+    assert!(!told.is_empty());
+    assert!(told.iter().all(|(_, told)| *told == role::CHAOS_CONSCRIPT));
+
+    assert!(!game.seen_role(1, 1, Some(role::SCIENTIST)));
+    assert!(!game.seen_role(1, 99, Some(role::SCIENTIST)));
 }
 
 #[test]

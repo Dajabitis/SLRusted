@@ -56,8 +56,10 @@ Every other event comes after the fact.
 
 Not yet: the other events, attachments and other item details, moving pickups, Unity components.
 
-Two things load but do nothing: entries that plugins add to Remote Admin's dummy menu, and showing a
-player with another role to others (`RoleSyncEvent`).
+`RoleSyncEvent` is asked ten times a second and after role changes. The server writes the data of the
+shown role itself; of what a plugin writes, only the first byte counts, as the unit of a Foundation role.
+
+Entries that plugins add to Remote Admin's dummy menu load but do not show.
 
 In events that hold an action, `AddItem` returns null because the item only comes on the next frame.
 
