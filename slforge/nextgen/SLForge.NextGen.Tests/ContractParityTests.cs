@@ -43,6 +43,29 @@ public sealed class ContractParityTests
         Assert.Equal(2, implemented.Count, "exactly the two damage events are implemented in this increment");
         Assert.Equal(682, root.GetProperty("events").GetArrayLength(), "the catalog carries all 682 identities");
 
+        // The serialized number in the contract JSON is a 32-bit registry identity,
+        // not an EventKind field in the dedicated native AfterDamage callback payload.
+        Assert.Equal(typeof(int), Enum.GetUnderlyingType(typeof(EventKind)), "EventKind uses Int32");
+        var allocated = new HashSet<int>();
+        foreach (var item in root.GetProperty("events").EnumerateArray())
+        {
+            var value = item.GetProperty("eventKind");
+            if (value.ValueKind == JsonValueKind.Null) continue;
+            int id = value.GetInt32();
+            Assert.True(allocated.Add(id), $"source allocates EventKind {id} exactly once");
+            Assert.True(Enum.IsDefined(typeof(EventKind), id), $"source EventKind {id} is defined");
+            var kind = (EventKind)id;
+            var descriptor = EventCatalog.GetByEventKind(kind);
+            Assert.Equal((EventKind?)kind, descriptor.EventKind, $"kind {id} round-trips through the catalog");
+            Assert.Equal(item.GetProperty("id").GetString(), descriptor.Id, $"kind {id} preserves identity");
+            Assert.Equal(item.GetProperty("publicName").GetString(), descriptor.PublicName, $"kind {id} preserves name");
+        }
+        Assert.SequenceEqual(Enumerable.Range(1, 78), allocated.OrderBy(static id => id), "source kinds are exactly 1..78");
+        Assert.SequenceEqual(Enumerable.Range(1, 78), Enum.GetValues<EventKind>().Select(static kind => (int)kind),
+            "generated enum kinds are exactly 1..78, without duplicate aliases");
+        Assert.False(EventCatalog.TryGetByEventKind((EventKind)0, out _), "unallocated zero is rejected");
+        Assert.False(EventCatalog.TryGetByEventKind((EventKind)79, out _), "unallocated next value is rejected");
+
         var before = implemented.Single(e => e.GetProperty("publicName").GetString() == "BeforeDamage");
         var after = implemented.Single(e => e.GetProperty("publicName").GetString() == "AfterDamage");
 

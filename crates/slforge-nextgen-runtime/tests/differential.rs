@@ -66,6 +66,40 @@ fn fixtures_dir() -> PathBuf {
 
 #[test]
 fn all_differential_fixtures_match() {
+    // The catalog's numeric identity conversion is separate from the dedicated
+    // native AfterDamagePostV1 callback; the payload does not encode EventKind.
+    assert_eq!(std::mem::size_of::<EventKind>(), 4);
+    let mut allocations = BTreeMap::new();
+    for descriptor in slforge_nextgen_contracts::events() {
+        if let Some(kind) = descriptor.event_kind {
+            assert!(allocations.insert(kind.as_u32(), descriptor).is_none());
+        }
+    }
+    assert_eq!(allocations.len(), 78);
+    assert_eq!(EventKind::ALL.len(), 78);
+    for (index, kind) in EventKind::ALL.into_iter().enumerate() {
+        let id = kind.as_u32();
+        assert_eq!(id, index as u32 + 1);
+        assert_eq!(EventKind::from_u32(id), Some(kind));
+        let descriptor = allocations.get(&id).expect("kind allocated exactly once");
+        assert_eq!(descriptor.event_kind, Some(kind));
+        assert_eq!(
+            slforge_nextgen_contracts::get(kind).map(|event| event.id),
+            Some(descriptor.id)
+        );
+    }
+    assert_eq!(EventKind::AfterDamage.as_u32(), 78);
+    let post_kind = EventKind::from_u32(78).expect("additive post kind");
+    assert_eq!(post_kind, EventKind::AfterDamage);
+    let post = slforge_nextgen_contracts::get(post_kind).expect("post descriptor");
+    assert_eq!(post.id, "SLF3.PLAYER.DAMAGE.POST");
+    assert_eq!(post.route, Some("AfterDamage"));
+    assert_eq!(post.payload_type, "AfterDamageArgs");
+    assert!(!post.cancellable);
+    assert!(post.implemented);
+    assert_eq!(EventKind::from_u32(0), None);
+    assert_eq!(EventKind::from_u32(79), None);
+
     let dir = fixtures_dir();
     let mut names: Vec<String> = fs::read_dir(&dir)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", dir.display()))
