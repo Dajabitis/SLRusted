@@ -589,6 +589,8 @@ pub struct SlForgeSettings {
     pub mode: slforge::Mode,
     pub host: PathBuf,
     pub nethost: PathBuf,
+    /// Explicit package-private .NET installation; omitted uses the installed FDD runtime.
+    pub dotnet_root: Option<PathBuf>,
     pub plugins: PathBuf,
 }
 
@@ -605,6 +607,7 @@ impl Default for SlForgeSettings {
                 "libnethost.so"
             }
             .into(),
+            dotnet_root: None,
             plugins: "plugins".into(),
         }
     }

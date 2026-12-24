@@ -29,6 +29,7 @@ pub(super) fn start_connection_state_control(
         embedded_root: None,
     };
     let settings = SlForgeSettings {
+        dotnet_root: None,
         enabled: true,
         mode: Default::default(),
         plugins: scope.plugins.clone(),

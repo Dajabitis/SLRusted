@@ -641,6 +641,7 @@ fn old_firearm_fire_post_offer_is_refused() {
         embedded_root: None,
     };
     let settings = SlForgeSettings {
+        dotnet_root: None,
         enabled: true,
         mode: Default::default(),
         plugins: scope.plugins.clone(),
@@ -685,6 +686,7 @@ fn old_host_off_control_without_firearm_flag_starts() {
         embedded_root: None,
     };
     let settings = SlForgeSettings {
+        dotnet_root: None,
         enabled: true,
         mode: Default::default(),
         plugins: scope.plugins.clone(),

@@ -462,6 +462,7 @@ fn installed_old_616_cassie_radio_gate() {
         embedded_root: None,
     };
     let settings = SlForgeSettings {
+        dotnet_root: None,
         enabled: true,
         mode: Default::default(),
 

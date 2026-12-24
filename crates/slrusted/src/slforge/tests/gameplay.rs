@@ -68,6 +68,7 @@ fn managed_gameplay_round_trip() {
         embedded_root: None,
     };
     let settings = SlForgeSettings {
+        dotnet_root: None,
         enabled: true,
         mode: Default::default(),
         host: std::env::var_os("SLFORGE_GAMEPLAY_HOST")
@@ -266,6 +267,7 @@ fn managed_custom_items_round_trip() {
         embedded_root: None,
     };
     let settings = SlForgeSettings {
+        dotnet_root: None,
         enabled: true,
         mode: Default::default(),
         host: std::env::var_os("SLFORGE_GAMEPLAY_HOST")

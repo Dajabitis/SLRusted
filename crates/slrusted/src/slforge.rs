@@ -1674,7 +1674,17 @@ impl Runtime {
                 .host
                 .canonicalize()
                 .map_err(|error| format!("managed assembly: {error}"))?;
-            let owner = greenfield::startup::ManagedRuntime::bind(&nethost, &assembly)?;
+            let dotnet_root = settings
+                .dotnet_root
+                .as_deref()
+                .map(std::path::absolute)
+                .transpose()
+                .map_err(|error| format!("private .NET root: {error}"))?;
+            let owner = greenfield::startup::ManagedRuntime::bind(
+                &nethost,
+                &assembly,
+                dotnet_root.as_deref(),
+            )?;
             let api = Rc::new(RefCell::new(GameApiContext::new(owner.callback_view())));
             let game = issue_token(TokenContext::Game(Rc::clone(&api)))?;
             let service = issue_token(TokenContext::Service(Rc::clone(&service_ctx)))?;
