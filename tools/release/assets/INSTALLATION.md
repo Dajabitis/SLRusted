@@ -26,8 +26,11 @@ The archive embeds the matching managed payload under `slforge/`:
 `SLForge.Host.Packages.dll`, the managed dependency and runtime configuration
 files, and the platform x86-64 nethost library (`slforge/nethost.dll` on Windows,
 `slforge/libnethost.so` on Linux). The example configuration enables the host
-with relative paths. If the payload is framework-dependent, install the .NET 8
-runtime; the release manifest records whether the payload is self-contained.
+with relative paths. This is a framework-dependent native-host component, not a
+self-contained executable. Install a matching .NET 8 x86-64 runtime before
+starting the server. The release manifest records the required framework and
+version from the component runtimeconfig; the server kit does not bundle a
+private .NET installation.
 
 Plugin projects must build against the exported SLForge SDK from the matching
 kit and manifest apiVersion 2. Do not install a private SDK copy with a plugin

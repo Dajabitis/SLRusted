@@ -172,6 +172,12 @@ class PackageTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1700000000"}):
             self.assertEqual(package.source_epoch(), 1_700_000_000)
 
+    def write_fdd_runtimeconfig(self, host):
+        config = {"runtimeOptions": {"tfm": "net8.0", "framework": {
+            "name": "Microsoft.NETCore.App", "version": "8.0.0"}}}
+        (host / "SLForge.Host.Game.runtimeconfig.json").write_text(json.dumps(config))
+        return package.read_component_runtime(host)
+
     def make_slforge_payload(self, root, *, commit="head", version="1.0.0",
                              target="win-x64"):
         payload = root / "payload"
@@ -179,6 +185,7 @@ class PackageTests(unittest.TestCase):
         host.mkdir(parents=True)
         for name in package.SLFORGE_REQUIRED_HOST_FILES:
             (host / name).write_bytes(b"synthetic host " + name.encode())
+        component_runtime = self.write_fdd_runtimeconfig(host)
         (payload / "nethost").mkdir()
         (payload / "nethost" / "nethost.dll").write_bytes(b"synthetic nethost")
         manifest = {
@@ -188,10 +195,53 @@ class PackageTests(unittest.TestCase):
             "abi": {"contract_generation": 2, "fingerprint": "synthetic"},
             "host_entry": "host/SLForge.Host.Game.dll",
             "nethost": {"win-x64": "nethost/nethost.dll"},
-            "runtime": {"self_contained": False},
+            "runtime": component_runtime,
         }
         (payload / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         return payload
+
+    def test_native_component_rejects_self_contained_runtimeconfig(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = self.make_slforge_payload(Path(tmp))
+            config = payload / "host/SLForge.Host.Game.runtimeconfig.json"
+            config.write_text(json.dumps({"runtimeOptions": {"tfm": "net8.0", "includedFrameworks": [
+                {"name": "Microsoft.NETCore.App", "version": "8.0.34"}]}}))
+            with self.assertRaisesRegex(SystemExit, "framework-dependent"):
+                package.load_slforge_payload(payload, "head", "1.0.0", "x86_64-pc-windows-msvc", "windows")
+
+    def test_native_component_requires_runtime_manifest_matching_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = self.make_slforge_payload(Path(tmp))
+            manifest_path = payload / "manifest.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["runtime"]["required_runtime"]["version"] = "8.0.34"
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(SystemExit, "runtime manifest differs"):
+                package.load_slforge_payload(payload, "head", "1.0.0", "x86_64-pc-windows-msvc", "windows")
+
+    def test_native_component_publish_only_framework_dependent(self):
+        spec = importlib.util.spec_from_file_location("slforge_build", SCRIPT.parents[1] / "build/slforge_build.py")
+        staging = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(staging)
+        for rid in ("win-x64", "linux-x64"):
+            with self.subTest(rid=rid), mock.patch.object(staging, "run") as run:
+                staging.publish_host(Path("stage"), rid, {})
+                args = run.call_args.args[0]
+                self.assertEqual(args[args.index("--self-contained") + 1], "false")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(staging, "build") as build:
+            options = ["--rid", "win-x64", "--out", str(Path(tmp) / "stage")]
+            with self.assertRaises(SystemExit) as error:
+                staging.main(options + ["--self-contained", "true"])
+            self.assertEqual(error.exception.code, 2)
+            build.assert_not_called()
+            with (mock.patch.object(staging, "build_env", return_value={}),
+                  mock.patch.object(staging, "read_version", return_value="1.0.0"),
+                  mock.patch.object(staging, "git_state", return_value=("head", False)),
+                  mock.patch.object(staging, "target_framework", return_value="net8.0")):
+                for compatibility in ([], ["--self-contained", "auto"],
+                                      ["--self-contained", "false"], ["--force-framework-dependent"]):
+                    self.assertEqual(staging.main(options + compatibility), 0)
+                    self.assertEqual(build.call_args.args[5:], ("net8.0", None))
 
     def test_slforge_payload_is_accepted_for_the_matching_revision(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -235,6 +285,7 @@ class PackageTests(unittest.TestCase):
         host.mkdir(parents=True)
         for name in package.SLFORGE_REQUIRED_HOST_FILES:
             (host / name).write_bytes(b"synthetic host " + name.encode())
+        component_runtime = self.write_fdd_runtimeconfig(host)
         (slforge / nethost).write_bytes(b"synthetic nethost")
         rows = package.runtime_files(slforge, os_name)
         for row in rows:
@@ -246,7 +297,7 @@ class PackageTests(unittest.TestCase):
         metadata = {"schema": "slforge-runtime-manifest-1", "product_version": "1.0.0",
                     "git_commit": "head", "target": rid, "abi": {"contract_generation": 2},
                     "host_entry": "host/SLForge.Host.Game.dll", "nethost": {rid: f"nethost/{nethost}"},
-                    "runtime": {"self_contained": True}, "files": rows}
+                    "runtime": component_runtime, "files": rows}
         return stage, metadata
 
     def write_embedded_runtime(self, stage, metadata, os_name):
@@ -264,6 +315,27 @@ class PackageTests(unittest.TestCase):
                    "host_file_count": len(package.SLFORGE_REQUIRED_HOST_FILES),
                    "runtime": metadata["runtime"]}
         return {"git_commit": "head", "product_version": "1.0.0", "slforge": runtime}
+
+    def test_embedded_self_contained_config_rejected_even_with_matching_digests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage, metadata = self.make_runtime_kit(Path(tmp), "windows")
+            manifest = self.write_embedded_runtime(stage, metadata, "windows")
+            slforge = stage / "slforge"
+            path = "host/SLForge.Host.Game.runtimeconfig.json"
+            config = slforge / path
+            config.write_text(json.dumps({"runtimeOptions": {"tfm": "net8.0", "includedFrameworks": [
+                {"name": "Microsoft.NETCore.App", "version": "8.0.34"}]}}))
+            payload_path = slforge / "payload-manifest.json"
+            payload = json.loads(payload_path.read_text())
+            for row in payload["files"]:
+                if row["path"] == path:
+                    row.update(size=config.stat().st_size, sha256=package.sha256(config))
+            payload["runtime"] = {"self_contained": True, "framework": "net8.0"}
+            manifest["slforge"]["runtime"] = payload["runtime"]
+            payload_path.write_text(json.dumps(payload))
+            manifest["slforge"]["payload_manifest_sha256"] = package.sha256(payload_path)
+            with self.assertRaisesRegex(SystemExit, "framework-dependent"):
+                package.verify_embedded_runtime(stage, manifest, "windows")
 
     def test_project_runtime_manifest_excludes_exports_and_flattens_nethost(self):
         for os_name in ("windows", "linux"):

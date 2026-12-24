@@ -20,13 +20,12 @@ python3 tools/build/slforge_build.py --rid linux-x64 \
 
 Optional switches:
 
-- `--self-contained auto|true|false` — `auto` (default) uses a matching offline
-  .NET runtime pack when one is installed or in the NuGet cache. Otherwise the
-  host is published framework-dependent. The effective mode is always recorded
-  in `manifest.json`. A framework-dependent publish (`false`) needs only the
-  .NET targeting pack and the host/runtime configuration files; it does not
-  need a runtime pack at publish time, for either RID. The target machine must
-  then supply the .NET 8 runtime.
+- `--self-contained false` (default) publishes a framework-dependent component.
+  `auto` is accepted only as a compatibility alias for `false`; `true` is
+  rejected because the native nethost/hostfxr component API does not support
+  self-contained app deployment. A matching .NET 8 x86-64 runtime must be
+  installed on the target machine. The actual framework reference and required
+  runtime version from runtimeconfig are recorded in `manifest.json`.
 - `--nethost PATH` — explicit `nethost.dll` / `libnethost.so` (useful for a
   cross-build). `SLFORGE_NETHOST` is also honored.
 - `--allow-dirty` — local probe only. A recorded build requires a clean commit;
@@ -37,7 +36,7 @@ Optional switches:
 ```
 <out>/
   host/        SLForge.Host.Game.dll + Loader, Packages, NextGen, SDK, deps and
-               runtimeconfig (and the runtime when self-contained)
+               runtimeconfig (framework-dependent component)
   nethost/     nethost.dll (win-x64) or libnethost.so (linux-x64)
   sdk/         SLForge.SDK.dll + SLForge.SDK.xml, SLForge.Counter.dll,
                analyzers/SLForge.Analyzers.dll
@@ -46,7 +45,7 @@ Optional switches:
 
 `manifest.json` records `product_version`, `git_commit`, `target`, `abi`
 (`contract_generation`, `fingerprint`, manifest identity, checks), `host_entry`,
-`nethost`, `runtime.self_contained`, and every staged file with size and SHA-256.
+`nethost`, the framework-dependent deployment and required runtime reference, and every staged file with size and SHA-256.
 The build refuses `data/`, `AppData/`, `slrusted.toml`, and the generated/secret
 JSON names denied by the release packaging allowlist.
 
@@ -100,9 +99,9 @@ copy <out>/host/*                <kit>/slforge/host/
 copy <out>/nethost/nethost.dll   <kit>/slforge/nethost.dll   # linux-x64: libnethost.so
 ```
 
-When `runtime.self_contained` is `false`, the target machine needs the matching
-.NET 8 runtime visible to nethost. When it is `true`, the runtime travels with
-`host/`.
+The target machine needs a compatible .NET 8 runtime visible to nethost. Install
+the required runtime indicated by the manifest; the server kit does not contain
+a private .NET installation.
 
 The `sdk/` directory is an SDK-kit input for the Developer Tools/SDK packaging; it
 is not required on a game server.

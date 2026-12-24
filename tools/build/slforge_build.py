@@ -16,7 +16,7 @@ Windows and Linux examples (run from the repository root):
 Layout written to ``--out``:
 
     host/        SLForge.Host.Game + Loader, Packages, NextGen, SDK, deps and
-                 runtimeconfig (and the runtime when self-contained)
+                 runtimeconfig (framework-dependent component; .NET 8 required)
     nethost/     nethost.dll (win-x64) or libnethost.so (linux-x64)
     sdk/         SLForge.SDK.dll + XML, generated SLForge.Counter.dll,
                  analyzers/SLForge.Analyzers.dll
@@ -39,6 +39,9 @@ from pathlib import Path
 from typing import NoReturn
 
 REPO = Path(__file__).resolve().parents[2]
+# Share the native component runtimeconfig contract with release verification.
+sys.path.insert(0, str(REPO / "tools" / "release"))
+from package import read_component_runtime
 RIDS = ("win-x64", "linux-x64")
 NETHOST_FILE = {"win-x64": "nethost.dll", "linux-x64": "libnethost.so"}
 HOST_PROJECT = REPO / "slforge" / "greenfield" / "SLForge.Host.Game" / "SLForge.Host.Game.csproj"
@@ -296,24 +299,9 @@ def find_nethost(rid: str, major: int, explicit: Path | None) -> Path:
     return max(matching, key=rank)
 
 
-def runtime_pack_available(rid: str, major: int) -> bool:
-    """True when an offline self-contained publish has a matching runtime pack."""
-    for packs in _pack_roots(rid)[0]:
-        for version in (packs / f"Microsoft.NETCore.App.Runtime.{rid}").glob("*"):
-            if re.match(rf"{major}\.", version.name):
-                return True
-    for package in _pack_roots(rid)[1]:
-        if not package.name.startswith("microsoft.netcore.app.runtime."):
-            continue
-        for version in package.glob("*"):
-            if re.match(rf"{major}\.", version.name):
-                return True
-    return False
-
-
-def publish_host(staging: Path, rid: str, self_contained: bool, env: dict[str, str]) -> None:
+def publish_host(staging: Path, rid: str, env: dict[str, str]) -> None:
     args = ["dotnet", "publish", str(HOST_PROJECT), "-c", "Release", "-r", rid,
-            "--self-contained", "true" if self_contained else "false",
+            "--self-contained", "false",
             "-o", str(staging / "host"), "--nologo",
             "-p:NuGetAudit=false", "-p:RestoreIgnoreFailedSources=true"]
     run(args, env=env)
@@ -374,8 +362,7 @@ def check_staging(staging: Path, rid: str) -> None:
 
 
 def write_manifest(staging: Path, rid: str, version: str, commit: str,
-                   abi: dict[str, object], self_contained: bool,
-                   framework: str) -> None:
+                   abi: dict[str, object], runtime: dict) -> None:
     files = []
     for path in sorted(staging.rglob("*"), key=lambda item: item.relative_to(staging).as_posix()):
         if path.is_file():
@@ -392,7 +379,7 @@ def write_manifest(staging: Path, rid: str, version: str, commit: str,
         "abi": abi,
         "host_entry": "host/" + HOST_ENTRY,
         "nethost": {rid: "nethost/" + NETHOST_FILE[rid]},
-        "runtime": {"self_contained": self_contained, "framework": framework},
+        "runtime": runtime,
         "files": files,
     }
     (staging / "manifest.json").write_text(
@@ -400,7 +387,7 @@ def write_manifest(staging: Path, rid: str, version: str, commit: str,
 
 
 def build(rid: str, out: Path, env: dict[str, str], commit: str, version: str,
-          framework: str, self_contained: bool, nethost_explicit: Path | None) -> bool:
+          framework: str, nethost_explicit: Path | None) -> None:
     major = int(framework.split(".", 1)[0].lstrip("net"))
     if out.exists() and not out.is_dir():
         fail(f"--out exists and is not a directory: {out}")
@@ -418,17 +405,9 @@ def build(rid: str, out: Path, env: dict[str, str], commit: str, version: str,
         generated = generate_sdk(env)
         say("generated SLForge.Counter assembly")
 
-        published_self_contained = self_contained
-        try:
-            publish_host(staging, rid, self_contained, env)
-        except BuildError:
-            if not self_contained:
-                raise
-            say("self-contained publish failed; falling back to framework-dependent")
-            published_self_contained = False
-            shutil.rmtree(staging / "host", ignore_errors=True)
-            publish_host(staging, rid, False, env)
-        say(f"published host ({'self-contained' if published_self_contained else 'framework-dependent'})")
+        publish_host(staging, rid, env)
+        runtime = read_component_runtime(staging / "host")
+        say("published host (framework-dependent; requires installed .NET 8 runtime)")
 
         nethost = find_nethost(rid, major, nethost_explicit)
         (staging / "nethost").mkdir()
@@ -437,13 +416,12 @@ def build(rid: str, out: Path, env: dict[str, str], commit: str, version: str,
 
         build_sdk_assets(staging, generated, rid, env)
         check_staging(staging, rid)
-        write_manifest(staging, rid, version, commit, abi, published_self_contained, framework)
+        write_manifest(staging, rid, version, commit, abi, runtime)
         if out.exists():
             shutil.rmtree(out)
         staging.rename(out)
         say(f"staged {rid} runtime at {out}")
         say(f"manifest: {out / 'manifest.json'}")
-        return published_self_contained
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -459,8 +437,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-dirty", action="store_true",
                         help="allow a dirty worktree; recorded builds should use a clean commit")
     parser.add_argument("--self-contained", dest="self_contained",
-                        choices=("auto", "true", "false"), default="auto",
-                        help="host runtime mode; auto uses a matching offline runtime pack")
+                        choices=("auto", "true", "false"), default="false",
+                        help="native component supports framework-dependent only; auto is a compatibility alias for false")
     parser.add_argument("--nethost", type=Path,
                         help="explicit nethost.dll/libnethost.so (or its directory)")
     parser.add_argument("--force-framework-dependent", action="store_true",
@@ -472,8 +450,8 @@ def main(argv: list[str] | None = None) -> int:
     if out == anchor or out == REPO or out in REPO.parents:
         print(f"refusing unsafe --out: {out}", file=sys.stderr)
         return 2
-    if args.force_framework_dependent:
-        args.self_contained = "false"
+    if args.self_contained == "true":
+        parser.error("self-contained app publishing is unsupported by the native nethost/hostfxr component API")
 
     env = build_env()
     try:
@@ -484,17 +462,8 @@ def main(argv: list[str] | None = None) -> int:
         if dirty:
             say("WARNING: dirty worktree; resulting commit SHA does not describe the sources")
         framework = target_framework()
-        major = int(framework.split(".", 1)[0].lstrip("net"))
-        if args.self_contained == "auto":
-            self_contained = runtime_pack_available(args.rid, major)
-            say(f"runtime pack for {args.rid} / net{major}: "
-                f"{'available offline; using self-contained' if self_contained else 'not available offline; using framework-dependent'}")
-        else:
-            self_contained = args.self_contained == "true"
-
-        actual_self_contained = build(
-            args.rid, out, env, commit, version, framework, self_contained, args.nethost)
-        say(f"done: target={args.rid} commit={commit[:12]} self_contained={actual_self_contained}")
+        build(args.rid, out, env, commit, version, framework, args.nethost)
+        say(f"done: target={args.rid} commit={commit[:12]} self_contained=False")
         return 0
     except BuildError as error:
         print(f"[slforge-build] ERROR: {error}", file=sys.stderr)

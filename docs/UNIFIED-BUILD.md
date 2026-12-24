@@ -102,10 +102,11 @@ E2E на упакованном SDK. Clean-folder приёмка и незави
 - Dev Tools: Python CLI (`tools/slforge-cli`), `SLForge.ManifestTool`,
   анализаторы; шаблоны из `templates/plugins`.
 - Результаты сборки складываются в `artifacts/build/<rid>/` (не коммитятся).
-- .NET-сборки: `dotnet publish -c Release -r <rid>`; self-contained используется,
-  если runtime pack доступен офлайн, иначе framework-dependent (.NET 8). Выбор
-  фиксируется в `slforge/manifest.json` (`runtime.self_contained`),
-  `INSTALLATION.md` и `release-manifest.json`.
+- .NET-сборки: `dotnet publish -c Release -r <rid> --self-contained false`.
+  Native-компонент SLForge использует nethost/hostfxr; self-contained приложения
+  этот API не поддерживает. На целевой машине требуется совместимый .NET 8 x64.
+  Требуемый framework и версия фиксируются из runtimeconfig в `slforge/manifest.json`
+  и `release-manifest.json`; серверный архив не содержит отдельную установку .NET.
 
 ## 6. Комплекты поставки
 

@@ -254,6 +254,24 @@ def copy_tree(source: Path, destination: Path) -> int:
     return count
 
 
+def read_component_runtime(host: Path) -> dict:
+    """The native nethost/hostfxr component API supports only FDD, not SCD apps."""
+    config = host / "SLForge.Host.Game.runtimeconfig.json"
+    try:
+        options = json.loads(config.read_text(encoding="utf-8-sig"))["runtimeOptions"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit("invalid SLForge component runtimeconfig") from error
+    if not isinstance(options, dict) or "includedFrameworks" in options:
+        raise SystemExit("SLForge native host requires a framework-dependent .NET component, not a self-contained app")
+    dependency = options.get("framework")
+    if (options.get("tfm") != "net8.0" or not isinstance(dependency, dict) or
+            dependency.get("name") != "Microsoft.NETCore.App" or
+            not isinstance(dependency.get("version"), str) or
+            not re.fullmatch(r"8\.0\.\d+", dependency["version"])):
+        raise SystemExit("SLForge component must declare the .NET 8 Microsoft.NETCore.App runtime")
+    return {"self_contained": False, "framework": "net8.0",
+            "deployment": "framework-dependent", "required_runtime": dependency}
+
 def load_slforge_payload(payload: Path, head: str, pkg_version: str,
                          target: str, os_name: str) -> tuple[dict, Path, Path]:
     metadata = json.loads((payload / "manifest.json").read_text(encoding="utf-8-sig"))
@@ -272,6 +290,8 @@ def load_slforge_payload(payload: Path, head: str, pkg_version: str,
     for name in SLFORGE_REQUIRED_HOST_FILES:
         if not (host / name).is_file():
             raise SystemExit(f"SLForge host payload is incomplete: missing {name}")
+    if metadata.get("runtime") != read_component_runtime(host):
+        raise SystemExit("SLForge build runtime manifest differs from the component runtimeconfig")
     nethost = metadata.get("nethost", {}).get(RIDS[os_name], "")
     if not nethost:
         raise SystemExit("SLForge payload does not name its nethost library")
@@ -371,6 +391,8 @@ def verify_embedded_runtime(stage: Path, manifest: dict, os_name: str) -> None:
             runtime.get("host_entry") != "slforge/host/SLForge.Host.Game.dll"):
         raise SystemExit("embedded SLForge runtime target or entry points differ")
     require_runtime_rows(slforge, payload, os_name)
+    if payload.get("runtime") != read_component_runtime(slforge / "host"):
+        raise SystemExit("embedded runtime manifest differs from the SLForge component runtimeconfig")
     if runtime.get("host_file_count") != len(payload["files"]) - 1:
         raise SystemExit("embedded SLForge host file count differs")
     plugins = slforge / "plugins"
