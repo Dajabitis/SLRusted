@@ -191,20 +191,18 @@ impl AfterDamageArgs {
         victim: EntityId,
         attacker: EntityId,
         original_amount: f64,
-        applied_amount: f64,
         damage_type: impl Into<String>,
-        victim_revision: u64,
-        killed: bool,
+        commit: DamageCommit,
     ) -> Self {
         AfterDamageArgs {
             damage_id: damage_id.into(),
             victim,
             attacker,
             original_amount,
-            applied_amount,
+            applied_amount: commit.applied_amount,
             damage_type: damage_type.into(),
-            victim_revision,
-            killed,
+            victim_revision: commit.revision.value(),
+            killed: commit.killed,
         }
     }
 

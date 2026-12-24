@@ -485,10 +485,8 @@ impl<W: DamageWorld> DamagePipeline<W> {
             request.victim,
             request.attacker,
             args.original_amount(),
-            commit.applied_amount,
-            args.damage_type().to_owned(),
-            commit.revision.value(),
-            commit.killed,
+            args.damage_type(),
+            commit,
         );
         let AfterDispatch {
             invocations,

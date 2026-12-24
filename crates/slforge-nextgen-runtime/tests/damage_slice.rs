@@ -393,7 +393,7 @@ fn panicking_pre_handler_rolls_back_and_later_handlers_see_baseline() {
 fn adjusted_amount_commits_once_and_post_reflects_committed_state() {
     let mut bus = bus();
     let owner = owner("alpha", 1);
-    let post_seen = Arc::new(Mutex::new(None::<(f64, f64, u64, bool, String)>));
+    let post_seen = Arc::new(Mutex::new(None));
 
     subscribe_pre(&mut bus, &owner, 100, "adjust", |args| {
         args.set_amount(40.0);
@@ -401,17 +401,12 @@ fn adjusted_amount_commits_once_and_post_reflects_committed_state() {
     });
     let seen = Arc::clone(&post_seen);
     subscribe_post(&mut bus, &owner, 100, "observe", move |args| {
-        *seen.lock().unwrap() = Some((
-            args.original_amount(),
-            args.applied_amount(),
-            args.victim_revision(),
-            args.killed(),
-            args.damage_type().to_owned(),
-        ));
+        *seen.lock().unwrap() = Some(args.clone());
     });
 
     let mut pipeline = DamagePipeline::new(bus, TestWorld::with_victim(100.0));
-    let req = request();
+    let mut req = request();
+    req.damage_id = Some("adjusted-damage".to_owned());
     let (status, code, outcome) = outcome_for(&mut pipeline, &req);
 
     assert_eq!(status, OperationStatus::Applied);
@@ -423,10 +418,20 @@ fn adjusted_amount_commits_once_and_post_reflects_committed_state() {
     assert_eq!(outcome.revision(), Revision::new(4));
     assert_eq!(outcome.expected_revision(), INITIAL_REVISION);
     assert_eq!(outcome.after_handlers().len(), 1);
-    assert_eq!(
-        *post_seen.lock().unwrap(),
-        Some((25.0, 40.0, 4, false, "fire".to_owned()))
-    );
+    let post = post_seen
+        .lock()
+        .unwrap()
+        .take()
+        .expect("post event captured");
+    assert_eq!(post.damage_id(), "adjusted-damage");
+    assert_eq!(post.damage_id(), outcome.damage_id());
+    assert_eq!(post.victim(), VICTIM);
+    assert_eq!(post.attacker(), ATTACKER);
+    assert_eq!(post.original_amount(), 25.0);
+    assert_eq!(post.applied_amount(), 40.0);
+    assert_eq!(post.victim_revision(), 4);
+    assert!(!post.killed());
+    assert_eq!(post.damage_type(), "fire");
 
     assert_eq!(pipeline.world().apply_calls, 1);
     assert_eq!(pipeline.world().snapshot().health, 60.0);
@@ -441,6 +446,10 @@ fn adjusted_amount_commits_once_and_post_reflects_committed_state() {
         pipeline.world().apply_calls,
         1,
         "a stale retry never reaches the world"
+    );
+    assert!(
+        post_seen.lock().unwrap().is_none(),
+        "no post event on stale retry"
     );
     assert_eq!(pipeline.world().snapshot().health, 60.0);
 }
