@@ -256,6 +256,13 @@ with its unit, the player and spectators the real one; it follows when the viewe
 ends when the player's role changes. The end by time was not awaited, and the look was not seen in the
 client. The same run set 1111 health with `/sethp` and `/hp`, and the clients were told so.
 
+`UsefulHints` 2.0.0 was checked on an offline server with two protocol bots that confirm screens as the
+client does. They got its screen of 14 cards, then the Jailbird's charges, the doses of SCP-207, the
+countdowns of SCP-1576, SCP-268 and a thrown SCP-2176, and its hint. A listening plugin saw items picked
+up and changed (one change refused), a target of SCP-096, a refused flash grenade and a wave. How the
+cards look, and the cards for SCP-096, warnings, hits and kills, were not checked. Unit tests cover the
+screens and the hint message; they compile but were not run. None covers the new questions.
+
 ## Built-in map editor · 22 December 2026
 
 ProjectMER's formats, editing commands, Tool Gun and HUD are ported ([guide](docs/MAP-EDITOR.md)). Checked with unit

@@ -206,6 +206,34 @@ namespace LabApi.Events.Arguments.PlayerEvents
         public Item Item => UsableItem;
     }
 
+    /// <summary>Not for armor, ammo and candies.</summary>
+    public class PlayerPickingUpItemEventArgs : EventArgs, IPlayerEvent
+    {
+        internal PlayerPickingUpItemEventArgs(Player player, Pickup pickup) => (Player, Pickup) = (player, pickup);
+        public Player Player { get; }
+        public Pickup Pickup { get; }
+        public bool IsAllowed { get; set; } = true;
+    }
+
+    /// <summary>An item is null for empty hands.</summary>
+    public class PlayerChangingItemEventArgs : EventArgs, IPlayerEvent
+    {
+        internal PlayerChangingItemEventArgs(Player player, Item? oldItem, Item? newItem) => (Player, OldItem, NewItem) = (player, oldItem, newItem);
+        public Player Player { get; }
+        public Item? OldItem { get; }
+        public Item? NewItem { get; }
+        public bool IsAllowed { get; set; } = true;
+    }
+
+    /// <summary>An item is null for empty hands.</summary>
+    public class PlayerChangedItemEventArgs : EventArgs, IPlayerEvent
+    {
+        internal PlayerChangedItemEventArgs(Player player, Item? oldItem, Item? newItem) => (Player, OldItem, NewItem) = (player, oldItem, newItem);
+        public Player Player { get; }
+        public Item? OldItem { get; }
+        public Item? NewItem { get; }
+    }
+
     public class PlayerDeathEventArgs : EventArgs, IPlayerEvent
     {
         internal PlayerDeathEventArgs(Player? attacker, Player player, DamageHandlerBase handler, RoleTypeId oldRole, Vector3 oldPosition)
@@ -228,6 +256,33 @@ namespace LabApi.Events.Arguments.ServerEvents
     {
         internal RoundEndedEventArgs(RoundSummary.LeadingTeam team) => LeadingTeam = team;
         public RoundSummary.LeadingTeam LeadingTeam { get; }
+    }
+
+    /// <summary>The server does not tell the wave or its players yet.</summary>
+    public class WaveRespawnedEventArgs : EventArgs { internal WaveRespawnedEventArgs() { } }
+
+    /// <summary>A refused projectile is gone, while the game leaves it lying there.</summary>
+    public class ProjectileExplodingEventArgs : EventArgs, Interfaces.IPlayerEvent
+    {
+        internal ProjectileExplodingEventArgs(Player? player, TimedGrenadeProjectile grenade) => (Player, TimedGrenade) = (player, grenade);
+        public Player? Player { get; }
+        public TimedGrenadeProjectile TimedGrenade { get; }
+        public TimedGrenadeProjectile Grenade => TimedGrenade;
+        public Vector3 Position => TimedGrenade.Position;
+        public bool IsAllowed { get; set; } = true;
+    }
+}
+
+namespace LabApi.Events.Arguments.Scp096Events
+{
+    public class Scp096AddingTargetEventArgs : EventArgs, Interfaces.IPlayerEvent
+    {
+        internal Scp096AddingTargetEventArgs(Player player, Player target, bool wasLooking) => (Player, Target, WasLooking) = (player, target, wasLooking);
+        public Player Player { get; }
+        public Player Target { get; }
+        /// <summary>Rather than for hurting SCP-096.</summary>
+        public bool WasLooking { get; }
+        public bool IsAllowed { get; set; } = true;
     }
 }
 

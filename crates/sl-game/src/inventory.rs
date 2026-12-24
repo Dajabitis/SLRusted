@@ -28,6 +28,7 @@ use crate::players::Players;
 use crate::roles::role;
 use crate::scp330::{Candy, MAX_CANDIES};
 use crate::scp1509::{Scp1509Template, Scp1509s};
+use crate::session::plugin_decisions::{Asker, Subject, listen};
 
 const INVENTORY: &str = "InventorySystem.Inventory";
 pub const CMD_SELECT_ITEM: &str =
@@ -1119,6 +1120,7 @@ pub struct Inventories {
     /// Item-use lifecycle records awaiting Session dispatch (phase: 0 started,
     /// 1 activated, 2 completed, 3 cancelled).
     pub(crate) pending_item_uses: Vec<PendingItemUse>,
+    pub(crate) asker: Asker,
 }
 
 pub(crate) struct PendingItemUse {
@@ -1206,6 +1208,7 @@ impl Inventories {
             card_roles: HashMap::new(),
             pending_item_events: Vec::new(),
             pending_item_uses: Vec::new(),
+            asker: Asker::default(),
         }
     }
 
@@ -4144,6 +4147,29 @@ impl Inventories {
         };
         if next.is_some_and(|(_, t)| self.is_armor(t) || self.is_ammo(t)) {
             return None;
+        }
+        if self.asker.asks(listen::CHANGE_ITEM)
+            && let Some(player) = players.get(conn)
+        {
+            let (serial, item) = next.unwrap_or((0, -1));
+            let (old_serial, old_item) = previous.unwrap_or((0, -1));
+            let subject = Subject {
+                serial,
+                item,
+                old_serial,
+                old_item,
+                detail: self
+                    .jailbirds
+                    .get(serial)
+                    .map_or(0, |jailbird| jailbird.total_charges),
+                ..Subject::default()
+            };
+            if !self
+                .asker
+                .allows(listen::CHANGE_ITEM, player.net_id, subject, [0.0; 3])
+            {
+                return None;
+            }
         }
         // OnHolstered, then OnEquipped.
         if let Some((s, t)) = previous {

@@ -56,6 +56,7 @@ public class Timing
     {
         float now = LocalTime;
         DeltaTime = now - _updated;
+        UnityEngine.Time.deltaTime = DeltaTime;
         _updated = now;
         // Those started during the update have run their first step already.
         int count = Active.Count;

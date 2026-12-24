@@ -493,6 +493,70 @@ public static unsafe partial class SlForgeGame
         return Accepted(gameplayApi.PlayerHideText(Api.Ctx, h, id));
     }
 
+    /// <summary>A text on the screen, which may be empty.</summary>
+    private static byte[] ScreenContent(string text) => text.Length == 0 ? [] : string.IsNullOrWhiteSpace(text)
+        ? System.Text.Encoding.UTF8.GetBytes(text)
+        : BroadcastText(text);
+
+    // The pointer to an empty array is null, which the server takes for no text at all.
+    private static readonly byte[] Nothing = [0];
+
+    internal static bool PlayerHint(EntityHandle h, string text, float seconds)
+    {
+        EnsureGameplayApi();
+        byte[] bytes = ScreenContent(text);
+        fixed (byte* p = bytes.Length == 0 ? Nothing : bytes)
+            return Accepted(gameplayApi.PlayerHint(Api.Ctx, h, p, bytes.Length, seconds));
+    }
+
+    internal static bool ScreenOpen(EntityHandle h, int? sortOrder, out int id)
+    {
+        EnsureGameplayApi();
+        int raw = 0;
+        bool ok = Accepted(gameplayApi.ScreenOpen(Api.Ctx, h, sortOrder is null ? 0 : 1, sortOrder ?? 0, &raw));
+        id = raw;
+        return ok;
+    }
+
+    internal static bool ScreenAdd(EntityHandle h, int screen, int parent, string? text, out int element)
+    {
+        EnsureGameplayApi();
+        int raw = 0;
+        byte[] bytes = text is null ? [] : ScreenContent(text);
+        bool ok;
+        fixed (byte* p = bytes.Length == 0 ? Nothing : bytes)
+            ok = Accepted(gameplayApi.ScreenAdd(Api.Ctx, h, screen, parent, text is null ? null : p, bytes.Length, &raw));
+        element = raw;
+        return ok;
+    }
+
+    internal static bool ScreenStyle(EntityHandle h, int screen, int element, ReadOnlySpan<float> styles, int count)
+    {
+        EnsureGameplayApi();
+        fixed (float* p = styles)
+            return Accepted(gameplayApi.ScreenStyle(Api.Ctx, h, screen, element, p, count));
+    }
+
+    internal static bool ScreenText(EntityHandle h, int screen, int element, string text)
+    {
+        EnsureGameplayApi();
+        byte[] bytes = ScreenContent(text);
+        fixed (byte* p = bytes.Length == 0 ? Nothing : bytes)
+            return Accepted(gameplayApi.ScreenText(Api.Ctx, h, screen, element, p, bytes.Length));
+    }
+
+    internal static bool ScreenShow(EntityHandle h, int screen)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.ScreenShow(Api.Ctx, h, screen));
+    }
+
+    internal static bool ScreenClose(EntityHandle h, int screen)
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.ScreenClose(Api.Ctx, h, screen));
+    }
+
     internal static bool DecisionsListen(int mask)
     {
         EnsureGameplayApi();
@@ -550,7 +614,7 @@ public static unsafe partial class SlForgeGame
         }
     }
 
-    internal const int QuestionValues = 13;
+    internal const int QuestionValues = 19;
     internal const int QuestionAmounts = 8;
 
     internal static bool ExtendEffect(EntityHandle h, string name, byte intensity, float duration)

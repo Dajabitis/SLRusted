@@ -6,6 +6,7 @@ use sl_net::world::NetObject;
 use sl_proto::{ObjectTemplate, Schema};
 
 use crate::objects::{ObjectError, instantiate, set_sync_var};
+use crate::session::plugin_decisions::{Subject, listen};
 
 use crate::inventory::{Inventories, item};
 use crate::players::Players;
@@ -1572,6 +1573,27 @@ impl Searches {
                     self.busy(world, s.target, false);
                 }
                 continue;
+            }
+            // Armor has an event of its own.
+            if !inventories.is_armor(p.item)
+                && inventories.asker.asks(listen::PICK_UP)
+                && let (Some(player), Some(object)) = (players.get(conn), world.get(s.target))
+            {
+                let subject = Subject {
+                    net_id: s.target,
+                    serial: p.serial,
+                    item: p.item,
+                    detail: inventories
+                        .jailbirds
+                        .get(p.serial)
+                        .map_or(0, |jailbird| jailbird.total_charges),
+                    ..Subject::default()
+                };
+                let asker = &inventories.asker;
+                if !asker.allows(listen::PICK_UP, player.net_id, subject, object.position) {
+                    self.cancel(conn, world, server, now);
+                    continue;
+                }
             }
             if inventories.is_armor(p.item)
                 && let Some((old, _)) = inventories.worn_armor(conn)

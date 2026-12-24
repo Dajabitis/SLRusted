@@ -5,11 +5,13 @@ use mirror_proto::ReadError;
 use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 
+use super::plugin_decisions::{Subject, listen};
 use super::{Log, Session};
 use crate::damage::{DamageHandler, Outcome};
 use crate::effects::Effect;
 use crate::geometry::{Vec3, add, normalized, rotate, scale, sqr_distance};
 use crate::players::Players;
+use crate::scp096::TargetFilter;
 use crate::scp096::{
     self, Action, Collisions, Context, Destructible, Gate, Me, PRY_DOOR_KILL_HEIGHT,
     PRY_DOOR_KILL_RADIUS, Target,
@@ -36,12 +38,33 @@ impl HitVolume {
 }
 
 impl Session {
-    fn scp096_context(&self, now: f64) -> Context<'_> {
+    fn scp096_context<'a>(&'a self, now: f64, may_target: Option<TargetFilter<'a>>) -> Context<'a> {
         Context {
             waypoints: &self.waypoints,
             collisions: self.physics.as_ref().map(Collisions::new),
             now,
+            may_target,
         }
+    }
+
+    /// `None` when no plugin decides about targets.
+    fn scp096_target_filter<'p>(
+        &self,
+        conn: ConnectionId,
+        players: &'p Players,
+    ) -> Option<impl Fn(ConnectionId, bool) -> bool + use<'p>> {
+        let asker = self.plugin_asker();
+        let own = players.get(conn)?.net_id;
+        asker
+            .asks(listen::SCP096_TARGET)
+            .then_some(move |target, is_looking| {
+                let subject = Subject {
+                    net_id: players.get(target).map_or(0, |player| player.net_id),
+                    detail: i32::from(is_looking),
+                    ..Subject::default()
+                };
+                asker.allows(listen::SCP096_TARGET, own, subject, [0.0; 3])
+            })
     }
 
     fn scp096_me(&self, conn: ConnectionId, now: f64) -> Me {
@@ -367,9 +390,11 @@ impl Session {
             None
         };
         let previous_rage = s.rage();
+        let filter = self.scp096_target_filter(conn, players);
+        let may_target = filter.as_ref().map(|filter| filter as TargetFilter);
         let result = s.on_command(
             &p,
-            &self.scp096_context(now),
+            &self.scp096_context(now, may_target),
             msg.index,
             &msg.payload,
             gate,
@@ -454,9 +479,11 @@ impl Session {
             // a self-attacker target (own grenade) is removed by the enemy gate.
             s.on_player_removed(conn);
             let previous_rage = s.rage();
+            let filter = self.scp096_target_filter(conn, players);
+            let may_target = filter.as_ref().map(|filter| filter as TargetFilter);
             let actions = s.update(
                 &p,
-                &self.scp096_context(now),
+                &self.scp096_context(now, may_target),
                 &me,
                 &targets,
                 &destructibles,
@@ -773,7 +800,14 @@ impl Session {
             return;
         };
         let mut out = Vec::new();
-        s.on_damaged_by(&p, &self.scp096_context(now), attacker, &mut out);
+        let filter = self.scp096_target_filter(victim, players);
+        let may_target = filter.as_ref().map(|filter| filter as TargetFilter);
+        s.on_damaged_by(
+            &p,
+            &self.scp096_context(now, may_target),
+            attacker,
+            &mut out,
+        );
         self.scp096.insert(victim, s);
         for a in out {
             self.run_scp096_action(victim, a, players, world, server, now, None);

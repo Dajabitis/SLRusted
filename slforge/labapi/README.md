@@ -24,7 +24,7 @@ it reaches one of these.
 ## What works
 
 - Settings, properties and translations, priorities, commands with parent commands, permissions, log.
-- `Player`: identity, role, health, position, spectators, console messages. `SetRole`.
+- `Player`: identity, role, health, position, zone, faction, spectators, console messages, hints. `SetRole`.
 - `Player`: room, Do Not Track, Remote Admin access. Read only.
 - `Player`: adding, removing and dropping items, ammo, disarming, scale, god mode, damage with a reason.
 - `Player`: effects and stamina. An effect's remaining time can be set and extended but not read.
@@ -34,21 +34,28 @@ it reaches one of these.
 - `Map.TurnOffLights`, new pickups, live frag and flash grenades, SCP-173's puddle, an open SCP-244,
   explosions and raycasts against the map.
 - Events of players: joined, left, changed role, spawned, hurting, hurt, dying, death, updating an effect, using
-  and used an item, flipping a coin, escaping, escaped, using a door, a locker, a generator's lock or
+  and used an item, picking up, changing and changed item, flipping a coin, escaping, escaped, using a door, a locker, a generator's lock or
   the warhead button.
-- Events of the server: waiting for players, round started, ended and restarted, warhead detonated.
-- MEC coroutines and DisplayKit texts.
+- Events of the server: waiting for players, round started, ended and restarted, wave respawned, a
+  projectile exploding, warhead detonated. SCP-096 adding a target.
+- MEC coroutines. DisplayKit screens with boxes, texts and all styles. What is added to a screen after
+  a player got it is not shown to them, as in the game.
 
 A plugin can refuse or allow the use of doors, lockers, generators and the warhead button, using an
 item and flipping a coin, and decide about escapes. The server holds such an action until the next
 frame; without an answer it goes on after 0.25 s. Only keycard permissions are granted that way, a
 locked door stays locked.
 
-`Hurting`, `Dying` and `UpdatingEffect` are asked in the middle of what happens, so a plugin can change
+`Hurting`, `Dying`, `UpdatingEffect`, `PickingUpItem`, `ChangingItem`, `ProjectileExploding` and SCP-096's
+`AddingTarget` are asked in the middle of what happens, so a plugin can change
 the damage or the effect and stop a death. The server cannot be used at that moment: `Player` shows
 what was known last (health is exact), and what the plugin does to players happens on the next frame.
 Anything outside `Player` and the damage handler fails there. As in the game, a player whose death is
 stopped has no health left until the plugin gives them some.
+
+`PickingUpItem` is not asked for armor, ammo and candies. A projectile whose explosion is refused goes
+away, while the game leaves it lying there. A Jailbird's charges are only known in `PickingUpItem` and
+`ChangingItem`. `WaveRespawned` does not say which wave it was or who came.
 
 Every other event comes after the fact.
 

@@ -300,6 +300,7 @@ mod pit_death;
 pub mod plugin_decisions;
 pub mod plugin_items;
 pub mod plugin_players;
+pub mod plugin_screens;
 mod pocket_dimension;
 mod scp021_j;
 mod scp049;
@@ -865,6 +866,7 @@ pub struct Session {
     /// without the admin state.
     gameplay_data: std::collections::HashSet<ConnectionId>,
     plugin_players: plugin_players::PluginPlayers,
+    plugin_screens: plugin_screens::PluginScreens,
     plugin_decisions: plugin_decisions::PluginDecisions,
     pub(crate) ragdolls: Ragdolls,
     /// `BasicRagdoll` objects still spawned, with their `Info.CreationTime`.
@@ -1151,6 +1153,7 @@ impl Session {
             noclip_permitted: Default::default(),
             gameplay_data: Default::default(),
             plugin_players: Default::default(),
+            plugin_screens: Default::default(),
             plugin_decisions: Default::default(),
             ragdolls: Ragdolls::default(),
             ragdolls_alive: Vec::new(),
@@ -6099,6 +6102,7 @@ impl Session {
         self.spectating.forget_hidden(conn);
         self.gameplay_data.remove(&conn);
         self.forget_plugin_appearance(conn);
+        self.forget_plugin_screens(conn);
         self.forget_plugin_decisions(conn);
         self.map_editor.forget_user(conn);
         self.tool_guns.forget(conn);

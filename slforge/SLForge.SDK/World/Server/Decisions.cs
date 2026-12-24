@@ -32,6 +32,15 @@ public enum DecisionKinds
     Coin = 1024,
     /// <summary>Starting to use the held item.</summary>
     UseItem = 2048,
+    /// <summary>Picking up an item, but not armor, ammo or candies. Asked through
+    /// <see cref="Decisions.TrySetJudge"/>, like the next three. See <see cref="Question.Subject"/>.</summary>
+    PickUp = 4096,
+    /// <summary>Taking another item in hand, or none.</summary>
+    ChangeItem = 8192,
+    /// <summary>A player who becomes a target of SCP-096.</summary>
+    Scp096Target = 16384,
+    /// <summary>A grenade, SCP-018 or SCP-2176 that goes off. When refused, it is gone without an effect.</summary>
+    Explode = 32768,
 }
 
 [Flags]
@@ -67,11 +76,13 @@ public readonly record struct PendingDecision(int Id, DecisionKinds Kind, uint P
 /// </summary>
 public sealed class Question
 {
-    internal Question(DecisionKinds kind, uint playerNetId, in HitReport hit, string effect) =>
-        (Kind, PlayerNetId, Hit, Effect) = (kind, playerNetId, hit, effect);
+    internal Question(DecisionKinds kind, uint playerNetId, in HitReport hit, string effect, in QuestionSubject subject) =>
+        (Kind, PlayerNetId, Hit, Effect, Subject) = (kind, playerNetId, hit, effect, subject);
 
     public DecisionKinds Kind { get; }
+    /// <summary>For <see cref="DecisionKinds.Explode"/> 0 when the thrower is gone.</summary>
     public uint PlayerNetId { get; }
+    public QuestionSubject Subject { get; }
     /// <summary>For hits and deaths. <c>Health</c> is what the victim has, and nothing is absorbed yet.</summary>
     public HitReport Hit { get; }
     /// <summary>For hits: before armor. -1 kills.</summary>
@@ -84,6 +95,18 @@ public sealed class Question
     public float Duration { get; set; }
     public bool IsAllowed { get; set; } = true;
 }
+
+/// <summary>What a question from <see cref="DecisionKinds.PickUp"/> on is about.</summary>
+/// <param name="NetId">The pickup, the projectile, or the target of SCP-096.</param>
+/// <param name="Serial">Of the item, 0 for none.</param>
+/// <param name="ItemType">Of the item, -1 for none.</param>
+/// <param name="OldSerial">Of the item in hand so far.</param>
+/// <param name="OldItemType">Of the item in hand so far.</param>
+/// <param name="JailbirdCharges">For a Jailbird that is picked up or taken in hand, the charges it has made.</param>
+/// <param name="WasLooking">The target looked at SCP-096, rather than hurt it.</param>
+/// <param name="Position">Of the pickup or the projectile.</param>
+public readonly record struct QuestionSubject(uint NetId, ushort Serial, int ItemType, ushort OldSerial, int OldItemType,
+    int JailbirdCharges, bool WasLooking, Vector3 Position);
 
 /// <summary>A hit the game accepted. Ids of 0 stand for nobody, a weapon or room of -1 for none.</summary>
 public readonly record struct HitReport(uint VictimNetId, uint AttackerNetId, int Kind, int Translation, int Subtype,
@@ -143,7 +166,11 @@ public static class Decisions
             return SlForgeGame.SetJudge(null);
         return SlForgeGame.SetJudge((values, amounts, effect) =>
         {
-            Question question = new((DecisionKinds)values[0], (uint)values[1], HitOf(values.AsSpan(3), amounts.AsSpan(1)), effect)
+            HitReport hit = HitOf(values.AsSpan(3), amounts.AsSpan(1));
+            ReadOnlySpan<int> about = values.AsSpan(13);
+            QuestionSubject subject = new((uint)about[0], (ushort)about[1], about[2], (ushort)about[3], about[4], about[5],
+                about[5] != 0, hit.VictimPosition);
+            Question question = new((DecisionKinds)values[0], (uint)values[1], hit, effect, subject)
             {
                 Intensity = (byte)values[2],
                 Duration = amounts[0],

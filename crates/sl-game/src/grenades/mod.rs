@@ -427,7 +427,6 @@ pub(crate) struct Projectile {
     pub(crate) owner: ConnectionId,
     pub(crate) attacker: Attacker,
     pub(crate) item: i32,
-    #[allow(dead_code)]
     pub(crate) serial: u16,
     pub(crate) position: Vec3,
     pub(crate) net_id: u32,

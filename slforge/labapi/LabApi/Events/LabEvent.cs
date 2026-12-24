@@ -99,6 +99,7 @@ namespace LabApi.Events.Attributes
 namespace LabApi.Events.Handlers
 {
     using Arguments.PlayerEvents;
+    using Arguments.Scp096Events;
     using Arguments.ServerEvents;
     using Arguments.WarheadEvents;
 
@@ -119,6 +120,9 @@ namespace LabApi.Events.Handlers
         public static LabEvent<PlayerHurtEventArgs> Hurt = new();
         public static LabEvent<PlayerEffectUpdatingEventArgs> UpdatingEffect = new();
         public static LabEvent<PlayerFlippingCoinEventArgs> FlippingCoin = new();
+        public static LabEvent<PlayerPickingUpItemEventArgs> PickingUpItem = new();
+        public static LabEvent<PlayerChangingItemEventArgs> ChangingItem = new();
+        public static LabEvent<PlayerChangedItemEventArgs> ChangedItem = new();
         public static LabEvent<PlayerUsingItemEventArgs> UsingItem = new();
         public static LabEvent<PlayerUsedItemEventArgs> UsedItem = new();
         public static LabEvent<PlayerDyingEventArgs> Dying = new();
@@ -140,6 +144,9 @@ namespace LabApi.Events.Handlers
             Hurt.Clear();
             UpdatingEffect.Clear();
             FlippingCoin.Clear();
+            PickingUpItem.Clear();
+            ChangingItem.Clear();
+            ChangedItem.Clear();
             UsingItem.Clear();
             UsedItem.Clear();
             Dying.Clear();
@@ -153,6 +160,8 @@ namespace LabApi.Events.Handlers
         public static LabEvent RoundStarted = new();
         public static LabEvent RoundRestarted = new();
         public static LabEvent<RoundEndedEventArgs> RoundEnded = new();
+        public static LabEvent<WaveRespawnedEventArgs> WaveRespawned = new();
+        public static LabEvent<ProjectileExplodingEventArgs> ProjectileExploding = new();
 
         internal static void Clear()
         {
@@ -160,7 +169,16 @@ namespace LabApi.Events.Handlers
             RoundStarted.Clear();
             RoundRestarted.Clear();
             RoundEnded.Clear();
+            WaveRespawned.Clear();
+            ProjectileExploding.Clear();
         }
+    }
+
+    public static class Scp096Events
+    {
+        public static LabEvent<Scp096AddingTargetEventArgs> AddingTarget = new();
+
+        internal static void Clear() => AddingTarget.Clear();
     }
 
     public static class WarheadEvents

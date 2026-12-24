@@ -56,10 +56,33 @@ public struct Quaternion(float x, float y, float z, float w)
     public static Quaternion identity => new(0, 0, 0, 1);
 }
 
-public struct Color(float r, float g, float b, float a)
+public struct Color(float r, float g, float b, float a) : IEquatable<Color>
 {
     public float r = r, g = g, b = b, a = a;
     public Color(float r, float g, float b) : this(r, g, b, 1) { }
+
+    public static Color red => new(1, 0, 0);
+    public static Color green => new(0, 1, 0);
+    public static Color blue => new(0, 0, 1);
+    public static Color white => new(1, 1, 1);
+    public static Color black => new(0, 0, 0);
+    public static Color yellow => new(1, 0.92156863f, 0.015686275f);
+    public static Color cyan => new(0, 1, 1);
+    public static Color magenta => new(1, 0, 1);
+    public static Color gray => new(0.5f, 0.5f, 0.5f);
+    public static Color grey => gray;
+    public static Color clear => default;
+
+    // Unity calls colors equal when they are nearly so.
+    public static bool operator ==(Color lhs, Color rhs)
+    {
+        var (r, g, b, a) = (lhs.r - rhs.r, lhs.g - rhs.g, lhs.b - rhs.b, lhs.a - rhs.a);
+        return r * r + g * g + b * b + a * a < 9.99999944e-11f;
+    }
+    public static bool operator !=(Color lhs, Color rhs) => !(lhs == rhs);
+    public readonly bool Equals(Color other) => r == other.r && g == other.g && b == other.b && a == other.a;
+    public override readonly bool Equals(object? other) => other is Color color && Equals(color);
+    public override readonly int GetHashCode() => HashCode.Combine(r, g, b, a);
 }
 
 public struct Color32(byte r, byte g, byte b, byte a)
@@ -80,6 +103,7 @@ public static class Mathf
     public static float Clamp(float value, float min, float max) => value < min ? min : value > max ? max : value;
     public static int Clamp(int value, int min, int max) => value < min ? min : value > max ? max : value;
     public static float Clamp01(float value) => Clamp(value, 0, 1);
+    public static float Lerp(float a, float b, float t) => a + (b - a) * Clamp01(t);
     public static int RoundToInt(float f) => (int)MathF.Round(f);
     public static int FloorToInt(float f) => (int)MathF.Floor(f);
     public static int CeilToInt(float f) => (int)MathF.Ceiling(f);
@@ -128,4 +152,6 @@ public static class Time
     /// <summary>Seconds since the bridge started.</summary>
     public static float time => (float)Stopwatch.GetElapsedTime(Start).TotalSeconds;
     public static float realtimeSinceStartup => time;
+    /// <summary>Since the frame before this one.</summary>
+    public static float deltaTime { get; internal set; }
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## Screens, hints and more events for LabAPI plugins · unpublished, 2026-12-24
+
+- LabAPI plugins can build whole DisplayKit screens of boxes and texts with all styles, for chosen players, and send hints. `UsefulHints` 2.0.0 works.
+- They hear, and may refuse, when a player picks up an item, takes another in hand or becomes a target of SCP-096, and when a grenade goes off. They hear of respawned waves.
+- SLForge plugins can do the same through `Player.TryOpenScreen`, `Player.TrySendHint` and four new `DecisionKinds`.
+
 ## Health commands and roles that one player sees · unpublished, 2026-12-24
 
 - `hp` and `sethp` can set more health than the role's maximum, from Remote Admin and the console; before, the server cut it to the maximum. Healing still stops there.

@@ -68,7 +68,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             _actions.Update();
             Timing.Update();
             _seenRoles.Update();
-            DisplayCanvas.Flush();
+            DisplayCanvas.Flush(error => Logger.Write("LabAPI", "ERROR", $"A plugin failed when a screen was ready: {error}"));
         });
     }
 
@@ -87,6 +87,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         PlayerEvents.Clear();
         ServerEvents.Clear();
         WarheadEvents.Clear();
+        Scp096Events.Clear();
         Room.ForgetAll();
         Player.RoleSet = null;
         Player.ForgetAll();
@@ -115,6 +116,14 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             if (Player.Find(used.NetId) is { } player && player.ItemOf((int)used.ItemType, (ushort)used.Serial) is UsableItem item)
                 PlayerEvents.UsedItem.Invoke(new PlayerUsedItemEventArgs(player, item));
         }));
+        Events.Inventory.ItemSelected(change => TryPostToOwner(() =>
+        {
+            if (Player.Find(change.NetId) is { } player)
+                PlayerEvents.ChangedItem.Invoke(new PlayerChangedItemEventArgs(player,
+                    PlayerActions.ItemOf(player, (int)change.PreviousType, (ushort)change.PreviousSerial),
+                    PlayerActions.ItemOf(player, (int)change.ItemType, (ushort)change.Serial)));
+        }));
+        Events.Server.WaveSpawned(_ => TryPostToOwner(() => ServerEvents.WaveRespawned.Invoke(new())));
         Events.Player.Escaped(escaped => TryPostToOwner(() =>
             Escaped(escaped.NetId, (RoleTypeId)escaped.NewRole, (Escape.EscapeScenarioType)escaped.Scenario)));
         Events.Player.JoinedSnapshot(joined => TryPostToOwner(() =>

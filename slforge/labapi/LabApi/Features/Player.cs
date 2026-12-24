@@ -3,6 +3,8 @@ using System.Diagnostics.CodeAnalysis;
 using CommandSystem;
 using CustomPlayerEffects;
 using InventorySystem.Items;
+using MapGeneration;
+using Mirror;
 using PlayerRoles;
 using RemoteAdmin;
 using UnityEngine;
@@ -119,6 +121,8 @@ public class Player
             : propertySelector(player).StartsWith(input, StringComparison.OrdinalIgnoreCase));
 
     public ReferenceHub ReferenceHub { get; }
+    public NetworkConnection Connection => ReferenceHub.connectionToClient;
+    public NetworkConnectionToClient ConnectionToClient => ReferenceHub.connectionToClient;
     public int PlayerId => _player.PlayerId;
     public uint NetworkId => _player.NetId;
     public bool IsHost => _player.ConnectionId == 0;
@@ -167,6 +171,7 @@ public class Player
     }
 
     public Team Team => Role.GetTeam();
+    public Faction Faction => Team.GetFaction();
     public bool IsAlive => Role.IsAlive();
     public bool IsSCP => Team == Team.SCPs;
     public bool IsHuman => IsAlive && !IsSCP;
@@ -227,6 +232,8 @@ public class Player
         AsTheyWere is { } before ? before.Room
         : CanAsk ? _room = _player.TryGetRoom(out var room) ? Room.Of(room) : null
         : _room;
+
+    public FacilityZone Zone => Room?.Zone ?? FacilityZone.None;
 
     /// <summary>Asked servers not to keep data about them. Also true while that is not known.</summary>
     public bool DoNotTrack => Flags.HasFlag(SdkFlags.DoNotTrack);
@@ -374,6 +381,13 @@ public class Player
             ServerTurn.Do(() => _player.TrySendBroadcast(message, duration, (sdk::SLForge.SDK.World.BroadcastFlags)type));
     }
 
+    /// <summary>A text in the lower middle of the screen. The next hint replaces it.</summary>
+    public void SendHint(string text, float duration = 3f)
+    {
+        if (!IsDestroyed && IsPlayer)
+            ServerTurn.Do(() => _player.TrySendHint(text ?? string.Empty, duration));
+    }
+
     public void SendConsoleMessage(string message, string color = "green")
     {
         if (!IsDestroyed && !string.IsNullOrWhiteSpace(message))
@@ -404,7 +418,16 @@ public class Player
 
 public static class Round
 {
-    public static bool IsRoundStarted => sdk::SLForge.SDK.World.Round.State.IsStarted;
+    private static sdk::SLForge.SDK.World.RoundSnapshot _state;
+
+    // While the server cannot be asked, as of the last frame.
+    internal static sdk::SLForge.SDK.World.RoundSnapshot State =>
+        ServerTurn.IsOpen ? _state = sdk::SLForge.SDK.World.Round.State : _state;
+
+    public static bool IsRoundStarted => State.IsStarted;
+    public static bool IsRoundEnded => IsRoundStarted && State.IsSummaryActive;
+    public static bool IsRoundInProgress => IsRoundStarted && !IsRoundEnded;
+    public static TimeSpan Duration => TimeSpan.FromSeconds(State.ElapsedSeconds ?? 0);
 }
 
 public static class Server

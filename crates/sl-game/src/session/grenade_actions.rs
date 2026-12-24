@@ -2,6 +2,7 @@ use mirror_proto::{NetworkWriter, message_id, pack};
 use sl_net::{ConnectionId, MirrorServer, server::RELIABLE, world::World};
 use sl_proto::Templates;
 
+use super::plugin_decisions::{Subject, listen};
 use super::{GameplayPreparation, Session};
 use crate::damage::{
     Attacker, DamageHandler, Kind, Outcome, armored, explosion_type, write_hitmarker,
@@ -357,6 +358,11 @@ impl Session {
             .retain(|net_id, _| active_scp018.contains(net_id));
         self.grenades.scp018_active_scratch = active_scp018;
         for (projectile, relative) in explosions {
+            if !self.may_projectile_explode(&projectile, players) {
+                // The game leaves a dud lying there; here it goes away.
+                projectile.destroy(world, server, now);
+                continue;
+            }
             let is_scp_throwable = self
                 .grenades
                 .configs
@@ -391,6 +397,30 @@ impl Session {
                     .map(|p| &mut **p as &mut dyn GameplayPreparation),
             );
         }
+    }
+
+    /// `ServerEvents.ProjectileExploding`.
+    fn may_projectile_explode(&self, projectile: &Projectile, players: &Players) -> bool {
+        let asker = self.plugin_asker();
+        if !asker.asks(listen::EXPLODE) {
+            return true;
+        }
+        let owner = players
+            .get(projectile.owner)
+            .map_or(0, |player| player.net_id);
+        let subject = Subject {
+            net_id: projectile.net_id,
+            serial: projectile.serial,
+            item: projectile.item,
+            ..Subject::default()
+        };
+        // Someone else may have got the connection since.
+        let owner = if owner == projectile.attacker.net_id {
+            owner
+        } else {
+            0
+        };
+        asker.allows(listen::EXPLODE, owner, subject, projectile.position)
     }
 
     pub(crate) fn broadcast_grenade(&self, message: &[u8], server: &mut MirrorServer, now: f64) {

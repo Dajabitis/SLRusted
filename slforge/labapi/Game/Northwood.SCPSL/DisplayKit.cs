@@ -1,9 +1,8 @@
 extern alias sdk;
 using DisplayKit.Elements;
-using DisplayKit.Enums;
+using DisplayKit.Interfaces;
 using Mirror;
 using sdk::SLForge.SDK.Features.Players;
-using UnityEngine;
 using UnityEngine.UIElements;
 
 namespace DisplayKit.Enums
@@ -21,104 +20,212 @@ namespace DisplayKit.Interfaces
 {
     public interface IDisplayElement
     {
-        internal ElementPlace Place { get; }
+        internal ElementNode Node { get; }
     }
 }
 
 namespace DisplayKit.Elements
 {
-    /// <summary>The part of an element's style that the server can place a text with.</summary>
-    internal sealed class ElementPlace
+    /// <summary>An element as the bridge keeps it, and its number on the screen of each viewer.</summary>
+    internal sealed class ElementNode(DisplayCanvas? canvas, string? text)
     {
-        public Length? Top, Right, Bottom, Left, MoveX, MoveY, FontSize;
-        public TextAnchor? Align;
-        public FontType Font;
-        public Length? MarginLeft;
-        public System.Numerics.Vector4? Color;
-        public float? Scale;
-        public bool IsHidden;
-        /// <summary>The text to send again after a change.</summary>
-        public DisplayText? Text;
+        private readonly Dictionary<StyleProperty, Style> _styles = [];
+        private readonly HashSet<StyleProperty> _changed = [];
+        private readonly Dictionary<ReferenceHub, int> _numbers = [];
+        private readonly List<ElementNode> _children = [];
+        private bool _isTextChanged;
 
-        private static ScreenLength? Of(Length? length) =>
-            length is { } given ? new ScreenLength(given.value, given.unit == LengthUnit.Percent) : null;
+        /// <summary>Null for boxes and canvases.</summary>
+        public string? Text { get; private set; } = text;
 
-        public ScreenPlace ToScreen() => new()
+        public DisplayCanvas? Canvas { get; set; } = canvas;
+
+        public void Add(ElementNode child) => _children.Add(child);
+
+        public void Set(Style style)
         {
-            Top = Of(Top), Right = Of(Right), Bottom = Of(Bottom), Left = Of(Left),
-            MoveX = Of(MoveX), MoveY = Of(MoveY), FontSize = Of(FontSize),
-            Anchor = (ScreenAnchor?)Align, Font = (byte)Font,
-            MarginLeft = Of(MarginLeft), Color = Color, Scale = Scale,
-        };
+            if (_styles.TryGetValue(style.Property, out Style known) && known == style)
+                return;
+            _styles[style.Property] = style;
+            _changed.Add(style.Property);
+            Canvas!.Changed.Add(this);
+        }
+
+        public void Write(string content)
+        {
+            if (Text == content)
+                return;
+            Text = content;
+            _isTextChanged = true;
+            Canvas!.Changed.Add(this);
+        }
+
+        /// <summary>Puts the element and what it holds on a new screen.</summary>
+        public bool Build(ReferenceHub hub, Screen screen, int number)
+        {
+            _numbers[hub] = number;
+            bool isWhole = screen.TrySetStyles(number, [.. _styles.Values]);
+            foreach (ElementNode child in _children)
+            {
+                bool isThere = child.Text is { } text
+                    ? screen.TryAddText(number, text, out int added)
+                    : screen.TryAddBox(number, out added);
+                isWhole &= isThere && child.Build(hub, screen, added);
+            }
+            return isWhole;
+        }
+
+        public void Send(IReadOnlyDictionary<ReferenceHub, Screen> viewers)
+        {
+            Style[] styles = [.. _changed.Select(property => _styles[property])];
+            foreach (var (hub, screen) in viewers)
+            {
+                // As in the game, what is added to a screen that someone sees already is not shown to them.
+                if (!_numbers.TryGetValue(hub, out int number))
+                    continue;
+                screen.TrySetStyles(number, styles);
+                if (_isTextChanged)
+                    screen.TrySetText(number, Text!);
+            }
+            _changed.Clear();
+            _isTextChanged = false;
+        }
+
+        public void Forget(ReferenceHub hub)
+        {
+            _numbers.Remove(hub);
+            foreach (ElementNode child in _children)
+                child.Forget(hub);
+        }
     }
 
-    public abstract class Element<T> : Interfaces.IDisplayElement
+    public abstract class Element<T> : IDisplayElement
         where T : VisualElement, new()
     {
-        internal Element() { }
+        private readonly ElementNode _node;
 
-        ElementPlace Interfaces.IDisplayElement.Place { get; } = new();
+        internal Element(DisplayCanvas? canvas, string? text) => _node = new ElementNode(canvas, text);
+
+        ElementNode IDisplayElement.Node => _node;
+
+        public DisplayElement AddElement()
+        {
+            DisplayElement element = new(_node.Canvas);
+            _node.Add(((IDisplayElement)element).Node);
+            return element;
+        }
+
+        public DisplayText AddText(string text = "")
+        {
+            DisplayText element = new(_node.Canvas!, text);
+            _node.Add(((IDisplayElement)element).Node);
+            return element;
+        }
     }
 
     public class DisplayElement : Element<VisualElement>
     {
-        internal DisplayElement() { }
+        internal DisplayElement(DisplayCanvas? canvas) : base(canvas, null) { }
     }
 
-    /// <summary>A screen of texts. Texts are the only elements, straight on the canvas, and players are added one by one.</summary>
+    public class DisplayText : Element<Label>
+    {
+        internal DisplayText(DisplayCanvas canvas, string content) : base(canvas, content ?? string.Empty) { }
+
+        public string Content
+        {
+            get => ((IDisplayElement)this).Node.Text!;
+            set => ((IDisplayElement)this).Node.Write(value ?? string.Empty);
+        }
+    }
+
+    /// <summary>A screen, which players are added to one by one.</summary>
     public class DisplayCanvas : DisplayElement
     {
         private static readonly HashSet<DisplayCanvas> Spawned = [];
 
-        internal DisplayCanvas() { }
+        private readonly Dictionary<ReferenceHub, Screen> _viewers = [];
+        /// <summary>Those whose screen plugins have not been told about.</summary>
+        private readonly List<ReferenceHub> _new = [];
 
-        internal List<ReferenceHub> Viewers { get; } = [];
-        internal List<DisplayText> Texts { get; } = [];
+        private DisplayCanvas() : base(null) => ((IDisplayElement)this).Node.Canvas = this;
+
+        internal HashSet<ElementNode> Changed { get; } = [];
+
+        /// <summary>Counts for players who get the canvas afterwards.</summary>
+        public int? SortOrder { get; set; }
 
         public event Action<NetworkConnectionToClient>? OnPlayerCanvasConstructed;
 
         public static DisplayCanvas Create() => new();
 
-        public void Spawn(ReferenceHub hub)
+        public void Spawn(ReferenceHub hub) => ServerTurn.Do(() =>
         {
-            if (Viewers.Contains(hub))
+            // Dummies and the server have no screen.
+            if (hub.Player.ConnectionId <= 0 || _viewers.ContainsKey(hub) || !hub.Player.TryOpenScreen(out Screen screen, SortOrder))
                 return;
-            Viewers.Add(hub);
+            if (!((IDisplayElement)this).Node.Build(hub, screen, screen.Root) || !screen.TryShow())
+            {
+                screen.TryClose();
+                ((IDisplayElement)this).Node.Forget(hub);
+                throw new InvalidOperationException($"The server refused a screen for player {hub.PlayerId}");
+            }
+            _viewers.Add(hub, screen);
+            _new.Add(hub);
             Spawned.Add(this);
-            foreach (DisplayText text in Texts)
-                text.Show(hub);
-            // The server itself sends later changes once the client has built the canvas.
-            OnPlayerCanvasConstructed?.Invoke(hub.connectionToClient);
-        }
+        });
 
         public void Destroy()
         {
-            foreach (DisplayText text in Texts)
-                text.Hide();
-            Viewers.Clear();
-            Spawned.Remove(this);
             OnPlayerCanvasConstructed = null;
+            ServerTurn.Do(() =>
+            {
+                foreach (var (hub, screen) in _viewers)
+                {
+                    screen.TryClose();
+                    ((IDisplayElement)this).Node.Forget(hub);
+                }
+                _viewers.Clear();
+                _new.Clear();
+                Spawned.Remove(this);
+            });
         }
 
-        /// <summary>A player left: the server has removed their texts already.</summary>
+        /// <summary>A player left: the server has removed their screens already.</summary>
         internal static void Forget(ReferenceHub hub)
         {
             foreach (DisplayCanvas canvas in Spawned.ToArray())
             {
-                canvas.Viewers.Remove(hub);
-                foreach (DisplayText text in canvas.Texts)
-                    text.Forget(hub);
-                if (canvas.Viewers.Count == 0)
+                if (!canvas._viewers.Remove(hub))
+                    continue;
+                canvas._new.Remove(hub);
+                ((IDisplayElement)canvas).Node.Forget(hub);
+                if (canvas._viewers.Count == 0)
                     Spawned.Remove(canvas);
             }
         }
 
-        /// <summary>Sends what plugins changed, once a frame.</summary>
-        internal static void Flush()
+        /// <summary>
+        /// Once a frame: tells plugins whose canvas is there, and sends what they changed. The server itself
+        /// keeps changes back until the client has built the canvas.
+        /// </summary>
+        internal static void Flush(Action<Exception> failed)
         {
+            foreach (DisplayCanvas canvas in Spawned.ToArray())
+            {
+                foreach (ReferenceHub hub in canvas._new.ToArray())
+                {
+                    canvas._new.Remove(hub);
+                    try { canvas.OnPlayerCanvasConstructed?.Invoke(hub.connectionToClient); }
+                    catch (Exception e) { failed(e); }
+                }
+            }
             foreach (DisplayCanvas canvas in Spawned)
-                foreach (DisplayText text in canvas.Texts.Where(text => text.IsChanged))
-                    text.Update();
+            {
+                foreach (ElementNode changed in canvas.Changed)
+                    changed.Send(canvas._viewers);
+                canvas.Changed.Clear();
+            }
         }
 
         internal static void DestroyAll()
@@ -126,68 +233,5 @@ namespace DisplayKit.Elements
             foreach (DisplayCanvas canvas in Spawned.ToArray())
                 canvas.Destroy();
         }
-    }
-
-    public class DisplayText : Element<Label>
-    {
-        private readonly Dictionary<ReferenceHub, ScreenText> _shown = [];
-        private readonly DisplayCanvas _canvas;
-        private string _content;
-
-        internal DisplayText(DisplayCanvas canvas, string content)
-        {
-            (_canvas, _content) = (canvas, content);
-            canvas.Texts.Add(this);
-            ((Interfaces.IDisplayElement)this).Place.Text = this;
-        }
-
-        public string Content
-        {
-            get => _content;
-            set
-            {
-                if (value == _content)
-                    return;
-                _content = value;
-                IsChanged = true;
-            }
-        }
-
-        internal bool IsChanged { get; set; }
-
-        internal void Update()
-        {
-            IsChanged = false;
-            foreach (ReferenceHub hub in _canvas.Viewers)
-                Show(hub);
-        }
-
-        internal void Show(ReferenceHub hub)
-        {
-            ElementPlace place = ((Interfaces.IDisplayElement)this).Place;
-            bool isShown = _shown.TryGetValue(hub, out ScreenText text);
-            if (place.IsHidden || string.IsNullOrWhiteSpace(_content))
-            {
-                if (_shown.Remove(hub))
-                    text.TryHide();
-            }
-            else if (isShown)
-            {
-                text.TryChange(_content, place.ToScreen());
-            }
-            else if (hub.Player.TryShowText(_content, place.ToScreen(), out ScreenText shown))
-            {
-                _shown.Add(hub, shown);
-            }
-        }
-
-        internal void Hide()
-        {
-            foreach (ScreenText text in _shown.Values)
-                text.TryHide();
-            _shown.Clear();
-        }
-
-        internal void Forget(ReferenceHub hub) => _shown.Remove(hub);
     }
 }

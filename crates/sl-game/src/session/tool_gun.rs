@@ -195,6 +195,7 @@ impl Session {
 
     pub(super) fn update_tool_guns(&mut self, server: &mut MirrorServer, now: f64) {
         self.update_plugin_texts(server, now);
+        self.update_plugin_screens(server, now);
         for (conn, action) in std::mem::take(&mut self.tool_guns.actions) {
             if !self.may_edit(conn) {
                 continue;

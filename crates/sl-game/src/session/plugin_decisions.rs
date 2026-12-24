@@ -37,7 +37,30 @@ pub mod listen {
     pub const COIN: i32 = 1 << 10;
     /// Starting to use the held item.
     pub const USE_ITEM: i32 = 1 << 11;
-    pub const ALL: i32 = (1 << 12) - 1;
+    /// `PlayerEvents.PickingUpItem`, asked at once like the next three.
+    pub const PICK_UP: i32 = 1 << 12;
+    /// `PlayerEvents.ChangingItem`.
+    pub const CHANGE_ITEM: i32 = 1 << 13;
+    /// `Scp096Events.AddingTarget`.
+    pub const SCP096_TARGET: i32 = 1 << 14;
+    /// `ServerEvents.ProjectileExploding`.
+    pub const EXPLODE: i32 = 1 << 15;
+    pub const ALL: i32 = (1 << 16) - 1;
+}
+
+/// What a [`Question`] is about besides the player.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Subject {
+    /// The pickup, the projectile, or SCP-096's target.
+    pub net_id: u32,
+    pub serial: u16,
+    /// `ItemType`, -1 for empty hands.
+    pub item: i32,
+    /// The item held before.
+    pub old_serial: u16,
+    pub old_item: i32,
+    /// Charges a Jailbird has performed, or 1 for a target that looked at SCP-096.
+    pub detail: i32,
 }
 
 /// Something a plugin decides about at once, without using the game: the server is in the middle
@@ -53,10 +76,23 @@ pub struct Question {
     pub intensity: u8,
     /// 0 is without an end.
     pub duration: f32,
+    pub subject: Subject,
     pub allowed: bool,
 }
 
 impl Question {
+    fn about(kind: i32, player: u32, subject: Subject, position: [f32; 3]) -> Self {
+        Self {
+            kind,
+            hit: Hit {
+                position,
+                ..Hit::default()
+            },
+            subject,
+            ..Self::effect(player, "", 0, 0.0)
+        }
+    }
+
     pub(crate) fn effect(player: u32, effect: &'static str, intensity: u8, duration: f32) -> Self {
         Self {
             kind: listen::EFFECTS,
@@ -65,6 +101,7 @@ impl Question {
             effect,
             intensity,
             duration,
+            subject: Subject::default(),
             allowed: true,
         }
     }
@@ -72,6 +109,34 @@ impl Question {
 
 /// Answers a [`Question`] by changing it.
 pub type Judge = Arc<dyn Fn(&mut Question) + Send + Sync>;
+
+/// Asks a plugin, if there is one that decides about the kind.
+#[derive(Clone, Default)]
+pub(crate) struct Asker {
+    judge: Option<Judge>,
+    kinds: i32,
+}
+
+impl Asker {
+    pub(crate) fn asks(&self, kind: i32) -> bool {
+        self.judge.is_some() && self.kinds & kind != 0
+    }
+
+    pub(crate) fn allows(
+        &self,
+        kind: i32,
+        player: u32,
+        subject: Subject,
+        position: [f32; 3],
+    ) -> bool {
+        let Some(judge) = self.judge.as_ref().filter(|_| self.asks(kind)) else {
+            return true;
+        };
+        let mut question = Question::about(kind, player, subject, position);
+        judge(&mut question);
+        question.allowed
+    }
+}
 
 pub mod player_flag {
     /// `PlayerAuthenticationManager.DoNotTrack`.
@@ -245,6 +310,17 @@ impl Session {
             .judge
             .clone()
             .filter(|_| mask & listen::EFFECTS != 0);
+        let asker = self.plugin_asker();
+        if let Some(inventories) = &mut self.inventories {
+            inventories.asker = asker;
+        }
+    }
+
+    pub(super) fn plugin_asker(&self) -> Asker {
+        Asker {
+            judge: self.plugin_decisions.judge.clone(),
+            kinds: self.plugin_decisions.listening,
+        }
     }
 
     /// Who answers questions. Which ones are asked is up to [`Self::plugin_listen`].
@@ -333,6 +409,7 @@ impl Session {
             effect: "",
             intensity: 0,
             duration: 0.0,
+            subject: Subject::default(),
             allowed: true,
         };
         judge(&mut question);

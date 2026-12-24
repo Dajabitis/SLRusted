@@ -215,7 +215,12 @@ pub struct Context<'a> {
     pub waypoints: &'a Waypoints,
     pub collisions: Option<Collisions<'a>>,
     pub now: f64,
+    pub may_target: Option<TargetFilter<'a>>,
 }
+
+/// `Scp096Events.AddingTarget`: whether plugins let a player become a target, and whether it is
+/// for looking.
+pub type TargetFilter<'a> = &'a dyn Fn(ConnectionId, bool) -> bool;
 
 /// SCP-096 itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -615,8 +620,16 @@ impl Scp096 {
         p: &Scp096Params,
         ctx: &Context,
         conn: ConnectionId,
+        is_looking: bool,
         out: &mut Vec<Action>,
     ) {
+        if self.targets.contains(&conn)
+            || ctx
+                .may_target
+                .is_some_and(|allows| !allows(conn, is_looking))
+        {
+            return;
+        }
         if self.targets.insert(conn) {
             self.targets_dirty = true;
             // Scp096RageManager.OnTargetAdded: +3 s per extra target.
@@ -738,7 +751,7 @@ impl Scp096 {
                 } else if self.ability != ability_state::CHARGING
                     && self.is_observed_by(p, ctx, me, v)
                 {
-                    self.add_target(p, ctx, v.conn, out);
+                    self.add_target(p, ctx, v.conn, true, out);
                 }
             }
         }
@@ -1269,7 +1282,7 @@ impl Scp096 {
         out: &mut Vec<Action>,
     ) {
         if self.rage != rage_state::CALMING {
-            self.add_target(p, ctx, attacker, out);
+            self.add_target(p, ctx, attacker, false, out);
             // OnTargetAttacked also fires when the attacker is already tracked.
             self.try_enable_input(p, ctx, out);
         }
@@ -1392,6 +1405,7 @@ mod tests {
             waypoints: &W,
             collisions: None,
             now,
+            may_target: None,
         }
     }
 
@@ -1702,7 +1716,7 @@ mod tests {
         s.enrage(&p, &ctx(10.0), &mut out);
         assert!(out.iter().any(|a|matches!(a,Action::Rpc{index,payload,..} if *index==p.rage && payload==&20f32.to_le_bytes())));
         for id in 6..11 {
-            s.add_target(&p, &ctx(11.0), id, &mut out);
+            s.add_target(&p, &ctx(11.0), id, true, &mut out);
         }
         assert_eq!(s.enraged_time_left, 30.0);
         s.end_enrage(&p, true, 12.0, &mut out);

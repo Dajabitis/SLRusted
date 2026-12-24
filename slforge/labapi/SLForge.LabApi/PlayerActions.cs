@@ -1,9 +1,13 @@
 extern alias sdk;
 using CustomPlayerEffects;
 using Interactables.Interobjects.DoorUtils;
+using InventorySystem.Items;
+using InventorySystem.Items.Jailbird;
 using InventorySystem.Items.Keycards;
 using LabApi.Events.Arguments.Interfaces;
 using LabApi.Events.Arguments.PlayerEvents;
+using LabApi.Events.Arguments.Scp096Events;
+using LabApi.Events.Arguments.ServerEvents;
 using LabApi.Events.Handlers;
 using LabApi.Features.Console;
 using LabApi.Features.Wrappers;
@@ -15,6 +19,7 @@ using Door = LabApi.Features.Wrappers.Door;
 using Generator = LabApi.Features.Wrappers.Generator;
 using LockerChamber = LabApi.Features.Wrappers.LockerChamber;
 using Room = LabApi.Features.Wrappers.Room;
+using Round = LabApi.Features.Wrappers.Round;
 
 namespace SLForge.LabApi;
 
@@ -46,6 +51,10 @@ internal sealed class PlayerActions
         Add(PlayerEvents.UpdatingEffect.IsUsed, DecisionKinds.Effects);
         Add(PlayerEvents.FlippingCoin.IsUsed, DecisionKinds.Coin);
         Add(PlayerEvents.UsingItem.IsUsed, DecisionKinds.UseItem);
+        Add(PlayerEvents.PickingUpItem.IsUsed, DecisionKinds.PickUp);
+        Add(PlayerEvents.ChangingItem.IsUsed, DecisionKinds.ChangeItem);
+        Add(Scp096Events.AddingTarget.IsUsed, DecisionKinds.Scp096Target);
+        Add(ServerEvents.ProjectileExploding.IsUsed, DecisionKinds.Explode);
         return wanted;
     }
 
@@ -59,8 +68,11 @@ internal sealed class PlayerActions
                 player.ReferenceHub.inventory.Refresh(player.ReferenceHub.Player);
         DecisionKinds wanted = Wanted();
         if ((wanted & Judged) != 0)
+        {
             foreach (Player player in Player.List)
                 player.RememberAll();
+            _ = Round.State;
+        }
         if (wanted != _listening && Decisions.TryListen(wanted))
             _listening = wanted;
         for (int last = 0; Decisions.TryNext(last, out PendingDecision pending); last = pending.Id)
@@ -78,7 +90,8 @@ internal sealed class PlayerActions
     }
 
     /// <summary>What the server asks about at once.</summary>
-    private const DecisionKinds Judged = DecisionKinds.Hurting | DecisionKinds.Dying | DecisionKinds.Effects;
+    private const DecisionKinds Judged = DecisionKinds.Hurting | DecisionKinds.Dying | DecisionKinds.Effects
+        | DecisionKinds.PickUp | DecisionKinds.ChangeItem | DecisionKinds.Scp096Target | DecisionKinds.Explode;
 
     public void Start()
     {
@@ -96,8 +109,21 @@ internal sealed class PlayerActions
 
     private static void Judge(Question question)
     {
-        if (ServerTurn.IsSettled || Player.Find(question.PlayerNetId) is not { } player)
+        if (ServerTurn.IsSettled)
             return;
+        if (question.Kind == DecisionKinds.Explode)
+        {
+            ServerTurn.Answer(() => question.IsAllowed = Raise(ServerEvents.ProjectileExploding, new ProjectileExplodingEventArgs(
+                Player.Find(question.PlayerNetId), GrenadeOf(question.Subject))).IsAllowed);
+            return;
+        }
+        if (Player.Find(question.PlayerNetId) is not { } player)
+            return;
+        if (question.Kind is DecisionKinds.PickUp or DecisionKinds.ChangeItem or DecisionKinds.Scp096Target)
+        {
+            ServerTurn.Answer(() => question.IsAllowed = Judge(question.Kind, player, question.Subject));
+            return;
+        }
         if (question.Kind == DecisionKinds.Effects)
         {
             string name = question.Effect[(question.Effect.LastIndexOf('.') + 1)..];
@@ -115,6 +141,34 @@ internal sealed class PlayerActions
             : Raise(PlayerEvents.Dying, new PlayerDyingEventArgs(attacker, player, handler)).IsAllowed);
         question.Damage = handler.Damage;
     }
+
+    private static bool Judge(DecisionKinds kind, Player player, QuestionSubject subject)
+    {
+        switch (kind)
+        {
+            case DecisionKinds.PickUp:
+                Pickup pickup = Pickup.Of((ItemType)subject.ItemType, subject.Serial, subject.NetId, At(subject), subject.JailbirdCharges);
+                return Raise(PlayerEvents.PickingUpItem, new PlayerPickingUpItemEventArgs(player, pickup)).IsAllowed;
+            case DecisionKinds.ChangeItem:
+                Item? taken = ItemOf(player, subject.ItemType, subject.Serial);
+                if (taken?.Base is JailbirdItem jailbird)
+                    jailbird.TotalChargesPerformed = subject.JailbirdCharges;
+                Item? held = ItemOf(player, subject.OldItemType, subject.OldSerial);
+                return Raise(PlayerEvents.ChangingItem, new PlayerChangingItemEventArgs(player, held, taken)).IsAllowed;
+            default:
+                return Player.Find(subject.NetId) is not { } target
+                    || Raise(Scp096Events.AddingTarget, new Scp096AddingTargetEventArgs(player, target, subject.WasLooking)).IsAllowed;
+        }
+    }
+
+    private static UnityEngine.Vector3 At(in QuestionSubject subject) => new(subject.Position.X, subject.Position.Y, subject.Position.Z);
+
+    private static TimedGrenadeProjectile GrenadeOf(in QuestionSubject subject) =>
+        TimedGrenadeProjectile.Of((ItemType)subject.ItemType, subject.Serial, At(subject), subject.NetId);
+
+    /// <summary>Null for empty hands. One the player has just got is not among those known yet.</summary>
+    internal static Item? ItemOf(Player player, int type, ushort serial) => serial == 0 ? null
+        : player.Items.FirstOrDefault(item => item.Serial == serial) ?? player.ItemOf(type, serial);
 
     private static (bool IsAllowed, byte Intensity, float Duration) Judge(StatusEffectBase effect, byte intensity, float duration)
     {

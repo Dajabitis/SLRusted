@@ -228,6 +228,18 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
         shown = ok ? new ScreenText(Handle, id) : default;
         return ok;
     }
+    /// <summary>Starts a screen of boxes and texts for this player, who sees it after
+    /// <see cref="Screen.TryShow"/>, with the same setting as for <see cref="TryShowText"/>.</summary>
+    /// <param name="screen">The screen.</param>
+    /// <param name="sortOrder">Screens with a higher number are in front.</param>
+    public bool TryOpenScreen(out Screen screen, int? sortOrder = null)
+    {
+        bool ok = SlForgeGame.ScreenOpen(Handle, sortOrder, out int id);
+        screen = ok ? new Screen(Handle, id) : default;
+        return ok;
+    }
+    /// <summary>The game's own hint, in the lower middle of the screen. The next hint replaces it.</summary>
+    public bool TrySendHint(string text, float seconds = 3) => SlForgeGame.PlayerHint(Handle, text, seconds);
     public Inventory Inventory => new(this);
 
     /// <summary>Reads state and inventory during this owner command; false for an unavailable or inconsistent player.</summary>

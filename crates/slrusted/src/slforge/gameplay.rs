@@ -1455,6 +1455,166 @@ unsafe extern "C" fn player_hide_text(ctx: *mut (), handle: Handle, id: i32) -> 
     })
 }
 
+/// Hints on the screen for this long, in seconds, are as good as forever.
+const MAX_HINT_DURATION: f32 = 3600.0;
+
+unsafe extern "C" fn player_hint(
+    ctx: *mut (),
+    handle: Handle,
+    text: *const u8,
+    text_len: i32,
+    duration: f32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(text) = screen_content(text, text_len) else {
+            return 3;
+        };
+        if !(0.0..=MAX_HINT_DURATION).contains(&duration) {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&*api.session).plugin_hint(conn, &text, duration, &mut *api.server, api.now))
+    })
+}
+
+/// As [`broadcast_text`], but a text on the screen may be empty.
+unsafe fn screen_content(text: *const u8, len: i32) -> Option<String> {
+    if len == 0 && !text.is_null() {
+        return Some(String::new());
+    }
+    unsafe { broadcast_text(text, len) }
+}
+
+unsafe extern "C" fn screen_open(
+    ctx: *mut (),
+    handle: Handle,
+    has_sort_order: i32,
+    sort_order: i32,
+    out: *mut i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        let sort_order = (has_sort_order != 0).then_some(sort_order);
+        let Some(id) = resolve_player_v1(api, handle)
+            .and_then(|conn| (&mut *api.session).plugin_open_screen(conn, sort_order))
+        else {
+            return 2;
+        };
+        out.write(id);
+        0
+    })
+}
+
+/// A null text adds a box.
+unsafe extern "C" fn screen_add(
+    ctx: *mut (),
+    handle: Handle,
+    screen: i32,
+    parent: i32,
+    text: *const u8,
+    text_len: i32,
+    out: *mut i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let content = screen_content(text, text_len);
+        if out.is_null() || (content.is_none() && !text.is_null()) {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let Some(element) = (&mut *api.session).plugin_add_to_screen(
+            conn,
+            screen,
+            parent,
+            content.as_deref(),
+            &mut *api.server,
+            api.now,
+        ) else {
+            return 2;
+        };
+        out.write(element);
+        0
+    })
+}
+
+/// A property and its values.
+const STYLE_VALUES: usize = 8;
+/// More than there are properties.
+const MAX_STYLES: usize = 64;
+
+unsafe extern "C" fn screen_style(
+    ctx: *mut (),
+    handle: Handle,
+    screen: i32,
+    element: i32,
+    styles: *const f32,
+    count: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(count) = usize::try_from(count)
+            .ok()
+            .filter(|count| (1..=MAX_STYLES).contains(count) && !styles.is_null())
+        else {
+            return 3;
+        };
+        // SAFETY: the caller gives `count` styles that live until this returns.
+        let styles = std::slice::from_raw_parts(styles.cast::<[f32; STYLE_VALUES]>(), count);
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let styles = styles.iter().map(|&[property, ref values @ ..]| {
+            // 255 is no property.
+            let whole = property.fract() == 0.0 && (0.0..255.0).contains(&property);
+            (if whole { property as u8 } else { u8::MAX }, *values)
+        });
+        accepted((&mut *api.session).plugin_style_screen(conn, screen, element, styles))
+    })
+}
+
+unsafe extern "C" fn screen_text(
+    ctx: *mut (),
+    handle: Handle,
+    screen: i32,
+    element: i32,
+    text: *const u8,
+    text_len: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(text) = screen_content(text, text_len) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_write_on_screen(conn, screen, element, &text))
+    })
+}
+
+unsafe extern "C" fn screen_show(ctx: *mut (), handle: Handle, screen: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let session = &mut *api.session;
+        accepted(session.plugin_show_screen(conn, screen, &mut *api.server, api.now))
+    })
+}
+
+unsafe extern "C" fn screen_close(ctx: *mut (), handle: Handle, screen: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let session = &mut *api.session;
+        accepted(session.plugin_close_screen(conn, screen, &mut *api.server, api.now))
+    })
+}
+
 unsafe extern "C" fn decisions_listen(ctx: *mut (), mask: i32) -> i32 {
     with_player_api(ctx, true, |api| unsafe {
         if mask & !listen::ALL != 0 {
@@ -1550,11 +1710,12 @@ fn hit_amounts(hit: &Hit) -> [f32; HIT_AMOUNTS] {
     [hit.damage, hit.health, hit.ahp, hit.hume_shield, x, y, z]
 }
 
-/// `kind, player, intensity`, the values of a hit; `duration`, the amounts of a hit; the effect.
+/// `kind, player, intensity`, the values of a hit and of the subject; `duration`, the amounts of a hit; the effect.
 /// Intensity, duration and damage may be changed. 0 stops what was asked about.
 type JudgeFn = unsafe extern "C" fn(*mut i32, *mut f32, *const u8, i32) -> i32;
 
-const QUESTION_VALUES: usize = 3 + HIT_VALUES;
+const SUBJECT_VALUES: usize = 6;
+const QUESTION_VALUES: usize = 3 + HIT_VALUES + SUBJECT_VALUES;
 const QUESTION_AMOUNTS: usize = 1 + HIT_AMOUNTS;
 
 /// Null removes the judge.
@@ -1572,7 +1733,16 @@ unsafe extern "C" fn set_judge(ctx: *mut (), judge: *mut ()) -> i32 {
             values[0] = question.kind;
             values[1] = question.player_net_id as i32;
             values[2] = i32::from(question.intensity);
-            values[3..].copy_from_slice(&hit_values(&question.hit));
+            let (hit, subject) = values[3..].split_at_mut(HIT_VALUES);
+            hit.copy_from_slice(&hit_values(&question.hit));
+            subject.copy_from_slice(&[
+                question.subject.net_id as i32,
+                i32::from(question.subject.serial),
+                question.subject.item,
+                i32::from(question.subject.old_serial),
+                question.subject.old_item,
+                question.subject.detail,
+            ]);
             let mut amounts = [question.duration; QUESTION_AMOUNTS];
             amounts[1..].copy_from_slice(&hit_amounts(&question.hit));
             let effect = question.effect.as_bytes();
@@ -2734,6 +2904,13 @@ pub(super) fn table() -> GameplayApiV1 {
         vase_spawn,
         player_set_seen_role,
         door_tag,
+        player_hint,
+        screen_open,
+        screen_add,
+        screen_style,
+        screen_text,
+        screen_show,
+        screen_close,
     }
 }
 

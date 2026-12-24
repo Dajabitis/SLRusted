@@ -58,6 +58,9 @@
 11. `Disguise` with a second player: they see the other body, name color and unit, also after dying and
     coming back; it ends after a minute, on death and on a role change. No doubled body stays.
 12. Health 1111 from the Remote Admin panel and with `sethp` in the console: the bar shows it.
+13. `UsefulHints`, with custom DisplayKit elements allowed in the client: the cards at the bottom look
+    right, slide in and out and count down (Jailbird, SCP-207, SCP-268, SCP-1576, SCP-2176); looking at
+    SCP-096, hitting a teammate and killing show theirs; the texts of the other plugins still look right.
 
 ## Player actions of plugins · pending (23 December 2026)
 

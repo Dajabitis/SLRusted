@@ -122,6 +122,13 @@ game_tables! {
         pub vase_spawn: unsafe extern "C" fn(*mut (), i32, f32, f32, f32) -> i32,
         pub player_set_seen_role: unsafe extern "C" fn(*mut (), Handle, Handle, i32, i32) -> i32,
         pub door_tag: unsafe extern "C" fn(*mut (), u32, u32, *mut u8, i32, *mut i32) -> i32,
+        pub player_hint: unsafe extern "C" fn(*mut (), Handle, *const u8, i32, f32) -> i32,
+        pub screen_open: unsafe extern "C" fn(*mut (), Handle, i32, i32, *mut i32) -> i32,
+        pub screen_add: unsafe extern "C" fn(*mut (), Handle, i32, i32, *const u8, i32, *mut i32) -> i32,
+        pub screen_style: unsafe extern "C" fn(*mut (), Handle, i32, i32, *const f32, i32) -> i32,
+        pub screen_text: unsafe extern "C" fn(*mut (), Handle, i32, i32, *const u8, i32) -> i32,
+        pub screen_show: unsafe extern "C" fn(*mut (), Handle, i32) -> i32,
+        pub screen_close: unsafe extern "C" fn(*mut (), Handle, i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

@@ -94,6 +94,8 @@ internal static unsafe partial class Program
             SetJudge = &GSetJudge, PlayerStamina = &GStamina, PlayerSetStamina = &GSetStamina,
             EffectExtend = &GEffectExtend, ItemRemove = &GItemSpend, ItemCandies = &GItemCandies, ItemEnergy = &GItemEnergy,
             GrenadeSpawn = &GGrenade, TantrumSpawn = &GTantrum, VaseSpawn = &GVase, DoorTag = &GDoorTag,
+            PlayerHint = &GHint, ScreenOpen = &GScreenOpen, ScreenAdd = &GScreenAdd, ScreenStyle = &GScreenStyle,
+            ScreenText = &GScreenText, ScreenShow = &GHideText, ScreenClose = &GHideText,
         };
 
     static void CheckGameplayApi()
@@ -327,6 +329,16 @@ internal static unsafe partial class Program
     static int GShowText(IntPtr c, EntityHandle h, byte* p, int len, float* place, int count, int* id) { *id = 7; return count == 23 ? GPlayer(h) : 3; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GChangeText(IntPtr c, EntityHandle h, int id, byte* p, int len, float* place, int count) => id == 7 && count == 23 ? GPlayer(h) : 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GHint(IntPtr c, EntityHandle h, byte* p, int len, float seconds) => GPlayer(h);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GScreenOpen(IntPtr c, EntityHandle h, int hasOrder, int order, int* id) { *id = 7; return GPlayer(h); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GScreenAdd(IntPtr c, EntityHandle h, int screen, int parent, byte* p, int len, int* id) { *id = p == null ? 1 : 2; return screen == 7 ? GPlayer(h) : 2; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GScreenStyle(IntPtr c, EntityHandle h, int screen, int element, float* styles, int count) => screen == 7 && styles[0] == 30 && styles[1] == 0.5f ? GPlayer(h) : 3;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GScreenText(IntPtr c, EntityHandle h, int screen, int element, byte* p, int len) => screen == 7 && p != null ? GPlayer(h) : 2;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GHideText(IntPtr c, EntityHandle h, int id) => id == 7 ? GPlayer(h) : 2;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

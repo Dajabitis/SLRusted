@@ -32,8 +32,11 @@ namespace InventorySystem.Items
 
         internal static ItemBase Of(SdkPlayer holder, ItemType type, ushort serial)
         {
-            bool known = SdkDecisions.TryGetItemAccess(holder, serial, false, out ushort permissions, out bool isSingleUse);
+            ushort permissions = 0;
+            bool isSingleUse = false;
+            bool known = ServerTurn.IsOpen && SdkDecisions.TryGetItemAccess(holder, serial, false, out permissions, out isSingleUse);
             ItemBase item = type == ItemType.SCP1344 ? new Usables.Scp1344.Scp1344Item()
+                : type == ItemType.Jailbird ? new Jailbird.JailbirdItem()
                 : !known || (permissions == 0 && !isSingleUse) ? new PlainItem()
                 : isSingleUse ? new Keycards.SingleUseKeycardItem() : new Keycards.KeycardItem();
             (item.Holder, item.ItemTypeId, item.ItemSerial) = (holder, type, serial);
@@ -42,6 +45,42 @@ namespace InventorySystem.Items
     }
 
     internal sealed class PlainItem : ItemBase;
+}
+
+namespace InventorySystem.Items.Jailbird
+{
+    public class JailbirdItem : ItemBase
+    {
+        internal JailbirdItem() { }
+        /// <summary>Only known in <c>PlayerEvents.ChangingItem</c>, otherwise 0.</summary>
+        public int TotalChargesPerformed { get; internal set; }
+    }
+
+    public class JailbirdPickup : Pickups.ItemPickupBase
+    {
+        internal JailbirdPickup() { }
+        public int TotalCharges { get; internal set; }
+    }
+}
+
+namespace InventorySystem.Items.Pickups
+{
+    /// <summary>It only tells plugins what kind of pickup it is.</summary>
+    public class ItemPickupBase : Mirror.NetworkBehaviour
+    {
+        internal ItemPickupBase() { }
+    }
+}
+
+namespace InventorySystem.Items.ThrowableProjectiles
+{
+    public class ThrownProjectile : Pickups.ItemPickupBase { internal ThrownProjectile() { } }
+    public class TimeGrenade : ThrownProjectile { internal TimeGrenade() { } }
+    public class EffectGrenade : TimeGrenade { internal EffectGrenade() { } }
+    public class ExplosionGrenade : EffectGrenade { internal ExplosionGrenade() { } }
+    public class FlashbangGrenade : EffectGrenade { internal FlashbangGrenade() { } }
+    public class Scp2176Projectile : EffectGrenade { internal Scp2176Projectile() { } }
+    public class Scp018Projectile : TimeGrenade { internal Scp018Projectile() { } }
 }
 
 namespace InventorySystem.Items.Keycards

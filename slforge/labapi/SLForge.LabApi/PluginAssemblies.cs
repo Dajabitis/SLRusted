@@ -19,7 +19,7 @@ internal sealed class PluginAssemblies : AssemblyLoadContext
     {
         typeof(UnityEngine.Object), typeof(UnityEngine.UIElements.Length), typeof(UnityEngine.TextAnchor), typeof(UnityEngine.Physics), typeof(MEC.Timing),
         typeof(Mirror.NetworkBehaviour), typeof(CommandSystem.ICommand), typeof(ReferenceHub), typeof(Logger),
-        typeof(MapGeneration.Holidays.HolidayType), typeof(YamlDotNet.Serialization.ISerializer),
+        typeof(MapGeneration.Holidays.HolidayType), typeof(YamlDotNet.Serialization.ISerializer), typeof(NorthwoodLib.Pools.StringBuilderPool),
     }.ToDictionary(type => type.Assembly.GetName().Name!, type => type.Assembly, StringComparer.OrdinalIgnoreCase);
 
     public static bool IsStandIn(Assembly assembly) => Game.ContainsValue(assembly);
