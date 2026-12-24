@@ -1,3 +1,15 @@
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use mirror_proto::NetworkWriter;
 use mirror_proto::{NetworkReader, message_id, unbatch, unpack};
 use sl_game::damage::{DamageHandler, translation};
@@ -738,6 +750,7 @@ fn hidden_spectatables_are_broadcast_and_replayed() {
 #[test]
 fn hidden_module_rejects_spectator_selection_and_allows_overwatch() {
     let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
         return;
     };
     f.join(1, 0.0);

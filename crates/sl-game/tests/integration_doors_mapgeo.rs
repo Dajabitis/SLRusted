@@ -6,6 +6,18 @@
 //! doors' panel motions registered, so a fix undoing another fails here. Needs the extracted
 //! data (skipped otherwise).
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -158,6 +170,7 @@ impl Fixture {
 #[test]
 fn door_panels_register_once_and_never_duplicate_as_static() {
     let Some(f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let panels = f.doors.panel_motions();
@@ -247,6 +260,7 @@ fn door_panels_register_once_and_never_duplicate_as_static() {
 #[allow(clippy::type_complexity)]
 fn open_doors_clear_their_doorway_against_probuilder_walls() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     // Close everything first (SCP-914's doors spawn open) and let the animations settle.
@@ -400,6 +414,7 @@ fn open_doors_clear_their_doorway_against_probuilder_walls() {
 #[test]
 fn hcz_wall_panels_stay_static_beside_animated_doors() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     assert!(!f.walls.is_empty(), "no wallable connectors detected");
@@ -488,6 +503,7 @@ fn hcz_wall_panels_stay_static_beside_animated_doors() {
 #[test]
 fn hcz_bitmasks_match_the_oracle_with_animated_doors() {
     let Some(f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/oracle-12345");
@@ -589,6 +605,7 @@ fn hcz_bitmasks_match_the_oracle_with_animated_doors() {
 #[test]
 fn scp914_doors_animate_and_the_controller_has_both_colliders() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let keys = f
@@ -762,6 +779,7 @@ fn breakable_windows_keep_their_lossy_scale_and_colliders() {
 #[test]
 fn probuilder_walls_present_and_seasonal_colliders_absent() {
     let Some(f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     // Seasonal holders destroyed by ClutterSpawner on a no-holiday map.
@@ -826,6 +844,7 @@ fn probuilder_walls_present_and_seasonal_colliders_absent() {
 #[test]
 fn pickups_rest_on_probuilder_floors() {
     let Some(f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
@@ -915,6 +934,7 @@ fn pickups_rest_on_probuilder_floors() {
 #[test]
 fn merged_data_keeps_every_fixs_extraction() {
     let Some(f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     // 1. Wallable connector: wall_panel colliders + raycast origins.

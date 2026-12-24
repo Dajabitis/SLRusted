@@ -4,6 +4,18 @@
 //! overcharge, and late join / role change / disconnect clean up. Needs the extracted data
 //! (skipped otherwise).
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 mod scp_fixtures;
 use std::collections::HashMap;
 use std::path::Path;
@@ -464,7 +476,10 @@ fn public_sdk_reads_regenerating_scp079_aux_and_rejects_an_old_life() {
 /// an airlock's other leaves (and a nested door's mirror) must keep their own lock state.
 #[test]
 fn targeted_lock_changes_only_one_component_of_a_multi_leaf_door() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::SCP_079, 1.0);
     f.rpcs(1.0);
     let p = f.params.clone();
@@ -529,7 +544,10 @@ fn targeted_lock_changes_only_one_component_of_a_multi_leaf_door() {
 
 #[test]
 fn locking_one_door_leaves_the_other_doors_of_the_room_unlocked() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::SCP_079, 1.0);
     f.rpcs(1.0);
     let p = f.params.clone();
@@ -617,7 +635,10 @@ fn locking_one_door_leaves_the_other_doors_of_the_room_unlocked() {
 
 #[test]
 fn scp079_spawns_without_a_body_and_sends_its_initial_state() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::SCP_079, 1.0);
     f.set_role(2, role::CLASS_D, 1.0);
     let state = f.session.role(1).unwrap();
@@ -661,7 +682,10 @@ fn scp079_spawns_without_a_body_and_sends_its_initial_state() {
 
 #[test]
 fn camera_switch_costs_aux_and_moves_the_viewpoint() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::SCP_079, 1.0);
     f.rpcs(1.0);
     let t = f.charge_aux(1, 1.0);
@@ -712,7 +736,10 @@ fn camera_switch_costs_aux_and_moves_the_viewpoint() {
 
 #[test]
 fn camera_rotation_sync_round_trips() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::SCP_079, 1.0);
     f.set_role(2, role::SPECTATOR, 1.0);
     f.rpcs(1.0);
@@ -749,7 +776,10 @@ fn camera_rotation_sync_round_trips() {
 
 #[test]
 fn door_toggle_lock_and_blackout_act_on_the_facility() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::SCP_079, 1.0);
     f.rpcs(1.0);
     let t = f.charge_aux(1, 1.0);
@@ -845,7 +875,10 @@ fn door_toggle_lock_and_blackout_act_on_the_facility() {
 
 #[test]
 fn lockdown_closes_and_locks_the_room_then_releases() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::SCP_079, 1.0);
     f.rpcs(1.0);
     let p = f.params.clone();
@@ -891,7 +924,10 @@ fn lockdown_closes_and_locks_the_room_then_releases() {
 
 #[test]
 fn tesla_burst_fires_from_the_gates_camera() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::SCP_079, 1.0);
     f.rpcs(1.0);
     let t = f.charge_aux(1, 1.0);
@@ -984,7 +1020,10 @@ fn tesla_burst_fires_from_the_gates_camera() {
 
 #[test]
 fn recontainer_overcharge_kills_079_and_locks_hcz() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::SCP_079, 1.0);
     f.set_role(2, role::CLASS_D, 1.0);
     f.rpcs(1.0);
@@ -1040,7 +1079,10 @@ fn recontainer_overcharge_kills_079_and_locks_hcz() {
 
 #[test]
 fn full_recontainment_cassie_sequence_reaches_ready_clients_and_not_late_joins() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     assert_eq!(f.generators.len(), 3, "three generators were registered");
     f.step(1.0);
     let _ = cassie_payloads_with_conn(&mut f.server, 1.0);
@@ -1191,7 +1233,10 @@ fn full_recontainment_cassie_sequence_reaches_ready_clients_and_not_late_joins()
 
 #[test]
 fn generator_announcements_play_from_the_queue_with_translated_subtitles() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     assert!(
         !f.generators.is_empty(),
         "the facility has registered SCP-079 generators"
@@ -1236,7 +1281,10 @@ fn generator_announcements_play_from_the_queue_with_translated_subtitles() {
 
 #[test]
 fn late_join_gets_the_current_state_and_role_change_cleans_up() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::SCP_079, 1.0);
     f.rpcs(1.0);
     let t = f.charge_aux(1, 1.0);
@@ -1310,7 +1358,10 @@ fn late_join_gets_the_current_state_and_role_change_cleans_up() {
 
 #[test]
 fn microhid_wind_down_pays_079_once_with_an_scp_nearby() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     let items = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
     if !items.exists() {
         eprintln!("skipped: extracted items.json missing");
@@ -1401,7 +1452,10 @@ fn microhid_wind_down_pays_079_once_with_an_scp_nearby() {
 
 #[test]
 fn microhid_holder_death_pays_079_once_with_an_scp_nearby() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     let items = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
     if !items.exists() {
         eprintln!("skipped: extracted items.json missing");
@@ -1508,7 +1562,10 @@ fn microhid_holder_death_pays_079_once_with_an_scp_nearby() {
 /// A recent Micro-HID hit suppresses the wind-down grant even though the death path ignores it.
 #[test]
 fn microhid_wind_down_respects_the_damage_cooldown() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     let items = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
     if !items.exists() {
         eprintln!("skipped: extracted items.json missing");
@@ -1615,7 +1672,10 @@ fn microhid_wind_down_respects_the_damage_cooldown() {
 /// still pay the reward.
 #[test]
 fn microhid_holder_death_ignores_the_damage_cooldown() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     let items = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
     if !items.exists() {
         eprintln!("skipped: extracted items.json missing");
@@ -1737,7 +1797,10 @@ fn microhid_holder_death_ignores_the_damage_cooldown() {
 #[test]
 fn different_seeds_register_their_own_cameras() {
     for seed in [1i32, 777, 424242] {
-        let Some(f) = fixture(seed) else { return };
+        let Some(f) = fixture(seed) else {
+            strict_fixture_missing!();
+            return;
+        };
         let count = f.cameras.cameras().len();
         assert!(count > 50, "seed {seed}: {count} cameras");
         // Every camera lies in a real room of this seed.
@@ -1766,7 +1829,10 @@ fn different_seeds_register_their_own_cameras() {
 /// another SCP is alive outside the facility (not detonatable).
 #[test]
 fn max_tier_079_is_warhead_immune_only_with_a_safe_scp() {
-    let Some(mut f) = fixture(12345) else { return };
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
     f.set_role(1, role::SCP_079, 1.0);
     f.set_role(2, role::SCP_173, 1.0);
     f.rpcs(1.0);

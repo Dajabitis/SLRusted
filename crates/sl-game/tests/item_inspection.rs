@@ -1,3 +1,15 @@
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::{path::Path, sync::Arc};
 
 use mirror_proto::{NetworkReader, NetworkWriter};
@@ -44,6 +56,7 @@ fn keycard_inspection_tracks_selection_transfer_and_late_join() {
     .iter()
     .any(|path| !root.join(path).exists())
     {
+        strict_fixture_missing!();
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
@@ -219,6 +232,7 @@ fn firearm_inspection_starts_finishes_repeats_and_holsters() {
     .iter()
     .any(|path| !root.join(path).exists())
     {
+        strict_fixture_missing!();
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());

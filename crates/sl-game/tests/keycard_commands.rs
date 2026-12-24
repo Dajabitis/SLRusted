@@ -2,6 +2,18 @@
 //! order, colours accept names and hex, bad arguments fail at the detail's class name, and
 //! the card's permissions open doors. Needs the extracted data.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::path::Path;
 use std::sync::Arc;
 
@@ -179,7 +191,10 @@ impl Fixture {
 
 #[test]
 fn management_card_parses_details_in_prefab_order() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // KeycardCustomManagement: name, perms (4), tint, label (2).
     let query = format!(
         "customkeycard {} KeycardCustomManagement My_Card 1 2 3 red #00FF00 My_Label blue",
@@ -224,7 +239,10 @@ fn management_card_parses_details_in_prefab_order() {
 
 #[test]
 fn metal_case_card_includes_nametag_and_serial() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // KeycardCustomMetalCase: name, perms (4), tint, label (2), nametag, serial.
     let query = format!(
         "ckeycard {} KeycardCustomMetalCase Card 0 0 1 default white Label red John_Doe 12345",
@@ -264,7 +282,10 @@ fn metal_case_card_includes_nametag_and_serial() {
 /// replays from the new arguments unchanged, and the first card is untouched.
 #[test]
 fn narrow_tint_update_resets_to_default_and_preserves_other_fields() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert_eq!(
         f.run(
             &Sender::Console,
@@ -353,7 +374,10 @@ fn narrow_tint_update_resets_to_default_and_preserves_other_fields() {
 
 #[test]
 fn bad_arguments_fail_at_the_detail() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // Not a customizable keycard: the option list.
     let response = f
         .run(
@@ -399,7 +423,10 @@ fn bad_arguments_fail_at_the_detail() {
 
 #[test]
 fn customkeycard_requires_giving_items() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let response = f
         .run(
             &Sender::Player(2),

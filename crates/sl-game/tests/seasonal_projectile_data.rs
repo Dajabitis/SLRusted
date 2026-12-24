@@ -5,6 +5,18 @@
 //! Set `SLRUSTED_STAGE_ITEMS=<staging>/items.json` to run it. It skips when no staging file is
 //! available; `data/world/items.json` must be regenerated before these fields are used in prod.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -29,6 +41,7 @@ fn staged_seasonal_projectiles_keep_their_prefab_settings() {
     };
     let path = PathBuf::from(path);
     if !path.exists() {
+        strict_fixture_missing!();
         return;
     }
     let data: Value =

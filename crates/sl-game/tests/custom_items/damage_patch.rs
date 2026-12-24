@@ -1,5 +1,17 @@
 //! One real gameplay target, not a detour or an extra event.
 //! See docs/SLFORGE-DAMAGE-PATCHES.md for the isolated opt-in managed run.
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use super::{Fixture, fixture, fixture_from};
 use sl_game::damage::{DamageHandler, Outcome, translation};
 use sl_game::slforge_sdk::{
@@ -113,6 +125,7 @@ impl Plugin for Conflict {
 #[test]
 fn rust_damage_patch_changes_once_and_retires_before_reload() {
     let Some(mut f) = local_fixture() else {
+        strict_fixture_missing!();
         return;
     };
     let mut plugins = Plugins::default();

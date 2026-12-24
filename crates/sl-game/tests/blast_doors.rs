@@ -4,6 +4,18 @@
 //! server-side leaves shut; between rounds they spawn open and their pockets must not leave an
 //! invisible wall. Needs the extracted data (skipped otherwise).
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -260,6 +272,7 @@ fn doorway(gate: &[Leaf]) -> Option<[f32; 3]> {
 #[test]
 fn blast_doors_spawn_open_and_leave_the_gate_clear() {
     let Some(f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let states = f.doors.blast_doors();
@@ -318,6 +331,7 @@ fn blast_doors_spawn_open_and_leave_the_gate_clear() {
 #[test]
 fn session_shuts_blast_doors_before_detonation_and_they_block() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     if f.blast.is_empty() {
@@ -453,6 +467,7 @@ fn session_shuts_blast_doors_before_detonation_and_they_block() {
 #[test]
 fn blast_door_travel_reverses_and_is_tick_rate_independent() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let Some(&(id, _, _)) = f.doors.blast_doors().first() else {
@@ -505,6 +520,7 @@ fn blast_door_travel_reverses_and_is_tick_rate_independent() {
 #[test]
 fn blast_doors_reopen_after_a_round_restart() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let states = f.doors.blast_doors();

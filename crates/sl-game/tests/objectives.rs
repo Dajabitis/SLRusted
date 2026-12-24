@@ -1,3 +1,15 @@
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use mirror_proto::{NetworkReader, message_id, unpack};
 use sl_game::inventory::{ItemData, item};
 use sl_game::objectives::{COMPLETION_MESSAGE, Completion, HubFootprint};
@@ -44,6 +56,7 @@ fn escape_and_pickup_objectives_use_native_indices_and_footprint_order() {
 fn scp_item_objective_uses_the_native_consumable_hierarchy() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
     if !path.exists() {
+        strict_fixture_missing!();
         return;
     }
     let json = std::fs::read_to_string(path).unwrap();

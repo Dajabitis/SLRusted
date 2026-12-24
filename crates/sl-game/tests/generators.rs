@@ -1,3 +1,15 @@
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::{path::Path, sync::Arc};
 
 use mirror_proto::NetworkReader;
@@ -35,6 +47,7 @@ fn generator_native_collider_sequence_unlocks_opens_and_engages() {
     let schema_path = root.join("schema/schema.json");
     let identities_path = root.join("world/identities.json");
     if !schema_path.exists() || !identities_path.exists() {
+        strict_fixture_missing!();
         return;
     }
     let schema = Arc::new(Schema::load(&schema_path).unwrap());

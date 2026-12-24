@@ -7,6 +7,18 @@
 //! colliders stayed at the closed pose, so pickups hit an invisible closed leaf in an open
 //! doorway while players walked through.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -190,6 +202,7 @@ impl Fixture {
 #[test]
 fn pickup_passes_a_fully_open_lcz_door() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let key = f.door("LCZ BreakableDoor");
@@ -205,6 +218,7 @@ fn pickup_passes_a_fully_open_lcz_door() {
 #[test]
 fn pickup_is_blocked_by_a_closed_door() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let key = f.door("LCZ BreakableDoor");
@@ -226,7 +240,10 @@ fn closing_leaf_is_solid_for_pickups_on_the_same_game_update() {
         waypoints::Waypoints,
     };
 
-    let Some(mut f) = Fixture::new() else { return };
+    let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
+        return;
+    };
     let key = f.door("LCZ BreakableDoor");
     let (center, forward) = f.info(key);
     f.doors.set_component_open(&mut f.world, key, true);
@@ -302,6 +319,7 @@ fn closing_leaf_is_solid_for_pickups_on_the_same_game_update() {
 #[test]
 fn pickup_passes_open_hcz_and_ez_doors() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     for (i, name) in ["HCZ BreakableDoor", "EZ BreakableDoor"].iter().enumerate() {
@@ -325,6 +343,7 @@ fn pickup_passes_open_hcz_and_ez_doors() {
 #[test]
 fn pickup_passes_an_open_room_embedded_armory_door() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     // A keycard door embedded in a room (LCZ_Armory): its panel paths are rebased onto the room.
@@ -349,6 +368,7 @@ fn pickup_passes_an_open_room_embedded_armory_door() {
 #[test]
 fn pickup_passes_an_open_checkpoint() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let Some(keys) = f.by_name.get("Checkpoint Single") else {
@@ -368,6 +388,7 @@ fn pickup_passes_an_open_checkpoint() {
 #[test]
 fn pickup_passes_an_open_elevator_door() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let Some(keys) = f.by_name.get("Elevator Door") else {
@@ -389,6 +410,7 @@ fn pickup_passes_an_open_elevator_door() {
 #[test]
 fn pickup_collides_with_the_intermediate_panel_pose() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let key = f.door("LCZ BreakableDoor");
@@ -432,6 +454,7 @@ fn pickup_collides_with_the_intermediate_panel_pose() {
 #[test]
 fn closing_door_is_a_trigger_then_solid_for_pickups() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let key = f.door("LCZ BreakableDoor");
@@ -459,6 +482,7 @@ fn closing_door_is_a_trigger_then_solid_for_pickups() {
 #[test]
 fn destroyed_door_passes_pickup_and_repair_restores_collision() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let key = f.door("LCZ BreakableDoor");
@@ -490,6 +514,7 @@ fn destroyed_door_passes_pickup_and_repair_restores_collision() {
 #[test]
 fn thrown_grenade_passes_an_open_door() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let key = f.door("LCZ BreakableDoor");
@@ -526,6 +551,7 @@ fn thrown_grenade_passes_an_open_door() {
 #[test]
 fn door_animation_does_not_move_static_colliders() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let key = f.door("LCZ BreakableDoor");
@@ -565,6 +591,7 @@ fn door_animation_does_not_move_static_colliders() {
 #[test]
 fn fpc_ray_and_pickup_agree_on_an_open_door() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let key = f.door("LCZ BreakableDoor");
@@ -600,6 +627,7 @@ fn fpc_ray_and_pickup_agree_on_an_open_door() {
 #[test]
 fn admin_primitive_collision_survives_door_animation() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let key = f.door("LCZ BreakableDoor");

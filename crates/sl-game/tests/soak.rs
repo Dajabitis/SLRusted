@@ -5,6 +5,18 @@
 //! memory (an allocator that keeps pages is not a leak). Needs the extracted data; skipped
 //! otherwise. Each scenario has a fixed cycle budget so it always terminates.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::path::Path;
 use std::sync::Arc;
 
@@ -142,7 +154,10 @@ fn remove_player(
 /// object count each cycle (no per-player residue).
 #[test]
 fn repeated_join_leave_does_not_grow_containers() {
-    let Some(f) = fixture() else { return };
+    let Some(f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let (mut world, mut server, mut session, mut players) = round(&f);
     let baseline = world.objects().count();
     let mut now = 1.0;
@@ -177,7 +192,10 @@ fn repeated_join_leave_does_not_grow_containers() {
 /// live player, not one per change).
 #[test]
 fn repeated_role_changes_do_not_grow_containers() {
-    let Some(f) = fixture() else { return };
+    let Some(f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let (mut world, mut server, mut session, mut players) = round(&f);
     let mut rng = StdRng::seed_from_u64(3);
     add_player(
@@ -246,7 +264,10 @@ fn repeated_role_changes_do_not_grow_containers() {
 /// Repeated pickup spawn/despawn: the tracked pickup count returns to zero each cycle.
 #[test]
 fn repeated_pickup_spawn_despawn_does_not_grow() {
-    let Some(f) = fixture() else { return };
+    let Some(f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let (mut world, mut server, mut session, mut players) = round(&f);
     let rooms: Vec<[f32; 3]> = f.facility.rooms.iter().map(|r| r.position).collect();
     let kinds = [
@@ -294,7 +315,10 @@ fn repeated_pickup_spawn_despawn_does_not_grow() {
 /// object count (no cross-round residue in the world).
 #[test]
 fn repeated_round_rebuild_returns_to_baseline() {
-    let Some(f) = fixture() else { return };
+    let Some(f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let (mut world, mut server, _session, _players) = round(&f);
     // The baseline includes the host player; a rebuild spawns only the map objects.
     let map_count = world.objects().count() - 1;

@@ -1,3 +1,15 @@
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::path::Path;
 
 use mirror_proto::{NetworkReader, NetworkWriter, component::serialize_component};
@@ -14,6 +26,7 @@ fn extracted_light_and_heavy_weapon_masses_produce_different_impulse_speeds() {
     let colliders = root.join("colliders.json");
     let item_data = root.join("items.json");
     if !colliders.exists() || !item_data.exists() {
+        strict_fixture_missing!();
         return;
     }
     let extracted = ColliderFile::load(&colliders).unwrap();
@@ -71,6 +84,7 @@ fn every_pickup_template_gets_item_info_and_world_pose() {
     .iter()
     .any(|file| !root.join(file).exists())
     {
+        strict_fixture_missing!();
         return;
     }
     let schema = sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap();
@@ -197,6 +211,7 @@ fn extracted_pickup_bodies_fall_and_receive_solid_support() {
     let collider_path = root.join("colliders.json");
     let items_path = root.join("items.json");
     if !collider_path.exists() || !items_path.exists() {
+        strict_fixture_missing!();
         return;
     }
     let mut colliders = ColliderFile::load(&collider_path).unwrap();
@@ -308,6 +323,7 @@ fn dynamic_pickup_wake_rpc_preserves_sleep_snapshot_and_pending_delta() {
     ]
     .map(|path| root.join(path));
     if paths.iter().any(|path| !path.exists()) {
+        strict_fixture_missing!();
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());

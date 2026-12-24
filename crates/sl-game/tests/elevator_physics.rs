@@ -2,6 +2,18 @@
 //! acceleration, travel, the shaft transfer and the stop, and grenade throws before, during and
 //! after that transfer. Needs the extracted data (skipped otherwise).
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 mod scp_fixtures;
 
 use std::collections::HashMap;
@@ -760,6 +772,7 @@ fn local_of(relative: RelativePosition) -> [f32; 3] {
 #[test]
 fn parity15_gate_a_same_frame_calls_keep_the_trip() {
     let Some(mut f) = Fixture::new(&[]) else {
+        strict_fixture_missing!();
         return;
     };
     let stops = f.session.elevators().group_doors(group::GATE_A01);
@@ -796,6 +809,7 @@ fn parity15_gate_a_same_frame_calls_keep_the_trip() {
 #[test]
 fn parity15_lift_gate_a_keeps_the_trip_clock_across_an_uneven_split() {
     let Some(mut f) = Fixture::new(&[]) else {
+        strict_fixture_missing!();
         return;
     };
     let (door, _) = f.session.elevators().chamber(f.chamber_index).unwrap();
@@ -833,6 +847,7 @@ fn parity15_lift_gate_a_keeps_the_trip_clock_across_an_uneven_split() {
 #[test]
 fn parity15_lift_miniwave_skips_launch_close_and_stays_shut_at_staging() {
     let Some(mut f) = Fixture::new(&[]) else {
+        strict_fixture_missing!();
         return;
     };
     let group = group::SZ_MINIWAVE_SPAWN_01;
@@ -934,6 +949,7 @@ fn pb1_lift_panel_reads_current_floor_lock_while_admin_call_is_pending() {
 #[test]
 fn passenger_rides_surface_elevator_without_position_overrides() {
     let Some(mut f) = Fixture::new(&[]) else {
+        strict_fixture_missing!();
         return;
     };
     let dt = 1.0 / 60.0;
@@ -995,6 +1011,7 @@ fn passenger_rides_surface_elevator_without_position_overrides() {
 #[test]
 fn surface_elevator_door_and_cabin_colliders_follow_the_trip() {
     let Some(mut f) = Fixture::new(&[]) else {
+        strict_fixture_missing!();
         return;
     };
     let dt = 1.0 / 60.0;
@@ -1102,6 +1119,7 @@ fn surface_elevator_door_and_cabin_colliders_follow_the_trip() {
 fn multiple_passengers_make_repeated_trips_and_one_disconnects() {
     const OTHER: ConnectionId = 2;
     let Some(mut f) = Fixture::new(&[]) else {
+        strict_fixture_missing!();
         return;
     };
     f.server.on_connected(OTHER, f.t);
@@ -1223,6 +1241,7 @@ fn multiple_passengers_make_repeated_trips_and_one_disconnects() {
 #[test]
 fn passenger_also_rides_lcz_elevator_in_both_directions() {
     let Some(mut f) = Fixture::new_for_group(&[], group::LCZ_A01) else {
+        strict_fixture_missing!();
         return;
     };
     let dt = 1.0 / 60.0;
@@ -1268,6 +1287,7 @@ fn passenger_also_rides_lcz_elevator_in_both_directions() {
 #[test]
 fn passenger_enters_after_the_door_opens_and_exits_at_surface() {
     let Some(mut f) = Fixture::new(&[]) else {
+        strict_fixture_missing!();
         return;
     };
     let dt = 1.0 / 60.0;
@@ -1490,6 +1510,7 @@ fn passenger_enters_after_the_door_opens_and_exits_at_surface() {
 fn untrusted_waypoint_does_not_attach_a_remote_player_to_the_cabin() {
     const OTHER: ConnectionId = 2;
     let Some(mut f) = Fixture::new(&[]) else {
+        strict_fixture_missing!();
         return;
     };
     f.server.on_connected(OTHER, f.t);
@@ -1553,6 +1574,7 @@ fn untrusted_waypoint_does_not_attach_a_remote_player_to_the_cabin() {
 #[test]
 fn fresh_session_after_a_moving_round_has_no_stale_passenger_state() {
     let Some(mut old) = Fixture::new(&[]) else {
+        strict_fixture_missing!();
         return;
     };
     let dt = 1.0 / 60.0;
@@ -1578,6 +1600,7 @@ fn fresh_session_after_a_moving_round_has_no_stale_passenger_state() {
     assert_eq!(old.sequence(), Sequence::MovingAway);
     drop(old);
     let Some(mut fresh) = Fixture::new(&[]) else {
+        strict_fixture_missing!();
         return;
     };
     assert_eq!(fresh.sequence(), Sequence::Ready);
@@ -1609,6 +1632,7 @@ fn nine_items_of_mixed_mass_ride_the_cabin_twice() {
         item::ARMOR_HEAVY,  // 15.0 kg
     ];
     let Some(mut f) = Fixture::new(&kinds) else {
+        strict_fixture_missing!();
         return;
     };
     // Three rows across the cabin, away from the walls and the door. The largest prefabs are
@@ -1796,6 +1820,7 @@ fn nine_items_of_mixed_mass_ride_the_cabin_twice() {
 #[test]
 fn grenade_throws_from_a_cabin_follow_the_camera() {
     let Some(mut f) = Fixture::new(&[item::GRENADE_HE, item::GRENADE_FLASH]) else {
+        strict_fixture_missing!();
         return;
     };
     let dt = 1.0 / 60.0;
@@ -1848,6 +1873,7 @@ fn grenade_throws_from_a_cabin_follow_the_camera() {
 #[test]
 fn grenade_detonates_before_during_and_after_the_shaft_change() {
     let Some(mut f) = Fixture::new(&[item::GRENADE_HE, item::GRENADE_FLASH]) else {
+        strict_fixture_missing!();
         return;
     };
     let dt = 1.0 / 60.0;
@@ -1981,6 +2007,7 @@ fn panel_samples(f: &Fixture) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
 #[test]
 fn nuke_chamber_inner_door_closes_for_travel_and_opens_at_the_stop() {
     let Some(mut f) = Fixture::new_for_group(&[], group::NUKE_01) else {
+        strict_fixture_missing!();
         return;
     };
     let dt = 1.0 / 60.0;
@@ -2124,6 +2151,7 @@ fn pb1_nuke_inner_leaves_follow_distinct_authored_collision_curves() {
 #[test]
 fn nuke_chamber_squishes_only_while_arriving_at_level_zero() {
     let Some(mut f) = Fixture::new_for_group(&[], group::NUKE_01) else {
+        strict_fixture_missing!();
         return;
     };
     let dt = 1.0 / 60.0;
@@ -2261,6 +2289,7 @@ fn custom_chamber_door_cycles_do_not_leave_phantom_colliders() {
 #[test]
 fn nuke_chamber_panels_move_in_query_and_rapier_worlds() {
     let Some(mut f) = Fixture::new_for_group(&[], group::NUKE_01) else {
+        strict_fixture_missing!();
         return;
     };
     let dt = 1.0 / 60.0;

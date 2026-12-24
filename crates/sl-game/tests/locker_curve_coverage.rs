@@ -1,5 +1,17 @@
 //! Regression for native vs. fallback coverage in the 15.0 locker extraction.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 mod locker_fixtures;
 
 use std::{env, fs, path::Path};
@@ -34,6 +46,7 @@ struct Panel {
 fn locker_curve_coverage_matches_15_0() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/locker_anim.json");
     if !locker_fixtures::available([path.as_path()]) {
+        strict_fixture_missing!();
         return;
     }
     let d: Extracted = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

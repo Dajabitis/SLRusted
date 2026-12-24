@@ -3,6 +3,18 @@
 //! data (skipped otherwise). The flamingo roles are seasonal; the tests set the holiday
 //! override explicitly.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::path::Path;
 use std::sync::Arc;
 
@@ -210,7 +222,10 @@ impl Fixture {
 
 #[test]
 fn flamingo_role_spawns_with_stats() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.spawn_roles(0.5);
     let health = f.session.health(1).expect("alive");
     assert_eq!(health.max_health, 300.0);
@@ -219,7 +234,10 @@ fn flamingo_role_spawns_with_stats() {
 
 #[test]
 fn peck_damages_the_primary_target() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.spawn_roles(0.5);
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 1.0, 32768);
@@ -255,7 +273,10 @@ fn peck_damages_the_primary_target() {
 
 #[test]
 fn vocalize_concusses_nearby_enemies() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.spawn_roles(0.5);
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 1.0, 32768);
@@ -274,7 +295,10 @@ fn vocalize_concusses_nearby_enemies() {
 
 #[test]
 fn tape_starts_the_spawner_only_on_holiday() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.spawn_roles(0.5);
     // Make player 2 a spectator so its inventory is empty, then give it a tape.
     let mut rng = rand::thread_rng();
@@ -426,7 +450,10 @@ fn failed_tape_use_still_consumes_the_tape() {
 #[test]
 fn cancelled_alpha_keeps_the_spectator_and_clears_the_spawner() {
     use sl_plugin_api::Cancellable;
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.spawn_roles(0.5);
     f.session.set_role(
         1,
@@ -463,7 +490,10 @@ fn cancelled_alpha_keeps_the_spectator_and_clears_the_spawner() {
 
 #[test]
 fn no_holiday_means_no_flamingo_spawner() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     f.session.set_active_holiday(holiday::NONE);
     f.spawn_roles(0.5);
     assert!(!f.session.start_flamingo_spawner(2));

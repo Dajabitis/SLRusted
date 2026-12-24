@@ -2,6 +2,18 @@
 //! initial state late joiners receive, speaker audio and round-restart cleanup. Needs the
 //! extracted data (skipped when absent).
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::{path::Path, sync::Arc};
 
 use mirror_proto::{
@@ -136,7 +148,10 @@ impl Fixture {
 
 #[test]
 fn base_transform_smoothing_and_static_sync() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let toy = f.spawn(ToyKind::PrimitiveObject, &["PrimitiveObject", "Cube"], 0.0);
     assert!(f.toys.set_transform(
         toy,
@@ -205,7 +220,10 @@ fn base_transform_smoothing_and_static_sync() {
 
 #[test]
 fn primitive_type_color_and_flags_update() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let toy = f.spawn(
         ToyKind::PrimitiveObject,
         &[
@@ -253,7 +271,10 @@ fn primitive_type_color_and_flags_update() {
 
 #[test]
 fn light_sync_vars_update() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let toy = f.spawn(ToyKind::LightSource, &["LightSource"], 0.0);
     // The prefab defaults: intensity 1, range 10, white, Hard shadows, Spot, spot angle 30.
     let bytes = f.var(toy, ToyKind::LightSource, "LightIntensity");
@@ -316,7 +337,10 @@ fn light_sync_vars_update() {
 
 #[test]
 fn text_format_size_and_arguments_sync() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let toy = f.spawn(ToyKind::Text, &["Text", "Hello", "world"], 0.0);
     let bytes = f.var(toy, ToyKind::Text, "_textFormat");
     let mut r = NetworkReader::new(&bytes);
@@ -383,7 +407,10 @@ fn text_format_size_and_arguments_sync() {
 
 #[test]
 fn capybara_interactable_speaker_and_waypoint_setters() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     use serde_json::json;
 
     let capybara = f.spawn(ToyKind::Capybara, &["Capybara"], 0.0);
@@ -505,7 +532,10 @@ fn capybara_interactable_speaker_and_waypoint_setters() {
 
 #[test]
 fn parenting_syncs_rpc_tail_and_world_pose() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let parent = f.spawn(ToyKind::PrimitiveObject, &["PrimitiveObject", "Cube"], 0.0);
     let child = f.spawn(ToyKind::Text, &["Text", "riding"], 0.1);
     assert!(f.toys.set_transform(
@@ -639,7 +669,10 @@ fn parenting_syncs_rpc_tail_and_world_pose() {
 
 #[test]
 fn parenting_to_a_non_toy_object_resolves_its_pose() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // `ServerParentId` names any NetworkIdentity: a map object (a door, a chamber) works too.
     let mut anchor = NetObject::new(0, 777, vec![]);
     anchor.position = [30.0, 5.0, -10.0];
@@ -688,7 +721,10 @@ fn parenting_to_a_non_toy_object_resolves_its_pose() {
 
 #[test]
 fn late_joiners_receive_the_current_initial_state() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let parent = f.spawn(ToyKind::PrimitiveObject, &["PrimitiveObject", "Cube"], 0.0);
     let waypoint = f.spawn(ToyKind::Waypoint, &["Waypoint", "5", "5", "5"], 0.1);
     let camera = f.spawn(ToyKind::LczCamera, &["CameraLcz"], 0.2);
@@ -761,7 +797,10 @@ fn late_joiners_receive_the_current_initial_state() {
 
 #[test]
 fn speaker_audio_goes_to_ready_clients_as_audio_messages() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
     let factory = PlayerFactory::new(schema, &f.templates, PlayerConfig::default(), 0).unwrap();
@@ -809,7 +848,10 @@ fn speaker_audio_goes_to_ready_clients_as_audio_messages() {
 
 #[test]
 fn session_clear_removes_every_toy_and_frees_waypoints() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
     let mut rng = rand::thread_rng();

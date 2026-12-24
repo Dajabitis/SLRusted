@@ -2,6 +2,18 @@
 //! (distressed → enraged → calming → docile), the slap kills a target, the charge damages and
 //! the state sync reaches both clients. Needs the extracted data (skipped otherwise).
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 mod scp_fixtures;
 use std::sync::Arc;
 
@@ -216,7 +228,10 @@ impl Fixture {
 
 #[test]
 fn looking_at_the_face_adds_a_target() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // SCP-096 faces +z; the Class-D stands 5 m ahead looking back at it.
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 5.0, 32768);
@@ -253,7 +268,10 @@ fn looking_at_the_face_adds_a_target() {
 
 #[test]
 fn a_rage_target_adds_scp1853_danger() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let items = scp_fixtures::root().join("world/items.json");
     if !items.exists() {
         scp_fixtures::missing("extracted items.json missing");
@@ -316,7 +334,10 @@ fn a_rage_target_adds_scp1853_danger() {
 
 #[test]
 fn looking_away_does_not_add_a_target() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     // The Class-D looks away (+z, same direction as SCP-096).
     place(&mut f.session, 2, 5.0, 0);
@@ -334,7 +355,10 @@ fn looking_away_does_not_add_a_target() {
 
 #[test]
 fn the_rage_cycle_and_the_slap_kill() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 5.0, 32768);
     f.update(1.0);
@@ -575,7 +599,10 @@ fn public_sdk_observes_only_committed_scp096_rage_phase_changes() {
 
 #[test]
 fn the_charge_damages_a_target_in_its_path() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 5.0, 32768);
     f.update(1.0);
@@ -607,7 +634,10 @@ fn the_charge_damages_a_target_in_its_path() {
 #[test]
 fn cancelled_instant_kill_preserves_scp096_and_does_not_add_a_target() {
     use sl_plugin_api::Cancellable;
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 5.0, 0);
     f.update(1.0);
@@ -659,7 +689,10 @@ fn cancelled_instant_kill_preserves_scp096_and_does_not_add_a_target() {
 
 #[test]
 fn damaging_scp096_makes_the_attacker_a_target() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 5.0, 0);
     f.update(1.0);
@@ -706,7 +739,10 @@ fn damaging_scp096_makes_the_attacker_a_target() {
 
 #[test]
 fn the_rage_ends_and_the_targets_clear() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 5.0, 32768);
     f.update(1.0);
@@ -729,7 +765,10 @@ fn the_rage_ends_and_the_targets_clear() {
 
 #[test]
 fn changing_the_role_resets_the_rage() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 5.0, 32768);
     f.update(1.0);
@@ -754,7 +793,10 @@ fn changing_the_role_resets_the_rage() {
 
 #[test]
 fn protected_viewer_cannot_trigger_rage() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 5.0, 32768);
     assert!(
@@ -768,7 +810,10 @@ fn protected_viewer_cannot_trigger_rage() {
 #[test]
 fn joining_during_distress_only_sends_state_to_newcomer() {
     use sl_game::scp096::{ability_state, rage_state};
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 5.0, 32768);
     f.update(1.0);
@@ -812,6 +857,7 @@ fn active_ability_does_not_survive_death_reconnect_role_change_or_fast_restart()
     use sl_game::damage::{DamageHandler, KILL, translation};
     for event in ["death", "reconnect", "role", "restart"] {
         let Some(mut f) = fixture() else {
+            strict_fixture_missing!();
             return;
         };
         place(&mut f.session, 1, 0.0, 0);
@@ -883,7 +929,10 @@ fn the_charge_box_misses_a_victim_beside_or_behind_scp096() {
         (0.0, -1.4, false, "behind"),
         (0.0, 1.4, true, "in front at the box face"),
     ] {
-        let Some(mut f) = fixture() else { return };
+        let Some(mut f) = fixture() else {
+            strict_fixture_missing!();
+            return;
+        };
         place(&mut f.session, 1, 0.0, 0);
         place(&mut f.session, 2, 5.0, 32768);
         f.update(1.0);
@@ -933,7 +982,10 @@ fn the_charge_box_misses_a_victim_beside_or_behind_scp096() {
 /// only ever refer to params by name.
 #[test]
 fn extracted_scp096_params_match_the_15_prefab() {
-    let Some(f) = fixture() else { return };
+    let Some(f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let p = &f.params;
     assert_eq!(
         (

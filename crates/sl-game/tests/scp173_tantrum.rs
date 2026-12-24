@@ -1,6 +1,18 @@
 //! SCP-173's tantrum: the hazard spawns, stains a Class-D inside it, the stain slows them, and
 //! an explosion destroys it. Needs the extracted data (skipped otherwise).
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::path::Path;
 use std::sync::Arc;
 
@@ -196,7 +208,10 @@ impl Fixture {
 
 #[test]
 fn tantrum_spawns_and_stains_a_player_inside() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // Both stand at the same spot; nobody observes SCP-173 (the Class-D looks away).
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 0.0, 0);
@@ -227,7 +242,10 @@ fn tantrum_spawns_and_stains_a_player_inside() {
 
 #[test]
 fn tantrum_refused_while_observed() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     // The Class-D looks at SCP-173.
     place(&mut f.session, 2, 5.0, 32768);
@@ -244,7 +262,10 @@ fn tantrum_refused_while_observed() {
 
 #[test]
 fn stained_player_leaving_gets_intensity_two() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 0.0, 0);
     f.update(1.0);
@@ -263,7 +284,10 @@ fn stained_player_leaving_gets_intensity_two() {
 
 #[test]
 fn an_explosion_destroys_the_tantrum() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 0.0, 0);
     f.update(1.0);

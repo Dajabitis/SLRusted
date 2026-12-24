@@ -3,6 +3,18 @@
 //! server used to leave them at the authored closed pose, so an opened locker still blocked the
 //! player and the items behind it. Needs the extracted data (skipped otherwise).
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 mod locker_fixtures;
 
 use std::collections::HashMap;
@@ -216,6 +228,7 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 #[test]
 fn a_closed_flap_blocks_where_the_open_one_does_not() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let closed = f.centres();
@@ -265,6 +278,7 @@ fn a_closed_flap_blocks_where_the_open_one_does_not() {
 #[test]
 fn the_flap_moves_between_the_endpoints_and_the_rigid_body_follows() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let closed = f.centres();
@@ -303,6 +317,7 @@ fn the_flap_moves_between_the_endpoints_and_the_rigid_body_follows() {
 #[test]
 fn an_open_flap_does_not_stop_a_line_through_its_closed_pose() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     // The largest panel collider of the group, so a doorway-sized pane rather than a bolt.
@@ -385,6 +400,7 @@ fn an_open_flap_does_not_stop_a_line_through_its_closed_pose() {
 fn two_pedestals_of_one_prefab_keep_their_own_flaps() {
     let root = fixture_root();
     if !locker_fixtures::available([root.join("world/mapgen.json").as_path()]) {
+        strict_fixture_missing!();
         return;
     }
     let mapgen = MapGenData::load(root.join("world/mapgen.json")).unwrap();
@@ -399,6 +415,7 @@ fn two_pedestals_of_one_prefab_keep_their_own_flaps() {
         [1004.0, 100.0, 1000.0],
     );
     let Some(mut f) = Fixture::with_structures(vec![a, b]) else {
+        strict_fixture_missing!();
         return;
     };
     let key = "structure:Scp268PedestalStructure Variant";
@@ -480,12 +497,14 @@ fn the_experimental_weapon_locker_colliders_follow_the_streamed_curves() {
         root.join("world/mapgen.json").as_path(),
         animation_path.as_path(),
     ]) {
+        strict_fixture_missing!();
         return;
     }
     let mapgen = MapGenData::load(root.join("world/mapgen.json")).unwrap();
     let prefab = "Experimental Weapon Locker";
     let structure = synthetic(&mapgen, prefab, [1000.0, 100.0, 1000.0]);
     let Some(mut f) = Fixture::with_structures(vec![structure]) else {
+        strict_fixture_missing!();
         return;
     };
     let key = format!("structure:{prefab}");
@@ -586,11 +605,13 @@ fn the_experimental_weapon_locker_colliders_follow_the_streamed_curves() {
 fn chambers_of_one_locker_have_separate_flaps() {
     let root = fixture_root();
     if !locker_fixtures::available([root.join("world/mapgen.json").as_path()]) {
+        strict_fixture_missing!();
         return;
     }
     let mapgen = MapGenData::load(root.join("world/mapgen.json")).unwrap();
     let locker = synthetic(&mapgen, "LargeGunLockerStructure", [1000.0, 100.0, 1000.0]);
     let Some(mut f) = Fixture::with_structures(vec![locker]) else {
+        strict_fixture_missing!();
         return;
     };
     let key = "structure:LargeGunLockerStructure";
@@ -652,12 +673,14 @@ fn chambers_of_one_locker_have_separate_flaps() {
 fn large_gun_locker_drawer_carries_all_three_colliders() {
     let root = fixture_root();
     if !locker_fixtures::available([root.join("world/mapgen.json").as_path()]) {
+        strict_fixture_missing!();
         return;
     }
     let mapgen = MapGenData::load(root.join("world/mapgen.json")).unwrap();
     let prefab = "LargeGunLockerStructure";
     let locker = synthetic(&mapgen, prefab, [1000.0, 100.0, 1000.0]);
     let Some(mut f) = Fixture::with_structures(vec![locker]) else {
+        strict_fixture_missing!();
         return;
     };
     let drawer_path = "LargeGunLockerStructure/LockerGFX/Chamber 9/Drawer";
@@ -697,6 +720,7 @@ fn large_gun_locker_drawer_carries_all_three_colliders() {
 #[test]
 fn room_lockers_in_one_room_have_separate_flaps() {
     let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
         return;
     };
     let mut by_key: std::collections::HashMap<String, Vec<u32>> = std::collections::HashMap::new();

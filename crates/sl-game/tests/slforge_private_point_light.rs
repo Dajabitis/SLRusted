@@ -1,5 +1,17 @@
 //! Server envelopes for one scope-owned point light; no sockets or client rendering.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 mod scp_fixtures;
 
 use std::sync::{Arc, Mutex, mpsc};
@@ -274,7 +286,10 @@ fn assert_spawn(
 
 #[test]
 fn private_point_light_checks_owner_and_recipient_and_emits_only_to_its_viewer() {
-    let Some(mut f) = Fixture::new() else { return };
+    let Some(mut f) = Fixture::new() else {
+        strict_fixture_missing!();
+        return;
+    };
     let a = f.connect(A);
     f.connect(B);
     assert!(f.emitted(&[]).is_empty());

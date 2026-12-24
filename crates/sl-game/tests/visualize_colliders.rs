@@ -2,6 +2,18 @@
 //! spawned over the current room's extracted box colliders and removed by the same-room toggle.
 //! Needs the extracted data (skipped otherwise).
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::path::Path;
 use std::sync::Arc;
 
@@ -197,7 +209,10 @@ impl Fixture {
 
 #[test]
 fn visualizecolliders_spawns_real_toys_and_toggles_the_current_room() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let sender = Sender::Player(1);
     assert!(f.expected_boxes > 0);
 
@@ -274,7 +289,10 @@ fn visualizecolliders_spawns_real_toys_and_toggles_the_current_room() {
 
 #[test]
 fn visualizecolliders_prunes_toys_destroyed_outside_the_command() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let sender = Sender::Player(1);
     assert_eq!(
         f.run(&sender, "viscols", 1.0).unwrap(),

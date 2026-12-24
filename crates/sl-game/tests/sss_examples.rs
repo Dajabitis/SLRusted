@@ -3,6 +3,18 @@
 //! FacilityManagement is validated per action, the pages example sends per-user packs, and
 //! malformed responses disconnect. Needs the extracted data.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, stable_hash, unbatch};
@@ -256,7 +268,10 @@ fn acquisition_responses_keep_the_client_connected() {
     // the server-only plaintext's value is NULL (`ApplyDefaultValues`: IsServerOnly ?
     // DefaultText : "", and DefaultText is null) — `WriteString(null)` is a legal value the
     // original `ValidateInputText` maps to "". The server must not disconnect on it.
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert!(f.activate(4, 1.0).0);
     let packs = f.raw(1, ENTRIES_PACK, 1.0);
     assert_eq!(packs.len(), 1);
@@ -369,7 +384,10 @@ fn all_six_examples_survive_the_client_acquisition_round() {
     // Every example's pack is answered by the client's automatic acquisition responses
     // (`ClientProcessPackMsg`). None of them may disconnect the client, and the packs must
     // deserialize fully (no trailing bytes, no unknown type codes).
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let mut now = 1.0;
     for index in 0..6 {
         assert!(f.activate(index, now).0, "example {index}");
@@ -502,7 +520,10 @@ fn acquisition_round(f: &mut Fixture, pack: &[u8], mut now: f64) -> f64 {
 
 #[test]
 fn primitive_spawner_spawns_edits_and_destroys_toys() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     let (ok, response) = f.activate(4, 1.0);
     assert!(ok, "{response}");
     assert_eq!(response, "Primitive Spawner activated.");
@@ -561,7 +582,10 @@ fn primitive_spawner_spawns_edits_and_destroys_toys() {
 
 #[test]
 fn light_spawner_writes_the_nine_sync_vars() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert!(f.activate(5, 1.0).0);
     assert!(f.slider(1, 0, 7.5, 2.0)); // intensity
     assert!(f.slider(1, 1, 42.0, 2.1)); // range
@@ -613,7 +637,10 @@ fn light_spawner_writes_the_nine_sync_vars() {
 
 #[test]
 fn color_preview_updates_go_to_the_editing_user() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert!(f.activate(4, 1.0).0);
     let _ = f.raw(1, UPDATE_MESSAGE, 1.0);
     // Preset Red (index 3): the colour text area (id 8) updates for player 1 only.
@@ -634,7 +661,10 @@ fn color_preview_updates_go_to_the_editing_user() {
 
 #[test]
 fn pages_example_sends_per_user_packs() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert!(f.activate(3, 1.0).0);
     // Both players get the full pack on activation.
     assert_eq!(f.raw(1, ENTRIES_PACK, 1.0).len(), 1);
@@ -659,7 +689,10 @@ fn pages_example_sends_per_user_packs() {
 
 #[test]
 fn status_reports_and_join_filter() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // A status report: version 1, tab open.
     let mut w = NetworkWriter::new();
     w.write_i32(1).write_bool(true);
@@ -697,7 +730,10 @@ fn status_reports_and_join_filter() {
 
 #[test]
 fn malformed_responses_disconnect_and_unknown_ids_are_ignored() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert!(f.activate(4, 1.0).0);
     // A truncated response.
     assert!(!f.session.sss_on_response(
@@ -736,7 +772,10 @@ fn malformed_responses_disconnect_and_unknown_ids_are_ignored() {
 
 #[test]
 fn abilities_example_boosts_and_drains_health() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert!(f.activate(1, 1.0).0);
     let health_before = f.session.health(1).unwrap().health;
     // Press the speed boost key (id 0, keybind): MovementBoost 60 while human.
@@ -809,7 +848,10 @@ fn abilities_example_boosts_and_drains_health() {
 
 #[test]
 fn text_area_scanner_lists_humans_with_distances() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     assert!(f.activate(2, 1.0).0);
     let scan_button = stable_hash("Scan for players");
     let scan_area = stable_hash("Not scanned yet");
@@ -858,7 +900,10 @@ fn reconnect_while_an_example_is_active_follows_the_join_filter() {
     // `SendOnJoinFilter` is null by default (send) and false while a spawner example is active.
     // A reconnecting player gets the pack only when the filter allows it; the values of the
     // previous connection are gone (`ReferenceHub.OnPlayerRemoved`).
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // No example: the join pack is the (empty) defined settings.
     f.session.sss_on_authenticated(1, &mut f.server, 1.0);
     let packs = f.raw(1, ENTRIES_PACK, 1.0);
@@ -908,7 +953,10 @@ fn reconnect_while_an_example_is_active_follows_the_join_filter() {
 fn sss_packs_do_not_corrupt_the_object_stream() {
     // SSS messages share the reliable channel with Spawn/EntityState. A Cyrillic text toy and
     // an SSS pack with Cyrillic labels must both arrive intact and in order.
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
     // Spawn a text toy with Cyrillic content (a normal Spawn message).
     let toy = f
         .session

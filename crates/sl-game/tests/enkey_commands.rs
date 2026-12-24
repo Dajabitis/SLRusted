@@ -2,6 +2,18 @@
 //! the command is disabled without `enable_crypto_debug`, and with it the keys are printed
 //! as BitConverter hex. No extracted data needed beyond schema/identities.
 
+// Strict fixture mode (REV-0601): a missing fixture must fail instead of
+// reporting a silent PASS; the default developer run still records the skip.
+macro_rules! strict_fixture_missing {
+    () => {{
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing fixture under SLRUSTED_STRICT_FIXTURES=1"
+        );
+        eprintln!("skipped: missing fixture");
+    }};
+}
 use std::path::Path;
 use std::sync::Arc;
 
@@ -138,7 +150,10 @@ impl Fixture {
 
 #[test]
 fn enkey_is_disabled_without_crypto_debug() {
-    let Some(mut f) = fixture(false) else { return };
+    let Some(mut f) = fixture(false) else {
+        strict_fixture_missing!();
+        return;
+    };
     let response = f.run(&Sender::Console, "enkey 1", 0.0).unwrap();
     assert!(response.starts_with("This command is disabled on this server!"));
     assert!(response.contains("SECURITY RISK"));
@@ -151,7 +166,10 @@ fn enkey_is_disabled_without_crypto_debug() {
 
 #[test]
 fn enkey_needs_all_four_permissions() {
-    let Some(mut f) = fixture(true) else { return };
+    let Some(mut f) = fixture(true) else {
+        strict_fixture_missing!();
+        return;
+    };
     // Player 2 lacks ServerConfigs.
     let response = f
         .run(&Sender::Player(2), &format!("enkey {}", f.pid(1)), 0.0)
@@ -162,7 +180,10 @@ fn enkey_needs_all_four_permissions() {
 
 #[test]
 fn enkey_prints_null_keys_and_targets_the_sender() {
-    let Some(mut f) = fixture(true) else { return };
+    let Some(mut f) = fixture(true) else {
+        strict_fixture_missing!();
+        return;
+    };
     // No key exchange happened: both keys are null.
     let response = f
         .run(&Sender::Console, &format!("enkey {}", f.pid(1)), 0.0)
