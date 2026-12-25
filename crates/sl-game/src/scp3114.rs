@@ -323,7 +323,6 @@ pub struct Scp3114 {
     strangle_cooldown: AbilityCooldown,
     pub strangle_timer: AbilityCooldown,
     pub target: Option<StrangleTarget>,
-    strangle_was_disguised: bool,
     strangle_since: f64,
     los_tolerance: f32,
     // Strangle audio.
@@ -359,7 +358,6 @@ impl Scp3114 {
             strangle_cooldown: AbilityCooldown::default(),
             strangle_timer: AbilityCooldown::default(),
             target: None,
-            strangle_was_disguised: false,
             strangle_since: now,
             los_tolerance: STRANGLE_LOS_TOLERANCE,
             audio_sync_cooldown: AbilityCooldown::default(),
@@ -417,8 +415,10 @@ impl Scp3114 {
         if self.status == status {
             return;
         }
+        let was_disguised = self.disguised();
         self.status = status;
         if status == DisguiseStatus::Active {
+            self.strangle_timer.clear_remaining(now);
             self.remaining_duration.trigger(p.disguise_duration, now);
             self.voice_has_disguise = true;
             self.idle_remaining = p.idle_cycle_time;
@@ -432,6 +432,15 @@ impl Scp3114 {
         // Every status change drops the inventory and resends the identity.
         out.push(Action::DropEverything);
         out.push(self.identity_rpc(p));
+        if was_disguised && status == DisguiseStatus::None {
+            // Arm the existing post-disguise window at the owner transition,
+            // before a later command in the same frame can attempt the hold.
+            self.strangle_timer.trigger(STRANGLE_TIMER_ON_DISGUISE, now);
+            let mut w = NetworkWriter::new();
+            w.write_u8(strangle_rpc::STRANGLE_TIMER);
+            self.strangle_timer.write(&mut w);
+            out.push(self.rpc(p.strangle_index, w.into_bytes()));
+        }
     }
 
     /// `Scp3114Disguise.ServerWriteRpc` (RagdollAbilityBase + Cooldown).
@@ -452,15 +461,11 @@ impl Scp3114 {
     fn strangle_rpc(&self, p: &Scp3114Params, rpc_type: u8, waypoints: &Waypoints) -> Action {
         let mut w = NetworkWriter::new();
         w.write_u8(rpc_type);
-        if rpc_type == strangle_rpc::STRANGLE_TIMER {
-            self.strangle_timer.write(&mut w);
-        } else {
-            self.strangle_cooldown.write(&mut w);
-            if let Some(target) = self.target {
-                write_player_id(&mut w, target.victim_player_id);
-                waypoints.relative(target.target_position).write(&mut w);
-                waypoints.relative(target.attacker_position).write(&mut w);
-            }
+        self.strangle_cooldown.write(&mut w);
+        if let Some(target) = self.target {
+            write_player_id(&mut w, target.victim_player_id);
+            waypoints.relative(target.target_position).write(&mut w);
+            waypoints.relative(target.attacker_position).write(&mut w);
         }
         self.rpc(p.strangle_index, w.into_bytes())
     }
@@ -473,9 +478,6 @@ impl Scp3114 {
             strangle_rpc::TARGET_KILLED => self
                 .strangle_cooldown
                 .trigger(self.strangle.on_kill_cooldown, now),
-            strangle_rpc::STRANGLE_TIMER => {
-                self.strangle_timer.trigger(STRANGLE_TIMER_ON_DISGUISE, now)
-            }
             strangle_rpc::ATTACK_CANCELLED => self
                 .strangle_cooldown
                 .trigger(self.strangle.on_release_cooldown, now),
@@ -973,16 +975,6 @@ impl Scp3114 {
             }
         }
 
-        // Strangle timer: held ready while disguised, started on reveal.
-        if self.disguised() {
-            self.strangle_was_disguised = true;
-            self.strangle_timer.clear_remaining(now);
-        } else if self.strangle_was_disguised {
-            self.strangle_was_disguised = false;
-            self.trigger_strangle_cooldown(strangle_rpc::STRANGLE_TIMER, now);
-            out.push(self.strangle_rpc(p, strangle_rpc::STRANGLE_TIMER, waypoints));
-        }
-
         // Strangle audio.
         self.update_audio(p, me, waypoints, now, &mut out);
 
@@ -1263,6 +1255,157 @@ mod tests {
             "Scp3114Slap.DamagePlayers rewards every hit"
         );
         assert_eq!(SLAP_DAMAGE, 15.0);
+    }
+
+    #[test]
+    fn reveal_arms_strangle_before_next_owner_update() {
+        let p = params();
+        let mut state = Scp3114::spawn(&p, 0.0);
+        let mut rng = rand::thread_rng();
+        let waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        let context = |now| Context {
+            waypoints: &waypoints,
+            collisions: None,
+            now,
+        };
+        let me = Me {
+            conn: 1,
+            player_id: 1,
+            net_id: 1,
+            nickname: "owner".into(),
+            position: [0.0; 3],
+            camera: Camera {
+                position: [0.0; 3],
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            recent: crate::geometry::Bounds::point([0.0; 3]),
+        };
+        let victim_position = [0.0, 0.0, 1.0];
+        let viewers = [Viewer {
+            conn: 2,
+            player_id: 2,
+            team: i32::from(crate::roles::team::CLASS_D),
+            fpc: true,
+            position: victim_position,
+            camera: Camera {
+                position: victim_position,
+                yaw: 180.0,
+                pitch: 0.0,
+            },
+            x_screen_edge: 1.0,
+            recent: crate::geometry::Bounds::point(victim_position),
+            radius: 0.36,
+            height: 1.8,
+        }];
+        let mut request = NetworkWriter::new();
+        write_player_id(&mut request, viewers[0].player_id);
+        crate::waypoints::RelativePosition::NONE.write(&mut request);
+        crate::waypoints::RelativePosition::NONE.write(&mut request);
+        let mut actions = Vec::new();
+        state.set_status(&p, DisguiseStatus::Active, 2.0, &mut rng, &mut actions);
+        state.update(&p, &context(3.0), &me, &viewers, 0.1, &mut rng);
+        assert!(
+            state
+                .process_strangle_request(
+                    &context(3.0),
+                    &mut NetworkReader::new(request.as_bytes()),
+                    &me,
+                    &viewers,
+                )
+                .unwrap()
+                .is_none(),
+            "disguised state cannot use the post-reveal hold"
+        );
+
+        // The reveal and attack commands can both be consumed before the next
+        // owner update. The documented post-disguise window starts at reveal.
+        let reveal = state
+            .on_command(
+                &p,
+                &context(4.0),
+                p.reveal,
+                &[],
+                &me,
+                &viewers,
+                &[],
+                &mut rng,
+            )
+            .unwrap();
+        let timer = reveal
+            .iter()
+            .find_map(|action| match action {
+                Action::Rpc { index, payload, .. }
+                    if *index == p.strangle_index
+                        && payload.first() == Some(&strangle_rpc::STRANGLE_TIMER) =>
+                {
+                    Some(payload)
+                }
+                _ => None,
+            })
+            .expect("reveal publishes its strangle window immediately");
+        let mut reader = NetworkReader::new(timer);
+        assert_eq!(reader.read_u8().unwrap(), strangle_rpc::STRANGLE_TIMER);
+        assert_eq!(reader.read_f64().unwrap(), 4.0 + STRANGLE_TIMER_ON_DISGUISE);
+        assert_eq!(reader.read_f64().unwrap(), 4.0);
+        assert_eq!(reader.remaining(), 0);
+        let attack = state
+            .on_command(
+                &p,
+                &context(4.0),
+                p.strangle_index,
+                request.as_bytes(),
+                &me,
+                &viewers,
+                &[],
+                &mut rng,
+            )
+            .unwrap();
+        assert!(attack.iter().any(|a| matches!(
+            a,
+            Action::Strangled {
+                victim: 2,
+                enabled: true
+            }
+        )));
+        assert_eq!(state.target.unwrap().victim, 2);
+
+        let after = state.update(&p, &context(4.1), &me, &viewers, 0.1, &mut rng);
+        assert!(after.iter().any(|a| matches!(
+            a, Action::Damage { victim: 2, handler } if handler.damage > 0.0
+        )));
+        assert!(!after.iter().any(|a| matches!(
+            a, Action::Rpc { index, payload, .. }
+                if *index == p.strangle_index
+                    && payload.first() == Some(&strangle_rpc::STRANGLE_TIMER)
+        )));
+        assert_eq!(state.strangle_timer.next_use, 4.0 + STRANGLE_TIMER_ON_DISGUISE);
+    }
+
+    #[test]
+    fn reveal_window_expiry_and_redisguise() {
+        let p = params();
+        let mut state = Scp3114::spawn(&p, 0.0);
+        let mut rng = rand::thread_rng();
+        let mut actions = Vec::new();
+        state.set_status(&p, DisguiseStatus::Active, 2.0, &mut rng, &mut actions);
+        assert!(state.strangle_timer.is_ready(2.0));
+        state.set_status(&p, DisguiseStatus::None, 4.0, &mut rng, &mut actions);
+        assert!(!state.strangle_timer.is_ready(4.0));
+        let expiry = 4.0 + STRANGLE_TIMER_ON_DISGUISE;
+        actions.clear();
+        state.set_status(&p, DisguiseStatus::None, 5.0, &mut rng, &mut actions);
+        assert!(actions.is_empty(), "repeating reveal state must not rearm the window");
+        assert_eq!(state.strangle_timer.next_use, expiry);
+        assert!(!state.strangle_timer.is_ready(expiry - 0.1));
+        assert!(state.strangle_timer.is_ready(expiry));
+
+        state.set_status(&p, DisguiseStatus::Active, expiry + 1.0, &mut rng, &mut actions);
+        state.set_status(&p, DisguiseStatus::None, expiry + 2.0, &mut rng, &mut actions);
+        assert!(!state.strangle_timer.is_ready(expiry + 2.0));
+        state.set_status(&p, DisguiseStatus::Active, expiry + 3.0, &mut rng, &mut actions);
+        assert!(state.strangle_timer.is_ready(expiry + 3.0));
+        assert_eq!(state.strangle_timer.next_use, expiry + 3.0);
     }
 
     #[test]
