@@ -863,6 +863,7 @@
         "session::view_yaw_tests::shutdown_marks_a_new_generation",
         "session::view_yaw_tests::stationary_ragdoll_does_not_inherit_stale_movement_velocity",
         "session::view_yaw_tests::synced_yaw_uses_the_received_waypoint_not_the_accepted_pose",
+        "session::view_yaw_tests::white_candy_explicit_disable_uses_owner_simulation_clock",
         "slforge_sdk::door_animation::tests::door_animation_observes_each_component_and_rejects_retired_scene",
         "slforge_sdk::elevators::tests::typed_elevator_dynamic_lock_changes_only_its_shared_reason",
         "slforge_sdk::elevators::tests::typed_elevator_send_validates_and_preserves_a_queued_destination",
