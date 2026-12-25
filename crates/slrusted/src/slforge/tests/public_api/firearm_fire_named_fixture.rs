@@ -170,11 +170,111 @@ fn place(f: &mut Harness, conn: ConnectionId, location: [f32; 3]) {
     assert_eq!(f.session.role(conn).expect("live role").position, location);
 }
 
+// Only the explicitly admitted same-build local diagnostic fixture; no
+// ordinary world/authorization, original-client or production admission.
+fn verify_pb2_firearm_fixture() {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    fn sha(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+    assert_eq!(
+        std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+        Ok("1")
+    );
+    let root = PathBuf::from(
+        std::env::var_os("SLRUSTED_TEST_DATA").expect("explicit scoped PB2 diagnostic root"),
+    );
+    assert!(root.is_absolute() && root.is_dir());
+    let root = root.canonicalize().expect("canonical scoped PB2 root");
+    let pins = [
+        (
+            "schema/schema.json",
+            "e058b413aa472839fa7b408e96c0cbd9ed7ec481e7b6ea235fd4f2acd2af7214",
+        ),
+        (
+            "world/cassie.json",
+            "c6b057f5c04c454928cd6c3148214e087bfc2d0d2f096f7905b0114873aee7f7",
+        ),
+        (
+            "world/chopper.json",
+            "3c45ac1a9fb80cf073d20097b765bc9c121d56451e5f1169f81cb17febb3d987",
+        ),
+        (
+            "world/colliders.json",
+            "eec0c81657dafe40b1b9aad9f2ca93badf0f2894a26bb1190f6c62d13862ab8a",
+        ),
+        (
+            "world/disguises.json",
+            "d473f74cae94f82a0cbb4f13e2c5e948cafe4609eac9433316c7e6f2671ecace",
+        ),
+        (
+            "world/elevators.json",
+            "d17c8be8846e42d6f19208600211442ab4788bef6264952747460e50959b14c9",
+        ),
+        (
+            "world/emergency.json",
+            "1d770359ecf9c162aa54c03c4b50eea38d8cb923d274e302d8140a69c19c88e7",
+        ),
+        (
+            "world/identities.json",
+            "3f9084fa9f9b201ecfa8ff7b722ca76800c155a2e86abec3418afd8e642c0420",
+        ),
+        (
+            "world/items.json",
+            "9f10fa091c5b152bd5b765977602d8afe64509bbe3b38fc62c1c7e97e89279e8",
+        ),
+        (
+            "world/locker_anim.json",
+            "41ca8dc2af7a1c412e0ceedf61222b4f99052d9ed1628d0a9ecd9e32fb4ddf67",
+        ),
+        (
+            "world/mapgen.json",
+            "9e3eb76017b6a8eceaf08c33faee5523618d06abf0305d309f36b7723b07a39c",
+        ),
+        (
+            "world/roles.json",
+            "99c56d6cecf7a888056937663ba627be7a42fbdc40ef0fb7159166ff64ffeb3c",
+        ),
+        (
+            "world/server_roles.json",
+            "588e3fb58789e6989bc1e30792d5d7fb344b84300da1d5cbd940f25757bcaf09",
+        ),
+    ];
+    let verify_pins = || {
+        for &(rel, pin) in &pins {
+            let p = root.join(rel);
+            assert!(p.canonicalize().unwrap().starts_with(&root));
+            assert_eq!(sha(&fs::read(p).unwrap()), pin, "scoped PB2 file {rel}");
+        }
+    };
+    verify_pins();
+}
+
+#[test]
+#[ignore = "requires exact local PB2 diagnostic fixture, current Greenfield Host, SDK witness and nethost"]
+fn installed_pb2_firearm_fire_delivers_committed_shots_and_dry_fires() {
+    installed_firearm_fire_with_fixture(true);
+}
+
 #[test]
 #[ignore = "requires current Named/Greenfield Host, SDK 2 witness, local nethost and pinned PB1 assets"]
 fn installed_firearm_fire_delivers_committed_shots_and_dry_fires() {
+    installed_firearm_fire_with_fixture(false);
+}
+
+fn installed_firearm_fire_with_fixture(pb2: bool) {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
-    let data = PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").expect("pinned PB1 assets"));
+    if pb2 {
+        verify_pb2_firearm_fixture();
+        println!("FIREARM_FIRE_PB2_SCOPED build=27538155 authority_admitted=false");
+    }
+    let data = PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").expect(if pb2 {
+        "explicit pinned PB2 diagnostic fixture"
+    } else {
+        "pinned PB1 assets"
+    }));
     assert!(data.is_absolute() && data.is_dir());
     let log =
         PathBuf::from(std::env::var_os("SLFORGE_FIREARM_FIRE_LOG").expect("fresh witness log"));
@@ -194,8 +294,11 @@ fn installed_firearm_fire_delivers_committed_shots_and_dry_fires() {
 
     let (mut f, _) = Harness::with_map_options(false);
     assert!(f.runtime.greenfield.is_some());
-    let items =
-        std::fs::read_to_string(data.join("world/items.json")).expect("pinned PB1 items.json");
+    let items = std::fs::read_to_string(data.join("world/items.json")).expect(if pb2 {
+        "pinned scoped PB2 items.json"
+    } else {
+        "pinned PB1 items.json"
+    });
     let templates = FirearmTemplates::parse(&items).expect("stock firearm templates");
     let ak = templates.get(item::GUN_AK).expect("stock GunAK template");
     assert_eq!((ak.item_type, ak.ammo_type), (item::GUN_AK, item::AMMO_762));
@@ -595,6 +698,9 @@ fn installed_firearm_fire_delivers_committed_shots_and_dry_fires() {
 
     for key in [shot_watch, dry_watch, damage_watch] {
         assert!(f.server.plugin_events().unsubscribe(key));
+    }
+    if pb2 {
+        verify_pb2_firearm_fixture();
     }
     println!(
         "FIREARM_FIRE_PASS case={case} live_actor={actor1} live_serial={serial} \
