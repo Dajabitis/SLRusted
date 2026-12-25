@@ -220,3 +220,66 @@ from both rosters elsewhere. Read-only classification/audit snapshots require
 `--snapshot-platform windows|linux` when the catalog contains platform rows.
 A native run cannot override its platform. Other historical dispositions,
 ignored lists and out-of-scope source-candidate HOLDs remain unchanged.
+
+
+### Provisional Linux-only PB2 admission (25 Dec 2026)
+
+This section and its six catalog additions apply only to the independently reviewed
+`integration/sem-linux-provisional-parity-20261225` working branch. It does not
+promote canonical cross-platform admission or permit a release. Windows tests on
+this composition are **NOT RUN**; both historical c321 Windows strict Process
+Guard failures remain open. The common new tests compile on ordinary platforms;
+no artificial cfg or platform_core classification is used to hide them.
+
+The Linux scoped c3214a4067401959785d94ec9df48790a072dd95 run passed 21/21, strict
+empty fixture root, default features, owned-process closure PASS: terminal
+`91489c495688f89f9fed93ff9bd26c6ba3436d5edcd8be4713fb69665d2aeef0`, outer
+`1c4a2926a17a689524892a85c51bc88c73d728e884bc0ca99dd008662601782d`.
+Raw lib declarations 872/20; fixture admission 14/0, including the existing
+Unix-only symlink check. One additional common fixture-admission test and two
+common lib tests were physically admitted on Linux. Exact typed ridlist repair
+`737a9b5e416dc38b7ad19e247a65db7691e4b54c` passed one selected test (873/20 full
+lib roster, 872 filtered, exact previous ignored listing unchanged); terminal
+`0c7caf640a4975e6e111aff115cba2047c2f8f9b748cf126323299571711e736`, outer
+`c5434f49a9173ada58db4cb7f5486248ff66a5f300a446900537fb2d14c32474`.
+Raw lib normal SHA `9e02efce15bc051b91671a8d06419311a7de5dfb6d2140dcb3ccc7001a9a82a5`,
+ignored SHA `96d08b4e983be104a2d52efd7dbf7eb6443fd8e35d353853d7bfce647f992e3b`.
+The prior 34c25 compiler E0282 exit101 remains FAIL, test NOT RUN; it is not
+reclassified by the typed repair. The old catalog negative rejected exactly
+these three new lib selectors, and the previous fixture catalog negative
+rejected exactly the new fixture admission selector.
+
+| Common ordinary selector | Exact source line / Git blob |
+|---|---|
+| `zones::tests::nested_room_identifiers_are_recorded_for_ridlist` | `crates/sl-game/src/zones.rs:389`, `bfeb8c407aed8f3cb554be30e7418fe099d27786` |
+| `session::scp953_late_join_tests::repeated_ready_does_not_replay_role_rpcs_or_snapshot` | `crates/sl-game/src/session.rs:12388`, `20fd1d792caed5d7afc8d60f1a95b6aeed187b66` |
+| `empty_root_fails_against_production_pb2_profile` | `crates/sl-game/tests/fixture_admission.rs:220`, `e672e61b49a505e087522f44bffb6b30464ef520` |
+| `admin::commands::shared::tests::pb2_ridlist_reports_nested_duplicate_unnamed_and_rebuilt_rosters` | `crates/sl-game/src/admin/commands/shared.rs:1998`, `fcff8582f46f09e7bbe13757a6bd69f1f3883484` |
+
+Two added **ignored scoped-fixture** witnesses are disposition-only, not Core:
+`slforge::tests::public_api::tesla_shocked_named_fixture::installed_pb2_tesla_is_windup_not_damage`
+(`crates/slrusted/src/slforge/tests/public_api/tesla_shocked_named_fixture.rs:103`,
+`a6af707b44ec4eaf2cdc78e1abc795092efc408e`) and
+`slforge::tests::public_api::pocket_post_boot::installed_pb2_pocket_post_cohort`
+(`crates/slrusted/src/slforge/tests/public_api/pocket_post_boot.rs:403`,
+`2cc9f41bed414d8fc58b4b48ef4ff264dc4afe25`). The actual Linux roster 212/94
+was collected during retained run02 Terse libtest enumeration; no prior selectors
+or ignores were removed. The outer run02 missing-summary FAIL remains historical;
+run03 used the exact retained source/native compile artifact and separate 13-pin
+local PB2 diagnostic roots, seven arms PASS under strict owned closure (four
+scoped routes #37 and #43-45, Linux only). Run03 terminal
+`45b844720239d75fcf21e905838baa4b4aafdbdd8742e4000bc5f003d53356d5`, outer
+`cb72727f3eeb67637adc47dffdb3e76fec2535501e2e5493c369fcb0799c5828`.
+No PB1 fixture substitution, independent schema/identity pair admission or
+package acceptance is asserted. Windows scoped route execution NOT RUN.
+
+Projected final composed Linux Core: 1345 ordinary / 1545 total declarations /
+114 ignored; Windows projection only: 1344 / 1544 / 114, not an accepted run.
+The 27 enrolled harnesses / 250 target metadata rows remain subject to actual
+full inventory. Exact final default unfiltered/ignored libtest lists **with
+native summary** must be captured and independently classified; never synthesize
+a summary from terse logs. Execute all reviewed Core selectors on the exact new
+composed HEAD under the unchanged strict guard. The preceding scoped results
+are not whole Core/Workspace, FullParity, package, client or release acceptance.
+FullParity remains BLOCKED (independent PB2 schema/identity admission false).
+All historical ignored selectors, classes and source-candidate HOLDs remain intact.
