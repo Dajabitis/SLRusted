@@ -17,7 +17,20 @@ internal static partial class OrdinaryContracts
     static readonly string[] Messages = ["DisplayKit.Messages.CanvasVisibilityMessage", "DisplayKit.Messages.DestroyCanvasMessage",
         "LightContainmentZoneDecontamination.DecontaminationElapsedMessage", Seed, Influence, Flash, Radio,
         "LightContainmentZoneDecontamination.DecontaminationAnnouncementMessage","PlayerRoles.FirstPersonControl.NetworkMessages.FpcRotationOverrideMessage",
-        "DisplayKit.Messages.CanvasConstructedMessage", "Effects.Outlines.OutlineRemoveMessage", "Escape/EscapeMessage"];
+        "DisplayKit.Messages.CanvasConstructedMessage", "Effects.Outlines.OutlineRemoveMessage", "Escape/EscapeMessage",
+        "InventorySystem.Items.Usables.Scp1576.Scp1576SpectatorWarningHandler/SpectatorWarningMessage",
+        "NetworkSceneManagement.ServerSceneProgressSynchronizer/ServerSceneMessage",
+        "PlayerRoles.PlayableScps.HumeShield.DynamicHumeShieldController/ShieldBreakMessage",
+        "PlayerRoles.Spectating.SpectatorNetworking/SpectatedNetIdSyncMessage"];
+    // Exact Wave18 public, direct ordinary declarations independently matched on both stock platforms.
+    // Do not infer public eligibility from the wider catalog's registered writer or field shape.
+    static readonly Dictionary<string,string[]> Wave18Public = new(StringComparer.Ordinal)
+    {
+        ["InventorySystem.Items.Usables.Scp1576.Scp1576SpectatorWarningHandler/SpectatorWarningMessage"]=["IsStop:System.Boolean"],
+        ["NetworkSceneManagement.ServerSceneProgressSynchronizer/ServerSceneMessage"]=["LoadProgress:System.Byte"],
+        ["PlayerRoles.PlayableScps.HumeShield.DynamicHumeShieldController/ShieldBreakMessage"]=["TargetNetId:System.UInt32"],
+        ["PlayerRoles.Spectating.SpectatorNetworking/SpectatedNetIdSyncMessage"]=["NetId:System.UInt32"],
+    };
     static readonly HashSet<string> Primitive = new(StringComparer.Ordinal) { "System.Double","System.Boolean","System.UInt16","System.Byte","System.Single","System.Int16","System.Int32","System.SByte","System.UInt32","System.String" };
     static readonly (string Platform,string Game,string Mirror,string Unity)[] Pins = [
         ("linux-x64","29352835DBF07B47942E42EBBA014D81FF4EA1BAB73517FB4A803A3D8AA077DB","319C9A576425AD890488CF53D670D77E6C46EA6106A374FA75F7E9AA2BFF941E","727FDE30763D4F96161B21358EE050DB79F5A6273884EA59F72D4DB88A3260D7"),
@@ -48,6 +61,18 @@ internal static partial class OrdinaryContracts
         using var gstream=new MemoryStream(gameBytes,false);using var mstream=new MemoryStream(mirrorBytes,false);
         using var game=ModuleDefinition.ReadModule(gstream);using var mirror=ModuleDefinition.ReadModule(mstream);
         using var ustream=new MemoryStream(unityBytes,false);using var unity=ModuleDefinition.ReadModule(ustream);
+        // Gate these four exact known ordinary types before looking at their registered writer bodies.
+        foreach(var (n,expectedFields) in Wave18Public)
+        {
+            var t=Type(game,n);
+            Check(Messages.Contains(n) && t.IsNestedPublic && t.DeclaringType is TypeDefinition owner &&
+                owner.IsPublic && owner.DeclaringType==null && t.IsValueType && !t.HasGenericParameters &&
+                t.Interfaces.Any(i=>i.InterfaceType.FullName=="Mirror.NetworkMessage"),"unqualified public ordinary message: "+n);
+            var fields=t.Fields.Where(f=>!f.IsStatic).ToArray();
+            Check(fields.Length>0 && fields.All(f=>f.IsPublic),"nonpublic ordinary instance field: "+n);
+            Check(fields.Select(f=>f.Name+":"+f.FieldType.FullName).SequenceEqual(expectedFields) &&
+                fields.All(f=>Primitive.Contains(f.FieldType.FullName)),"public ordinary declaration changed: "+n);
+        }
         var selected=Primitive.Append("System.Byte[]").Append("Mirror.NetworkIdentity").Concat(ResourceWriters.Keys).Append(PickupInfo).Append(Segment).Append(Warhead).Append(NullablePosition).Concat(Records).Concat(Messages).Concat(Enums).Concat(Blittable.Keys).ToHashSet(StringComparer.Ordinal);
         var messageWriters=new Dictionary<string,string>(StringComparer.Ordinal);
         var writerDefs=new Dictionary<string,MethodReference>(StringComparer.Ordinal);

@@ -97,3 +97,9 @@ behaviours, 71 selected writers and 37 generated writers on each platform.
 These are source expectations until the exact cross-input test runs; the 112-entry
 message catalog is unchanged. This wave gives no live gameplay, initial object
 state, complete serializer closure, full schema or authority admission.
+
+## Wave18 bounded public ordinary messages (source-only until acceptance)
+
+Four additional same-build directly consumed ordinary declarations were independently observed public on both Linux and Windows stock reference modules: SCP1576 spectator warning (Boolean ordinary status only), server scene progress (Byte), HumeShield break (UInt32), and spectated net ID (UInt32). Their exact declared fields must remain public and unchanged before the existing strict generated-writer qualification runs. No new custom/opaque/voice/auth or nonpublic body is inspected. Five nominations remain catalog-only: AntiScp207 and Prismatic break, Deadman sequence, LockerWaypoint assignment (nested type not public), and SCP953 SimulatorSpawn (nonpublic instance field). No guessed writer, visibility bypass or schema authority promotion.
+
+Expected after actual acceptance only: 16 selected messages / 130 behaviours / 75 writers / 41 generated writers; same existing 8 strict positive/negative controls and exact platform equality. Partial metadata only; complete_runtime remains false. No actual count increase is claimed from source edits.

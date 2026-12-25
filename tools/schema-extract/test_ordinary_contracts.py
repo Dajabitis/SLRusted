@@ -61,7 +61,7 @@ def main():
                 must(all(msg[k] == by_name[msg["name"]][k] for k in ("writer", "id", "fields")), "qualified catalog join")
             msgs = {v["name"]: v for v in body["messages"]}
             beh = {v["name"]: v for v in body["behaviours"]}
-            must(len(msgs) == 12 and len(beh) == 130 and len(body["writers"]) == 71 and len(body["generated_writers"]) == 37, "cardinality")
+            must(len(msgs) == 16 and len(beh) == 130 and len(body["writers"]) == 75 and len(body["generated_writers"]) == 41, "cardinality")
             for name, message in msgs.items():
                 fields = [f["name"] for f in message["fields"]]
                 steps = body["generated_writers"].get(name, p["custom_writer_evidence"].get(name))
@@ -78,6 +78,25 @@ def main():
             for name, fields in ordinary_wave17.items():
                 must(msgs[name]["fields"] == [{"name": field, "type": ty} for field, ty in fields], "wave17 catalog declarations")
                 must(body["generated_writers"][name] == [{"field": field, "call": body["writers"][ty]} for field, ty in fields], "wave17 generated writer closure")
+            # Wave18: only the four exact declarations independently confirmed public
+            # on both stock modules, with existing ordered primitive writer checks.
+            ordinary_wave18 = {
+                "InventorySystem.Items.Usables.Scp1576.Scp1576SpectatorWarningHandler+SpectatorWarningMessage": [("IsStop", "System.Boolean")],
+                "NetworkSceneManagement.ServerSceneProgressSynchronizer+ServerSceneMessage": [("LoadProgress", "System.Byte")],
+                "PlayerRoles.PlayableScps.HumeShield.DynamicHumeShieldController+ShieldBreakMessage": [("TargetNetId", "System.UInt32")],
+                "PlayerRoles.Spectating.SpectatorNetworking+SpectatedNetIdSyncMessage": [("NetId", "System.UInt32")],
+            }
+            for name, fields in ordinary_wave18.items():
+                must(msgs[name]["fields"] == [{"name": field, "type": ty} for field, ty in fields], "wave18 catalog declarations")
+                must(msgs[name]["writer"].startswith("Mirror.GeneratedNetworkCode::"), "wave18 generated writer owner")
+                must(body["generated_writers"][name] == [{"field": field, "call": body["writers"][ty]} for field, ty in fields], "wave18 generated writer closure")
+            for name in (
+                "CustomPlayerEffects.AntiScp207+BreakMessage", "CustomPlayerEffects.Prismatic+BreakMessage",
+                "DeadmanSwitch+DeadMansSequenceActiveMessage",
+                "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer+SimulatorSpawnMessage",
+                "RelativePositioning.LockerWaypoint+LockerWaypointAssignMessage",
+            ):
+                must(name in by_name and name not in msgs and name not in body["generated_writers"], "nonpublic nominations remain catalog only")
             seed = msgs["MapGeneration.SeedSynchronizer+SeedMessage"]
             must(seed["fields"] == [{"name": "Value", "type": "System.Int32"}], "qualified nested seed")
             faction = body["generated_writers"]["PlayerRoles.Faction"]
