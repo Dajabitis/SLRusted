@@ -6,6 +6,7 @@
 - `./slrusted.rs package` makes that ZIP, with a server that also runs on older Linux systems.
 - `tools/asset-extract/make_data.py` makes the whole `data` folder in one go, logs every finished file and refuses another build of the game.
 - Reinstalling with a new package downloads the game again only when `data` has to change.
+- The console no longer shows SCP-173's gate and observers; the log file does.
 
 ## Firearms and pickups for LabAPI plugins · unpublished, 2026-12-24
 

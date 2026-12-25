@@ -86,6 +86,8 @@ const FILE_ONLY: &[&str] = &[
     "preauthenticated ",
     "rapier",
     "round restart removed ",
+    "scp-173 (connection ",
+    "scp-173's gate ",
     "spawned ",
     "translations loaded from ",
     "world data extracted ",
@@ -525,6 +527,8 @@ mod tests {
             "connection 1: door interaction Ignored",
             "connection 1 holds item 15 (serial 172)",
             "rejected connection from 127.0.0.1:1 (reason 13)",
+            "SCP-173 (connection -2) has 1 observers",
+            "SCP-173's gate unlocked (0 opened)",
         ] {
             assert!(is_detail(line), "{line}");
         }
