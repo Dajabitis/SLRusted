@@ -1,5 +1,10 @@
 # Changelog
 
+## Leaving players in the log · unpublished, 2026-12-26
+
+- A player who leaves is logged like one who joins: `<user id> disconnected from endpoint <address>`, with the time on the server, the player count and the nickname.
+- The Central Server's token key is logged when it changes, not at every refresh.
+
 ## .NET in the package · unpublished, 2026-12-25
 
 - `slrusted.zip` brings .NET 10 for the plugins, so the machine does not need one.

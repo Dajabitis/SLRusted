@@ -225,7 +225,7 @@ const CONNECTION: &[&str] = &[
 /// line starts, where no player's name can be.
 pub fn server_part(text: &str) -> &'static str {
     let starts = |words: &[&str]| words.iter().any(|word| text.starts_with(word));
-    if text.starts_with('"') || is_join(text) || text.ends_with(" left before joining") {
+    if is_join(text) {
         return "Server.Players";
     }
     if text.starts_with("connection ") {
@@ -234,7 +234,12 @@ pub fn server_part(text: &str) -> &'static str {
             false => "Server.Players",
         };
     }
-    if starts(AUTH) || text.contains("@steam authenticated from endpoint ") {
+    // Everything a user id starts: who authenticated, joined and left.
+    let endpoint = text.split_once(' ').and_then(|(_, rest)| {
+        let (action, _) = rest.split_once(" from endpoint ")?;
+        Some(action)
+    });
+    if starts(AUTH) || matches!(endpoint, Some("authenticated" | "joined" | "disconnected")) {
         return "Server.Auth";
     }
     if starts(NETWORK) {
@@ -324,35 +329,49 @@ pub fn seconds_and_millis(time: std::time::Duration) -> String {
     format!("{} s {} ms", time.as_secs(), time.subsec_millis())
 }
 
-/// A player's stay on the server, for the lines about who came and went. The name is quoted, so
+/// A player's stay on the server, for the lines about who came and went. The name comes last, so
 /// that it cannot pass for another part of the line.
 pub struct Visit {
-    who: String,
+    user_id: String,
+    address: String,
+    name: String,
     since: Instant,
 }
 
 impl Visit {
     pub fn new(name: &str, user_id: &str, address: Option<&SocketAddr>) -> Self {
         Self {
-            who: format!("{name:?} ({user_id}, {})", address_text(address)),
+            user_id: user_id.to_owned(),
+            address: address_text(address),
+            name: name.to_owned(),
             since: Instant::now(),
         }
     }
 
     pub fn joined(&self, players: usize, slots: u16) -> String {
-        format!("{} joined, {players}/{slots} players", self.who)
+        format!(
+            "{} joined from endpoint {}. Players: {players}/{slots}. Nickname: {}.",
+            self.user_id, self.address, self.name
+        )
     }
 
     pub fn left(&self, players: usize, slots: u16) -> String {
         let time = duration(self.since.elapsed());
-        format!("{} left after {time}, {players}/{slots} players", self.who)
+        format!(
+            "{} disconnected from endpoint {}. Time on the server: {time}. \
+             Players: {players}/{slots}. Nickname: {}.",
+            self.user_id, self.address, self.name
+        )
     }
 }
 
 /// Someone who connected, but was gone before they were in the game.
 pub fn left_early(user_id: Option<&str>, address: Option<&SocketAddr>) -> String {
-    let user = user_id.unwrap_or("unknown user");
-    format!("{user} ({}) left before joining", address_text(address))
+    format!(
+        "{} disconnected from endpoint {} before joining.",
+        user_id.unwrap_or("Unknown"),
+        address_text(address)
+    )
 }
 
 pub fn address_text(address: Option<&SocketAddr>) -> String {
@@ -600,8 +619,8 @@ mod tests {
             ),
             ("Nickname of 7656@steam is now map seed.", "Server.Auth"),
             (
-                "\"config \" (7656@steam, 1.2.3.4:5) left after 1 s, 0/20 players",
-                "Server.Players",
+                "7656@steam disconnected from endpoint 1.2.3.4:5. Time on the server: 1 s.",
+                "Server.Auth",
             ),
             ("connection 1: door interaction Ignored", "Server.Players"),
             ("connection 1 from 1.2.3.4:5", "Server.Network"),
@@ -627,21 +646,21 @@ mod tests {
     #[test]
     fn a_visit_says_who_from_where_and_how_long() {
         let address = "10.0.0.1:5".parse().unwrap();
-        let mut visit = Visit::new("a\"b\n", "7656@steam", Some(&address));
+        let mut visit = Visit::new("map seed", "7656@steam", Some(&address));
         assert_eq!(
             visit.joined(1, 20),
-            r#""a\"b\n" (7656@steam, 10.0.0.1:5) joined, 1/20 players"#
+            "7656@steam joined from endpoint 10.0.0.1:5. Players: 1/20. Nickname: map seed."
         );
         visit.since -= Duration::from_secs(65);
-        let left = visit.left(0, 20);
-        assert!(
-            left.ends_with(" left after 1 min 5 s, 0/20 players"),
-            "{left}"
+        assert_eq!(
+            visit.left(0, 20),
+            "7656@steam disconnected from endpoint 10.0.0.1:5. Time on the server: 1 min 5 s. \
+             Players: 0/20. Nickname: map seed."
         );
         assert_eq!(duration(Duration::from_secs(3_723)), "1 h 2 min 3 s");
         assert_eq!(
             left_early(None, None),
-            "unknown user (?) left before joining"
+            "Unknown disconnected from endpoint ? before joining."
         );
     }
 }

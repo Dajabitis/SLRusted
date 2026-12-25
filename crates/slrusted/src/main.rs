@@ -1653,15 +1653,21 @@ fn spawn_key_refresh(
         .name("Central Server key refresh".into())
         .spawn(move || {
             let mut failures: u32 = 0;
+            let mut logged = String::new();
             loop {
                 let central = CentralConfig::dedicated();
                 match fetch_token_key(&central, &master_pem) {
                     Ok(key) => {
                         failures = 0;
-                        log(format!(
+                        // Fetched every few minutes, and nearly always the same.
+                        let line = format!(
                             "Central Server {}: token key SHA-256 {}",
                             central.server, key.sha256
-                        ));
+                        );
+                        if line != logged {
+                            log(&line);
+                            logged = line;
+                        }
                         let path = data.join(KEY_CACHE);
                         if let Some(dir) = path.parent() {
                             let _ = std::fs::create_dir_all(dir);
