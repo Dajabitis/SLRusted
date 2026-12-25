@@ -39,6 +39,9 @@
    stop with `bulletsallowed false` / `itemsallowed false`.
 12. Large schematic: frame rate against the previous build. Then move it with `mp position add` and
    `mp position grab`: it glides, ends exactly where it should, and players who join meanwhile agree.
+13. Load a schematic with a `CullingZone` and a `CullingParent`: blocks of the zone appear on entering and
+   go a minute after leaving, also for a spectator and SCP-079. Blocks of the parent never vanish while in
+   view. Repeat after `mp position grab`.
 
 ## LabAPI plugins · pending (24 December 2026)
 
