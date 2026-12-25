@@ -615,6 +615,8 @@ def main() -> int:
     map_generation = ex.map_generation(facility_level, out_dir / "atlases")
     mapgen = extract_mapgen(ex, facility_level)
     (out_dir / "mapgen.json").write_text(json.dumps(mapgen, indent=1), encoding="utf-8")
+    print(f"mapgen.json        {len(mapgen['generators'])} generators, {len(mapgen['rooms'])} rooms, "
+          f"{len(mapgen['pair_definitions'])} glyph definitions")
     write_elevators(ex, facility_level, out_dir)
     write_colliders(ex, out_dir, identity_files, schema)
     cassie = extract_cassie(ex, facility_level)
@@ -623,6 +625,8 @@ def main() -> int:
     write_server_roles(ex, out_dir, identity_files)
     items = extract_items(ex)
     (out_dir / "items.json").write_text(json.dumps(items, indent=1), encoding="utf-8")
+    print(f"items.json         {len(items['items'])} items, "
+          f"{sum(1 for i in items['items'] if i['pickup'])} with a pickup prefab")
     from disguises import extract_disguises
 
     disguises = extract_disguises(ex)
@@ -641,17 +645,13 @@ def main() -> int:
     }
     (out_dir / "world_manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
 
-    print(f"unity {ex.unity_version}, facility scene = {facility_level}")
+    print(f"world_manifest.json unity {ex.unity_version}, facility scene = {facility_level}")
     print(f"scene identities   {len(scene_ids)}")
     print(f"network prefabs    {len(network_prefabs)}")
     print(f"room prefabs       {len(rooms)} (with typetree: {sum(1 for r in rooms if r['name'] is not None)})")
     atlases = [a for g in map_generation for a in g["atlases"]]
     print(f"map generation     {len(map_generation)} components: {', '.join(g['script'].split('.')[-1] for g in map_generation)}")
     print(f"atlases exported   {sum(1 for a in atlases if 'png' in a)}/{len(atlases)}")
-    print(f"mapgen.json        {len(mapgen['generators'])} generators, {len(mapgen['rooms'])} rooms, "
-          f"{len(mapgen['pair_definitions'])} glyph definitions")
-    print(f"items.json         {len(items['items'])} items, "
-          f"{sum(1 for i in items['items'] if i['pickup'])} with a pickup prefab")
     print(f"typetree failures  {sum(ex.failures.values())} objects in {len(ex.failures)} scripts")
     print(f"written to {out_dir}")
     return 0

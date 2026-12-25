@@ -229,6 +229,8 @@ fn package(root: &Path) -> Result<()> {
             "-p:PublishSingleFile=true",
             "-p:InvariantGlobalization=true",
             "-p:DebugType=none",
+            // The same program for the same source: the installer makes `data` anew when it changes.
+            "-p:IncludeSourceRevisionInInformationalVersion=false",
             "-o",
             extract_arg,
         ],

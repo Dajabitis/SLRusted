@@ -1,5 +1,7 @@
 """python -I tools/asset-extract/test_make_data.py"""
 
+import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -39,8 +41,21 @@ class MakeData(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "needs SIGKILL")
     def test_says_when_the_memory_ran_out(self):
-        with self.assertRaisesRegex(SystemExit, "too little memory"):
-            make_data.run("Reading", [sys.executable, "-c", "import os; os.kill(os.getpid(), 9)"], {})
+        command = [sys.executable, "-c", "import os; os.kill(os.getpid(), 9)"]
+        self.assertIn("too little memory", self.logged(command, fails=True))
+
+    def logged(self, command, fails=False):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.assertRaises(SystemExit) if fails else contextlib.nullcontext():
+                make_data.Progress({}).run("Reading", command)
+        return output.getvalue()
+
+    def test_logs_finished_files_and_hides_the_rest(self):
+        script = "print('roles.json         45 human roles'); print('Error generating tree nodes:')"
+        output = self.logged([sys.executable, "-c", script])
+        self.assertIn("1/14 roles.json", output)
+        self.assertNotIn("tree nodes", output)
+        self.assertIn("tree nodes", self.logged([sys.executable, "-c", script + "; exit(3)"], fails=True))
 
     def test_finds_missing_and_cut_files(self):
         write(self.root, "{}")

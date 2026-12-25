@@ -14,29 +14,42 @@ rm -rf "$work"
 mkdir -p "$work/steam" "$work/game"
 trap 'rm -rf "$work" "$root/data.new"' EXIT
 
-say "Installing Python"
-export DEBIAN_FRONTEND=noninteractive
-if ! python3 -c 'import ensurepip, venv' 2>/dev/null; then
-    apt-get update -qq
-    apt-get install -y -qq --no-install-recommends python3 python3-venv >/dev/null
-fi
-python3 -m venv "$work/venv"
-"$work/venv/bin/pip" install --quiet --no-cache-dir --disable-pip-version-check -r extract/requirements.txt
+# The data depends only on these files, which also name the supported build of the game.
+made_from=$(cat extract/*.py extract/requirements.txt extract/schema-extract | sha256sum)
+stamp=data/world/.made-from
 
-say "Downloading the SCP:SL dedicated server ($branch)"
-curl -fsSL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar -xz --no-same-owner -C "$work/steam"
-# steamcmd sometimes gives up right after it has updated itself.
-for try in 1 2 3; do
-    if HOME=$work "$work/steam/steamcmd.sh" +force_install_dir "$work/game" +login anonymous \
-        +app_update 996560 -beta "$branch" validate +quit; then
-        break
+make_data() {
+    say "Installing Python"
+    export DEBIAN_FRONTEND=noninteractive
+    if ! python3 -c 'import ensurepip, venv' 2>/dev/null; then
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends python3 python3-venv >/dev/null
     fi
-    [ "$try" -lt 3 ] || { echo "Steam did not give the server, try Reinstall later."; exit 1; }
-    sleep 5
-done
+    python3 -m venv "$work/venv"
+    "$work/venv/bin/pip" install --quiet --no-cache-dir --disable-pip-version-check -r extract/requirements.txt
 
-say "Making the data folder"
-"$work/venv/bin/python" -I extract/make_data.py "$work/game" "$root/data" "$root/extract/schema-extract"
+    say "Downloading the SCP:SL dedicated server ($branch)"
+    curl -fsSL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar -xz --no-same-owner -C "$work/steam"
+    # steamcmd sometimes gives up right after it has updated itself.
+    for try in 1 2 3; do
+        if HOME=$work "$work/steam/steamcmd.sh" +force_install_dir "$work/game" +login anonymous \
+            +app_update 996560 -beta "$branch" validate +quit; then
+            break
+        fi
+        [ "$try" -lt 3 ] || { echo "Steam did not give the server, try Reinstall later."; exit 1; }
+        sleep 5
+    done
+
+    say "Making the data folder"
+    "$work/venv/bin/python" -I extract/make_data.py "$work/game" "$root/data" "$root/extract/schema-extract"
+    echo "$made_from" >"$stamp"
+}
+
+if [ -f data/schema/schema.json ] && [ "$(cat "$stamp" 2>/dev/null)" = "$made_from" ]; then
+    say "The data folder is up to date"
+else
+    make_data
+fi
 
 say "Installing SLForge"
 forge=AppData/SLForge

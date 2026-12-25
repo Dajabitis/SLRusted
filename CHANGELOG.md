@@ -4,7 +4,8 @@
 
 - An egg for Pterodactyl, Pelican and Calagopus installs the server from an uploaded `slrusted.zip`, see [EGG](docs/EGG.md).
 - `./slrusted.rs package` makes that ZIP, with a server that also runs on older Linux systems.
-- `tools/asset-extract/make_data.py` makes the whole `data` folder in one go and refuses another build of the game.
+- `tools/asset-extract/make_data.py` makes the whole `data` folder in one go, logs every finished file and refuses another build of the game.
+- Reinstalling with a new package downloads the game again only when `data` has to change.
 
 ## Firearms and pickups for LabAPI plugins · unpublished, 2026-12-24
 

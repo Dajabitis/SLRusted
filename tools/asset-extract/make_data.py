@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NoReturn
 
 # The build the extractors and the server were checked with, see batch_extract.VERSION and BUILD.
 VERSION = "15.0.0-public-beta-2"
@@ -25,7 +26,11 @@ APP = 996560
 
 EXTRACT = Path(__file__).resolve().parent / "extract.py"
 # The run without a target leaves these two out.
-TARGETS = ([], ["lockers"], ["seasonal"])
+TARGETS = (
+    ("Reading the map, items and roles, this takes a few minutes", []),
+    ("Reading lockers", ["lockers"]),
+    ("Reading the seasonal items", ["seasonal"]),
+)
 WORLD = ("cassie", "chopper", "colliders", "disguises", "elevators", "identities", "items", "locker_anim",
          "mapgen", "roles", "seasonal", "server_roles", "world_manifest")
 
@@ -41,7 +46,7 @@ def installed_build(game: Path) -> int | None:
 
 def check_build(build: int | None) -> None:
     if build != BUILD:
-        raise SystemExit(
+        fail(
             f"This slrusted supports SCP:SL {VERSION} (Steam build {BUILD}), but Steam gave build "
             f"{build or 'unknown'}. Upload an slrusted package made for that version."
         )
@@ -58,16 +63,48 @@ def missing(data: Path) -> list[str]:
     return bad
 
 
-def run(title: str, command: list[str], env: dict[str, str]) -> None:
-    print(f"{title}...", flush=True)
-    started = time.monotonic()
-    result = subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
-    if result.returncode == -signal.SIGKILL:
-        raise SystemExit(f"{title} was stopped, most likely because the server has too little memory")
-    if result.returncode != 0:
-        print(result.stdout.decode(errors="replace")[-3000:], file=sys.stderr)
-        raise SystemExit(f"{title} failed ({result.returncode})")
-    print(f"  done in {time.monotonic() - started:.0f} s", flush=True)
+def log(text: str, level: str = "INFO") -> None:
+    print(f"{time.strftime('%H:%M:%S')} {level:<5} [Data] {text}", flush=True)
+
+
+class Progress:
+    """Runs the extractors and logs each file as soon as it is there."""
+
+    def __init__(self, env: dict[str, str]) -> None:
+        self.env = env
+        self.files = 0
+        self.last = time.monotonic()
+
+    def file(self, line: str) -> None:
+        """`roles.json         45 human roles`; the other lines are for whoever works on the extractor."""
+        name, _, about = line.partition(" ")
+        if name.removesuffix(".json") not in (*WORLD, "schema") or not name.endswith(".json"):
+            return
+        now = time.monotonic()
+        self.files += 1
+        log(f"{self.files:>2}/{len(WORLD) + 1} {name:<20} {now - self.last:3.0f} s  {about.strip()}")
+        self.last = now
+
+    def run(self, title: str, command: list[str]) -> None:
+        log(title)
+        lines = []
+        with subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              encoding="utf-8", errors="replace") as process:
+            for line in process.stdout:
+                lines.append(line.rstrip())
+                self.file(lines[-1])
+        if process.returncode == 0:
+            return
+        for line in lines[-40:]:
+            log(line, "ERROR")
+        if process.returncode == -signal.SIGKILL:
+            fail("Stopped, most likely because the server has too little memory. It needs about 1 GB for this.")
+        fail(f"{title}: failed with code {process.returncode}")
+
+
+def fail(text: str) -> NoReturn:
+    log(text, "ERROR")
+    raise SystemExit(1)
 
 
 def replace(new: Path, data: Path) -> None:
@@ -88,21 +125,27 @@ def main() -> int:
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
     game, data = Path(sys.argv[1]), Path(sys.argv[2]).absolute()
+    started = time.monotonic()
     check_build(installed_build(game))
+    log(f"SCP:SL {VERSION}, Steam build {BUILD}")
     content = game / "SCPSL_Data"
     new = data.with_name(data.name + ".new")
     shutil.rmtree(new, ignore_errors=True)
     schema = new / "schema" / "schema.json"
     schema.parent.mkdir(parents=True)
     env = {**os.environ, "SL_SCHEMA": str(schema)}
-    run("Reading the game's code", [sys.argv[3], str(content / "Managed"), str(schema)], env)
-    for target in TARGETS:
-        title = f"Reading {target[0]}" if target else "Reading the map, items and roles (takes a few minutes)"
-        run(title, [sys.executable, "-I", str(EXTRACT), str(content), str(new / "world"), *target], env)
+    progress = Progress(env)
+    progress.run("Reading the game's code", [sys.argv[3], str(content / "Managed"), str(schema)])
+    progress.file("schema.json messages, objects and enums")
+    for title, target in TARGETS:
+        # -u: the lines come one by one, not all at the end.
+        extract = [sys.executable, "-u", "-I", str(EXTRACT), str(content), str(new / "world"), *target]
+        progress.run(title, extract)
     if bad := missing(new):
-        raise SystemExit(f"The game's data is not complete, missing: {', '.join(bad)}")
+        fail(f"The game's data is not complete, missing: {', '.join(bad)}")
     replace(new, data)
-    print(f"The data folder is ready: {data}")
+    size = sum(file.stat().st_size for name in ("schema", "world") for file in (data / name).rglob("*") if file.is_file())
+    log(f"Done in {time.monotonic() - started:.0f} s, {size / 1024 / 1024:.0f} MB in {data}")
     return 0
 
 
