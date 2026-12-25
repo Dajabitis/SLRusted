@@ -322,3 +322,36 @@ not synthesized from retained scoped terse output. The 250 target metadata rows
 and 27 reviewed harnesses are unchanged in the projection. No Windows native
 Guard, full fixture pair, FullParity, original client, package or release
 acceptance is inferred. Historical tests, ignores, and HOLDs remain intact.
+
+### SCP3114 reveal-owner regression classification (integrated candidate)
+
+The integrated source commit `1739327119936c5248590ad1c1d261b5fec34bfa`
+contains the exact gameplay blob `9b7378c32ce6438202e6e006b83278c8b9889264`
+from donor `cd4917bd854a1851fdf02a4e5539e9888c0c6b81`. These two ordinary
+nonignored unit tests use local parameter/state fixtures only; neither needs
+stock game data, an actual server, or a client:
+
+| Common Core selector | Source |
+|---|---|
+| `scp3114::tests::reveal_arms_strangle_before_next_owner_update` | `crates/sl-game/src/scp3114.rs:1253` |
+| `scp3114::tests::reveal_window_expiry_and_redisguise` | `crates/sl-game/src/scp3114.rs:1378` |
+
+Windows source-scoped RED/GREEN evidence: the prior implementation with the
+same two regression tests failed both; exact candidate module six passed.
+Independent receipt SHA-256
+`9032a780e2e622e9dae672b9946db7c76598d43c7d78a87862c41298b60b2587`.
+Linux exact committed donor native module six passed; the original outer
+closure HOLD is preserved (independent receipt
+`daff12ef73c067f620526a684e4ec714dbcbe648c2b365b2af8a3e0574b5744b`).
+A separate late natural closure receipt
+`310da40ce4eb952460ac779bc1360d1617324e98b34136f27af08646256fbedd`
+does not rewrite that historical result. No client/manual causation or full
+integrated Core acceptance follows from these scoped tests.
+
+This adds two reviewed selectors and no ignored/disposition changes. The
+projected `sl-game/lib/sl_game` roster is 876 declarations / 20 ignored,
+785 Core. Projected Windows Core total is 1347, Linux 1348; these are not
+physical results for the integrated revision. Record actual unfiltered and
+ignored native inventories with summaries, classify and execute the exact
+Core roster on the final candidate for each platform. Other historical counts
+and admissions remain revision scoped. No FullParity or release claim.
