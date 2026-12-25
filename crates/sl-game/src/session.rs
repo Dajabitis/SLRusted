@@ -8545,7 +8545,7 @@ impl Session {
         }
         if let Some(target) = players.get(conn) {
             self.spectating
-                .on_target_role_changed(target.net_id, state.is_alive());
+                .on_target_role_changed(target.net_id, crate::roles::is_spectatable(state.role));
         }
         self.voice.on_role_changed(conn);
         self.role_started_at.insert(conn, now);
@@ -11984,6 +11984,78 @@ mod view_yaw_tests {
         session.on_disconnected(target, Some(fresh));
         server.on_disconnected(target);
         assert!(session.spectating.observers_of(fresh).is_empty());
+        assert_eq!(session.spectating.target_of(first), Some(0));
+        assert_eq!(session.spectating.target_of(second), Some(0));
+        assert_eq!(session.spectating.target_of(control), Some(unrelated));
+
+        // The real role-change path uses spectatability rather than life status.
+        // The relay-only Chaos car role is alive but has no spectatable role module.
+        // This fixture-free assertion exercises spectator bookkeeping, not car gameplay.
+        let mut session = test_session();
+        let players = Players::test_roster(&[(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)]);
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        for conn in [first, second, target, control, other_target] {
+            session.on_player_added(conn);
+            server.on_connected(conn, 0.0);
+            server.set_ready(conn);
+        }
+        for observer in [first, second, control] {
+            session.roles.get_mut(&observer).unwrap().role = role::SPECTATOR;
+            session.spectating.on_role_changed(observer, true);
+        }
+        for conn in [target, other_target] {
+            session.roles.get_mut(&conn).unwrap().role = role::CLASS_D;
+        }
+        let watching = players.get(target).unwrap().net_id;
+        let unrelated = players.get(other_target).unwrap().net_id;
+        for (observer, net_id) in [(first, watching), (second, watching), (control, unrelated)] {
+            assert!(session.on_spectated_net_id(
+                observer,
+                &net_id.to_le_bytes(),
+                &players,
+                &mut server,
+                0.0,
+            ));
+        }
+        assert_eq!(
+            session.spectating.observers_of(watching),
+            vec![first, second]
+        );
+        let mut rng = rand::thread_rng();
+        assert!(session.set_role_with_flags_and_context(
+            target,
+            role::SCIENTIST,
+            crate::roles::spawn_flags::NONE,
+            &players,
+            &mut world,
+            &mut server,
+            0.1,
+            &mut rng,
+            "test",
+            "direct",
+        ));
+        assert_eq!(
+            session.spectating.observers_of(watching),
+            vec![first, second]
+        );
+        assert!(session.set_role_with_flags_and_context(
+            target,
+            role::DRIVABLE_CHAOS_CAR,
+            crate::roles::spawn_flags::NONE,
+            &players,
+            &mut world,
+            &mut server,
+            0.2,
+            &mut rng,
+            "test",
+            "direct",
+        ));
+        let changed_role = session.role(target).unwrap();
+        assert_eq!(changed_role.role, role::DRIVABLE_CHAOS_CAR);
+        assert!(changed_role.is_alive());
+        assert!(!crate::roles::is_spectatable(changed_role.role));
+        assert!(session.spectating.observers_of(watching).is_empty());
         assert_eq!(session.spectating.target_of(first), Some(0));
         assert_eq!(session.spectating.target_of(second), Some(0));
         assert_eq!(session.spectating.target_of(control), Some(unrelated));
