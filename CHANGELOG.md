@@ -1,5 +1,10 @@
 # Changelog
 
+## Game prefabs in the map editor · unpublished, 2026-12-25
+
+- `mp create Prefab` places 26 pieces of the game: decorations, checkpoints, an airlock, a phone, hazards and more. It is one object for ProjectMER's `MirrorPrefab` and `GamePrefab`, whose maps and schematics load too.
+- `colliders.json` has the airlock, the blast door and the phone: extract it again to place those three.
+
 ## Fixes from the integration branch · unpublished, 2026-12-25
 
 - An emergency release button waits until its door has stopped moving or being pried, and does nothing for a destroyed door.

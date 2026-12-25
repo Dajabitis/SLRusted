@@ -68,7 +68,7 @@ Requires `FacilityManagement`.
 
 Objects: `Primitive`, `Light`, `Door`, `ItemSpawnpoint`, `PlayerSpawnpoint`, `Capybara`, `Text`,
 `ShootingTarget`, `Teleport`, `Interactable`, `Waypoint`, `Scp079Camera`, `Generator`, `TeslaGate`, `Locker`,
-`Workstation`, `PlayerBlocker`. An object is aimed at by its collider or
+`Workstation`, `PlayerBlocker`, `Prefab`. An object is aimed at by its collider or
 its indicator; new objects always have one.
 
 A primitive's `primitive_type` is one of `Sphere`, `Capsule`, `Cylinder`, `Cube`, `Plane`, `Quad`,
@@ -122,6 +122,27 @@ game puts in it and asks for the same permissions until a map says otherwise:
 Changing the type brings back the defaults. Moving a locker or changing it closes it and rolls its
 contents again. `is_interactable: false` makes a workstation a decoration. Lockers need
 `mapgen.json`, `locker_anim.json` and `colliders.json`.
+
+A `Prefab` is one of the game's own pieces, chosen with `prefab_type`:
+
+| `prefab_type` | What it does here |
+|---|---|
+| `SimpleBoxes`, `PipesShort`, `PipesLong`, `BoxesLadder`, `TankSupportedShelf`, `AngledFences`, `HugeOrangePipes` | Solid decorations |
+| `BrokenElectricalBox` | A decoration without collision |
+| `CheckpointGate`, `CheckpointSingle` | Checkpoints that ask for the game's permissions |
+| `Airlock` | Two doors, one of them always open |
+| `BlastDoor` | Open until the warhead shuts it |
+| `Door914` | Solid, closed, without buttons |
+| `LandlinePhone` | Calls the facility's phones and the other placed ones |
+| `BarbedWire` | An invisible box, the size of the object, that slows and hurts |
+| `MetalGate` | An invisible box that rings for soldiers, SCP-173 and anyone with ammunition; not yet for metal items |
+| `Sinkhole`, `Tantrum`, `TantrumBrownCandy`, `AmnesticCloud` | Their effect on humans, until the map is unloaded; scale does not change their size |
+| `EmergencyGenerator`, `PersonnelLockerEngineer`, `...FacilityGuard`, `...OfficeWorker`, `...Scientist`, `...Vacant` | Solid only: they cannot be used, like the facility's own on this server |
+
+ProjectMER has two objects for these, `MirrorPrefab` and `GamePrefab`. Their sections `mirror_prefabs` and
+`game_prefabs` are read, and saving such a map writes one section `prefabs`, which ProjectMER does not
+know. `Airlock`, `BlastDoor` and `LandlinePhone` need a `colliders.json` extracted with the current
+`tools/asset-extract`.
 
 ## Buttons, triggers and animations
 
@@ -179,7 +200,7 @@ Using the gun and its keys requires `FacilityManagement`, whoever picked it up.
 
 ## Differences from ProjectMER
 
-- **Not supported yet**: camera transfers, mirror and game prefabs, culling,
+- **Not supported yet**: camera transfers, culling,
   clutter, audio, light flicker, damageable blocks and triggers that react to other triggers. `mp load` lists what it left out, and `mp save` keeps those
   sections of the file.
 - Doors in schematics use every door type and the keycard variants, like doors in maps. ProjectMER

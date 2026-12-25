@@ -72,7 +72,7 @@ impl Session {
 
     /// The hitbox role whose model a player currently presents (a disguised SCP-953
     /// presents its disguise's model).
-    fn scp953_presented_role(&self, conn: ConnectionId, now: f64) -> i8 {
+    pub(super) fn scp953_presented_role(&self, conn: ConnectionId, now: f64) -> i8 {
         let state = self.roles.get(&conn).copied().unwrap_or_default();
         if state.role == role::SCP_953
             && let (Some(p), Some(s)) = (&self.scp953_params, self.scp953.get(&conn))

@@ -286,6 +286,9 @@ Two unit tests for the questions compile but were not run.
 
 ## Built-in map editor · 22 December 2026
 
+25 December 2026: `Prefab` places 26 pieces of the game. The code and its tests compile; the test suites
+were not run, and no client has seen it yet.
+
 ProjectMER's formats, editing commands, Tool Gun and HUD are ported ([guide](docs/MAP-EDITOR.md)). Checked with unit
 tests, real toy prefabs with collision, and a local release server with a protocol bot: a demo map
 and a 20,000-block schematic reached the client. Placing the 20,000 blocks took under 4 s with

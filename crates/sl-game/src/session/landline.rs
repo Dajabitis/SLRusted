@@ -210,6 +210,34 @@ impl Session {
         }
     }
 
+    /// A phone the map editor moved, which spawned it again: its call goes on.
+    pub(crate) fn move_phone(
+        &mut self,
+        old_id: u32,
+        net_id: u32,
+        template: &ObjectTemplate,
+        position: Vec3,
+        rotation: [f32; 4],
+    ) {
+        let Some(index) = self.phone_index(old_id) else {
+            return;
+        };
+        let phone = &mut self.phones[index];
+        phone.net_id = net_id;
+        phone.template = template.clone();
+        phone.position = position;
+        phone.rotation = rotation;
+        for user in self.phone_users.values_mut() {
+            if user.phone == old_id {
+                user.phone = net_id;
+            }
+        }
+    }
+
+    pub(crate) fn remove_phone(&mut self, net_id: u32) {
+        self.phones.retain(|phone| phone.net_id != net_id);
+    }
+
     pub fn phone_handles(&self, net_id: u32) -> bool {
         self.phone_index(net_id).is_some()
     }

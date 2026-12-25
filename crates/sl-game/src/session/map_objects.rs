@@ -1,7 +1,8 @@
-//! Doors, tesla gates, generators, lockers and workstations of the map editor: spawned like the facility's own, but at
-//! any place and size.
+//! Doors, tesla gates, generators, lockers, workstations and prefabs of the map editor: spawned
+//! like the facility's own, but at any place and size.
 
 mod lockers;
+mod prefabs;
 
 use std::collections::BTreeMap;
 
@@ -57,7 +58,15 @@ enum Kind {
     Tesla,
     Generator,
     Locker,
-    Workstation { interactable: bool },
+    Workstation {
+        interactable: bool,
+    },
+    /// A decoration between rooms.
+    Clutter,
+    /// Solid, and nothing more.
+    Structure,
+    Phone,
+    Hazard(prefabs::Hazard),
 }
 
 #[derive(Debug)]
@@ -76,6 +85,7 @@ pub(super) struct MapObjects {
     /// By net id, the order of `NetIdWaypoint`s.
     placed: BTreeMap<u32, MapObject>,
     lockers: lockers::Lockers,
+    hazards: BTreeMap<u32, prefabs::PlacedHazard>,
     /// Old and new net ids of objects that were moved, for the editor.
     moved: Vec<(u32, u32)>,
 }
@@ -86,6 +96,7 @@ impl MapObjects {
             name == TESLA
                 || name == GENERATOR
                 || lockers::Lockers::is_prefab(name)
+                || prefabs::is_prefab(name)
                 || PREFABS
                     .iter()
                     .any(|(plain, keycard)| *plain == name || *keycard == Some(name))
@@ -123,9 +134,11 @@ fn collider_key(kind: Kind, template: &ObjectTemplate) -> String {
     match kind {
         Kind::Door => format!("door:{}", template.asset_id),
         Kind::Tesla => format!("tesla:{}", template.asset_id),
-        Kind::Generator | Kind::Locker | Kind::Workstation { .. } => {
+        Kind::Generator | Kind::Locker | Kind::Workstation { .. } | Kind::Structure => {
             format!("structure:{}", template.object)
         }
+        Kind::Clutter => format!("connector:{}", template.object),
+        Kind::Phone | Kind::Hazard(_) => format!("prefab:{}", template.asset_id),
     }
 }
 
@@ -164,7 +177,11 @@ impl Session {
             .prefabs
             .iter()
             .filter(|t| t.object == name)
-            .find(|t| colliders.is_some_and(|c| c.prefabs.contains_key(&collider_key(kind, t))))
+            .find(|t| {
+                // Hazards have no colliders, and one prefab each.
+                matches!(kind, Kind::Hazard(_))
+                    || colliders.is_some_and(|c| c.prefabs.contains_key(&collider_key(kind, t)))
+            })
             .cloned()
             .ok_or_else(|| {
                 format!(
@@ -420,7 +437,12 @@ impl Session {
                 }
             }
             // Its contents need more than a pose: see `settle_map_locker`.
-            Kind::Locker => {}
+            Kind::Locker | Kind::Clutter | Kind::Structure => {}
+            Kind::Phone => self.settle_map_phone(net_id, old_id, &scaled(), pose),
+            Kind::Hazard(hazard) => {
+                let placed = prefabs::PlacedHazard::new(hazard, *pose);
+                self.map_objects.hazards.insert(net_id, placed);
+            }
             Kind::Workstation { interactable } => {
                 if interactable
                     && !self
@@ -474,6 +496,7 @@ impl Session {
         doors: &mut Doors,
     ) {
         doors.add(net_id, template, pose.position, pose.rotation);
+        self.warhead_panels.add_blast_door(net_id, template);
         let Some(room) = room else { return };
         doors.set_room(net_id, room);
         let name = self.rooms.room_name(room);
@@ -527,7 +550,11 @@ impl Session {
         }
         for (id, pose) in due {
             self.reset_map_object(id, world, server, now);
+            let kind = self.map_objects.placed.get(&id).map(|o| o.kind);
             if let Some(object) = world.get_mut(id) {
+                if let Some(Kind::Hazard(hazard)) = kind {
+                    self.sync_map_hazard(hazard, pose.position, object);
+                }
                 object.position = pose.position;
                 object.rotation = pose.rotation;
                 object.scale = pose.scale;
@@ -542,12 +569,17 @@ impl Session {
                     Kind::Workstation { .. } => self.workstations.remove(id),
                     Kind::Locker => self.lockers.remove(id),
                     // It goes on under its new id.
-                    Kind::Generator => {}
+                    Kind::Generator | Kind::Phone => {}
+                    Kind::Hazard(_) => {
+                        self.map_objects.hazards.remove(&id);
+                    }
+                    Kind::Clutter | Kind::Structure => {}
                 }
                 self.map_objects.placed.insert(new_id, object);
             }
             self.remove_map_body(id);
             self.settle_map_object(new_id, Some(id), &pose, doors, now);
+            doors.add_airlock(world, new_id);
             self.moved_map_locker(id, new_id, &pose, now);
             self.map_objects.moved.push((id, new_id));
         }
@@ -561,6 +593,7 @@ impl Session {
 
     fn forget_map_door(&mut self, id: u32, doors: &mut Doors) {
         doors.remove(id);
+        self.warhead_panels.remove_blast_door(id);
         self.door_states.remove(&id);
         self.pry_gates.retain(|(gate, _), _| *gate != id);
     }
@@ -594,6 +627,11 @@ impl Session {
                 Kind::Tesla => self.teslas.remove(id),
                 Kind::Locker => self.remove_map_locker(id, world, server, now),
                 Kind::Workstation { .. } => self.workstations.remove(id),
+                Kind::Phone => self.remove_phone(id),
+                Kind::Hazard(_) => {
+                    self.map_objects.hazards.remove(&id);
+                }
+                Kind::Clutter | Kind::Structure => {}
                 Kind::Generator => {
                     self.generators.remove(id);
                     let (engaged, _) = self.generators.engaged_count();

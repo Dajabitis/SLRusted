@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use super::LoadedMap;
+use super::gameplay::touches;
 use super::scene::{DoorChange, Scene};
 use crate::Content;
 use crate::files::map::Body;
@@ -23,6 +24,14 @@ pub struct Pose {
     pub position: Vec3,
     pub rotation: [f32; 4],
     pub scale: Vec3,
+}
+
+impl Pose {
+    /// Whether a player whose body's middle is at `player` touches a box of this size.
+    pub fn touches(&self, player: Vec3) -> bool {
+        let at = Transform::new(self.position, self.rotation, self.scale);
+        touches(&at, self.scale, player)
+    }
 }
 
 /// What became of a [`Work`] placement.

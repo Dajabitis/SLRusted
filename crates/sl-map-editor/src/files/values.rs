@@ -60,6 +60,37 @@ pub const LOCKER_TYPES: &[(&str, i32)] = &[
     ("PedestalScp1509", 16),
 ];
 
+/// ProjectMER's `MirrorPrefabType`, then its `GamePrefabType` from [`FIRST_GAME_PREFAB`].
+pub const PREFAB_TYPES: &[(&str, i32)] = &[
+    ("BrokenElectricalBox", 0),
+    ("SimpleBoxes", 1),
+    ("PipesShort", 2),
+    ("BoxesLadder", 3),
+    ("TankSupportedShelf", 4),
+    ("AngledFences", 5),
+    ("HugeOrangePipes", 6),
+    ("PipesLong", 7),
+    ("EmergencyGenerator", 8),
+    ("BarbedWire", 9),
+    ("MetalGate", 10),
+    ("Sinkhole", 11),
+    ("Tantrum", 12),
+    ("TantrumBrownCandy", 13),
+    ("AmnesticCloud", 14),
+    ("CheckpointGate", 15),
+    ("CheckpointSingle", 16),
+    ("Airlock", 17),
+    ("LandlinePhone", 18),
+    ("BlastDoor", 19),
+    ("Door914", 20),
+    ("PersonnelLockerEngineer", 21),
+    ("PersonnelLockerFacilityGuard", 22),
+    ("PersonnelLockerOfficeWorker", 23),
+    ("PersonnelLockerScientist", 24),
+    ("PersonnelLockerVacant", 25),
+];
+pub const FIRST_GAME_PREFAB: i32 = 8;
+
 /// ProjectMER's `DoorType`, each value once.
 pub const DOOR_TYPES: &[(&str, i32)] = &[
     ("Lcz", 0),

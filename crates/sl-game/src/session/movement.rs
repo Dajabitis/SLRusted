@@ -836,6 +836,16 @@ impl Session {
         );
     }
 
+    /// Who `BarbedWireHazard.OnTriggerStay` leaves alone.
+    pub(super) fn resists_wire(&self, conn: ConnectionId) -> bool {
+        let charging = self
+            .roles
+            .get(&conn)
+            .is_some_and(|role| role.role == crate::roles::role::SCP_096)
+            && self.scp096.get(&conn).is_some_and(|scp| scp.is_charging());
+        charging || self.jailbird_movement_override(conn)
+    }
+
     /// `BarbedWireHazard.OnTriggerStay`: renew, even for a stationary player, from the
     /// authoritative capsule. Called before expiry/ticks, just like the physics stays which
     /// precede effect Update on Dedicated; after leaving the 50 ms refresh naturally expires.
@@ -873,9 +883,7 @@ impl Session {
             if !touches_wire {
                 continue;
             }
-            let scp096_charging = role.role == crate::roles::role::SCP_096
-                && self.scp096.get(&conn).is_some_and(|scp| scp.is_charging());
-            if scp096_charging || self.jailbird_movement_override(conn) {
+            if self.resists_wire(conn) {
                 continue;
             }
             self.effects.enable(

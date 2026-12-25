@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::files::animator;
+use crate::files::map::join_prefabs;
 use crate::files::obj;
 use crate::files::schematic::Schematic;
 use crate::files::yaml::Yaml;
@@ -126,8 +127,11 @@ impl Library {
                 format!("Failed to load map data: {name}.yml: {e}")
             }
         })?;
-        Yaml::parse(&text)
-            .map_err(|e| format!("Failed to load map data: File {name}.yml has YAML errors!\n{e}"))
+        let mut data = Yaml::parse(&text).map_err(|e| {
+            format!("Failed to load map data: File {name}.yml has YAML errors!\n{e}")
+        })?;
+        join_prefabs(&mut data);
+        Ok(data)
     }
 
     pub fn read_schematic(&mut self, name: &str) -> Result<Arc<Schematic>, String> {

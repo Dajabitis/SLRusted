@@ -10,7 +10,7 @@ use sl_game::doors::{Doors, Interaction, Interactor};
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::RoleSpawnpoints;
 use sl_game::waypoints::Waypoints;
-use sl_map_editor::MapEditor;
+use sl_map_editor::{MapEditor, PREFAB_TYPES};
 use sl_net::world::{NetObject, World};
 use sl_net::{MirrorServer, ServerConfig};
 use sl_physics::data::ColliderFile;
@@ -360,4 +360,34 @@ fn a_dragged_generator_leaves_nothing_behind() {
     game.session.map_editor().delete(Some(ME), &id).unwrap();
     game.run(0.3);
     assert_eq!(game.world.objects().count(), count - 1);
+}
+
+#[test]
+fn every_prefab_can_be_placed_moved_and_removed() {
+    let Some(mut game) = game() else { return };
+    let surface = game.session.editor_point([0.0; 3]);
+    let editor = game.session.map_editor();
+    let (id, _) = editor.create(Some(ME), "Prefab", &surface).unwrap();
+    for (kind, _) in PREFAB_TYPES {
+        let editor = game.session.map_editor();
+        editor.modify(ME, &["prefabtype", kind]).unwrap();
+        // `run` fails on anything the editor could not spawn.
+        game.run(0.2);
+        let doors: Vec<_> = game.doors.object_ids().collect();
+        let open = |game: &Game| {
+            let mut states = game.doors.target_states(&game.world, game.net_id());
+            states.sort_unstable();
+            states
+        };
+        match *kind {
+            "Airlock" => assert_eq!(open(&game), [false, true]),
+            "CheckpointGate" => assert_eq!(open(&game), [false; 3]),
+            "CheckpointSingle" => assert_eq!(open(&game), [false; 2]),
+            "Door914" | "BlastDoor" => assert!(!doors.is_empty()),
+            _ => assert!(doors.is_empty(), "{kind}: {doors:?}"),
+        }
+    }
+    game.session.map_editor().delete(Some(ME), &id).unwrap();
+    game.run(0.2);
+    assert_eq!(game.doors.object_ids().count(), 0);
 }

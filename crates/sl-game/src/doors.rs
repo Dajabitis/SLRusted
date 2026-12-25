@@ -1301,6 +1301,8 @@ impl Doors {
     /// Forgets a door added on its own, without links to others.
     pub fn remove(&mut self, net_id: u32) {
         self.doors.retain(|(id, _), _| *id != net_id);
+        self.airlocks.retain(|a| a.controller.0 != net_id);
+        self.blast.remove(&net_id);
         self.checkpoints.retain(|(id, _), _| *id != net_id);
         self.active_doors.retain(|(id, _)| *id != net_id);
         self.remaining_health.retain(|(id, _), _| *id != net_id);
@@ -1754,6 +1756,38 @@ impl Doors {
                 }
             }
         }
+    }
+
+    /// An airlock added on its own, with both doors on its own object.
+    pub(crate) fn add_airlock(&mut self, world: &mut World, net_id: u32) {
+        let Some(t) = self.templates.get(&net_id) else {
+            return;
+        };
+        let found = t.behaviours.iter().enumerate().find_map(|(i, b)| {
+            let a = b.airlock.as_ref()?;
+            let leaf = |name: &String| {
+                let path = format!("{}/{name}", t.object);
+                let mut leaves = t.behaviours.iter();
+                leaves.position(|b| b.door.is_some() && b.path == path)
+            };
+            let [first, second] = a.doors.each_ref().map(leaf);
+            Some(Airlock {
+                controller: (net_id, i),
+                doors: [vec![(net_id, first?)], vec![(net_id, second?)]],
+                duration: a.lockdown_duration?.abs(),
+                cooldown: a.lockdown_cooldown?.abs(),
+                timer: 0.0,
+                target_a: false,
+                doors_locked: false,
+                warhead_in_progress: false,
+                disabled: false,
+            })
+        });
+        let Some(airlock) = found else { return };
+        let [first, second] = [airlock.doors[0][0], airlock.doors[1][0]];
+        self.airlocks.push(airlock);
+        self.set_target_state(world, first, true);
+        self.set_target_state(world, second, false);
     }
 
     /// The world point the server verifies an interact collider against, when the collider is

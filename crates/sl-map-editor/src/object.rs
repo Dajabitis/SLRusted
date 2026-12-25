@@ -46,6 +46,8 @@ pub enum Content {
     Workstation {
         interactable: bool,
     },
+    /// One of [`PREFAB_TYPES`](crate::PREFAB_TYPES).
+    Prefab(i32),
 }
 
 /// `LockerLoot`: what the chambers of a locker draw from.

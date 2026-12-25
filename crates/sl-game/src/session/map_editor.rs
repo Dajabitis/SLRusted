@@ -260,6 +260,9 @@ impl Session {
                 Content::Locker(locker) => self
                     .spawn_map_locker(locker, &pose, doors, world, server, now)
                     .map_or_else(Spawned::Failed, Spawned::Toy),
+                Content::Prefab(kind) => self
+                    .spawn_map_prefab(*kind, &pose, doors, world, server, now)
+                    .map_or_else(Spawned::Failed, Spawned::Toy),
                 Content::Workstation { interactable } => self
                     .spawn_map_workstation(*interactable, &pose, doors, world, server, now)
                     .map_or_else(Spawned::Failed, Spawned::Toy),

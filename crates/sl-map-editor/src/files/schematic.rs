@@ -134,6 +134,7 @@ pub(crate) mod block {
     pub const SHOOTING_TARGET: i32 = 32;
     pub const CAPYBARA: i32 = 34;
     pub const PLAYER_BLOCKER: i32 = 35;
+    pub const MIRROR_PREFAB: i32 = 37;
     pub const TRIGGER: i32 = 39;
     pub const GENERATOR: i32 = 42;
     pub const TESLA_GATE: i32 = 44;
@@ -145,7 +146,6 @@ pub(crate) mod block {
             7 => "Locker",
             33 => "PlayerSpawnPoint",
             36 => "CullingParent",
-            37 => "MirrorPrefab",
             38 => "Clutter",
             40 => "AudioPlayer",
             41 => "CullingZone",
@@ -374,6 +374,10 @@ impl Block {
                 let spec = locker::from_schematic(kind, |key| p.0?.get(key).cloned()).ok()?;
                 return Some(Some(Content::Locker(spec)));
             }
+            block::MIRROR_PREFAB => {
+                let kind = p.choice("MirrorType", values::PREFAB_TYPES)?;
+                return (kind < values::FIRST_GAME_PREFAB).then_some(Some(Content::Prefab(kind)));
+            }
             block::TESLA_GATE => return Some(Some(Content::Tesla(TeslaSpec::default()))),
             block::GENERATOR => {
                 // `GeneratorBase.GeneratorFlags`.
@@ -452,7 +456,7 @@ mod tests {
              "Properties":{"PrimitiveType":3,"Color":"510:0:0:1","PrimitiveFlags":2,"Static":true}},
             {"Name":"old","ObjectId":3,"ParentId":100,"Scale":{"x":-1,"y":1,"z":1},"BlockType":1,
              "Properties":{"PrimitiveType":"Quad","Color":"00FF00FF"}},
-            {"Name":"locker","ObjectId":4,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":37,
+            {"Name":"locker","ObjectId":4,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":36,
              "Properties":{}},
             {"Name":"door","ObjectId":7,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":30,
              "Properties":{"DoorType":4,"IsLocked":true,"RequiredPermissions":2}},
@@ -471,6 +475,8 @@ mod tests {
              "Properties":{"LockerType":2,
               "Chambers":["{\"AcceptableItems\":[20],\"IsOpen\":true,\"RequiredPermissions\":256}"],
               "Loot":["{\"TargetItem\":20,\"RemainingUses\":1,\"MaxPerChamber\":1,\"ProbabilityPoints\":0,\"MinPerChamber\":1}"]}},
+            {"Name":"pipes","ObjectId":13,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":37,
+             "Properties":{"MirrorType":7}},
             {"Name":"loop","ObjectId":100,"ParentId":6,"BlockType":0}
         ]
     }"##;
@@ -481,8 +487,8 @@ mod tests {
         let root = Transform::new([10.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
         let (mut out, mut skipped) = (Vec::new(), BTreeMap::new());
         schematic.place(root, |v| out.extend(v.placement), &mut skipped);
-        assert_eq!(skipped, BTreeMap::from([("MirrorPrefab", 1)]));
-        assert_eq!(out.len(), 10);
+        assert_eq!(skipped, BTreeMap::from([("CullingParent", 1)]));
+        assert_eq!(out.len(), 11);
         for content in [
             Content::Generator(GeneratorSpec {
                 activation_time: 20.0,
@@ -492,6 +498,7 @@ mod tests {
                 ..GeneratorSpec::default()
             }),
             Content::Tesla(TeslaSpec::default()),
+            Content::Prefab(7),
             Content::Workstation { interactable: true },
             Content::Locker(LockerSpec {
                 kind: 2,

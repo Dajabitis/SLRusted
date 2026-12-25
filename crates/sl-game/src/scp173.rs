@@ -73,7 +73,7 @@ const MINIMAL_TIME: f32 = 1.0;
 /// `Scp173TantrumAbility`.
 const TANTRUM_COOLDOWN: f64 = 30.0;
 const TANTRUM_RAY_DISTANCE: f32 = 3.0;
-const TANTRUM_HEIGHT: f32 = 1.25;
+pub(crate) const TANTRUM_HEIGHT: f32 = 1.25;
 const STAINED_KILL_REWARD: f32 = 400.0;
 const STAINED_KILL_REWARD_REDUCED: f32 = 100.0;
 

@@ -123,6 +123,16 @@ pub enum PanelAction {
 }
 
 impl Panels {
+    pub fn add_blast_door(&mut self, id: u32, template: &ObjectTemplate) {
+        if template.behaviour_index("BlastDoor").is_some() {
+            self.blast_doors.push((id, template.clone()));
+        }
+    }
+
+    pub fn remove_blast_door(&mut self, id: u32) {
+        self.blast_doors.retain(|(door, _)| *door != id);
+    }
+
     /// The network identity's own interactable colliders, including the exterior reader.
     pub fn add(
         &mut self,
@@ -132,9 +142,7 @@ impl Panels {
         rotation: [f32; 4],
         now: f64,
     ) -> bool {
-        if template.behaviour_index("BlastDoor").is_some() {
-            self.blast_doors.push((id, template.clone()));
-        }
+        self.add_blast_door(id, template);
         let Some((script, component)) = [INTERNAL_PANEL, ACTIVATION_PANEL]
             .into_iter()
             .find_map(|s| template.behaviour_index(s).map(|i| (s, i)))

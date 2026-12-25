@@ -8,7 +8,7 @@ use crate::object::placed::PlacedKind;
 use crate::object::{Content, DoorSpec, GeneratorSpec, LockerSpec, TEXT_SIZE, TeslaSpec, target};
 
 /// The sections this server spawns, in ProjectMER's spawn order.
-pub const SECTIONS: [&str; 18] = [
+pub const SECTIONS: [&str; 19] = [
     "primitives",
     "lights",
     "doors",
@@ -25,12 +25,28 @@ pub const SECTIONS: [&str; 18] = [
     "player_blockers",
     "generators",
     "tesla_gates",
+    PREFABS,
     "schematics",
     "teleports",
 ];
 
+/// One section for what ProjectMER splits into [`SPLIT_PREFABS`].
+const PREFABS: &str = "prefabs";
+
+/// ProjectMER's sections, their type property with its default, and where their numbers start in
+/// [`values::PREFAB_TYPES`].
+const SPLIT_PREFABS: [(&str, &str, &str, i32); 2] = [
+    ("mirror_prefabs", "mirror_type", "BrokenElectricalBox", 0),
+    (
+        "game_prefabs",
+        "prefab_type",
+        "BarbedWire",
+        values::FIRST_GAME_PREFAB,
+    ),
+];
+
 /// The section and default properties of an object type `mp create` accepts.
-pub const CREATABLE: [(&str, &str); 17] = [
+pub const CREATABLE: [(&str, &str); 18] = [
     ("Primitive", "primitives"),
     ("Light", "lights"),
     ("Door", "doors"),
@@ -48,6 +64,7 @@ pub const CREATABLE: [(&str, &str); 17] = [
     ("PlayerBlocker", "player_blockers"),
     ("Generator", "generators"),
     ("TeslaGate", "tesla_gates"),
+    ("Prefab", PREFABS),
 ];
 
 /// Where an object goes in every room it matches.
@@ -87,6 +104,36 @@ pub enum Body {
 
 /// More pickups than this from one spawnpoint is a typo, not a map.
 const MAX_ITEMS: u32 = 200;
+
+/// Moves the objects of ProjectMER's two prefab sections into ours.
+pub fn join_prefabs(data: &mut Yaml) {
+    for (section, key, default, first) in SPLIT_PREFABS {
+        let old = data.get(section).map(Yaml::entries).unwrap_or_default();
+        if old.is_empty() {
+            continue;
+        }
+        let mut moved = old.to_vec();
+        data.remove(section);
+        for (_, entry) in &mut moved {
+            let kind = entry.get(key).and_then(Yaml::text).unwrap_or(default);
+            let kind = match kind.trim().parse::<i32>() {
+                Ok(number) => number.saturating_add(first).to_string(),
+                Err(_) => kind.to_owned(),
+            };
+            entry.remove(key);
+            entry.set("prefab_type", Yaml::plain(kind));
+        }
+        let ours = data.section_mut(PREFABS);
+        for (id, entry) in moved {
+            let taken = |id: &str| ours.iter().any(|(key, _)| key == id);
+            let free = (2..).map(|copy| format!("{id}_{copy}"));
+            let id = std::iter::once(id.clone())
+                .chain(free)
+                .find(|id| !taken(id));
+            ours.extend(id.map(|id| (id, entry)));
+        }
+    }
+}
 
 /// Reads one object of a section in [`SECTIONS`]. Missing properties take ProjectMER's
 /// defaults; unreadable ones are errors.
@@ -185,6 +232,10 @@ pub fn object(section: &str, entry: &Yaml) -> Result<(Anchor, Body), String> {
                 chambers: locker::chamber_list(entry)?,
             };
             return Ok((anchor, Body::Object(Content::Locker(locker))));
+        }
+        PREFABS => {
+            let kind = read!("prefab_type", choice(values::PREFAB_TYPES), 1);
+            return Ok((anchor, Body::Object(Content::Prefab(kind))));
         }
         "tesla_gates" => {
             let default = TeslaSpec::default();
@@ -332,6 +383,10 @@ pub fn separate(content: &Content) -> Option<(&'static str, Vec<(&'static str, Y
             Some(("lockers", fields))
         }
         Content::Tesla(_) => Some(("tesla_gates", Vec::new())),
+        Content::Prefab(kind) => Some((
+            PREFABS,
+            vec![("prefab_type", name(values::PREFAB_TYPES, *kind))],
+        )),
         Content::Toy(PlacedKind::Camera { variant, label }) => {
             let fields = vec![
                 ("camera_type", name(values::CAMERA_TYPES, *variant)),
@@ -350,6 +405,31 @@ pub fn separate(content: &Content) -> Option<(&'static str, Vec<(&'static str, Y
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projectmer_prefab_sections_become_one() {
+        let mut data = Yaml::parse(
+            "mirror_prefabs:\n  a:\n    mirror_type: PipesLong\n  b:\n    index: 1\n\
+             game_prefabs:\n  a:\n    prefab_type: 3\n  c:\n    prefab_type: Airlock\n  d:\n    index: 0\n",
+        )
+        .unwrap();
+        join_prefabs(&mut data);
+        assert!(data.get("mirror_prefabs").is_none() && data.get("game_prefabs").is_none());
+        let kinds: Vec<_> = data
+            .get("prefabs")
+            .unwrap()
+            .entries()
+            .iter()
+            .map(|(id, entry)| match object("prefabs", entry).unwrap().1 {
+                Body::Object(Content::Prefab(kind)) => (id.as_str(), kind),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [("a", 7), ("b", 0), ("a_2", 11), ("c", 17), ("d", 9)]
+        );
+    }
 
     #[test]
     fn objects_read_their_properties_and_defaults() {

@@ -22,6 +22,9 @@
 9. `mp create Scp079Camera`: as SCP-079, find it on the map, switch to it, then have it deleted.
    `mp create Generator`: unlock, open and engage it. `mp create TeslaGate`: it idles, shocks and kills;
    repeat after moving it. All three are solid without rubber-banding.
+   `mp create Prefab`, then `mp modify prefabtype` through the types: each is visible where it stands and
+   solid without rubber-banding. Open the checkpoints and the airlock, call from the phone, and walk into
+   the wire, the metal gate, the sinkhole, both tantrums and the cloud. Repeat after dragging one.
 10. `mp create Locker`, then `mp modify lockertype` through the types: each opens, its items lie in
    place and can be taken, and its door does not push or trap players. Repeat after
    `mp modify loot add Medkit` and `mp modify chambers all permissions None`, and after dragging it.

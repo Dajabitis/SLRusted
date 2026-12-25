@@ -120,7 +120,8 @@ fn settle(editor: &mut MapEditor, next: &mut u32) -> (Vec<Placement>, Vec<u32>) 
                     | Content::Tesla(_)
                     | Content::Generator(_)
                     | Content::Locker(_)
-                    | Content::Workstation { .. } => Spawned::Toy(*next),
+                    | Content::Workstation { .. }
+                    | Content::Prefab(_) => Spawned::Toy(*next),
                     Content::Pickup { .. } => Spawned::Pickup(*next),
                 }
             })
@@ -145,13 +146,13 @@ fn a_map_spawns_in_every_matching_room_and_unloads() {
          primitives:\n  p:\n    room: Entrance_Endroom_EzChef\n    index: 0\n\
          \x20 surface:\n    position: (1, 2, 3)\n    room: Surface_Undefined_Outside\n\
          \x20 gone:\n    room: Entrance_Curve_Unnamed\n\
-         mirror_prefabs:\n  d:\n    room: Surface_Undefined_Outside\n",
+         culling_zones:\n  d:\n    room: Surface_Undefined_Outside\n",
     );
     let mut editor = open(&folder);
     assert_eq!(editor.library.schematic_names(), ["Box"]);
     let reply = editor.load("test").unwrap();
     assert!(reply.contains("4 objects"), "{reply}");
-    assert!(reply.contains("mirror_prefabs x1"), "{reply}");
+    assert!(reply.contains("culling_zones x1"), "{reply}");
     assert!(reply.contains("1 objects have no matching room"), "{reply}");
 
     let mut next = 0;
@@ -180,7 +181,7 @@ fn created_objects_save_merge_and_keep_unknown_sections() {
     folder.write("Schematics/Box/Box.json", CUBE);
     folder.write(
         "Maps/base.yml",
-        "mirror_prefabs:\n  d:\n    items_allowed: true\n",
+        "culling_zones:\n  d:\n    items_allowed: true\n",
     );
     let mut editor = open(&folder);
     let mut next = 0;
@@ -212,7 +213,7 @@ fn created_objects_save_merge_and_keep_unknown_sections() {
         Some("(0.000, 0.000, 3.000)")
     );
     assert_eq!(entry.get("index").unwrap().text(), Some("0"));
-    let kept = saved.get("mirror_prefabs").unwrap().get("d").unwrap();
+    let kept = saved.get("culling_zones").unwrap().get("d").unwrap();
     assert_eq!(kept.get("items_allowed").unwrap().text(), Some("true"));
 
     let (placed, removed) = settle(&mut editor, &mut next);

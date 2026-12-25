@@ -133,7 +133,7 @@ fn distance_squared(a: [Vec3; 2], b: [Vec3; 2]) -> f32 {
 }
 
 /// Whether a player standing at `position` (the middle of the body) touches the object's box.
-fn touches(at: &Transform, scale: Vec3, position: Vec3) -> bool {
+pub(super) fn touches(at: &Transform, scale: Vec3, position: Vec3) -> bool {
     let inverse = conjugate(at.rotation);
     let local = |height: f32| {
         let point = [position[0], position[1] + height, position[2]];

@@ -7601,6 +7601,7 @@ impl Session {
         }
         if simulation_dt > 0.0 {
             self.refresh_barbed_wire(players, world);
+            self.update_map_hazards(players, world, server, now);
         }
         // `StatusEffectBase.Update` first decrements `TimeLeft` and disables the effect when it
         // reaches zero, then calls `OnEffectUpdate`. An expired marshmallow therefore does not

@@ -103,6 +103,11 @@ const TESLA: &[Field] = &[
     field("windup_time", Kind::Float, "-1"),
     field("cooldown_time", Kind::Float, "-1"),
 ];
+const PREFAB: &[Field] = &[field(
+    "prefab_type",
+    Kind::Enum(values::PREFAB_TYPES),
+    "SimpleBoxes",
+)];
 const WORKSTATION: &[Field] = &[field("is_interactable", Kind::Bool, "true")];
 const LOCKER: &[Field] = &[
     field(
@@ -160,6 +165,7 @@ pub fn of(section: &str) -> &'static [Field] {
         "scp079_cameras" => CAMERA,
         "generators" => GENERATOR,
         "tesla_gates" => TESLA,
+        "prefabs" => PREFAB,
         "workstations" => WORKSTATION,
         "lockers" => LOCKER,
         "item_spawnpoints" => ITEMS,

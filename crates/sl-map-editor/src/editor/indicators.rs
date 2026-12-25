@@ -1,6 +1,7 @@
 //! `IIndicatorDefinition`: visible stand-ins for objects that cannot be seen.
 
 use crate::files::map::Body;
+use crate::files::values::PREFAB_TYPES;
 use crate::math::transform::Transform;
 use crate::math::{Vec3, add, euler, rotate};
 use crate::object::placed::PlacedKind;
@@ -87,6 +88,29 @@ pub fn of(body: &Body, frames: &[Transform], scale: Vec3, catalog: &Catalog) -> 
                 mark(CUBE, color, VISIBLE, at.position, at.rotation, scale);
                 let (position, rotation) = arrow(at, 0.6);
                 mark(CUBE, color, VISIBLE, position, rotation, [0.1, 0.1, 1.0]);
+            }
+            Body::Object(Content::Prefab(kind)) => {
+                let color = [1.0, 0.0, 0.0, 0.5];
+                match PREFAB_TYPES
+                    .iter()
+                    .find(|(_, k)| k == kind)
+                    .map(|(n, _)| *n)
+                {
+                    // Nothing but the box they work in.
+                    Some("BarbedWire" | "MetalGate") => {
+                        mark(CUBE, color, VISIBLE, at.position, at.rotation, scale);
+                    }
+                    // Without a collider the Tool Gun could not aim at them.
+                    Some(
+                        "BrokenElectricalBox"
+                        | "Sinkhole"
+                        | "Tantrum"
+                        | "TantrumBrownCandy"
+                        | "AmnesticCloud"
+                        | "LandlinePhone",
+                    ) => mark(CUBE, color, VISIBLE, at.position, at.rotation, SMALL),
+                    _ => {}
+                }
             }
             Body::Object(_) | Body::Schematic(_) => {}
         }

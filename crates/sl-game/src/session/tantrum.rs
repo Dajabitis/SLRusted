@@ -12,8 +12,8 @@ use crate::players::Players;
 
 /// `TantrumEnvironmentalHazard`'s prefab values. The source is `_correctPosition` (the
 /// GroundDecal at -1.15 from the root) + `SourceOffset` (0.85): -0.3 from SynchronizedPosition.
-const MAX_DISTANCE: f32 = 2.0;
-const MAX_HEIGHT_DISTANCE: f32 = 0.55;
+pub(crate) const MAX_DISTANCE: f32 = 2.0;
+pub(crate) const MAX_HEIGHT_DISTANCE: f32 = 0.55;
 pub(crate) const SOURCE_OFFSET: Vec3 = [0.0, -0.3, 0.0];
 const HAZARD_DURATION: f32 = 180.0;
 /// `TantrumEnvironmentalHazard._explodeDistance` / `ExplosionHeight` / `DelayedDestroy`.
