@@ -1995,6 +1995,191 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pb2_ridlist_reports_nested_duplicate_unnamed_and_rebuilt_rosters() {
+        use crate::admin::{HandlerKind, Handlers, Requests, ServerRoles, console_command_as};
+        use crate::auth::{AuthSettings, Authentication};
+        use crate::doors::Doors;
+        use crate::players::Players;
+        use crate::session::{Session, SessionConfig};
+        use crate::spawnpoints::RoleSpawnpoints;
+        use crate::waypoints::Waypoints;
+        use crate::zones::Rooms;
+        use sl_mapgen::{Facility, MapGenData, SpawnedRoom};
+        use sl_net::world::World;
+        use sl_net::{MirrorServer, ServerConfig};
+        use std::sync::Arc;
+
+        // Isolated ordinary enum-only fixture, not a startup schema, no game fixtures.
+        let schema = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "messages": [], "behaviours": [], "writers": {}, "generated_writers": {},
+                "enums": [{
+                    "name": "MapGeneration.RoomName",
+                    "values": [
+                        {"name": "Unnamed", "value": 0},
+                        {"name": "SyntheticParent", "value": 700},
+                        {"name": "SyntheticNested", "value": 701}
+                    ]
+                }]
+            }))
+            .unwrap(),
+        );
+        let parent_template = serde_json::json!({
+            "prefab": "ridlist_parent",
+            "name": 700,
+            "shape": 0,
+            "zone": 0,
+            "min_amount": 0,
+            "max_amount": 0,
+            "chance_multiplier": 1.0,
+            "adjacent_chance_multiplier": 1.0,
+            "first_chance_multiplier": 1.0,
+            "special_room": false,
+            "holiday_variants": [],
+            "identities": [],
+            "connector_spawnpoints": [],
+            "structure_spawnpoints": [],
+            "door_nametags": [],
+            "item_spawnpoints": [],
+            "lockers": [],
+            "hazard_spawnpoints": [],
+            "nested_rooms": [
+                {"prefab": "nested_parent", "name": 700, "zone": 0, "shape": 0,
+                 "local_position": [0.0, 0.0, 0.0], "local_rotation": [0.0, 0.0, 0.0, 1.0]},
+                {"prefab": "nested_first", "name": 701, "zone": 0, "shape": 0,
+                 "local_position": [15.0, 0.0, 0.0], "local_rotation": [0.0, 0.0, 0.0, 1.0]},
+                {"prefab": "nested_second", "name": 701, "zone": 0, "shape": 0,
+                 "local_position": [30.0, 0.0, 0.0], "local_rotation": [0.0, 0.0, 0.0, 1.0]},
+                {"prefab": "nested_unnamed", "name": 0, "zone": 0, "shape": 0,
+                 "local_position": [45.0, 0.0, 0.0], "local_rotation": [0.0, 0.0, 0.0, 1.0]},
+                {"prefab": "nested_unknown", "name": 702, "zone": 0, "shape": 0,
+                 "local_position": [60.0, 0.0, 0.0], "local_rotation": [0.0, 0.0, 0.0, 1.0]}
+            ]
+        });
+        let mut unnamed_template = parent_template.clone();
+        unnamed_template["prefab"] = serde_json::json!("ridlist_unnamed");
+        unnamed_template["name"] = serde_json::json!(0);
+        unnamed_template["nested_rooms"] = serde_json::json!([]);
+        let mapgen: MapGenData = serde_json::from_value(serde_json::json!({
+            "pair_definitions": [],
+            "generators": [],
+            "rooms": {
+                "ridlist_parent": parent_template,
+                "ridlist_unnamed": unnamed_template
+            },
+            "connectors": [],
+            "structures": {"spawner_delay": 0.0, "unfreeze_delay": 0.0, "templates": []},
+            "item_scenarios": {}
+        }))
+        .unwrap();
+        let physical = |prefab: &str, name: i32, x: f32| SpawnedRoom {
+            room: prefab.into(),
+            prefab: prefab.into(),
+            name,
+            shape: 0,
+            zone: 0,
+            position: [x, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            world_bounds: None,
+            cullable: false,
+            not_aligned_with_grid: false,
+            additional_preculling_points: Vec::new(),
+            duplicate_id: 0,
+            coords: None,
+            identities: Vec::new(),
+        };
+        let facility = Facility {
+            rooms: vec![
+                physical("ridlist_parent", 700, 0.0),
+                physical("ridlist_unnamed", 0, 90.0),
+            ],
+            ..Default::default()
+        };
+        let mut session = Session::new(
+            SessionConfig::default(),
+            schema.clone(),
+            RoleSpawnpoints::new(&[], &Facility::default(), &mut rand::thread_rng()),
+            Waypoints::default(),
+            None,
+            20,
+        );
+        let mut players = Players::test_roster(&[]);
+        let mut world = World::new();
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut doors = Doors::new(schema.clone());
+        // Ctx requires an inert default authentication reference. No player, connection,
+        // auth operation, protected datum, or network is involved in this command test.
+        let mut auth = Authentication::new(AuthSettings::default(), None);
+        let mut roles = ServerRoles::default();
+        let mut data = sl_admin::AdminData::in_memory();
+        let handlers = Handlers::new();
+        let info = ServerInfo::default();
+        let mut requests = Requests::default();
+        let mut ctx = Ctx {
+            handlers: &handlers,
+            handler: HandlerKind::GameConsole,
+            invoked_as: String::new(),
+            info: &info,
+            session: &mut session,
+            players: &mut players,
+            world: &mut world,
+            server: &mut server,
+            doors: &mut doors,
+            auth: &mut auth,
+            roles: &mut roles,
+            data: &mut data,
+            join_order: &[],
+            schema: &schema,
+            now: 1.0,
+            utc: chrono::Utc::now(),
+            requests: &mut requests,
+            query: None,
+        };
+        let check = |ctx: &mut Ctx<'_>, ok, expected: &str| {
+            assert_eq!(
+                rid_list(&[], &Sender::Console, ctx),
+                (ok, expected.to_owned())
+            );
+            for command in ["ridlist", "rids"] {
+                ctx.requests.logs.clear();
+                console_command_as(ctx, command, &Sender::Console);
+                assert_eq!(
+                    ctx.requests
+                        .logs
+                        .iter()
+                        .map(|(text, _)| text.as_str())
+                        .collect::<Vec<_>>(),
+                    [expected],
+                    "command alias: {command}",
+                );
+            }
+        };
+        check(&mut ctx, false, "There are no rooms!");
+        let expected = "--- RID List ---\n- SyntheticParent (2)\n- SyntheticNested (2)\n- 702 (1)";
+        ctx.session
+            .set_rooms(Rooms::new(&facility).with_nested_room_tp_anchors(&facility, &mapgen));
+        assert_eq!(ctx.session.room_count(), 2);
+        check(&mut ctx, true, expected);
+        // Re-running nested registration on the same roster must replace, not append.
+        ctx.session.set_rooms(
+            Rooms::new(&facility)
+                .with_nested_room_tp_anchors(&facility, &mapgen)
+                .with_nested_room_tp_anchors(&facility, &mapgen),
+        );
+        assert_eq!(ctx.session.room_count(), 2);
+        check(&mut ctx, true, expected);
+        // Rebuild with only the unnamed physical room: no stale nested identifiers.
+        let rebuilt = Facility {
+            rooms: vec![physical("ridlist_unnamed", 0, 90.0)],
+            ..Default::default()
+        };
+        ctx.session
+            .set_rooms(Rooms::new(&rebuilt).with_nested_room_tp_anchors(&rebuilt, &mapgen));
+        assert_eq!(ctx.session.room_count(), 1);
+        check(&mut ctx, false, "There are no rooms!");
+    }
+
+    #[test]
     fn command_list_skips_hidden_commands() {
         let r = Registry::of([
             CommandDef::new("a", "A.", noop).aliases(&["x", "y"]),
