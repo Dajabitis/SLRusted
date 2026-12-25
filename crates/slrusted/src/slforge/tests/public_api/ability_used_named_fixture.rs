@@ -92,12 +92,31 @@ impl AbilityTrace {
 #[test]
 #[ignore = "one process for exact pinned Named witness and stock PB1 game data"]
 fn installed_named_ability_is_inline_invocation() {
+    installed_ability_is_inline_invocation(false);
+}
+
+#[test]
+#[ignore = "requires exact pinned PB2 build 27538155 local diagnostic data and installed witness"]
+fn installed_pb2_ability_is_inline_invocation() {
+    // The external collector pins every file and the exact local PB2 receipt.
+    assert_eq!(
+        std::env::var("SLRUSTED_STRICT_FIXTURES").ok().as_deref(),
+        Some("1")
+    );
+    installed_ability_is_inline_invocation(true);
+}
+
+fn installed_ability_is_inline_invocation(pb2: bool) {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_ABILITY_NAMED_CASE").expect("explicit Named arm");
     let deliver = super::super::session_observations_boot::case_delivers(&case);
     let log = path("SLFORGE_ABILITY_NAMED_LOG");
     assert!(log.is_absolute() && log.parent().unwrap().is_dir() && !log.exists());
-    let mut f = PocketFixture::new();
+    let mut f = if pb2 {
+        PocketFixture::new_pb2()
+    } else {
+        PocketFixture::new()
+    };
     let mut trace = AbilityTrace {
         native: Default::default(),
         log,
