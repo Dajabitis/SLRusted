@@ -82,7 +82,12 @@
   <Target Name="SLForgeReproduciblePortable" BeforeTargets="CoreCompile"
           DependsOnTargets="GenerateGlobalUsings;GenerateAssemblyInfo;GenerateTargetFrameworkMonikerAttribute"
           Condition="'$(SLForgePortableBuild)' == 'true'">
-    <Error Condition="'$(MSBuildProjectName)' != 'SLForge.SDK' and '$(MSBuildProjectName)' != 'SLForge.ManifestTool' and '$(MSBuildProjectName)' != 'SLForge.Inventory' and '$(MSBuildProjectName)' != 'SLForge.Analyzers'"
+    <PropertyGroup>
+      <_SLForgeCounterProject>false</_SLForgeCounterProject>
+      <_SLForgeCounterExpectedProject Condition="'$(SLForgePortableRoot)' != ''">$([System.IO.Path]::GetFullPath('$(SLForgePortableRoot)/generated/SLForge.Counter/Generated.csproj'))</_SLForgeCounterExpectedProject>
+      <_SLForgeCounterProject Condition="'$(MSBuildProjectName)' == 'Generated' and '$(AssemblyName)' == 'SLForge.Counter' and '$(SLForgePortableRoot)' != '' and '$(MSBuildProjectFullPath)' == '$(_SLForgeCounterExpectedProject)'">true</_SLForgeCounterProject>
+    </PropertyGroup>
+    <Error Condition="'$(MSBuildProjectName)' != 'SLForge.SDK' and '$(MSBuildProjectName)' != 'SLForge.ManifestTool' and '$(MSBuildProjectName)' != 'SLForge.Inventory' and '$(MSBuildProjectName)' != 'SLForge.Analyzers' and '$(_SLForgeCounterProject)' != 'true'"
            Text="Unqualified project in SLForge portable build graph." />
     <Error Condition="'$(SLForgePortableRoot)' == '' or '$(SLForgePortableScript)' == '' or '$(SLForgePortablePython)' == '' or '$(SLForgePortableReceiptDir)' == ''"
            Text="Missing portable build input paths." />

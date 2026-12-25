@@ -1,6 +1,7 @@
 """Canonical source inputs for the portable SDK and managed Developer Tools.
 
-The native Host and generated Counter are not enabled by this policy.
+The native Host is not enabled by this policy. The generated Counter is
+qualified only from a separately admitted fresh packaging snapshot.
 The SDK, ManifestTool, Inventory and Analyzer use the portable source policy.
 This module never rewrites assemblies.
 """
@@ -20,6 +21,7 @@ import sys
 import tempfile
 
 ANALYZER_PROJECT = "slforge/analyzers/SLForge.Analyzers/SLForge.Analyzers.csproj"
+COUNTER_PROJECT = "generated/SLForge.Counter/Generated.csproj"
 ANALYZER_ADDITIONAL_FILES = ("AnalyzerReleases.Shipped.md", "AnalyzerReleases.Unshipped.md")
 ANALYZER_AUTO_INCLUDE_PACKAGE = "Microsoft.CodeAnalysis.Analyzers/3.3.4"
 ANALYZER_AUTO_INCLUDE_TARGET = "buildTransitive/Microsoft.CodeAnalysis.Analyzers.targets"
@@ -180,7 +182,8 @@ def canonical_snapshot(repo: Path, destination: Path, commit: str) -> Path:
 
 
 def portable_arguments(snapshot: Path, project: str, commit: str, receipt_dir: Path) -> list[str]:
-    require(project in PROJECTS, f"non-portable build project: {project}")
+    require(project in PROJECTS or project == COUNTER_PROJECT,
+            f"non-portable build project: {project}")
     require((snapshot / project).is_file() and (snapshot / TARGETS).is_file(),
             "portable snapshot is incomplete")
     receipt_dir.mkdir(parents=True, exist_ok=False)

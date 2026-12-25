@@ -42,7 +42,7 @@ REPO = Path(__file__).resolve().parents[2]
 DOTNET_WORKDIR = REPO / "slforge"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from managed_sdk import ManagedSdkError, validate_version
-from portable_managed import (ANALYZER_PROJECT as PORTABLE_ANALYZER_PROJECT, PortableBuildError, canonical_snapshot, canonical_text,
+from portable_managed import (ANALYZER_PROJECT as PORTABLE_ANALYZER_PROJECT, COUNTER_PROJECT, PortableBuildError, canonical_snapshot, canonical_text,
                               external_portable_work, portable_arguments, portable_environment, portable_receipt)
 # Share the native component runtimeconfig contract with release verification.
 sys.path.insert(0, str(REPO / "tools" / "release"))
@@ -366,6 +366,105 @@ def build_portable_analyzer(staging: Path, sdk_dir: Path, clean_commit: str, env
         return portable
 
 
+def _counter_project_bytes(sdk_reference: str) -> bytes:
+    # Mirror the exact exporter template, accepting only its single expected
+    # ProjectReference. Rebinding this path in a packaging-only copy changes
+    # neither the public exporter nor the generated wrapper contract.
+    escaped = (sdk_reference.replace("&", "&amp;").replace('"', "&quot;")
+               .replace("<", "&lt;").replace(">", "&gt;"))
+    return ('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+            '<TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable>'
+            '<ImplicitUsings>enable</ImplicitUsings><AssemblyName>SLForge.Counter</AssemblyName>'
+            '</PropertyGroup><ItemGroup><ProjectReference Include="' + escaped +
+            '" /></ItemGroup></Project>').encode("utf-8")
+
+
+def admit_counter_export(generated: dict[str, Path], snapshot: Path) -> dict[str, str]:
+    """Admit only the exact current export into a fresh packaging-only graph."""
+    project = generated["counter_project"]
+    source = project.parent
+    if (project != GENERATED_DIR / "SLForge.Counter" / "Generated.csproj"
+            or source.resolve(strict=True) != source.absolute()):
+        fail("unexpected generated Counter project location")
+    source_names = {path.name for path in source.iterdir()}
+    required_names = {"Generated.cs", "Generated.csproj", "contract.json"}
+    if not required_names <= source_names <= required_names | {"obj", "bin"}:
+        fail("unexpected generated Counter input roster")
+    files = {}
+    for name in ("Generated.cs", "Generated.csproj", "contract.json"):
+        path = source / name
+        if (not path.is_file() or path.is_symlink() or path.stat().st_nlink != 1
+                or path.resolve(strict=True) != path.absolute()):
+            fail(f"non-ordinary generated Counter input: {name}")
+        data = path.read_bytes()
+        if not data or data.startswith(b"\xef\xbb\xbf") or b"\r" in data or b"\x00" in data:
+            fail(f"noncanonical generated Counter input: {name}")
+        data.decode("utf-8", errors="strict")
+        files[name] = data
+    sdk_source = str(SDK_PROJECT.resolve(strict=True))
+    if sdk_source.startswith("\\\\?\\"):
+        sdk_source = sdk_source[4:]
+    if files["Generated.csproj"] != _counter_project_bytes(sdk_source):
+        fail("generated Counter project differs from the exact exporter template")
+    contract = json.loads(files["contract.json"])
+    if not isinstance(contract, dict) or contract.get("namespace") != "SLForge.Counter":
+        fail("generated Counter contract namespace differs")
+    target = (snapshot / COUNTER_PROJECT).parent
+    sdk = snapshot / "slforge/SLForge.SDK/SLForge.SDK.csproj"
+    rebound = "../../slforge/SLForge.SDK/SLForge.SDK.csproj"
+    if not sdk.is_file() or (target / rebound).resolve() != sdk.resolve(strict=True):
+        fail("portable Counter SDK reference is not canonical")
+    target.mkdir(parents=True, exist_ok=False)
+    files["Generated.csproj"] = _counter_project_bytes(rebound)
+    for name, data in files.items():
+        with (target / name).open("xb") as stream:
+            stream.write(data)
+    return {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+
+
+def build_portable_counter(staging: Path, sdk_dir: Path, generated: dict[str, Path], rid: str,
+                           clean_commit: str, env: dict[str, str]) -> dict:
+    # The exporter's previous ordinary build is a generation precondition only;
+    # its obj/bin and project path are never reused by the packaged compiler.
+    with external_portable_work(REPO, staging, "portable-counter-") as work:
+        snapshot = canonical_snapshot(REPO, work / "source", clean_commit)
+        project = snapshot / COUNTER_PROJECT
+        inputs = admit_counter_export(generated, snapshot)
+        if (project.parent / "obj").exists() or (project.parent / "bin").exists():
+            fail("portable Counter project intermediates are not fresh")
+        receipt_dir = work / "receipts"
+        args = portable_arguments(snapshot, COUNTER_PROJECT, clean_commit, receipt_dir)
+        counter_out = work / "publish"
+        run(["dotnet", "publish", str(project), "-c", "Release", "-r", rid,
+             "--self-contained", "false", "-o", str(counter_out), "--nologo",
+             "-p:NuGetAudit=false", "-p:RestoreIgnoreFailedSources=true", *args],
+            env=portable_environment(env))
+        portable = portable_receipt(REPO, snapshot, clean_commit, receipt_dir, COUNTER_PROJECT)
+        portable["export_inputs"] = inputs
+        for name, expected in inputs.items():
+            if sha256(project.parent / name) != expected:
+                fail(f"generated Counter input drift during publish: {name}")
+        expected_sources = {f"{project.parent.relative_to(snapshot).as_posix()}/Generated.cs"}
+        expected_sources.update(row["path"] for row in portable["generated"])
+        if {row["path"] for row in portable["compile"]} != expected_sources:
+            fail("unexpected portable Counter compiler source roster")
+        obj = project.parent / "obj" / "Release" / "net8.0" / rid
+        built = project.parent / "bin" / "Release" / "net8.0" / rid
+        portable["artifacts"] = {}
+        for name in ("SLForge.Counter.dll", "SLForge.Counter.pdb"):
+            paths = [base / name for base in (obj, built, counter_out)]
+            if not all(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1
+                       for path in paths) or len({sha256(path) for path in paths}) != 1:
+                fail(f"portable Counter obj/bin/publish output mismatch: {name}")
+            portable["artifacts"][name] = {"sha256": sha256(paths[0]), "size": paths[0].stat().st_size,
+                                           "staged": name.endswith(".dll")}
+        destination = sdk_dir / "SLForge.Counter.dll"
+        shutil.copy2(counter_out / destination.name, destination)
+        if sha256(destination) != portable["artifacts"][destination.name]["sha256"]:
+            fail("portable Counter staged DLL differs from compiler output")
+        return portable
+
+
 def build_sdk_assets(staging: Path, generated: dict[str, Path], rid: str,
                      env: dict[str, str], clean_commit: str | None = None) -> dict | None:
     sdk_dir = staging / "sdk"
@@ -384,8 +483,6 @@ def build_sdk_assets(staging: Path, generated: dict[str, Path], rid: str,
             portable = portable_receipt(REPO, snapshot, clean_commit, receipt_dir, project)
             shutil.copy2(sdk_output / "SLForge.SDK.dll", sdk_dir / "SLForge.SDK.dll")
             portable["text_output"] = canonical_text(sdk_output / "SLForge.SDK.xml", sdk_dir / "SLForge.SDK.xml")
-            # Counter is generated and RID-published on its existing separately qualified path.
-            portable["pending_projects"] = ["SLForge.Counter"]
     else:
         run(["dotnet", "build", str(SDK_PROJECT), "-c", "Release", "--nologo",
              "-p:GenerateDocumentationFile=true", "-p:NuGetAudit=false",
@@ -397,15 +494,20 @@ def build_sdk_assets(staging: Path, generated: dict[str, Path], rid: str,
                 fail(f"missing SDK build output: {source}")
             shutil.copy2(source, sdk_dir / name)
 
-    counter_out = staging / ".counter-publish"
-    run(["dotnet", "publish", str(generated["counter_project"]), "-c", "Release",
-         "-r", rid, "--self-contained", "false", "-o", str(counter_out), "--nologo",
-         "-p:NuGetAudit=false", "-p:RestoreIgnoreFailedSources=true"], env=env)
-    counter_dll = counter_out / "SLForge.Counter.dll"
-    if not counter_dll.is_file():
-        fail(f"missing generated Counter publish output: {counter_dll}")
-    shutil.copy2(counter_dll, sdk_dir / "SLForge.Counter.dll")
-    shutil.rmtree(counter_out)
+    if clean_commit is not None:
+        assert portable is not None
+        portable["counter_inputs"] = build_portable_counter(staging, sdk_dir, generated, rid,
+                                                           clean_commit, env)
+    else:
+        counter_out = staging / ".counter-publish"
+        run(["dotnet", "publish", str(generated["counter_project"]), "-c", "Release",
+             "-r", rid, "--self-contained", "false", "-o", str(counter_out), "--nologo",
+             "-p:NuGetAudit=false", "-p:RestoreIgnoreFailedSources=true"], env=env)
+        counter_dll = counter_out / "SLForge.Counter.dll"
+        if not counter_dll.is_file():
+            fail(f"missing generated Counter publish output: {counter_dll}")
+        shutil.copy2(counter_dll, sdk_dir / "SLForge.Counter.dll")
+        shutil.rmtree(counter_out)
 
     (sdk_dir / "analyzers").mkdir()
     if clean_commit is not None:
