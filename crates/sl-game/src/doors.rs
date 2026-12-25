@@ -3269,7 +3269,7 @@ impl Doors {
                     .map(|c| c.point)
             })?;
         if crate::geometry::sqr_distance(player.position, point) > MAX_DISTANCE * MAX_DISTANCE
-            || !self.allows_activation(key)
+            || !self.allows_activation(world, key)
         {
             return None;
         }
