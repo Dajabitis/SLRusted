@@ -452,7 +452,10 @@ mod tests {
         // `AllRoomIdentifiers`; `RidListCommand` counts them by name.  The
         // physical room count itself stays unchanged.
         assert_eq!(rooms.room_count(), 1);
-        assert_eq!(rooms.nested_room_names().collect::<Vec<_>>(), vec![47, 47, 48]);
+        assert_eq!(
+            rooms.nested_room_names().collect::<Vec<_>>(),
+            vec![47, 47, 48]
+        );
     }
 
     #[test]
