@@ -209,6 +209,90 @@ public sealed class CommandIdempotencyTests
         Assert.Equal(1, handlerCalls, "the handler did not execute again for the retained cache entry");
     }
 
+    [Test("CommandIdempotency_ReentrantSameCommand_RejectsInFlightReplayWithoutReapplying")]
+    public void CommandIdempotency_ReentrantSameCommand_RejectsInFlightReplayWithoutReapplying()
+    {
+        var handlerCalls = 0;
+        OperationResult<int>? nested = null;
+        CommandProcessor<DamageCommand, int>? processor = null;
+        processor = new CommandProcessor<DamageCommand, int>(
+            command =>
+            {
+                var ordinal = ++handlerCalls;
+                if (ordinal == 1)
+                {
+                    nested = processor!.Process(command);
+                }
+                return OperationResult<int>.Success(ordinal);
+            },
+            new CommandProcessorOptions(generationId: "alpha#1", roundEpoch: 0));
+
+        var first = processor.Process(Command());
+        Assert.NotNull(nested, "the admitted handler attempted the nested replay");
+        Assert.Equal(OperationStatus.Rejected, nested!.Status, "an in-flight result cannot yet be replayed");
+        Assert.Equal(ErrorCode.Rejected, nested!.Error!.Code, "the pending replay has a typed rejection");
+        Assert.False(nested!.HasValue, "the rejection does not fabricate a completed result");
+        Assert.Equal(1, handlerCalls, "the same id cannot reenter its own handler");
+        Assert.Equal(1, first.Value, "the original handler result is authoritative");
+        Assert.Same(first, processor.Process(Command()), "subsequent replay returns the original completed result");
+        Assert.Equal(1, processor.CachedCount, "only the completed result is cached");
+    }
+
+    [Test("CommandIdempotency_RoundAdvanceDuringHandler_DoesNotCacheExpiredResult")]
+    public void CommandIdempotency_RoundAdvanceDuringHandler_DoesNotCacheExpiredResult()
+    {
+        var handlerCalls = 0;
+        CommandProcessor<DamageCommand, int>? processor = null;
+        processor = new CommandProcessor<DamageCommand, int>(
+            command =>
+            {
+                var ordinal = ++handlerCalls;
+                if (command.RoundEpoch == 0)
+                {
+                    processor!.AdvanceRound(1);
+                }
+                return OperationResult<int>.Success(ordinal);
+            },
+            new CommandProcessorOptions(generationId: "alpha#1", roundEpoch: 0));
+
+        var old = processor.Process(Command());
+        Assert.Equal(1, old.Value, "the admitted original invocation returns its actual result");
+        Assert.Equal(0, processor.CachedCount, "a completion from the retired round does not repopulate the current cache");
+        Assert.False(processor.TryGetResult("alpha#1", "cmd-damage-1", out _), "the old result is not addressable from the new round");
+        var current = processor.Process(Command(round: 1));
+        Assert.Equal(2, current.Value, "the same command id is admitted independently in the current round");
+        Assert.Equal(2, handlerCalls, "each round dispatched exactly once");
+        Assert.Same(current, processor.Process(Command(round: 1)), "the current result is cached");
+    }
+
+    [Test("CommandIdempotency_RoundAdvanceWithNestedNewRound_AllowsNewScopeAndRetainsCurrentResult")]
+    public void CommandIdempotency_RoundAdvanceWithNestedNewRound_AllowsNewScopeAndRetainsCurrentResult()
+    {
+        var handlerCalls = 0;
+        OperationResult<int>? nested = null;
+        CommandProcessor<DamageCommand, int>? processor = null;
+        processor = new CommandProcessor<DamageCommand, int>(
+            command =>
+            {
+                var ordinal = ++handlerCalls;
+                if (command.RoundEpoch == 0)
+                {
+                    processor!.AdvanceRound(1);
+                    nested = processor!.Process(Command(round: 1));
+                }
+                return OperationResult<int>.Success(ordinal);
+            },
+            new CommandProcessorOptions(generationId: "alpha#1", roundEpoch: 0));
+
+        var old = processor.Process(Command());
+        Assert.Equal(1, old.Value, "the outer invocation retains its own result");
+        Assert.NotNull(nested, "the admitted handler attempted a command in the new round");
+        Assert.Equal(2, nested!.Value, "new round is a distinct scope even while the old handler returns");
+        Assert.Equal(2, handlerCalls, "one dispatch per scope");
+        Assert.Same(nested!, processor.Process(Command(round: 1)), "old completion cannot replace the new-round result");
+        Assert.Equal(1, processor.CachedCount, "only the current-round result remains");
+    }
+
     [Test("AC-PRE-01 CommandProcessor_OffOwnerThread_IsTypedRejection_HandlerNotInvoked")]
     public void CommandProcessor_OffOwnerThread_IsTypedRejection_HandlerNotInvoked()
     {
