@@ -76,8 +76,9 @@ python tools/slforge-cli/slforge.py new <plugin-id> --template <template-id>
 - `--template` is required. Templates are read from `templates/plugins/<id>/`
   in the repository checkout, or from `--templates-root`.
 - `--out` defaults to `./<plugin-id>`. The output directory must be empty or
-  absent. `--force` overwrites template files and leaves unrelated existing
-  files alone.
+  absent. `--force` overwrites regular template files and leaves unrelated
+  existing files alone. Scaffold output refuses symbolic links, Windows directory
+  junctions, and multiply-linked files before writing.
 - `--name` defaults to the plugin id. It is **C#-string-escaped** before
   substitution, because templates embed `{{PLUGIN_NAME}}` inside C# string
   literals (`\`, `"`, CR, LF, tab, NUL and other control characters). A name
@@ -85,11 +86,14 @@ python tools/slforge-cli/slforge.py new <plugin-id> --template <template-id>
 - `--namespace` must be a dot-separated C# namespace; `--entry-type` must be a
   **simple** C# class identifier. Defaults: `root.namespace` → `Root.Namespace`,
   and a class name formed from the id plus `Plugin` (e.g. `example.hello` →
-  `ExampleHelloPlugin`).
+  `ExampleHelloPlugin`). Numeric-leading components receive an underscore,
+  e.g. `123.first` becomes `_123.First._123FirstPlugin`; explicit C# reserved
+  keywords are refused.
 - `--sdk` defaults to `slforge/SLForge.SDK/SLForge.SDK.csproj` in this
   checkout. The generated project references it by a forward-slash path
   relative to the output directory, or by an absolute path when the output is
-  on a different drive/volume. The SDK file must exist.
+  on a different drive/volume. The SDK file must exist. Literal XML
+  metacharacters in project reference paths are escaped in the generated XML.
   `--sdk` also accepts an exported `SLForge.SDK.dll` from the SDK kit: the
   generated project then contains a `Reference` with a `HintPath` to that
   assembly (`Private=false`) instead of a project reference.

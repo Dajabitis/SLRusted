@@ -591,6 +591,91 @@ class TemplateRenderingTests(unittest.TestCase):
         self.assertNotIn(f'<ProjectReference Include="{data["values"]["SDK_PROJECT"]}" />', csproj)
         self.assertNotIn("{{SDK_PROJECT}}", csproj)
 
+    def test_new_sdk_path_with_xml_metacharacters(self):
+        for suffix in (".csproj", ".dll"):
+            with self.subTest(suffix=suffix):
+                sdk = self.tmp / "SDK & tools" / ("SLForge.SDK" + suffix)
+                sdk.parent.mkdir(exist_ok=True)
+                sdk.write_bytes(b"synthetic-sdk")
+                out = self.tmp / ("projects" + suffix)
+                completed, data = run_json(
+                    ["new", "example.sample", "--template", "hello-sample", "--out", str(out),
+                     "--sdk", str(sdk), "--templates-root", str(FIXTURES)], self.tmp,
+                )
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                project = ET.parse(out / "Plugin.csproj")
+                if suffix == ".csproj":
+                    sdk_ref = project.find(".//ProjectReference").attrib["Include"]
+                else:
+                    sdk_ref = project.find(".//Reference/HintPath").text
+                    self.assertEqual(project.find(".//Reference/Private").text, "false")
+                self.assertEqual(sdk_ref, data["sdkProject"])
+                self.assertEqual((out / sdk_ref).resolve(), sdk.resolve())
+
+    def test_new_rejects_output_directory_symlink_and_symlinked_ancestor(self):
+        real = self.tmp / "real"
+        real.mkdir()
+        link = self.tmp / "link"
+        try:
+            os.symlink(real, link, target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks unavailable on this host")
+        for out in (link, link / "nested"):
+            with self.subTest(out=out.name):
+                completed, data = run_json(
+                    ["new", "example.sample", "--template", "hello-sample", "--out", str(out),
+                     "--templates-root", str(FIXTURES)], self.tmp,
+                )
+                self.assertEqual(completed.returncode, 1, data)
+                self.assertIn("link", data["error"]["message"].lower())
+                self.assertEqual(list(real.iterdir()), [])
+
+    def test_new_force_rejects_hardlinked_file_before_writes(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        original = self.tmp / "outside.txt"
+        original.write_bytes(b"outside sentinel")
+        linked = out / "README.md"
+        try:
+            os.link(original, linked)
+        except OSError:
+            self.skipTest("hardlinks unavailable on this host")
+        completed, data = run_json(
+            ["new", "example.sample", "--template", "hello-sample", "--out", str(out),
+             "--templates-root", str(FIXTURES), "--force"], self.tmp,
+        )
+        self.assertEqual(completed.returncode, 1, data)
+        self.assertIn("hardlink", data["error"]["message"].lower())
+        self.assertEqual(original.read_bytes(), b"outside sentinel")
+        self.assertEqual(list(out.iterdir()), [linked])
+
+    def test_new_derives_valid_csharp_names_for_numeric_id(self):
+        out = self.tmp / "numeric"
+        completed, data = run_json(
+            ["new", "123.first", "--template", "hello-sample", "--out", str(out),
+             "--templates-root", str(FIXTURES)], self.tmp,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        manifest = json.loads((out / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["id"], "123.first")
+        self.assertEqual(manifest["entryType"], "_123.First._123FirstPlugin")
+        self.assertEqual(manifest["entryAssembly"], "_123FirstPlugin.dll")
+        source = (out / "Plugin.cs").read_text(encoding="utf-8")
+        self.assertIn("namespace _123.First;", source)
+        self.assertIn("public sealed class _123FirstPlugin", source)
+        self.assertEqual(data["values"]["ROOT_NAMESPACE"], "_123.First")
+
+    def test_new_rejects_reserved_csharp_identifiers(self):
+        for flag, value in (("--namespace", "Example.class"), ("--entry-type", "class")):
+            with self.subTest(flag=flag):
+                out = self.tmp / flag[2:]
+                completed, data = run_json(
+                    ["new", "example.sample", "--template", "hello-sample", "--out", str(out),
+                     "--templates-root", str(FIXTURES), flag, value], self.tmp,
+                )
+                self.assertEqual(completed.returncode, 1, data)
+                self.assertFalse(out.exists())
+
     def test_new_is_deterministic_for_same_inputs(self):
         outputs = []
         for name in ("one", "two"):

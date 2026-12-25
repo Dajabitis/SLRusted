@@ -877,6 +877,19 @@ def load_template(templates_root: Path, template_id: str) -> TemplateInfo:
     return TemplateInfo(root=root, metadata=metadata, files=files)
 
 
+# C# reserved keywords (not contextual keywords), which cannot form the simple
+# unescaped identifiers written into our source templates and manifest.
+CSHARP_RESERVED_KEYWORDS = frozenset("""
+abstract as base bool break byte case catch char checked class const continue
+ decimal default delegate do double else enum event explicit extern false finally
+ fixed float for foreach goto if implicit in int interface internal is lock long
+ namespace new null object operator out override params private protected public
+ readonly ref return sbyte sealed short sizeof stackalloc static string struct
+ switch this throw true try typeof uint ulong unchecked unsafe ushort using
+ virtual void volatile while
+""".split())
+
+
 def derive_names(plugin_id: str) -> tuple[str, str, str]:
     """Derive ROOT_NAMESPACE and the SIMPLE {{ENTRY_TYPE}} class name.
 
@@ -887,13 +900,16 @@ def derive_names(plugin_id: str) -> tuple[str, str, str]:
     """
     parts = [part for part in re.split(r"[^0-9A-Za-z]+", plugin_id) if part]
     pascal_parts = [part[:1].upper() + part[1:] for part in parts]
-    namespace = ".".join(pascal_parts) if pascal_parts else "SLForgePlugin"
+    namespace_parts = ["_" + part if part[0].isdigit() else part for part in pascal_parts]
+    namespace = ".".join(namespace_parts) if namespace_parts else "SLForgePlugin"
     entry_type = ("".join(pascal_parts) + "Plugin") if pascal_parts else "Plugin"
+    if entry_type[0].isdigit():
+        entry_type = "_" + entry_type
     return namespace, entry_type, namespace
 
 
 def is_csharp_identifier(value: str) -> bool:
-    return bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value))
+    return value not in CSHARP_RESERVED_KEYWORDS and bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value))
 
 
 def is_csharp_namespace(value: str) -> bool:
@@ -928,6 +944,12 @@ def csharp_string_escape(value: str) -> str:
     return "".join(out)
 
 
+def escape_sdk_project_xml(value: str) -> str:
+    # SDK_PROJECT is a filesystem path. In a .csproj it occupies an XML
+    # attribute; preserve the literal path after XML parsing.
+    return xml_escape(value, {'"': "&quot;", "'": "&apos;"})
+
+
 def render_template_text(
     rel: str,
     data: bytes,
@@ -954,6 +976,8 @@ def render_template_text(
                 f"Template {template_id!r} file {rel} uses unsupported placeholder {{{{{token}}}}}; "
                 f"supported: {', '.join(SUPPORTED_PLACEHOLDERS)}."
             )
+        if token == "SDK_PROJECT" and rel.lower().endswith(".csproj"):
+            return escape_sdk_project_xml(values[token])
         return values[token]
 
     return PLACEHOLDER_RE.sub(replace, text).encode("utf-8")
@@ -964,6 +988,37 @@ def render_template(meta: Mapping[str, Any], files: Mapping[str, bytes], values:
     for rel in sorted(files, key=lambda n: n.encode("utf-8")):
         rendered[rel] = render_template_text(rel, files[rel], values, template_id=template_id)
     return rendered
+
+
+def reject_scaffold_links(path: Path) -> None:
+    """Check the lexical path before resolving it, including broken links."""
+    for component in (*reversed(path.parents), path):
+        try:
+            info = component.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise CliError(f"Cannot inspect scaffold output path {component}: {exc}") from exc
+        # Windows directory junctions also redirect writes through a path.
+        reparse_tag = getattr(info, "st_reparse_tag", 0)
+        if stat.S_ISLNK(info.st_mode) or reparse_tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1):
+            raise CliError(f"Refusing to write through a symbolic link or junction: {component}")
+
+
+def validate_scaffold_target(target: Path, out: Path, rel: str) -> None:
+    reject_scaffold_links(target)
+    if not is_within(target, out):
+        raise CliError(f"Refusing to write outside the output directory: {rel}")
+    try:
+        info = target.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise CliError(f"Cannot inspect scaffold output file {rel}: {exc}") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise CliError(f"Refusing to overwrite a non-regular path: {rel}")
+    if info.st_nlink > 1:
+        raise CliError(f"Refusing to overwrite a hardlinked path: {rel}")
 
 
 def cmd_new(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
@@ -1015,17 +1070,17 @@ def cmd_new(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         if any(ch in plugin_id for ch in '<>:"|?*') or plugin_id in (".", ".."):
             raise CliError("The plugin id is not usable as a directory name; pass --out <directory>.")
         out = Path.cwd() / plugin_id
+    if not out.is_absolute():
+        out = Path.cwd() / out
+    if not out.is_absolute():
+        raise CliError("Output path must be absolute or relative to the current directory.")
+    reject_scaffold_links(out)
     out = out.resolve()
     if out.exists():
-        if is_link(out):
-            raise CliError(f"Refusing to write into a symbolic link: {out}")
         if not out.is_dir():
             raise CliError(f"Output path exists and is not a directory: {out}")
         if any(out.iterdir()) and not args.force:
             raise CliError(f"Output directory is not empty: {out}. Pass --force to overwrite template files.")
-    for ancestor in (out, *out.parents):
-        if ancestor.exists() and is_link(ancestor):
-            raise CliError(f"Refusing to write through a symbolic link: {ancestor}")
 
     try:
         sdk_relative = os.path.relpath(sdk, out).replace(os.sep, "/")
@@ -1055,7 +1110,7 @@ def cmd_new(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         # An exported SDK is a set of assemblies, not a project. Replace the
         # template's ProjectReference with an explicit SDK DLL reference so
         # plugins can be built from the extracted SDK archive.
-        project_reference = f'<ProjectReference Include="{sdk_relative}" />'.encode("utf-8")
+        project_reference = f'<ProjectReference Include="{escape_sdk_project_xml(sdk_relative)}" />'.encode("utf-8")
         assembly_reference = (
             '<Reference Include="SLForge.SDK">\n'
             f'      <HintPath>{xml_escape(sdk_relative)}</HintPath>\n'
@@ -1095,14 +1150,13 @@ def cmd_new(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             warnings.append("Template is marked proposed but generated files do not visibly contain 'PROPOSED'.")
 
     # Write only after every check has passed, and only beneath the output root.
+    ordered = sorted(rendered, key=lambda n: n.encode("utf-8"))
+    for rel in ordered:
+        validate_scaffold_target(out / rel, out, rel)
     written: list[str] = []
-    for rel in sorted(rendered, key=lambda n: n.encode("utf-8")):
+    for rel in ordered:
         target = out / rel
-        resolved = target.resolve()
-        if not is_within(resolved, out):
-            raise CliError(f"Refusing to write outside the output directory: {rel}")
-        if target.exists() and (is_link(target) or not target.is_file()):
-            raise CliError(f"Refusing to overwrite a non-regular or symlinked path: {rel}")
+        validate_scaffold_target(target, out, rel)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             with open(target, "wb") as handle:

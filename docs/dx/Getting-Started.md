@@ -40,14 +40,16 @@ python -I tools/slforge-cli/slforge.py new example.hello `
 - The CLI derives the namespace and entry type from the ID
   (`Example.Hello`, `ExampleHelloPlugin`) unless you pass `--namespace` or
   `--entry-type`. `--entry-type` is a **simple** class name; the manifest gets
-  `<namespace>.<entry-type>`.
+  `<namespace>.<entry-type>`. Numeric-leading components are prefixed with
+  an underscore, and C# reserved keywords are refused in explicit overrides.
 - `--name` sets the display name embedded in the template (default: the plugin
   ID).
 - The generated project references the repository's
   `slforge/SLForge.SDK/SLForge.SDK.csproj`; pass `--sdk <csproj>` if you need a
   different SDK project.
 - `new` refuses a non-empty output directory unless you pass `--force`, and
-  refuses to write through symlinks.
+  refuses to write through symbolic links, Windows directory junctions, or
+  multiply-linked files.
 
 Ready templates: `hello-world`, `custom-commands`, `damage-modifier`,
 `player-events`, `scheduler`, `configuration`, `custom-items`,
