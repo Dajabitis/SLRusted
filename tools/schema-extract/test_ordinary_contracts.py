@@ -16,7 +16,13 @@ def main():
     parser = argparse.ArgumentParser()
     for arg in ("extractor", "linux-managed", "windows-managed", "scratch-root"):
         parser.add_argument("--" + arg, required=True, type=pathlib.Path)
+    parser.add_argument("--retained-output-root", type=pathlib.Path)
     o = parser.parse_args()
+    retain = o.retained_output_root
+    if retain is not None:
+        must(retain.is_absolute() and not str(retain).startswith(("\\\\", "//")) and not retain.exists()
+             and retain.parent.resolve(strict=True) == retain.parent, "fresh absolute local retention root required")
+    positives = []
     records = []
 
     def invoke(source, out, code):
@@ -34,6 +40,7 @@ def main():
             out = folder / "ordinary-contracts.json"
             invoke(src, out, 0)
             raw = out.read_bytes()
+            positives.append((label.split("-")[0], raw))
             p = json.loads(raw)
             must(p["build_id"] == 27538155 and p["platform"] == label and p["complete_runtime"] is False, "scope")
             must(set(p["contracts"]) == {"messages", "behaviours", "writers", "generated_writers"}, "family shape")
@@ -54,12 +61,23 @@ def main():
                 must(all(msg[k] == by_name[msg["name"]][k] for k in ("writer", "id", "fields")), "qualified catalog join")
             msgs = {v["name"]: v for v in body["messages"]}
             beh = {v["name"]: v for v in body["behaviours"]}
-            must(len(msgs) == 9 and len(beh) == 130 and len(body["writers"]) == 68 and len(body["generated_writers"]) == 34, "cardinality")
+            must(len(msgs) == 12 and len(beh) == 130 and len(body["writers"]) == 71 and len(body["generated_writers"]) == 37, "cardinality")
             for name, message in msgs.items():
                 fields = [f["name"] for f in message["fields"]]
                 steps = body["generated_writers"].get(name, p["custom_writer_evidence"].get(name))
                 must(steps and fields == [s["field"] for s in steps], "field order")
                 must(message["writer"] == body["writers"][name], "registered message")
+            # Wave 17: these three names, fields and types were already observed
+            # in the qualified PB2 catalog. The producer must now qualify each
+            # actual generated writer body with the existing ordered IL checks.
+            ordinary_wave17 = {
+                "DisplayKit.Messages.CanvasConstructedMessage": [("Id", "System.Int32")],
+                "Effects.Outlines.OutlineRemoveMessage": [("TargetNetId", "System.UInt32"), ("TargetId", "System.Int32")],
+                "Escape+EscapeMessage": [("ScenarioId", "System.Byte"), ("EscapeTime", "System.UInt16")],
+            }
+            for name, fields in ordinary_wave17.items():
+                must(msgs[name]["fields"] == [{"name": field, "type": ty} for field, ty in fields], "wave17 catalog declarations")
+                must(body["generated_writers"][name] == [{"field": field, "call": body["writers"][ty]} for field, ty in fields], "wave17 generated writer closure")
             seed = msgs["MapGeneration.SeedSynchronizer+SeedMessage"]
             must(seed["fields"] == [{"name": "Value", "type": "System.Int32"}], "qualified nested seed")
             faction = body["generated_writers"]["PlayerRoles.Faction"]
@@ -145,6 +163,15 @@ def main():
         (mixed / "Assembly-CSharp.dll").write_bytes((o.windows_managed / "Assembly-CSharp.dll").read_bytes())
         invoke(mixed, out, 1)
         must(not out.exists(), "accepted mixed legacy assembly")
+    if retain is not None:
+        retain.mkdir(exist_ok=False)
+        for label, raw in positives:
+            folder = retain / label
+            folder.mkdir()
+            out = folder / "ordinary-contracts.json"
+            with out.open("xb") as stream:
+                stream.write(raw)
+            must(out.read_bytes() == raw, "retained output byte mismatch")
     print(json.dumps({"result": "PASS", "cases": records}, indent=2))
 
 

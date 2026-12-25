@@ -86,3 +86,14 @@ Wave 16 qualifies the three remaining Player declarations using Mirror metadata
 and generated registrations. Existing host and channel fields are checked by name,
 type and dirty bit. The credential command must require authority. No Central key,
 channel secret, application method implementation or operator credentials are exported.
+
+Wave 17 extends only the selected ordinary generated-writer allowlist with the
+already-catalogued canvas acknowledgement, outline removal and escape notification.
+The existing PB2 catalog establishes their declaration names and field types, not
+the actual writer bodies. The same pinned metadata-only producer must qualify each
+actual generated method and its primitive field-writer calls in declared order;
+unknown forms fail. The expected partial output is 12 selected messages, 130
+behaviours, 71 selected writers and 37 generated writers on each platform.
+These are source expectations until the exact cross-input test runs; the 112-entry
+message catalog is unchanged. This wave gives no live gameplay, initial object
+state, complete serializer closure, full schema or authority admission.

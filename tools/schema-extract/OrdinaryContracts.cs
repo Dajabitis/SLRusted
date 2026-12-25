@@ -16,7 +16,8 @@ internal static partial class OrdinaryContracts
     static string Clr(string cecilName) => cecilName.Replace('/', '+');
     static readonly string[] Messages = ["DisplayKit.Messages.CanvasVisibilityMessage", "DisplayKit.Messages.DestroyCanvasMessage",
         "LightContainmentZoneDecontamination.DecontaminationElapsedMessage", Seed, Influence, Flash, Radio,
-        "LightContainmentZoneDecontamination.DecontaminationAnnouncementMessage","PlayerRoles.FirstPersonControl.NetworkMessages.FpcRotationOverrideMessage"];
+        "LightContainmentZoneDecontamination.DecontaminationAnnouncementMessage","PlayerRoles.FirstPersonControl.NetworkMessages.FpcRotationOverrideMessage",
+        "DisplayKit.Messages.CanvasConstructedMessage", "Effects.Outlines.OutlineRemoveMessage", "Escape/EscapeMessage"];
     static readonly HashSet<string> Primitive = new(StringComparer.Ordinal) { "System.Double","System.Boolean","System.UInt16","System.Byte","System.Single","System.Int16","System.Int32","System.SByte","System.UInt32","System.String" };
     static readonly (string Platform,string Game,string Mirror,string Unity)[] Pins = [
         ("linux-x64","29352835DBF07B47942E42EBBA014D81FF4EA1BAB73517FB4A803A3D8AA077DB","319C9A576425AD890488CF53D670D77E6C46EA6106A374FA75F7E9AA2BFF941E","727FDE30763D4F96161B21358EE050DB79F5A6273884EA59F72D4DB88A3260D7"),
