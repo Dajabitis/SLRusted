@@ -320,6 +320,74 @@ public sealed class CommandIdempotencyTests
         Assert.Same(current, processor.Process(Command(generation: "alpha#2")), "the current result is cached");
     }
 
+    [Test("CommandIdempotency_ReentrantOriginalFailureOrFault_RemainsCached")]
+    public void CommandIdempotency_ReentrantOriginalFailureOrFault_RemainsCached()
+    {
+        foreach (bool throws in new[] { false, true })
+        {
+            var handlerCalls = 0;
+            OperationResult<int>? nested = null;
+            CommandProcessor<DamageCommand, int>? processor = null;
+            processor = new CommandProcessor<DamageCommand, int>(
+                command =>
+                {
+                    if (++handlerCalls == 1)
+                    {
+                        nested = processor!.Process(command);
+                        if (throws)
+                        {
+                            throw new InvalidOperationException("original handler fault");
+                        }
+                        return OperationResult<int>.Failure(OperationStatus.Rejected,
+                            OperationError.Create(ErrorCode.Rejected, "original handler rejection"));
+                    }
+                    return OperationResult<int>.Success(999);
+                },
+                new CommandProcessorOptions(generationId: "alpha#1", roundEpoch: 0));
+
+            var original = processor.Process(Command());
+            Assert.Equal(OperationStatus.Rejected, original.Status, "the admitted failure remains authoritative");
+            Assert.Equal(throws ? ErrorCode.HandlerFault : ErrorCode.Rejected, original.Error!.Code,
+                "original failure type is preserved");
+            Assert.NotNull(nested, "the handler attempted a nested replay before completing");
+            Assert.Equal(OperationStatus.Rejected, nested!.Status, "the temporary rejection is not an applied result");
+            Assert.Equal(ErrorCode.Rejected, nested!.Error!.Code, "the in-flight replay has a typed rejection");
+            Assert.False(ReferenceEquals(original, nested), "the in-flight rejection is not the final result");
+            Assert.Equal(1, handlerCalls, "the original handler ran only once");
+            Assert.Same(original, processor.Process(Command()), "replay returns the original failure, not the temporary rejection");
+            Assert.Equal(1, processor.CachedCount, "only the final failure is cached");
+        }
+    }
+
+    [Test("CommandIdempotency_GenerationReturnsToEqualIdentity_RetiredCompletionStillNotCached")]
+    public void CommandIdempotency_GenerationReturnsToEqualIdentity_RetiredCompletionStillNotCached()
+    {
+        var handlerCalls = 0;
+        CommandProcessor<DamageCommand, int>? processor = null;
+        processor = new CommandProcessor<DamageCommand, int>(
+            _ =>
+            {
+                var ordinal = ++handlerCalls;
+                if (ordinal == 1)
+                {
+                    processor!.BeginGeneration("alpha#2", 0);
+                    processor!.BeginGeneration("alpha#1", 0);
+                }
+                return OperationResult<int>.Success(ordinal);
+            },
+            new CommandProcessorOptions(generationId: "alpha#1", roundEpoch: 0));
+
+        var retired = processor.Process(Command());
+        Assert.Equal(1, retired.Value, "the original caller receives the actual result");
+        Assert.Equal("alpha#1", processor.CurrentGenerationId, "A to B to A returns to an equal generation string");
+        Assert.Equal(0L, processor.CurrentRoundEpoch!.Value, "the scope also has an equal round number");
+        Assert.Equal(0, processor.CachedCount, "equal scope values cannot revive the retired invocation's cache admission");
+        var current = processor.Process(Command());
+        Assert.Equal(2, current.Value, "the newly admitted scope executes independently");
+        Assert.Equal(2, handlerCalls, "the original scope and replacement scope each dispatch once");
+        Assert.Same(current, processor.Process(Command()), "replacement result is cached");
+    }
+
     [Test("AC-PRE-01 CommandProcessor_OffOwnerThread_IsTypedRejection_HandlerNotInvoked")]
     public void CommandProcessor_OffOwnerThread_IsTypedRejection_HandlerNotInvoked()
     {
