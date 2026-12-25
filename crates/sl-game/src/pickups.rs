@@ -1976,6 +1976,155 @@ mod pocket_tests {
     }
 
     #[test]
+    fn locker_transport_keeps_real_dynamic_pickups_and_revalidates_bounds() {
+        use sl_physics::data::{ColliderFile, WorldBuilder};
+        use sl_physics::math::Affine;
+
+        // Deliberately synthetic geometry/settings: exercise the actual Rapier
+        // pickup and locker coupling, not the authored PB2 drawer animation.
+        const PICKUP_ASSET: u32 = 10001;
+        const WRONG_LAYER_ASSET: u32 = 10002;
+        let shape = |layer| {
+            json!({
+                "layer": layer, "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0],
+                "identity": null, "path": "synthetic-box", "shape": "box",
+                "center": [0,0,0], "size": [0.25,0.25,0.25]
+            })
+        };
+        let rigid = json!({
+            "mass": 1.0, "linear_damping": 0.0, "angular_damping": 0.0,
+            "gravity": false, "kinematic": false, "constraints": 0
+        });
+        let data: ColliderFile = serde_json::from_value(json!({
+            "layers": ["Default", "InteractableNoPlayerCollision"],
+            "collision_matrix": [3,3], "meshes": [], "terrains": [],
+            "prefabs": {"pickup:10001": [shape(1)], "pickup:10002": [shape(0)]},
+            "dynamics": {
+                "gravity": [0,0,0], "fixed_step": 0.125,
+                "pickups": {"10001": rigid.clone(), "10002": rigid}
+            }
+        }))
+        .unwrap();
+        let mut physics = WorldBuilder::new(&data).build_with_dynamics().unwrap();
+        let sim = physics.dynamics_mut().expect("actual synthetic Dynamics");
+        assert_eq!(sim.pickup_prefab_count(), 2);
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let mut world = World::new();
+        let mut searches = Searches::default();
+        let rotation = [0.0, 0.0, 0.0, 1.0];
+        let moving_motion = Motion {
+            velocity: [0.5, 0.0, 0.0],
+            angular_velocity: [0.0, 0.0, 0.25],
+            ..Motion::at([0.25, 0.0, 0.5], rotation)
+        };
+        let sleeping_motion = Motion {
+            sleeping: true,
+            ..Motion::at([-0.5, 0.0, 0.25], rotation)
+        };
+        let wrong_motion = Motion::at([0.0, 0.0, 0.0], rotation);
+        let outside_motion = Motion::at([4.0, 0.0, 0.0], rotation);
+        let cases = [
+            // Deliberately stale world positions: adoption must use the live rigid body.
+            (PICKUP_ASSET, moving_motion, [9.0, 0.0, 0.0]),
+            (PICKUP_ASSET, sleeping_motion, sleeping_motion.position),
+            (WRONG_LAYER_ASSET, wrong_motion, wrong_motion.position),
+            (PICKUP_ASSET, outside_motion, [0.0, 0.0, 0.0]),
+        ];
+        let mut ids = [0; 4];
+        for (i, (asset, motion, world_position)) in cases.into_iter().enumerate() {
+            let id = world.spawn(&mut server, NetObject::new(0, asset, vec![]), None, 0.0);
+            ids[i] = id;
+            world.get_mut(id).unwrap().position = world_position;
+            searches.pickups.insert(
+                id,
+                Pickup {
+                    item: crate::inventory::item::SCP500,
+                    serial: i as u16 + 1,
+                    weight: 1.0,
+                    component: 0,
+                    info_index: 0,
+                    flags: 0,
+                    from_locker: false,
+                    radio_fields: None,
+                    ammo_index: None,
+                    initial_motion: None,
+                    ordinary_inventory_drop: false,
+                    motion_sync: None,
+                    attachment_code: 0,
+                },
+            );
+            assert!(sim.spawn(id, asset, motion, None, false));
+        }
+        let [moving, retained, wrong_layer, outside] = ids;
+        assert!(searches.pending_bodies.is_empty());
+        assert!(sim.motion(retained).unwrap().sleeping);
+        let closed = crate::waypoints::LockerFrame {
+            pose: Affine::IDENTITY,
+            center: [0.0; 3],
+            extents: [1.0; 3],
+        };
+        let opened = crate::waypoints::LockerFrame {
+            pose: Affine::from_pose([2.0, 0.0, 0.0], rotation),
+            ..closed
+        };
+        let mut waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        let waypoint = waypoints.claim_id().unwrap();
+        waypoints.set_locker_frame(waypoint, closed, true);
+        let (center, extents) = closed.bounds();
+        assert_eq!(sim.locker_pickup_intersects_box(moving, center, extents), Some(true));
+        assert_eq!(sim.locker_pickup_intersects_box(wrong_layer, center, extents), Some(false));
+        assert_eq!(sim.locker_pickup_intersects_box(outside, center, extents), Some(false));
+        searches.adopt_locker_pickups(waypoint, closed, &world, Some(&*sim));
+        assert_eq!(searches.locker_parents.len(), 2);
+        assert_eq!(searches.locker_parents.get(&moving), Some(&waypoint));
+        assert_eq!(searches.locker_parents.get(&retained), Some(&waypoint));
+        let local = waypoints.relative_pickup(sim.motion(moving).unwrap().position);
+        assert_eq!(local.waypoint, waypoint);
+        assert!(!local.out_of_range);
+
+        let before = sim.motion(moving).unwrap();
+        let wrong_before = sim.motion(wrong_layer).unwrap();
+        let outside_before = sim.motion(outside).unwrap();
+        searches.transport_locker_pickups(waypoint, closed, opened, &mut world, Some(&mut *sim));
+        waypoints.set_locker_frame(waypoint, opened, true);
+        let moved = sim.motion(moving).unwrap();
+        assert_eq!(moved.position, [2.25, 0.0, 0.5]);
+        assert_eq!(world.get(moving).unwrap().position, moved.position);
+        assert_eq!(world.get(moving).unwrap().rotation, moved.rotation);
+        assert_eq!(moved.velocity, before.velocity);
+        assert_eq!(moved.angular_velocity, before.angular_velocity);
+        assert_eq!(waypoints.relative_pickup(moved.position), local);
+        assert_eq!(waypoints.world(&local), moved.position);
+        assert_eq!(sim.motion(retained).unwrap().position, [1.5, 0.0, 0.25]);
+        assert_eq!(world.get(retained).unwrap().position, [1.5, 0.0, 0.25]);
+        assert_eq!(sim.motion(wrong_layer).unwrap(), wrong_before);
+        assert_eq!(sim.motion(outside).unwrap(), outside_before);
+        assert_eq!(world.get(wrong_layer).unwrap().position, wrong_motion.position);
+        assert_eq!(world.get(outside).unwrap().position, [0.0; 3]);
+
+        // The live body leaves the chamber while its last networked pose is still inside.
+        // Revalidation must detach it, wake the retained body, and not carry it back.
+        assert!(sim.teleport(moving, [4.5, 0.0, 0.0], rotation));
+        searches.revalidate_locker_pickups(waypoint, opened, &world, Some(&mut *sim));
+        assert!(!searches.locker_parents.contains_key(&moving));
+        assert_eq!(searches.locker_parents.len(), 1);
+        assert_eq!(searches.locker_parents.get(&retained), Some(&waypoint));
+        assert!(!sim.motion(retained).unwrap().sleeping);
+        let escaped = sim.motion(moving).unwrap();
+        searches.transport_locker_pickups(waypoint, opened, closed, &mut world, Some(&mut *sim));
+        waypoints.set_locker_frame(waypoint, closed, false);
+        assert_eq!(sim.motion(moving).unwrap(), escaped);
+        assert_eq!(world.get(moving).unwrap().position, moved.position);
+        assert_eq!(sim.motion(retained).unwrap().position, sleeping_motion.position);
+        assert_eq!(world.get(retained).unwrap().position, sleeping_motion.position);
+        assert_eq!(sim.motion(wrong_layer).unwrap(), wrong_before);
+        assert_eq!(sim.motion(outside).unwrap(), outside_before);
+        let inactive_relative = waypoints.relative_pickup(sleeping_motion.position);
+        assert_ne!(inactive_relative.waypoint, waypoint);
+        assert_eq!(waypoints.world(&inactive_relative), sleeping_motion.position);
+    }
+
+    #[test]
     fn warhead_destroys_only_scp244_pickups_inside_lifts_and_cancels_their_searches() {
         let mut server = MirrorServer::new(sl_net::ServerConfig::default());
         let mut world = World::new();

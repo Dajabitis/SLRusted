@@ -1349,6 +1349,15 @@ fn capsule_overlaps(
     false
 }
 
+/// An owned in-memory enraged actor for session-level pry routing regressions.
+/// Uses the existing synthetic role parameters; no extracted game data.
+#[cfg(test)]
+pub(crate) fn test_pry_gate_actor() -> (Scp096Params, Scp096) {
+    let mut actor = Scp096::spawn();
+    actor.rage = rage_state::ENRAGED;
+    (tests::params(), actor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1357,7 +1366,7 @@ mod tests {
 
     static W: std::sync::LazyLock<Waypoints> = std::sync::LazyLock::new(Waypoints::default);
 
-    fn params() -> Scp096Params {
+    pub(super) fn params() -> Scp096Params {
         Scp096Params {
             state: 1,
             audio: 2,
