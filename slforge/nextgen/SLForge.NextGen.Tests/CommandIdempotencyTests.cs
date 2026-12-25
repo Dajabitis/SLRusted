@@ -293,6 +293,33 @@ public sealed class CommandIdempotencyTests
         Assert.Equal(1, processor.CachedCount, "only the current-round result remains");
     }
 
+    [Test("CommandIdempotency_GenerationChangeDuringHandler_DoesNotCacheRetiredResult")]
+    public void CommandIdempotency_GenerationChangeDuringHandler_DoesNotCacheRetiredResult()
+    {
+        var handlerCalls = 0;
+        CommandProcessor<DamageCommand, int>? processor = null;
+        processor = new CommandProcessor<DamageCommand, int>(
+            command =>
+            {
+                var ordinal = ++handlerCalls;
+                if (command.GenerationId == "alpha#1")
+                {
+                    processor!.BeginGeneration("alpha#2", 0);
+                }
+                return OperationResult<int>.Success(ordinal);
+            },
+            new CommandProcessorOptions(generationId: "alpha#1", roundEpoch: 0));
+
+        var old = processor.Process(Command());
+        Assert.Equal(1, old.Value, "the admitted original invocation returns its actual result");
+        Assert.Equal(0, processor.CachedCount, "the retired generation cannot reintroduce a stale cache entry");
+        Assert.False(processor.TryGetResult("alpha#1", "cmd-damage-1", out _), "the retired result is not addressable");
+        var current = processor.Process(Command(generation: "alpha#2"));
+        Assert.Equal(2, current.Value, "the same id belongs independently to the new generation");
+        Assert.Equal(2, handlerCalls, "the old and new generations each dispatch exactly once");
+        Assert.Same(current, processor.Process(Command(generation: "alpha#2")), "the current result is cached");
+    }
+
     [Test("AC-PRE-01 CommandProcessor_OffOwnerThread_IsTypedRejection_HandlerNotInvoked")]
     public void CommandProcessor_OffOwnerThread_IsTypedRejection_HandlerNotInvoked()
     {
