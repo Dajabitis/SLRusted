@@ -1379,7 +1379,10 @@ mod tests {
                 if *index == p.strangle_index
                     && payload.first() == Some(&strangle_rpc::STRANGLE_TIMER)
         )));
-        assert_eq!(state.strangle_timer.next_use, 4.0 + STRANGLE_TIMER_ON_DISGUISE);
+        assert_eq!(
+            state.strangle_timer.next_use,
+            4.0 + STRANGLE_TIMER_ON_DISGUISE
+        );
     }
 
     #[test]
@@ -1479,7 +1482,10 @@ mod tests {
         assert!(late - started_at > p.strangle.attacker_damage_immunity_time);
         actions.clear();
         state.on_owner_damaged(&p, &context(early), early, &mut actions);
-        assert!(actions.is_empty(), "damage inside immunity must not end the hold");
+        assert!(
+            actions.is_empty(),
+            "damage inside immunity must not end the hold"
+        );
         assert_eq!(state.target.unwrap().victim, 2);
         assert_eq!(state.strangle_cooldown, before_interrupt);
         let held = state.update(&p, &context(4.5), &me, &viewers, 0.125, &mut rng);
@@ -1489,7 +1495,11 @@ mod tests {
         )));
 
         state.on_owner_damaged(&p, &context(late), late, &mut actions);
-        assert_eq!(actions.len(), 2, "one effect clear and one interruption RPC");
+        assert_eq!(
+            actions.len(),
+            2,
+            "one effect clear and one interruption RPC"
+        );
         assert!(matches!(
             &actions[0],
             Action::Strangled {
@@ -1512,7 +1522,11 @@ mod tests {
         assert_eq!(reader.read_u8().unwrap(), strangle_rpc::ATTACK_INTERRUPTED);
         assert_eq!(reader.read_f64().unwrap(), ready_at);
         assert_eq!(reader.read_f64().unwrap(), late);
-        assert_eq!(reader.remaining(), 0, "interrupted hold must not retain a target");
+        assert_eq!(
+            reader.remaining(),
+            0,
+            "interrupted hold must not retain a target"
+        );
         assert!(state.target.is_none());
         assert_eq!(state.strangle_cooldown.next_use, ready_at);
         assert_eq!(state.strangle_cooldown.initial_time, late);
@@ -1522,7 +1536,10 @@ mod tests {
         let interrupted_cooldown = state.strangle_cooldown;
         actions.clear();
         state.on_owner_damaged(&p, &context(4.875), 4.875, &mut actions);
-        assert!(actions.is_empty(), "a second callback must not resend interruption");
+        assert!(
+            actions.is_empty(),
+            "a second callback must not resend interruption"
+        );
         assert_eq!(state.strangle_cooldown, interrupted_cooldown);
         let after = state.update(&p, &context(5.0), &me, &viewers, 0.125, &mut rng);
         assert!(!after.iter().any(|a| matches!(
@@ -1548,15 +1565,36 @@ mod tests {
         let expiry = 4.0 + STRANGLE_TIMER_ON_DISGUISE;
         actions.clear();
         state.set_status(&p, DisguiseStatus::None, 5.0, &mut rng, &mut actions);
-        assert!(actions.is_empty(), "repeating reveal state must not rearm the window");
+        assert!(
+            actions.is_empty(),
+            "repeating reveal state must not rearm the window"
+        );
         assert_eq!(state.strangle_timer.next_use, expiry);
         assert!(!state.strangle_timer.is_ready(expiry - 0.1));
         assert!(state.strangle_timer.is_ready(expiry));
 
-        state.set_status(&p, DisguiseStatus::Active, expiry + 1.0, &mut rng, &mut actions);
-        state.set_status(&p, DisguiseStatus::None, expiry + 2.0, &mut rng, &mut actions);
+        state.set_status(
+            &p,
+            DisguiseStatus::Active,
+            expiry + 1.0,
+            &mut rng,
+            &mut actions,
+        );
+        state.set_status(
+            &p,
+            DisguiseStatus::None,
+            expiry + 2.0,
+            &mut rng,
+            &mut actions,
+        );
         assert!(!state.strangle_timer.is_ready(expiry + 2.0));
-        state.set_status(&p, DisguiseStatus::Active, expiry + 3.0, &mut rng, &mut actions);
+        state.set_status(
+            &p,
+            DisguiseStatus::Active,
+            expiry + 3.0,
+            &mut rng,
+            &mut actions,
+        );
         assert!(state.strangle_timer.is_ready(expiry + 3.0));
         assert_eq!(state.strangle_timer.next_use, expiry + 3.0);
     }

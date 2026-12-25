@@ -2243,9 +2243,18 @@ mod pocket_tests {
         let waypoint = waypoints.claim_id().unwrap();
         waypoints.set_locker_frame(waypoint, closed, true);
         let (center, extents) = closed.bounds();
-        assert_eq!(sim.locker_pickup_intersects_box(moving, center, extents), Some(true));
-        assert_eq!(sim.locker_pickup_intersects_box(wrong_layer, center, extents), Some(false));
-        assert_eq!(sim.locker_pickup_intersects_box(outside, center, extents), Some(false));
+        assert_eq!(
+            sim.locker_pickup_intersects_box(moving, center, extents),
+            Some(true)
+        );
+        assert_eq!(
+            sim.locker_pickup_intersects_box(wrong_layer, center, extents),
+            Some(false)
+        );
+        assert_eq!(
+            sim.locker_pickup_intersects_box(outside, center, extents),
+            Some(false)
+        );
         searches.adopt_locker_pickups(waypoint, closed, &world, Some(&*sim));
         assert_eq!(searches.locker_parents.len(), 2);
         assert_eq!(searches.locker_parents.get(&moving), Some(&waypoint));
@@ -2271,7 +2280,10 @@ mod pocket_tests {
         assert_eq!(world.get(retained).unwrap().position, [1.5, 0.0, 0.25]);
         assert_eq!(sim.motion(wrong_layer).unwrap(), wrong_before);
         assert_eq!(sim.motion(outside).unwrap(), outside_before);
-        assert_eq!(world.get(wrong_layer).unwrap().position, wrong_motion.position);
+        assert_eq!(
+            world.get(wrong_layer).unwrap().position,
+            wrong_motion.position
+        );
         assert_eq!(world.get(outside).unwrap().position, [0.0; 3]);
 
         // The live body leaves the chamber while its last networked pose is still inside.
@@ -2287,13 +2299,22 @@ mod pocket_tests {
         waypoints.set_locker_frame(waypoint, closed, false);
         assert_eq!(sim.motion(moving).unwrap(), escaped);
         assert_eq!(world.get(moving).unwrap().position, moved.position);
-        assert_eq!(sim.motion(retained).unwrap().position, sleeping_motion.position);
-        assert_eq!(world.get(retained).unwrap().position, sleeping_motion.position);
+        assert_eq!(
+            sim.motion(retained).unwrap().position,
+            sleeping_motion.position
+        );
+        assert_eq!(
+            world.get(retained).unwrap().position,
+            sleeping_motion.position
+        );
         assert_eq!(sim.motion(wrong_layer).unwrap(), wrong_before);
         assert_eq!(sim.motion(outside).unwrap(), outside_before);
         let inactive_relative = waypoints.relative_pickup(sleeping_motion.position);
         assert_ne!(inactive_relative.waypoint, waypoint);
-        assert_eq!(waypoints.world(&inactive_relative), sleeping_motion.position);
+        assert_eq!(
+            waypoints.world(&inactive_relative),
+            sleeping_motion.position
+        );
     }
 
     #[test]
