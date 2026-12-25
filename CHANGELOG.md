@@ -1,5 +1,12 @@
 # Changelog
 
+## Fixes from the integration branch · unpublished, 2026-12-25
+
+- An emergency release button waits until its door has stopped moving or being pried, and does nothing for a destroyed door.
+- A player who joins late gets the state of SCP-953 once and in the right order.
+- `ridlist` also counts rooms inside other rooms.
+- A plugin command keeps its identity when it runs another command or the round changes meanwhile.
+
 ## The map editor's folder · unpublished, 2026-12-25
 
 - The map editor's folder is now `MapEditor`, with a README. A `ProjectMER` folder is renamed at the next start, with everything in it.
