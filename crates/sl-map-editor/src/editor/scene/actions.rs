@@ -74,6 +74,9 @@ impl Scene {
         };
         let Some(target) = target.filter(|target| !self.nodes[*target].gone) else {
             let id = action.target;
+            if self.absent.contains(&id) {
+                return;
+            }
             self.messages
                 .push(format!("an action needs block {id}, which is not there"));
             return;

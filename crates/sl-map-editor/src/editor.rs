@@ -29,6 +29,7 @@ use live::{Live, Part, Spawned, Spawner, Work};
 use notes::{Notes, Shown};
 use rooms::{RoomFrame, frames};
 use scene::Scene;
+use scene::culling::View;
 
 /// The options after the file of `mp objimport`, and whether to overwrite.
 fn mesh_options(args: &[&str]) -> Result<(obj::Options, bool), String> {
@@ -274,6 +275,10 @@ impl MapEditor {
         let mut placements = Vec::new();
         let actions = self.config.action_enabled;
         let mut scenes = Vec::new();
+        let old = self.maps.get(map);
+        let old = old.and_then(|map| map.live.iter().find(|live| live.id == id));
+        // Moving an object must not change what is there.
+        let seed = old.map_or_else(rand::random, |live| live.seed);
         if let Some(schematic) = &schematic {
             // One that is only moved goes on with what it was doing.
             let live = self.maps.get_mut(map);
@@ -293,7 +298,7 @@ impl MapEditor {
             }
         }
         let moved = !scenes.is_empty();
-        for &at in frames.iter().filter(|_| !moved) {
+        for (room, &at) in frames.iter().enumerate().filter(|_| !moved) {
             let single = |content: Content, position: Vec3| Placement {
                 content,
                 position,
@@ -301,6 +306,8 @@ impl MapEditor {
                 scale: anchor.scale,
                 smoothing: SMOOTHING,
                 is_static: false,
+                hidden: false,
+                parent: None,
             };
             match &body {
                 Body::Object(content) => placements.push(single(content.clone(), at.position)),
@@ -331,6 +338,7 @@ impl MapEditor {
                     let mut scene = schematic.is_lively(actions).then(|| Scene::new(at));
                     schematic.place(
                         at,
+                        clutter_seed(seed, room),
                         |visit| {
                             let separate = self.config.backward_compatibility
                                 && visit.placement.as_ref().is_some_and(|placement| {
@@ -346,6 +354,7 @@ impl MapEditor {
                         &mut shown.skipped,
                     );
                     if let Some(mut scene) = scene {
+                        scene.absent = schematic.ids().filter(|id| !scene.knows(*id)).collect();
                         scene.start();
                         placements.extend(scene.placements(placements.len()));
                         scenes.push(scene);
@@ -371,6 +380,7 @@ impl MapEditor {
         live.object = Some(body);
         live.scale = anchor.scale;
         live.scenes = scenes;
+        live.seed = seed;
         live.schematic = schematic;
         self.spawner
             .replace(map, id, Part::Body, &mut live.body, placements);
@@ -436,6 +446,13 @@ impl MapEditor {
         }
     }
 
+    fn body_of(&self, map: &str, id: &str) -> Option<&live::Group> {
+        let live = &self.maps.get(map)?.live;
+        live.iter()
+            .find(|live| live.id == id)
+            .map(|live| &live.body)
+    }
+
     /// The map object a spawned toy belongs to.
     pub fn owner_of(&self, toy: u32) -> Option<&str> {
         self.maps
@@ -481,7 +498,7 @@ impl MapEditor {
             .flat_map(|(_, objects)| objects.entries())
             .map(|(id, _)| id.clone())
             .collect();
-        for (_, entry) in schematics.entries() {
+        for (schematic_id, entry) in schematics.entries() {
             let Ok((anchor, Body::Schematic(name))) = map::object("schematics", entry) else {
                 continue;
             };
@@ -492,8 +509,14 @@ impl MapEditor {
                 continue;
             };
             let mut blocks = Vec::new();
+            let seed = self.maps.get(UNTITLED).and_then(|map| {
+                let live = map.live.iter().find(|live| live.id == *schematic_id);
+                live.map(|live| live.seed)
+            });
+            let seed = seed.unwrap_or_default();
             schematic.place(
                 room.child(anchor.position, anchor.rotation, anchor.scale),
+                clutter_seed(seed, 0),
                 |visit| {
                     let block = visit.placement.map(|p| (visit.name.to_owned(), p));
                     blocks.extend(block);
@@ -723,11 +746,18 @@ impl MapEditor {
         }
     }
 
-    /// Runs the animations, triggers and actions of the schematics in use.
-    pub fn run_schematics(&mut self, players: &[(User, Vec3)], now: f64) {
+    /// Whether [`MapEditor::run_schematics`] needs to know where players look from.
+    pub fn has_zones(&self) -> bool {
+        let mut live = self.maps.values().flat_map(|map| &map.live);
+        live.any(|live| live.scenes.iter().any(Scene::has_zones))
+    }
+
+    /// Runs the animations, triggers, actions and culling zones of the schematics in use. `players` are
+    /// alive, `views` are of everyone.
+    pub fn run_schematics(&mut self, players: &[(User, Vec3)], views: &[(User, View)], now: f64) {
         for live in self.maps.values_mut().flat_map(|map| &mut map.live) {
             for scene in &mut live.scenes {
-                for (part, to) in scene.tick(players, now) {
+                for (part, to) in scene.tick(players, views, now) {
                     self.spawner.update(&mut live.body, part, to);
                 }
                 for (part, change) in scene.doors.drain(..) {
@@ -735,6 +765,9 @@ impl MapEditor {
                 }
                 for part in scene.removed.drain(..) {
                     self.spawner.remove(&mut live.body, part);
+                }
+                for (part, user, shown) in scene.sights.drain(..) {
+                    self.spawner.show_to(&live.body, part, user, shown);
                 }
                 self.block_commands.append(&mut scene.commands);
                 for problem in scene.messages.drain(..) {
@@ -804,10 +837,19 @@ impl MapEditor {
 
     /// An object was spawned again under another net id.
     pub fn renumbered(&mut self, old: u32, new: u32) {
-        let mut live = self.maps.values_mut().flat_map(|map| &mut map.live);
-        live.any(|live| live.body.renumber(old, new) || live.marks.renumber(old, new));
         // One that was deleted meanwhile is only in the queue.
         self.spawner.renumber(old, new);
+        for live in self.maps.values_mut().flat_map(|map| &mut map.live) {
+            if live.body.renumber(old, new) {
+                if let Some(part) = live.body.part_of(new) {
+                    self.spawner.show_spawned(live, part);
+                }
+                return;
+            }
+            if live.marks.renumber(old, new) {
+                return;
+            }
+        }
     }
 
     /// Records the outcome of every placement of `work`, in order. Returns console messages.
@@ -903,6 +945,11 @@ impl MapEditor {
             _ => self.messages.push(format!("unknown action \"{step}\"")),
         }
     }
+}
+
+/// Every room a schematic is in has its own `Clutter`.
+fn clutter_seed(seed: u64, room: usize) -> u64 {
+    seed.wrapping_add((room as u64) << 48)
 }
 
 /// Adds a map's objects to another's; the same id is replaced.

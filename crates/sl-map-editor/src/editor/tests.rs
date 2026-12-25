@@ -121,6 +121,7 @@ fn settle(editor: &mut MapEditor, next: &mut u32) -> (Vec<Placement>, Vec<u32>) 
                     | Content::Generator(_)
                     | Content::Locker(_)
                     | Content::Workstation { .. }
+                    | Content::CullingParent { .. }
                     | Content::Prefab(_) => Spawned::Toy(*next),
                     Content::Pickup { .. } => Spawned::Pickup(*next),
                 }

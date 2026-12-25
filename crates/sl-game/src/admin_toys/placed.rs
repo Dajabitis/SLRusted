@@ -156,7 +156,7 @@ impl Placeable for PlacedKind {
     }
 }
 
-/// A toy in world space, without a parent.
+/// A toy in world space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedToy {
     pub kind: PlacedKind,
@@ -171,6 +171,10 @@ pub struct PlacedToy {
     pub is_static: bool,
     /// The `MainCoords` of the room it is in, which only cameras report.
     pub room: [i8; 3],
+    /// Spawned hidden from everyone, see [`World::set_shown_to`].
+    pub hidden: bool,
+    /// The net id of the `SpawnableCullingParent` that switches it off, or 0.
+    pub parent: u32,
 }
 
 impl PlacedToy {
@@ -238,6 +242,7 @@ impl AdminToys {
         server: &mut MirrorServer,
         now: f64,
     ) -> Vec<Result<u32, ToyError>> {
+        let mut children = Vec::new();
         let results: Vec<_> = toys
             .iter()
             .map(|toy| {
@@ -252,7 +257,7 @@ impl AdminToys {
                     fpc: false,
                     room: toy.room,
                 };
-                self.spawn_inner(
+                let result = self.spawn_inner(
                     toy.kind.toy(),
                     HOST_CONNECTION,
                     &[],
@@ -264,9 +269,14 @@ impl AdminToys {
                     now,
                     None,
                     Some(toy),
-                )
+                );
+                if let (Ok(id), true) = (&result, toy.parent != 0) {
+                    children.push((*id, toy.parent));
+                }
+                result
             })
             .collect();
+        self.parented.extend(children.iter().map(|(id, _)| *id));
         if let Some(physics) = physics {
             let ids: Vec<u32> = results
                 .iter()

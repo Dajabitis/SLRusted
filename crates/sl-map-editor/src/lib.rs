@@ -21,6 +21,7 @@ pub use editor::gameplay::Teleported;
 pub use editor::live::{Change, Pose, Spawned, Work};
 pub use editor::rooms::RoomFrame;
 pub use editor::scene::DoorChange;
+pub use editor::scene::culling::View;
 pub use editor::tool_gun::{Hud, Mode, SCHEMATIC_SETTING, Setting, settings};
 pub use editor::{MapEditor, Round, UNTITLED, User};
 pub use files::map::CREATABLE;

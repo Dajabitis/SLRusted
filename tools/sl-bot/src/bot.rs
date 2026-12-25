@@ -646,7 +646,7 @@ impl Bot {
                 }
                 self.on_spawn(spawn);
             }
-            Ok(Some(Message::ObjectDestroy { net_id })) => {
+            Ok(Some(Message::ObjectDestroy { net_id } | Message::ObjectHide { net_id })) => {
                 self.world.objects.remove(&net_id);
                 self.world.rebuild_waypoints();
                 self.record(NetEvent::Despawn(net_id));

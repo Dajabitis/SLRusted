@@ -200,9 +200,17 @@ Using the gun and its keys requires `FacilityManagement`, whoever picked it up.
 
 ## Differences from ProjectMER
 
-- **Not supported yet**: camera transfers, culling,
-  clutter, audio, light flicker, damageable blocks and triggers that react to other triggers. `mp load` lists what it left out, and `mp save` keeps those
+- **Not supported yet**: camera transfers, audio, light flicker, damageable blocks and triggers that
+  react to other triggers. `mp load` lists what it left out, and `mp save` keeps those
   sections of the file.
+- `Clutter` blocks of a schematic are there with their `SpawnChance`, with everything below them. It is
+  drawn once per room when the map loads; moving the schematic does not draw again, saving the map does.
+- `CullingZone` blocks: players get what is below one, up to 128 blocks per tick or its `ObjectPerSpawn`,
+  when they, the player they watch or their SCP-079 camera are in it or in a zone connected to it, and
+  lose it 60 seconds after they left. The server always collides with it. Doors, lockers, generators,
+  workstations, Tesla gates, pickups, cameras, waypoints and player blockers below one are always there.
+- `CullingParent` blocks: the client itself switches off the toys below one while it does not see the
+  `BoundsSize` box. Unlike ProjectMER, the box turns with the schematic and toys deeper down belong to it too.
 - Doors in schematics use every door type and the keycard variants, like doors in maps. ProjectMER
   makes plain ones and turns the newer types into `Ez`. A moved door keeps its state.
 - A locker without `loot` or `chambers` in the file keeps the game's; ProjectMER makes it empty. The

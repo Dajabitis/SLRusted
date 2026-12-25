@@ -1,5 +1,7 @@
 //! The map editor's side of the session: its rooms, its commands and its spawning.
 
+use std::collections::HashMap;
+
 use rand::Rng;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer};
@@ -8,9 +10,10 @@ use super::Session;
 use crate::admin_toys::PlacedToy;
 use crate::doors::{Doors, lock};
 use crate::geometry::Vec3;
+use crate::roles::role;
 use sl_map_editor::{
     Catalog, Change, Content, DoorChange, Look, MapEditor, PlacedKind, Pose, RoomFrame, Round,
-    Spawned, Surface,
+    Spawned, Surface, View,
 };
 
 /// How far the tools look.
@@ -110,15 +113,44 @@ impl Session {
         }
     }
 
+    /// Where everyone sees the map from: spectators from the player they watch, SCP-079 from its
+    /// camera. `GenericEventHandlers` of ProjectMER.
+    fn editor_views(&self, world: &World) -> Vec<(ConnectionId, View)> {
+        let own = |conn: ConnectionId| match self.roles.get(&conn) {
+            Some(state) if state.role == role::FILMMAKER => View::Everywhere,
+            Some(state) if state.role == role::SCP_079 => self
+                .scp079_camera(conn)
+                .and_then(|camera| self.scp079_cameras.position_of(camera))
+                .map_or(View::Nowhere, View::From),
+            Some(state) if state.is_alive() => View::From(state.position),
+            _ => View::Nowhere,
+        };
+        self.roles
+            .iter()
+            .filter(|(conn, _)| **conn != super::HOST_CONNECTION)
+            .map(|(&conn, state)| {
+                let watches = matches!(state.role, role::SPECTATOR | role::OVERWATCH);
+                let watched = self.spectated_net_id(conn).filter(|_| watches);
+                let watched = watched.and_then(|id| world.get(id)?.owner());
+                (conn, own(watched.unwrap_or(conn)))
+            })
+            .collect()
+    }
+
     /// Players stepping into teleports and triggers, and what schematics do.
-    fn run_map_objects(&mut self, server: &mut MirrorServer, now: f64) {
+    fn run_map_objects(&mut self, world: &World, server: &mut MirrorServer, now: f64) {
         let players: Vec<_> = self
             .roles
             .iter()
             .filter(|(conn, role)| **conn != super::HOST_CONNECTION && role.is_alive())
             .map(|(conn, role)| (*conn, role.position))
             .collect();
-        self.map_editor.run_schematics(&players, now);
+        let views = if self.map_editor.has_zones() {
+            self.editor_views(world)
+        } else {
+            Vec::new()
+        };
+        self.map_editor.run_schematics(&players, &views, now);
         for to in self.map_editor.enter_teleports(&players, now) {
             if self.teleport(to.user, to.position, server, now) {
                 self.send_rotation_override(to.user, to.look, server, now);
@@ -135,7 +167,7 @@ impl Session {
         now: f64,
     ) -> Vec<String> {
         self.update_tool_guns(server, now);
-        self.run_map_objects(server, now);
+        self.run_map_objects(world, server, now);
         self.move_map_objects(doors, world, server, now);
         for (old, new) in self.take_moved_map_objects() {
             self.map_editor.renumbered(old, new);
@@ -173,9 +205,10 @@ impl Session {
                 self.aim_map_object(*id, *to);
                 continue;
             }
+            let local = self.admin_toys.local_position(*id, to.position, world);
             self.set_admin_toy_transform(
                 *id,
-                Some(to.position),
+                Some(local),
                 Some(to.rotation),
                 Some(to.scale),
                 world,
@@ -212,9 +245,29 @@ impl Session {
                 Change::Door(_) => {}
             }
         }
+        for &(id, conn, shown) in &work.sights {
+            world.set_shown_to(server, id, conn, shown, now);
+        }
+        // What belongs to a culling parent is spawned with its net id.
+        let mut culling = HashMap::new();
+        for (index, p) in work.placements().enumerate() {
+            if let Content::CullingParent { size } = p.content {
+                let result = self.spawn_culling_parent(p.position, size, doors, world, server, now);
+                culling.insert(index, result);
+            }
+        }
+        let parents: Vec<u32> = work
+            .parents(&self.map_editor, |index| {
+                culling
+                    .get(&index)
+                    .and_then(|result| result.as_ref().ok())
+                    .copied()
+            })
+            .collect();
         let toys: Vec<PlacedToy> = work
             .placements()
-            .filter_map(|p| match &p.content {
+            .zip(parents)
+            .filter_map(|(p, parent)| match &p.content {
                 Content::Toy(kind) => Some(PlacedToy {
                     kind: kind.clone(),
                     position: p.position,
@@ -228,6 +281,8 @@ impl Session {
                         }
                         _ => [0; 3],
                     },
+                    hidden: p.hidden,
+                    parent,
                 }),
                 _ => None,
             })
@@ -236,7 +291,7 @@ impl Session {
             .spawn_placed_toys(&toys, world, server, now)
             .into_iter();
         let mut results = Vec::new();
-        for p in work.placements() {
+        for (index, p) in work.placements().enumerate() {
             let pose = Pose {
                 position: p.position,
                 rotation: p.rotation,
@@ -260,8 +315,13 @@ impl Session {
                 Content::Locker(locker) => self
                     .spawn_map_locker(locker, &pose, doors, world, server, now)
                     .map_or_else(Spawned::Failed, Spawned::Toy),
+                Content::CullingParent { .. } => {
+                    culling.remove(&index).map_or(Spawned::Nothing, |result| {
+                        result.map_or_else(Spawned::Failed, Spawned::Toy)
+                    })
+                }
                 Content::Prefab(kind) => self
-                    .spawn_map_prefab(*kind, &pose, doors, world, server, now)
+                    .spawn_map_prefab(*kind, p.hidden, &pose, doors, world, server, now)
                     .map_or_else(Spawned::Failed, Spawned::Toy),
                 Content::Workstation { interactable } => self
                     .spawn_map_workstation(*interactable, &pose, doors, world, server, now)

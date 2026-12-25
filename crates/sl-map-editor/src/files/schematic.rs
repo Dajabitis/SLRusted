@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -86,7 +88,37 @@ pub struct Access {
     pub require_all: bool,
 }
 
+/// A `CullingZone`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZoneSpec {
+    /// `InvisibleInteractableToy.ColliderShape`.
+    pub shape: i32,
+    pub size: Vec3,
+    /// Of a box.
+    pub center: Vec3,
+    /// Blocks a player gets per tick; 0 leaves it to the server.
+    pub per_tick: usize,
+    pub connected: Vec<i64>,
+}
+
 impl Visit<'_> {
+    pub fn zone(&self) -> Option<ZoneSpec> {
+        let p = Properties(self.block.properties.as_ref());
+        (self.block_type == block::CULLING_ZONE).then(|| ZoneSpec {
+            shape: p
+                .choice("ColliderShape", values::COLLIDER_SHAPES)
+                .unwrap_or(1),
+            size: p.vector("ColliderSize").unwrap_or([1.0; 3]),
+            center: p.vector("ColliderCenter").unwrap_or_default(),
+            per_tick: p.number("ObjectPerSpawn").unwrap_or(0.0) as usize,
+            connected: p
+                .list("ConnectedZones")
+                .iter()
+                .filter_map(|id| id.parse().ok())
+                .collect(),
+        })
+    }
+
     pub fn events(&self) -> Vec<Event> {
         let events = self.block.properties.as_ref();
         let events = events.and_then(|p| p.get(ACTION_EVENTS));
@@ -134,8 +166,11 @@ pub(crate) mod block {
     pub const SHOOTING_TARGET: i32 = 32;
     pub const CAPYBARA: i32 = 34;
     pub const PLAYER_BLOCKER: i32 = 35;
+    pub const CULLING_PARENT: i32 = 36;
     pub const MIRROR_PREFAB: i32 = 37;
+    pub const CLUTTER: i32 = 38;
     pub const TRIGGER: i32 = 39;
+    pub const CULLING_ZONE: i32 = 41;
     pub const GENERATOR: i32 = 42;
     pub const TESLA_GATE: i32 = 44;
 
@@ -145,10 +180,7 @@ pub(crate) mod block {
             6 => "Teleport",
             7 => "Locker",
             33 => "PlayerSpawnPoint",
-            36 => "CullingParent",
-            38 => "Clutter",
             40 => "AudioPlayer",
-            41 => "CullingZone",
             43 => "CameraTransfer",
             _ => "unknown block",
         }
@@ -176,6 +208,11 @@ impl Properties<'_> {
         list.into_iter().flatten().map(text).collect()
     }
 
+    fn vector(&self, key: &str) -> Option<Vec3> {
+        let vector = Vector::deserialize(self.0?.get(key)?).ok()?;
+        Some(vector.into())
+    }
+
     fn number(&self, key: &str) -> Option<f32> {
         values::number(&self.text(key)?)
     }
@@ -201,11 +238,15 @@ impl Schematic {
             .map_err(|e| e.to_string())
     }
 
-    /// Whether its blocks can move or do something after they spawned.
+    /// Whether its blocks can move, hide or do something after they spawned.
     pub fn is_lively(&self, actions: bool) -> bool {
         self.blocks.iter().any(|block| {
             let properties = block.properties.as_ref();
             self.animator(block).is_some()
+                || matches!(
+                    block.block_type,
+                    block::CULLING_PARENT | block::CULLING_ZONE
+                )
                 || actions && properties.is_some_and(|p| p.contains_key(ACTION_EVENTS))
         })
     }
@@ -217,11 +258,17 @@ impl Schematic {
             .and_then(|name| self.animators.get(name))
     }
 
-    /// Hands `out` the blocks under `root`, parents before their children. Blocks this server cannot make are counted in
+    pub fn ids(&self) -> impl Iterator<Item = i64> {
+        self.blocks.iter().map(|block| block.object_id)
+    }
+
+    /// Hands `out` the blocks under `root`, parents before their children. `seed` decides which
+    /// `Clutter` is there. Blocks this server cannot make are counted in
     /// `skipped`; their children still appear where they belong.
     pub fn place(
         &self,
         root: Transform,
+        seed: u64,
         mut out: impl FnMut(Visit),
         skipped: &mut BTreeMap<&'static str, usize>,
     ) {
@@ -237,10 +284,23 @@ impl Schematic {
                 if !placed.insert(block.object_id) {
                     continue;
                 }
+                if block.block_type == block::CLUTTER {
+                    let p = Properties(block.properties.as_ref());
+                    let chance = p.number("SpawnChance").unwrap_or(100.0);
+                    let mut rng = StdRng::seed_from_u64(seed ^ block.object_id as u64);
+                    if rng.gen_range(0.0..100.0) >= chance {
+                        continue;
+                    }
+                }
                 let mut scale = Vec3::from(block.scale);
                 if matches!(
                     block.block_type,
-                    block::EMPTY | block::CAMERA | block::TRIGGER
+                    block::EMPTY
+                        | block::CAMERA
+                        | block::TRIGGER
+                        | block::CLUTTER
+                        | block::CULLING_PARENT
+                        | block::CULLING_ZONE
                 ) && scale == [0.0; 3]
                 {
                     scale = [1.0; 3];
@@ -273,6 +333,8 @@ impl Schematic {
                             },
                             smoothing: if is_static { 0 } else { smoothing },
                             is_static,
+                            hidden: false,
+                            parent: None,
                         })
                     }
                     Some(None) => None,
@@ -309,7 +371,23 @@ impl Block {
     fn content(&self) -> Option<Option<Content>> {
         let p = Properties(self.properties.as_ref());
         let kind = match self.block_type {
-            block::EMPTY | block::TRIGGER => return Some(None),
+            block::EMPTY | block::TRIGGER | block::CLUTTER | block::CULLING_ZONE => {
+                return Some(None);
+            }
+            block::CULLING_PARENT => {
+                // The block's own scale is part of its transform, but not of `BoundsSize`.
+                let scale = Vec3::from(self.scale);
+                let size = p.vector("BoundsSize").map_or([1.0; 3], |size| {
+                    std::array::from_fn(|i| {
+                        if scale[i] == 0.0 {
+                            size[i]
+                        } else {
+                            size[i] / scale[i]
+                        }
+                    })
+                });
+                return Some(Some(Content::CullingParent { size }));
+            }
             block::PRIMITIVE => {
                 let flags = p
                     .text("PrimitiveFlags")
@@ -456,7 +534,7 @@ mod tests {
              "Properties":{"PrimitiveType":3,"Color":"510:0:0:1","PrimitiveFlags":2,"Static":true}},
             {"Name":"old","ObjectId":3,"ParentId":100,"Scale":{"x":-1,"y":1,"z":1},"BlockType":1,
              "Properties":{"PrimitiveType":"Quad","Color":"00FF00FF"}},
-            {"Name":"locker","ObjectId":4,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":36,
+            {"Name":"locker","ObjectId":4,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":40,
              "Properties":{}},
             {"Name":"door","ObjectId":7,"ParentId":100,"Scale":{"x":1,"y":1,"z":1},"BlockType":30,
              "Properties":{"DoorType":4,"IsLocked":true,"RequiredPermissions":2}},
@@ -486,8 +564,8 @@ mod tests {
         let schematic = Schematic::parse(JSON).unwrap();
         let root = Transform::new([10.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
         let (mut out, mut skipped) = (Vec::new(), BTreeMap::new());
-        schematic.place(root, |v| out.extend(v.placement), &mut skipped);
-        assert_eq!(skipped, BTreeMap::from([("CullingParent", 1)]));
+        schematic.place(root, 0, |v| out.extend(v.placement), &mut skipped);
+        assert_eq!(skipped, BTreeMap::from([("AudioPlayer", 1)]));
         assert_eq!(out.len(), 11);
         for content in [
             Content::Generator(GeneratorSpec {
@@ -574,5 +652,38 @@ mod tests {
     fn broken_json_is_an_error() {
         assert!(Schematic::parse("{").is_err());
         assert!(Schematic::parse("{\"Blocks\": 3}").is_err());
+    }
+
+    #[test]
+    fn clutter_is_there_or_not_with_everything_below_it() {
+        let json = r#"{"RootObjectId":1,"Blocks":[
+            {"Name":"never","ObjectId":2,"ParentId":1,"BlockType":38,"Properties":{"SpawnChance":0}},
+            {"Name":"x","ObjectId":3,"ParentId":2,"BlockType":44},
+            {"Name":"always","ObjectId":4,"ParentId":1,"BlockType":38,"Properties":{"SpawnChance":100}},
+            {"Name":"y","ObjectId":5,"ParentId":4,"BlockType":44},
+            {"Name":"half","ObjectId":6,"ParentId":1,"BlockType":38,"Properties":{"SpawnChance":50}},
+            {"Name":"z","ObjectId":7,"ParentId":6,"BlockType":44}]}"#;
+        let schematic = Schematic::parse(json).unwrap();
+        let root = Transform::new([0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
+        let names = |seed| {
+            let mut names = Vec::new();
+            schematic.place(
+                root,
+                seed,
+                |v| names.extend(v.placement.map(|_| v.name.to_owned())),
+                &mut BTreeMap::new(),
+            );
+            names.sort_unstable();
+            names
+        };
+        let mut halves = 0;
+        for seed in 0..200 {
+            let there = names(seed);
+            assert_eq!(there, names(seed));
+            assert_eq!(there[0], "y");
+            assert!(!there.contains(&"x".to_owned()));
+            halves += there.len() - 1;
+        }
+        assert!((60..140).contains(&halves), "{halves}");
     }
 }

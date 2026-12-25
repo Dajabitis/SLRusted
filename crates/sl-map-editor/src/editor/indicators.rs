@@ -32,6 +32,8 @@ pub fn of(body: &Body, frames: &[Transform], scale: Vec3, catalog: &Catalog) -> 
                 rotation,
                 scale,
                 smoothing: SMOOTHING,
+                hidden: false,
+                parent: None,
                 is_static: false,
             });
         };

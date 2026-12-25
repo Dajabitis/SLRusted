@@ -43,6 +43,12 @@ impl Transform {
         std::array::from_fn(|axis| rotate(inverse, self.basis[axis])[axis])
     }
 
+    /// How large a box around a local box of this size is that is not turned.
+    pub fn bounds(&self, size: Vec3) -> Vec3 {
+        let side = |row: usize, axis: usize| (self.basis[axis][row] * size[axis]).abs();
+        std::array::from_fn(|row| (0..3).map(|axis| side(row, axis)).sum())
+    }
+
     /// A child with a local position, Euler angles in degrees and scale.
     pub fn child(&self, position: Vec3, euler_angles: Vec3, scale: Vec3) -> Self {
         let [x, y, z] = euler_angles;

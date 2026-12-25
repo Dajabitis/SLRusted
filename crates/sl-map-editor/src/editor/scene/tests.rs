@@ -43,7 +43,7 @@ fn scene() -> (Scene, Vec<Placement>) {
     let root = Transform::new([0.0, 100.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
     let mut scene = Scene::new(root);
     let mut skipped = Default::default();
-    schematic.place(root, |visit| scene.add(&visit, true, true), &mut skipped);
+    schematic.place(root, 0, |visit| scene.add(&visit, true, true), &mut skipped);
     assert!(skipped.is_empty(), "{skipped:?}");
     scene.start();
     let placements = scene.placements(0);
@@ -68,16 +68,16 @@ fn a_button_opens_an_animated_gate_and_runs_its_actions_in_turn() {
     });
     // Clients would never see a static toy move.
     assert!(!placements[panel].is_static);
-    assert!(scene.tick(&[], 0.0).is_empty());
+    assert!(scene.tick(&[], &[], 0.0).is_empty());
 
     scene.use_button(button, "OnInteraction", USER, 0, 0.0);
-    scene.tick(&[], 0.1);
+    scene.tick(&[], &[], 0.1);
     assert_eq!(commands(&mut scene), ["no"]);
     assert!(!scene.allows(button, 0) && scene.allows(button, KEYCARD));
 
     scene.use_button(button, "OnInteraction", USER, KEYCARD, 0.1);
-    scene.tick(&[], 0.2);
-    let changed = scene.tick(&[], 0.45);
+    scene.tick(&[], &[], 0.2);
+    let changed = scene.tick(&[], &[], 0.45);
     let [(part, moved)] = &changed[..] else {
         panic!("{changed:?}");
     };
@@ -89,18 +89,18 @@ fn a_button_opens_an_animated_gate_and_runs_its_actions_in_turn() {
     let mut now = 0.45;
     while scene.commands.is_empty() {
         now += 0.1;
-        scene.tick(&[], now);
+        scene.tick(&[], &[], now);
     }
     assert!((1.4..1.7).contains(&now), "{now}");
     let ran = scene.commands.drain(..).next();
     assert_eq!(ran, Some(("bc 5 hi [p_id]".to_owned(), Some(USER))));
-    let changed = scene.tick(&[], now + 0.1);
+    let changed = scene.tick(&[], &[], now + 0.1);
     let red = |p: &Placement| {
         matches!(p.content, Content::Toy(PlacedKind::Primitive { color, .. })
             if color == [1.0, 0.0, 0.0, 1.0])
     };
     assert!(red(&changed[0].1) && (changed[0].1.position[1] - 106.0).abs() < 1e-3);
-    scene.tick(&[], now + 0.2);
+    scene.tick(&[], &[], now + 0.2);
     assert_eq!(scene.removed, [panel]);
     assert_eq!(scene.placements(0).len(), 1);
     assert_eq!(scene.messages, [""; 0]);
@@ -117,7 +117,7 @@ fn a_trigger_follows_a_player_in_and_out() {
         (20.0, "out"),
         (20.0, ""),
     ] {
-        scene.tick(&at(x), 0.0);
+        scene.tick(&at(x), &[], 0.0);
         let before = commands(&mut scene);
         // What a trigger starts runs on the next tick.
         scene.run_actions(0.0);
@@ -132,4 +132,91 @@ fn a_trigger_follows_a_player_in_and_out() {
     assert!(reaches(0, &zone, [2.0; 3], [1.2, 0.0, 0.0]));
     assert!(reaches(1, &zone, [1.0, 3.0, 1.0], [0.0, 3.9, 0.0]));
     assert!(!reaches(1, &zone, [1.0, 3.0, 1.0], [0.0, 4.1, 0.0]));
+}
+
+/// Two connected zones, the second with a door that never hides, and a culling parent.
+const CULLED: &str = r##"{"RootObjectId":1,"Blocks":[
+    {"Name":"Near","ObjectId":2,"ParentId":1,"Scale":{"x":1,"y":1,"z":1},"BlockType":41,
+     "Properties":{"ColliderShape":1,"ColliderSize":{"x":5,"y":5,"z":5},"ObjectPerSpawn":1,
+        "ConnectedZones":[3]}},
+    {"Name":"Far","ObjectId":3,"ParentId":1,"Position":{"x":100,"y":0,"z":0},
+     "Scale":{"x":1,"y":1,"z":1},"BlockType":41,"Properties":{"ColliderShape":0,
+        "ColliderSize":{"x":4,"y":4,"z":4}}},
+    {"Name":"A","ObjectId":4,"ParentId":2,"Scale":{"x":1,"y":1,"z":1},"BlockType":1,
+     "Properties":{"PrimitiveType":3,"Color":"FFFFFFFF","PrimitiveFlags":3}},
+    {"Name":"B","ObjectId":5,"ParentId":4,"Scale":{"x":1,"y":1,"z":1},"BlockType":1,
+     "Properties":{"PrimitiveType":3,"Color":"FFFFFFFF","PrimitiveFlags":3}},
+    {"Name":"C","ObjectId":6,"ParentId":3,"Scale":{"x":1,"y":1,"z":1},"BlockType":1,
+     "Properties":{"PrimitiveType":3,"Color":"FFFFFFFF","PrimitiveFlags":3}},
+    {"Name":"Door","ObjectId":7,"ParentId":3,"Scale":{"x":1,"y":1,"z":1},"BlockType":30},
+    {"Name":"Box","ObjectId":8,"ParentId":1,"Rotation":{"x":0,"y":90,"z":0},
+     "Scale":{"x":2,"y":2,"z":2},"BlockType":36,
+     "Properties":{"BoundsSize":{"x":10,"y":4,"z":6}}},
+    {"Name":"Inner","ObjectId":9,"ParentId":8,"Scale":{"x":1,"y":1,"z":1},"BlockType":1,
+     "Properties":{"PrimitiveType":3,"Color":"FFFFFFFF","PrimitiveFlags":3}}]}"##;
+
+#[test]
+fn zones_show_their_blocks_to_those_who_are_near() {
+    let schematic = Schematic::parse(CULLED).unwrap();
+    assert!(schematic.is_lively(false));
+    let root = Transform::new([0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
+    let mut scene = Scene::new(root);
+    schematic.place(
+        root,
+        0,
+        |v| scene.add(&v, true, true),
+        &mut Default::default(),
+    );
+    scene.start();
+    let placements = scene.placements(0);
+    let part = |id: i64| scene.nodes[scene.by_id[&id]].part.unwrap();
+    let (a, b, c) = (part(4), part(5), part(6));
+    let hidden: Vec<_> = (0..placements.len())
+        .filter(|i| placements[*i].hidden)
+        .collect();
+    let mut expected = vec![a, b, c];
+    expected.sort_unstable();
+    assert_eq!(hidden, expected);
+
+    let parent = &placements[part(8)];
+    let Content::CullingParent { size } = parent.content else {
+        panic!("{parent:?}")
+    };
+    // Turned with the block, but not scaled by it.
+    for (got, wanted) in size.into_iter().zip([6.0, 4.0, 10.0]) {
+        assert!((got - wanted).abs() < 1e-3, "{size:?}");
+    }
+    assert_eq!(placements[part(9)].parent, Some(part(8)));
+
+    let mut at = |view: View, now: f64| {
+        scene.tick(&[], &[(USER, view)], now);
+        let mut sights = std::mem::take(&mut scene.sights);
+        sights.sort_unstable();
+        sights
+    };
+    let sorted = |mut v: Vec<(usize, User, bool)>| {
+        v.sort_unstable();
+        v
+    };
+    let away = View::From([50.0, 0.0, 0.0]);
+    assert!(at(away, 0.0).is_empty());
+    // One block a tick, and the connected zone at once.
+    let near = View::From([4.0, 0.0, 0.0]);
+    assert_eq!(
+        at(near, 1.0),
+        sorted(vec![(a, USER, true), (c, USER, true)])
+    );
+    assert_eq!(at(near, 2.0), [(b, USER, true)]);
+    assert!(at(near, 3.0).is_empty());
+    // Coming back in time keeps them.
+    assert!(at(away, 4.0).is_empty());
+    assert!(at(near, 50.0).is_empty());
+    assert!(at(View::Nowhere, 60.0).is_empty());
+    assert!(at(away, 119.0).is_empty());
+    let gone = vec![(a, USER, false), (b, USER, false), (c, USER, false)];
+    assert_eq!(at(away, 120.0), sorted(gone));
+    // The far zone brings only its own.
+    assert_eq!(at(View::From([101.0, 0.0, 0.0]), 121.0), [(c, USER, true)]);
+    assert_eq!(scene.viewers_of(c), [USER]);
+    assert!(scene.viewers_of(a).is_empty());
 }

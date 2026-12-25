@@ -3,6 +3,7 @@
 
 mod actions;
 mod animator;
+pub(crate) mod culling;
 #[cfg(test)]
 mod tests;
 
@@ -18,6 +19,7 @@ use crate::object::placed::PlacedKind;
 use crate::object::{Content, Placement, SMOOTHING};
 use actions::Run;
 use animator::Animator;
+use culling::{View, Zone, can_be_culled};
 
 /// Unity's `Time.maximumDeltaTime`: how far one tick can advance an animation.
 const MAX_STEP: f64 = 1.0 / 3.0;
@@ -55,6 +57,9 @@ struct Node {
     part: Option<usize>,
     events: Vec<Event>,
     access: Access,
+    /// The `CullingZone` and the `CullingParent` that what is below it belongs to.
+    zone: Option<usize>,
+    culling_parent: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -74,6 +79,7 @@ pub struct Scene {
     by_id: HashMap<i64, usize>,
     animators: Vec<Animator>,
     triggers: Vec<Trigger>,
+    zones: Vec<Zone>,
     runs: Vec<Run>,
     seen: Option<f64>,
     /// Nodes with a new pose or content since the last [`Scene::tick`].
@@ -84,6 +90,10 @@ pub struct Scene {
     pub doors: Vec<(usize, DoorChange)>,
     pub removed: Vec<usize>,
     pub messages: Vec<String>,
+    /// Who gets (or loses) a hidden block, by place among the placements.
+    pub sights: Vec<(usize, User, bool)>,
+    /// `Clutter` that is not there this time, with everything below it.
+    pub absent: HashSet<i64>,
 }
 
 impl Scene {
@@ -106,6 +116,8 @@ impl Scene {
             part: None,
             events: Vec::new(),
             access: Access::default(),
+            zone: None,
+            culling_parent: None,
         });
         scene
     }
@@ -139,7 +151,19 @@ impl Scene {
             part: (spawned && placement.is_some()).then_some(0),
             events: if actions { visit.events() } else { Vec::new() },
             access: visit.access(),
+            zone: self.nodes[parent].zone,
+            culling_parent: self.nodes[parent].culling_parent,
         });
+        if let Some(spec) = visit.zone() {
+            self.nodes[index].zone = Some(self.add_zone(index, spec));
+        } else if self.is_hidden(index)
+            && let Some(zone) = self.nodes[index].zone
+        {
+            self.add_to_zone(zone, index);
+        }
+        if visit.block_type == block::CULLING_PARENT {
+            self.nodes[index].culling_parent = Some(index);
+        }
         if let Some(controller) = visit.animator {
             self.animators
                 .push(Animator::new(index, controller.clone()));
@@ -166,8 +190,17 @@ impl Scene {
             }
             self.bind(animator);
         }
+        self.connect_zones();
         self.settle();
         self.changed.clear();
+    }
+
+    /// Whether only those in its zone have it.
+    fn is_hidden(&self, index: usize) -> bool {
+        let node = &self.nodes[index];
+        node.zone.is_some()
+            && node.part.is_some()
+            && node.content.as_ref().is_some_and(can_be_culled)
     }
 
     /// The placements as they are now, numbered from `first`.
@@ -239,7 +272,27 @@ impl Scene {
         let node = &self.nodes[index];
         let content = node.content.as_ref().filter(|_| !node.gone)?;
         node.part?;
+        let hidden_until_near = self.is_hidden(index);
+        if let Content::CullingParent { size } = content {
+            // Clients do not turn or scale the box, and what belongs to it is placed from its middle.
+            return Some(Placement {
+                content: Content::CullingParent {
+                    size: node.world.bounds(*size),
+                },
+                position: node.world.position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
+                smoothing: 0,
+                is_static: true,
+                hidden: false,
+                parent: None,
+            });
+        }
+        let is_toy = matches!(content, Content::Toy(_)) && can_be_culled(content);
+        let parent = node.culling_parent.filter(|_| is_toy);
         Some(Placement {
+            hidden: hidden_until_near,
+            parent: parent.and_then(|parent| self.nodes[parent].part),
             content: if self.is_active(index) {
                 content.clone()
             } else {
@@ -258,8 +311,13 @@ impl Scene {
         })
     }
 
-    /// Advances animations, triggers and actions. Returns the placements that changed.
-    pub fn tick(&mut self, players: &[(User, Vec3)], now: f64) -> Vec<(usize, Placement)> {
+    /// Advances animations, triggers, actions and culling zones. Returns the placements that changed.
+    pub fn tick(
+        &mut self,
+        players: &[(User, Vec3)],
+        views: &[(User, View)],
+        now: f64,
+    ) -> Vec<(usize, Placement)> {
         let step = self.seen.replace(now).map_or(0.0, |seen| now - seen);
         let step = step.clamp(0.0, MAX_STEP) as f32;
         self.run_actions(now);
@@ -270,6 +328,7 @@ impl Scene {
             self.settle();
         }
         self.run_triggers(players, now);
+        self.run_zones(views, now);
         let mut changed: Vec<_> = std::mem::take(&mut self.changed).into_iter().collect();
         changed.sort_unstable();
         changed
@@ -307,6 +366,10 @@ impl Scene {
             }
             self.triggers[index].inside = inside;
         }
+    }
+
+    pub fn knows(&self, id: i64) -> bool {
+        self.by_id.contains_key(&id)
     }
 
     pub fn has(&self, part: usize) -> bool {

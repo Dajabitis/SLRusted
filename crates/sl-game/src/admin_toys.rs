@@ -1170,6 +1170,26 @@ impl AdminToys {
         object.components[template.component]
             .state_mut()
             .initial_tail = tail;
+        // A culling parent is neither turned nor scaled, so only the place differs.
+        let parent = placed.map_or(0, |toy| toy.parent);
+        let mut local = position;
+        if let Some(origin) = world.get(parent).map(|parent| parent.position) {
+            local = std::array::from_fn(|i| position[i] - origin[i]);
+            set_var(
+                &schema,
+                &template.template,
+                &mut object,
+                kind.script(),
+                "Position",
+                vec3_json(local),
+            )?;
+            // `AdminToyBase.OnSerialize` writes the parent first.
+            let tail = &mut object.components[template.component]
+                .state_mut()
+                .initial_tail;
+            tail[..4].copy_from_slice(&parent.to_le_bytes());
+        }
+        object.force_hidden = placed.is_some_and(|toy| toy.hidden);
         object.position = position;
         object.rotation = rotation;
         object.scale = toy_scale;
@@ -1184,14 +1204,14 @@ impl AdminToys {
             kind,
             admin,
             component: template.component,
-            position,
+            position: local,
             rotation,
             scale: toy_scale,
             smoothing: placed.map_or(0, |toy| toy.smoothing),
             is_static: placed.is_some_and(|toy| toy.is_static),
             rests: placed.is_some_and(PlacedToy::rests),
             moved: None,
-            parent: 0,
+            parent,
             waypoint,
             waypoint_priority,
             waypoint_size,
@@ -1915,6 +1935,13 @@ impl AdminToys {
         self.mark_children_dirty(net_id);
         self.refresh_dirty_poses(world, waypoints, physics, server, now);
         true
+    }
+
+    /// A place in the world as [`Self::set_transform`] wants it, for a toy of a culling parent.
+    pub fn local_position(&self, net_id: u32, position: Vec3, world: &World) -> Vec3 {
+        let parent = self.toys.get(&net_id).map_or(0, |toy| toy.parent);
+        let origin = world.get(parent).map_or([0.0; 3], |parent| parent.position);
+        std::array::from_fn(|i| position[i] - origin[i])
     }
 
     /// `AdminToyBase.NetworkMovementSmoothing`.

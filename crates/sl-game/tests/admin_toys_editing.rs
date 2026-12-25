@@ -231,6 +231,8 @@ fn placed_toys_rest_unless_they_move() {
         smoothing: 60,
         is_static,
         room: [0; 3],
+        hidden: false,
+        parent: 0,
     };
     let cube = PlacedKind::Primitive {
         shape: 3,

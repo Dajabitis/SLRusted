@@ -1,5 +1,9 @@
 # Changelog
 
+## Clutter and culling in schematics · unpublished, 2026-12-25
+
+- Map editor: `Clutter`, `CullingZone` and `CullingParent` blocks of schematics work.
+
 ## The settings folder is `.config` · unpublished, 2026-12-26
 
 - `./slrusted.rs` and the egg keep configs, plugins, maps and logs in `.config` instead of `AppData`. An existing `AppData` is renamed at the next start or Reinstall.

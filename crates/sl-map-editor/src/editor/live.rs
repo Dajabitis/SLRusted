@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
-use super::LoadedMap;
 use super::gameplay::touches;
 use super::scene::{DoorChange, Scene};
+use super::{LoadedMap, MapEditor, User};
 use crate::Content;
 use crate::files::map::Body;
 use crate::files::schematic::Schematic;
@@ -77,7 +77,7 @@ impl Group {
         toy.map(|(_, id)| *id = new).is_some()
     }
 
-    fn toy(&self, part: usize) -> Option<u32> {
+    pub fn toy(&self, part: usize) -> Option<u32> {
         // They are spawned in order.
         let found = self.toys.binary_search_by_key(&part, |(part, _)| *part);
         found.ok().map(|at| self.toys[at].1)
@@ -105,6 +105,8 @@ pub struct Live {
     /// The schematic it shows, one scene per room if something happens in it.
     pub schematic: Option<Arc<Schematic>>,
     pub scenes: Vec<Scene>,
+    /// Decides which `Clutter` its schematic has.
+    pub seed: u64,
 }
 
 /// Something about a spawned object that is not where it is.
@@ -132,12 +134,39 @@ pub struct Work {
     /// Everything but pickups.
     pub moves: Vec<(u32, Pose)>,
     pub changes: Vec<(u32, Change)>,
+    /// Who gets or loses an object that is hidden from everyone else.
+    pub sights: Vec<(u32, User, bool)>,
     pub(crate) jobs: Vec<(Job, Placement)>,
 }
 
 impl Work {
     pub fn placements(&self) -> impl Iterator<Item = &Placement> {
         self.jobs.iter().map(|(_, placement)| placement)
+    }
+
+    /// The net id of every placement's culling parent, or 0. `spawned` knows those of this work, by
+    /// their place in it.
+    pub fn parents(
+        &self,
+        editor: &MapEditor,
+        spawned: impl Fn(usize) -> Option<u32>,
+    ) -> impl Iterator<Item = u32> {
+        self.jobs
+            .iter()
+            .map(move |(job, placement)| {
+                let parent = placement.parent?;
+                let same = |(other, _): &(Job, Placement)| {
+                    other.index == parent
+                        && other.part == job.part
+                        && other.object == job.object
+                        && other.map == job.map
+                };
+                match self.jobs.iter().position(same) {
+                    Some(index) => spawned(index),
+                    None => editor.body_of(&job.map, &job.object)?.toy(parent),
+                }
+            })
+            .map(Option::unwrap_or_default)
     }
 }
 
@@ -150,6 +179,7 @@ pub struct Spawner {
     moves: HashMap<u32, Pose>,
     move_order: VecDeque<u32>,
     changes: Vec<(u32, Change)>,
+    sights: Vec<(u32, User, bool)>,
 }
 
 fn pose(p: &Placement) -> Pose {
@@ -167,7 +197,11 @@ fn moves_to(from: &Placement, to: &Placement) -> bool {
     }
     from.content == to.content
         && from.smoothing == to.smoothing
-        && !matches!(from.content, Content::Pickup { .. })
+        && (from.hidden, from.parent) == (to.hidden, to.parent)
+        && !matches!(
+            from.content,
+            Content::Pickup { .. } | Content::CullingParent { .. }
+        )
         // Clients never look at a static toy's position again.
         && !from.is_static
         && !to.is_static
@@ -219,7 +253,8 @@ impl Spawner {
         }
         let group = std::mem::take(group);
         self.remove_toys
-            .extend(group.toys.into_iter().map(|(_, toy)| toy));
+            // Clients would take what belongs to a culling parent away with it.
+            .extend(group.toys.into_iter().rev().map(|(_, toy)| toy));
         self.remove_pickups
             .extend(group.pickups.into_iter().map(|(_, pickup)| pickup));
     }
@@ -294,6 +329,24 @@ impl Spawner {
             .for_each(|id| *id = new);
         let changes = self.changes.iter_mut().filter(|(id, _)| *id == old);
         changes.for_each(|(id, _)| *id = new);
+        let sights = self.sights.iter_mut().filter(|(id, ..)| *id == old);
+        sights.for_each(|(id, ..)| *id = new);
+    }
+
+    pub fn show_to(&mut self, group: &Group, part: usize, user: User, shown: bool) {
+        // One that is not there yet is shown when it lands.
+        if let Some(toy) = group.toy(part) {
+            self.sights.push((toy, user, shown));
+        }
+    }
+
+    /// Shows a hidden object that was only spawned now to everyone in its zone.
+    pub fn show_spawned(&mut self, live: &Live, part: usize) {
+        if live.body.parts.get(part).is_some_and(|p| p.hidden) {
+            for user in live.scenes.iter().flat_map(|scene| scene.viewers_of(part)) {
+                self.show_to(&live.body, part, user, true);
+            }
+        }
     }
 
     pub fn is_idle(&self) -> bool {
@@ -302,6 +355,7 @@ impl Spawner {
             && self.remove_pickups.is_empty()
             && self.move_order.is_empty()
             && self.changes.is_empty()
+            && self.sights.is_empty()
     }
 
     pub fn nothing_queued(&self) -> bool {
@@ -311,6 +365,7 @@ impl Spawner {
     pub(super) fn take(&mut self, maps: &BTreeMap<String, LoadedMap>) -> Work {
         let mut work = Work {
             changes: std::mem::take(&mut self.changes),
+            sights: std::mem::take(&mut self.sights),
             ..Work::default()
         };
         let count = |len: usize, budget: usize| len.min(budget);
@@ -342,13 +397,13 @@ impl Spawner {
         job: &Job,
         result: Spawned,
     ) {
-        let group = maps
+        let mut live = maps
             .get_mut(&*job.map)
-            .and_then(|map| map.live.iter_mut().find(|live| *live.id == *job.object))
-            .map(|live| match job.part {
-                Part::Body => &mut live.body,
-                Part::Marks => &mut live.marks,
-            });
+            .and_then(|map| map.live.iter_mut().find(|live| *live.id == *job.object));
+        let group = live.as_deref_mut().map(|live| match job.part {
+            Part::Body => &mut live.body,
+            Part::Marks => &mut live.marks,
+        });
         let Some(group) = group.filter(|group| !group.gone.contains(&job.index)) else {
             match result {
                 Spawned::Toy(id) => self.remove_toys.push_back(id),
@@ -362,6 +417,11 @@ impl Spawner {
             Spawned::Toy(id) => group.toys.push((job.index, id)),
             Spawned::Pickup(id) => group.pickups.push((job.index, id)),
             Spawned::Nothing | Spawned::Failed(_) => {}
+        }
+        if job.part == Part::Body
+            && let Some(live) = live
+        {
+            self.show_spawned(live, job.index);
         }
     }
 }

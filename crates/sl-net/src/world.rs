@@ -1026,6 +1026,29 @@ impl World {
         }
     }
 
+    /// `NetworkIdentity.AddObserver` and `RemoveObserver` of an object with
+    /// [`NetObject::force_hidden`]: shows it to one connection, or takes it away again.
+    pub fn set_shown_to(
+        &mut self,
+        server: &mut MirrorServer,
+        net_id: u32,
+        conn: ConnectionId,
+        shown: bool,
+        now: f64,
+    ) {
+        let Some(object) = self.objects.get_mut(&net_id) else {
+            return;
+        };
+        if shown {
+            if server.is_ready(conn) {
+                self.add_observer(server, net_id, conn, now, None);
+            }
+        } else if object.observers.remove(&conn) {
+            self.bump_revision();
+            server.send(conn, &Message::ObjectHide { net_id }, RELIABLE, now);
+        }
+    }
+
     /// `NetworkServer.UnSpawn` and `Spawn`: clients build the object anew, under a new net id.
     /// It must not keep its old one. A client destroys the old copy at the end of its frame, and
     /// `NetworkIdentity.OnDestroy` then forgets whatever has that id: a new copy that came in the

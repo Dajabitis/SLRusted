@@ -43,6 +43,8 @@ const PREFABS: [(&str, Option<&str>); 12] = [
 /// `PrefabManager.TeslaGate` and `PrefabManager.Generator`.
 const TESLA: &str = "Tesla Gate Rework";
 const GENERATOR: &str = "Scp079GeneratorStructure";
+/// `PrefabManager.CullingParent`.
+const CULLING_PARENT: &str = "CullableParentToy";
 
 /// An object that is moved is spawned again; ProjectMER does so ten times a second while dragging.
 const MOVE_INTERVAL: f64 = 0.1;
@@ -67,6 +69,7 @@ enum Kind {
     Structure,
     Phone,
     Hazard(prefabs::Hazard),
+    CullingParent,
 }
 
 #[derive(Debug)]
@@ -95,6 +98,7 @@ impl MapObjects {
         let known = |name: &str| {
             name == TESLA
                 || name == GENERATOR
+                || name == CULLING_PARENT
                 || lockers::Lockers::is_prefab(name)
                 || prefabs::is_prefab(name)
                 || PREFABS
@@ -138,7 +142,9 @@ fn collider_key(kind: Kind, template: &ObjectTemplate) -> String {
             format!("structure:{}", template.object)
         }
         Kind::Clutter => format!("connector:{}", template.object),
-        Kind::Phone | Kind::Hazard(_) => format!("prefab:{}", template.asset_id),
+        Kind::Phone | Kind::Hazard(_) | Kind::CullingParent => {
+            format!("prefab:{}", template.asset_id)
+        }
     }
 }
 
@@ -178,8 +184,8 @@ impl Session {
             .iter()
             .filter(|t| t.object == name)
             .find(|t| {
-                // Hazards have no colliders, and one prefab each.
-                matches!(kind, Kind::Hazard(_))
+                // These have no colliders, and one prefab each.
+                matches!(kind, Kind::Hazard(_) | Kind::CullingParent)
                     || colliders.is_some_and(|c| c.prefabs.contains_key(&collider_key(kind, t)))
             })
             .cloned()
@@ -228,6 +234,38 @@ impl Session {
             now,
         );
         Ok(id)
+    }
+
+    /// `SchematicBlockData.CreateCullingParent`.
+    pub(super) fn spawn_culling_parent(
+        &mut self,
+        position: [f32; 3],
+        size: [f32; 3],
+        doors: &mut Doors,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Result<u32, String> {
+        let pose = Pose {
+            position,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        };
+        let pose = checked(&pose)
+            .filter(|_| size.iter().all(|v| v.is_finite()))
+            .ok_or("a culling parent has an unusable position or size")?;
+        let mut template = self.map_prefab(Kind::CullingParent, CULLING_PARENT)?;
+        for (name, value) in [("BoundsPosition", position), ("BoundsSize", size)] {
+            let behaviour = &mut template.behaviours[0];
+            let index = behaviour
+                .sync_var_index(name)
+                .ok_or_else(|| format!("the culling parent has no {name}"))?;
+            let bytes = value.iter().flat_map(|v| v.to_le_bytes()).collect();
+            behaviour.state.sync_vars.set(index, bytes);
+        }
+        let object = instantiate(&template);
+        let kind = Kind::CullingParent;
+        Ok(self.spawn_map_object(kind, template, object, &pose, doors, world, server, now))
     }
 
     /// `SerializableGenerator.SetupGenerator`.
@@ -437,7 +475,7 @@ impl Session {
                 }
             }
             // Its contents need more than a pose: see `settle_map_locker`.
-            Kind::Locker | Kind::Clutter | Kind::Structure => {}
+            Kind::Locker | Kind::Clutter | Kind::Structure | Kind::CullingParent => {}
             Kind::Phone => self.settle_map_phone(net_id, old_id, &scaled(), pose),
             Kind::Hazard(hazard) => {
                 let placed = prefabs::PlacedHazard::new(hazard, *pose);
@@ -573,7 +611,7 @@ impl Session {
                     Kind::Hazard(_) => {
                         self.map_objects.hazards.remove(&id);
                     }
-                    Kind::Clutter | Kind::Structure => {}
+                    Kind::Clutter | Kind::Structure | Kind::CullingParent => {}
                 }
                 self.map_objects.placed.insert(new_id, object);
             }
@@ -631,7 +669,7 @@ impl Session {
                 Kind::Hazard(_) => {
                     self.map_objects.hazards.remove(&id);
                 }
-                Kind::Clutter | Kind::Structure => {}
+                Kind::Clutter | Kind::Structure | Kind::CullingParent => {}
                 Kind::Generator => {
                     self.generators.remove(id);
                     let (engaged, _) = self.generators.engaged_count();

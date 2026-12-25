@@ -48,6 +48,10 @@ pub enum Content {
     },
     /// One of [`PREFAB_TYPES`](crate::PREFAB_TYPES).
     Prefab(i32),
+    /// `SpawnableCullingParent`: clients switch off what belongs to it while they do not see this box.
+    CullingParent {
+        size: Vec3,
+    },
 }
 
 /// `LockerLoot`: what the chambers of a locker draw from.
@@ -152,4 +156,8 @@ pub struct Placement {
     pub scale: Vec3,
     pub smoothing: u8,
     pub is_static: bool,
+    /// Only those a `CullingZone` shows it to have it.
+    pub hidden: bool,
+    /// The place of its [`Content::CullingParent`] among the placements.
+    pub parent: Option<usize>,
 }

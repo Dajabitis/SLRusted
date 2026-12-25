@@ -112,6 +112,7 @@ impl Session {
     pub(in crate::session) fn spawn_map_prefab(
         &mut self,
         kind: i32,
+        hidden: bool,
         pose: &Pose,
         doors: &mut Doors,
         world: &mut World,
@@ -133,6 +134,7 @@ impl Session {
             }
         }
         let mut object = instantiate(&template);
+        object.force_hidden = hidden;
         if let Kind::Hazard(hazard) = kind {
             self.sync_map_hazard(hazard, pose.position, &mut object);
         }
