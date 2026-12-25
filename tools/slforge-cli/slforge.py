@@ -887,6 +887,7 @@ abstract as base bool break byte case catch char checked class const continue
  readonly ref return sbyte sealed short sizeof stackalloc static string struct
  switch this throw true try typeof uint ulong unchecked unsafe ushort using
  virtual void volatile while
+ __arglist __makeref __reftype __refvalue
 """.split())
 
 
@@ -1088,6 +1089,14 @@ def cmd_new(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         # Different drive/volume (e.g. project on C:, checkout on D:): use an
         # absolute forward-slash path rather than silently producing a bad path.
         sdk_relative = sdk.as_posix()
+    # XML attribute escaping is not MSBuild escaping. Refuse ambiguous
+    # literal reference paths rather than emit something that MSBuild may
+    # expand, percent-decode, glob or split into multiple project items.
+    if any(ch in sdk_relative for ch in ";%$*?") or "@(" in sdk_relative:
+        raise CliError(
+            "The SDK reference path contains unsupported MSBuild item/expression or escape syntax. "
+            "Choose an SDK path without ';', '%', '$', '*', '?' or '@('."
+        )
     namespace, entry_type, _ = derive_names(plugin_id)
     if args.namespace and not is_csharp_namespace(args.namespace):
         raise CliError("--namespace must be a dot-separated C# namespace of valid identifiers.")

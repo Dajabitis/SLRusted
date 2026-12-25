@@ -676,6 +676,34 @@ class TemplateRenderingTests(unittest.TestCase):
                 self.assertEqual(completed.returncode, 1, data)
                 self.assertFalse(out.exists())
 
+    def test_new_rejects_msbuild_special_reference_path_without_writes(self):
+        for directory in ("SDK;other", "SDK%20", "SDK$(Property)", "SDK@(Item)"):
+            for suffix in (".csproj", ".dll"):
+                with self.subTest(directory=directory, suffix=suffix):
+                    sdk = self.tmp / directory / ("SLForge.SDK" + suffix)
+                    sdk.parent.mkdir(exist_ok=True)
+                    sdk.write_bytes(b"synthetic-sdk")
+                    out = self.tmp / (directory + suffix + "-project")
+                    completed, data = run_json(
+                        ["new", "example.sample", "--template", "hello-sample", "--out", str(out),
+                         "--sdk", str(sdk), "--templates-root", str(FIXTURES)], self.tmp,
+                    )
+                    self.assertEqual(completed.returncode, 1, data)
+                    self.assertIn("MSBuild", data["error"]["message"])
+                    self.assertFalse(out.exists())
+
+    def test_new_rejects_compiler_intrinsic_reserved_csharp_identifiers(self):
+        for keyword in ("__arglist", "__makeref", "__reftype", "__refvalue"):
+            for flag, value in (("--namespace", "Example." + keyword), ("--entry-type", keyword)):
+                with self.subTest(keyword=keyword, flag=flag):
+                    out = self.tmp / (keyword + flag[2:])
+                    completed, data = run_json(
+                        ["new", "example.sample", "--template", "hello-sample", "--out", str(out),
+                         "--templates-root", str(FIXTURES), flag, value], self.tmp,
+                    )
+                    self.assertEqual(completed.returncode, 1, data)
+                    self.assertFalse(out.exists())
+
     def test_new_is_deterministic_for_same_inputs(self):
         outputs = []
         for name in ("one", "two"):

@@ -94,6 +94,8 @@ python tools/slforge-cli/slforge.py new <plugin-id> --template <template-id>
   relative to the output directory, or by an absolute path when the output is
   on a different drive/volume. The SDK file must exist. Literal XML
   metacharacters in project reference paths are escaped in the generated XML.
+  A generated SDK reference containing `;`, `%`, `$`, `*`, `?` or `@(` is
+  refused before writing because MSBuild may interpret it as syntax.
   `--sdk` also accepts an exported `SLForge.SDK.dll` from the SDK kit: the
   generated project then contains a `Reference` with a `HintPath` to that
   assembly (`Private=false`) instead of a project reference.
