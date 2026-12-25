@@ -852,6 +852,7 @@
         "session::view_yaw_tests::last_human_syncvar_bytes_match_mirror_layout",
         "session::view_yaw_tests::late_snapshot_carries_actual_stamina_and_resets_with_the_role",
         "session::view_yaw_tests::lifecycle_hooks_are_recorded_without_debug_assertions",
+        "session::view_yaw_tests::locker_waypoint_remains_active_until_cooldown_and_native_motion_finish",
         "session::view_yaw_tests::movement_history_keeps_the_final_position_at_each_time",
         "session::view_yaw_tests::movement_history_omits_self_and_restarts_after_role_change",
         "session::view_yaw_tests::movement_tracer_quantizes_and_wraps_like_the_original",
