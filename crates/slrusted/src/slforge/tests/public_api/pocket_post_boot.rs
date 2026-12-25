@@ -20,6 +20,10 @@ const VICTIM: i32 = 2;
 const EXIT_PATH: &str = "PocketWorld/Rot/Teleport (7)";
 const EXIT_SOURCE: &str = "sharedassets2.assets:391505";
 const ROOM: &str = "sharedassets2.assets:380854";
+// Exact ordinary PocketWorld room/NetworkIdentity in PB2 build 27538155.
+// This is an independently pinned diagnostic fixture, not Full Parity admission.
+const PB2_EXIT_SOURCE: &str = "sharedassets2.assets:401852";
+const PB2_ROOM: &str = "sharedassets2.assets:391024";
 type NativeTrace = Arc<Mutex<Vec<String>>>;
 
 fn path(key: &str) -> PathBuf {
@@ -132,6 +136,14 @@ struct PocketFixture {
 
 impl PocketFixture {
     fn new() -> Self {
+        Self::with_authored_exit(ROOM, EXIT_SOURCE, false)
+    }
+
+    fn new_pb2() -> Self {
+        Self::with_authored_exit(PB2_ROOM, PB2_EXIT_SOURCE, true)
+    }
+
+    fn with_authored_exit(room_key: &str, exit_source: &str, pb2: bool) -> Self {
         let data = path("SLRUSTED_TEST_DATA");
         assert!(data.is_dir());
         let schema = Arc::new(sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap());
@@ -169,14 +181,18 @@ impl PocketFixture {
         // Use the ordinary configuration and registration before any role enters;
         // exactly one registered authored sphere makes the single exit deterministic.
         session.set_pocket_exit_count(1);
-        let (objects, _) = sl_game::map::map_objects(&facility, &templates);
+        let (objects, _) = if pb2 {
+            sl_game::map::pb2_map_objects(&facility, &templates)
+        } else {
+            sl_game::map::map_objects(&facility, &templates)
+        };
         let mut found = objects.into_iter().filter(|o| {
             o.path == EXIT_PATH
-                && o.source_key.as_deref() == Some(EXIT_SOURCE)
+                && o.source_key.as_deref() == Some(exit_source)
                 && facility
                     .rooms
                     .get(o.instance)
-                    .is_some_and(|room| room.room == ROOM)
+                    .is_some_and(|room| room.room == room_key)
                 && o.template
                     .behaviour_index("PocketDimensionTeleport")
                     .is_some()
@@ -189,7 +205,7 @@ impl PocketFixture {
             "ambiguous authored PocketWorld trigger"
         );
         let colliders = ColliderFile::load(&data.join("world/colliders.json")).unwrap();
-        let radius = crate::pocket_teleport_radius(&colliders, ROOM, EXIT_PATH)
+        let radius = crate::pocket_teleport_radius(&colliders, room_key, EXIT_PATH)
             .expect("pinned authored PocketWorld trigger sphere");
         assert_eq!(radius, 3.0);
         let mut world = World::new();
@@ -379,6 +395,21 @@ impl PocketFixture {
 #[test]
 #[ignore = "one process per exact host and pinned stock PocketWorld/roles/colliders"]
 fn installed_stock_pocket_post_cohort() {
+    installed_pocket_post_cohort(false);
+}
+
+#[test]
+#[ignore = "requires exact pinned PB2 build 27538155 local diagnostic data and installed witness"]
+fn installed_pb2_pocket_post_cohort() {
+    // The external collector also pins every file and the exact local PB2 receipt.
+    assert_eq!(
+        std::env::var("SLRUSTED_STRICT_FIXTURES").ok().as_deref(),
+        Some("1")
+    );
+    installed_pocket_post_cohort(true);
+}
+
+fn installed_pocket_post_cohort(pb2: bool) {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_POCKET_CASE").expect("explicit test case");
     assert_eq!(
@@ -418,7 +449,11 @@ fn installed_stock_pocket_post_cohort() {
             "PocketPostWitness"
         })
     );
-    let mut f = PocketFixture::new();
+    let mut f = if pb2 {
+        PocketFixture::new_pb2()
+    } else {
+        PocketFixture::new()
+    };
     let mut trace = Trace {
         native: NativeTrace::default(),
         log,
