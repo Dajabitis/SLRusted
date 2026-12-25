@@ -234,6 +234,314 @@ fn stock_phones(f: &mut Harness) -> [Phone; 2] {
         .expect("two actual stock phone identities")
 }
 
+// Deliberately separate from the historical PB1 fixture. All input pins are
+// private, same-build local diagnostic evidence; they do not admit authority.
+fn pb2_phone_pair() -> [sl_game::map::MapObject; 2] {
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    use std::{collections::BTreeMap, fs, io::Write};
+
+    fn sha(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+    fn vecf<const N: usize>(v: &Value) -> [f32; N] {
+        let values = serde_json::from_value::<Vec<f32>>(v.clone()).expect("authored vector");
+        assert!(values.iter().all(|v| v.is_finite()));
+        values.try_into().expect("authored vector length")
+    }
+    fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+        let u = [q[0], q[1], q[2]];
+        let cross = |a: [f32; 3], b: [f32; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let t = cross(u, v).map(|x| 2.0 * x);
+        let ut = cross(u, t);
+        std::array::from_fn(|i| v[i] + q[3] * t[i] + ut[i])
+    }
+    fn qmul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+        let [ax, ay, az, aw] = a;
+        let [bx, by, bz, bw] = b;
+        [
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz,
+        ]
+    }
+    assert_eq!(
+        std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+        Ok("1")
+    );
+    let root = PathBuf::from(
+        std::env::var_os("SLRUSTED_TEST_DATA").expect("explicit PB2 diagnostic root"),
+    );
+    assert!(root.is_absolute() && root.is_dir());
+    let root = root.canonicalize().expect("canonical scoped PB2 root");
+    let pins = [
+        (
+            "schema/schema.json",
+            "e058b413aa472839fa7b408e96c0cbd9ed7ec481e7b6ea235fd4f2acd2af7214",
+        ),
+        (
+            "world/cassie.json",
+            "c6b057f5c04c454928cd6c3148214e087bfc2d0d2f096f7905b0114873aee7f7",
+        ),
+        (
+            "world/chopper.json",
+            "3c45ac1a9fb80cf073d20097b765bc9c121d56451e5f1169f81cb17febb3d987",
+        ),
+        (
+            "world/colliders.json",
+            "eec0c81657dafe40b1b9aad9f2ca93badf0f2894a26bb1190f6c62d13862ab8a",
+        ),
+        (
+            "world/disguises.json",
+            "d473f74cae94f82a0cbb4f13e2c5e948cafe4609eac9433316c7e6f2671ecace",
+        ),
+        (
+            "world/elevators.json",
+            "d17c8be8846e42d6f19208600211442ab4788bef6264952747460e50959b14c9",
+        ),
+        (
+            "world/emergency.json",
+            "1d770359ecf9c162aa54c03c4b50eea38d8cb923d274e302d8140a69c19c88e7",
+        ),
+        (
+            "world/identities.json",
+            "3f9084fa9f9b201ecfa8ff7b722ca76800c155a2e86abec3418afd8e642c0420",
+        ),
+        (
+            "world/items.json",
+            "9f10fa091c5b152bd5b765977602d8afe64509bbe3b38fc62c1c7e97e89279e8",
+        ),
+        (
+            "world/locker_anim.json",
+            "41ca8dc2af7a1c412e0ceedf61222b4f99052d9ed1628d0a9ecd9e32fb4ddf67",
+        ),
+        (
+            "world/mapgen.json",
+            "9e3eb76017b6a8eceaf08c33faee5523618d06abf0305d309f36b7723b07a39c",
+        ),
+        (
+            "world/roles.json",
+            "99c56d6cecf7a888056937663ba627be7a42fbdc40ef0fb7159166ff64ffeb3c",
+        ),
+        (
+            "world/server_roles.json",
+            "588e3fb58789e6989bc1e30792d5d7fb344b84300da1d5cbd940f25757bcaf09",
+        ),
+    ];
+    let verify_pins = || {
+        for &(rel, pin) in &pins {
+            let p = root.join(rel);
+            assert!(p.canonicalize().unwrap().starts_with(&root));
+            assert_eq!(sha(&fs::read(p).unwrap()), pin, "scoped PB2 file {rel}");
+        }
+    };
+    verify_pins();
+    let authored_path = PathBuf::from(
+        std::env::var_os("SLFORGE_LANDLINE_PB2_AUTHORED_CHAIN")
+            .expect("exact authored chain receipt"),
+    );
+    assert!(authored_path.is_absolute());
+    let bytes = fs::read(&authored_path).unwrap();
+    const AUTHORED_SHA: &str = "ee52d0f9478e5a78b9e3da9d8750ff2f1772e14cc541b6b5eac205e4a9470076";
+    assert_eq!(sha(&bytes), AUTHORED_SHA);
+    let authored: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(authored["format"], "pb2-phone-authored-transform-chain-v1");
+    assert_eq!(authored["steam_build"], 27538155);
+    assert_eq!(authored["count"], 21);
+    assert_eq!(authored["seasonal_excluded"], 29);
+    assert_eq!(authored["complete_runtime"], false);
+    assert_eq!(authored["authority_admitted"], false);
+    assert_eq!(authored["seed12345_observed"], false);
+    let mut admitted = BTreeMap::new();
+    for row in authored["rows"].as_array().unwrap() {
+        let key = row["source_key"].as_str().unwrap();
+        assert!(admitted.insert(key, row).is_none());
+    }
+    assert_eq!(admitted.len(), 21);
+
+    // Data-only generation before any managed host, player or object is spawned.
+    let schema = sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap();
+    assert_eq!(schema.game_version.as_deref(), Some("15.0.0"));
+    let templates =
+        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    for &key in admitted.keys() {
+        assert!(
+            templates.nested_by_source.contains_key(key),
+            "authored phone is missing its exact source-key template"
+        );
+    }
+    let mapgen = MapGenData::load(root.join("world/mapgen.json")).unwrap();
+    let facility = MapGenerator::new(&mapgen).unwrap().generate(12345);
+    assert_eq!(facility.seed, 12345);
+
+    // Independent ordered roster from the generated room identities + authored
+    // cohort, not from whatever templates happen to look like a phone.
+    let expected: Vec<_> = facility
+        .rooms
+        .iter()
+        .enumerate()
+        .flat_map(|(index, room)| {
+            let admitted = &admitted;
+            room.identities.iter().filter_map(move |i| {
+                let key = i.source_key.as_deref()?;
+                admitted.contains_key(key).then_some((index, key))
+            })
+        })
+        .collect();
+    assert!(
+        expected.len() >= 2,
+        "fewer than two generated ordinary phones"
+    );
+
+    let (objects, missing) = sl_game::map::pb2_map_objects(&facility, &templates);
+    let mut phones = Vec::new();
+    let mut pair = Vec::new();
+    for o in objects {
+        let Some(component) = o.template.behaviour_index(landline::SCRIPT) else {
+            continue;
+        };
+        let behaviour = &o.template.behaviours[component];
+        if behaviour.path != o.template.object {
+            continue;
+        } // historical own-component selection
+        let key = o.source_key.as_deref().expect("unqualified phone source");
+        assert!(
+            templates.nested_by_source.contains_key(key),
+            "generated phone may not use room/path fallback"
+        );
+        let a = admitted
+            .get(key)
+            .expect("phone is not in approved ordinary authored cohort");
+        assert!(
+            behaviour.enabled && o.template.behaviours.len() == 1,
+            "non-ordinary own phone template"
+        );
+        let room = facility
+            .rooms
+            .get(o.instance)
+            .expect("phone must belong to generated room");
+        let mut matches = room
+            .identities
+            .iter()
+            .filter(|i| i.source_key.as_deref() == Some(key));
+        let identity = matches.next().expect("phone missing from generated room");
+        assert!(
+            matches.next().is_none(),
+            "ambiguous phone source in room instance"
+        );
+        assert!(identity.active && identity.active_self && !identity.extracted);
+        assert_eq!(room.room, a["room_key"].as_str().unwrap());
+        assert_eq!(o.path, a["path"].as_str().unwrap());
+        assert_eq!(identity.path, o.path);
+        assert_eq!(identity.object, o.template.object);
+        assert_eq!(o.object.asset_id, identity.asset_id);
+        let chain = a["chain"].as_array().unwrap();
+        let owner = chain.last().unwrap();
+        assert_eq!(owner["name"].as_str(), Some(o.template.object.as_str()));
+        assert!(
+            owner["game_object_key"].as_str().is_some()
+                && owner["transform_key"].as_str().is_some()
+        );
+        let local = &a["parent_local"];
+        assert_eq!(o.object.position, vecf::<3>(&local["local_position"]));
+        assert_eq!(o.object.rotation, vecf::<4>(&local["local_rotation"]));
+        assert_eq!(o.object.scale, vecf::<3>(&local["local_scale"]));
+        assert_eq!(o.object.position, o.template.local_position);
+        assert_eq!(o.object.rotation, o.template.local_rotation);
+        assert_eq!(o.object.scale, o.template.local_scale);
+        let relative = &a["room_relative"];
+        let rotate_pos = rotate(room.rotation, vecf::<3>(&relative["local_position"]));
+        let position: [f32; 3] = std::array::from_fn(|i| room.position[i] + rotate_pos[i]);
+        let rotation = qmul(room.rotation, vecf::<4>(&relative["local_rotation"]));
+        assert_eq!(o.world_position, identity.position);
+        assert_eq!(o.world_rotation, identity.rotation);
+        assert_eq!(o.world_scale, identity.scale);
+        assert_eq!(o.world_position, position);
+        assert_eq!(o.world_rotation, rotation);
+        assert_eq!(o.world_scale, vecf::<3>(&relative["local_scale"]));
+        if phones.len() < 2 {
+            pair.push(json!({
+                "source_key":key,"room_instance":o.instance,"room_key":room.room,"path":o.path,
+                "owner":owner["game_object_key"],"transform":owner["transform_key"],
+                "asset_id":identity.asset_id, "parent_local":local, "room_relative":relative,
+                "world_position":o.world_position,"world_rotation":o.world_rotation,"world_scale":o.world_scale,
+            }));
+        }
+        phones.push(o);
+    }
+    let observed: Vec<_> = phones
+        .iter()
+        .map(|o| (o.instance, o.source_key.as_deref().unwrap()))
+        .collect();
+    assert_eq!(
+        observed, expected,
+        "generated ordinary phone roster differs"
+    );
+    assert_ne!(observed[0], observed[1], "same generated phone twice");
+    // Run ordinary phone naming state only over the verified phone cohort, never
+    // spawn or apply state to other generated identities.
+    let mut clock = 0;
+    apply_spawn_state(&schema, &mut phones, &mut clock).unwrap();
+    // Loaders read the profile after the first pin check. Refuse any drift before
+    // publishing the pair or allowing the managed Host to start.
+    verify_pins();
+    assert_eq!(sha(&fs::read(&authored_path).unwrap()), AUTHORED_SHA);
+    let log = PathBuf::from(
+        std::env::var_os("SLFORGE_LANDLINE_PB2_PAIR_LOG").expect("fresh private pair receipt"),
+    );
+    assert!(log.is_absolute() && log.parent().unwrap().is_dir());
+    let value = json!({
+        "steam_build":27538155,"seed":facility.seed,"authored_sha256":AUTHORED_SHA,
+        "scope":"scoped generated pair before managed host starts; not authority or delivery",
+        "authority_admitted":false,"generated_phone_count":phones.len(),
+        "unscoped_missing_count":missing.len(),"pair":pair,
+    });
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(log)
+        .unwrap();
+    writeln!(file, "{}", serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    phones
+        .into_iter()
+        .take(2)
+        .collect::<Vec<_>>()
+        .try_into()
+        .ok()
+        .expect("two distinct scoped phones")
+}
+
+fn spawn_pb2_phones(f: &mut Harness, prechecked: [sl_game::map::MapObject; 2]) -> [Phone; 2] {
+    prechecked.map(|placed| {
+        let component = placed.template.behaviour_index(landline::SCRIPT).unwrap();
+        let state_field = placed.template.behaviours[component]
+            .sync_var_index("<CurState>k__BackingField")
+            .expect("scoped phone state");
+        let id = f.world.spawn(&mut f.server, placed.object, None, f.now);
+        f.session.register_facility_object(
+            id,
+            &placed.template,
+            placed.world_position,
+            placed.world_rotation,
+            None,
+            &mut f.world,
+        );
+        Phone {
+            id,
+            position: placed.world_position,
+            component,
+            state_field,
+        }
+    })
+}
+
 fn assert_phone(f: &Harness, phone: &Phone, state: i32) {
     assert_eq!(f.session.phone_state(phone.id), Some(state));
     let object = f.world.get(phone.id).expect("registered phone object");
@@ -256,10 +564,25 @@ fn use_phone(f: &mut Harness, conn: ConnectionId, phone: &Phone) {
 #[test]
 #[ignore = "requires pinned local PB1 and exact Named/Greenfield SDK2 phone witness"]
 fn installed_named_landline_delivers_only_state_changes_after_commit() {
+    installed_landline_delivers_only_state_changes_after_commit(false);
+}
+
+#[test]
+#[ignore = "requires exact PB2 build 27538155 scoped authored chain, pinned diagnostic data and installed witness"]
+fn installed_pb2_landline_delivers_only_state_changes_after_commit() {
+    installed_landline_delivers_only_state_changes_after_commit(true);
+}
+
+fn installed_landline_delivers_only_state_changes_after_commit(pb2: bool) {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+    let prechecked = pb2.then(pb2_phone_pair);
     let mut trace = Trace::new("witness.local.landline-named", "landline_used");
     let (mut f, _) = trace.start();
-    let [a, b] = stock_phones(&mut f);
+    let [a, b] = if let Some(pair) = prechecked {
+        spawn_pb2_phones(&mut f, pair)
+    } else {
+        stock_phones(&mut f)
+    };
     f.connect();
     f.connect_at(SECOND);
     assign_role(&mut f, PLAYER, role::CLASS_D);
