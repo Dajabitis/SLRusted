@@ -329,11 +329,21 @@ def find_nethost(rid: str, major: int, explicit: Path | None) -> Path:
     return max(matching, key=rank)
 
 
-def publish_host(staging: Path, rid: str, env: dict[str, str]) -> None:
+def publish_host(staging: Path, rid: str, env: dict[str, str], *, clean: bool = False) -> None:
     args = ["dotnet", "publish", str(HOST_PROJECT), "-c", "Release", "-r", rid,
             "--self-contained", "false",
             "-o", str(staging / "host"), "--nologo",
             "-p:NuGetAudit=false", "-p:RestoreIgnoreFailedSources=true"]
+    if clean:
+        # Keep the actual build and every staged byte in the source-manifest digest.
+        # Only the compiler's spelling of checkout-relative paths must be stable.
+        # A terminating separator prevents mapping a sibling with the same prefix.
+        root = str(REPO.resolve()) + os.sep
+        if any(c in root for c in '%;,="\r\n') or "$(" in root or "@(" in root:
+            fail("clean Host PathMap needs a checkout path without MSBuild/PathMap delimiters")
+        if any(key.casefold() == "pathmap" and value for key, value in env.items()):
+            fail("clean Host PathMap conflicts with an ambient PathMap; unset it for packaging")
+        args.extend(("-p:Deterministic=true", f"-p:PathMap={root}=/_/src/"))
     run(args, env=env)
 
 
@@ -593,7 +603,7 @@ def build(rid: str, out: Path, env: dict[str, str], commit: str, version: str,
         generated = generate_sdk(env)
         say("generated SLForge.Counter assembly")
 
-        publish_host(staging, rid, env)
+        publish_host(staging, rid, env, clean=not dirty)
         runtime = read_component_runtime(staging / "host")
         say("published host (framework-dependent; requires installed .NET 8 runtime)")
 
