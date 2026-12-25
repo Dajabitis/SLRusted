@@ -1,0 +1,124 @@
+{
+  "files": {
+    "cargo": {
+      "path": "X:/Qualified/rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin/cargo.exe",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "cargo-clippy": {
+      "path": "X:/Qualified/rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin/cargo-clippy.exe",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "cargo-fmt": {
+      "path": "X:/Qualified/rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin/cargo-fmt.exe",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "clang-cl": {
+      "path": "X:/Qualified/clang+llvm-23.1.7-x86_64-pc-windows-msvc/bin/clang-cl.exe",
+      "sha256": "91be9fca29b5750b4e407f530cc81b4f29783721a1818fdd14a288c78ef164d8"
+    },
+    "clippy-driver": {
+      "path": "X:/Qualified/rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin/clippy-driver.exe",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "dotnet": {
+      "path": "X:/Qualified/dotnet-8.0.428/dotnet.exe",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "git": {
+      "path": "C:/Program Files/Git/mingw64/bin/git.exe",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "kernel32-lib": {
+      "path": "C:/Program Files (x86)/Windows Kits/10/Lib/10.0.26100.0/um/x64/kernel32.lib",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "lld-link": {
+      "path": "X:/Qualified/clang+llvm-23.1.7-x86_64-pc-windows-msvc/bin/lld-link.exe",
+      "sha256": "2e75d9e8845917c36f73233d0fc6b3f7fca6d6e0423ed452dc54ede81feb9a6c"
+    },
+    "llvm-lib": {
+      "path": "X:/Qualified/clang+llvm-23.1.7-x86_64-pc-windows-msvc/bin/llvm-lib.exe",
+      "sha256": "0e3e2d741e80510b8eb71d3bcd58f230e19cc35fe82cc7116ebdceb250471b62"
+    },
+    "nuget-build-tasks": {
+      "path": "X:/Qualified/dotnet-8.0.428/sdk/8.0.428/NuGet.Build.Tasks.dll",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "nuget-common": {
+      "path": "X:/Qualified/dotnet-8.0.428/sdk/8.0.428/NuGet.Common.dll",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "nuget-configuration": {
+      "path": "X:/Qualified/dotnet-8.0.428/sdk/8.0.428/NuGet.Configuration.dll",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "python": {
+      "path": "X:/Qualified/Python313/python.exe",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "rc": {
+      "path": "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/rc.exe",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "rustc": {
+      "path": "X:/Qualified/rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin/rustc.exe",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "rustfmt": {
+      "path": "X:/Qualified/rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin/rustfmt.exe",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "rustup": {
+      "path": "X:/Qualified/cargo/bin/rustup.exe",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "ucrt-header": {
+      "path": "C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/ucrt/stdio.h",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "ucrt-lib": {
+      "path": "C:/Program Files (x86)/Windows Kits/10/Lib/10.0.26100.0/ucrt/x64/ucrt.lib",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "vcruntime-header": {
+      "path": "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/vcruntime.h",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "vcruntime-lib": {
+      "path": "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/lib/x64/vcruntime.lib",
+      "sha256": "<replace-with-authenticated-sha256>"
+    },
+    "windows-header": {
+      "path": "C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/um/Windows.h",
+      "sha256": "<replace-with-authenticated-sha256>"
+    }
+  },
+  "nuget_files": {
+    "example.package/0.0.0/example.package.0.0.0.nupkg": "<replace-with-authenticated-sha256>"
+  },
+  "roots": {
+    "cargo_home": "X:/Qualified/cargo",
+    "dotnet_root": "X:/Qualified/dotnet-8.0.428",
+    "git_bin": "C:/Program Files/Git/mingw64/bin",
+    "llvm_bin": "X:/Qualified/clang+llvm-23.1.7-x86_64-pc-windows-msvc/bin",
+    "msvc_root": "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207",
+    "nuget_cache": "X:/Qualified/nuget-cache",
+    "program_data": "C:/ProgramData",
+    "program_files": "C:/Program Files",
+    "program_files_x86": "C:/Program Files (x86)",
+    "public": "C:/Users/Public",
+    "python_bin": "X:/Qualified/Python313",
+    "rustup_home": "X:/Qualified/rustup",
+    "windows_root": "C:/Windows",
+    "windows_sdk": "C:/Program Files (x86)/Windows Kits/10"
+  },
+  "schema": "slrusted-windows-llvm-profile-v1",
+  "target": "x86_64-pc-windows-msvc",
+  "versions": {
+    "dotnet_sdk": "8.0.428",
+    "llvm": "23.1.7",
+    "msvc": "14.44.35207",
+    "rust": "1.99.1",
+    "windows_sdk": "10.0.26100.0"
+  }
+}
