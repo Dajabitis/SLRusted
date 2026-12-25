@@ -1,0 +1,5 @@
+# SLForge runs the C# plugins. Paths are relative to this folder. Restart after changes.
+enabled = true
+mode = "hybrid"
+host = "runtime/SLForge.Host.Game.dll"
+nethost = "runtime/libnethost.so"

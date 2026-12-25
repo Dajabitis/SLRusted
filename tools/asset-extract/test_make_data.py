@@ -1,0 +1,61 @@
+"""python -I tools/asset-extract/test_make_data.py"""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import batch_extract  # noqa: E402
+import make_data  # noqa: E402
+
+
+def write(root: Path, text: str) -> None:
+    for name in ["schema/schema.json", *(f"world/{name}.json" for name in make_data.WORLD)]:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+
+
+class MakeData(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def test_supports_the_build_the_extractors_were_checked_with(self):
+        self.assertEqual(make_data.BUILD, batch_extract.BUILD)
+        self.assertTrue(batch_extract.VERSION.startswith(make_data.VERSION))
+
+    def test_refuses_another_build(self):
+        manifest = self.root / "steamapps" / "appmanifest_996560.acf"
+        manifest.parent.mkdir()
+        manifest.write_text('"AppState"\n{\n\t"buildid"\t\t"27538156"\n}\n')
+        self.assertEqual(make_data.installed_build(self.root), 27538156)
+        with self.assertRaises(SystemExit):
+            make_data.check_build(27538156)
+        with self.assertRaises(SystemExit):
+            make_data.check_build(make_data.installed_build(self.root / "nothing"))
+        make_data.check_build(make_data.BUILD)
+
+    def test_finds_missing_and_cut_files(self):
+        write(self.root, "{}")
+        self.assertEqual(make_data.missing(self.root), [])
+        (self.root / "world/items.json").write_text('{"a": ')
+        (self.root / "world/roles.json").unlink()
+        self.assertEqual(make_data.missing(self.root), ["world/items.json", "world/roles.json"])
+
+    def test_replaces_the_data_and_keeps_the_cache(self):
+        data, new = self.root / "data", self.root / "data.new"
+        write(data, "1")
+        write(new, "2")
+        (data / "cache").mkdir()
+        (data / "cache/key.json").write_text("key")
+        make_data.replace(new, data)
+        self.assertEqual((data / "world/items.json").read_text(), "2")
+        self.assertEqual((data / "cache/key.json").read_text(), "key")
+        self.assertEqual(sorted(p.name for p in data.iterdir()), ["cache", "schema", "world"])
+        self.assertFalse(new.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -212,6 +212,12 @@ or unported, none hidden:
   position, rotation and scale; 16 airlock door states differ, which the original randomises).
   Not yet confirmed in the original client.
 
+## Egg for game panels · 25 December 2026
+
+The egg's installer ran in an isolated folder on CachyOS, not yet in a panel or its containers. It took
+three minutes; its 31 `data` files are identical to the ones made by hand from build 27538155. The
+server started with the egg's command, a bot joined it offline, and all 10 LabAPI plugins ran.
+
 ## LabAPI plugins · 24 December 2026
 
 `slforge/labapi` loads LabAPI plugins through stand-in assemblies. Checked on an offline server with

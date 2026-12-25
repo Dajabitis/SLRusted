@@ -1,0 +1,62 @@
+{
+    "_comment": "Written by tools/egg/make_egg.py",
+    "meta": {
+        "version": "PTDL_v2",
+        "update_url": null
+    },
+    "exported_at": "2026-12-25T00:00:00+00:00",
+    "name": "SLRusted",
+    "author": "slrusted@example.com",
+    "description": "SCP: Secret Laboratory server written in Rust. Upload slrusted.zip, then press Reinstall.",
+    "features": [],
+    "docker_images": {
+        ".NET 10": "ghcr.io/parkervcp/yolks:dotnet_10"
+    },
+    "file_denylist": [],
+    "startup": "if [ -f .ready ]; then bash start.sh; else cat install.log; fi",
+    "config": {
+        "files": "{}",
+        "startup": "{\"done\": \"Server started in\"}",
+        "logs": "{}",
+        "stop": "quit"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!/bin/bash\n# Unpacks an uploaded slrusted.zip and runs its installer. It always ends well, because a panel\n# locks the files of a server whose installation failed; what went wrong is in install.log.\ncd /mnt/server || exit 1\n{\n    if [ -f slrusted.zip ]; then\n        rm -f .ready\n        rm -rf extract package\n        unzip -qo slrusted.zip && rm slrusted.zip || echo \"slrusted.zip is damaged, upload it again.\"\n    fi\n    if [ -f slrusted.zip ]; then\n        :\n    elif [ -f install.sh ]; then\n        bash install.sh || printf '\\n== The installation FAILED, the reason is above\\n'\n    else\n        echo \"Upload slrusted.zip to the server's main folder, then press Reinstall.\"\n    fi\n} 2>&1 | tee install.log\nexit 0\n",
+            "container": "ghcr.io/parkervcp/installers:debian",
+            "entrypoint": "bash"
+        }
+    },
+    "variables": [
+        {
+            "name": "Slots",
+            "description": "How many players can join.",
+            "env_variable": "MAX_PLAYERS",
+            "default_value": "20",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|between:1,100",
+            "field_type": "text"
+        },
+        {
+            "name": "Tickrate",
+            "description": "Server updates per second.",
+            "env_variable": "TICKRATE",
+            "default_value": "60",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|between:10,120",
+            "field_type": "text"
+        },
+        {
+            "name": "Steam branch",
+            "description": "Branch of the SCP:SL dedicated server the game data comes from.",
+            "env_variable": "STEAM_BRANCH",
+            "default_value": "public-beta",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|max:40",
+            "field_type": "text"
+        }
+    ]
+}

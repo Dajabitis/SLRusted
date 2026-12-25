@@ -1,5 +1,11 @@
 # Changelog
 
+## Egg for game panels · unpublished, 2026-12-25
+
+- An egg for Pterodactyl, Pelican and Calagopus installs the server from an uploaded `slrusted.zip`, see [EGG](docs/EGG.md).
+- `./slrusted.rs package` makes that ZIP, with a server that also runs on older Linux systems.
+- `tools/asset-extract/make_data.py` makes the whole `data` folder in one go and refuses another build of the game.
+
 ## Firearms and pickups for LabAPI plugins · unpublished, 2026-12-24
 
 - LabAPI plugins can read and change a firearm's attachments, ammo, chamber, magazine and flashlight, held or not, and start a reload.

@@ -88,6 +88,10 @@ fn run() -> Result<()> {
                 .unwrap_or(Profile::Release);
             start(&root, profile, &args.server)
         }
+        "package" => {
+            println!("{}", "SLRusted package".bold().cyan());
+            package(&root)
+        }
         "clean" => {
             println!("{}", "SLRusted clean".bold().cyan());
             clean(&root)
@@ -111,7 +115,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args> {
             "--release" | "-r" | "release" => parsed.profile = Some(Profile::Release),
             "--debug" | "-d" | "debug" => parsed.profile = Some(Profile::Debug),
             "help" | "--help" | "-h" => parsed.command = "help".into(),
-            "build" | "build-run" | "run" | "clean" if parsed.command.is_empty() => {
+            "build" | "build-run" | "run" | "package" | "clean" if parsed.command.is_empty() => {
                 parsed.command = arg;
             }
             _ => bail!("Unknown argument {arg:?}, see ./slrusted.rs help"),
@@ -126,6 +130,10 @@ fn help() {
         ("build", "build the server"),
         ("build-run", "build the server, then start it"),
         ("run", "start the server that was built last time"),
+        (
+            "package",
+            "make slrusted.zip for a game panel, see docs/EGG.md",
+        ),
         ("clean", "delete the files of tests and debug builds"),
     ] {
         println!(
@@ -178,6 +186,155 @@ fn build(root: &Path, profile: Profile) -> Result<()> {
     Ok(())
 }
 
+/// The oldest glibc the packaged server runs with, that of Debian 12. A plain build needs the
+/// one of this computer.
+const PACKAGE_TARGET: &str = "x86_64-unknown-linux-gnu";
+const PACKAGE_GLIBC: &str = "2.36";
+
+/// Puts together what `tools/egg/install.sh` expects. Nothing from the game goes in: the
+/// installer makes `data` from the dedicated server that Steam gives it.
+fn package(root: &Path) -> Result<()> {
+    let started = Instant::now();
+    step("Build");
+    let mut cargo = Command::new("cargo");
+    cargo.args(["zigbuild", "--release", "--target"]);
+    cargo.arg(format!("{PACKAGE_TARGET}.{PACKAGE_GLIBC}"));
+    compile_with(root, cargo).context("This needs zig and cargo-zigbuild")?;
+    let host = "slforge/greenfield/SLForge.Host.Game";
+    let bridge = "slforge/labapi/SLForge.LabApi";
+    for project in [host, bridge] {
+        dotnet(root, &["build", project, "-c", "Release"])?;
+    }
+    done("Plugin host and LabAPI bridge built");
+
+    step("Package");
+    let dist = root.join("dist");
+    let stage = dist.join("package.tmp");
+    if stage.exists() {
+        fs::remove_dir_all(&stage)?;
+    }
+    let extract = stage.join("extract");
+    fs::create_dir_all(&extract)?;
+    let extract_arg = extract.to_str().context("The path is not UTF-8")?;
+    dotnet(
+        root,
+        &[
+            "publish",
+            "tools/schema-extract",
+            "-c",
+            "Release",
+            "-r",
+            "linux-x64",
+            "--self-contained",
+            "-p:PublishSingleFile=true",
+            "-p:InvariantGlobalization=true",
+            "-p:DebugType=none",
+            "-o",
+            extract_arg,
+        ],
+    )?;
+    copy_files(&root.join("tools/asset-extract"), &extract, |name| {
+        name.ends_with(".py") && !name.starts_with("test_")
+    })?;
+    let release = root.join("target").join(PACKAGE_TARGET).join("release");
+    copy_files(&release, &stage, |name| name == "slrusted")?;
+    let egg = root.join("tools/egg");
+    copy_files(&egg, &extract, |name| name == "requirements.txt")?;
+    copy_files(&egg, &stage, |name| {
+        name == "install.sh" || name == "start.sh"
+    })?;
+    let notice = root.join("tools/release/assets");
+    copy_files(&notice, &stage, |name| name == "LICENSE-NOTICE.txt")?;
+    let parts = stage.join("package");
+    copy_files(&egg, &parts, |name| name.ends_with(".toml"))?;
+    let output = "bin/Release/net10.0";
+    let needed = |name: &str| name.ends_with(".dll") || name.ends_with(".json");
+    let runtime = parts.join("runtime");
+    copy_files(&root.join(host).join(output), &runtime, needed)?;
+    fs::copy(nethost()?, runtime.join("libnethost.so"))?;
+    let labapi = parts.join("LabApi");
+    copy_files(&root.join(bridge).join(output), &labapi, |name| {
+        name.ends_with(".dll") || name == "plugin.json"
+    })?;
+
+    let archive = dist.join("slrusted.zip");
+    if archive.exists() {
+        fs::remove_file(&archive)?;
+    }
+    let status = Command::new("zip")
+        .current_dir(&stage)
+        .args(["-qr9", "../slrusted.zip", "."])
+        .status()
+        .context("Failed to run zip")?;
+    if !status.success() {
+        bail!("zip failed");
+    }
+    fs::remove_dir_all(&stage)?;
+    copy_files(&egg, &dist, |name| name == "egg-slrusted.json")?;
+    println!(
+        "\n{} Done in {:.1}s  {}",
+        "✔".green().bold(),
+        started.elapsed().as_secs_f32(),
+        format!(
+            "dist/slrusted.zip ({}), dist/egg-slrusted.json",
+            human(fs::metadata(&archive)?.len())
+        )
+        .dimmed()
+    );
+    Ok(())
+}
+
+fn dotnet(root: &Path, args: &[&str]) -> Result<()> {
+    let output = Command::new("dotnet")
+        .current_dir(root)
+        .args(args)
+        .args(["-v", "q", "--nologo"])
+        .output()
+        .context("Failed to run dotnet")?;
+    if !output.status.success() {
+        bail!("{}", String::from_utf8_lossy(&output.stdout).trim());
+    }
+    Ok(())
+}
+
+/// The files of one folder, without those below it.
+fn copy_files(from: &Path, to: &Path, wanted: impl Fn(&str) -> bool) -> Result<()> {
+    fs::create_dir_all(to)?;
+    let mut copied = 0;
+    for entry in fs::read_dir(from).with_context(|| format!("Missing {}", from.display()))? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() && wanted(&entry.file_name().to_string_lossy()) {
+            fs::copy(entry.path(), to.join(entry.file_name()))?;
+            copied += 1;
+        }
+    }
+    if copied == 0 {
+        bail!("Nothing to copy from {}", from.display());
+    }
+    Ok(())
+}
+
+/// Microsoft's own build from the NuGet cache; the one of a distribution can need its glibc.
+fn nethost() -> Result<PathBuf> {
+    let packages = env::var_os("NUGET_PACKAGES")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".nuget/packages")))
+        .context("There is no home folder")?;
+    let versions = packages.join("microsoft.netcore.app.host.linux-x64");
+    fs::read_dir(&versions)
+        .with_context(|| format!("Missing {}", versions.display()))?
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("10."))
+        .map(|entry| entry.path().join("runtimes/linux-x64/native/libnethost.so"))
+        .find(|file| file.is_file())
+        .with_context(|| {
+            format!(
+                "There is no .NET 10 libnethost.so in {}",
+                versions.display()
+            )
+        })
+}
+
 /// The release server stays.
 fn clean(root: &Path) -> Result<()> {
     let output = Command::new("cargo")
@@ -195,17 +352,22 @@ fn clean(root: &Path) -> Result<()> {
 
 fn compile(root: &Path, profile: Profile) -> Result<()> {
     let mut cargo = Command::new("cargo");
+    cargo.arg("build");
+    if profile == Profile::Release {
+        cargo.arg("--release");
+    }
+    compile_with(root, cargo)
+}
+
+fn compile_with(root: &Path, mut cargo: Command) -> Result<()> {
     cargo
         .current_dir(root)
-        .args(["build", "--locked", "-p", "slrusted", "--jobs", "2"])
+        .args(["--locked", "-p", "slrusted", "--jobs", "2"])
         .env("CARGO_TERM_COLOR", "always")
         // Cargo counts the crates only for a terminal, unless it is told to.
         .env("CARGO_TERM_PROGRESS_WHEN", "always")
         .env("CARGO_TERM_PROGRESS_WIDTH", "120")
         .stderr(Stdio::piped());
-    if profile == Profile::Release {
-        cargo.arg("--release");
-    }
     let mut child = cargo.spawn().context("Failed to run cargo")?;
     let bar = ProgressBar::new(0);
     bar.set_style(

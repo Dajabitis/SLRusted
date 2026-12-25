@@ -1,0 +1,52 @@
+#!/bin/bash
+# Installs an unpacked slrusted package in the current folder. The egg runs it as root in its
+# installer container (Debian), after every Reinstall.
+set -euo pipefail
+
+root=$PWD
+work=$root/.install
+branch=${STEAM_BRANCH:-public-beta}
+say() { printf '\n== %s\n' "$*"; }
+
+# The server starts only with this file, so never with half an installation.
+rm -f .ready
+rm -rf "$work"
+mkdir -p "$work/steam" "$work/game"
+trap 'rm -rf "$work"' EXIT
+
+say "Installing Python"
+export DEBIAN_FRONTEND=noninteractive
+if ! python3 -c 'import ensurepip, venv' 2>/dev/null; then
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends python3 python3-venv >/dev/null
+fi
+python3 -m venv "$work/venv"
+"$work/venv/bin/pip" install --quiet --no-cache-dir --disable-pip-version-check -r extract/requirements.txt
+
+say "Downloading the SCP:SL dedicated server ($branch)"
+curl -fsSL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar -xz --no-same-owner -C "$work/steam"
+# steamcmd sometimes gives up right after it has updated itself.
+for try in 1 2 3; do
+    if HOME=$work "$work/steam/steamcmd.sh" +force_install_dir "$work/game" +login anonymous \
+        +app_update 996560 -beta "$branch" validate +quit; then
+        break
+    fi
+    [ "$try" -lt 3 ] || { echo "Steam did not give the server, try Reinstall later."; exit 1; }
+    sleep 5
+done
+
+say "Making the data folder"
+"$work/venv/bin/python" -I extract/make_data.py "$work/game" "$root/data" "$root/extract/schema-extract"
+
+say "Installing SLForge"
+forge=AppData/SLForge
+mkdir -p "$forge"
+rm -rf "$forge/runtime"
+cp -r package/runtime "$forge/runtime"
+# The settings are the owner's from the first installation on.
+[ -e "$forge/slforge.toml" ] || cp package/slforge.toml "$forge/slforge.toml"
+[ -e slrusted.toml ] || cp package/slrusted.toml slrusted.toml
+chmod +x slrusted
+
+touch .ready
+say "slrusted is installed, press Start"

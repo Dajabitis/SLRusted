@@ -1,0 +1,15 @@
+# The panel sets the port, slots and tickrate itself.
+[network]
+bind = "0.0.0.0"
+# Players sign in with Steam through the Central Server. With false anyone can use any name and ID.
+online = true
+
+[world]
+data = "data"
+# 0 = a new map every round
+seed = 0
+
+[central_server]
+# Show the server on the public list
+listing = false
+refresh_keys = true

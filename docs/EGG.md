@@ -1,0 +1,38 @@
+# SLRusted in a game panel
+
+The egg `tools/egg/egg-slrusted.json` is for Pterodactyl, Pelican and Calagopus (PTDL_v2, x86-64).
+
+## Make the package
+
+```sh
+./slrusted.rs package
+```
+
+writes `dist/slrusted.zip` and `dist/egg-slrusted.json`. It needs `zig`, `cargo-zigbuild`, the .NET 10
+SDK and `zip`. The packaged server runs with glibc 2.36 or later. Nothing from the game is in the ZIP.
+
+## Install
+
+1. Import `egg-slrusted.json` in the panel's admin area and create a server with it. Give it at least
+   2 GB of memory and 4 GB of disk. The first installation only says that the package is missing.
+2. Upload `slrusted.zip` to the main folder of the server.
+3. Press **Reinstall**. It downloads the SCP:SL dedicated server from Steam (about 650 MB, without an
+   account), makes `data` from it and deletes it again. This takes a few minutes.
+4. Press **Start**.
+
+If the installation failed, Start prints `install.log` with the reason.
+
+## Update
+
+Upload the new `slrusted.zip` and press **Reinstall**. `slrusted.toml`, `slforge.toml`, configs, plugins
+and maps stay.
+
+A package supports one build of the game. When Steam already gives a newer one, the installation stops
+and says so; it needs a package made for that build. `VERSION` and `BUILD` in
+`tools/asset-extract/make_data.py` name it.
+
+## Files
+
+- `slrusted.toml`: the server's settings. The panel sets the port, slots and tickrate.
+- `AppData/LabAPI/plugins/<port>` and `AppData/LabAPI/dependencies/<port>`: LabAPI plugins.
+- `AppData/SLForge/plugins/<port>`: SLForge plugins. `start.sh` puts the LabAPI bridge there.
