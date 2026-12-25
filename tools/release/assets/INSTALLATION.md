@@ -36,6 +36,34 @@ not silently use a globally installed runtime. The release manifest records the
 required framework and, in private mode, the publisher archive SHA-512, RID,
 version and exact file inventory receipt; keep the accompanying runtime licenses.
 The private mode is still FDD and does not include a .NET SDK for building plugins.
+The currently qualified private-runtime input is the official .NET runtime 8.0.34
+for the exact kit RID; confirm the actual version in the manifest rather than
+assuming it for another kit. The ordinary installed-runtime mode is a separate
+kit choice, not a fallback from a failed explicit private-root selection.
+
+**Support boundary:** Microsoft ended .NET 8 support on 10 November 2026
+([official lifecycle](https://learn.microsoft.com/en-us/lifecycle/products/microsoft-net-and-net-core),
+[.NET 8 download status](https://dotnet.microsoft.com/en-us/download/dotnet/8.0)).
+This runtime is retained for interim local compatibility qualification; deployment
+on a supported .NET version requires separate qualification. The private root
+does not make the older runtime supported.
+
+### Platform and developer requirements
+
+Use native Windows x86-64 or Linux x86-64 packages. On Linux preserve archive
+executable permissions, and verify the native loader and system-library
+dependencies on the intended distribution; a private runtime does not replace
+those system dependencies. A minimum Linux distribution/glibc floor and service
+deployment matrix are not qualified by the current local WSL checks. Do not
+infer support for other distributions from archive verification.
+
+The reproducible managed build/SDK qualification uses .NET SDK 8.0.428, exactly
+pinned by the source `slforge/global.json` (roll-forward disabled, no prerelease).
+The runtime and the SDK are different prerequisites. The full Windows Developer
+Tools symlink test suite requires ordinary non-elevated Python to create file
+and directory symlinks; Developer Mode is a supported way to enable this on a
+development/test machine. It is not required for running the server, and
+elevated tests, Device Portal or Device Discovery are not necessary.
 
 Plugin projects must build against the exported SLForge SDK from the matching
 kit and manifest apiVersion 2. Do not install a private SDK copy with a plugin

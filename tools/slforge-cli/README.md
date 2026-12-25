@@ -10,6 +10,12 @@ It is a developer convenience layer over the existing plugin contract. It does
 not add runtime features and it is not a plugin loader.
 
 - **Python:** 3.9+ (tested with 3.13.13), no third-party packages.
+- **Qualified managed build:** .NET SDK 8.0.428 exactly (see source
+  `slforge/global.json`). Confirm the version using `dotnet --version` in the
+  intended build context. A matching server runtime, including a kit-local
+  private runtime, does not install an SDK. Other SDK versions are not covered
+  by this reproducibility qualification. See the Windows symlink test
+  prerequisite below; Developer Mode is not a server runtime requirement.
 - **Authoritative invocation** (from the repository root):
 
   ```powershell

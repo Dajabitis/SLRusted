@@ -23,8 +23,9 @@ Optional switches:
 - `--self-contained false` (default) publishes a framework-dependent component.
   `auto` is accepted only as a compatibility alias for `false`; `true` is
   rejected because the native nethost/hostfxr component API does not support
-  self-contained app deployment. A matching .NET 8 x86-64 runtime must be
-  installed on the target machine. The actual framework reference and required
+  self-contained app deployment. An ordinary installed-runtime kit requires
+  a matching installed .NET 8 x86-64 runtime; the optional private-root kit
+  is described below. The actual framework reference and required
   runtime version from runtimeconfig are recorded in `manifest.json`.
 - `--nethost PATH` — explicit `nethost.dll` / `libnethost.so` (useful for a
   cross-build). `SLFORGE_NETHOST` is also honored.
@@ -123,8 +124,8 @@ copy <out>/nethost/nethost.dll   <kit>/slforge/nethost.dll   # linux-x64: libnet
 ```
 
 The target machine needs a compatible .NET 8 runtime visible to nethost. Install
-the required runtime indicated by the manifest; the server kit does not contain
-a private .NET installation.
+the required runtime indicated by the manifest; an ordinary FDD server kit does
+not contain a private .NET installation. The optional private-root kit remains FDD.
 
 The `sdk/` directory is an SDK-kit input for the Developer Tools/SDK packaging; it
 is not required on a game server.
@@ -134,6 +135,10 @@ is not required on a game server.
 The script uses `cargo build --locked --offline --jobs 2` and local .NET packs or
 NuGet cache only. It records the exact commit, product version, ABI fingerprint,
 and per-file hashes. Run heavy builds one at a time under the team's heavy lock.
+Use .NET SDK 8.0.428 exactly as selected by `slforge/global.json` (no roll-forward
+or prerelease). The installed runtime is not the build SDK. Linux x86-64 system
+dependencies and executable permissions must be checked on the actual target;
+the local WSL build/acceptance is not a qualified minimum glibc or distro matrix.
 
 ## Optional private .NET runtime in the server kit
 
@@ -173,7 +178,11 @@ SLForge must report the missing-root refusal, no CLR modules may be loaded, and
 the owned server must quit normally. Evidence is in results.json and
 private-missing-root.log. The normal FDD lifecycle gate remains unchanged.
 Existing server archives are never overwritten, so preserve installed-runtime
-and private-runtime packages in different output directories.
+and private-runtime packages in different output directories. Microsoft ended
+.NET 8 support on 10 November 2026 ([official lifecycle](https://learn.microsoft.com/en-us/lifecycle/products/microsoft-net-and-net-core),
+[.NET 8 download status](https://dotnet.microsoft.com/en-us/download/dotnet/8.0));
+this pinned interim compatibility runtime is not a supported production
+deployment claim. A supported newer runtime requires separate qualification.
 
 ### Portable managed kit inputs (clean builds)
 

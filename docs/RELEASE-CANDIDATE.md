@@ -1,6 +1,6 @@
 # Alpha 5 release candidate · Windows x64 · 14 December 2026
 
-**Local candidate only.** The server checks below do not replace original-client acceptance. The owner checklist is `CLIENT_QA_REQUIRED.md`. No public release or Central Server check is implied.
+**Historical local candidate (14 December 2026).** This record does not identify the current PB2 package; use the exact current release manifest and shipped INSTALLATION.md for installation. The server checks below do not replace original-client acceptance. The owner checklist is `CLIENT_QA_REQUIRED.md`. No public release or Central Server check is implied.
 
 ## Which executable to use
 
