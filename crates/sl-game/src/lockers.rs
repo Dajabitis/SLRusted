@@ -618,14 +618,107 @@ impl Lockers {
         Some(pose.point(collider.point))
     }
 
+    #[cfg(test)]
+    pub(crate) fn install_test_native_locker_waypoint(
+        &mut self,
+        net_id: u32,
+        target_open: bool,
+        busy_until: f64,
+    ) {
+        use sl_proto::templates::{
+            DoorCompiledClip, DoorCurveBinding, TransformChainNode, TransformLocal,
+        };
+
+        // The same constant quaternion binding as the fixture-free locker_curves test.
+        // Only playback timing is under test here, not an authored PB2 drawer pose.
+        let path = "test-panel".to_owned();
+        let local = TransformLocal {
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            local_scale: [1.0; 3],
+        };
+        let constant = |v| vec![[0.0, 0.0, 0.0, 0.0, v], [1.0, 0.0, 0.0, 0.0, v]];
+        let binding = DoorCurveBinding {
+            path: path.clone(),
+            attribute: 2,
+            custom_type: 0,
+            parent_matrix: [[0.0; 4]; 4],
+            curves: vec![constant(0.0), constant(0.0), constant(0.0), constant(1.0)],
+            local: Some(local.clone()),
+            chain: Some(vec![TransformChainNode {
+                path: path.clone(),
+                local,
+            }]),
+        };
+        let clip = DoorCompiledClip {
+            clip_duration: 1.0,
+            speed: 1.0,
+            transition_duration: 0.25,
+            bindings: vec![binding],
+        };
+        let curves = ChamberCurves::new(
+            &DoorCompiledCurves {
+                open: clip.clone(),
+                close: clip,
+            },
+            &[path.as_str()],
+        )
+        .expect("test native binding");
+        let mut playback = Playback::settled(!target_open);
+        playback.begin(target_open);
+        let pose = Affine::from_pose([0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        self.lockers.insert(
+            net_id,
+            Locker {
+                component: 0,
+                opened_index: 0,
+                toggleable: true,
+                chambers: vec![Chamber {
+                    permissions: 0,
+                    has_door: true,
+                    animation_time: busy_until,
+                    open: target_open,
+                    ever_opened: true,
+                    busy_until,
+                    content: Vec::new(),
+                    held_back: Vec::new(),
+                    anim: Some(ChamberAnim {
+                        open_time: 1.0,
+                        close_time: 1.0,
+                        group: 7,
+                        panels: Vec::new(),
+                        progress: if target_open { 0.0 } else { 1.0 },
+                        target: if target_open { 1.0 } else { 0.0 },
+                        native: Some(NativeChamber {
+                            curves,
+                            root: pose,
+                            prefix: String::new(),
+                        }),
+                        playback: Some(playback),
+                        pickup_waypoint: Some(PickupWaypoint {
+                            path,
+                            closed: pose,
+                            center: [0.0; 3],
+                            extents: [1.0; 3],
+                        }),
+                    }),
+                }],
+                colliders: Vec::new(),
+                denied_until: 0.0,
+            },
+        );
+        self.moving_flaps.insert((net_id, 0));
+    }
+
     /// The `LockerWaypoint` pose follows the same Animator state as the door, but does not
     /// depend on whether the collision groups have been installed or consumed this tick.
+    /// Return the unchanged interaction deadline and actual native motion activity together.
     pub(crate) fn pickup_waypoint_frame(
         &self,
         net_id: u32,
-        chamber: usize,
-    ) -> Option<(crate::waypoints::LockerFrame, f64)> {
-        let chamber = self.lockers.get(&net_id)?.chambers.get(chamber)?;
+        chamber_index: usize,
+    ) -> Option<(crate::waypoints::LockerFrame, f64, bool)> {
+        let chamber = self.lockers.get(&net_id)?.chambers.get(chamber_index)?;
         let anim = chamber.anim.as_ref()?;
         let waypoint = anim.pickup_waypoint.as_ref()?;
         let motions = anim.native_motions()?;
@@ -646,13 +739,14 @@ impl Lockers {
                 extents: waypoint.extents,
             },
             chamber.busy_until,
+            self.moving_flaps.contains(&(net_id, chamber_index)),
         ))
     }
 
     /// Current animated transform used by the chamber's pickup waypoint.
     pub fn pickup_waypoint_pose(&self, net_id: u32, chamber: usize) -> Option<Affine> {
         self.pickup_waypoint_frame(net_id, chamber)
-            .map(|(frame, _)| frame.pose)
+            .map(|(frame, _, _)| frame.pose)
     }
 
     /// Advances flaps from `LockerChamber.SetDoor` until the clip reaches its target.

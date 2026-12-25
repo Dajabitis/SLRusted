@@ -3626,7 +3626,7 @@ impl Session {
         if self.locker_waypoints.contains_key(&key) {
             return;
         }
-        let Some((frame, _)) = self.lockers.pickup_waypoint_frame(locker, chamber) else {
+        let Some((frame, _, _)) = self.lockers.pickup_waypoint_frame(locker, chamber) else {
             return;
         };
         let Some(id) = self
@@ -3693,13 +3693,17 @@ impl Session {
     )> {
         let mut transports = Vec::new();
         self.locker_waypoints.retain(|&(locker, chamber), active| {
-            let Some((frame, until)) = self.lockers.pickup_waypoint_frame(locker, chamber) else {
+            let Some((frame, until, anim_moving)) =
+                self.lockers.pickup_waypoint_frame(locker, chamber)
+            else {
                 self.waypoints
                     .set_locker_frame(active.id, active.frame, false);
                 Self::send_locker_waypoint(server, (locker, chamber), 0, now);
                 return false;
             };
-            let moving = now < until;
+            // The authored interaction cooldown uses wall time, but the pickup frame follows
+            // the same scaled Animator clock as the collider, including its final cross-fade.
+            let moving = now < until || anim_moving;
             transports.push((active.id, active.frame, frame, !moving));
             active.frame = frame;
             self.waypoints.set_locker_frame(active.id, frame, moving);
@@ -11553,6 +11557,73 @@ mod view_yaw_tests {
             &mut rand::thread_rng(),
         );
         Session::new(Default::default(), schema, roles, waypoints, None, 20)
+    }
+
+    #[test]
+    fn locker_waypoint_remains_active_until_cooldown_and_native_motion_finish() {
+        let mut session = test_session();
+        let net_id = 1;
+        session
+            .lockers
+            .install_test_native_locker_waypoint(net_id, false, 1.0);
+        let world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        session.begin_locker_waypoint(net_id, 0, &world, &mut server, 0.0);
+        let id = session.locker_waypoints[&(net_id, 0)].id;
+        assert_eq!(
+            session
+                .waypoints
+                .locker_relative([0.0; 3])
+                .unwrap()
+                .waypoint,
+            id
+        );
+
+        // Playback deliberately consumes the initial tick; a scaled simulation delta can
+        // leave its cross-fade running after the unchanged wall-clock interaction cooldown.
+        session.lockers.update(0.1);
+        session.lockers.update(0.2);
+        let expired = session.update_locker_waypoints(&mut server, 1.1);
+        assert_eq!(expired.len(), 1);
+        assert_eq!((expired[0].0, expired[0].3), (id, false));
+        assert!(session.locker_waypoints.contains_key(&(net_id, 0)));
+        assert_eq!(
+            session
+                .waypoints
+                .locker_relative([0.0; 3])
+                .unwrap()
+                .waypoint,
+            id
+        );
+
+        // The Animator settles; only now may the final transfer run and the waypoint deactivate.
+        session.lockers.update(1.0);
+        let finished = session.update_locker_waypoints(&mut server, 2.1);
+        assert_eq!(finished.len(), 1);
+        assert_eq!((finished[0].0, finished[0].3), (id, true));
+        assert!(!session.locker_waypoints.contains_key(&(net_id, 0)));
+        assert!(session.waypoints.locker_relative([0.0; 3]).is_none());
+        assert!(session.update_locker_waypoints(&mut server, 2.2).is_empty());
+
+        // Conversely, a settled native opening must not shorten the existing busy deadline.
+        let mut session = test_session();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        session
+            .lockers
+            .install_test_native_locker_waypoint(net_id, true, 2.0);
+        session.begin_locker_waypoint(net_id, 0, &world, &mut server, 0.0);
+        let id = session.locker_waypoints[&(net_id, 0)].id;
+        session.lockers.update(0.1);
+        session.lockers.update(1.1);
+        let cooldown = session.update_locker_waypoints(&mut server, 1.2);
+        assert_eq!(cooldown.len(), 1);
+        assert_eq!((cooldown[0].0, cooldown[0].3), (id, false));
+        assert!(session.locker_waypoints.contains_key(&(net_id, 0)));
+        let finished = session.update_locker_waypoints(&mut server, 2.0);
+        assert_eq!(finished.len(), 1);
+        assert_eq!((finished[0].0, finished[0].3), (id, true));
+        assert!(session.waypoints.locker_relative([0.0; 3]).is_none());
+        assert!(session.update_locker_waypoints(&mut server, 2.1).is_empty());
     }
 
     #[test]
