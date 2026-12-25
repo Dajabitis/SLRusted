@@ -146,6 +146,10 @@ def _safe_dated_branch_suffix(part):
 # The owner explicitly approved this exact name for public Git-log notices.
 # "private" here names the bundled .NET runtime; do not broaden the exception.
 APPROVED_PRIVATE_RUNTIME_BRANCH = "integration/sem-nextgen-private-final-20261224"
+# This exact generic working branch is longer than the ordinary segment limit.
+# Only its known public name is exempt for existing-branch pushes; no other
+# long branch, subject, style or private identity is exempted.
+APPROVED_PROVISIONAL_BRANCH = "integration/sem-provisional-managed-devtools-20261225"
 
 
 def _branch_segment_allowed(branch, part, index, parts):
@@ -167,6 +171,8 @@ def _branch(env, event):
     branch = ref.removeprefix("refs/heads/")
     if not 1 <= len(branch) <= 80:
         return None
+    if branch == APPROVED_PROVISIONAL_BRANCH and event.get("created") is False:
+        return branch
     parts = branch.split("/")
     if not 1 <= len(parts) <= 4 or any(
             not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}", part)
@@ -177,21 +183,60 @@ def _branch(env, event):
     return branch
 
 
+def _created_branch_skip(env, event):
+    """New refs have no verified prior tip; never send their ancestor history.
+
+    This is only a no-delivery outcome. It must not depend on a commit count or
+    disclose the branch, payload, or a guessed comparison range. Malformed or
+    disabled events remain rejected, and ordinary push admission is unchanged.
+    """
+    try:
+        if (env.get("DISCORD_GIT_LOG_ENABLED") != "true"
+                or env.get("DISCORD_GIT_LOG_TEST_ENABLED", "").casefold() == "true"
+                or not _context(env, event, "push")):
+            return False
+        ref, head = event["ref"], event["after"]
+        if (ref != env.get("GITHUB_REF") or not isinstance(ref, str)
+                or not ref.startswith("refs/heads/")
+                or not isinstance(head, str) or not SHA.fullmatch(head)
+                or head == "0" * 40 or head != env["GITHUB_SHA"]
+                or event["before"] != "0" * 40 or event.get("created") is not True
+                or event.get("deleted") is not False or event.get("forced") is not False):
+            return False
+        # Structural ref validation only; this name is never emitted. The
+        # publishing allowlist and length/privacy policy remain in _branch.
+        parts = ref.removeprefix("refs/heads/").split("/")
+        if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", part)
+               or ".." in part or part.endswith((".", ".lock")) for part in parts):
+            return False
+        commits, tip = event["commits"], event["head_commit"]
+        if (not isinstance(commits, list) or len(commits) > 2048
+                or not all(isinstance(row, dict) and isinstance(row.get("id"), str)
+                           and SHA.fullmatch(row["id"]) and isinstance(row.get("message"), str)
+                           for row in commits)
+                or len({row["id"] for row in commits}) != len(commits)
+                or (tip is not None and (not isinstance(tip, dict) or tip.get("id") != head
+                                        or not isinstance(tip.get("message"), str)))
+                or ("size" in event and (type(event["size"]) is not int or event["size"] < len(commits)))):
+            return False
+        return True
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
 def _push_commits(env, event):
     if not _context(env, event, "push") or _branch(env, event) is None:
         return None
     before, head = event["before"], event["after"]
     if (head != env["GITHUB_SHA"] or not SHA.fullmatch(before) or not SHA.fullmatch(head)
-            or before == head or head == "0" * 40
+            or before == head or before == "0" * 40 or head == "0" * 40
             or event.get("deleted") is not False or event.get("forced") is not False
-            or type(event.get("created")) is not bool
-            or event["created"] != (before == "0" * 40)):
+            or event.get("created") is not False):
         return None
     commits = event["commits"]
     if not isinstance(commits, list) or not 1 <= len(commits) < 2048:
         return None
-    if (event["created"] and "size" not in event) or (
-            "size" in event and (type(event["size"]) is not int or event["size"] != len(commits))):
+    if "size" in event and (type(event["size"]) is not int or event["size"] != len(commits)):
         return None
     if (not all(isinstance(row, dict) and isinstance(row.get("id"), str)
                 and isinstance(row.get("message"), str) for row in commits)
@@ -483,6 +528,9 @@ def main():
     try:
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
             event = _parse(file.read())
+        if args.mode == "push-notice" and _created_branch_skip(os.environ, event):
+            print("Notice skipped: new branch history range is unverified.")
+            return 0
         today = dt.datetime.now(dt.timezone.utc).date()
         request = (push_request(os.environ, event, today) if args.mode == "push-notice"
                    else manual_request(os.environ, event, today))

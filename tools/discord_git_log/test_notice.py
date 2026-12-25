@@ -2,8 +2,10 @@
 import copy
 import datetime as dt
 import json
+import io
 import unittest
-from unittest.mock import Mock
+from contextlib import redirect_stdout
+from unittest.mock import Mock, mock_open, patch
 import notice
 
 REF = "refs/heads/main"
@@ -151,12 +153,12 @@ class NoticeTests(unittest.TestCase):
             env["GITHUB_REF"] = event["ref"] = ref
             self.assertIsNone(notice.push_request(env, event, TODAY))
 
-    def test_new_branch_creation_requires_explicit_complete_count(self):
+    def test_new_branch_creation_never_admits_commit_history(self):
         env, event = inputs()
         env["GITHUB_REF"] = event["ref"] = "refs/heads/feature/new"
         event["created"] = True
         event["before"] = "0"*40
-        self.assertIsNotNone(notice.push_request(env, event, TODAY))
+        self.assertIsNone(notice.push_request(env, event, TODAY))
         del event["size"]
         self.assertIsNone(notice.push_request(env, event, TODAY))
         event["size"] = 1
@@ -188,11 +190,83 @@ class NoticeTests(unittest.TestCase):
                 self.assertFalse(notice.history_admits(env, event, request, get))
                 event["created"] = True
                 event["before"] = "0" * 40
-                self.assertIsNotNone(notice.push_request(env, event, TODAY))
+                self.assertIsNone(notice.push_request(env, event, TODAY))
                 del event["size"]
                 self.assertIsNone(notice.push_request(env, event, TODAY))
         # The narrow branch exception must not change the subject filter.
         self.assertIsNone(notice._safe_subject("Update 20261224", set()))
+
+    def test_created_branch_cli_skips_without_history_or_delivery(self):
+        branch = "integration/sem-provisional-managed-devtools-20261225"
+        for size in (None, 0, 2, 2048):
+            env, event = inputs()
+            env["GITHUB_REF"] = event["ref"] = "refs/heads/" + branch
+            env["GITHUB_EVENT_PATH"] = "synthetic-event.json"
+            event.update(created=True, before="0" * 40)
+            if size is None:
+                del event["size"]
+            elif size == 0:
+                event.update(commits=[], size=0, head_commit=None)
+            elif size == 2048:
+                event["commits"] = [{"id": f"{i + 10:040x}", "message": "Old private history"}
+                                    for i in range(2047)] + [event["head_commit"]]
+                event["size"] = size
+            with self.subTest(size=size), patch.dict(notice.os.environ, env, clear=True), \
+                    patch("sys.argv", ["notice.py", "push-notice"]), \
+                    patch("builtins.open", mock_open(read_data=json.dumps(event))), \
+                    patch.object(notice, "history_admits") as history, \
+                    patch.object(notice, "target_matches") as target, \
+                    patch.object(notice, "deliver") as delivery, redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(notice.main(), 0)
+                self.assertEqual(out.getvalue(), "Notice skipped: new branch history range is unverified.\n")
+                history.assert_not_called(); target.assert_not_called(); delivery.assert_not_called()
+                self.assertNotIn("Old private history", out.getvalue())
+
+    def test_created_branch_malformed_does_not_get_skip_success(self):
+        for changes in ({"before": BEFORE}, {"after": "0" * 40}, {"deleted": True}, {"forced": True},
+                        {"created": "true"}, {"ref": "refs/tags/new"}, {"commits": None},
+                        {"commits": [{}]}, {"commits": [{"id": HEAD, "message": None}]},
+                        {"commits": [{"id": HEAD, "message": "safe"}] * 2},
+                        {"head_commit": []}, {"head_commit": {"id": BEFORE, "message": "wrong head"}},
+                        {"size": True}, {"size": -1}, {"size": 0}, {"size": 1}):
+            env, event = inputs()
+            env["GITHUB_REF"] = event["ref"] = "refs/heads/feature/new"
+            env["GITHUB_EVENT_PATH"] = "synthetic-event.json"
+            event.update(created=True, before="0" * 40)
+            event.update(changes)
+            with self.subTest(changes=changes), patch.dict(notice.os.environ, env, clear=True), \
+                    patch("sys.argv", ["notice.py", "push-notice"]), \
+                    patch("builtins.open", mock_open(read_data=json.dumps(event))), \
+                    patch.object(notice, "history_admits") as history, \
+                    patch.object(notice, "target_matches") as target, \
+                    patch.object(notice, "deliver") as delivery, redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(notice.main(), 1)
+                self.assertEqual(out.getvalue(), "Notice not admitted.\n")
+                history.assert_not_called(); target.assert_not_called(); delivery.assert_not_called()
+
+    def test_exact_long_provisional_branch_only_for_normal_push(self):
+        branch = "integration/sem-provisional-managed-devtools-20261225"
+        env, event = inputs()
+        env["GITHUB_REF"] = event["ref"] = "refs/heads/" + branch
+        request = notice.push_request(env, event, TODAY)
+        self.assertIsNotNone(request)
+        self.assertEqual(request["payload"]["embeds"][0]["fields"][0]["value"], branch)
+        get, rows, current = history_mock("push", branch)
+        current["path"] = notice.WORKFLOW + "@" + branch
+        self.assertTrue(notice.history_admits(env, event, request, get))
+        rows.append({**current, "id": 1004})
+        self.assertFalse(notice.history_admits(env, event, request, get))
+        env["GITHUB_ACTOR"] = "provisional"
+        self.assertIsNone(notice.push_request(env, event, TODAY))
+        env["GITHUB_ACTOR"] = "private-user"
+        event.update(created=True, before="0" * 40)
+        self.assertIsNone(notice.push_request(env, event, TODAY))
+        for other in (branch + "x", branch.replace("20261225", "20261226"),
+                      branch.replace("devtools", "credentials"), branch.replace("integration", "fix")):
+            env, event = inputs()
+            env["GITHUB_REF"] = event["ref"] = "refs/heads/" + other
+            self.assertIsNone(notice.push_request(env, event, TODAY))
+        self.assertIsNone(notice._safe_subject("Update sem-provisional-managed-devtools", set()))
 
     def test_date_exception_retains_branch_privacy_and_structure(self):
         for branch in (
