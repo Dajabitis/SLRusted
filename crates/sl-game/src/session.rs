@@ -13073,6 +13073,75 @@ mod scp953_late_join_tests {
         Players::test_roster(&[(1, 10), (2, 20), (3, 30), (4, 40)])
     }
 
+    #[test]
+    fn terminal_grapple_releases_surviving_victim_only_after_last_owner() {
+        let mut session = session_with_grapple();
+        let mut players = roster();
+        players.factory = crate::player::PlayerFactory::test_stub_with_grappled_effect();
+        let mut world = World::new();
+        let mut server = connected_server();
+        session.roles.get_mut(&2).unwrap().role = role::CLASS_D;
+        session
+            .effects
+            .enable_until_disabled(2, Status::Grappled, 0.0, &players, &mut world);
+        assert!(session.scp953_grappled(2));
+        assert!(session.interactions_blocked(2));
+        let mut other = Scp953::spawn(0.0, 0);
+        let mut grapple = session.scp953[&1].grapple.clone().unwrap();
+        grapple.serial = 8;
+        other.grapple = Some(grapple);
+        session.scp953.insert(3, other);
+        let terminal = |session: &mut Session,
+                        owner,
+                        serial,
+                        victim,
+                        world: &mut World,
+                        server: &mut MirrorServer| {
+            session.run_scp953_action(
+                owner,
+                crate::scp953::Action::FateChanged {
+                    serial,
+                    fate: fate::ABANDONED,
+                    victim,
+                },
+                &players,
+                world,
+                server,
+                0.1,
+            );
+        };
+        // A terminal with either wrong selector must not consume the live hold.
+        terminal(&mut session, 1, 8, 2, &mut world, &mut server);
+        terminal(&mut session, 1, 7, 4, &mut world, &mut server);
+        assert!(session.scp953[&1].grapple.is_some());
+        assert!(session.scp953_grappled(2));
+        terminal(&mut session, 1, 7, 2, &mut world, &mut server);
+        assert!(session.scp953[&1].grapple.is_none());
+        assert!(session.interactions_blocked(2));
+        // No death/role reset takes place, as when terminal damage is vetoed.
+        terminal(&mut session, 3, 8, 2, &mut world, &mut server);
+        assert!(session.scp953[&3].grapple.is_none());
+        assert_eq!(session.roles[&2].role, role::CLASS_D);
+        assert!(!session.scp953_grappled(2));
+        assert!(!session.interactions_blocked(2));
+
+        // The departed owner of the same current victim still owns its marker.
+        let mut session = session_with_grapple();
+        session
+            .effects
+            .enable_until_disabled(2, Status::Grappled, 0.0, &players, &mut world);
+        let mut other = Scp953::spawn(0.0, 0);
+        let mut grapple = session.scp953[&1].grapple.clone().unwrap();
+        grapple.serial = 8;
+        other.grapple = Some(grapple);
+        session.scp953.insert(3, other);
+        session.scp953_queue_gone(3, &players);
+        assert_eq!(session.scp953_pending_gone.len(), 1);
+        terminal(&mut session, 1, 7, 2, &mut world, &mut server);
+        assert!(session.scp953[&1].grapple.is_none());
+        assert!(session.scp953_grappled(2));
+    }
+
     fn connected_server() -> MirrorServer {
         let mut server = MirrorServer::new(sl_net::ServerConfig::default());
         for conn in [1, 2, 3, 4] {
