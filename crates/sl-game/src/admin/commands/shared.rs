@@ -2010,7 +2010,7 @@ mod tests {
         use std::sync::Arc;
 
         // Isolated ordinary enum-only fixture, not a startup schema, no game fixtures.
-        let schema = Arc::new(
+        let schema: Arc<sl_proto::Schema> = Arc::new(
             serde_json::from_value(serde_json::json!({
                 "messages": [], "behaviours": [], "writers": {}, "generated_writers": {},
                 "enums": [{
