@@ -103,3 +103,38 @@ state, complete serializer closure, full schema or authority admission.
 Four additional same-build directly consumed ordinary declarations were independently observed public on both Linux and Windows stock reference modules: SCP1576 spectator warning (Boolean ordinary status only), server scene progress (Byte), HumeShield break (UInt32), and spectated net ID (UInt32). Their exact declared fields must remain public and unchanged before the existing strict generated-writer qualification runs. No new custom/opaque/voice/auth or nonpublic body is inspected. Five nominations remain catalog-only: AntiScp207 and Prismatic break, Deadman sequence, LockerWaypoint assignment (nested type not public), and SCP953 SimulatorSpawn (nonpublic instance field). No guessed writer, visibility bypass or schema authority promotion.
 
 Expected after actual acceptance only: 16 selected messages / 130 behaviours / 75 writers / 41 generated writers; same existing 8 strict positive/negative controls and exact platform equality. Partial metadata only; complete_runtime remains false. No actual count increase is claimed from source edits.
+
+Wave 19 proposes exactly five independently matched public empty-declaration
+message types: DisplayKit AddElement, RemoveElement and UpdateCanvas;
+SCP-244 HumeBlockMsg; and SCP-049 ScpReviveBlockMessage. It uses the
+same-build grouped public declaration receipt and previous explicit W/L
+`Mirror.GeneratedNetworkCode` registrations as nomination only. A separate
+closed allowlist requires effective public direct message/value declarations,
+zero declared instance fields, an exact static generated signature/name and
+exact game-module registration with the same exact local message TypeDef and
+pinned Mirror assembly identity for the NetworkWriter parameter (no external
+resolution), no duplicates (including between modules),
+and complete registration of the five. Only the exact public generated method
+can reach the body gate: zero locals, zero exception handlers, and precisely
+`Ret` after removing Nops. The existing nonempty generated gate and all prior
+selected types are unchanged. The custom empty-declared AttachmentCodePack
+message is explicitly still catalog-only, not an empty writer candidate.
+
+The existing harness invokes an in-memory synthetic Cecil selftest exercising
+the actual new predicates: valid sole-ret/Nop plus refusal of an unlisted empty
+type, nonpublic declaration, additional instance field, nonpublic writer,
+additional opcode, local, exception handler, missing/duplicate registration,
+wrong registration module and wrong writer name, plus homonymous external message/NetworkWriter types and wrong Mirror assembly identity. The selftest never opens a
+stock module or emits a game file. All five exact stock body qualifications
+still must pass independently on both pinned build/platform inputs. If a method
+is not the exact supported public generated form, the ordinary projection fails;
+no fallback, no body speculation or generalized empty-message rule.
+
+Expected **partial** cardinality after actual qualification: 21 selected
+messages, 130 behaviours, 80 writer mappings, 46 generated writer evidence
+entries; 112 catalog declarations and prior selected rows unchanged. Empty
+`write_steps` are evidence of the qualified writer's exact known body only,
+not proof of reader, complete network payload, runtime, complete registration
+scope, original-client behavior, FullParity or authority. The source-only
+Wave19 candidate is not a PASS until both exact stock checks and the synthetic
+controls actually run and pass.

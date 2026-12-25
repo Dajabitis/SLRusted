@@ -61,12 +61,30 @@ def main():
                 must(all(msg[k] == by_name[msg["name"]][k] for k in ("writer", "id", "fields")), "qualified catalog join")
             msgs = {v["name"]: v for v in body["messages"]}
             beh = {v["name"]: v for v in body["behaviours"]}
-            must(len(msgs) == 16 and len(beh) == 130 and len(body["writers"]) == 75 and len(body["generated_writers"]) == 41, "cardinality")
+            ordinary_wave19 = {
+                "DisplayKit.Messages.AddElementMessage": "Mirror.GeneratedNetworkCode::_Write_DisplayKit.Messages.AddElementMessage",
+                "DisplayKit.Messages.RemoveElementMessage": "Mirror.GeneratedNetworkCode::_Write_DisplayKit.Messages.RemoveElementMessage",
+                "DisplayKit.Messages.UpdateCanvasMessage": "Mirror.GeneratedNetworkCode::_Write_DisplayKit.Messages.UpdateCanvasMessage",
+                "InventorySystem.Items.Usables.Scp244.Hypothermia.HumeShieldSubEffect+HumeBlockMsg": "Mirror.GeneratedNetworkCode::_Write_InventorySystem.Items.Usables.Scp244.Hypothermia.HumeShieldSubEffect/HumeBlockMsg",
+                "PlayerRoles.PlayableScps.Scp049.Zombies.ZombieConfirmationBox+ScpReviveBlockMessage": "Mirror.GeneratedNetworkCode::_Write_PlayerRoles.PlayableScps.Scp049.Zombies.ZombieConfirmationBox/ScpReviveBlockMessage",
+            }
+            must(len(msgs) == 21 and len(beh) == 130 and len(body["writers"]) == 80 and len(body["generated_writers"]) == 46, "cardinality")
             for name, message in msgs.items():
                 fields = [f["name"] for f in message["fields"]]
                 steps = body["generated_writers"].get(name, p["custom_writer_evidence"].get(name))
-                must(steps and fields == [s["field"] for s in steps], "field order")
+                if name in ordinary_wave19:
+                    must(message["fields"] == [] and message["write_steps"] == [] and steps == []
+                         and body["generated_writers"][name] == [] and name not in p["custom_writer_evidence"]
+                         and message["writer"] == ordinary_wave19[name], "exact Wave19 generated empty declaration/writer proof")
+                else:
+                    must(steps and fields == [s["field"] for s in steps], "field order")
                 must(message["writer"] == body["writers"][name], "registered message")
+            must(set(name for name, message in msgs.items() if not message["fields"]) == set(ordinary_wave19), "unlisted empty message")
+            must(all(name not in msgs and name not in body["generated_writers"] for name in (
+                "Dialogs.DialogStateMessage", "InventorySystem.Items.Firearms.Attachments.AttachmentCodeSync+AttachmentCodeMessage",
+                "InventorySystem.Items.Firearms.Attachments.AttachmentCodeSync+AttachmentCodePackMessage",
+                "InventorySystem.Items.Firearms.Attachments.AttachmentsChangeRequest", "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage",
+            )), "Wave19 custom registrations remain catalog only")
             # Wave 17: these three names, fields and types were already observed
             # in the qualified PB2 catalog. The producer must now qualify each
             # actual generated writer body with the existing ordered IL checks.
@@ -182,6 +200,17 @@ def main():
         (mixed / "Assembly-CSharp.dll").write_bytes((o.windows_managed / "Assembly-CSharp.dll").read_bytes())
         invoke(mixed, out, 1)
         must(not out.exists(), "accepted mixed legacy assembly")
+    # Same production predicates on harmless in-memory Cecil types; no modified stock DLLs.
+    selftest = subprocess.run(["dotnet", str(o.extractor), "--ordinary-empty-writers-selftest"],
+                              capture_output=True, text=True, timeout=30, check=False)
+    must(selftest.returncode == 0 and not selftest.stderr, (selftest.returncode, selftest.stdout, selftest.stderr))
+    controls = json.loads(selftest.stdout)
+    must(controls == {"result": "PASS", "positive": "synthetic sole Ret (Nop ignored)", "negative": [
+        "unlisted_empty", "nonpublic_type", "additional_field", "nonpublic_writer", "additional_op", "local_variable",
+        "exception_handler", "missing_registration", "duplicate_registration", "wrong_registration_module", "wrong_registered_method",
+        "homonymous_external_T", "homonymous_external_NetworkWriter", "homonymous_wrong_Mirror_identity",
+    ]}, "ordinary empty writer synthetic controls")
+    records.append(dict(exit_code=0, stdout=selftest.stdout.strip(), stderr=selftest.stderr.strip()))
     if retain is not None:
         retain.mkdir(exist_ok=False)
         for label, raw in positives:

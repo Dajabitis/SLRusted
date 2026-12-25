@@ -21,7 +21,10 @@ internal static partial class OrdinaryContracts
         "InventorySystem.Items.Usables.Scp1576.Scp1576SpectatorWarningHandler/SpectatorWarningMessage",
         "NetworkSceneManagement.ServerSceneProgressSynchronizer/ServerSceneMessage",
         "PlayerRoles.PlayableScps.HumeShield.DynamicHumeShieldController/ShieldBreakMessage",
-        "PlayerRoles.Spectating.SpectatorNetworking/SpectatedNetIdSyncMessage"];
+        "PlayerRoles.Spectating.SpectatorNetworking/SpectatedNetIdSyncMessage",
+        "DisplayKit.Messages.AddElementMessage", "DisplayKit.Messages.RemoveElementMessage", "DisplayKit.Messages.UpdateCanvasMessage",
+        "InventorySystem.Items.Usables.Scp244.Hypothermia.HumeShieldSubEffect/HumeBlockMsg",
+        "PlayerRoles.PlayableScps.Scp049.Zombies.ZombieConfirmationBox/ScpReviveBlockMessage"];
     // Exact Wave18 public, direct ordinary declarations independently matched on both stock platforms.
     // Do not infer public eligibility from the wider catalog's registered writer or field shape.
     static readonly Dictionary<string,string[]> Wave18Public = new(StringComparer.Ordinal)
@@ -73,6 +76,9 @@ internal static partial class OrdinaryContracts
             Check(fields.Select(f=>f.Name+":"+f.FieldType.FullName).SequenceEqual(expectedFields) &&
                 fields.All(f=>Primitive.Contains(f.FieldType.FullName)),"public ordinary declaration changed: "+n);
         }
+        // Wave19: separate exact empty declaration gate, before any writer body.
+        foreach(var n in Wave19EmptyGenerated.Keys) CheckEmptyOrdinaryDeclaration(n,Type(game,n));
+        var wave19Registered=new HashSet<string>(StringComparer.Ordinal);
         var selected=Primitive.Append("System.Byte[]").Append("Mirror.NetworkIdentity").Concat(ResourceWriters.Keys).Append(PickupInfo).Append(Segment).Append(Warhead).Append(NullablePosition).Concat(Records).Concat(Messages).Concat(Enums).Concat(Blittable.Keys).ToHashSet(StringComparer.Ordinal);
         var messageWriters=new Dictionary<string,string>(StringComparer.Ordinal);
         var writerDefs=new Dictionary<string,MethodReference>(StringComparer.Ordinal);
@@ -96,12 +102,14 @@ internal static partial class OrdinaryContracts
                     messageWriters[t]=Key(w);
                 }
                 if(!selected.Contains(t))continue;
+                if(Wave19EmptyGenerated.ContainsKey(t)) RecordEmptyOrdinaryRegistration(t,w,wave19Registered,mod,game,mirror,Type(game,t));
                 var owner=ResourceWriters.TryGetValue(t,out var resource)?resource.Owner:(Primitive.Contains(t)||Blittable.ContainsKey(t))?"Mirror.NetworkWriterExtensions":t switch { "System.Byte[]" or "Mirror.NetworkIdentity"=>"Mirror.NetworkWriterExtensions", PickupInfo=>PickupInfo+"Serializer", Segment=>"Mirror.NetworkWriterExtensions", Warhead=>"AlphaWarheadSyncInfoSerializer", NullablePosition=>"Mirror.NetworkWriterExtensions", ConfigSync+"/AmmoLimit"=>"AmmoLimitSerializer", Flash=>FlashOwner, Radio=>RadioOwner, _=>Generated };
                 Check((t!=Records[0] || w.Name=="WriteAmmoLimit") && (t!=Flash || w.Name=="Serialize") && (t!=Radio || w.Name=="WriteRadioStatusMessage"),"unqualified custom registration: "+t);
                 Check(w.DeclaringType.FullName==owner && (!writers.TryGetValue(t,out var prior)||prior==Key(w)),"conflicting writer: "+t);
                 writers[t]=Key(w);writerDefs[t]=w;
             }
         }
+        CheckEmptyOrdinaryRegistrationSet(wave19Registered);
         Check(selected.SetEquals(writers.Keys),"ordinary registered writer closure incomplete: "+string.Join(",",selected.Except(writers.Keys)));
         var generated=new SortedDictionary<string,List<WriteStep>>(StringComparer.Ordinal);
         // Keep custom serialization evidence separate from Weaver-generated bodies.
@@ -109,6 +117,15 @@ internal static partial class OrdinaryContracts
         foreach(var t in Messages.Concat(Records).Concat(Enums.Order(StringComparer.Ordinal)))
         {
             var target=Type(t.StartsWith("UnityEngine.",StringComparison.Ordinal)?unity:game,t);var w=Type(game,writerDefs[t].DeclaringType.FullName).Methods.Single(m=>m.FullName==writerDefs[t].FullName);
+            if(Wave19EmptyGenerated.ContainsKey(t))
+            {
+                // The exact approved public direct generated method must have no
+                // instructions beyond Ret (ignoring Nop), locals, or handlers.
+                // This is writer-body evidence, not reader/payload/runtime closure.
+                CheckEmptyOrdinaryWriter(t,w,game,mirror,target);
+                generated.Add(Clr(t),[]);
+                continue;
+            }
             if(t==Radio)
             {
                 var wrap=w.Body.Instructions.Where(i=>i.OpCode!=OpCodes.Nop).ToArray();

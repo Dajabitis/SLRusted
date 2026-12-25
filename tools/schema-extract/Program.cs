@@ -12,6 +12,12 @@ using System.Text.Json.Serialization;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
+if (args.Length > 0 && args[0] == "--ordinary-empty-writers-selftest")
+{
+    if (args.Length != 1) { Console.Error.WriteLine("usage: --ordinary-empty-writers-selftest"); return 2; }
+    try { return OrdinaryContracts.RunEmptyOrdinaryWriterSelfTest(); }
+    catch (Exception e) { Console.Error.WriteLine($"ordinary empty writer selftest: {e.Message}"); return 1; }
+}
 if (args.Length > 0 && args[0] == "--ordinary-contracts")
 {
     if (args.Length != 3) { Console.Error.WriteLine("usage: --ordinary-contracts <PB2 Managed> <fresh ordinary-contracts.json>"); return 2; }
