@@ -7,13 +7,17 @@ This module never rewrites assemblies.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import io
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import stat
 import sys
+import tempfile
 
 ANALYZER_PROJECT = "slforge/analyzers/SLForge.Analyzers/SLForge.Analyzers.csproj"
 ANALYZER_ADDITIONAL_FILES = ("AnalyzerReleases.Shipped.md", "AnalyzerReleases.Unshipped.md")
@@ -112,6 +116,42 @@ def read_batch_blobs(raw: bytes, requested: list[str]) -> dict[str, bytes]:
         blobs[oid] = data
     require(not stream.read(1), "extra or duplicate raw Git blob data")
     return blobs
+
+
+def external_portable_root(path: Path, repo: Path, staging: Path) -> Path:
+    """Reject paths which can inherit SCM context or alias the checkout."""
+    raw = path.absolute()
+    canonical = raw.resolve(strict=True)
+    require(raw == canonical and canonical.is_dir(), "portable temp root must be a canonical directory")
+    for parent in (canonical, *canonical.parents):
+        attributes = getattr(parent.lstat(), "st_file_attributes", 0)
+        require(not parent.is_symlink() and not attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                "portable temp root must not traverse symlinks or reparse points")
+        require(not os.path.lexists(parent / ".git"), "portable temp root has a Git ancestor")
+    for forbidden in (repo, staging):
+        require(not canonical.is_relative_to(forbidden.resolve()),
+                "portable temp root must be outside source and staging")
+    # Git discovery detects bare repositories and fails closed on unexpected
+    # errors. A masked discovery result is not proof of an external root.
+    blocked = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES",
+               "GIT_DISCOVERY_ACROSS_FILESYSTEM"}
+    require(not blocked.intersection(key.upper() for key in os.environ),
+            "portable temp root cannot be verified with ambient Git discovery overrides")
+    probe = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=canonical,
+                           env=dict(os.environ, LC_ALL="C", GIT_DISCOVERY_ACROSS_FILESYSTEM="1"),
+                           capture_output=True, check=False)
+    require(probe.returncode == 128 and not probe.stdout and
+            probe.stderr.strip() == b"fatal: not a git repository (or any of the parent directories): .git",
+            "portable temp root is in Git or Git discovery could not be verified")
+    return canonical
+
+
+@contextmanager
+def external_portable_work(repo: Path, staging: Path, prefix: str):
+    """Keep transient canonical sources outside Git, separate from staged payload."""
+    parent = external_portable_root(Path(tempfile.gettempdir()), repo, staging)
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as temporary:
+        yield external_portable_root(Path(temporary), repo, staging)
 
 
 def canonical_snapshot(repo: Path, destination: Path, commit: str) -> Path:

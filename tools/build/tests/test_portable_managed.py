@@ -47,6 +47,61 @@ class PortableInputsTests(unittest.TestCase):
     def snapshot(self):
         return portable.canonical_snapshot(self.repo, self.root / "snapshot", self.commit)
 
+    def test_external_portable_work_preserves_bytes_and_cleans_only_own_tree(self):
+        staging = self.repo / "artifacts"
+        staging.mkdir()
+        sentinel = self.root / "sentinel"
+        sentinel.write_bytes(b"keep")
+        with patch.object(portable.tempfile, "gettempdir", return_value=str(self.root)):
+            with portable.external_portable_work(self.repo, staging, "sdk-") as work:
+                self.assertEqual(work.parent, self.root.resolve())
+                self.assertFalse(work.is_relative_to(self.repo))
+                snapshot = portable.canonical_snapshot(self.repo, work / "source", self.commit)
+                self.assertEqual((snapshot / "slforge/SLForge.SDK/Existing.cs").read_bytes(), b"canonical\n")
+                arguments = portable.portable_arguments(snapshot, "slforge/SLForge.SDK/SLForge.SDK.csproj",
+                                                        self.commit, work / "receipts")
+                self.assertIn(f"-p:PathMap={snapshot}=/_/src", arguments)
+                self.assertIn(f"-p:SourceRevisionId={self.commit}", arguments)
+            self.assertFalse(work.exists())
+        self.assertEqual(sentinel.read_bytes(), b"keep")
+
+    def test_external_portable_root_rejects_checkout_and_foreign_git_context(self):
+        staging = self.repo / "artifacts"
+        staging.mkdir()
+        bare = self.root / "bare"
+        subprocess.check_call(["git", "init", "--bare", "-q", str(bare)])
+        bare_child = bare / "objects"
+        marker = self.root / "marker"
+        marker.mkdir()
+        (marker / ".git").write_text("gitdir: broken", encoding="utf-8")
+        for path in (self.repo, staging, marker, bare, bare_child):
+            with self.subTest(path=path):
+                with self.assertRaises(portable.PortableBuildError):
+                    portable.external_portable_root(path, self.repo, staging)
+
+    def test_external_portable_root_rejects_staging_outside_git_and_ambient_override(self):
+        staging = self.root / "staging"
+        staging.mkdir()
+        with self.assertRaisesRegex(portable.PortableBuildError, "outside source and staging"):
+            portable.external_portable_root(staging, self.repo, staging)
+        with patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(self.root)}):
+            with self.assertRaisesRegex(portable.PortableBuildError, "ambient Git"):
+                portable.external_portable_root(self.root, self.repo, staging)
+
+    def test_external_portable_root_rejects_unknown_discovery_error(self):
+        with patch.object(portable.subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 128, b"", b"fatal: unrelated error")):
+            with self.assertRaisesRegex(portable.PortableBuildError, "could not be verified"):
+                portable.external_portable_root(self.root, self.repo, self.repo / "artifacts")
+
+    def test_external_portable_root_rejects_symlink_alias(self):
+        target = self.root / "target"
+        target.mkdir()
+        link = self.root / "link"
+        link.symlink_to(target, target_is_directory=True)
+        with self.assertRaisesRegex(portable.PortableBuildError, "canonical directory"):
+            portable.external_portable_root(link, self.repo, self.repo / "artifacts")
+
     def test_exact_git_blobs_not_checkout_bytes(self):
         self.git("config", "core.autocrlf", "true")
         relative = "slforge/SLForge.SDK/Existing.cs"

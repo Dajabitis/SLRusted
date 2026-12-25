@@ -35,7 +35,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import NoReturn
 
@@ -44,7 +43,7 @@ DOTNET_WORKDIR = REPO / "slforge"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from managed_sdk import ManagedSdkError, validate_version
 from portable_managed import (ANALYZER_PROJECT as PORTABLE_ANALYZER_PROJECT, PortableBuildError, canonical_snapshot, canonical_text,
-                              portable_arguments, portable_environment, portable_receipt)
+                              external_portable_work, portable_arguments, portable_environment, portable_receipt)
 # Share the native component runtimeconfig contract with release verification.
 sys.path.insert(0, str(REPO / "tools" / "release"))
 from package import read_component_runtime
@@ -341,8 +340,7 @@ def publish_host(staging: Path, rid: str, env: dict[str, str]) -> None:
 def build_portable_analyzer(staging: Path, sdk_dir: Path, clean_commit: str, env: dict[str, str]) -> dict:
     """Stage only the original portable analyzer DLL; retain its direct binary custody."""
     project = PORTABLE_ANALYZER_PROJECT
-    with tempfile.TemporaryDirectory(prefix="portable-analyzer-", dir=staging) as temporary:
-        work = Path(temporary)
+    with external_portable_work(REPO, staging, "portable-analyzer-") as work:
         snapshot = canonical_snapshot(REPO, work / "source", clean_commit)
         receipt_dir = work / "receipts"
         args = portable_arguments(snapshot, project, clean_commit, receipt_dir)
@@ -375,8 +373,7 @@ def build_sdk_assets(staging: Path, generated: dict[str, Path], rid: str,
     portable = None
     if clean_commit is not None:
         project = "slforge/SLForge.SDK/SLForge.SDK.csproj"
-        with tempfile.TemporaryDirectory(prefix="portable-sdk-", dir=staging) as temporary:
-            work = Path(temporary)
+        with external_portable_work(REPO, staging, "portable-sdk-") as work:
             snapshot = canonical_snapshot(REPO, work / "source", clean_commit)
             receipt_dir = work / "receipts"
             args = portable_arguments(snapshot, project, clean_commit, receipt_dir)
