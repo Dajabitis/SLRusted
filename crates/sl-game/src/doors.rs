@@ -3629,7 +3629,7 @@ mod tests {
         doors.doors.get_mut(&key).unwrap().kind = Kind::Basic;
         let mut server = MirrorServer::new(ServerConfig::default());
         let data =
-            br#"{"button":{"target":"door","door":0,"component":0,"timer":0.0,"collider":1}}"#;
+            br#"{"button":{"target":"door","door":0,"component":0,"timer":60.0,"collider":1}}"#;
         let mut owners = HashMap::from([
             ((3, "button".to_owned()), 999),
             ((2, "door".to_owned()), id),
@@ -3639,27 +3639,64 @@ mod tests {
         owners.insert((3, "door".to_owned()), id);
         assert_eq!(doors.bind_releases(data, &owners, &positions).unwrap(), 1);
 
+        // Arm the release and settle the door before either refusal. A refused
+        // click must not restart this 60-second timer or change TargetState.
+        doors.update(&mut world, 60.0);
+        assert!(doors.active_doors.is_empty());
+        assert!(!doors.target_state(&world, key));
         let door = doors.doors.get_mut(&key).unwrap();
-        door.anim_cooldown = 0.0;
+        assert_eq!(door.anim_cooldown, 0.0);
         door.anim_pending = true;
         assert_eq!(
-            doors.press_release(999, &mut world, &mut server, false, false, 0.0),
+            doors.press_release(999, &mut world, &mut server, false, false, 60.0),
             Interaction::Ignored
         );
 
+        assert!(!doors.target_state(&world, key));
         let door = doors.doors.get_mut(&key).unwrap();
         door.anim_pending = false;
-        door.pry_cooldown = 1.0;
+        // Synthetic non-opening pry: exercise the real PryableDoor timer,
+        // not an injected cooldown or an assumption about a PB2 door prefab.
+        door.pry_anim_duration = 2.0;
+        door.open_on_prying = false;
+        assert!(doors.try_pry_gate(
+            &mut world,
+            &mut server,
+            key,
+            60.0,
+            crate::roles::role::SCP_096,
+        ));
+        assert!(doors.doors[&key].is_being_pried);
+        assert_eq!(doors.doors[&key].pry_cooldown, 2.0);
+        assert!(!doors.target_state(&world, key));
         assert_eq!(
-            doors.press_release(999, &mut world, &mut server, false, false, 0.0),
+            doors.press_release(999, &mut world, &mut server, false, false, 60.0),
             Interaction::Ignored
         );
 
-        doors.doors.get_mut(&key).unwrap().pry_cooldown = 0.0;
+        doors.update(&mut world, 0.75);
+        assert_eq!(doors.doors[&key].pry_cooldown, 1.25);
+        assert!(doors.doors[&key].is_being_pried);
+        assert!(!doors.target_state(&world, key));
         assert_eq!(
-            doors.press_release(999, &mut world, &mut server, false, false, 0.0),
+            doors.press_release(999, &mut world, &mut server, false, false, 60.75),
+            Interaction::Ignored
+        );
+
+        doors.update(&mut world, 1.25);
+        assert_eq!(doors.doors[&key].pry_cooldown, 0.0);
+        assert!(!doors.doors[&key].is_being_pried);
+        assert!(!doors.target_state(&world, key));
+        assert_eq!(
+            doors.press_release(999, &mut world, &mut server, false, false, 62.0),
             Interaction::Opened(id)
         );
+        assert!(doors.target_state(&world, key));
+        assert_eq!(
+            doors.press_release(999, &mut world, &mut server, false, false, 62.0),
+            Interaction::Ignored
+        );
+        assert!(doors.target_state(&world, key));
     }
 
     #[test]

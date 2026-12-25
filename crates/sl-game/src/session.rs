@@ -11452,6 +11452,86 @@ mod view_yaw_tests {
 
         session.on_player_added(observer);
         assert_eq!(session.spectating.target_of(observer), None);
+
+        // The known-target case uses real selection messages and two observers
+        // watching the same NetID. A third observer is an unrelated control.
+        let mut session = test_session();
+        let (first, second, target, control, other_target) = (1, 2, 3, 4, 5);
+        let players = Players::test_roster(&[(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)]);
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        for conn in [first, second, target, control, other_target] {
+            session.on_player_added(conn);
+            server.on_connected(conn, 0.0);
+            server.set_ready(conn);
+        }
+        for observer in [first, second, control] {
+            session.roles.get_mut(&observer).unwrap().role = role::SPECTATOR;
+            session.spectating.on_role_changed(observer, true);
+        }
+        for conn in [target, other_target] {
+            session.roles.get_mut(&conn).unwrap().role = role::CLASS_D;
+        }
+        let old = players.get(target).unwrap().net_id;
+        let unrelated = players.get(other_target).unwrap().net_id;
+        let old_incarnation = session.plugin_player_incarnation(target);
+        assert_ne!(old_incarnation, 0);
+        for (observer, net_id) in [(first, old), (second, old), (control, unrelated)] {
+            assert!(session.on_spectated_net_id(
+                observer,
+                &net_id.to_le_bytes(),
+                &players,
+                &mut server,
+                0.0,
+            ));
+        }
+        assert_eq!(session.spectating.observers_of(old), vec![first, second]);
+        assert_eq!(session.spectating.observers_of(unrelated), vec![control]);
+
+        session.on_disconnected(target, Some(old));
+        server.on_disconnected(target);
+        assert_eq!(session.spectating.target_of(first), Some(0));
+        assert_eq!(session.spectating.target_of(second), Some(0));
+        assert_eq!(session.spectating.target_of(control), Some(unrelated));
+        assert!(session.spectating.observers_of(old).is_empty());
+
+        // Reuse the connection id (and synthetic player id), but not NetID or
+        // incarnation. No old watcher may silently follow this new hub.
+        let replacement = Players::test_roster(&[(1, 10), (2, 20), (3, 300), (4, 40), (5, 50)]);
+        let fresh = replacement.get(target).unwrap().net_id;
+        assert_ne!(fresh, old);
+        assert_eq!(
+            replacement.get(target).unwrap().player_id,
+            players.get(target).unwrap().player_id
+        );
+        server.on_connected(target, 0.1);
+        server.set_ready(target);
+        session.on_player_added(target);
+        session.roles.get_mut(&target).unwrap().role = role::CLASS_D;
+        assert_ne!(session.plugin_player_incarnation(target), 0);
+        assert_ne!(session.plugin_player_incarnation(target), old_incarnation);
+        assert_eq!(session.spectating.target_of(target), None);
+        assert!(session.spectating.observers_of(fresh).is_empty());
+        assert_eq!(session.spectating.target_of(first), Some(0));
+        assert_eq!(session.spectating.target_of(second), Some(0));
+        assert_eq!(session.spectating.target_of(control), Some(unrelated));
+
+        assert!(session.on_spectated_net_id(
+            first,
+            &fresh.to_le_bytes(),
+            &replacement,
+            &mut server,
+            0.1,
+        ));
+        assert_eq!(session.spectating.observers_of(fresh), vec![first]);
+        assert!(session.spectating.observers_of(old).is_empty());
+        assert_eq!(session.spectating.target_of(second), Some(0));
+        assert_eq!(session.spectating.target_of(control), Some(unrelated));
+        session.on_disconnected(target, Some(fresh));
+        server.on_disconnected(target);
+        assert!(session.spectating.observers_of(fresh).is_empty());
+        assert_eq!(session.spectating.target_of(first), Some(0));
+        assert_eq!(session.spectating.target_of(second), Some(0));
+        assert_eq!(session.spectating.target_of(control), Some(unrelated));
     }
 
     #[test]
@@ -12272,20 +12352,51 @@ mod scp953_late_join_tests {
         unpack(packet).map_or(0, |(id, _)| id)
     }
 
-    fn subroutine_index(packet: &[u8]) -> Option<u8> {
-        let (id, body) = unpack(packet).ok()?;
-        (id == message_id(crate::subroutines::SUBROUTINE_MESSAGE))
-            .then(|| body.first().copied())
-            .flatten()
+    fn subroutine_rpc(packet: &[u8]) -> Option<SubroutineMessage> {
+        let (id, body) = unpack(packet).expect("packed message");
+        if id != message_id(crate::subroutines::SUBROUTINE_MESSAGE) {
+            return None;
+        }
+        let mut reader = NetworkReader::new(body);
+        let rpc = SubroutineMessage::read(&mut reader).expect("full subroutine body");
+        assert_eq!(reader.remaining(), 0, "trailing subroutine bytes");
+        Some(rpc)
     }
 
-    fn expected_role_rpcs() -> [u8; 4] {
+    fn owner_rpc(index: u8, payload: Vec<u8>) -> SubroutineMessage {
+        SubroutineMessage {
+            index,
+            // test_roster assigns owner player_id 1, distinct from net_id 10.
+            target: 1,
+            role: role::SCP_953,
+            payload,
+        }
+    }
+
+    fn expected_role_rpcs() -> [SubroutineMessage; 4] {
         let params = crate::scp953::test_params();
+        // Pre-update fixture: disguise 0, no stolen identity, last_standing
+        // false, no unlocked bits, hunt inactive with default cooldown.
+        let mut hunt = vec![0];
+        hunt.extend_from_slice(&1.0f64.to_le_bytes());
+        hunt.extend_from_slice(&0.0f64.to_le_bytes());
         [
-            params.disguise_controller,
-            params.essence_controller,
-            params.registry,
-            params.fox_hunt,
+            owner_rpc(params.disguise_controller, vec![0; 6]),
+            owner_rpc(params.essence_controller, vec![0]),
+            owner_rpc(params.registry, vec![]),
+            owner_rpc(params.fox_hunt, hunt),
+        ]
+    }
+
+    fn expected_live_rpcs(now: f64) -> [SubroutineMessage; 2] {
+        let params = crate::scp953::test_params();
+        let mut finalized = vec![crate::scp953::grapple_request::DECISION_ANIMATION_FINALIZED];
+        // The fixture's selected KILL decision expires on this update and
+        // starts the eight-second movement boost. It is not a Ready replay.
+        finalized.extend_from_slice(&(now + 8.0).to_le_bytes());
+        [
+            owner_rpc(params.grapple, finalized),
+            owner_rpc(params.essence_controller, vec![1]),
         ]
     }
 
@@ -12316,32 +12427,54 @@ mod scp953_late_join_tests {
                 .all(|(_, packet)| id_of(packet) != message_id(NEW_CONNECTION_SPAWN_MESSAGE)),
             "a Ready before the pending pack drain must not queue the snapshot"
         );
-
-        let _ = session.update(&players, &mut world, &mut server, &[], 0.1);
-        let after = messages(&mut server, 0.1);
         for conn in [3, 4] {
-            let mut role_rpcs = Vec::new();
+            assert!(
+                before
+                    .iter()
+                    .filter(|(to, _)| *to == conn)
+                    .all(|(_, packet)| subroutine_rpc(packet).is_none()),
+                "a Ready before the pending pack drain must not queue role RPCs for {conn}"
+            );
+        }
+
+        let now = 0.1;
+        let _ = session.update(&players, &mut world, &mut server, &[], now);
+        let after = messages(&mut server, now);
+        let expected_live = expected_live_rpcs(now);
+        for conn in [1, 2, 3, 4] {
+            let mut initial = Vec::new();
+            let mut live = Vec::new();
             let mut snapshots = 0;
             for (to, packet) in &after {
                 if *to != conn {
                     continue;
                 }
-                let id = id_of(packet);
-                if id == message_id(crate::subroutines::SUBROUTINE_MESSAGE) {
-                    role_rpcs.push(subroutine_index(packet).expect("subroutine body"));
-                }
-                if id == message_id(NEW_CONNECTION_SPAWN_MESSAGE) {
-                    if snapshots == 0 {
-                        assert_eq!(
-                            role_rpcs,
-                            expected_role_rpcs(),
-                            "snapshot for {conn} was queued before its SCP-953 role RPCs"
-                        );
+                if let Some(rpc) = subroutine_rpc(packet) {
+                    if conn <= 2 || snapshots > 0 {
+                        live.push(rpc);
+                    } else {
+                        initial.push(rpc);
                     }
+                }
+                if id_of(packet) == message_id(NEW_CONNECTION_SPAWN_MESSAGE) {
                     snapshots += 1;
                 }
             }
-            assert_eq!(snapshots, 1, "expected one snapshot for {conn}");
+            if conn >= 3 {
+                assert_eq!(snapshots, 1, "expected one snapshot for {conn}");
+                assert_eq!(
+                    initial,
+                    expected_role_rpcs(),
+                    "initial role state/order for {conn}"
+                );
+            } else {
+                assert_eq!(snapshots, 0, "snapshot leaked to control recipient {conn}");
+                assert!(initial.is_empty());
+            }
+            // Exactly the same finalization and false-to-true essence update
+            // reach control recipients and joiners. No replay (including a
+            // second initial false essence payload) is allowed after snapshot.
+            assert_eq!(live, expected_live, "live RPC state/order for {conn}");
         }
     }
 
@@ -12363,7 +12496,7 @@ mod scp953_late_join_tests {
             }
             let id = id_of(packet);
             if id == message_id(crate::subroutines::SUBROUTINE_MESSAGE) {
-                role_rpcs.push(subroutine_index(packet).expect("subroutine body"));
+                role_rpcs.push(subroutine_rpc(packet).expect("subroutine body"));
             }
             if id == message_id(NEW_CONNECTION_SPAWN_MESSAGE) {
                 if snapshots == 0 {
@@ -12377,11 +12510,22 @@ mod scp953_late_join_tests {
             }
         }
         assert_eq!(snapshots, 1);
+        assert_eq!(
+            role_rpcs,
+            expected_role_rpcs(),
+            "immediate repeated Ready replayed role RPCs after the snapshot"
+        );
 
         // A repeated Ready after delivery must not queue another snapshot.
         session.send_scp953_late_join(3, &players, &mut server, 0.1);
         let repeat = messages(&mut server, 0.1);
         assert_eq!(snapshot_count(&repeat, 3), 0);
+        assert!(
+            repeat
+                .iter()
+                .filter(|(to, _)| *to == 3)
+                .all(|(_, packet)| subroutine_rpc(packet).is_none())
+        );
     }
 
     #[test]
@@ -12393,10 +12537,10 @@ mod scp953_late_join_tests {
         // A first Ready for a new hub sends the role RPCs, then the snapshot.
         session.send_scp953_late_join(3, &players, &mut server, 0.0);
         let first = messages(&mut server, 0.05);
-        let first_roles: Vec<u8> = first
+        let first_roles: Vec<SubroutineMessage> = first
             .iter()
             .filter(|(to, _)| *to == 3)
-            .filter_map(|(_, packet)| subroutine_index(packet))
+            .filter_map(|(_, packet)| subroutine_rpc(packet))
             .collect();
         assert_eq!(first_roles, expected_role_rpcs());
         assert_eq!(snapshot_count(&first, 3), 1);
@@ -12408,10 +12552,10 @@ mod scp953_late_join_tests {
         // same hub must not replay any of them.
         session.send_scp953_late_join(3, &players, &mut server, 0.1);
         let repeated = messages(&mut server, 0.1);
-        let repeated_roles: Vec<u8> = repeated
+        let repeated_roles: Vec<SubroutineMessage> = repeated
             .iter()
             .filter(|(to, _)| *to == 3)
-            .filter_map(|(_, packet)| subroutine_index(packet))
+            .filter_map(|(_, packet)| subroutine_rpc(packet))
             .collect();
         assert!(
             repeated_roles.is_empty(),
