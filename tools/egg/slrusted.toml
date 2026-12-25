@@ -1,4 +1,4 @@
-# The panel sets the port, slots and tickrate itself.
+# The panel sets the port. Slots, tickrate and the name are in AppData/config/<port>/config_gameplay.txt.
 [network]
 bind = "0.0.0.0"
 # Players sign in with Steam through the Central Server. With false anyone can use any name and ID.

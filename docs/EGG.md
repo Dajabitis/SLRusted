@@ -33,6 +33,7 @@ and says so; it needs a package made for that build. `VERSION` and `BUILD` in
 
 ## Files
 
-- `slrusted.toml`: the server's settings. The panel sets the port, slots and tickrate.
+- `slrusted.toml`: the server's own settings. The panel sets the port.
+- `AppData/config/<port>/config_gameplay.txt`: `max_players`, `server_tickrate`, `server_name` and the game's other settings.
 - `AppData/LabAPI/plugins/<port>` and `AppData/LabAPI/dependencies/<port>`: LabAPI plugins.
 - `AppData/SLForge/plugins/<port>`: SLForge plugins. `start.sh` puts the LabAPI bridge there.

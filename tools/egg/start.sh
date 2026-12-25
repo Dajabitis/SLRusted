@@ -1,5 +1,5 @@
 #!/bin/bash
-# Starts the server in a panel. The egg gives the port, slots and tickrate as variables.
+# Starts the server in a panel. The panel gives the port as a variable.
 set -eu
 
 # The LabAPI bridge has to be in the folder of the port, and a panel can change the port.
@@ -10,4 +10,4 @@ cp -r package/LabApi "$plugins/LabApi"
 
 # Harmony needs this library, and the packaged server does not load it by itself.
 exec env LD_PRELOAD=libgcc_s.so.1 ./slrusted --config slrusted.toml --data data -appdatapath AppData --bind 0.0.0.0 \
-    --port "$SERVER_PORT" --slots "$MAX_PLAYERS" --tickrate "$TICKRATE" "$@"
+    --port "$SERVER_PORT" "$@"

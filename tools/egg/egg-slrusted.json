@@ -29,26 +29,6 @@
     },
     "variables": [
         {
-            "name": "Slots",
-            "description": "How many players can join.",
-            "env_variable": "MAX_PLAYERS",
-            "default_value": "20",
-            "user_viewable": true,
-            "user_editable": true,
-            "rules": "required|integer|between:1,100",
-            "field_type": "text"
-        },
-        {
-            "name": "Tickrate",
-            "description": "Server updates per second.",
-            "env_variable": "TICKRATE",
-            "default_value": "60",
-            "user_viewable": true,
-            "user_editable": true,
-            "rules": "required|integer|between:10,120",
-            "field_type": "text"
-        },
-        {
             "name": "Steam branch",
             "description": "Branch of the SCP:SL dedicated server the game data comes from.",
             "env_variable": "STEAM_BRANCH",

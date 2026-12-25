@@ -34,8 +34,6 @@ egg = {
         "entrypoint": "bash",
     }},
     "variables": [
-        variable("Slots", "MAX_PLAYERS", "20", "How many players can join.", "required|integer|between:1,100"),
-        variable("Tickrate", "TICKRATE", "60", "Server updates per second.", "required|integer|between:10,120"),
         variable("Steam branch", "STEAM_BRANCH", "public-beta",
                  "Branch of the SCP:SL dedicated server the game data comes from.", "required|string|max:40"),
     ],
