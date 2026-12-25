@@ -1421,8 +1421,15 @@ impl Session {
         } else if effect == crate::effects::Effect::Hypothermia {
             self.force_cold(conn, intensity, duration);
         } else {
+            // WhiteCandy's disable hook starts a timed gameplay effect. External
+            // commands carry network time, but that deadline follows simulation time.
+            let effect_now = if effect == crate::effects::Effect::WhiteCandy && intensity == 0 {
+                self.simulation_now
+            } else {
+                now
+            };
             self.set_stock_effect_with_room_visuals(
-                conn, effect, intensity, duration, false, now, players, world,
+                conn, effect, intensity, duration, false, effect_now, players, world,
             );
         }
         self.drain_effect_changes(server, players);

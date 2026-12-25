@@ -900,6 +900,14 @@ impl Effects {
         world: &mut World,
     ) {
         if intensity == 0 {
+            // Only WhiteCandy's explicit disable starts another timed effect.
+            // Use this call's simulation clock, not a prior effect's clock.
+            if effect == Effect::WhiteCandy
+                && now.is_finite()
+                && self.expires.contains_key(&(conn, effect))
+            {
+                self.clock = now;
+            }
             self.disable(conn, effect, players, world);
             return;
         }

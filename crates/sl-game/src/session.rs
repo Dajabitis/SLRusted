@@ -11627,6 +11627,94 @@ mod view_yaw_tests {
     }
 
     #[test]
+    fn white_candy_explicit_disable_uses_owner_simulation_clock() {
+        // Exercise the real plugin/admin shared effect path without any player
+        // prefab, room, network delivery or claim about the PB2 client.
+        let mut session = test_session();
+        let conn = 1;
+        let mut players = Players::test_roster(&[(conn, 10)]);
+        players.factory = crate::player::PlayerFactory::test_stub_for_white_candy_clock();
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        session.on_player_added(conn);
+        session.simulation_now = 10.0;
+        session.effects.advance(10.0, &players, &mut world);
+        assert!(session.enable_effect(conn, "WhiteCandy", 25.0, &players, &mut world));
+        assert_eq!(session.effects.intensity(conn, Status::WhiteCandy), 1);
+        assert!(session.plugin_set_effect(
+            conn,
+            "MovementBoost",
+            1,
+            10.0,
+            &players,
+            &mut world,
+            &mut server,
+            100.0,
+        ));
+        assert_eq!(session.effects.intensity(conn, Status::MovementBoost), 1);
+        assert_eq!(
+            session
+                .effects
+                .time_left(conn, Status::MovementBoost, 100.0),
+            Some(10.0)
+        );
+        assert!(session.plugin_set_effect(
+            conn,
+            "WhiteCandy",
+            0,
+            0.0,
+            &players,
+            &mut world,
+            &mut server,
+            101.0,
+        ));
+        assert_eq!(session.effects.intensity(conn, Status::WhiteCandy), 0);
+        assert_eq!(session.effects.intensity(conn, Status::TemporaryBypass), 2);
+        assert_eq!(
+            session
+                .effects
+                .time_left(conn, Status::TemporaryBypass, 10.0),
+            Some(3.0)
+        );
+
+        session.simulation_now = 11.0;
+        assert!(session.plugin_set_effect(
+            conn,
+            "WhiteCandy",
+            0,
+            0.0,
+            &players,
+            &mut world,
+            &mut server,
+            102.0,
+        ));
+        assert_eq!(
+            session
+                .effects
+                .time_left(conn, Status::TemporaryBypass, 11.0),
+            Some(2.0)
+        );
+        session.simulation_now = 12.5;
+        session.effects.advance(12.5, &players, &mut world);
+        assert_eq!(session.effects.intensity(conn, Status::TemporaryBypass), 2);
+        session.simulation_now = 13.0;
+        session.effects.advance(13.0, &players, &mut world);
+        assert_eq!(session.effects.intensity(conn, Status::TemporaryBypass), 0);
+        assert_eq!(
+            session
+                .effects
+                .time_left(conn, Status::TemporaryBypass, 13.0),
+            None
+        );
+        assert_eq!(
+            session
+                .effects
+                .time_left(conn, Status::MovementBoost, 100.0),
+            Some(10.0)
+        );
+    }
+
+    #[test]
     fn afk_timer_stops_on_activity_and_kicks_after_a_fresh_role_change() {
         // `AFKManager`: activity stops the stopwatch (Reset) unless constantly-check
         // restarts it; a role change restarts it, and expiry queues the kick.

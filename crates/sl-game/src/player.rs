@@ -221,6 +221,23 @@ impl PlayerFactory {
         }
     }
 
+    /// Effect-store unit harness only: no prefab, object, wire order or PB2 fixture.
+    #[cfg(test)]
+    pub(crate) fn test_stub_for_white_candy_clock() -> Self {
+        use crate::effects::Effect;
+        let mut factory = Self::test_stub();
+        factory.active_holiday = crate::seasonal::holiday::HALLOWEEN;
+        factory.effects = [
+            Effect::WhiteCandy,
+            Effect::TemporaryBypass,
+            Effect::MovementBoost,
+        ]
+        .into_iter()
+        .map(|effect| effect.script().to_owned())
+        .collect();
+        factory
+    }
+
     pub(crate) fn ambient_sound(&self) -> Option<crate::players::ambient::AmbientSound> {
         crate::players::ambient::AmbientSound::from_template(&self.template)
     }
