@@ -214,9 +214,11 @@ or unported, none hidden:
 
 ## Egg for game panels · 25 December 2026
 
-The egg's installer ran in an isolated folder on CachyOS, not yet in a panel or its containers. It took
-three minutes; its 31 `data` files are identical to the ones made by hand from build 27538155. The
-server started with the egg's command, a bot joined it offline, and all 10 LabAPI plugins ran.
+Tried on this computer in the panel's own containers (`parkervcp/installers:debian` and
+`parkervcp/yolks:dotnet_10`, 2 GB of memory), not yet in a panel. The installation took three minutes and
+about 1 GB of memory. The `data` made from build 27538155 equals the one made by hand; only the PNG files
+are packed differently, with the same pixels. The server started with the egg's command, a bot joined it
+offline, all 10 LabAPI plugins ran, and a second installation kept the changed settings and files.
 
 ## LabAPI plugins · 24 December 2026
 

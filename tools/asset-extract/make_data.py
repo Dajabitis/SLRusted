@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -61,6 +62,8 @@ def run(title: str, command: list[str], env: dict[str, str]) -> None:
     print(f"{title}...", flush=True)
     started = time.monotonic()
     result = subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+    if result.returncode == -signal.SIGKILL:
+        raise SystemExit(f"{title} was stopped, most likely because the server has too little memory")
     if result.returncode != 0:
         print(result.stdout.decode(errors="replace")[-3000:], file=sys.stderr)
         raise SystemExit(f"{title} failed ({result.returncode})")

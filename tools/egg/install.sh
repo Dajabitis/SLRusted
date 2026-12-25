@@ -12,7 +12,7 @@ say() { printf '\n== %s\n' "$*"; }
 rm -f .ready
 rm -rf "$work"
 mkdir -p "$work/steam" "$work/game"
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "$work" "$root/data.new"' EXIT
 
 say "Installing Python"
 export DEBIAN_FRONTEND=noninteractive

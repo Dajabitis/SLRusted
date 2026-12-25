@@ -37,6 +37,11 @@ class MakeData(unittest.TestCase):
             make_data.check_build(make_data.installed_build(self.root / "nothing"))
         make_data.check_build(make_data.BUILD)
 
+    @unittest.skipUnless(sys.platform == "linux", "needs SIGKILL")
+    def test_says_when_the_memory_ran_out(self):
+        with self.assertRaisesRegex(SystemExit, "too little memory"):
+            make_data.run("Reading", [sys.executable, "-c", "import os; os.kill(os.getpid(), 9)"], {})
+
     def test_finds_missing_and_cut_files(self):
         write(self.root, "{}")
         self.assertEqual(make_data.missing(self.root), [])
