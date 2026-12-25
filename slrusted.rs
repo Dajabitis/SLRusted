@@ -472,6 +472,24 @@ fn strip_colors(text: &str) -> String {
     plain
 }
 
+const APP_FOLDER: &str = ".config";
+
+/// The app folder was called `AppData` before.
+fn rename_app_folder(root: &Path) -> Result<()> {
+    let old = root.join("AppData");
+    if !old.is_dir() {
+        return Ok(());
+    }
+    if root.join(APP_FOLDER).exists() {
+        let text = format!("AppData is not used any more, the server uses {APP_FOLDER}");
+        println!("{} {text}", "!".yellow().bold());
+        return Ok(());
+    }
+    fs::rename(&old, root.join(APP_FOLDER)).context("Failed to rename AppData")?;
+    done(&format!("AppData is now {APP_FOLDER}"));
+    Ok(())
+}
+
 fn start(root: &Path, profile: Profile, options: &[String]) -> Result<()> {
     let binary = profile.binary(root);
     if !binary.is_file() {
@@ -480,13 +498,14 @@ fn start(root: &Path, profile: Profile, options: &[String]) -> Result<()> {
             name = profile.name()
         );
     }
+    rename_app_folder(root)?;
     step(&format!("Start ({})", profile.name()));
     println!();
     let mut server = Command::new(&binary);
     server
         .current_dir(root)
         .args(["--config", "slrusted.toml", "--data", "data"])
-        .args(["-appdatapath", "AppData"])
+        .args(["-appdatapath", APP_FOLDER])
         .args(options);
     // The server takes this process over, so Ctrl+C and its console work as without the script.
     #[cfg(unix)]

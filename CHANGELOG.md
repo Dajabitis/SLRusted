@@ -1,5 +1,9 @@
 # Changelog
 
+## The settings folder is `.config` · unpublished, 2026-12-26
+
+- `./slrusted.rs` and the egg keep configs, plugins, maps and logs in `.config` instead of `AppData`. An existing `AppData` is renamed at the next start or Reinstall.
+
 ## Leaving players in the log · unpublished, 2026-12-26
 
 - A player who leaves is logged like one who joins: `<user id> disconnected from endpoint <address>`, with the time on the server, the player count and the nickname.

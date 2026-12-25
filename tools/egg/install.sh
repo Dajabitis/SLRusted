@@ -14,6 +14,17 @@ rm -rf "$work"
 mkdir -p "$work/steam" "$work/game"
 trap 'rm -rf "$work" "$root/data.new"' EXIT
 
+# The folder was called AppData before. A panel's home folder can already have a .config of its own.
+if [ -d AppData ]; then
+    mkdir -p .config
+    find AppData -mindepth 1 -maxdepth 1 -exec mv -n -t .config {} +
+    if rmdir AppData 2>/dev/null; then
+        say "AppData is now .config"
+    else
+        say "Some files stayed in AppData, because .config already has them"
+    fi
+fi
+
 # The data depends only on these files, which also name the supported build of the game.
 made_from=$(cat extract/*.py extract/requirements.txt extract/schema-extract | sha256sum)
 stamp=data/world/.made-from
@@ -52,7 +63,7 @@ else
 fi
 
 say "Installing SLForge"
-forge=AppData/SLForge
+forge=.config/SLForge
 mkdir -p "$forge"
 rm -rf "$forge/runtime"
 cp -r package/runtime "$forge/runtime"
