@@ -961,6 +961,7 @@
         "session::scp953_late_join_tests::ready_without_pending_pack_sends_snapshot_after_roles_and_only_once",
         "session::scp953_late_join_tests::reused_connection_id_gets_a_fresh_snapshot_after_reconnect",
         "session::scp953_late_join_tests::round_start_discards_pending_snapshot_for_next_tick",
+        "session::scp953_late_join_tests::terminal_grapple_releases_surviving_victim_only_after_last_owner",
         "admin::commands::shared::tests::pb2_ridlist_reports_nested_duplicate_unnamed_and_rebuilt_rosters",
         "session::scp953_late_join_tests::repeated_ready_does_not_replay_role_rpcs_or_snapshot",
         "zones::tests::nested_room_identifiers_are_recorded_for_ridlist",

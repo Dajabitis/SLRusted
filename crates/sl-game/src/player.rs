@@ -238,6 +238,15 @@ impl PlayerFactory {
         factory
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_stub_with_grappled_effect() -> Self {
+        let mut factory = Self::test_stub();
+        factory
+            .effects
+            .push(crate::effects::Effect::Grappled.script().into());
+        factory
+    }
+
     pub(crate) fn ambient_sound(&self) -> Option<crate::players::ambient::AmbientSound> {
         crate::players::ambient::AmbientSound::from_template(&self.template)
     }

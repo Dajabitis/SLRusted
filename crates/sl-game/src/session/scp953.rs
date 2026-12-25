@@ -631,6 +631,22 @@ impl Session {
                         .take_if(|g| g.serial == serial && g.victim == victim)
                 }) {
                     self.scp953_send_fate(serial, fate, g.ragdoll_serial, server, now);
+                    // Terminal damage may be vetoed, leaving the victim alive. Release the
+                    // indefinite interaction marker only when the consumed grapple no longer
+                    // has another active or queued owner for this current victim.
+                    if let Some(player) = players.get(victim)
+                        && !self
+                            .scp953
+                            .values()
+                            .any(|state| state.grapple_victim() == Some(victim))
+                        && !self.scp953_pending_gone.iter().any(|pending| {
+                            pending.grapple.victim == victim
+                                && pending.victim_net_id == Some(player.net_id)
+                        })
+                    {
+                        self.effects
+                            .disable(victim, Effect::Grappled, players, world);
+                    }
                 }
                 Vec::new()
             }
