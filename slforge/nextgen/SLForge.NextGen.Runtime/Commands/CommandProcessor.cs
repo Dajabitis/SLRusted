@@ -14,8 +14,12 @@ namespace SLForge.NextGen.Runtime.Commands;
 /// <b>Idempotency.</b> The first result returned by the handler for a command id in the current
 /// generation and round epoch is cached. A later command with the same id is never passed to the handler
 /// again while that generation and round remain current: <see cref="Process"/> returns the cached result
-/// unchanged (including its original <see cref="OperationResult{T}.Status"/>). This includes handler
-/// failures and handler faults, so an uncertain outcome is never silently reapplied. To retry, issue a new
+/// unchanged (including its original <see cref="OperationResult{T}.Status"/>). A synchronous
+/// reentrant replay of an in-flight command is rejected without invoking the handler or caching
+/// the temporary rejection; later replays return the original completed result. If the handler
+/// changes the generation or round, its original result returns to its caller but is not cached
+/// in the new scope. Handler failures and handler faults are also cached in a retained scope,
+/// so an uncertain outcome is never silently reapplied. To retry, issue a new
 /// command id; a round change clears the cache, so a reused id can execute again in the new round.
 /// Rejected envelopes, expired generations/rounds, and off-owner calls are not cached.
 /// </para>
@@ -62,6 +66,8 @@ public sealed class CommandProcessor<TCommand, TResult>
     private readonly Func<CommandEnvelope<TCommand>, OperationResult<TResult>> _handler;
     private readonly Dictionary<CacheKey, LinkedListNode<CacheEntry>> _byKey = new();
     private readonly LinkedList<CacheEntry> _lru = new();
+    private readonly HashSet<(CacheKey Key, object Scope)> _inFlight = new();
+    private object _scopeToken = new();
     private readonly int _ownerThreadId;
     private string? _currentGenerationId;
     private long? _currentRoundEpoch;
@@ -167,9 +173,33 @@ public sealed class CommandProcessor<TCommand, TResult>
             return existing.Value.Result;
         }
 
-        OperationResult<TResult> result = InvokeHandler(command);
-        Insert(key, result);
-        return result;
+        // A handler can synchronously re-enter the processor on the owner thread.
+        // An in-flight result cannot be replayed until the original handler returns.
+        var scope = _scopeToken;
+        var pending = (key, scope);
+        if (!_inFlight.Add(pending))
+        {
+            return OperationResult<TResult>.Failure(
+                OperationStatus.Rejected,
+                OperationError.Create(ErrorCode.Rejected, "The command is already in progress."));
+        }
+
+        try
+        {
+            OperationResult<TResult> result = InvokeHandler(command);
+            // A reentrant handler may rotate the generation or round. Returning its
+            // actual result is correct, but caching it in the new scope is not.
+            if (ReferenceEquals(scope, _scopeToken))
+            {
+                Insert(key, result);
+            }
+
+            return result;
+        }
+        finally
+        {
+            _inFlight.Remove(pending);
+        }
     }
 
     /// <summary>
@@ -212,6 +242,7 @@ public sealed class CommandProcessor<TCommand, TResult>
             _currentRoundEpoch != roundEpoch)
         {
             Clear();
+            _scopeToken = new object();
         }
 
         _currentGenerationId = generationId;
@@ -245,6 +276,7 @@ public sealed class CommandProcessor<TCommand, TResult>
         }
 
         Clear();
+        _scopeToken = new object();
         _currentRoundEpoch = roundEpoch;
     }
 
