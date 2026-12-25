@@ -659,6 +659,27 @@ fn diff_lists_what_a_save_would_change() {
 }
 
 #[test]
+fn the_old_folder_gets_the_new_name() {
+    let folder = Folder::new();
+    let (old, new) = (folder.0.join("ProjectMER"), folder.0.join("MapEditor"));
+    std::fs::create_dir_all(old.join("Maps")).unwrap();
+    std::fs::write(old.join("Maps/mine.yml"), "{}").unwrap();
+    let editor = MapEditor::open_in(&folder.0);
+    assert!(editor.list().contains("mine"));
+    assert!(!old.exists() && new.join("README.md").is_file());
+
+    // With both, the new one is used and nothing is moved or overwritten.
+    std::fs::create_dir_all(old.join("Maps")).unwrap();
+    std::fs::write(old.join("Maps/other.yml"), "{}").unwrap();
+    std::fs::write(new.join("README.md"), "changed").unwrap();
+    let editor = MapEditor::open_in(&folder.0);
+    assert!(editor.list().contains("mine") && !editor.list().contains("other"));
+    assert!(old.join("Maps/other.yml").is_file());
+    let readme = std::fs::read_to_string(new.join("README.md")).unwrap();
+    assert_eq!(readme, "changed");
+}
+
+#[test]
 fn mesh_names_may_end_like_an_option() {
     let folder = Folder::new();
     let schematics = folder.0.join("Schematics");

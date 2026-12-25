@@ -136,7 +136,7 @@ impl Session {
         Ok(
             "You now have the Tool Gun!\nFlashlight on: create. Flashlight on and aiming: select. \
              Flashlight off: delete.\nReload and drop change the object. Pick a schematic and bind \
-             the other keys in Settings → Server-specific → ProjectMER.\nNo HUD? Turn on Settings \
+             the other keys in Settings → Server-specific → Map editor.\nNo HUD? Turn on Settings \
              → Interface → Custom DisplayKit Elements."
                 .to_owned(),
         )
@@ -150,7 +150,7 @@ impl Session {
         let mut out = vec![
             Setting::new(
                 None,
-                "ProjectMER",
+                "Map editor",
                 Kind::GroupHeader {
                     reduced_padding: false,
                 },

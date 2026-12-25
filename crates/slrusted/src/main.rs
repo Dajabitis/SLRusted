@@ -2073,9 +2073,7 @@ fn build_round(
     );
     // The connector transforms the SCP-106 pocket exit finder (and SCP-330's black candy) use.
     session.set_connectors(&facility);
-    session.set_map_editor(sl_map_editor::MapEditor::open(
-        config.admin.app_folder.join("ProjectMER"),
-    ));
+    session.set_map_editor(sl_map_editor::MapEditor::open_in(&config.admin.app_folder));
     // The holiday NetworkBehaviours (SCP-956 pinata, SCP-559 cake): only when the server owner
     // opted into a holiday (the stock build compiles ActiveHoliday = None).
     if !generation_disabled && config.gameplay.active_holiday != sl_game::seasonal::holiday::NONE {

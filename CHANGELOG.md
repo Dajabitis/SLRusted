@@ -1,5 +1,10 @@
 # Changelog
 
+## The map editor's folder · unpublished, 2026-12-25
+
+- The map editor's folder is now `MapEditor`, with a README. A `ProjectMER` folder is renamed at the next start, with everything in it.
+- Its page in the Server-specific settings is called "Map editor".
+
 ## Egg for game panels · unpublished, 2026-12-25
 
 - An egg for Pterodactyl, Pelican and Calagopus installs the server from an uploaded `slrusted.zip`, see [EGG](docs/EGG.md).

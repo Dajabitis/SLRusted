@@ -191,7 +191,7 @@ impl MapEditor {
                 let what = match (object, schematic) {
                     (0, None) => {
                         let text = "No schematic is selected. Pick one in Settings → \
-                                    Server-specific → ProjectMER (it lists the schematics in the \
+                                    Server-specific → Map editor (it lists the schematics in the \
                                     server's Schematics folder).";
                         return self.toast(user, text.to_owned(), Some(5.0), now);
                     }

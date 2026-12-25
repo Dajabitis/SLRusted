@@ -10,7 +10,7 @@
 3. A player who joins late sees the same map. `mp unload` clears it for everyone.
 4. `mp toolgun`: the HUD appears, flashlight and aiming switch its mode, reload and drop switch the
    object, the trigger creates, selects and deletes without firing.
-5. Settings → Server-specific → ProjectMER: pick a schematic, bind undo, grab and quick edit, use them.
+5. Settings → Server-specific → Map editor: pick a schematic, bind undo, grab and quick edit, use them.
 6. `mp create Teleport` twice, link them with `mp modify targets add <id>`, walk in. A
    `PlayerSpawnpoint` with a role spawns that role there, facing its arrow.
 7. `mp objimport <model>`, then `mp create` it: the faces look outward and close without gaps, colours

@@ -9,10 +9,12 @@ an SLForge plugin, and needs no setting to enable it.
 Created on start in the application folder:
 
 ```
-ProjectMER/config.yml
-ProjectMER/Maps/<map>.yml
-ProjectMER/Schematics/<name>/<name>.json     (subfolders are searched too)
+MapEditor/config.yml
+MapEditor/Maps/<map>.yml
+MapEditor/Schematics/<name>/<name>.json     (subfolders are searched too)
 ```
+
+A `ProjectMER` folder from before is renamed to `MapEditor` when the server starts.
 
 ## config.yml
 
@@ -168,7 +170,7 @@ the pivot under the model, and can set its size (`--size`) and simplify it (`--f
 A pistol that never fires. Its trigger creates with the flashlight on, selects with the flashlight
 on while aiming, and deletes with it off. Reload and drop switch what it creates. The schematic and
 the keys (undo, redo, copy, paste, quick edit, snap, grab) are in the game's Settings →
-Server-specific → ProjectMER while the gun is carried; keys have no default binding.
+Server-specific → Map editor while the gun is carried; keys have no default binding.
 
 The HUD shows the mode and its target, the controls, the selected object with its properties, and
 the room, clipboard and grid. It needs Settings → Interface → Custom DisplayKit Elements.

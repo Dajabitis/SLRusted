@@ -12,7 +12,7 @@ pub(crate) mod scene;
 pub(crate) mod tool_gun;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -116,7 +116,54 @@ pub struct MapEditor {
     messages: Vec<String>,
 }
 
+/// The editor's folder in the application folder, and its name before.
+const FOLDER: &str = "MapEditor";
+const OLD_FOLDER: &str = "ProjectMER";
+
 impl MapEditor {
+    /// Opens the editor in the application folder. A folder with the old name gets the new one.
+    pub fn open_in(app_folder: &Path) -> Self {
+        let root = app_folder.join(FOLDER);
+        let old = app_folder.join(OLD_FOLDER);
+        if !old.is_dir() {
+            return Self::open_with_readme(root);
+        }
+        if root.exists() {
+            let mut editor = Self::open_with_readme(root);
+            editor.messages.push(format!(
+                "The {OLD_FOLDER} folder is not read, move its files to {FOLDER}"
+            ));
+            return editor;
+        }
+        match std::fs::rename(&old, &root) {
+            Ok(()) => {
+                let mut editor = Self::open_with_readme(root);
+                editor
+                    .messages
+                    .push(format!("Renamed the {OLD_FOLDER} folder to {FOLDER}"));
+                editor
+            }
+            Err(e) => {
+                let mut editor = Self::open(old);
+                editor.messages.push(format!(
+                    "Could not rename the {OLD_FOLDER} folder to {FOLDER}: {e}"
+                ));
+                editor
+            }
+        }
+    }
+
+    fn open_with_readme(root: PathBuf) -> Self {
+        let mut editor = Self::open(root);
+        let readme = editor.library.root.join("README.md");
+        if !readme.exists()
+            && let Err(e) = std::fs::write(&readme, include_str!("files/README.md"))
+        {
+            editor.messages.push(format!("{}: {e}", readme.display()));
+        }
+        editor
+    }
+
     /// Opens (and creates) the editor's folder. Problems are reported by the first update.
     pub fn open(root: PathBuf) -> Self {
         let library = Library::new(root);
