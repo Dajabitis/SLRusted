@@ -253,7 +253,10 @@ fn package(root: &Path) -> Result<()> {
     let needed = |name: &str| name.ends_with(".dll") || name.ends_with(".json");
     let runtime = parts.join("runtime");
     copy_files(&root.join(host).join(output), &runtime, needed)?;
-    fs::copy(nethost()?, runtime.join("libnethost.so"))?;
+    let host_pack = dotnet_pack("microsoft.netcore.app.host.linux-x64")?;
+    let nethost = host_pack.join("runtimes/linux-x64/native/libnethost.so");
+    fs::copy(&nethost, runtime.join("libnethost.so"))?;
+    stage_dotnet(&parts.join("dotnet"))?;
     let labapi = parts.join("LabApi");
     copy_files(&root.join(bridge).join(output), &labapi, |name| {
         name.ends_with(".dll") || name == "plugin.json"
@@ -317,24 +320,40 @@ fn copy_files(from: &Path, to: &Path, wanted: impl Fn(&str) -> bool) -> Result<(
 }
 
 /// Microsoft's own build from the NuGet cache; the one of a distribution can need its glibc.
-fn nethost() -> Result<PathBuf> {
+fn dotnet_pack(name: &str) -> Result<PathBuf> {
     let packages = env::var_os("NUGET_PACKAGES")
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".nuget/packages")))
         .context("There is no home folder")?;
-    let versions = packages.join("microsoft.netcore.app.host.linux-x64");
+    let versions = packages.join(name);
     fs::read_dir(&versions)
         .with_context(|| format!("Missing {}", versions.display()))?
         .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("10."))
-        .map(|entry| entry.path().join("runtimes/linux-x64/native/libnethost.so"))
-        .find(|file| file.is_file())
-        .with_context(|| {
-            format!(
-                "There is no .NET 10 libnethost.so in {}",
-                versions.display()
-            )
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let patch: u32 = name.strip_prefix("10.0.")?.parse().ok()?;
+            Some((patch, entry.path()))
         })
+        .max()
+        .map(|(_, path)| path)
+        .with_context(|| format!("There is no .NET 10 in {}", versions.display()))
+}
+
+/// Microsoft's portable runtime, laid out like an installed one. Publishing the schema extractor
+/// has put it in the NuGet folder.
+fn stage_dotnet(to: &Path) -> Result<()> {
+    let pack = dotnet_pack("microsoft.netcore.app.runtime.linux-x64")?;
+    let version = pack.file_name().context("The .NET pack has no version")?;
+    let files = pack.join("runtimes/linux-x64");
+    let framework = to.join("shared/Microsoft.NETCore.App").join(version);
+    let fxr = to.join("host/fxr").join(version);
+    let host = "libhostfxr.so";
+    copy_files(&files.join("lib/net10.0"), &framework, |_| true)?;
+    copy_files(&files.join("native"), &framework, |name| name != host)?;
+    copy_files(&files.join("native"), &fxr, |name| name == host)?;
+    copy_files(&pack, to, |name| {
+        name == "LICENSE.TXT" || name == "THIRD-PARTY-NOTICES.TXT"
+    })
 }
 
 /// The release server stays.

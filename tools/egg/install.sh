@@ -58,6 +58,8 @@ rm -rf "$forge/runtime"
 cp -r package/runtime "$forge/runtime"
 # The settings are the owner's from the first installation on.
 [ -e "$forge/slforge.toml" ] || cp package/slforge.toml "$forge/slforge.toml"
+# Older settings do not know the .NET of the package yet.
+grep -q dotnet_root "$forge/slforge.toml" || printf '\n%s\n' "$(grep dotnet_root package/slforge.toml)" >>"$forge/slforge.toml"
 [ -e slrusted.toml ] || cp package/slrusted.toml slrusted.toml
 chmod +x slrusted
 

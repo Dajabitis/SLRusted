@@ -3,3 +3,4 @@ enabled = true
 mode = "hybrid"
 host = "runtime/SLForge.Host.Game.dll"
 nethost = "runtime/libnethost.so"
+dotnet_root = "../../package/dotnet" # the .NET of the package; without this line, the installed one

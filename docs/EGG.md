@@ -11,6 +11,10 @@ The egg `tools/egg/egg-slrusted.json` is for Pterodactyl, Pelican and Calagopus 
 writes `dist/slrusted.zip` and `dist/egg-slrusted.json`. It needs `zig`, `cargo-zigbuild`, the .NET 10
 SDK and `zip`. The packaged server runs with glibc 2.36 or later. Nothing from the game is in the ZIP.
 
+The package brings its own .NET 10, Microsoft's portable one, so the server also runs in an image without
+.NET. `dotnet_root` in `AppData/SLForge/slforge.toml` selects it; an update adds the line to older files.
+With `# ` before it, the image's own .NET is used.
+
 ## Install
 
 1. Import `egg-slrusted.json` in the panel's admin area and create a server with it. Give it at least

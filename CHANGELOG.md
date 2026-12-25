@@ -1,5 +1,10 @@
 # Changelog
 
+## .NET in the package · unpublished, 2026-12-25
+
+- `slrusted.zip` brings .NET 10 for the plugins, so the machine does not need one.
+- `dotnet_root` in `slforge.toml` names the folder of the .NET to use. Without it, the installed one is used.
+
 ## Game prefabs in the map editor · unpublished, 2026-12-25
 
 - `mp create Prefab` places 26 pieces of the game: decorations, checkpoints, an airlock, a phone, hazards and more. It is one object for ProjectMER's `MirrorPrefab` and `GamePrefab`, whose maps and schematics load too.
