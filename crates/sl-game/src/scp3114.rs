@@ -1383,6 +1383,159 @@ mod tests {
     }
 
     #[test]
+    fn strangle_owner_damage_immunity_then_interrupt_clears_hold() {
+        use rand::{SeedableRng, rngs::StdRng};
+
+        let p = params();
+        let mut state = Scp3114::spawn(&p, 0.0);
+        let mut rng = StdRng::seed_from_u64(3114);
+        let waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        let context = |now| Context {
+            waypoints: &waypoints,
+            collisions: None,
+            now,
+        };
+        let me = Me {
+            conn: 1,
+            player_id: 1,
+            net_id: 1,
+            nickname: "owner".into(),
+            position: [0.0; 3],
+            camera: Camera {
+                position: [0.0; 3],
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            recent: crate::geometry::Bounds::point([0.0; 3]),
+        };
+        let victim_position = [0.0, 0.0, 1.0];
+        let viewers = [Viewer {
+            conn: 2,
+            player_id: 2,
+            team: i32::from(crate::roles::team::CLASS_D),
+            fpc: true,
+            position: victim_position,
+            camera: Camera {
+                position: victim_position,
+                yaw: 180.0,
+                pitch: 0.0,
+            },
+            x_screen_edge: 1.0,
+            recent: crate::geometry::Bounds::point(victim_position),
+            radius: 0.36,
+            height: 1.8,
+        }];
+        let mut request = NetworkWriter::new();
+        write_player_id(&mut request, viewers[0].player_id);
+        crate::waypoints::RelativePosition::NONE.write(&mut request);
+        crate::waypoints::RelativePosition::NONE.write(&mut request);
+        let started_at = 4.0;
+        let mut actions = Vec::new();
+        state.set_status(&p, DisguiseStatus::Active, 2.0, &mut rng, &mut actions);
+        assert!(state.disguised());
+        state.update(&p, &context(3.0), &me, &viewers, 0.125, &mut rng);
+        state
+            .on_command(
+                &p,
+                &context(started_at),
+                p.reveal,
+                &[],
+                &me,
+                &viewers,
+                &[],
+                &mut rng,
+            )
+            .unwrap();
+        assert!(!state.disguised());
+        // Acquire the hold through the real command path; no game-data fixture
+        // or fabricated internal target is needed for this owner callback test.
+        let attack = state
+            .on_command(
+                &p,
+                &context(started_at),
+                p.strangle_index,
+                request.as_bytes(),
+                &me,
+                &viewers,
+                &[],
+                &mut rng,
+            )
+            .unwrap();
+        assert!(attack.iter().any(|a| matches!(
+            a,
+            Action::Strangled {
+                victim: 2,
+                enabled: true
+            }
+        )));
+        assert_eq!(state.target.unwrap().victim, 2);
+        assert_eq!(state.strangle_since(), started_at);
+
+        let before_interrupt = state.strangle_cooldown;
+        let early = 4.25;
+        let late = 4.75;
+        assert_eq!(p.strangle.attacker_damage_immunity_time, 0.6);
+        assert!(early - started_at < p.strangle.attacker_damage_immunity_time);
+        assert!(late - started_at > p.strangle.attacker_damage_immunity_time);
+        actions.clear();
+        state.on_owner_damaged(&p, &context(early), early, &mut actions);
+        assert!(actions.is_empty(), "damage inside immunity must not end the hold");
+        assert_eq!(state.target.unwrap().victim, 2);
+        assert_eq!(state.strangle_cooldown, before_interrupt);
+        let held = state.update(&p, &context(4.5), &me, &viewers, 0.125, &mut rng);
+        assert!(held.iter().any(|a| matches!(
+            a,
+            Action::Damage { victim: 2, handler } if handler.damage > 0.0
+        )));
+
+        state.on_owner_damaged(&p, &context(late), late, &mut actions);
+        assert_eq!(actions.len(), 2, "one effect clear and one interruption RPC");
+        assert!(matches!(
+            &actions[0],
+            Action::Strangled {
+                victim: 2,
+                enabled: false
+            }
+        ));
+        let Action::Rpc {
+            index,
+            payload,
+            to: Recipients::All,
+        } = &actions[1]
+        else {
+            panic!("expected a broadcast interruption RPC");
+        };
+        assert_eq!(*index, p.strangle_index);
+        assert_eq!(p.strangle.on_interrupted_cooldown, 3.0);
+        let ready_at = late + p.strangle.on_interrupted_cooldown;
+        let mut reader = NetworkReader::new(payload);
+        assert_eq!(reader.read_u8().unwrap(), strangle_rpc::ATTACK_INTERRUPTED);
+        assert_eq!(reader.read_f64().unwrap(), ready_at);
+        assert_eq!(reader.read_f64().unwrap(), late);
+        assert_eq!(reader.remaining(), 0, "interrupted hold must not retain a target");
+        assert!(state.target.is_none());
+        assert_eq!(state.strangle_cooldown.next_use, ready_at);
+        assert_eq!(state.strangle_cooldown.initial_time, late);
+        assert!(!state.strangle_cooldown.is_ready(ready_at - 0.125));
+        assert!(state.strangle_cooldown.is_ready(ready_at));
+
+        let interrupted_cooldown = state.strangle_cooldown;
+        actions.clear();
+        state.on_owner_damaged(&p, &context(4.875), 4.875, &mut actions);
+        assert!(actions.is_empty(), "a second callback must not resend interruption");
+        assert_eq!(state.strangle_cooldown, interrupted_cooldown);
+        let after = state.update(&p, &context(5.0), &me, &viewers, 0.125, &mut rng);
+        assert!(!after.iter().any(|a| matches!(
+            a,
+            Action::Damage { victim: 2, .. }
+                | Action::Holster(2)
+                | Action::Strangled { victim: 2, .. }
+        )));
+        assert!(state.target.is_none());
+        assert_eq!(state.strangle_cooldown, interrupted_cooldown);
+    }
+
+    #[test]
     fn reveal_window_expiry_and_redisguise() {
         let p = params();
         let mut state = Scp3114::spawn(&p, 0.0);

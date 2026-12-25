@@ -12539,6 +12539,13 @@ mod pry_gate_tests {
     }
 
     fn fixture() -> (Session, World, Doors, MirrorServer, (u32, usize)) {
+        fixture_with_pry_settings(false, Vec::new())
+    }
+
+    fn fixture_with_pry_settings(
+        open_on_prying: bool,
+        prevented_roles: Vec<i8>,
+    ) -> (Session, World, Doors, MirrorServer, (u32, usize)) {
         let schema = Arc::new(Schema {
             game_version: None,
             messages: Vec::new(),
@@ -12595,8 +12602,8 @@ mod pry_gate_tests {
                 scp106_restrict_locked: false,
                 pry_block_mask: 0,
                 pry_anim_duration: 2.0,
-                open_on_prying: false,
-                prevented_roles: Vec::new(),
+                open_on_prying,
+                prevented_roles,
                 pry_positions: 1,
             }),
             blast: None,
@@ -12664,6 +12671,133 @@ mod pry_gate_tests {
         session.flush_door_ops_with(&mut world, &mut doors, Some(&mut server), None, 1.0);
         assert!(session.pending_door_ops.is_empty());
         assert!(!doors.pryable_gate_at(&world, key).unwrap().can_pry);
+    }
+
+    /// In-memory ordinary command setup: no external fixture, client or socket.
+    fn live_pry_actor(
+        session: &mut Session,
+        server: &mut MirrorServer,
+        key: (u32, usize),
+    ) -> (Players, SubroutineMessage) {
+        use crate::scp096;
+        let conn = 1;
+        let players = Players::test_roster(&[(conn, 100)]);
+        let (params, actor) = scp096::test_pry_gate_actor();
+        let mut payload = NetworkWriter::new();
+        payload.write_u32(key.0).write_u8(key.1 as u8);
+        let message = SubroutineMessage {
+            index: params.prygate,
+            target: players.get(conn).unwrap().player_id,
+            role: role::SCP_096,
+            payload: payload.into_bytes(),
+        };
+        session.set_scp096(params);
+        session.scp096.insert(conn, actor);
+        session.roles.insert(
+            conn,
+            PlayerRole {
+                role: role::SCP_096,
+                ..PlayerRole::default()
+            },
+        );
+        session.order = vec![conn];
+        server.on_connected(conn, 0.0);
+        server.set_ready(conn);
+        (players, message)
+    }
+
+    #[test]
+    fn live_pry_command_opens_and_confirms_synchronously() {
+        use crate::scp096::{ability_state, rage_state};
+        use crate::session::admin::PendingWorldEvent;
+        let (mut session, mut world, mut doors, mut server, key) =
+            fixture_with_pry_settings(true, Vec::new());
+        session.sync_door_physics(&world, &doors);
+        let (players, message) = live_pry_actor(&mut session, &mut server, key);
+        let before = doors.pryable_gate_at(&world, key).unwrap();
+        assert!(!before.target_state && before.can_pry);
+        assert_eq!(
+            session.scp096_phase_bytes(1),
+            Some((rage_state::ENRAGED, ability_state::NONE))
+        );
+
+        let logs = session
+            .on_scp096_subroutine(
+                1,
+                &message,
+                &players,
+                &mut world,
+                &mut server,
+                1.0,
+                Some(&mut doors),
+            )
+            .unwrap();
+        assert!(!logs.is_empty());
+        let live = doors.pryable_gate_at(&world, key).unwrap();
+        assert!(
+            live.target_state,
+            "accepted live command must open the synthetic door immediately"
+        );
+        assert!(
+            !live.can_pry,
+            "accepted live command must consume the door cooldown immediately"
+        );
+        assert_eq!(
+            session.scp096_phase_bytes(1),
+            Some((rage_state::ENRAGED, ability_state::PRYING_GATE))
+        );
+        assert!(
+            session.pending_door_ops.is_empty(),
+            "live path must not enqueue a deferred pry"
+        );
+        assert_eq!(session.pending_world_events.len(), 1);
+        assert!(matches!(
+            &session.pending_world_events[0],
+            PendingWorldEvent::DoorInteracted { conn: 1, door_net_id, collider_id: -1, opened: true }
+                if *door_net_id == key.0
+        ));
+    }
+
+    #[test]
+    fn live_pry_command_refused_by_door_never_confirms_or_emits_event() {
+        use crate::scp096::{ability_state, rage_state};
+        let (mut session, mut world, mut doors, mut server, key) =
+            fixture_with_pry_settings(true, vec![role::SCP_096]);
+        session.sync_door_physics(&world, &doors);
+        let (players, message) = live_pry_actor(&mut session, &mut server, key);
+        let before = doors.pryable_gate_at(&world, key).unwrap();
+        // The role command can reach the door's atomic live acceptance check: the
+        // door is closed and idle, distance is zero, but this synthetic door refuses the role.
+        assert!(!before.target_state && before.can_pry);
+        assert!(before.prevented_roles.contains(&role::SCP_096));
+        assert_eq!(
+            session.scp096_phase_bytes(1),
+            Some((rage_state::ENRAGED, ability_state::NONE))
+        );
+
+        let logs = session
+            .on_scp096_subroutine(
+                1,
+                &message,
+                &players,
+                &mut world,
+                &mut server,
+                1.0,
+                Some(&mut doors),
+            )
+            .unwrap();
+        assert!(logs.is_empty());
+        let live = doors.pryable_gate_at(&world, key).unwrap();
+        assert!(
+            !live.target_state && live.can_pry,
+            "refused live command must not open or consume door cooldown"
+        );
+        assert_eq!(
+            session.scp096_phase_bytes(1),
+            Some((rage_state::ENRAGED, ability_state::NONE))
+        );
+        assert!(session.pending_world_events.is_empty());
+        assert!(session.pending_door_ops.is_empty());
     }
 }
 
