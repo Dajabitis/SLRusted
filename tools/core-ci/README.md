@@ -283,3 +283,42 @@ composed HEAD under the unchanged strict guard. The preceding scoped results
 are not whole Core/Workspace, FullParity, package, client or release acceptance.
 FullParity remains BLOCKED (independent PB2 schema/identity admission false).
 All historical ignored selectors, classes and source-candidate HOLDs remain intact.
+
+### Additional provisional owner lobby and scoped ability #34 (Linux only)
+
+The preceding projection is historical. Subsequent independently reviewed test-only
+carries from sibling donor commits use published `271bbc709ebb56a6ddaec46cf4636be288eaaecb`
+as composition base. Neither donor changes production behavior, ABI, or fixture
+admission. Both existing fixture-backed tests remain unchanged and classified as
+requires_game_data (the old PB1 ability wrapper remains ignored).
+
+- Ordinary `slforge_sdk::lobby_state_tests::lobby_state_owner_facade_is_fixture_independent`,
+  `crates/sl-game/src/slforge_sdk/lobby_state_tests.rs:80` / Git blob
+  `839a915f6ccbc38ecaaf767c9f4a8623b20a6670`, exact donor
+  `605065e0dc6d92194233556ab4add63c72828d55`: Linux strict empty-fixture scope
+  1/1 PASS, roster 874/20, old catalog rejected exactly this new ordinary selector.
+  Native terminal `d9ed6291da90ee6f9aa2e328f1aea5510f081ee32426c33d4e2072c565a7c3f3`,
+  outer `fc38b9da4e8e0a07ab2c5b5f2b8b9e8b43117a7f46b7d9166f6ff0b13d2b6cb4`;
+  raw normal `b673938d4f80370b26446dcb6f160b949f9018baf75f4914ec8ef81a27300168`,
+  ignored `96d08b4e983be104a2d52efd7dbf7eb6443fd8e35d353853d7bfce647f992e3b`.
+- Ignored scoped fixture `slforge::tests::public_api::pocket_post_boot::ability_used_named_fixture::installed_pb2_ability_is_inline_invocation`,
+  `crates/slrusted/src/slforge/tests/public_api/ability_used_named_fixture.rs:100` /
+  Git blob `3e96b64d6b1096316dc36ebc6ccab2941ec17941`, exact donor
+  `eeb5d595a6ce3b30c1260aceaa7798b8d998be15`: Linux #34 run02 three scoped
+  arms PASS, raw terse 213/95 set-only observation, one exact new selector in
+  both sets, no Core enrollment. Native `d89ab8a3e4ebe1cdf036761efde5642506247d463fc190a4db515b45b0441443`,
+  outer `60910932de6509cbadc395e6ddfd72b59e7b008bc419a8fffc6d223d88da35fd`,
+  roster receipt `4d519d867651b514e68c517b30bd844ecd26d4f11c53773e3650a01a67d36bc5`.
+  Native full `7d20118a678e6783cf08f34b9cc1d8661d0ad0b4646c013afc57ad9fb4ac767d`,
+  ignored `154efc22ebc32e2be195e0ef1466ad78feabd5b331a8d66b7b6bf848c4f758d7`.
+  Historical run01 artifact-pin mismatch FAIL remains untouched (native
+  `e6d9a6f0ea8f152b1c93a34e65899091d72a3330543e3dc6b0e1154c56ad7b50`, outer
+  `2a96c53e5bd98f8286cdc6cff9a64cae4e854f57ea6fb19720c010729da50ca5`).
+
+New projection Linux **1346 Core / 1547 total declarations / 115 ignored**;
+Windows projection only **1345 / 1546 / 115**, NOT RUN. Exact complete
+final candidate native roster with normal and ignored summaries is mandatory,
+not synthesized from retained scoped terse output. The 250 target metadata rows
+and 27 reviewed harnesses are unchanged in the projection. No Windows native
+Guard, full fixture pair, FullParity, original client, package or release
+acceptance is inferred. Historical tests, ignores, and HOLDs remain intact.
