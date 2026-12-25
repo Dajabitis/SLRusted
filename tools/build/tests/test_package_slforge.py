@@ -15,6 +15,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import package_slforge  # noqa: E402
 
 
+class DeveloperReadmeTests(unittest.TestCase):
+    def test_quickstart_validates_the_flat_built_plugin_not_the_project(self) -> None:
+        readme = package_slforge.devtools_readme("test", "commit")
+        build = readme.index("build --project ./example.hello --configuration Release")
+        stage = readme.index("./example.hello/bin/Release/net8.0/ExampleHelloPlugin.dll")
+        validate = readme.index("validate ./example.hello-package")
+        pack = readme.index("pack ./example.hello-package --out ./example.hello.sfpkg")
+        verify = readme.index("validate ./example.hello.sfpkg")
+        self.assertLess(build, stage)
+        self.assertLess(stage, validate)
+        self.assertLess(validate, pack)
+        self.assertLess(pack, verify)
+        self.assertNotIn("validate ./example.hello\n", readme)
+
+
 class ManagedToolSdkTests(unittest.TestCase):
     def test_both_tool_publishes_use_pinned_slforge_sdk(self) -> None:
         root = package_slforge.ROOT

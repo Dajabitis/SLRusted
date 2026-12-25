@@ -318,9 +318,32 @@ Run the CLI from the extracted kit root:
 ```text
 python tools/slforge-cli/slforge.py doctor
 python tools/slforge-cli/slforge.py new example.hello --template hello-world --sdk <path>/SLForge.SDK.dll
-python tools/slforge-cli/slforge.py build --project ./example.hello
-python tools/slforge-cli/slforge.py validate ./example.hello
+python tools/slforge-cli/slforge.py validate ./example.hello/plugin.json --manifest-only
+python tools/slforge-cli/slforge.py build --project ./example.hello --configuration Release
 ```
+
+The SDK project warning from `doctor` is expected in an extracted kit: pass the
+matching exported SDK assembly to `new` as shown above. A .NET SDK that builds
+`net8.0` projects must be on PATH for `build`.
+
+Create a fresh `./example.hello-package` directory. Copy these two files into it
+as direct siblings, not the contents of the entire project or `bin/`:
+
+- `./example.hello/plugin.json`
+- `./example.hello/bin/Release/net8.0/ExampleHelloPlugin.dll`
+
+Do not copy `SLForge.SDK.dll` or list it as a shared assembly. Validate and pack
+that flat directory, then validate the resulting distribution archive:
+
+```text
+python tools/slforge-cli/slforge.py validate ./example.hello-package
+python tools/slforge-cli/slforge.py pack ./example.hello-package --out ./example.hello.sfpkg
+python tools/slforge-cli/slforge.py validate ./example.hello.sfpkg
+```
+
+The host loads the installed flat plugin directory, not the `.sfpkg` archive
+itself. Extract a validated archive to the configured plugins directory before
+loading it through the server command `slforge load example.hello`.
 
 ManifestTool usage is documented in `manifest-tool/README.md`; the inventory
 tool runs as `dotnet tools/slforge-inventory/SLForge.Inventory.dll --help`.
