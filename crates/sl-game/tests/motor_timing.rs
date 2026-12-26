@@ -949,7 +949,7 @@ fn idle_scaled_time_keeps_the_motor_in_sync() {
 /// A teleport or a speed hack must still be rejected: timing tolerance is `speed + 0.5` m,
 /// never a free pass for an impossible jump.
 #[test]
-fn recent_authorized_noclip_rebases_but_revocation_restores_position_checks() {
+fn recent_noclip_rebases_for_its_window_even_when_the_permission_is_revoked() {
     let Some(data) = load() else {
         return;
     };
@@ -992,11 +992,22 @@ fn recent_authorized_noclip_rebases_but_revocation_restores_position_checks() {
     h.tick();
     let next_drop = h.waypoints.world(&h.waypoints.relative(next))[1] - h.position()[1];
     assert!((0.0..0.02).contains(&next_drop), "second drop: {next_drop}");
+    // `noclip` in Remote Admin takes the permission together with the flag. `RecentlyActive` does
+    // not look at it: the player lands where they are, not where the server's copy lags behind.
     h.session.set_noclip_permitted(1, false);
+    let landing = h.start;
+    h.send(state::WALKING, landing);
+    assert_eq!(h.tick(), 0);
+    assert!(horizontal(h.position(), landing) < 0.02);
+
+    for _ in 0..160 {
+        h.tick();
+    }
     let before = h.position();
     let forged = [before[0] + 10.0, before[1], before[2]];
     h.send(state::WALKING, forged);
-    assert_eq!(h.tick(), 1, "revoked privilege must restore validation");
+    assert!(h.session.fpc_state(1).unwrap().grounded);
+    assert_eq!(h.tick(), 1, "the window is over");
     assert!(horizontal(h.position(), before) < 0.2);
 }
 

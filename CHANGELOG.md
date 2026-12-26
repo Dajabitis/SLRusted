@@ -1,5 +1,9 @@
 # Changelog
 
+## Landing after noclip · unpublished, 2026-12-26
+
+- Turning noclip off with the Remote Admin command no longer leaves the server's copy of the player behind. On thin floors, such as the walkway outside Gate A, that copy fell through and the player died in the pit.
+
 ## Central Server commands from Remote Admin · unpublished, 2026-12-26
 
 - `sudo !command` reaches the Central Server when `allow_central_server_commands_as_ServerConsoleCommands` is on. It was refused before.

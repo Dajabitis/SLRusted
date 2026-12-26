@@ -240,12 +240,13 @@ impl Motor {
         self.footstep_phase = 0.0;
     }
 
-    fn recently_noclipped(&self, now: f64, permitted: bool) -> bool {
-        permitted
-            && self.last_noclip_at.is_some_and(|last| {
-                let elapsed = now - last;
-                (0.0..RECENT_NOCLIP_SECONDS).contains(&elapsed)
-            })
+    /// `FpcNoclip.RecentlyActive`: also after the permission was taken away, which turns noclip
+    /// off in mid-air.
+    fn recently_noclipped(&self, now: f64) -> bool {
+        self.last_noclip_at.is_some_and(|last| {
+            let elapsed = now - last;
+            (0.0..RECENT_NOCLIP_SECONDS).contains(&elapsed)
+        })
     }
 
     /// `ServerOverridePosition` replaces the last received position and restarts the timer.
@@ -1408,7 +1409,6 @@ impl Session {
             player_mask
         };
         let noclip = self.has_admin_flag(conn, super::admin::admin_flag::NOCLIP);
-        let noclip_permitted = self.noclip_permitted(conn);
         // `FpcMotor.Position` (`MainModule.Position`) is the server's own continuous pose; the
         // synced `FpcState.position` is a 1/256 m fixed-point copy for the wire. Reading the wire
         // copy back every frame quantizes the server's pose a few millimetres at a time, and a
@@ -1618,14 +1618,13 @@ impl Session {
             let received_target = motor
                 .received
                 .map(|received| self.waypoints.world(&received));
-            // `FpcMotor.DesiredMove`: after authorized Noclip, rebase to the received position
-            // for the original 2.5 s window, then still run gravity and collision below. A
-            // revoked permission ends this privilege immediately; unknown waypoints never enter it.
+            // `FpcMotor.DesiredMove`: after Noclip, rebase to the received position for the
+            // original 2.5 s window, then still run gravity and collision below. Unknown
+            // waypoints never enter it.
             let recent_target = motor.received.and_then(|received| {
-                (motor.recently_noclipped(now, noclip_permitted)
-                    && self.waypoints.has(received.waypoint))
-                .then(|| self.waypoints.world(&received))
-                .filter(|target| target.iter().all(|coordinate| coordinate.is_finite()))
+                (motor.recently_noclipped(now) && self.waypoints.has(received.waypoint))
+                    .then(|| self.waypoints.world(&received))
+                    .filter(|target| target.iter().all(|coordinate| coordinate.is_finite()))
             });
             let solve_start = recent_target.unwrap_or(start);
             let target = if recent_target.is_some() {
@@ -2835,18 +2834,17 @@ mod tests {
     }
 
     #[test]
-    fn recent_noclip_is_time_limited_and_requires_current_permission() {
+    fn recent_noclip_is_time_limited() {
         let mut motor = Motor::new(
             crate::roles::role::CLASS_D,
             &StaminaSettings::default(),
             0.0,
         );
-        assert!(!motor.recently_noclipped(1.0, true));
+        assert!(!motor.recently_noclipped(1.0));
         motor.update_noclip(1.0);
-        assert!(motor.recently_noclipped(3.49, true));
-        assert!(!motor.recently_noclipped(3.5, true));
-        assert!(!motor.recently_noclipped(1.1, false));
-        assert!(!motor.recently_noclipped(0.9, true));
+        assert!(motor.recently_noclipped(3.49));
+        assert!(!motor.recently_noclipped(3.5));
+        assert!(!motor.recently_noclipped(0.9));
     }
 
     #[test]
