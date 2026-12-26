@@ -1,5 +1,10 @@
 # Changelog
 
+## Central Server commands from Remote Admin · unpublished, 2026-12-26
+
+- `sudo !command` reaches the Central Server when `allow_central_server_commands_as_ServerConsoleCommands` is on. It was refused before.
+- A passed verification check is a green line in the console, not a rejected connection.
+
 ## Server info from the config · unpublished, 2026-12-26
 
 - `serverinfo_pastebin_id` in `config_gameplay.txt` works: players see that text as the server info, and the server list gets it. It was ignored before.

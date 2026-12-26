@@ -4285,12 +4285,18 @@ fn remoteconsole_honours_the_central_server_config_flag() {
         denied,
         "Running central server commands in Remote Admin is disabled in RA config file!"
     );
+    assert!(f.requests.central_commands.is_empty());
 
     f.data.permissions = PermissionsHandler::from_text(
         "allow_central_server_commands_as_ServerConsoleCommands: true\n",
     );
-    let allowed = f.run(&Sender::Console, "rcon !grant", 1.0).unwrap();
-    assert_eq!(allowed, "Command \"!grant \" executed in server console!");
+    let allowed = f.run(&Sender::Console, "rcon !Grant a b", 1.0).unwrap();
+    assert_eq!(
+        allowed,
+        "Command \"!Grant a b \" executed in server console!"
+    );
+    let sent = [("grant".to_owned(), "a b".to_owned())];
+    assert_eq!(f.requests.central_commands, sent);
 }
 
 #[test]

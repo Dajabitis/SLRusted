@@ -1585,10 +1585,14 @@ impl NetHandler for Frame<'_> {
             }
             Decision::Reject { data, force } => {
                 let reason = data.first().copied().unwrap_or(0);
-                log(format!(
-                    "rejected connection from {addr}: {} (reason {reason})",
-                    log_style::rejection(reason)
-                ));
+                if reason == sl_auth::preauth::RejectionReason::VerificationAccepted as u8 {
+                    log_color(log_style::VERIFICATION_PASSED, ConsoleColor::Green);
+                } else {
+                    log(format!(
+                        "rejected connection from {addr}: {} (reason {reason})",
+                        log_style::rejection(reason)
+                    ));
+                }
                 RequestAnswer::Reject { data, force }
             }
             Decision::Ignore => RequestAnswer::Ignore,
@@ -3410,17 +3414,6 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                             log(runtime.report());
                         }
                     }
-                    continue;
-                }
-                if let Some(command) = trimmed.strip_prefix('!').filter(|rest| !rest.is_empty()) {
-                    let (name, args) = command.split_once(' ').unwrap_or((command, ""));
-                    let sent = match &listing {
-                        Some(listing) => {
-                            listing.request_command(&name.to_ascii_lowercase(), args.trim())
-                        }
-                        None => Err("Commands with ! need central_server.listing = true."),
-                    };
-                    log(sent.map_or_else(|error| error, |()| "Sending command to central servers..."));
                     continue;
                 }
                 let now = driver.now();
@@ -5277,6 +5270,13 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         #[cfg(unix)]
         {
             requests.shutdown |= shutdown_signal.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        for (name, args) in std::mem::take(&mut requests.central_commands) {
+            let sent = match &listing {
+                Some(listing) => listing.request_command(&name, &args),
+                None => Err("Commands with ! need central_server.listing = true."),
+            };
+            log(sent.map_or_else(|error| error, |()| "Sending command to central servers..."));
         }
         let restart_server = std::mem::take(&mut requests.restart_server);
         if std::mem::take(&mut requests.shutdown) || restart_server {

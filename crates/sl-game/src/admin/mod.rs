@@ -51,6 +51,8 @@ pub use sl_console::ConsoleColor as LogColor;
 pub struct Requests {
     /// Server console lines (`ServerConsole.AddLog`).
     pub logs: Vec<(String, LogColor)>,
+    /// Commands for the Central Server and their arguments (`ServerConsole.EnterCommand`, `!`).
+    pub central_commands: Vec<(String, String)>,
     /// Stop the server (`quit`, `ServerShutdown`).
     pub shutdown: bool,
     /// Restart the whole server at once (`AuthenticatorQuery.HandleAction("Restart")`).
@@ -553,6 +555,21 @@ pub fn process_query(ctx: &mut Ctx, sender: &Sender, query: &str) {
     execute_command(ctx, sender, query);
 }
 
+/// The `!` commands of `ServerConsole.EnterCommand`. The answer goes to the server log, also when
+/// Remote Admin sent the command. False when the line is something else.
+fn request_central_command(ctx: &mut Ctx, line: &str) -> bool {
+    let Some(command) = line.strip_prefix('!') else {
+        return false;
+    };
+    let (name, args) = command.split_once(' ').unwrap_or((command, ""));
+    if name.is_empty() {
+        return false;
+    }
+    let command = (name.to_ascii_lowercase(), args.trim().to_owned());
+    ctx.requests.central_commands.push(command);
+    true
+}
+
 /// `ServerConsole.EnterCommand(text, sender)` from `RconCommand`: the server console's own
 /// parsing, but replies go to `sender` (`CommandSender.Print`, mirrored by the game console
 /// channel for players) instead of the server log.
@@ -560,17 +577,7 @@ pub fn console_command_as(ctx: &mut Ctx, line: &str, sender: &Sender) {
     if !ctx.accepts_delegated_sender(sender) {
         return;
     }
-    if line
-        .split(' ')
-        .next()
-        .is_some_and(|c| c.len() > 1 && c.starts_with('!'))
-    {
-        print_to(
-            ctx,
-            sender,
-            "Central server commands are not supported by this server.",
-            false,
-        );
+    if request_central_command(ctx, line) {
         return;
     }
     let admin_chat = line.starts_with('@');
@@ -898,13 +905,7 @@ pub fn console_command(ctx: &mut Ctx, line: &str) {
     if !ctx.accepts_delegated_sender(&sender) {
         return;
     }
-    if line
-        .split(' ')
-        .next()
-        .is_some_and(|c| c.len() > 1 && c.starts_with('!'))
-    {
-        // Central Server commands (!verify...) need the server list registration.
-        ctx.log("Central server commands are not supported by this server.");
+    if request_central_command(ctx, line) {
         return;
     }
     let admin_chat = line.starts_with('@');

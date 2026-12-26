@@ -389,6 +389,11 @@ fn duration(time: Duration) -> String {
     }
 }
 
+/// The Central Server reached this server and got the right answer. The protocol sends that
+/// answer as a rejection, `VerificationAccepted`.
+pub const VERIFICATION_PASSED: &str =
+    "The Central Server has checked this server. Its answer comes here within 5 minutes.";
+
 /// `RejectionReason` in words.
 pub fn rejection(reason: u8) -> &'static str {
     match reason {
@@ -406,6 +411,7 @@ pub fn rejection(reason: u8) -> &'static str {
         13 => "asked to solve the challenge",
         14 | 15 => "wrong challenge answer",
         17 => "asked to wait",
+        19 => "wrong verification challenge",
         20 => "refused by the Central Server",
         _ => "other reason",
     }
