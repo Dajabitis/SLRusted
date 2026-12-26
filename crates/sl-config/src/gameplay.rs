@@ -375,6 +375,7 @@ fn supported(key: &str) -> bool {
         key,
         "server_name"
             | "player_list_title"
+            | "serverinfo_pastebin_id"
             | "max_players"
             | "server_tickrate"
             | "ipv4_bind_ip"
@@ -713,6 +714,10 @@ pub fn overlay(base: &Config, yaml: &YamlConfig, toml_keys: &HashSet<String>) ->
     let title = yaml.get_string("player_list_title", &server_name);
     if title != "default" {
         set!(lobby.player_list_title, title);
+    }
+    let pastebin = yaml.get_string("serverinfo_pastebin_id", &c.central_server.pastebin);
+    if pastebin != "default" {
+        set!(central_server.pastebin, pastebin);
     }
     // CharacterClassManager.Init: GetShort("lobby_waiting_time", 20).
     set!(
@@ -1363,6 +1368,20 @@ mod tests {
                 .contains(&"ff_detector_round_enabled".to_owned())
         );
         assert!(!s.unsupported_used.contains(&"server_name".to_owned()));
+    }
+
+    #[test]
+    fn the_server_info_comes_from_the_gameplay_config() {
+        let read = |text: &str| {
+            let yaml = YamlConfig::from_text(text);
+            let read = overlay(&Config::default(), &yaml, &HashSet::new());
+            assert!(read.unsupported_used.is_empty());
+            read.config.central_server.pastebin
+        };
+        let default = Config::default().central_server.pastebin;
+        assert_eq!(read("serverinfo_pastebin_id: 0xAbCdEf\n"), "0xAbCdEf");
+        assert_eq!(read("serverinfo_pastebin_id: default\n"), default);
+        assert_eq!(read(""), default);
     }
 
     #[test]

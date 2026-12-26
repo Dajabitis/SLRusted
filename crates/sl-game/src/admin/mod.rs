@@ -129,6 +129,8 @@ pub struct ServerInfo {
     pub args: Vec<String>,
     /// `contact_email`.
     pub contact_email: String,
+    /// `serverinfo_pastebin_id`.
+    pub pastebin: String,
     /// `server_ip`: the address the server binds to.
     pub ip: String,
     /// `map_seed` as configured (-1: random every round).
@@ -209,6 +211,7 @@ impl Default for ServerInfo {
             idle: false,
             args: Vec::new(),
             contact_email: String::new(),
+            pastebin: String::new(),
             ip: String::new(),
             config_seed: -1,
             next_round: NextRoundAction::DoNothing,

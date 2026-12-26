@@ -1417,7 +1417,7 @@ fn srvcfg(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         out.push_str(&format!("Server IP: {}\n", info.ip));
         out.push_str(&format!("Current Server IP: {}\n", info.ip));
         out.push_str(&format!("Server port: {}\n", info.port));
-        out.push_str("Server pastebin ID: \n");
+        out.push_str(&format!("Server pastebin ID: {}\n", info.pastebin));
         out.push_str(&format!("Server max players: {}\n", info.max_players));
         out.push_str(&format!("Online mode: {online}\n"));
         out.push_str(&format!("RA password authentication: {password}\n"));
@@ -1429,7 +1429,7 @@ fn srvcfg(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     } else {
         out.push_str("Basic server configuration:\n");
         out.push_str(&format!("Server name: {}\n", info.server_name));
-        out.push_str("Server pastebin ID: \n");
+        out.push_str(&format!("Server pastebin ID: {}\n", info.pastebin));
         out.push_str(&format!("Server max players: {}\n", info.max_players));
         out.push_str(&format!("RA password authentication: {password}\n"));
         out.push_str(&format!("Online mode: {online}\n"));

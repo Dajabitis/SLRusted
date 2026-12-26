@@ -1,5 +1,9 @@
 # Changelog
 
+## Server info from the config · unpublished, 2026-12-26
+
+- `serverinfo_pastebin_id` in `config_gameplay.txt` works: players see that text as the server info, and the server list gets it. It was ignored before.
+
 ## Northwood staff and the verified state like in the game · unpublished, 2026-12-26
 
 - An account that bypasses bans can no longer be banned, by a command or by the teamkill detector. A verified server kicks it instead.

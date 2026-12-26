@@ -1148,6 +1148,7 @@ fn apply_config_reload(
     server_info.server_name = candidate.settings.server_name.clone();
     server_info.whitelist = next.admin.enable_whitelist;
     server_info.contact_email = next.admin.contact_email.clone();
+    server_info.pastebin = next.central_server.pastebin.clone();
     server_info.config_seed = next.world.seed;
     server_info.gameplay_config = load_gameplay_yaml(config_sources.gameplay.as_deref());
     server_info.effective_gameplay = effective_gameplay_values(
@@ -1975,6 +1976,7 @@ fn build_round(
 
     let player_config = PlayerConfig {
         slots: config.network.slots,
+        pastebin: config.central_server.pastebin.clone(),
         ..Default::default()
     };
     let factory = PlayerFactory::new(
@@ -2999,6 +3001,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         ip: config.network.bind.to_string(),
         config_seed: config.world.seed,
         contact_email: config.admin.contact_email.clone(),
+        pastebin: config.central_server.pastebin.clone(),
         crypto_debug: config.authentication.enable_crypto_debug,
         bans: admin::BanSettings {
             ip_banning: config.admin.ip_banning,
