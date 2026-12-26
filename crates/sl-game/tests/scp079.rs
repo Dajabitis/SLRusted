@@ -2175,7 +2175,10 @@ fn a_map_tesla_gate_triggers_at_its_range_and_place() {
 
     f.shift([-2.0, 0.0, 0.0], 3.0);
     f.edit(3.1);
-    assert_eq!(gate(&f).0, net_id);
+    // Clients forget an object that is spawned again under its old id.
+    let (old_id, (net_id, _)) = (net_id, gate(&f));
+    assert_ne!(net_id, old_id);
+    assert!(f.world.get(old_id).is_none());
     assert!(
         f.object_rpcs(net_id, 3.2).contains(&burst),
         "one meter away"
@@ -2233,15 +2236,18 @@ fn a_map_generator_is_operated_moved_and_counted() {
     f.edit(2.2);
     let id = f.session.map_editor().owner_of(locked);
     assert_eq!(id, None, "made anew");
-    let net_id = (0..100_000)
-        .rev()
-        .find(|id| f.session.map_editor().owner_of(*id).is_some())
-        .unwrap();
+    let placed = |f: &mut Fixture| {
+        (0..100_000)
+            .rev()
+            .find(|id| f.session.map_editor().owner_of(*id).is_some())
+            .unwrap()
+    };
+    let net_id = placed(&mut f);
     let changed = Interaction::Changed(net_id);
     assert_eq!(press(&mut f, net_id, collider::DOOR, 2.3), changed);
     assert_eq!(press(&mut f, net_id, collider::DOOR, 2.5), changed);
     assert_eq!(press(&mut f, net_id, collider::SWITCH, 5.6), changed);
-    let flags = |f: &Fixture| {
+    let flags = |f: &Fixture, net_id: u32| {
         let vars = &f.world.get(net_id).unwrap().components[0].state().sync_vars;
         (0..vars.len())
             .find(|i| vars.get(*i).len() == 1)
@@ -2255,17 +2261,24 @@ fn a_map_generator_is_operated_moved_and_counted() {
         }
     };
     run(&mut f, 5.6, 1.5);
-    assert_eq!(flags(&f) & (open | activating | engaged), open | activating);
+    assert_eq!(
+        flags(&f, net_id) & (open | activating | engaged),
+        open | activating
+    );
 
     // Moved in the middle of it: the same generator, still counting, used where it is now.
     f.shift([30.0, 0.0, 0.0], 7.2);
+    f.edit(7.21);
+    let (old_id, net_id) = (net_id, placed(&mut f));
+    assert_ne!(net_id, old_id, "clients forget an id that is spawned again");
+    assert!(f.world.get(old_id).is_none());
     assert_eq!(
         press(&mut f, net_id, collider::SWITCH, 9.0),
         Interaction::Ignored,
         "too far"
     );
     run(&mut f, 7.2, 1.2);
-    assert_eq!(flags(&f) & engaged, engaged, "2 s in total");
+    assert_eq!(flags(&f, net_id) & engaged, engaged, "2 s in total");
 
     let id = f.session.map_editor().owner_of(net_id).unwrap().to_owned();
     f.remove(&id, 9.0);

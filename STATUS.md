@@ -384,9 +384,9 @@ the real service.
 
 Measured offline over 10 seconds with the old and new release server side by side on the owner's PC, at
 60 TPS: 23 % to 7 % of a core when empty, 23 % to 9 % in a round with one bot. The door, elevator and SCP-079
-tests of `sl-game` give the same results as before the change. Three of them failed before it too:
-`door_panels_register_once_and_never_duplicate_as_static`, `a_map_tesla_gate_triggers_at_its_range_and_place`
-and `a_map_generator_is_operated_moved_and_counted`. Not measured with many players.
+tests of `sl-game` give the same results as before the change. Three of them had
+expected too much since earlier changes and were corrected: moved map objects get a new net id, and capsules
+keep their place in the shape. Not measured with many players.
 
 ## Reports of players, server address and `!` commands · 26 December 2026
 

@@ -185,7 +185,8 @@ fn door_panels_register_once_and_never_duplicate_as_static() {
         // static collider (group 0) at the same pose. Several door instances of one prefab in
         // the same room share (owner, path) but stand at different positions, so compare the
         // world pose too. A GameObject can legitimately carry several colliders (e.g.
-        // Door_Left_Col has four boxes); they all ride the panel together.
+        // Door_Left_Col has four boxes); they all ride the panel together. Spheres and capsules
+        // have their place in the shape and none in the transform.
         for (index, _, path) in f.physics.group_panel_positions(id) {
             let inst = f.physics.instance(index).unwrap();
             let at = inst.transform.point([0.0; 3]);
@@ -198,6 +199,7 @@ fn door_panels_register_once_and_never_duplicate_as_static() {
                         && i.owner == inst.owner
                         && i.path == path
                         && i.transform.point([0.0; 3]) == at
+                        && i.shape == inst.shape
                 })
                 .count();
             assert_eq!(
@@ -205,7 +207,7 @@ fn door_panels_register_once_and_never_duplicate_as_static() {
                 "door {id}: leaf {path} exists as a static obstacle beside its animated panel"
             );
             // And no other door group may claim the same placed leaf.
-            let other_groups = f
+            let other_groups: Vec<_> = f
                 .physics
                 .instances()
                 .iter()
@@ -215,11 +217,13 @@ fn door_panels_register_once_and_never_duplicate_as_static() {
                         && i.owner == inst.owner
                         && i.path == path
                         && i.transform.point([0.0; 3]) == at
+                        && i.shape == inst.shape
                 })
-                .count();
-            assert_eq!(
-                other_groups, 0,
-                "door {id}: leaf {path} also grouped under another door"
+                .map(|i| i.group)
+                .collect();
+            assert!(
+                other_groups.is_empty(),
+                "door {id}: leaf {path} at {at:?} also grouped under {other_groups:?}"
             );
         }
         // Every registered panel is a collider of this group.
