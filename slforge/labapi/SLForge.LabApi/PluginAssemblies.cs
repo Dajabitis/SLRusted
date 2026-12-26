@@ -18,6 +18,7 @@ internal sealed class PluginAssemblies : AssemblyLoadContext
     private static readonly Dictionary<string, Assembly> Game = new Type[]
     {
         typeof(UnityEngine.Object), typeof(UnityEngine.UIElements.Length), typeof(UnityEngine.TextAnchor), typeof(UnityEngine.Physics), typeof(MEC.Timing),
+        typeof(TMPro.TMP_InputField),
         typeof(Mirror.NetworkBehaviour), typeof(CommandSystem.ICommand), typeof(ReferenceHub), typeof(Logger),
         typeof(MapGeneration.Holidays.HolidayType), typeof(YamlDotNet.Serialization.ISerializer), typeof(NorthwoodLib.Pools.StringBuilderPool),
     }.ToDictionary(type => type.Assembly.GetName().Name!, type => type.Assembly, StringComparer.OrdinalIgnoreCase);

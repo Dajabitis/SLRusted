@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Text;
 using UnityEngine;
 
 namespace Mirror;
@@ -9,11 +11,40 @@ public class NetworkBehaviour : MonoBehaviour
 
 public interface NetworkMessage;
 
-/// <summary>The server has read the message already, so there is nothing left in it.</summary>
+/// <summary>What a player has answered to a setting. Other messages the server has read already.</summary>
 public class NetworkReader
 {
-    internal NetworkReader() { }
-    public int Remaining => 0;
+    private readonly byte[] _bytes;
+    private int _position;
+    internal NetworkReader() : this([]) { }
+    internal NetworkReader(byte[] bytes) => _bytes = bytes;
+    public int Remaining => _bytes.Length - _position;
+    public byte ReadByte() => Take(1)[0];
+
+    internal ReadOnlySpan<byte> Take(int count)
+    {
+        if (count > Remaining)
+            throw new EndOfStreamException($"The message has {Remaining} bytes left, not {count}");
+        _position += count;
+        return _bytes.AsSpan(_position - count, count);
+    }
+}
+
+public static class NetworkReaderExtensions
+{
+    public static byte ReadByte(this NetworkReader reader) => reader.ReadByte();
+    public static bool ReadBool(this NetworkReader reader) => reader.ReadByte() != 0;
+    public static ushort ReadUShort(this NetworkReader reader) => BinaryPrimitives.ReadUInt16LittleEndian(reader.Take(2));
+    public static int ReadInt(this NetworkReader reader) => BinaryPrimitives.ReadInt32LittleEndian(reader.Take(4));
+    public static float ReadFloat(this NetworkReader reader) => BinaryPrimitives.ReadSingleLittleEndian(reader.Take(4));
+    public static string? ReadString(this NetworkReader reader) =>
+        reader.ReadUShort() is var length and > 0 ? Encoding.UTF8.GetString(reader.Take(length - 1)) : null;
+}
+
+public static class Extensions
+{
+    /// <summary>The same on every computer, unlike <c>GetHashCode</c>.</summary>
+    public static int GetStableHashCode(this string text) => text.Aggregate(23, (hash, letter) => unchecked(hash * 31 + letter));
 }
 
 /// <summary>Plugins only write; the server makes its own messages.</summary>
@@ -33,6 +64,28 @@ public static class NetworkWriterExtensions
     {
         writer.WriteByte((byte)value);
         writer.WriteByte((byte)(value >> 8));
+    }
+    public static void WriteInt(this NetworkWriter writer, int value)
+    {
+        writer.WriteUShort(unchecked((ushort)value));
+        writer.WriteUShort(unchecked((ushort)(value >> 16)));
+    }
+    public static void WriteFloat(this NetworkWriter writer, float value) => writer.WriteInt(BitConverter.SingleToInt32Bits(value));
+
+    /// <summary>The length comes first, one more than it is, so that 0 is for null.</summary>
+    public static void WriteString(this NetworkWriter writer, string? value)
+    {
+        if (value is null)
+        {
+            writer.WriteUShort(0);
+            return;
+        }
+        byte[] text = Encoding.UTF8.GetBytes(value);
+        if (text.Length >= ushort.MaxValue)
+            throw new IndexOutOfRangeException($"A text of {text.Length} bytes is too long to be sent");
+        writer.WriteUShort((ushort)(text.Length + 1));
+        foreach (byte part in text)
+            writer.WriteByte(part);
     }
 }
 

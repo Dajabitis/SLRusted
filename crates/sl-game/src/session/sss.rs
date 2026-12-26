@@ -15,6 +15,7 @@ use sl_net::{ConnectionId, MirrorServer};
 use sl_physics::Filter;
 
 use super::Session;
+use super::plugins::settings::{PluginSettings, SettingAnswer};
 use crate::admin_toys::ToyKind;
 use crate::damage::{DamageHandler, translation};
 use crate::effects::Effect;
@@ -238,6 +239,7 @@ pub(crate) struct Sss {
     state: ExampleState,
     /// `SendOnJoinFilter`: null (send) by default, false while a spawner example is active.
     send_on_join: bool,
+    plugins: PluginSettings,
 }
 
 impl Default for Sss {
@@ -249,6 +251,7 @@ impl Default for Sss {
             active: None,
             state: ExampleState::default(),
             send_on_join: true,
+            plugins: PluginSettings::default(),
         }
     }
 }
@@ -278,6 +281,7 @@ impl Session {
     pub(crate) fn sss_forget(&mut self, conn: ConnectionId) {
         self.sss.values.remove(&conn);
         self.sss.statuses.remove(&conn);
+        self.sss.plugins.forget(conn);
         self.sss.state.last_pages.remove(&conn);
         self.sss.state.speed_boosts.retain(|c| *c != conn);
     }
@@ -971,14 +975,19 @@ impl Session {
         now: f64,
     ) {
         let mut w = NetworkWriter::new();
-        let settings = &[settings, &self.tool_gun_settings(conn)].concat();
-        sss::write_entries_pack(&mut w, settings, VERSION);
+        let (version, of_plugins) = self.sss.plugins.sent(conn).unwrap_or((VERSION, &[]));
+        let of_editor = self.tool_gun_settings(conn);
+        // Their count is a byte.
+        let room = usize::from(u8::MAX).saturating_sub(settings.len() + of_editor.len());
+        let of_plugins = &of_plugins[..of_plugins.len().min(room)];
+        let settings = [settings, of_plugins, &of_editor].concat();
+        sss::write_entries_pack(&mut w, &settings, version);
         let id = message_id(ENTRIES_PACK);
         if sss_trace() {
             eprintln!(
                 "SSS send EntriesPack to conn {conn}: id {id} (0x{id:04X}), {} bytes, {}",
                 w.len(),
-                settings_summary(settings)
+                settings_summary(&settings)
             );
         }
         server.send_packed(conn, &pack(id, w.as_bytes()), RELIABLE, now);
@@ -998,7 +1007,7 @@ impl Session {
         }
     }
 
-    fn sss_send_update(
+    pub(super) fn sss_send_update(
         &self,
         conn: ConnectionId,
         setting: &Setting,
@@ -1084,6 +1093,24 @@ impl Session {
             self.tool_guns.setting(conn, setting.id, &value);
             return true;
         }
+        if let Some(setting) = self.sss.plugins.find(response.id, response.type_code) {
+            if !SettingAnswer::is_reported(setting) {
+                return true;
+            }
+            if setting
+                .read_value(&mut NetworkReader::new(&response.payload))
+                .is_none()
+            {
+                return false;
+            }
+            let answer = SettingAnswer::Value {
+                type_code: response.type_code,
+                id: response.id,
+                payload: response.payload,
+            };
+            self.sss.plugins.answer(conn, answer);
+            return true;
+        }
         // `ServerPrevalidateClientResponse`: a defined setting of the same id and type.
         let Some(setting) = self
             .sss
@@ -1162,7 +1189,16 @@ impl Session {
         self.sss
             .statuses
             .insert(conn, (report.version, report.tab_open));
+        let answer = SettingAnswer::Status {
+            version: report.version,
+            tab_open: report.tab_open,
+        };
+        self.sss.plugins.answer(conn, answer);
         true
+    }
+
+    pub(super) fn plugin_settings_mut(&mut self) -> &mut PluginSettings {
+        &mut self.sss.plugins
     }
 
     /// The active example's `ServerOnSettingValueReceived` handler.

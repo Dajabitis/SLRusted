@@ -8,6 +8,7 @@ using LabApi.Features.Console;
 using LabApi.Features.Wrappers;
 using LabApi.Loader.Features.Paths;
 using MEC;
+using UserSettings.ServerSpecific;
 using PlayerRoles;
 using SdkPlayer = sdk::SLForge.SDK.Features.Players.Player;
 using SdkPlayers = sdk::SLForge.SDK.Features.Players.Players;
@@ -91,6 +92,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             _seenRoles.Update();
             _seenRooms.Update();
             DisplayCanvas.Flush(error => Logger.Write("LabAPI", "ERROR", $"A plugin failed when a screen was ready: {error}"));
+            ServerSpecificSettingsSync.Update(error => Logger.Write("LabAPI", "ERROR", $"A plugin failed when a player had changed a setting: {error}"));
         });
     }
 
@@ -106,6 +108,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             _actions.Stop();
             _seenRoles.Stop();
             DisplayCanvas.DestroyAll();
+            ServerSpecificSettingsSync.Clear();
         }
         catch (Exception e) { Logger.Write("LabAPI", "WARN", $"The server could not be told that the plugins are gone: {e.Message}"); }
         AllEvents.Clear();
@@ -163,6 +166,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             known.IsReady = true;
             known.ReadConnection();
             DisplayCanvas.Welcome(known.ReferenceHub);
+            ServerSpecificSettingsSync.Welcome(known.ReferenceHub);
             PlayerEvents.PreAuthenticated.Invoke(new PlayerPreAuthenticatedEventArgs(known.UserId, known.IpAddress));
             PlayerEvents.Joined.Invoke(new PlayerJoinedEventArgs(known));
         }));
@@ -199,6 +203,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             PlayerEvents.Left.Invoke(new PlayerLeftEventArgs(player));
         player.Leave();
         DisplayCanvas.Forget(player.ReferenceHub);
+        ServerSpecificSettingsSync.Forget(player.ReferenceHub);
         PlayerRoles.Spectating.SpectatableVisibilityManager.Forget(player.ReferenceHub);
     }
 

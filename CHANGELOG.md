@@ -3,7 +3,7 @@
 ## LabAPI bridge: respawn timers · unpublished, 2026-12-26
 
 - Plugins such as Timers load: canvases for everybody that can be hidden per player, the time of the four respawn waves, and all named colors of Unity.
-- Server-specific settings with headers and two buttons load too, but are not sent to the client; everybody has the default.
+- Server-specific settings of plugins work in all eight kinds: they are sent to players, can be changed later, and the answers reach the plugin. The client of 15.0 public beta 2 does not show them yet, so this is only tested with the bot. SLForge plugins have `ServerSettings` for the same.
 
 ## LabAPI bridge: more Harmony patches · unpublished, 2026-12-26
 

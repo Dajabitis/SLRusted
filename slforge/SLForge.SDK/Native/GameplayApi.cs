@@ -612,6 +612,53 @@ public static unsafe partial class SlForgeGame
         return Accepted(gameplayApi.ScreenClose(Api.Ctx, h, screen));
     }
 
+    internal static void SettingsDefine(ReadOnlySpan<byte> pack)
+    {
+        EnsureGameplayApi();
+        fixed (byte* p = pack.IsEmpty ? Nothing : pack)
+            Check(gameplayApi.SettingsDefine(Api.Ctx, p, pack.Length));
+    }
+
+    internal static void SettingsClear()
+    {
+        EnsureGameplayApi();
+        Check(gameplayApi.SettingsDefine(Api.Ctx, null, 0));
+    }
+
+    internal static bool SettingsSend(EntityHandle h, ReadOnlySpan<byte> pack)
+    {
+        EnsureGameplayApi();
+        fixed (byte* p = pack.IsEmpty ? Nothing : pack)
+            return Accepted(gameplayApi.SettingsSend(Api.Ctx, h, p, pack.Length));
+    }
+
+    internal static bool SettingsUpdate(EntityHandle h, int id, byte type, ReadOnlySpan<byte> payload)
+    {
+        EnsureGameplayApi();
+        fixed (byte* p = payload.IsEmpty ? Nothing : payload)
+            return Accepted(gameplayApi.SettingsUpdate(Api.Ctx, h, id, type, p, payload.Length));
+    }
+
+    // The longest text of the game and its length. Only the server's thread gets here.
+    private static readonly byte[] SettingValue = new byte[ushort.MaxValue + 1];
+
+    internal static bool SettingsNext(out SettingAnswer answer)
+    {
+        EnsureGameplayApi();
+        answer = default;
+        int* values = stackalloc int[4];
+        int written = 0;
+        fixed (byte* p = SettingValue)
+            Check(gameplayApi.SettingsNext(Api.Ctx, values, p, SettingValue.Length, &written));
+        ValidateCount(written, SettingValue.Length);
+        if (values[1] == 0)
+            return false;
+        answer = values[1] == 1
+            ? new(values[0], (byte)values[2], values[3], SettingValue[..written], false)
+            : new(values[0], null, values[2], [], values[3] != 0);
+        return true;
+    }
+
     internal static bool DecisionsListen(int mask)
     {
         EnsureGameplayApi();

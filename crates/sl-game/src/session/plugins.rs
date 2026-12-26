@@ -5,3 +5,4 @@ pub mod decisions;
 pub mod items;
 pub mod players;
 pub mod screens;
+pub mod settings;

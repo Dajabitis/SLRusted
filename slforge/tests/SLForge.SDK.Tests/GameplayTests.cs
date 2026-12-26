@@ -31,7 +31,7 @@ internal static unsafe partial class Program
         Check(!default(Item).Exists && !default(Item).IsCurrent && !default(Item).TryDrop(), "unassigned item needs no capability");
         Check(!default(Firearm).TryRead(out _) && !default(Firearm).TrySetAttachments(1, out var absentCode)
             && absentCode == 0, "unassigned firearm needs no capability");
-        Check(sizeof(GameplayApiNative) == 129 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 133 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
@@ -101,13 +101,27 @@ internal static unsafe partial class Program
             PickupDetails = &GPickupDetails, PickupChange = &GPickupChange, PickupAttachments = &GPickupAttachments,
             ItemDetails = &GItemDetails, JudgeText = &GText, ServerCommand = &GText, PlayerFacts = &GPlayerFacts,
             PlayerAddress = &GPlayerAddress, RoomRotation = &GRoomRotation, DoorForward = &GDoorForward,
+            SettingsDefine = &GSettingsDefine, SettingsSend = &GSettingsSend, SettingsUpdate = &GSettingsUpdate, SettingsNext = &GSettingsNext,
         };
+
+    static void ServerSettingsTests()
+    {
+        var p = Player.GetByConnectionId(ConnectionId);
+        ServerSettings.Define(new byte[5]);
+        ServerSettings.Clear();
+        Check(ServerSettings.TrySend(p, new byte[5]), "settings sent");
+        Check(ServerSettings.TryUpdate(p, 333, 3, [1]) && !ServerSettings.TryUpdate(p, 334, 3, [1]), "setting updated");
+        Check(ServerSettings.TryTakeAnswer(out var value) && value is { ConnectionId: 5, Type: 3, Id: 333, Value: [1] }, "setting value");
+        Check(ServerSettings.TryTakeAnswer(out var tab) && tab is { ConnectionId: 5, Type: null, Id: 1, IsTabOpen: true }, "settings tab");
+        Check(!ServerSettings.TryTakeAnswer(out _), "no more settings answers");
+    }
 
     static void CheckGameplayApi()
     {
         Check(SlForgeGame.HasGameplayApiV1, "gameplay negotiated");
         PublicWorldTests();
         MapSnapshotTests();
+        ServerSettingsTests();
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
         var p = Player.GetByConnectionId(ConnectionId);
         Check(p.TrySetRole(RoleTypeId.Scientist, RoleSpawnFlags.AssignInventory | RoleSpawnFlags.ShowIntroScreen)
@@ -346,6 +360,23 @@ internal static unsafe partial class Program
     static int GScreenText(IntPtr c, EntityHandle h, int screen, int element, byte* p, int len) => screen == 7 && p != null ? GPlayer(h) : 2;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GHideText(IntPtr c, EntityHandle h, int id) => id == 7 ? GPlayer(h) : 2;
+    static readonly Queue<int[]> SettingAnswers = new([[5, 1, 3, 333], [5, 2, 1, 1]]);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSettingsDefine(IntPtr c, byte* p, int len) => p == null || len == 5 ? 0 : 3;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSettingsSend(IntPtr c, EntityHandle h, byte* p, int len) => len == 5 ? GPlayer(h) : 3;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSettingsUpdate(IntPtr c, EntityHandle h, int id, int type, byte* p, int len) => id == 333 && type == 3 && len == 1 ? GPlayer(h) : 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSettingsNext(IntPtr c, int* values, byte* p, int cap, int* written)
+    {
+        bool isAny = SettingAnswers.TryDequeue(out int[] answer);
+        for (int i = 0; i < 4; i++)
+            values[i] = isAny ? answer[i] : 0;
+        p[0] = 1;
+        *written = isAny && answer[1] == 1 ? 1 : 0;
+        return 0;
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GEffectAssign(IntPtr c, EntityHandle h, byte* p, int len, int intensity) => GPlayer(h);
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

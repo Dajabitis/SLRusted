@@ -681,7 +681,7 @@ impl Runner {
                     .console(&format!("/sssimplementationexample {index}"))
             }
             "sss_respond_null" => {
-                // Answers a plaintext setting with a null string (the SSS regression).
+                // Answers a plaintext setting with a null string (the SSS regression), or with `text`.
                 let label = step.str("label")?;
                 let bot = self.bot(step.bot)?;
                 let entry = bot
@@ -691,7 +691,7 @@ impl Runner {
                     .ok_or(format!("no plaintext setting labelled {label:?}"))?
                     .clone();
                 let mut w = mirror_proto::NetworkWriter::new();
-                w.write_string(None);
+                w.write_string(step.opt_str("text").as_deref());
                 bot.sss_respond(entry.type_code, entry.id, w.as_bytes());
                 // The server must not disconnect over a legal null value.
                 let _ = self.wait_for_bot(step.bot, t(3.0), |_| false)?;

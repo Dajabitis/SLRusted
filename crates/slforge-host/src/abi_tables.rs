@@ -142,6 +142,10 @@ game_tables! {
         pub server_command: unsafe extern "C" fn(*mut (), *const u8, i32) -> i32,
         pub room_rotation: unsafe extern "C" fn(*mut (), u64, u32, *mut f32) -> i32,
         pub door_forward: unsafe extern "C" fn(*mut (), u32, *mut f32) -> i32,
+        pub settings_define: unsafe extern "C" fn(*mut (), *const u8, i32) -> i32,
+        pub settings_send: unsafe extern "C" fn(*mut (), Handle, *const u8, i32) -> i32,
+        pub settings_update: unsafe extern "C" fn(*mut (), Handle, i32, i32, *const u8, i32) -> i32,
+        pub settings_next: unsafe extern "C" fn(*mut (), *mut i32, *mut u8, i32, *mut i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

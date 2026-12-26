@@ -260,6 +260,78 @@ impl Setting {
         }
     }
 
+    /// `DeserializeEntry`. `None` for an unknown type, a number that is not finite or a short entry.
+    pub fn read_entry(r: &mut NetworkReader) -> Option<Self> {
+        fn text(r: &mut NetworkReader) -> Option<String> {
+            Some(r.read_string().ok()?.unwrap_or_default())
+        }
+        fn number(r: &mut NetworkReader) -> Option<f32> {
+            r.read_f32().ok().filter(|value| value.is_finite())
+        }
+        let type_code = r.read_u8().ok()?;
+        let id = r.read_i32().ok()?;
+        let label = text(r)?;
+        let hint = r.read_string().ok()?;
+        let collection = r.read_u8().ok()?;
+        let server_only = r.read_bool().ok()?;
+        let kind = match type_code {
+            0 => Kind::GroupHeader {
+                reduced_padding: r.read_bool().ok()?,
+            },
+            1 => Kind::Keybind {
+                prevent_gui: r.read_bool().ok()?,
+                allow_spectator: r.read_bool().ok()?,
+                suggested_key: r.read_i32().ok()?,
+            },
+            2 => {
+                let default_index = r.read_u8().ok()?;
+                let entry_type = r.read_u8().ok()?;
+                let count = r.read_u8().ok()?;
+                Kind::Dropdown {
+                    options: (0..count).map(|_| text(r)).collect::<Option<_>>()?,
+                    default_index,
+                    entry_type,
+                }
+            }
+            3 => Kind::TwoButtons {
+                option_a: text(r)?,
+                option_b: text(r)?,
+                default_is_b: r.read_bool().ok()?,
+            },
+            4 => Kind::Slider {
+                default: number(r)?,
+                min: number(r)?,
+                max: number(r)?,
+                integer: r.read_bool().ok()?,
+                value_format: text(r)?,
+                display_format: text(r)?,
+            },
+            5 => Kind::Plaintext {
+                default_text: r.read_string().ok()?,
+                placeholder: text(r)?,
+                char_limit: r.read_u16().ok()?,
+                content_type: r.read_u8().ok()?,
+            },
+            6 => Kind::Button {
+                hold_time: number(r)?,
+                button_text: text(r)?,
+            },
+            7 => Kind::TextArea {
+                foldout: r.read_u8().ok()?,
+                alignment: r.read_i32().ok()?,
+            },
+            _ => return None,
+        };
+        Some(Self {
+            id,
+            label,
+            hint,
+            collection,
+            server_only,
+            kind,
+        })
+    }
+
     /// `DeserializeValue`: read the client's reported value. Returns `None` for settings that
     /// carry no value (GroupHeader, TextArea) or a malformed payload.
     pub fn read_value(&self, r: &mut NetworkReader) -> Option<UserValue> {
@@ -309,6 +381,17 @@ pub fn write_entries_pack(w: &mut NetworkWriter, settings: &[Setting], version: 
         w.write_u8(setting.kind.type_code());
         setting.write_entry(w);
     }
+}
+
+/// `SSSEntriesPack`'s constructor from a reader: the version and the settings.
+pub fn read_entries_pack(pack: &[u8]) -> Option<(i32, Vec<Setting>)> {
+    let mut r = NetworkReader::new(pack);
+    let version = r.read_i32().ok()?;
+    let count = r.read_u8().ok()?;
+    let settings = (0..count)
+        .map(|_| Setting::read_entry(&mut r))
+        .collect::<Option<_>>()?;
+    (r.remaining() == 0).then_some((version, settings))
 }
 
 /// `SSSClientResponse`: the type code, the setting id, and the value payload.

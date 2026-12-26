@@ -61,8 +61,9 @@ it reaches one of these.
   showing one opens it anew.
 - The four respawn waves with their time, tokens and influence, to read only. `IsPaused` only knows of missing
   tokens, not of the short pause after another wave.
-- `ServerSpecificSettings` with headers and two buttons, so that plugins load. Nothing is sent to the client,
-  and everybody has the default.
+- Server-specific settings of all eight kinds: they are sent to players, changed later with the `Send…Update` methods,
+  and the answers arrive through `ServerOnSettingValueReceived`. The client of 15.0 public beta 2 does not show them
+  yet, so there a player never answers and `GetSettingOfUser` returns an empty setting, as in the game.
 
 A plugin can refuse or allow the use of doors, lockers, generators and the warhead button, using an
 item and flipping a coin, and decide about escapes. The server holds such an action until the next

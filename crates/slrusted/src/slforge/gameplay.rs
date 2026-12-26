@@ -15,6 +15,7 @@ mod items;
 pub(super) mod map_reads;
 mod players;
 mod screens;
+mod settings;
 use decisions::{
     decision_answer, decision_next, decisions_listen, hit_next, judge_text, set_judge,
 };
@@ -35,6 +36,7 @@ use screens::{
     player_change_text, player_hide_text, player_hint, player_show_text, screen_add, screen_close,
     screen_open, screen_show, screen_style, screen_text,
 };
+use settings::{settings_define, settings_next, settings_send, settings_update};
 
 fn accepted(value: bool) -> i32 {
     if value { 0 } else { 2 }
@@ -1941,6 +1943,10 @@ pub(super) fn table() -> GameplayApiV1 {
         server_command,
         room_rotation,
         door_forward,
+        settings_define,
+        settings_send,
+        settings_update,
+        settings_next,
     }
 }
 
@@ -1953,7 +1959,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            129 * std::mem::size_of::<usize>()
+            133 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);
