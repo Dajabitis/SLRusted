@@ -12397,6 +12397,14 @@ mod pry_gate_tests {
         open_on_prying: bool,
         prevented_roles: Vec<i8>,
     ) -> (Session, World, Doors, MirrorServer, (u32, usize)) {
+        fixture_with_pry_sibling(open_on_prying, prevented_roles, false)
+    }
+
+    fn fixture_with_pry_sibling(
+        open_on_prying: bool,
+        prevented_roles: Vec<i8>,
+        with_sibling: bool,
+    ) -> (Session, World, Doors, MirrorServer, (u32, usize)) {
         let schema = Arc::new(Schema {
             game_version: None,
             messages: Vec::new(),
@@ -12462,6 +12470,14 @@ mod pry_gate_tests {
             airlock: None,
             decontamination: Vec::new(),
         };
+        let behaviours = if with_sibling {
+            let mut sibling = behaviour.clone();
+            sibling.script = "Interactables.Interobjects.BasicDoor".to_owned();
+            sibling.path = "Sibling".to_owned();
+            vec![sibling, behaviour]
+        } else {
+            vec![behaviour]
+        };
         let template = ObjectTemplate {
             scene_id: 0,
             asset_id: 0,
@@ -12472,7 +12488,7 @@ mod pry_gate_tests {
             local_rotation: [0.0, 0.0, 0.0, 1.0],
             net_id_waypoint: false,
             colliders: Vec::new(),
-            behaviours: vec![behaviour],
+            behaviours,
         };
         let mut server = MirrorServer::new(ServerConfig::default());
         let mut world = World::new();
@@ -12497,7 +12513,13 @@ mod pry_gate_tests {
             None,
             20,
         );
-        (session, world, doors, server, (id, 0))
+        (
+            session,
+            world,
+            doors,
+            server,
+            (id, usize::from(with_sibling)),
+        )
     }
 
     /// The pry command validates against the snapshot refreshed by door physics sync, and the
@@ -12601,6 +12623,37 @@ mod pry_gate_tests {
             session.pending_door_ops.is_empty(),
             "live path must not enqueue a deferred pry"
         );
+        assert_eq!(session.pending_world_events.len(), 1);
+        assert!(matches!(
+            &session.pending_world_events[0],
+            PendingWorldEvent::DoorInteracted { conn: 1, door_net_id, collider_id: -1, opened: true }
+                if *door_net_id == key.0
+        ));
+    }
+
+    #[test]
+    fn live_pry_command_reports_selected_component_state() {
+        use crate::session::admin::PendingWorldEvent;
+        let (mut session, mut world, mut doors, mut server, key) =
+            fixture_with_pry_sibling(true, Vec::new(), true);
+        session.sync_door_physics(&world, &doors);
+        let (players, message) = live_pry_actor(&mut session, &mut server, key);
+        assert_eq!(key.1, 1);
+        assert_eq!(doors.target_states(&world, key.0), vec![false, false]);
+
+        let logs = session
+            .on_scp096_subroutine(
+                1,
+                &message,
+                &players,
+                &mut world,
+                &mut server,
+                1.0,
+                Some(&mut doors),
+            )
+            .unwrap();
+        assert!(!logs.is_empty());
+        assert_eq!(doors.target_states(&world, key.0), vec![false, true]);
         assert_eq!(session.pending_world_events.len(), 1);
         assert!(matches!(
             &session.pending_world_events[0],

@@ -2959,7 +2959,7 @@ impl Doors {
         }
     }
 
-    fn target_state(&self, world: &World, (net_id, component): (u32, usize)) -> bool {
+    pub(crate) fn target_state(&self, world: &World, (net_id, component): (u32, usize)) -> bool {
         self.get_var(world, net_id, component, "TargetState")
             .is_some_and(|b| b[0] != 0)
     }

@@ -663,11 +663,7 @@ impl Session {
                     if !doors.try_pry_gate(world, server, key, now, player_role) {
                         return Vec::new();
                     }
-                    let opened = doors
-                        .target_states(world, key.0)
-                        .first()
-                        .copied()
-                        .unwrap_or(true);
+                    let opened = doors.target_state(world, key);
                     self.pending_world_events.push(
                         crate::session::admin::PendingWorldEvent::DoorInteracted {
                             conn: owner,
