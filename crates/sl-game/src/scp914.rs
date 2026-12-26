@@ -319,7 +319,7 @@ impl Controller {
 
     /// What an interaction comes to: the action, the setting now and the one after.
     pub(crate) fn next_interaction(&self, collider: u8) -> Option<(u8, u8, u8)> {
-        use crate::session::plugin_decisions::action;
+        use crate::session::plugins::decisions::action;
         if self.remaining_cooldown > 0.0 {
             return None;
         }

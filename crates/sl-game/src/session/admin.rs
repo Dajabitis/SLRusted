@@ -6,7 +6,7 @@ use sl_net::world::HOST_CONNECTION;
 use sl_net::{ConnectionId, MirrorServer, server::RELIABLE};
 
 use super::Session;
-use super::plugin_decisions::{Subject, action};
+use super::plugins::decisions::{Subject, action};
 use crate::damage::{DamageHandler, Outcome, translation};
 use crate::fpc::write_player_id;
 use crate::players::Players;

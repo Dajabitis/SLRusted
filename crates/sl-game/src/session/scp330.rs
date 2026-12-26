@@ -147,13 +147,13 @@ impl Session {
             .inventories
             .as_ref()
             .is_some_and(|inventory| inventory.candy_room(conn) > 0);
-        let subject = super::plugin_decisions::Subject {
+        let subject = super::plugins::decisions::Subject {
             net_id,
             serial: u16::from(uses.map_or(0, |(count, _)| count)),
             detail: candy as i32,
             ..Default::default()
         };
-        let kind = super::plugin_decisions::listen::CANDY;
+        let kind = super::plugins::decisions::listen::CANDY;
         if !can_take || !self.plugin_allows(kind, Some(conn), subject, role.position, players) {
             return;
         }

@@ -15,7 +15,7 @@ use super::{Entry, affected};
 use crate::admin::command::{CommandDef, Outcome, Registry};
 use crate::admin::{Ctx, Sender, broadcast, roles, targets};
 use crate::session::admin::mute_flag;
-use crate::session::plugin_decisions::{Subject, action};
+use crate::session::plugins::decisions::{Subject, action};
 
 pub fn commands() -> Vec<Entry> {
     vec![

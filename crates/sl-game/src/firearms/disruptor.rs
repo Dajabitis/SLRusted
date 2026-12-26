@@ -575,7 +575,7 @@ impl State {
             return;
         }
         if !ctx.allows(
-            crate::session::plugin_decisions::listen::SHOOT,
+            crate::session::plugins::decisions::listen::SHOOT,
             serial,
             item_type,
             0,

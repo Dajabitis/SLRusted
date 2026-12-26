@@ -24,7 +24,7 @@ use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 use crate::fpc::write_player_id;
 use crate::hume_shield::HumeProvider;
 use crate::motor::MobilityModifiers;
-use crate::session::plugin_decisions::action;
+use crate::session::plugins::decisions::action;
 use crate::waypoints::RelativePosition;
 
 pub use attachments::param;

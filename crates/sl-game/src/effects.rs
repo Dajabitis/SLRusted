@@ -10,7 +10,7 @@ use sl_net::{ConnectionId, MirrorServer, world::World};
 use crate::inventory::item;
 use crate::motor::MobilityModifiers;
 use crate::players::Players;
-use crate::session::plugin_decisions::{Judge, Question};
+use crate::session::plugins::decisions::{Judge, Question};
 
 #[allow(dead_code)]
 const PLAYER_EFFECTS_CONTROLLER: &str = "PlayerEffectsController";

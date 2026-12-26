@@ -3,7 +3,7 @@
 use sl_net::{MirrorServer, server::RELIABLE, world::World};
 use sl_proto::ObjectTemplate;
 
-use super::plugin_decisions::{Subject, action};
+use super::plugins::decisions::{Subject, action};
 use super::{Log, Session};
 use crate::damage::{DamageHandler, KILL, Kind, Outcome};
 use crate::doors::{Doors, Interactor};

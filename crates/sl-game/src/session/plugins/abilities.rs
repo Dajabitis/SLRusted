@@ -5,10 +5,10 @@
 
 use sl_net::ConnectionId;
 
-use super::Session;
-use super::plugin_decisions::{Subject, action, listen};
+use super::decisions::{Subject, action, listen};
 use crate::players::Players;
 use crate::roles::PlayerRole;
+use crate::session::Session;
 use crate::{scp049, scp079, scp096, scp106, scp173, scp939, scp3114};
 
 /// What an SCP is about to do.
@@ -296,7 +296,7 @@ impl Session {
     }
 
     /// `PlayerEvents.Spawning`. `before` is where the player was.
-    pub(super) fn ask_about_spawn(
+    pub(in crate::session) fn ask_about_spawn(
         &self,
         conn: ConnectionId,
         state: &mut PlayerRole,

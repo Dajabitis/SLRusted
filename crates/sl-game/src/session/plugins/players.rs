@@ -9,17 +9,17 @@ use sl_net::server::RELIABLE;
 use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 
-use super::Session;
 use crate::damage::{DamageHandler, Outcome, explosion_type};
 use crate::displaykit::{
     Element, Length, ObserverStatus, StyleColor, StyleEnum, StyleLength, StyleScale, StyleTranslate,
 };
 use crate::players::Players;
 use crate::roles::{PlayerRole, role};
+use crate::session::Session;
 
 /// What plugins changed about how the others see a player. Ends with the role or the connection.
 #[derive(Default)]
-pub(super) struct PluginPlayers {
+pub(in crate::session) struct PluginPlayers {
     fake_roles: HashMap<ConnectionId, i8>,
     /// Roles that only one player is told, by `(player, viewer)`. They go before `fake_roles`.
     seen_roles: HashMap<(ConnectionId, ConnectionId), SeenRole>,
@@ -272,7 +272,7 @@ impl Session {
     }
 
     /// The role and zombie data that `viewer`, who is not the player, is sent.
-    pub(super) fn role_for(
+    pub(in crate::session) fn role_for(
         &self,
         conn: ConnectionId,
         viewer: ConnectionId,
@@ -330,7 +330,10 @@ impl Session {
     }
 
     /// Every `(receiver, target)` pair of a ghost.
-    pub(super) fn add_ghost_pairs(&self, hidden: &mut HashSet<(ConnectionId, ConnectionId)>) {
+    pub(in crate::session) fn add_ghost_pairs(
+        &self,
+        hidden: &mut HashSet<(ConnectionId, ConnectionId)>,
+    ) {
         for &ghost in &self.plugin_players.ghosts {
             hidden.extend(self.order.iter().map(|&receiver| (receiver, ghost)));
         }
@@ -437,7 +440,7 @@ impl Session {
     }
 
     /// Sends the changed texts. A client that is still building its canvas gets them afterwards.
-    pub(super) fn update_plugin_texts(&mut self, server: &mut MirrorServer, now: f64) {
+    pub(in crate::session) fn update_plugin_texts(&mut self, server: &mut MirrorServer, now: f64) {
         let ready: Vec<i32> = self
             .plugin_players
             .texts
@@ -456,7 +459,7 @@ impl Session {
         }
     }
 
-    pub(super) fn end_plugin_appearance(
+    pub(in crate::session) fn end_plugin_appearance(
         &mut self,
         conn: ConnectionId,
         players: &Players,
@@ -472,7 +475,7 @@ impl Session {
         }
     }
 
-    pub(super) fn forget_plugin_appearance(&mut self, conn: ConnectionId) {
+    pub(in crate::session) fn forget_plugin_appearance(&mut self, conn: ConnectionId) {
         self.plugin_players.fake_roles.remove(&conn);
         self.plugin_players
             .seen_roles

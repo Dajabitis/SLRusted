@@ -17,7 +17,7 @@ namespace SLForge.LabApi;
 /// <summary>LabAPI's events that say what has happened and need nothing but SLForge's event for it.</summary>
 /// <param name="events">SLForge's events.</param>
 /// <param name="post">Runs something right after the event, when the game can be used.</param>
-internal sealed class MoreEvents(IPluginEvents events, Action<Action> post)
+internal sealed class HappenedEvents(IPluginEvents events, Action<Action> post)
 {
     public void Subscribe()
     {

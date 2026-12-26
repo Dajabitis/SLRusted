@@ -64,13 +64,13 @@ pub struct OwnerContext {
     /// item is blocked (a disguised SCP-3114, a stalking SCP-106, or `BlockedInteraction.All`
     /// from the grapple/rappelling effects). `TapeItem.ServerProcessCmd` reads this flag.
     pub item_primary_action_blocked: bool,
-    pub asker: crate::session::plugin_decisions::Asker,
+    pub asker: crate::session::plugins::decisions::Asker,
 }
 
 impl OwnerContext {
     /// Whether plugins let the owner shoot or reload.
     pub(crate) fn allows(&self, kind: i32, serial: u16, item: i32, detail: i32) -> bool {
-        let subject = crate::session::plugin_decisions::Subject {
+        let subject = crate::session::plugins::decisions::Subject {
             serial,
             item,
             detail,
@@ -81,7 +81,7 @@ impl OwnerContext {
 
     /// The new state as plugins leave it, or `None` when they refuse.
     pub(crate) fn acts(&self, action: u8, serial: u16, item: i32, detail: i32) -> Option<i32> {
-        let subject = crate::session::plugin_decisions::Subject {
+        let subject = crate::session::plugins::decisions::Subject {
             serial,
             item,
             detail,

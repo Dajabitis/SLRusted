@@ -291,7 +291,7 @@ impl Session {
 
     /// `PlayerEvents.EnteringPocketDimension`.
     fn may_enter_pocket(&self, victim: ConnectionId, at: [f32; 3], players: &Players) -> bool {
-        let kind = super::plugin_decisions::listen::POCKET;
+        let kind = super::plugins::decisions::listen::POCKET;
         self.plugin_allows(kind, Some(victim), Default::default(), at, players)
     }
 

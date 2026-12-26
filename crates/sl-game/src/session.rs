@@ -299,11 +299,7 @@ mod movement;
 mod objectives;
 mod outlines;
 mod pit_death;
-pub(crate) mod plugin_abilities;
-pub mod plugin_decisions;
-pub mod plugin_items;
-pub mod plugin_players;
-pub mod plugin_screens;
+pub mod plugins;
 mod pocket_dimension;
 mod scp021_j;
 mod scp049;
@@ -873,9 +869,9 @@ pub struct Session {
     /// `QueryProcessor.GameplayData`, mirrored so the role sync can obfuscate `Overwatch`
     /// without the admin state.
     gameplay_data: std::collections::HashSet<ConnectionId>,
-    plugin_players: plugin_players::PluginPlayers,
-    plugin_screens: plugin_screens::PluginScreens,
-    plugin_decisions: plugin_decisions::PluginDecisions,
+    plugin_players: plugins::players::PluginPlayers,
+    plugin_screens: plugins::screens::PluginScreens,
+    plugin_decisions: plugins::decisions::PluginDecisions,
     pub(crate) ragdolls: Ragdolls,
     /// `BasicRagdoll` objects still spawned, with their `Info.CreationTime`.
     pub(crate) ragdolls_alive: Vec<(u32, f64)>,
@@ -2468,10 +2464,10 @@ impl Session {
         }
         let asker = self.plugin_asker();
         let player = self.players_net_id(conn).unwrap_or(0);
-        let subject = plugin_decisions::Subject {
+        let subject = plugins::decisions::Subject {
             net_id,
             detail: collider_id.map_or(-1, i32::from),
-            action: plugin_decisions::action::ELEVATOR,
+            action: plugins::decisions::action::ELEVATOR,
             ..Default::default()
         };
         let accepted = self.elevators.interact(
@@ -3775,19 +3771,19 @@ impl Session {
             return true;
         }
         let asker = self.plugin_asker();
-        let try_throw = if asker.asks(plugin_decisions::listen::DROP_ITEM) {
+        let try_throw = if asker.asks(plugins::decisions::listen::DROP_ITEM) {
             let item = self
                 .inventories
                 .as_ref()
                 .and_then(|inv| inv.item_by_serial(conn, serial));
-            let subject = plugin_decisions::Subject {
+            let subject = plugins::decisions::Subject {
                 serial,
                 item: item.unwrap_or(crate::inventory::item::NONE),
                 detail: i32::from(try_throw),
                 ..Default::default()
             };
             let net_id = players.get(conn).map_or(0, |player| player.net_id);
-            let kind = plugin_decisions::listen::DROP_ITEM;
+            let kind = plugins::decisions::listen::DROP_ITEM;
             let Some(subject) = asker.ask(kind, net_id, subject, role.position, "") else {
                 return true;
             };
@@ -5893,10 +5889,10 @@ impl Session {
             .cassie
             .update(now, detonated, &mut rand::thread_rng())
             .filter(|payload| {
-                let subject = plugin_decisions::Subject {
+                let subject = plugins::decisions::Subject {
                     // `Faction` of the wave it announces.
                     item: self.cassie.current_wave().map_or(-1, i32::from),
-                    action: plugin_decisions::action::ANNOUNCEMENT,
+                    action: plugins::decisions::action::ANNOUNCEMENT,
                     ..Default::default()
                 };
                 let text = payload.content.clone();
@@ -6725,7 +6721,7 @@ impl Session {
                 });
             // `PlayerEvents.Escaping` comes for everyone who walks into the zone.
             let answer = if conn >= 0
-                && self.plugin_listens(plugin_decisions::listen::ESCAPE)
+                && self.plugin_listens(plugins::decisions::listen::ESCAPE)
                 && crate::escape::in_zone(position)
                 && is_alive
                 && let Some(handle) = players.get(conn)
@@ -7053,12 +7049,12 @@ impl Session {
         ranked.truncate(self.waves.capacity(wave, self.order.len()));
         ranked.shuffle(&mut rng);
         let count = ranked.len();
-        let subject = plugin_decisions::Subject {
+        let subject = plugins::decisions::Subject {
             item: wave as i32,
             detail: count as i32,
             ..Default::default()
         };
-        let kind = plugin_decisions::listen::WAVE;
+        let kind = plugins::decisions::listen::WAVE;
         if count > 0 && !self.plugin_allows(kind, None, subject, [0.0; 3], players) {
             // `WaveManager.Spawn`: the wave has had its turn, although nobody came.
             if wave == Wave::Ntf {
@@ -7277,11 +7273,11 @@ impl Session {
                     self.config.auto_round_restart_time,
                     now,
                     |winner| {
-                        let subject = plugin_decisions::Subject {
+                        let subject = plugins::decisions::Subject {
                             item: winner as i32,
                             ..Default::default()
                         };
-                        let kind = plugin_decisions::listen::ROUND_END;
+                        let kind = plugins::decisions::listen::ROUND_END;
                         let answer = asker.ask(kind, 0, subject, [0.0; 3], "")?;
                         Some(round_end::Winner::from_team(answer.item).unwrap_or(winner))
                     },
@@ -8295,15 +8291,15 @@ impl Session {
             let mut r = r;
             let mut spawn_flags = spawn_flags;
             let asker = self.plugin_asker();
-            if asker.asks(plugin_decisions::listen::CHANGE_ROLE) {
-                let subject = plugin_decisions::Subject {
+            if asker.asks(plugins::decisions::listen::CHANGE_ROLE) {
+                let subject = plugins::decisions::Subject {
                     item: i32::from(r),
                     old_item: i32::from(previous_role),
                     detail: i32::from(spawn_flags),
                     ..Default::default()
                 };
                 let answer = asker.ask(
-                    plugin_decisions::listen::CHANGE_ROLE,
+                    plugins::decisions::listen::CHANGE_ROLE,
                     players.get(conn).map_or(0, |player| player.net_id),
                     subject,
                     previous.position,
@@ -10783,9 +10779,9 @@ impl Session {
         if let Some(fall_damage) = metal_fall {
             self.metal_fall_area(victim, fall_damage, players, world, server, now);
         }
-        if accepted && self.plugin_listens(plugin_decisions::listen::HITS) {
+        if accepted && self.plugin_listens(plugins::decisions::listen::HITS) {
             let after = self.health.get(&victim).filter(|_| !killed);
-            let hit = plugin_decisions::Hit {
+            let hit = plugins::decisions::Hit {
                 victim_net_id: victim_identity.map_or(0, |identity| identity.0),
                 attacker_net_id: attacker_identity.map_or(0, |identity| identity.0),
                 killed,
@@ -10796,7 +10792,7 @@ impl Session {
                     .max(0.0),
                 room: hit_room.map_or(-1, |room| room as i32),
                 position: hit_position,
-                ..plugin_decisions::hit_of(&handler)
+                ..plugins::decisions::hit_of(&handler)
             };
             self.record_hit(hit);
         }

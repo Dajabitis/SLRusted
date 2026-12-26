@@ -52,7 +52,7 @@ it reaches one of these.
   reviving, SCP-914 starting and its knob. `LabApi/Events/LabEvent.cs` has the whole list.
 - Also: dropping and picking up ammo, armor and candies, searching, the radio, flashlights, attachments,
   dry firing, using generators and elevators, noclip, spawning, loadouts, reports, kicks, bans and mutes.
-- Abilities of SCP-049, 079, 096, 106, 173, 939 and 3114, before and after. `ActionArguments.cs` has them all.
+- Abilities of SCP-049, 079, 096, 106, 173, 939 and 3114, before and after. `LabApi/Events/Arguments` has them all.
 - CASSIE announcements that start to play, and light containment being sealed.
 - `CustomEventsHandler` and `CustomHandlersManager`. The console names overridden events that are missing.
 - MEC coroutines. DisplayKit screens with boxes, texts and all styles. What is added to a screen after

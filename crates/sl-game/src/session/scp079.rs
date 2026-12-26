@@ -7,8 +7,8 @@ use sl_net::server::RELIABLE;
 use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 
-use super::plugin_abilities::Ability;
-use super::plugin_decisions::action;
+use super::plugins::abilities::Ability;
+use super::plugins::decisions::action;
 use super::{Log, Session};
 use crate::damage::{DamageHandler, Kind, translation};
 use crate::doors::{Doors, Interaction, lock};

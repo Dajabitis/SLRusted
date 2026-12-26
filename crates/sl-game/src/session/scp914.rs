@@ -8,7 +8,7 @@ use sl_plugin_api::{Scp914ItemOutcome, Scp914ItemOutput, Scp914ItemSetting, Scp9
 use sl_proto::ObjectTemplate;
 
 use super::admin::PendingWorldEvent;
-use super::plugin_decisions::Subject;
+use super::plugins::decisions::Subject;
 use super::{Log, PickupSpawnState, Session};
 use crate::doors::{Doors, MAX_DISTANCE};
 use crate::firearms::AddReason;

@@ -5,11 +5,11 @@ use sl_net::ConnectionId;
 use sl_net::MirrorServer;
 use sl_net::world::World;
 
-use super::{PickupSpawnState, Session};
 use crate::firearms::{Change, Details};
 use crate::inventory::item;
 use crate::players::Players;
 use crate::scp330::{Candy, MAX_CANDIES};
+use crate::session::{PickupSpawnState, Session};
 
 /// What plugins change about a pickup. Positions and speeds are in the world.
 #[derive(Clone, Copy, Debug, PartialEq)]

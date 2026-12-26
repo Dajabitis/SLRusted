@@ -1,0 +1,7 @@
+//! What the game session offers to plugins.
+
+pub(crate) mod abilities;
+pub mod decisions;
+pub mod items;
+pub mod players;
+pub mod screens;

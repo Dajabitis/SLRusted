@@ -10,7 +10,7 @@ use sl_game::fpc::{FPC_POSITION, read_player_id};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::{ROLE_SYNC_INFO, role};
-use sl_game::session::plugin_players::SeenRole;
+use sl_game::session::plugins::players::SeenRole;
 use sl_game::session::spectating::SPECTATABLE_VISIBILITY_MESSAGE;
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};

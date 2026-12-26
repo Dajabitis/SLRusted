@@ -9,7 +9,7 @@ use sl_auth::report::{CheaterReport, to_latin};
 use sl_net::ConnectionId;
 
 use super::{Ctx, LogColor};
-use crate::session::plugin_decisions::{Subject, action};
+use crate::session::plugins::decisions::{Subject, action};
 
 pub const CMD_REPORT: &str = "System.Void CheaterReport::CmdReport(System.UInt32,System.String,System.Byte[],System.Boolean)";
 

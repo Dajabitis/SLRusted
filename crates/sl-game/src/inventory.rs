@@ -28,7 +28,7 @@ use crate::players::Players;
 use crate::roles::role;
 use crate::scp330::{Candy, MAX_CANDIES};
 use crate::scp1509::{Scp1509Template, Scp1509s};
-use crate::session::plugin_decisions::{Asker, Subject, action, listen};
+use crate::session::plugins::decisions::{Asker, Subject, action, listen};
 
 const INVENTORY: &str = "InventorySystem.Inventory";
 pub const CMD_SELECT_ITEM: &str =

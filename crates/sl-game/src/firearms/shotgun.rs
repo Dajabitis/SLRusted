@@ -721,7 +721,7 @@ impl State {
                 };
             let allowed = allowed
                 && ctx.allows(
-                    crate::session::plugin_decisions::listen::RELOAD,
+                    crate::session::plugins::decisions::listen::RELOAD,
                     serial,
                     item_type,
                     i32::from(!reload),
@@ -1020,7 +1020,7 @@ impl State {
                     continue;
                 }
                 if !ctx.allows(
-                    crate::session::plugin_decisions::listen::SHOOT,
+                    crate::session::plugins::decisions::listen::SHOOT,
                     serial,
                     item_type,
                     0,

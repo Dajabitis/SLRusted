@@ -871,7 +871,7 @@ impl State {
                 return Ok(true);
             }
             if !ctx.allows(
-                crate::session::plugin_decisions::listen::RELOAD,
+                crate::session::plugins::decisions::listen::RELOAD,
                 serial,
                 item_type,
                 i32::from(!reload),
@@ -1177,7 +1177,7 @@ impl State {
         }
         if self.chambered > 0 || (tmpl.open_bolt && self.magazine_ammo() > 0) {
             if !ctx.allows(
-                crate::session::plugin_decisions::listen::SHOOT,
+                crate::session::plugins::decisions::listen::SHOOT,
                 serial,
                 item_type,
                 0,
@@ -1272,7 +1272,7 @@ impl State {
         } else {
             if ctx
                 .acts(
-                    crate::session::plugin_decisions::action::DRY_FIRE,
+                    crate::session::plugins::decisions::action::DRY_FIRE,
                     serial,
                     item_type,
                     0,

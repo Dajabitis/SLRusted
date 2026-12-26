@@ -7,7 +7,7 @@ use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 use sl_proto::ObjectTemplate;
 
-use super::plugin_decisions::{Subject, action};
+use super::plugins::decisions::{Subject, action};
 use super::{Log, Session};
 use crate::decontamination::{AutoBroadcast, Decontamination, Event, KILL_CHECK_INTERVAL, Status};
 use crate::doors::{Doors, OpenerEvent, lock};

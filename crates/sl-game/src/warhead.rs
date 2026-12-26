@@ -10,7 +10,7 @@ use sl_proto::{ObjectTemplate, Schema};
 
 use crate::decontamination::subtitle;
 use crate::objects::set_sync_var;
-use crate::session::plugin_decisions::{Asker, Subject, listen};
+use crate::session::plugins::decisions::{Asker, Subject, listen};
 
 pub const COMPONENT: &str = "AlphaWarheadController";
 pub const INTERNAL_PANEL: &str = "AlphaWarheadNukesitePanel";

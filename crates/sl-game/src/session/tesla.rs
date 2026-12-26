@@ -96,13 +96,13 @@ impl Session {
         let events = self
             .teslas
             .update_with(&active, fixed_delta, |gate, position, conn| {
-                let subject = super::plugin_decisions::Subject {
+                let subject = super::plugins::decisions::Subject {
                     net_id: gate,
                     ..Default::default()
                 };
                 let player = players.get(conn).map_or(0, |player| player.net_id);
                 asker.allows(
-                    super::plugin_decisions::listen::TESLA,
+                    super::plugins::decisions::listen::TESLA,
                     player,
                     subject,
                     position,

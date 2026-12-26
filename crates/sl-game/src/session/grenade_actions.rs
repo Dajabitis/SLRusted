@@ -2,7 +2,7 @@ use mirror_proto::{NetworkWriter, message_id, pack};
 use sl_net::{ConnectionId, MirrorServer, server::RELIABLE, world::World};
 use sl_proto::Templates;
 
-use super::plugin_decisions::{Subject, listen};
+use super::plugins::decisions::{Subject, listen};
 use super::{GameplayPreparation, Session};
 use crate::damage::{
     Attacker, DamageHandler, Kind, Outcome, armored, explosion_type, write_hitmarker,

@@ -1,4 +1,4 @@
-use super::plugin_decisions::{Subject, listen};
+use super::plugins::decisions::{Subject, listen};
 use super::*;
 use crate::disarming::{Disarming, RELEASE_DISTANCE_SQUARED, REQUEST_DISTANCE_SQUARED};
 

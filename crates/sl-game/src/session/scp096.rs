@@ -5,7 +5,7 @@ use mirror_proto::ReadError;
 use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 
-use super::plugin_decisions::{Subject, listen};
+use super::plugins::decisions::{Subject, listen};
 use super::{Log, Session};
 use crate::damage::{DamageHandler, Outcome};
 use crate::effects::Effect;

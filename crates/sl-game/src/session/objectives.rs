@@ -1,5 +1,5 @@
 use super::Session;
-use super::plugin_decisions::{Subject, action};
+use super::plugins::decisions::{Subject, action};
 use crate::doors::Interactor;
 use crate::generators::Interaction as GeneratorInteraction;
 use crate::objectives::{Completion, HubFootprint};

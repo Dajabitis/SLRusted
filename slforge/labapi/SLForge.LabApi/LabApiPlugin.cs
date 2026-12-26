@@ -148,7 +148,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             _respawned.Clear();
             ServerEvents.WaveRespawned.Invoke(new WaveRespawnedEventArgs(RespawnWave.Of((int)wave.Wave), players));
         }));
-        new MoreEvents(Events, action => TryPostToOwner(action)).Subscribe();
+        new HappenedEvents(Events, action => TryPostToOwner(action)).Subscribe();
         Events.Player.Escaped(escaped => TryPostToOwner(() =>
             Escaped(escaped.NetId, (RoleTypeId)escaped.NewRole, (Escape.EscapeScenarioType)escaped.Scenario)));
         Events.Player.JoinedSnapshot(joined => TryPostToOwner(() =>

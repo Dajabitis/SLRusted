@@ -7,18 +7,18 @@ use mirror_proto::{NetworkWriter, message_id, pack};
 use sl_net::server::RELIABLE;
 use sl_net::{ConnectionId, MirrorServer};
 
-use super::Session;
 use crate::displaykit::{
     Element, Length, ObserverStatus, StyleColor, StyleEnum, StyleFloat, StyleLength, StyleRotate,
     StyleScale, StyleTextShadow, StyleTranslate,
 };
+use crate::session::Session;
 
 /// Screens of one player, and elements of one screen. Far more than a player can read.
 const MAX_SCREENS: usize = 64;
 const MAX_ELEMENTS: usize = 1024;
 
 #[derive(Default)]
-pub(super) struct PluginScreens(HashMap<i32, Screen>);
+pub(in crate::session) struct PluginScreens(HashMap<i32, Screen>);
 
 struct Screen {
     conn: ConnectionId,
@@ -272,7 +272,11 @@ impl Session {
     }
 
     /// Sends what changed. A client that is still building its canvas gets it afterwards.
-    pub(super) fn update_plugin_screens(&mut self, server: &mut MirrorServer, now: f64) {
+    pub(in crate::session) fn update_plugin_screens(
+        &mut self,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
         let mut ready = Vec::new();
         for (&canvas, screen) in &mut self.plugin_screens.0 {
             let status = self.display_canvases.observer_status(canvas, screen.conn);
@@ -286,7 +290,7 @@ impl Session {
         }
     }
 
-    pub(super) fn forget_plugin_screens(&mut self, conn: ConnectionId) {
+    pub(in crate::session) fn forget_plugin_screens(&mut self, conn: ConnectionId) {
         let canvases = &mut self.display_canvases;
         self.plugin_screens.0.retain(|&canvas, screen| {
             let stays = screen.conn != conn;

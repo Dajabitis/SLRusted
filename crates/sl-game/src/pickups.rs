@@ -6,7 +6,7 @@ use sl_net::world::NetObject;
 use sl_proto::{ObjectTemplate, Schema};
 
 use crate::objects::{ObjectError, instantiate, set_sync_var};
-use crate::session::plugin_decisions::{Subject, action, listen};
+use crate::session::plugins::decisions::{Subject, action, listen};
 
 use crate::inventory::{Inventories, item};
 use crate::players::Players;

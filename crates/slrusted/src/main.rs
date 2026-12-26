@@ -41,7 +41,7 @@ use sl_game::objects::{SceneConfig, spawn_scene_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::scp173::Scp173Params;
-use sl_game::session::plugin_decisions::{Action, player_flag};
+use sl_game::session::plugins::decisions::{Action, player_flag};
 use sl_game::session::{NickCommand, Session};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
