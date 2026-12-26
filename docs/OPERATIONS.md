@@ -191,6 +191,8 @@ AppData follows shared/per-port vanilla-style stores and configuration. See `sl-
 
 `softrestart` and `restartnextround` start the server again with the same arguments: on Unix in the same process (same PID), on Windows as a child the first process waits for. A binary rebuilt in the meantime is the one that starts. Under LocalAdmin (`-console<port>`) the server exits and LocalAdmin restarts it.
 
+With `central_server.listing = true` the server asks the Central Server for its own IP address; set `central_server.address` to name another one. Console commands that start with `!`, such as `!verify static`, go to the Central Server and need the listing. A report webhook URL is a secret: anyone who has it can post to that Discord channel.
+
 Treat the optional Central listing verification file `verkey.txt` as a credential. Keep AppData and its ancestors under trusted filesystem ownership and use a local filesystem with atomic replacement. New cache files are staged exclusively with owner-only permissions on Unix before replacement. Windows inherits the configured directory ACL; the server does not set or audit Windows ACLs. Existing cache files are still read for compatibility; verify restrictions on earlier files separately instead of assuming they were hardened. Do not copy this credential into releases, fixtures or logs.
 
 ## 4. Tests and fixture policy

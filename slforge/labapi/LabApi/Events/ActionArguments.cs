@@ -395,13 +395,53 @@ namespace LabApi.Events.Arguments.PlayerEvents
     }
 
     /// <summary>Of the Remote Admin and the console.</summary>
+    /// <summary>A report to the staff of this server.</summary>
+    public class PlayerReportingPlayerEventArgs : EventArgs, IPlayerEvent, ICancellableEvent
+    {
+        internal PlayerReportingPlayerEventArgs(Player player, Player target, string reason) =>
+            (Player, Target, Reason) = (player, target, reason);
+        public Player Player { get; }
+        public Player Target { get; }
+        public string Reason { get; set; }
+        public bool IsAllowed { get; set; } = true;
+    }
+
+    public class PlayerReportedPlayerEventArgs : EventArgs, IPlayerEvent
+    {
+        internal PlayerReportedPlayerEventArgs(Player player, Player target, string reason) =>
+            (Player, Target, Reason) = (player, target, reason);
+        public Player Player { get; }
+        public Player Target { get; }
+        public string Reason { get; }
+    }
+
+    /// <summary>A report to Northwood.</summary>
+    public class PlayerReportingCheaterEventArgs : EventArgs, IPlayerEvent, ICancellableEvent
+    {
+        internal PlayerReportingCheaterEventArgs(Player player, Player target, string reason) =>
+            (Player, Target, Reason) = (player, target, reason);
+        public Player Player { get; }
+        public Player Target { get; }
+        public string Reason { get; set; }
+        public bool IsAllowed { get; set; } = true;
+    }
+
+    public class PlayerReportedCheaterEventArgs : EventArgs, IPlayerEvent
+    {
+        internal PlayerReportedCheaterEventArgs(Player player, Player target, string reason) =>
+            (Player, Target, Reason) = (player, target, reason);
+        public Player Player { get; }
+        public Player Target { get; }
+        public string Reason { get; }
+    }
+
     public class PlayerKickingEventArgs : EventArgs, IPlayerEvent, ICancellableEvent
     {
         internal PlayerKickingEventArgs(Player player, Player? issuer, string reason) =>
             (Player, Issuer, Reason) = (player, issuer, reason);
         public Player Player { get; }
         public Player? Issuer { get; }
-        public string Reason { get; }
+        public string Reason { get; set; }
         public bool IsAllowed { get; set; } = true;
     }
 
@@ -422,7 +462,7 @@ namespace LabApi.Events.Arguments.PlayerEvents
         public Player? Player { get; }
         public string PlayerId { get; }
         public Player? Issuer { get; }
-        public string Reason { get; }
+        public string Reason { get; set; }
         public long Duration { get; set; }
         public bool IsAllowed { get; set; } = true;
     }

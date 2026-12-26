@@ -62,6 +62,7 @@ use sl_proto::{Schema, Templates};
 mod central_listing;
 mod log_style;
 mod monitor_telemetry;
+mod reports;
 mod slforge;
 mod startup_profile_arg;
 mod tick_runtime;
@@ -3050,7 +3051,10 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
     for id in auth.message_ids() {
         driver.mirror.register(id);
     }
-    let mut listing = central_listing::Registration::start(&config)?;
+    let server_address = central_listing::find_address(&config)?;
+    let mut listing = central_listing::Registration::start(&config, &server_address)?;
+    let report_sender = reports::Sender::start()?;
+    let mut player_reports = admin::reports::Reports::default();
     let mut listing_failed = false;
     // One-shot log when the key-refresh channel disconnects (thread died or failed to
     // start): distinct from a merely empty channel, and logged once, not per frame.
@@ -3097,6 +3101,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
     let tag_preferences_hash = function_hash(admin::roles::CMD_SET_LOCAL_TAG_PREFERENCES);
     let password_hash = function_hash(sl_game::auth::CMD_HANDLE_PASSWORD_AUTHENTICATION);
     let set_nick_hash = function_hash(sl_game::nickname::CMD_SET_NICK);
+    let report_hash = function_hash(admin::reports::CMD_REPORT);
     let mut preauthenticated: HashMap<SocketAddr, (Preauthenticated, Instant)> = HashMap::new();
     let mut addresses: HashMap<ConnectionId, SocketAddr> = HashMap::new();
     let mut visits: HashMap<ConnectionId, log_style::Visit> = HashMap::new();
@@ -3181,6 +3186,23 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                         break;
                     }
                 }
+            }
+        }
+        while let Some(outcome) = report_sender.poll() {
+            for error in &outcome.errors {
+                log_color(error, ConsoleColor::Red);
+            }
+            // The player may be gone, or a new round may have begun.
+            if players.get(outcome.reporter).is_none() {
+                continue;
+            }
+            if outcome.is_delivered {
+                player_reports.delivered(outcome.reporter, outcome.reported_net_id);
+            }
+            let now = driver.now();
+            for (text, color) in &outcome.messages {
+                let text = format!("[REPORTING] {text}");
+                auth.console(&mut driver.mirror, outcome.reporter, &text, color, now);
             }
         }
         if let Some(listing) = listing.as_mut() {
@@ -3383,24 +3405,15 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     }
                     continue;
                 }
-                if let Some((command, mode)) = trimmed.split_once(' ')
-                    && command.eq_ignore_ascii_case("!verify")
-                    && let Some(listing) = &listing
-                {
-                    use sl_auth::authenticator::VerificationMode;
-                    let mode = match mode.trim().to_ascii_lowercase().as_str() {
-                        "static" => Some(VerificationMode::Static),
-                        "dynamic" => Some(VerificationMode::Dynamic),
-                        _ => None,
-                    };
-                    match mode {
-                        Some(mode) => {
-                            if let Err(error) = listing.request_verification(mode) {
-                                log(error);
-                            }
+                if let Some(command) = trimmed.strip_prefix('!').filter(|rest| !rest.is_empty()) {
+                    let (name, args) = command.split_once(' ').unwrap_or((command, ""));
+                    let sent = match &listing {
+                        Some(listing) => {
+                            listing.request_command(&name.to_ascii_lowercase(), args.trim())
                         }
-                        None => log("Usage: !verify static or !verify dynamic"),
-                    }
+                        None => Err("Commands with ! need central_server.listing = true."),
+                    };
+                    log(sent.map_or_else(|error| error, |()| "Sending command to central servers..."));
                     continue;
                 }
                 let now = driver.now();
@@ -4495,6 +4508,40 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                         }
                     }
                 }
+                ServerEvent::Command { conn, call } if call.function_hash == report_hash => {
+                    if players.get(conn).is_some_and(|h| h.net_id == call.net_id) {
+                        let registered = listing
+                            .as_ref()
+                            .filter(|_| auth.settings.verified)
+                            .and_then(central_listing::Registration::registered);
+                        let mut ctx = admin_ctx!(now);
+                        match player_reports.on_command(
+                            &mut ctx,
+                            conn,
+                            &call.payload,
+                            registered.is_some(),
+                        ) {
+                            Ok(Some(report)) => {
+                                let address = server_address
+                                    .get()
+                                    .map_or_else(|| "unknown".to_owned(), ToString::to_string);
+                                let port =
+                                    config.central_server.port.unwrap_or(config.network.port);
+                                let endpoint = format!("{address}:{port}");
+                                if !report_sender.send(
+                                    report,
+                                    &config.reports,
+                                    endpoint,
+                                    registered,
+                                ) {
+                                    log("a player report was not sent: too many are waiting");
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(_) => driver.mirror.disconnect(conn),
+                        }
+                    }
+                }
                 ServerEvent::Command { conn, call } if call.function_hash == password_hash => {
                     let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
                     if own
@@ -4570,6 +4617,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     session.on_disconnected(conn, net_id);
                     players.on_disconnected(&mut world, &mut driver.mirror, conn, now);
                     auth.on_disconnected(conn);
+                    player_reports.on_disconnected(conn);
                     roles.on_disconnected(conn);
                     join_order.retain(|c| *c != conn);
                     requests.log_feed_players.remove(&conn);
@@ -4687,6 +4735,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                 }
                 world.clear_scene();
                 auth.clear_scene();
+                player_reports.clear();
                 roles.clear();
                 join_order.clear();
                 seen.clear();

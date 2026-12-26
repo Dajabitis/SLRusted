@@ -490,6 +490,7 @@ pub struct CentralServer {
     pub refresh_keys: bool,
     /// Publish this server through the official Central Server.
     pub listing: bool,
+    /// Without it, the server asks the Central Server for its address, like `server_ip: auto`.
     pub address: Option<std::net::IpAddr>,
     pub port: Option<u16>,
     pub pastebin: String,
@@ -509,6 +510,45 @@ impl Default for CentralServer {
     }
 }
 
+/// Reports of players about others, sent to a Discord webhook (`report_*`).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Reports {
+    /// `report_send_using_discord_webhook`.
+    pub use_webhook: bool,
+    pub webhook_url: String,
+    pub username: String,
+    pub avatar_url: String,
+    pub color: i32,
+    pub server_name: String,
+    pub header: String,
+    pub content: String,
+}
+
+impl Default for Reports {
+    fn default() -> Self {
+        Self {
+            use_webhook: false,
+            webhook_url: String::new(),
+            username: "Cheater Report".to_owned(),
+            avatar_url: String::new(),
+            color: 14_423_100,
+            server_name: "My SCP:SL Server".to_owned(),
+            header: "Player Report".to_owned(),
+            content: "Player has just been reported.".to_owned(),
+        }
+    }
+}
+
+impl Reports {
+    /// `CheaterReport.SendReportsByWebhooks`.
+    pub fn webhook(&self) -> Option<&str> {
+        let is_set = |text: &str| !text.trim().is_empty();
+        (self.use_webhook && is_set(&self.webhook_url) && is_set(&self.username))
+            .then_some(self.webhook_url.trim())
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -519,6 +559,7 @@ pub struct Config {
     pub gameplay: Gameplay,
     pub authentication: Authentication,
     pub central_server: CentralServer,
+    pub reports: Reports,
     pub respawning: Respawning,
     pub idle: Idle,
     pub warhead: Warhead,

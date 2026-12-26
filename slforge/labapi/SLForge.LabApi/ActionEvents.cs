@@ -40,6 +40,7 @@ internal static class ActionEvents
         PlayerEvents.InteractedGenerator, PlayerEvents.OpeningGenerator, PlayerEvents.ClosingGenerator, PlayerEvents.ActivatingGenerator,
         PlayerEvents.DeactivatingGenerator, PlayerEvents.InteractingWarheadLever, PlayerEvents.TogglingNoclip, PlayerEvents.ToggledNoclip,
         PlayerEvents.Spawning, PlayerEvents.ReceivingLoadout, PlayerEvents.ReceivedLoadout, PlayerEvents.Kicking, PlayerEvents.Kicked,
+        PlayerEvents.ReportingPlayer, PlayerEvents.ReportedPlayer, PlayerEvents.ReportingCheater, PlayerEvents.ReportedCheater,
         PlayerEvents.Banning, PlayerEvents.Banned, PlayerEvents.Muting, PlayerEvents.Muted, PlayerEvents.Unmuting, PlayerEvents.Unmuted,
         ServerEvents.LczDecontaminationStarted, ServerEvents.CassiePlayingAnnouncement, ServerEvents.CassiePlayedAnnouncement,
         Scp049Events.Attacking, Scp049Events.Attacked, Scp049Events.UsingSense, Scp049Events.UsedSense, Scp049Events.UsingDoctorsCall,
@@ -180,6 +181,18 @@ internal static class ActionEvents
                 return spawn.IsAllowed;
             case DecisionActions.Loadout:
                 return JudgeLoadout(question, player);
+            case DecisionActions.ReportPlayer:
+                if (Player.Find(subject.NetId) is not { } reported)
+                    return true;
+                PlayerReportingPlayerEventArgs report = new(player, reported, question.Effect);
+                return Ask(PlayerEvents.ReportingPlayer, report, PlayerEvents.ReportedPlayer,
+                    () => new(player, reported, report.Reason), () => question.Effect = report.Reason);
+            case DecisionActions.ReportCheater:
+                if (Player.Find(subject.NetId) is not { } suspect)
+                    return true;
+                PlayerReportingCheaterEventArgs alarm = new(player, suspect, question.Effect);
+                return Ask(PlayerEvents.ReportingCheater, alarm, PlayerEvents.ReportedCheater,
+                    () => new(player, suspect, alarm.Reason), () => question.Effect = alarm.Reason);
             case DecisionActions.Kick:
             case DecisionActions.Ban:
             case DecisionActions.Mute:
@@ -268,14 +281,16 @@ internal static class ActionEvents
                 if (HarmonyPatches.IsPatched("BanPlayer.KickUser")
                     && !ServerCall.Runs(nameof(BanPlayer.KickUser), () => BanPlayer.KickUser(player.ReferenceHub, sender, reason)))
                     return false;
-                return Ask(PlayerEvents.Kicking, new(player, issuer, reason), PlayerEvents.Kicked, () => new(player, issuer, reason));
+                PlayerKickingEventArgs kick = new(player, issuer, reason);
+                return Ask(PlayerEvents.Kicking, kick, PlayerEvents.Kicked, () => new(player, issuer, kick.Reason),
+                    () => question.Effect = kick.Reason);
             case DecisionActions.Ban:
                 if (HarmonyPatches.IsPatched("BanPlayer.BanUser")
                     && !ServerCall.Runs(nameof(BanPlayer.BanUser), () => BanPlayer.BanUser(player.ReferenceHub, sender, reason, subject.Detail)))
                     return false;
                 PlayerBanningEventArgs ban = new(player, id, issuer, reason, subject.Detail);
-                return Ask(PlayerEvents.Banning, ban, PlayerEvents.Banned, () => new(player, id, issuer, reason, ban.Duration),
-                    () => question.Detail = (int)Math.Clamp(ban.Duration, 0, int.MaxValue));
+                return Ask(PlayerEvents.Banning, ban, PlayerEvents.Banned, () => new(player, id, issuer, ban.Reason, ban.Duration),
+                    () => (question.Effect, question.Detail) = (ban.Reason, (int)Math.Clamp(ban.Duration, 0, int.MaxValue)));
             default:
                 return subject.IsSet
                     ? Ask(PlayerEvents.Muting, new(player, issuer, isIntercom), PlayerEvents.Muted, () => new(player, issuer, isIntercom))

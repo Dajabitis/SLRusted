@@ -1,8 +1,6 @@
 //! Player administration: bans and kicks (`BanCommand`, `OfflineBanCommand`, `UnbanCommand`,
 //! `BanPlayer`), voice mutes (`CommandSystem.Commands.RemoteAdmin.MutingAndIntercom`) and
 //! groups (`SetGroupCommand`, `PermissionsManagementCommand`).
-//!
-//! `ExternalLookupCommand` (Central Server player lookup) is not ported.
 
 use std::net::IpAddr;
 
@@ -137,7 +135,7 @@ fn log(ctx: &mut Ctx, module: Module, text: &str, kind: LogType) {
     ctx.server_log(module, text, kind);
 }
 
-/// What a plugin leaves of a kick, ban or mute: its number, or `None` when it refuses.
+/// What a plugin leaves of a kick, ban or mute: its number and reason, or `None` when it refuses.
 fn ask_plugins(
     ctx: &Ctx,
     sender: &Sender,
@@ -146,7 +144,7 @@ fn ask_plugins(
     is_intercom: bool,
     detail: i64,
     reason: &str,
-) -> Option<i64> {
+) -> Option<(i64, String)> {
     let net_id = |conn| ctx.players.get(conn).map_or(0, |player| player.net_id);
     let asked = i32::try_from(detail).unwrap_or(i32::MAX);
     let subject = Subject {
@@ -164,14 +162,15 @@ fn ask_plugins(
         reason.to_owned(),
     )?;
     let left = answer.subject.detail;
-    Some(if left == asked { detail } else { left.into() })
+    let left = if left == asked { detail } else { left.into() };
+    Some((left, answer.effect.into_owned()))
 }
 
 /// `BanPlayer.KickUser`.
 fn kick_user(ctx: &mut Ctx, sender: &Sender, target: ConnectionId, reason: &str) {
-    if ask_plugins(ctx, sender, target, action::KICK, false, 0, reason).is_none() {
+    let Some((_, reason)) = ask_plugins(ctx, sender, target, action::KICK, false, 0, reason) else {
         return;
-    }
+    };
     ctx.auth.kick(
         ctx.players,
         ctx.world,
@@ -264,11 +263,13 @@ fn ban_user(ctx: &mut Ctx, sender: &Sender, target: ConnectionId, reason: &str, 
         kick_user(ctx, sender, target, reason);
         return;
     }
-    let Some(duration) = ask_plugins(ctx, sender, target, action::BAN, false, duration, reason)
-        .filter(|&duration| duration > 0)
+    let Some((duration, reason)) =
+        ask_plugins(ctx, sender, target, action::BAN, false, duration, reason)
+            .filter(|&(duration, _)| duration > 0)
     else {
         return;
     };
+    let reason = reason.as_str();
     let settings = &ctx.info.bans;
     let name = validate_nick(
         &ctx.player_nickname(target),

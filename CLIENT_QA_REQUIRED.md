@@ -77,6 +77,12 @@
 17. The same for abilities of SCP-049, 079, 096, 106, 173, 939 and 3114: a refused one starts no cooldown
    and leaves no effect on screen.
 
+## Reports of players · pending (26 December 2026)
+
+1. Report a player to the server's staff: the console answers in green, and someone with admin chat reads it.
+2. With a webhook in `config_gameplay.txt`: the message arrives on Discord with names, IDs and the reason.
+3. Report a cheater: the console says that the server is not verified.
+
 ## Player actions of plugins · pending (23 December 2026)
 
 With two players: a fake role shows the other player that model with working movement and goes back on

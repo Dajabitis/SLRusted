@@ -113,6 +113,8 @@ struct PlayerAuth {
     do_not_track: bool,
     /// `GetAuthToken`: the signed token as JSON.
     auth_token: Option<String>,
+    /// `AuthenticationResponse.PublicKey`, as PEM.
+    public_key: Option<String>,
     badge: Option<VerifiedBadge>,
     /// `SyncedUserId`.
     synced_user_id: Option<String>,
@@ -275,6 +277,15 @@ impl Authentication {
         self.players
             .get(&conn)
             .and_then(|p| p.auth_token.as_deref())
+    }
+
+    /// The key that a player signs reports with.
+    pub(crate) fn public_key(&self, conn: ConnectionId) -> Option<&str> {
+        self.players.get(&conn)?.public_key.as_deref()
+    }
+
+    pub(crate) fn synced_user_id(&self, conn: ConnectionId) -> Option<&str> {
+        self.players.get(&conn)?.synced_user_id.as_deref()
     }
 
     pub fn take_central_player(
@@ -555,6 +566,8 @@ impl Authentication {
         let raw_id = auth.token.user_id.clone();
         p.user_id = Some(raw_id.clone());
         p.do_not_track = auth.do_not_track;
+        // `ECDSA.KeyToString` writes the server's own line ends.
+        p.public_key = Some(response.public_key_pem.replace("\r\n", "\n"));
         p.auth_token = response
             .signed_auth_token
             .as_ref()

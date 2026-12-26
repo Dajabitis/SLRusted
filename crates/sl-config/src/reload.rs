@@ -431,6 +431,7 @@ pub fn classify(running: &Config, next: &Config) -> Change {
         "admin.app_folder",
         running.admin.app_folder != next.admin.app_folder,
     );
+    live("reports", running.reports != next.reports);
     live("network.slots", running.network.slots != next.network.slots);
     live(
         "network.tickrate",

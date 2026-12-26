@@ -14,6 +14,7 @@ pub mod commands;
 pub mod comms;
 pub mod detector;
 pub mod password;
+pub mod reports;
 pub mod roles;
 pub mod sender;
 pub mod targets;

@@ -1020,6 +1020,23 @@ impl Bot {
         Ok(())
     }
 
+    /// `CheaterReport.CmdReport`; a report to Northwood is signed with nothing.
+    pub fn report(&mut self, net_id: u32, reason: &str, to_northwood: bool) -> Result<(), String> {
+        let component = self
+            .component_index("CheaterReport")
+            .ok_or("no CheaterReport on the player object")?;
+        let mut w = NetworkWriter::new();
+        w.write_u32(net_id).write_string(Some(reason));
+        // `WriteBytesAndSize(null)`.
+        w.write_u32(0).write_bool(to_northwood);
+        self.command(
+            component,
+            function_hash(sl_game::admin::reports::CMD_REPORT),
+            w.as_bytes(),
+        );
+        Ok(())
+    }
+
     /// `Inventory.CmdDropItem`.
     pub fn drop_item(&mut self, serial: u16, try_throw: bool) -> Result<(), String> {
         let component = self

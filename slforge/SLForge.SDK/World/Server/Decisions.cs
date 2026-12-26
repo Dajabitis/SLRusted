@@ -101,6 +101,8 @@ public enum DecisionActions
     Mute = 23,
     Decontaminated = 24,
     Announcement = 25,
+    ReportPlayer = 26,
+    ReportCheater = 27,
     Scp049Attack = 40,
     Scp049Sense = 41,
     Scp049Call = 42,
@@ -171,8 +173,9 @@ public sealed class Question(DecisionKinds kind, uint playerNetId, HitReport hit
     public HitReport Hit { get; } = hit;
     /// <summary>For hits: before armor. -1 kills.</summary>
     public float Damage { get; set; }
-    /// <summary>For effects: the full name of the game's class. For a role change its reason. For an action its text.</summary>
-    public string Effect { get; } = effect;
+    /// <summary>For effects: the full name of the game's class. For a role change its reason. For an action its
+    /// text, which can be changed for kicks, bans and reports.</summary>
+    public string Effect { get; set; } = effect;
     /// <summary>For effects. 0 ends the effect, and then stays 0.</summary>
     public byte Intensity { get; set; }
     /// <summary>For effects, in seconds. 0 is without an end. For a spawn the rotation.</summary>
@@ -280,6 +283,8 @@ public static class Decisions
             (values[2], amounts[0], amounts[1]) = (question.Intensity, question.Duration, question.Damage);
             (values[15], values[18]) = (question.Item, question.Detail);
             (amounts[5], amounts[6], amounts[7]) = (question.Position.X, question.Position.Y, question.Position.Z);
+            if (question.Effect != effect)
+                SlForgeGame.ChangeQuestionText(question.Effect);
             return question.IsAllowed;
         });
     }

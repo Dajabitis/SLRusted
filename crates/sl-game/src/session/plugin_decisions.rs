@@ -115,9 +115,9 @@ pub mod action {
     /// `item` is the role, `detail` whether the inventory is emptied first. The text lists the
     /// items, then the ammo as `type:amount`.
     pub const LOADOUT: u8 = 20;
-    /// `net_id` is who does it, the text the reason.
+    /// `net_id` is who does it, the text the reason, which a plugin may change.
     pub const KICK: u8 = 21;
-    /// `detail` is the duration in seconds, which a plugin may change.
+    /// The same, and `detail` is the duration in seconds, which a plugin may change too.
     pub const BAN: u8 = 22;
     /// `item` is 1 for the intercom, `detail` whether they get muted.
     pub const MUTE: u8 = 23;
@@ -125,6 +125,10 @@ pub mod action {
     pub const DECONTAMINATED: u8 = 24;
     /// A CASSIE announcement starts. `item` is the `Faction` of the wave it is for or -1.
     pub const ANNOUNCEMENT: u8 = 25;
+    /// `net_id` is the reported player, the text the reason, which a plugin may change.
+    pub const REPORT_PLAYER: u8 = 26;
+    /// The same for a report to Northwood.
+    pub const REPORT_CHEATER: u8 = 27;
     /// Abilities of SCPs start here. `net_id` is the target or the door.
     pub const FIRST_ABILITY: u8 = 40;
     pub const SCP049_ATTACK: u8 = 40;

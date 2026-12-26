@@ -567,6 +567,18 @@ impl Runner {
                     Err("death did not turn the bot into a spectator".into())
                 }
             }
+            "report" => {
+                let target_bot = step.num("target_bot")? as usize;
+                let target = self
+                    .bots
+                    .get(target_bot)
+                    .and_then(|b| b.as_ref())
+                    .map(|b| b.net_id)
+                    .ok_or("report target not connected")?;
+                let reason = step.str("reason")?;
+                let to_northwood = step.opt_bool("to_northwood");
+                self.bot(step.bot)?.report(target, &reason, to_northwood)
+            }
             "spectate" => {
                 let target_bot = step.opt_num("target_bot").unwrap_or(0.0) as usize;
                 let target = self
@@ -1234,6 +1246,20 @@ impl Runner {
                         "seed: expected {expected}, got {:?}",
                         bot.world.seed
                     ))
+                }
+            }
+            // A line of the bot's game console or of the admin chat.
+            "console_has" => {
+                let text = step.str("contains")?;
+                let limit = self.capped(step.step_timeout(5.0));
+                let seen = self.wait_for_bot(step.bot, limit, |b| {
+                    b.console_lines.iter().any(|line| line.contains(&text))
+                })?;
+                if seen {
+                    Ok(())
+                } else {
+                    let lines = &self.bot(step.bot)?.console_lines;
+                    Err(format!("no console line has {text:?}: {lines:?}"))
                 }
             }
             "inventory_has" => {

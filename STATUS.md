@@ -380,6 +380,17 @@ Open: global bans, global mutes and global badges with a real affected account, 
 several players, and the public listing. Vectors prove the encodings and checks, not acceptance by
 the real service.
 
+## Reports of players, server address and `!` commands · 26 December 2026
+
+No request to the official Central Server was made. Checked offline with two bots, a local webhook and a
+LabAPI plugin (`tools/sl-bot/scenarios/player-report.toml` covers the part without the last two): the reporter
+gets the game's answers, staff get the admin chat message, the webhook gets the game's payload, a second
+report of the same player is refused, and the plugin changed one reason and refused one report. Against a
+local fake server, unit tests cover `ip.php`, `!verify static` and the passcode missing from logs.
+
+Not checked: the game client's report window, Discord itself, and `ingamereport.php`, which needs a verified
+server. `FriendlyFireDetector` does not use its webhook yet.
+
 ## Alpha 5 PB1 · Gate B native trace preparation · 17 December 2026
 
 Source `c11d9e63f8af5ed798ea8c72b175f7f2a34af92c` adds body-local affine

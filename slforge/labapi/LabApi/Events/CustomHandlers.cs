@@ -117,6 +117,10 @@ public abstract class CustomEventsHandler
     public virtual void OnPlayerSpawning(PlayerSpawningEventArgs ev) { }
     public virtual void OnPlayerReceivingLoadout(PlayerReceivingLoadoutEventArgs ev) { }
     public virtual void OnPlayerReceivedLoadout(PlayerReceivedLoadoutEventArgs ev) { }
+    public virtual void OnPlayerReportingPlayer(PlayerReportingPlayerEventArgs ev) { }
+    public virtual void OnPlayerReportedPlayer(PlayerReportedPlayerEventArgs ev) { }
+    public virtual void OnPlayerReportingCheater(PlayerReportingCheaterEventArgs ev) { }
+    public virtual void OnPlayerReportedCheater(PlayerReportedCheaterEventArgs ev) { }
     public virtual void OnPlayerKicking(PlayerKickingEventArgs ev) { }
     public virtual void OnPlayerKicked(PlayerKickedEventArgs ev) { }
     public virtual void OnPlayerBanning(PlayerBanningEventArgs ev) { }

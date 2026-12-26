@@ -7,6 +7,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 
 use crate::central::CentralError;
+use crate::report::{CheaterReport, to_latin};
 
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_REPLY_BYTES: u64 = 256 * 1024;
@@ -50,12 +51,6 @@ pub struct ListingReply {
 pub struct ListingClient {
     base: String,
     http: ureq::Agent,
-}
-
-#[derive(Clone, Copy)]
-pub enum VerificationMode {
-    Static,
-    Dynamic,
 }
 
 impl ListingClient {
@@ -156,29 +151,74 @@ impl ListingClient {
         self.post("v5/contactaddress.php", &fields).map(|_| ())
     }
 
-    pub fn request_verification(
+    /// `ServerConsole.RunCentralServerCommand`, with the answer. `command` becomes part of the
+    /// address, so only plain names are sent.
+    pub fn run_command(
         &self,
         address: IpAddr,
         port: u16,
-        mode: VerificationMode,
+        command: &str,
+        args: &str,
         passcode: &str,
-    ) -> Result<(), CentralError> {
+    ) -> Result<String, CentralError> {
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+        if command.is_empty() || !command.chars().all(is_plain) {
+            return Err(CentralError::Http("not a command name".to_owned()));
+        }
         let mut fields = vec![
             ("ip", address.to_string()),
             ("port", port.to_string()),
-            ("cmd", STANDARD.encode("verify")),
-            (
-                "args",
-                STANDARD.encode(match mode {
-                    VerificationMode::Static => "static",
-                    VerificationMode::Dynamic => "dynamic",
-                }),
-            ),
+            ("cmd", STANDARD.encode(command)),
+            ("args", STANDARD.encode(args)),
         ];
         if !passcode.is_empty() {
             fields.push(("passcode", passcode.to_owned()));
         }
-        self.post("centralcommands/verify.php", &fields).map(|_| ())
+        self.post(&format!("centralcommands/{command}.php"), &fields)
+    }
+
+    /// `ServerInitializer`: the address that the Central Server sees this server at.
+    pub fn external_address(&self) -> Result<IpAddr, CentralError> {
+        let answer = self
+            .http
+            .get(&format!("{}ip.php", self.base))
+            .set("User-Agent", "SCPSL")
+            .call()
+            .map_err(|_| CentralError::Http("GET ip.php failed".to_owned()))?;
+        let mut body = String::new();
+        answer
+            .into_reader()
+            .take(MAX_REPLY_BYTES)
+            .read_to_string(&mut body)
+            .map_err(|_| CentralError::Response("invalid address".to_owned()))?;
+        // `IpCommand` drops a last dot.
+        body.trim()
+            .trim_end_matches('.')
+            .parse()
+            .map_err(|_| CentralError::Response("invalid address".to_owned()))
+    }
+
+    /// `CheaterReport.IssueReport`: the answer is `OK` or why not.
+    pub fn report_cheater(
+        &self,
+        address: IpAddr,
+        port: u16,
+        report: &CheaterReport,
+        passcode: &str,
+    ) -> Result<String, CentralError> {
+        let fields = [
+            ("reporterAuth", STANDARD.encode(&report.reporter_auth)),
+            ("reporterIp", report.reporter_ip.clone()),
+            ("reportedAuth", STANDARD.encode(&report.reported_auth)),
+            ("reportedIp", report.reported_ip.clone()),
+            ("reason", STANDARD.encode(to_latin(&report.reason))),
+            ("signature", STANDARD.encode(&report.signature)),
+            ("reporterKey", STANDARD.encode(&report.reporter_key)),
+            ("token", passcode.to_owned()),
+            ("port", port.to_string()),
+            ("serverIp", address.to_string()),
+        ];
+        self.post("ingamereport.php", &fields)
     }
 
     fn post(&self, path: &str, fields: &[(&str, String)]) -> Result<String, CentralError> {

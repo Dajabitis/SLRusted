@@ -225,6 +225,10 @@ namespace LabApi.Events.Handlers
         public static LabEvent<PlayerSpawningEventArgs> Spawning = new();
         public static LabEvent<PlayerReceivingLoadoutEventArgs> ReceivingLoadout = new();
         public static LabEvent<PlayerReceivedLoadoutEventArgs> ReceivedLoadout = new();
+        public static LabEvent<PlayerReportingPlayerEventArgs> ReportingPlayer = new();
+        public static LabEvent<PlayerReportedPlayerEventArgs> ReportedPlayer = new();
+        public static LabEvent<PlayerReportingCheaterEventArgs> ReportingCheater = new();
+        public static LabEvent<PlayerReportedCheaterEventArgs> ReportedCheater = new();
         public static LabEvent<PlayerKickingEventArgs> Kicking = new();
         public static LabEvent<PlayerKickedEventArgs> Kicked = new();
         public static LabEvent<PlayerBanningEventArgs> Banning = new();

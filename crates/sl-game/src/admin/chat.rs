@@ -4,12 +4,23 @@
 use sl_admin::logs::{LogType, Module};
 use sl_admin::permissions::perm;
 use sl_auth::channel::Channel;
+use sl_net::ConnectionId;
 
 use super::text::sanitize_rich_text;
 use super::{Ctx, LogColor, Sender};
 
 /// `CommandProcessor.MaxStaffChatMessageLength`.
 const MAX_MESSAGE_LENGTH: usize = 2000;
+
+/// Who reads the admin chat.
+pub(super) fn staff(ctx: &Ctx) -> Vec<ConnectionId> {
+    ctx.join_order
+        .iter()
+        .copied()
+        .filter(|c| ctx.auth.user_id(*c).is_some() || !ctx.auth.settings.online_mode)
+        .filter(|c| ctx.roles.get(*c).is_some_and(|p| p.admin_chat))
+        .collect()
+}
 
 pub fn process_admin_chat(ctx: &mut Ctx, sender: &Sender, message: &str) {
     if !ctx.has_permission(sender, perm::ADMIN_CHAT) {
@@ -42,14 +53,7 @@ pub fn process_admin_chat(ctx: &mut Ctx, sender: &Sender, message: &str) {
         LogType::AdminChat,
     );
     let content = format!("{net_id}!{q}");
-    let receivers: Vec<_> = ctx
-        .join_order
-        .iter()
-        .copied()
-        .filter(|c| ctx.auth.user_id(*c).is_some() || !ctx.auth.settings.online_mode)
-        .filter(|c| ctx.roles.get(*c).is_some_and(|p| p.admin_chat))
-        .collect();
-    for conn in receivers {
+    for conn in staff(ctx) {
         ctx.auth.send_channel(
             ctx.server,
             conn,

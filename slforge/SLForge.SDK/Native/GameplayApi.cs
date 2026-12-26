@@ -650,6 +650,14 @@ public static unsafe partial class SlForgeGame
         return Accepted(gameplayApi.SetJudge(Api.Ctx, value is null ? 0 : (IntPtr)call));
     }
 
+    /// <summary>Only while the judge answers.</summary>
+    internal static void ChangeQuestionText(string text)
+    {
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text + '\0');
+        fixed (byte* p = bytes)
+            gameplayApi.JudgeText(0, p, bytes.Length - 1);
+    }
+
     [System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
     private static int Judge(int* values, float* amounts, byte* effect, int length)
     {

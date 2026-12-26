@@ -5,25 +5,78 @@ use std::{
     io::{self, Read, Write},
     net::IpAddr,
     path::Path,
-    sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
-    time::Instant,
+    sync::{
+        Arc, OnceLock,
+        mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
+    },
+    time::{Duration, Instant},
 };
 
 use sl_auth::{
     authenticator::{
         HEARTBEAT_INTERVAL, ListingClient, ListingInfo, ListingReply, ListingRequest, PlayerObject,
-        PlayerObjects, PlayersList, VerificationMode,
+        PlayerObjects, PlayersList,
     },
     central::CentralError,
 };
 
 const TOKEN_FILE_LIMIT: u64 = 64 * 1024;
 const MAX_PENDING_PLAYERS: usize = 4096;
+/// `ServerInitializer`: how long to wait after a failed request for the address.
+const ADDRESS_RETRY: Duration = Duration::from_secs(180);
+
+/// `ServerConsole.Ip`, once it is known.
+pub type Address = Arc<OnceLock<IpAddr>>;
+
+/// The configured address. Without one, a server on the list or with a report webhook asks the
+/// Central Server for it, in the background.
+pub fn find_address(config: &sl_config::Config) -> io::Result<Address> {
+    find_address_with_client(config, ListingClient::official())
+}
+
+fn find_address_with_client(
+    config: &sl_config::Config,
+    client: ListingClient,
+) -> io::Result<Address> {
+    let known = Address::default();
+    if let Some(address) = config.central_server.address {
+        if address.is_unspecified() || address.is_multicast() {
+            return Err(io::Error::other("central_server.address is not usable"));
+        }
+        let _ = known.set(address);
+    } else if config.network.online
+        && (config.central_server.listing || config.reports.webhook().is_some())
+    {
+        let found = known.clone();
+        std::thread::Builder::new()
+            .name("Server address".to_owned())
+            .spawn(move || {
+                // Nobody waits for it any more when this is the last one.
+                while Arc::strong_count(&found) > 1 {
+                    match client.external_address() {
+                        Ok(address) => {
+                            super::log(format!("the server's IP address is {address}"));
+                            let _ = found.set(address);
+                            break;
+                        }
+                        Err(error) => super::log(format!(
+                            "could not get the server's IP address: {error}. Trying again in {} seconds",
+                            ADDRESS_RETRY.as_secs()
+                        )),
+                    }
+                    std::thread::sleep(ADDRESS_RETRY);
+                }
+            })?;
+    }
+    Ok(known)
+}
 
 enum Work {
     Report(ListingRequest),
-    Verify {
-        mode: VerificationMode,
+    Command {
+        address: IpAddr,
+        name: String,
+        args: String,
         passcode: String,
     },
 }
@@ -31,7 +84,7 @@ enum Work {
 pub struct Registration {
     request: SyncSender<Work>,
     reply: Receiver<Result<ListingReply, CentralError>>,
-    address: IpAddr,
+    address: Address,
     port: u16,
     next: Instant,
     iteration: u8,
@@ -43,24 +96,19 @@ pub struct Registration {
 }
 
 impl Registration {
-    pub fn start(config: &sl_config::Config) -> std::io::Result<Option<Self>> {
-        Self::start_with_client(config, ListingClient::official())
+    pub fn start(config: &sl_config::Config, address: &Address) -> std::io::Result<Option<Self>> {
+        Self::start_with_client(config, address, ListingClient::official())
     }
 
     fn start_with_client(
         config: &sl_config::Config,
+        address: &Address,
         client: ListingClient,
     ) -> std::io::Result<Option<Self>> {
         let listing = &config.central_server;
         if !listing.listing || !config.network.online {
             return Ok(None);
         }
-        let address = listing
-            .address
-            .filter(|ip| !ip.is_unspecified() && !ip.is_multicast())
-            .ok_or_else(|| {
-                std::io::Error::other("central_server.listing requires central_server.address")
-            })?;
         let port = listing.port.unwrap_or(config.network.port);
         if port == 0 {
             return Err(std::io::Error::other(
@@ -79,13 +127,16 @@ impl Registration {
                 while let Ok(item) = work.recv() {
                     let request = match item {
                         Work::Report(request) => request,
-                        Work::Verify { mode, passcode } => {
-                            match client.request_verification(address, port, mode, &passcode) {
-                                Ok(()) => {
-                                    super::log("Central Server received the verification request")
-                                }
+                        Work::Command {
+                            address,
+                            name,
+                            args,
+                            passcode,
+                        } => {
+                            match client.run_command(address, port, &name, &args, &passcode) {
+                                Ok(answer) => super::log(command_answer(&name, &answer, &passcode)),
                                 Err(error) => super::log(format!(
-                                    "Central Server verification request failed: {error}"
+                                    "could not execute the central server command \"{name}\": {error}"
                                 )),
                             }
                             continue;
@@ -131,7 +182,7 @@ impl Registration {
         Ok(Some(Self {
             request,
             reply,
-            address,
+            address: address.clone(),
             port,
             next: Instant::now(),
             iteration: 0,
@@ -143,16 +194,31 @@ impl Registration {
         }))
     }
 
-    pub fn request_verification(&self, mode: VerificationMode) -> Result<(), &'static str> {
-        if !self.contact_configured {
+    /// A console command that starts with `!`, without that. The answer goes to the log.
+    pub fn request_command(&self, name: &str, args: &str) -> Result<(), &'static str> {
+        if name.starts_with("verify") && !self.contact_configured {
             return Err("Configure a Central Server contact address first.");
         }
+        let Some(&address) = self.address.get() else {
+            return Err("The server does not know its IP address yet.");
+        };
         self.request
-            .try_send(Work::Verify {
-                mode,
+            .try_send(Work::Command {
+                address,
+                name: name.to_owned(),
+                args: args.to_owned(),
                 passcode: self.passcode.clone(),
             })
             .map_err(|_| "The Central Server worker is busy or unavailable.")
+    }
+
+    /// What a report to Northwood needs, once this server has it.
+    pub fn registered(&self) -> Option<crate::reports::Registered> {
+        Some(crate::reports::Registered {
+            address: *self.address.get()?,
+            port: self.port,
+            passcode: Some(self.passcode.clone()).filter(|passcode| !passcode.is_empty())?,
+        })
     }
 
     pub fn add_player(&mut self, player: PlayerObject) {
@@ -203,6 +269,9 @@ impl Registration {
         if self.inflight || now < self.next {
             return;
         }
+        let Some(&address) = self.address.get() else {
+            return;
+        };
         self.next = now + HEARTBEAT_INTERVAL;
         self.iteration = self.iteration % 15 + 1;
         if self.last_full.is_some() && self.passcode.is_empty() && self.iteration != 15 {
@@ -211,7 +280,7 @@ impl Registration {
         let (players_list, info) = snapshot();
         let full = self.last_full.as_ref() != Some(&info) || self.iteration == 10;
         let request = ListingRequest {
-            address: self.address,
+            address,
             port: self.port,
             players: players_list.objects.len(),
             slots,
@@ -235,6 +304,15 @@ impl Registration {
             Err(_) => (),
         }
     }
+}
+
+/// `[name] answer`, on one line and without the passcode.
+fn command_answer(name: &str, answer: &str, passcode: &str) -> String {
+    let mut answer = answer.trim().replace(char::is_control, " ");
+    if !passcode.is_empty() {
+        answer = answer.replace(passcode, "[redacted]");
+    }
+    format!("[{name}] {answer}")
 }
 
 pub fn contact_address(config: &sl_config::Config) -> &str {
@@ -444,12 +522,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("slrusted-cs-optin-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         assert!(
-            Registration::start(&test_config(dir.clone(), true, false))
+            Registration::start(&test_config(dir.clone(), true, false), &Address::default())
                 .unwrap()
                 .is_none()
         );
         assert!(
-            Registration::start(&test_config(dir.clone(), false, true))
+            Registration::start(&test_config(dir.clone(), false, true), &Address::default())
                 .unwrap()
                 .is_none()
         );
@@ -504,10 +582,14 @@ mod tests {
         });
 
         let config = test_config(dir.clone(), true, true);
-        let mut reg =
-            Registration::start_with_client(&config, ListingClient::loopback(addr.port()))
-                .unwrap()
-                .expect("listing enabled");
+        let address = find_address(&config).unwrap();
+        let mut reg = Registration::start_with_client(
+            &config,
+            &address,
+            ListingClient::loopback(addr.port()),
+        )
+        .unwrap()
+        .expect("listing enabled");
 
         reg.add_player(PlayerObject {
             id: "76561198000000000@steam".to_owned(),
@@ -555,7 +637,7 @@ mod tests {
         assert!(third.effects.verified);
 
         // 4. !verify static
-        reg.request_verification(VerificationMode::Static).unwrap();
+        reg.request_command("verify", "static").unwrap();
         verify_observed
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
@@ -588,5 +670,40 @@ mod tests {
         assert!(captured[5].0.starts_with("POST /v5/authenticator.php "));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_address_comes_from_the_central_server_without_a_configured_one() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let read = stream.read(&mut request).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\n203.0.113.77.")
+                .unwrap();
+            String::from_utf8_lossy(&request[..read]).into_owned()
+        });
+        let mut config = test_config(PathBuf::new(), true, true);
+        config.central_server.address = None;
+        let address = find_address_with_client(&config, ListingClient::loopback(port)).unwrap();
+        assert!(mock.join().unwrap().starts_with("GET /ip.php "));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while address.get().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            address.get(),
+            Some(&IpAddr::V4(Ipv4Addr::new(203, 0, 113, 77)))
+        );
+    }
+
+    #[test]
+    fn command_answers_do_not_show_the_passcode() {
+        assert_eq!(
+            command_answer("verify", "ok\ncode s3cret ", "s3cret"),
+            "[verify] ok code [redacted]"
+        );
     }
 }

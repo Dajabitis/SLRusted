@@ -51,7 +51,7 @@ it reaches one of these.
   projectile exploding, decontamination, generators, and the warhead. SCP-096 adding a target, SCP-049
   reviving, SCP-914 starting and its knob. `LabApi/Events/LabEvent.cs` has the whole list.
 - Also: dropping and picking up ammo, armor and candies, searching, the radio, flashlights, attachments,
-  dry firing, using generators and elevators, noclip, spawning, loadouts, kicks, bans and mutes.
+  dry firing, using generators and elevators, noclip, spawning, loadouts, reports, kicks, bans and mutes.
 - Abilities of SCP-049, 079, 096, 106, 173, 939 and 3114, before and after. `ActionArguments.cs` has them all.
 - CASSIE announcements that start to play, and light containment being sealed.
 - `CustomEventsHandler` and `CustomHandlersManager`. The console names overridden events that are missing.
@@ -74,7 +74,7 @@ stopped has no health left until the plugin gives them some.
 whose explosion is refused goes away, while the game leaves it lying there.
 
 A refused ability of an SCP is taken back as if it had not been used. A loadout that a plugin changes comes
-on the next frame. The reason of a kick or ban can be read but not changed. A pickup in another size still
+on the next frame. A pickup in another size still
 falls like one of the usual size.
 
 A role change after a death can be neither refused nor changed. `WaveRespawning` does not tell the
@@ -86,7 +86,7 @@ Every other event comes after the fact.
 
 - Harmony patches, see below.
 
-Not yet: the other events, such as reports, voice and toys, a firearm's other modules, Unity components.
+Not yet: the other events, such as voice and toys, a firearm's other modules, Unity components.
 
 The weight of a pickup changes how long picking it up takes, not how it falls. The server always makes an
 attachment code valid. In events that hold an action, a firearm shows its state of the last frame.

@@ -1715,10 +1715,33 @@ fn hit_amounts(hit: &Hit) -> [f32; HIT_AMOUNTS] {
 type JudgeFn = unsafe extern "C" fn(*mut i32, *mut f32, *const u8, i32) -> i32;
 
 const SUBJECT_VALUES: usize = 7;
+const MAX_JUDGED_TEXT: usize = 64 * 1024;
 const SUBJECT_ITEM: usize = 3 + HIT_VALUES + 2;
 const SUBJECT_DETAIL: usize = 3 + HIT_VALUES + 5;
 const QUESTION_VALUES: usize = 3 + HIT_VALUES + SUBJECT_VALUES;
 const QUESTION_AMOUNTS: usize = 1 + HIT_AMOUNTS;
+
+thread_local! {
+    /// What the judge changes the text of the question to, until it returns.
+    static JUDGED_TEXT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Only during a question. Does not touch the game, which is busy then.
+unsafe extern "C" fn judge_text(_: *mut (), text: *const u8, len: i32) -> i32 {
+    let Ok(len) = usize::try_from(len) else {
+        return 3;
+    };
+    if text.is_null() || len > MAX_JUDGED_TEXT {
+        return 3;
+    }
+    // SAFETY: the caller passes `len` readable bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(text, len) };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return 3;
+    };
+    JUDGED_TEXT.set(Some(text.to_owned()));
+    0
+}
 
 /// Null removes the judge.
 unsafe extern "C" fn set_judge(ctx: *mut (), judge: *mut ()) -> i32 {
@@ -1748,6 +1771,7 @@ unsafe extern "C" fn set_judge(ctx: *mut (), judge: *mut ()) -> i32 {
             ]);
             let mut amounts = [question.duration; QUESTION_AMOUNTS];
             amounts[1..].copy_from_slice(&hit_amounts(&question.hit));
+            JUDGED_TEXT.set(None);
             let effect = question.effect.as_bytes();
             // SAFETY: the arrays have the sizes above and live until the call returns.
             question.allowed = judge(
@@ -1756,6 +1780,9 @@ unsafe extern "C" fn set_judge(ctx: *mut (), judge: *mut ()) -> i32 {
                 effect.as_ptr(),
                 effect.len() as i32,
             ) != 0;
+            if let Some(text) = JUDGED_TEXT.take() {
+                question.effect = text.into();
+            }
             question.intensity = u8::try_from(values[2]).unwrap_or(question.intensity);
             question.subject.item = values[SUBJECT_ITEM];
             question.subject.detail = values[SUBJECT_DETAIL];
@@ -3151,6 +3178,7 @@ pub(super) fn table() -> GameplayApiV1 {
         pickup_change,
         pickup_attachments,
         item_details,
+        judge_text,
     }
 }
 
@@ -3163,7 +3191,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            123 * std::mem::size_of::<usize>()
+            124 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);

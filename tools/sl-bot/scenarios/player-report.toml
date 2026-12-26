@@ -1,0 +1,63 @@
+# A player reports another one: the reporter gets an answer, staff read it in the admin chat.
+name = "player-report"
+seed = 12345
+timeout = 60
+
+[server]
+ra_password = "SLBotTest1"
+
+[[steps]]
+do = "join"
+nick = "Reporter"
+
+[[steps]]
+do = "join"
+bot = 1
+nick = "Reported"
+
+# Reads the admin chat.
+[[steps]]
+do = "ra_login"
+bot = 1
+
+[[steps]]
+do = "report"
+target_bot = 1
+reason = "breaks the rules"
+
+[[steps]]
+do = "assert"
+check = "console_has"
+contains = "successfully sent to local administrators."
+
+[[steps]]
+do = "assert"
+check = "console_has"
+bot = 1
+contains = "REPORT RECEIVED"
+
+[[steps]]
+do = "wait_log"
+contains = "with reason breaks the rules"
+
+[[steps]]
+do = "report"
+target_bot = 0
+reason = "me"
+
+[[steps]]
+do = "assert"
+check = "console_has"
+contains = "report yourself"
+
+# Only a verified server may ask Northwood.
+[[steps]]
+do = "report"
+target_bot = 1
+reason = "cheats"
+to_northwood = true
+
+[[steps]]
+do = "assert"
+check = "console_has"
+contains = "Server is not verified"

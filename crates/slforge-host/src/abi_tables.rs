@@ -136,6 +136,7 @@ game_tables! {
         pub pickup_change: unsafe extern "C" fn(*mut (), Handle, i32, *const f32, i32) -> i32,
         pub pickup_attachments: unsafe extern "C" fn(*mut (), Handle, u32) -> i32,
         pub item_details: unsafe extern "C" fn(*mut (), Handle, i32, *mut i32, i32, *mut i32) -> i32,
+        pub judge_text: unsafe extern "C" fn(*mut (), *const u8, i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

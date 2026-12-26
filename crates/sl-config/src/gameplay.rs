@@ -331,7 +331,7 @@ pub const KNOWN_KEYS: &[&str] = &[
     "idle_mode_time",
     "idle_mode_preauth_time",
     "idle_mode_tickrate",
-    // Reports (not ported).
+    // Reports.
     "report_send_using_discord_webhook",
     "report_discord_webhook_url",
     "report_username",
@@ -464,6 +464,14 @@ fn supported(key: &str) -> bool {
             | "broadcast_bans"
             | "broadcast_ban_text"
             | "broadcast_ban_duration"
+            | "report_send_using_discord_webhook"
+            | "report_discord_webhook_url"
+            | "report_username"
+            | "report_avatar_url"
+            | "report_color"
+            | "report_server_name"
+            | "report_header"
+            | "report_content"
             | "idle_mode_enabled"
             | "idle_mode_time"
             | "idle_mode_preauth_time"
@@ -1007,6 +1015,33 @@ pub fn overlay(base: &Config, yaml: &YamlConfig, toml_keys: &HashSet<String>) ->
     set!(
         admin.broadcast_ban_duration,
         yaml.get_ushort("broadcast_ban_duration", 5)
+    );
+    // GameCore.ConfigFile.ReloadGameConfigs.
+    set!(
+        reports.use_webhook,
+        yaml.get_bool("report_send_using_discord_webhook", false)
+    );
+    set!(
+        reports.webhook_url,
+        yaml.get_string("report_discord_webhook_url", "")
+    );
+    set!(
+        reports.username,
+        yaml.get_string("report_username", &c.reports.username)
+    );
+    set!(reports.avatar_url, yaml.get_string("report_avatar_url", ""));
+    set!(reports.color, yaml.get_int("report_color", c.reports.color));
+    set!(
+        reports.server_name,
+        yaml.get_string("report_server_name", &c.reports.server_name)
+    );
+    set!(
+        reports.header,
+        yaml.get_string("report_header", &c.reports.header)
+    );
+    set!(
+        reports.content,
+        yaml.get_string("report_content", &c.reports.content)
     );
     let email = yaml.get_string("contact_email", "");
     if email != "default" {

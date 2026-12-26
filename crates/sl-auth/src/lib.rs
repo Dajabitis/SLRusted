@@ -6,6 +6,7 @@ pub mod badge;
 pub mod central;
 pub mod channel;
 pub mod preauth;
+pub mod report;
 pub mod token;
 
 pub use preauth::{

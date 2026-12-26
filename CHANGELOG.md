@@ -1,5 +1,12 @@
 # Changelog
 
+## Reports of players · unpublished, 2026-12-26
+
+- Reporting a player works: staff read it in the admin chat, the console logs it, and a Discord webhook gets it when `report_send_using_discord_webhook` and `report_discord_webhook_url` are set. Reports of cheaters go to Northwood, but only from a verified server.
+- A listed server without `central_server.address` asks the Central Server for its IP address.
+- Every console command that starts with `!` goes to the Central Server, not only `!verify`, and the answer is logged.
+- LabAPI: four events for reports. The reason of a report, kick or ban can be changed.
+
 ## More LabAPI events and Harmony methods · unpublished, 2026-12-26
 
 - LabAPI plugins get about 100 more events: ammo, armor, candies, searching, radio, lights, attachments, generators, elevators, spawning, loadouts, kicks, bans, mutes, CASSIE and the abilities of seven SCPs. Most can be refused.
