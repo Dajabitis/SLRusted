@@ -1067,8 +1067,20 @@ impl Session {
             let same_victim = p.victim_net_id.is_some()
                 && p.victim_net_id == players.get(victim).map(|h| h.net_id);
             if same_victim {
-                self.effects
-                    .disable(victim, Effect::Grappled, players, world);
+                // Match terminal FateChanged cleanup: a departed simulator does not
+                // release the shared interaction marker while another current owner
+                // (live or queued) still has this victim. Skip the front being drained.
+                if !self
+                    .scp953
+                    .values()
+                    .any(|state| state.grapple_victim() == Some(victim))
+                    && !self.scp953_pending_gone.iter().skip(1).any(|pending| {
+                        pending.grapple.victim == victim && pending.victim_net_id == p.victim_net_id
+                    })
+                {
+                    self.effects
+                        .disable(victim, Effect::Grappled, players, world);
+                }
                 if p.grapple.fate_sent == scp953::fate::DRAGGED_ALIVE {
                     let handler = DamageHandler::scp953(
                         p.attacker.clone(),
