@@ -827,6 +827,7 @@
         "session::outlines::tests::pb1_outline_role_finalize_and_post_pack_use_reliable_targeted_delivery",
         "session::outlines::tests::pb1_scp953_outline_reuses_role_identity_only_across_its_disguise_models",
         "session::outlines::tests::pb1_scp_outline_matches_mirror_wire_fixture",
+        "session::pry_gate_tests::deferred_pry_reports_selected_component_state",
         "session::pry_gate_tests::live_pry_command_opens_and_confirms_synchronously",
         "session::pry_gate_tests::live_pry_command_refused_by_door_never_confirms_or_emits_event",
         "session::pry_gate_tests::live_pry_command_reports_selected_component_state",
