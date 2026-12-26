@@ -98,6 +98,9 @@ public class Room
     {
         _room = room;
         GameObject = new GameObject(SdkDecisions.TryGetRoomPrefab(room, out string prefab) ? $"{prefab}(Clone)" : string.Empty);
+        room.TryGetRotation(out var turned);
+        Rotation = new(turned.X, turned.Y, turned.Z, turned.W);
+        GameObject.transform.Real = new FixedPlace(0, GameObject.name, Position, Rotation, () => true);
     }
 
     public static IReadOnlyCollection<Room> List => Map.Rooms;
@@ -133,6 +136,9 @@ public class Room
     public IEnumerable<Door> Doors => _room.TryGetDoors(out var doors) ? doors.Select(door => new Door(door)) : [];
     public Vector3 Position => new(_room.Position.X, _room.Position.Y, _room.Position.Z);
 
-    /// <summary>Only its name is there, which the server takes from the room's prefab.</summary>
+    public Quaternion Rotation { get; }
+
+    /// <summary>It has the name of the room's prefab and its place, but none of its parts.</summary>
     public GameObject GameObject { get; }
+    public Transform Transform => GameObject.transform;
 }

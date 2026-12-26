@@ -211,6 +211,15 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     /// <summary>A line in the player's own console, in a color such as "green" or "yellow".</summary>
     public bool TrySendConsoleMessage(string text, string color = "green") =>
         SlForgeGame.PlayerConsole(Handle, text, color);
+    /// <summary>How the player's connection does, what they may do in Remote Admin, and how tall their role is.</summary>
+    public bool TryGetFacts(out PlayerFacts facts)
+    {
+        bool ok = SlForgeGame.TryPlayerFacts(Handle, out int rtt, out int idle, out ulong permissions, out float height);
+        facts = new PlayerFacts(TimeSpan.FromMilliseconds(rtt), TimeSpan.FromMilliseconds(idle), permissions, height);
+        return ok;
+    }
+    /// <summary>The address the player has connected from. Personal data: keep it out of logs.</summary>
+    public bool TryGetAddress(out string address) => SlForgeGame.TryPlayerAddress(Handle, out address);
     /// <summary>The player this one watches as a spectator.</summary>
     public bool TryGetSpectated(out Player target)
     {

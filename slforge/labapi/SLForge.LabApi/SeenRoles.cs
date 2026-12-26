@@ -1,5 +1,7 @@
 extern alias sdk;
 using System.Diagnostics;
+using LabApi.Events.Arguments.PlayerEvents;
+using LabApi.Events.Handlers;
 using LabApi.Features.Console;
 using LabApi.Features.Wrappers;
 using PlayerRoles;
@@ -9,7 +11,8 @@ using SdkRole = sdk::SLForge.SDK.Features.Roles.RoleTypeId;
 namespace SLForge.LabApi;
 
 /// <summary>
-/// Asks plugins through <c>RoleSyncEvent</c> which role each player sees of each other one. The game
+/// Asks plugins through <c>RoleSyncEvent</c> which role each player sees of each other one, and through
+/// <c>ValidatedVisibility</c> whether they see them at all. The game
 /// asks whenever it sends positions; here it is ten times a second, and after every role change.
 /// </summary>
 internal sealed class SeenRoles
@@ -26,7 +29,7 @@ internal sealed class SeenRoles
 
     public void Update()
     {
-        if (!FpcServerPositionDistributor.IsRoleSyncUsed && _told.Count == 0)
+        if (!FpcServerPositionDistributor.IsRoleSyncUsed && !PlayerEvents.ValidatedVisibility.IsUsed && _told.Count == 0)
             return;
         if (!_isDue && Stopwatch.GetElapsedTime(_asked) < Interval)
             return;
@@ -70,6 +73,14 @@ internal sealed class SeenRoles
             string error = e.ToString();
             if (error != _lastError)
                 Logger.Write("LabAPI", "ERROR", $"A plugin failed in RoleSyncEvent: {_lastError = error}");
+        }
+
+        if (PlayerEvents.ValidatedVisibility.IsUsed)
+        {
+            PlayerValidatedVisibilityEventArgs sight = new(viewer, target);
+            PlayerEvents.ValidatedVisibility.Invoke(sight);
+            if (!sight.IsVisible)
+                (seen, unit) = (RoleTypeId.Spectator, null);
         }
 
         // The server ends it by itself when the role changes, so it is told again each time.

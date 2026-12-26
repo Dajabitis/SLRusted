@@ -49,7 +49,13 @@ namespace PlayerStatsSystem
 {
     public class PlayerStats : Mirror.NetworkBehaviour
     {
-        internal PlayerStats() { }
+        private readonly HealthStat _health;
+
+        internal PlayerStats(ReferenceHub hub) => _health = new HealthStat(hub);
+
+        /// <summary>Only <see cref="HealthStat"/>.</summary>
+        public T GetModule<T>() where T : StatBase =>
+            _health as T ?? throw new NotSupportedException($"The bridge does not have {typeof(T).Name} yet");
 
         /// <summary>For the server's own hits. Plugins use LabAPI's <c>Player.Damage</c>.</summary>
         [ServerCalls]
@@ -65,6 +71,16 @@ namespace PlayerRoles
         private readonly ReferenceHub _hub;
 
         internal PlayerRoleManager(ReferenceHub hub) => _hub = hub;
+
+        /// <summary>The same object until the player gets another role.</summary>
+        public PlayerRoleBase CurrentRole
+        {
+            get
+            {
+                RoleTypeId role = _hub.GetRoleId();
+                return field is { } known && known.RoleTypeId == role ? known : field = PlayerRoleBase.Of(role, _hub);
+            }
+        }
 
         /// <summary>LabAPI's way to set a role.</summary>
         internal static Action<ReferenceHub, RoleTypeId, RoleChangeReason, RoleSpawnFlags> Set = (_, _, _, _) => { };

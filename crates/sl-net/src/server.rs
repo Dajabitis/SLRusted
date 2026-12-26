@@ -561,6 +561,11 @@ impl MirrorServer {
         self.connections.get(&conn).and_then(|c| c.rtt)
     }
 
+    /// `NetworkConnection.lastMessageTime`, on the clock of `now` in the other calls.
+    pub fn last_message_time(&self, conn: ConnectionId) -> Option<f64> {
+        self.connections.get(&conn).map(|c| c.last_message_time)
+    }
+
     /// The sender timestamp of the last batch received on the connection.
     pub fn remote_timestamp(&self, conn: ConnectionId) -> Option<f64> {
         self.connections.get(&conn).map(|c| c.remote_timestamp)

@@ -26,6 +26,8 @@ pub(super) struct PluginPlayers {
     ghosts: HashSet<ConnectionId>,
     /// `(player, text, color)` for the players' own consoles.
     console: Vec<(ConnectionId, String, String)>,
+    /// Lines for the server console.
+    commands: Vec<String>,
     /// Texts on screens, by canvas.
     texts: HashMap<i32, ScreenText>,
 }
@@ -339,6 +341,15 @@ impl Session {
         self.plugin_players.console.push((conn, text, color));
     }
 
+    /// `ServerConsole.EnterCommand`, run by the caller of [`Self::take_plugin_commands`].
+    pub fn plugin_command(&mut self, line: String) {
+        self.plugin_players.commands.push(line);
+    }
+
+    pub fn take_plugin_commands(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.plugin_players.commands)
+    }
+
     pub fn take_plugin_console(&mut self) -> Vec<(ConnectionId, String, String)> {
         std::mem::take(&mut self.plugin_players.console)
     }
@@ -468,6 +479,7 @@ impl Session {
             .retain(|&(player, viewer), _| player != conn && viewer != conn);
         self.plugin_players.ghosts.remove(&conn);
         self.plugin_players.console.retain(|line| line.0 != conn);
+        self.plugin_decisions.accounts.remove(&conn);
         let left: Vec<i32> = self
             .plugin_players
             .texts

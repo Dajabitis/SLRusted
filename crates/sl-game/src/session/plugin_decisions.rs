@@ -439,6 +439,8 @@ pub(super) struct PluginDecisions {
     hits: VecDeque<Hit>,
     seed: i32,
     flags: HashMap<ConnectionId, i32>,
+    /// `ServerRoles.Permissions` and the address of each player.
+    pub(super) accounts: HashMap<ConnectionId, (u64, String)>,
 }
 
 impl PluginDecisions {
@@ -708,6 +710,29 @@ impl Session {
             self.plugin_decisions.flags.extend(flags);
             self.hand_out_asker();
         }
+    }
+
+    /// The Remote Admin permissions and the address of a player.
+    pub fn set_plugin_account(&mut self, conn: ConnectionId, permissions: u64, address: &str) {
+        let known = self.plugin_decisions.accounts.entry(conn).or_default();
+        known.0 = permissions;
+        if known.1 != address {
+            address.clone_into(&mut known.1);
+        }
+    }
+
+    pub fn plugin_account(&self, conn: ConnectionId) -> Option<(u64, &str)> {
+        let (permissions, address) = self.plugin_decisions.accounts.get(&conn)?;
+        Some((*permissions, address))
+    }
+
+    /// The height of a player's `CharacterController`, 0 for roles without a body.
+    pub fn plugin_body_height(&self, conn: ConnectionId) -> f32 {
+        self.roles
+            .get(&conn)
+            .filter(|state| state.is_alive())
+            .and_then(|state| self.spawnpoints.stats(i32::from(state.role)))
+            .map_or(0.0, |stats| stats.height)
     }
 
     /// Bits of [`player_flag`]. `None` until the server has told them.

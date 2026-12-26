@@ -53,7 +53,7 @@ public class PlayerEffectsController : NetworkBehaviour
     }
 
     internal void ChangeRole(RoleTypeId oldRole, RoleTypeId newRole) =>
-        OnRoleChanged(_hub, new PlayerRoleBase(oldRole), new PlayerRoleBase(newRole));
+        OnRoleChanged(_hub, PlayerRoleBase.Of(oldRole), PlayerRoleBase.Of(newRole));
 }
 
 public class Scp559Effect : StatusEffectBase { internal Scp559Effect() { } public override EffectClassification Classification => EffectClassification.Technical; }

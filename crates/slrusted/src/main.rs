@@ -5184,6 +5184,12 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                 (conn, flags)
             }),
         );
+        for conn in players.connections() {
+            let permissions = roles.get(conn).map_or(0, |r| r.effective_permissions());
+            let address = auth.address(conn).unwrap_or_default();
+            session.set_plugin_account(conn, permissions, address);
+        }
+        deferred_commands.extend(session.take_plugin_commands());
         for (conn, text, color) in session.take_plugin_console() {
             auth.console(&mut driver.mirror, conn, &text, &color, now);
         }

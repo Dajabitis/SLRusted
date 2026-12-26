@@ -65,7 +65,7 @@ namespace PlayerRoles.FirstPersonControl.NetworkMessages
         {
             NetworkWriter writer = new();
             RoleTypeId seen = _roleSyncEvent?.Invoke(target, viewer, role, writer) ?? role;
-            unit = writer.Written.Count > 0 ? writer.Written[0] : null;
+            unit = writer.Written.Count > 0 && seen.GetTeam() == Team.FoundationForces ? writer.Written[0] : null;
             return seen;
         }
     }

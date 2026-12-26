@@ -1,8 +1,7 @@
 # Map editor
 
-A built-in port of the ProjectMER (MapEditorReborn) plugin by Michal78900, following the Smer4k
-fork. It reads the same schematic (`.json`) and map (`.yml`) files. It is part of the server, not
-an SLForge plugin, and needs no setting to enable it.
+This is [ProjectMER](https://github.com/Smer4k/ProjectMER/), built into the server. It reads the same
+schematic (`.json`) and map (`.yml`) files. It is not an SLForge plugin and needs no setting to enable it.
 
 ## Files
 

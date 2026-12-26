@@ -66,6 +66,8 @@ public class Player
     {
         _player = player;
         ReferenceHub = new ReferenceHub(player);
+        ReferenceHub.Follow(new PlayerPlace(this));
+        ReadConnection();
     }
 
     internal static Player Of(SdkPlayer player)
@@ -122,7 +124,23 @@ public class Player
             ? propertySelector(player).Equals(input, StringComparison.OrdinalIgnoreCase)
             : propertySelector(player).StartsWith(input, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Brings the fields up to date that plugins read about the connection and permissions.</summary>
+    internal void ReadConnection()
+    {
+        if (!CanAsk || !_player.TryGetFacts(out var facts))
+            return;
+        (ConnectionToClient.rtt, ConnectionToClient.lastMessageTime) = (facts.RoundTrip.TotalSeconds, Time.time - (float)facts.Silence.TotalSeconds);
+        (ReferenceHub.serverRoles.Permissions, ReferenceHub.serverRoles.RemoteAdmin) = (facts.Permissions, RemoteAdminAccess);
+        if (ConnectionToClient.address.Length == 0 && _player.TryGetAddress(out string address))
+            ConnectionToClient.address = address;
+    }
+
     public ReferenceHub ReferenceHub { get; }
+    /// <summary>Components that a plugin adds here stay until the player leaves.</summary>
+    public GameObject GameObject => ReferenceHub.gameObject;
+    public PlayerRoleBase RoleBase => ReferenceHub.roleManager.CurrentRole;
+    /// <summary>Personal data: keep it out of logs.</summary>
+    public string IpAddress => ConnectionToClient.address;
     public NetworkConnection Connection => ReferenceHub.connectionToClient;
     public NetworkConnectionToClient ConnectionToClient => ReferenceHub.connectionToClient;
     public int PlayerId => _player.PlayerId;
@@ -180,7 +198,7 @@ public class Player
     public bool IsNTF => Team == Team.FoundationForces;
     public bool IsChaos => Team == Team.ChaosInsurgency;
     public bool IsTutorial => Role == RoleTypeId.Tutorial;
-    public bool IsOverwatchEnabled => Role == RoleTypeId.Overwatch;
+    public bool IsOverwatchEnabled { get => ReferenceHub.serverRoles.IsInOverwatch; set => ReferenceHub.serverRoles.IsInOverwatch = value; }
 
     public float Health
     {
@@ -250,11 +268,16 @@ public class Player
         }
     }
 
-    public bool IsGodModeEnabled
-    {
-        get => CanAsk && _player.TryGetAdminFlags(out AdminFlag flags) && flags.HasFlag(AdminFlag.GodMode);
-        set => ServerTurn.Do(() => _player.TrySetAdminFlag(AdminFlag.GodMode, value));
-    }
+    public bool IsGodModeEnabled { get => Has(AdminFlag.GodMode); set => Set(AdminFlag.GodMode, value); }
+    public bool IsBypassEnabled { get => Has(AdminFlag.BypassMode); set => Set(AdminFlag.BypassMode, value); }
+    public bool IsNoclipEnabled { get => Has(AdminFlag.NoClip); set => Set(AdminFlag.NoClip, value); }
+
+    private bool Has(AdminFlag flag) => CanAsk && _player.TryGetAdminFlags(out AdminFlag flags) && flags.HasFlag(flag);
+    private void Set(AdminFlag flag, bool isOn) => ServerTurn.Do(() => _player.TrySetAdminFlag(flag, isOn));
+
+    /// <summary>Which way the body faces.</summary>
+    public Quaternion Rotation =>
+        CanAsk && _player.Movement.TryGetStoredYaw(out float yaw) ? Quaternion.Euler(0, yaw, 0) : Quaternion.identity;
 
     public Vector3 Scale
     {
@@ -436,6 +459,12 @@ public static class Round
 public static class Server
 {
     public static ushort Port { get; internal set; }
+
+    /// <summary>Frames a second of the plugins, 60 at most. The server itself may do more.</summary>
+    public static double Tps => Time.smoothDeltaTime > 0 ? Math.Round(1 / Time.smoothDeltaTime) : 0;
+
+    /// <summary>As <see cref="ServerConsole.EnterCommand"/>.</summary>
+    public static string RunCommand(string command, CommandSender? sender = null) => ServerConsole.EnterCommand(command, sender);
 
     public static void SendBroadcast(string message, ushort duration, Broadcast.BroadcastFlags type = Broadcast.BroadcastFlags.Normal, bool shouldClearPrevious = false)
     {

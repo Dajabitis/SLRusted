@@ -10,6 +10,9 @@ public static class Server
     /// <summary>Count-only host probe with the same inclusion rules as Players.</summary>
     public static int PlayerCount => Features.Players.Players.Count;
 
+    /// <summary>Runs a line as if it was typed in the server console, right after this frame. The answer goes to the console.</summary>
+    public static bool TryRunCommand(string line) => SlForgeGame.ServerCommand(line);
+
     public static bool TryBroadcast(string text, float seconds = 5f, BroadcastFlags flags = BroadcastFlags.Normal) =>
         Broadcasts.TrySend(text, seconds, flags);
 

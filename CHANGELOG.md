@@ -1,5 +1,11 @@
 # Changelog
 
+## LabAPI: Unity objects · unpublished, 2026-12-26
+
+- Plugins can make `GameObject`s and add components of their own to them, to players, pickups, doors and rooms. `Update`, coroutines, parents and `Destroy` work.
+- Plugins can read a player's IP address, permissions and connection, run console commands and hide a player from others. The plugins AdminTools, Updater and Diagnostics load and run.
+- Rooms and doors tell plugins which way they are turned.
+
 ## Less CPU for doors · unpublished, 2026-12-26
 
 - The server uses about a third of the CPU it did: 7 % of a core instead of 23 % when empty, 9 % instead of 23 % in a round with one bot, at 60 TPS. Each tick compared every door with every other one and searched for the rooms of all doors again, for SCP-079, even without one.

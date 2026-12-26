@@ -30,10 +30,24 @@ public enum RoleSpawnFlags
     All = -1,
 }
 
-/// <summary>What a player plays. It only names the role; it has none of the game's modules.</summary>
+/// <summary>What a player plays. It names the role; of the game's modules only those with a body have one.</summary>
 public class PlayerRoleBase : MonoBehaviour
 {
-    internal PlayerRoleBase(RoleTypeId role) => RoleTypeId = role;
+    private protected PlayerRoleBase(RoleTypeId role) => RoleTypeId = role;
+
+    /// <param name="hub">Whose role it is, null for the role as such.</param>
+    internal static PlayerRoleBase Of(RoleTypeId role, ReferenceHub? hub = null) => role switch
+    {
+        RoleTypeId.Scp0492 => new PlayableScps.Scp049.Zombies.ZombieRole(role, hub),
+        RoleTypeId.Flamingo or RoleTypeId.AlphaFlamingo or RoleTypeId.ZombieFlamingo => new PlayableScps.Scp1507.Scp1507Role(role, hub),
+        RoleTypeId.Scp079 => new PlayerRoleBase(role),
+        _ when role.IsHuman() => new HumanRole(role, hub),
+        _ when role.IsAlive() => new PlayableScps.FpcStandardScp(role, hub),
+        _ => new PlayerRoleBase(role),
+    };
+
+    /// <summary>Not known here.</summary>
+    public RoleChangeReason ServerSpawnReason => RoleChangeReason.None;
 
     public virtual RoleTypeId RoleTypeId { get; }
     public virtual Team Team => RoleTypeId.GetTeam();

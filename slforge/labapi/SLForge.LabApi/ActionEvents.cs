@@ -173,7 +173,7 @@ internal static class ActionEvents
             case DecisionActions.Noclip:
                 return Ask(PlayerEvents.TogglingNoclip, new(player, subject.IsSet), PlayerEvents.ToggledNoclip, () => new(player, subject.IsSet));
             case DecisionActions.Spawn:
-                PlayerSpawningEventArgs spawn = Raise(PlayerEvents.Spawning, new(player, new PlayerRoleBase((RoleTypeId)subject.ItemType),
+                PlayerSpawningEventArgs spawn = Raise(PlayerEvents.Spawning, new(player, PlayerRoleBase.Of((RoleTypeId)subject.ItemType),
                     subject.IsSet, At(question.Position), question.Duration));
                 question.Detail = spawn.UseSpawnPoint ? 1 : 0;
                 question.Position = new(spawn.SpawnLocation.x, spawn.SpawnLocation.y, spawn.SpawnLocation.z);

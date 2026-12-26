@@ -36,6 +36,9 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
     private readonly SeenRoles _seenRoles = new();
     private PluginLoader? _loader;
 
+    /// <summary>Between looks at the connections and permissions.</summary>
+    private const int ConnectionFrames = 15;
+
     public override string Name => "LabAPI";
     public override string Description => "Runs LabAPI plugins";
 
@@ -49,7 +52,14 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         PathManager.Use(Path.Combine(root.FullName, "LabAPI"));
 
         Player.RoleSet = OnRoleSet;
-        Timing.Failed = error => Logger.Write("LabAPI", "ERROR", $"A coroutine failed: {error}");
+        Timing.Failed = error =>
+        {
+            Logger.Write("LabAPI", "ERROR", $"A coroutine failed: {error}");
+            UnityEngine.Debug.Tell(UnityEngine.LogType.Exception, error);
+        };
+        UnityEngine.Debug.Print = (type, text) =>
+            Logger.Write(Logger.Running ?? "LabAPI", type == UnityEngine.LogType.Warning ? "WARN" : "ERROR", text);
+        ServerConsole.Print = text => Logger.Write(Logger.Running ?? "LabAPI", "INFO", text);
         Subscribe();
         OnServerReady(() =>
         {
@@ -70,7 +80,11 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             ServerTurn.Flush(error => Logger.Write("LabAPI", "ERROR", $"What a plugin did in an event failed: {error}"));
             FollowDummies();
             _actions.Update();
+            if (ServerTurn.Frame % ConnectionFrames == 0)
+                foreach (Player player in Player.List)
+                    player.ReadConnection();
             Timing.Update();
+            UnityEngine.Scene.Update();
             _seenRoles.Update();
             _seenRooms.Update();
             DisplayCanvas.Flush(error => Logger.Write("LabAPI", "ERROR", $"A plugin failed when a screen was ready: {error}"));
@@ -82,6 +96,8 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         _loader?.UnloadAll();
         _loader = null;
         Timing.KillCoroutines();
+        UnityEngine.Scene.Clear();
+        PlayerRoles.Spectating.SpectatableVisibilityManager.ForgetAll();
         try
         {
             _actions.Stop();
@@ -142,6 +158,8 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             Player known = Player.Of(player);
             known.Remember();
             known.IsReady = true;
+            known.ReadConnection();
+            PlayerEvents.PreAuthenticated.Invoke(new PlayerPreAuthenticatedEventArgs(known.UserId, known.IpAddress));
             PlayerEvents.Joined.Invoke(new PlayerJoinedEventArgs(known));
         }));
         Events.Player.Leaving(leaving => TryPostToOwner(() => Left(leaving.NetId)));
@@ -177,6 +195,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             PlayerEvents.Left.Invoke(new PlayerLeftEventArgs(player));
         player.Leave();
         DisplayCanvas.Forget(player.ReferenceHub);
+        PlayerRoles.Spectating.SpectatableVisibilityManager.Forget(player.ReferenceHub);
     }
 
     /// <summary>Dummies come and go without an event of SLForge. As in the game, none of them "joins".</summary>

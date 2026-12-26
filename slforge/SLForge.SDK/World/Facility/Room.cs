@@ -61,6 +61,8 @@ public readonly struct Room : IEquatable<Room>
     /// <summary>The recognized zone of the captured snapshot, not a live query.</summary>
     public FacilityZone? KnownZone => snapshot.KnownZone;
     public Vector3 Position => snapshot.Position;
+    /// <summary>How the room is turned in the world.</summary>
+    public bool TryGetRotation(out Quaternion rotation) => SlForgeGame.TryRoomRotation(WorldId, Index, out rotation);
     public bool HasLight => snapshot.HasLight;
     public bool IsAssigned => WorldId != 0;
 

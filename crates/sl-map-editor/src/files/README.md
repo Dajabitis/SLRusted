@@ -1,7 +1,8 @@
 # Map editor
 
-This is ProjectMER (MapEditorReborn) by Michal78900, rewritten to be a part of the SLRusted server. It
-is not the plugin, but it reads the same files: put the maps and schematics made for ProjectMER here.
+This is ProjectMER: https://github.com/Smer4k/ProjectMER/
+
+It is built into the SLRusted server. Put the maps and schematics made for ProjectMER here.
 
 - `Maps/<map>.yml`: maps
 - `Schematics/<name>/<name>.json`: schematics, made in Unity with ProjectMER's tools

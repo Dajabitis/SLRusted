@@ -45,7 +45,7 @@ namespace LabApi.Events.Arguments.PlayerEvents
         {
             Player = player;
             OldRole = oldRole;
-            NewRole = new PlayerRoleBase(newRole);
+            NewRole = PlayerRoleBase.Of(newRole);
             ChangeReason = reason;
             SpawnFlags = flags;
         }
@@ -62,7 +62,7 @@ namespace LabApi.Events.Arguments.PlayerEvents
     {
         internal PlayerSpawnedEventArgs(Player player, RoleTypeId role, bool useSpawnPoint)
         {
-            (Player, Role) = (player, new PlayerRoleBase(role));
+            (Player, Role) = (player, PlayerRoleBase.Of(role));
             (UseSpawnPoint, SpawnLocation) = (useSpawnPoint, player.Position);
         }
 

@@ -76,6 +76,7 @@
    warhead lever and SCP-914. Each is told once, and nothing changes on screen when it is refused.
 17. The same for abilities of SCP-049, 079, 096, 106, 173, 939 and 3114: a refused one starts no cooldown
    and leaves no effect on screen.
+18. AdminTools: `/ghost` hides a player from another one and from the spectator list, `/model` and `/size` look right.
 
 ## Reports of players · pending (26 December 2026)
 

@@ -241,7 +241,7 @@ internal sealed class PlayerActions
                     (question.NewRole, question.SpawnFlags) = ((int)roles.Asked.Role, (int)roles.Asked.Flags);
                 }
                 PlayerChangingRoleEventArgs role = Raise(PlayerEvents.ChangingRole, new PlayerChangingRoleEventArgs(player,
-                    new PlayerRoleBase((RoleTypeId)subject.OldItemType), (RoleTypeId)question.NewRole,
+                    PlayerRoleBase.Of((RoleTypeId)subject.OldItemType), (RoleTypeId)question.NewRole,
                     LabApiPlugin.ReasonOf(question.Effect), (RoleSpawnFlags)question.SpawnFlags));
                 (question.NewRole, question.SpawnFlags) = ((int)role.NewRole, (int)role.SpawnFlags);
                 return role.IsAllowed;

@@ -776,6 +776,59 @@ public static unsafe partial class SlForgeGame
         return ok;
     }
 
+    internal static bool TryRoomRotation(ulong world, uint index, out Quaternion rotation)
+    {
+        EnsureGameplayApi();
+        float* q = stackalloc float[4];
+        bool ok = Accepted(gameplayApi.RoomRotation(Api.Ctx, world, index, q));
+        rotation = ok ? new Quaternion(q[0], q[1], q[2], q[3]) : Quaternion.Identity;
+        return ok;
+    }
+
+    internal static bool TryDoorForward(uint netId, out Vector3 forward)
+    {
+        EnsureGameplayApi();
+        float* v = stackalloc float[3];
+        bool ok = Accepted(gameplayApi.DoorForward(Api.Ctx, netId, v));
+        forward = ok ? new Vector3(v[0], v[1], v[2]) : Vector3.UnitZ;
+        return ok;
+    }
+
+    private const int PlayerFactCount = 5;
+
+    /// <summary>Round trip and silence in milliseconds, permissions, and the bits of the body's height.</summary>
+    internal static bool TryPlayerFacts(EntityHandle h, out int rtt, out int idle, out ulong permissions, out float height)
+    {
+        EnsureGameplayApi();
+        int* values = stackalloc int[PlayerFactCount];
+        int count = 0;
+        bool ok = Accepted(gameplayApi.PlayerFacts(Api.Ctx, h, values, PlayerFactCount, &count)) && count == PlayerFactCount;
+        (rtt, idle, permissions, height) = ok
+            ? (values[0], values[1], (uint)values[2] | (ulong)(uint)values[3] << 32, BitConverter.Int32BitsToSingle(values[4]))
+            : default;
+        return ok;
+    }
+
+    internal static bool TryPlayerAddress(EntityHandle h, out string address)
+    {
+        EnsureGameplayApi();
+        Span<byte> bytes = stackalloc byte[256];
+        int count = 0;
+        bool ok;
+        fixed (byte* p = bytes)
+            ok = Accepted(gameplayApi.PlayerAddress(Api.Ctx, h, p, bytes.Length, &count));
+        address = ok ? System.Text.Encoding.UTF8.GetString(bytes[..count]) : string.Empty;
+        return ok;
+    }
+
+    internal static bool ServerCommand(string line)
+    {
+        EnsureGameplayApi();
+        byte[] bytes = BroadcastText(line);
+        fixed (byte* p = bytes)
+            return Accepted(gameplayApi.ServerCommand(Api.Ctx, p, bytes.Length));
+    }
+
     internal static bool TryMapInfo(out int seed, out int holiday)
     {
         EnsureGameplayApi();

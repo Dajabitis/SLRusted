@@ -137,6 +137,11 @@ game_tables! {
         pub pickup_attachments: unsafe extern "C" fn(*mut (), Handle, u32) -> i32,
         pub item_details: unsafe extern "C" fn(*mut (), Handle, i32, *mut i32, i32, *mut i32) -> i32,
         pub judge_text: unsafe extern "C" fn(*mut (), *const u8, i32) -> i32,
+        pub player_facts: unsafe extern "C" fn(*mut (), Handle, *mut i32, i32, *mut i32) -> i32,
+        pub player_address: unsafe extern "C" fn(*mut (), Handle, *mut u8, i32, *mut i32) -> i32,
+        pub server_command: unsafe extern "C" fn(*mut (), *const u8, i32) -> i32,
+        pub room_rotation: unsafe extern "C" fn(*mut (), u64, u32, *mut f32) -> i32,
+        pub door_forward: unsafe extern "C" fn(*mut (), u32, *mut f32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

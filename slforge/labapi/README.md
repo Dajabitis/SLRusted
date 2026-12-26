@@ -85,8 +85,17 @@ are looked for ten times a second.
 Every other event comes after the fact.
 
 - Harmony patches, see below.
+- Unity components of a plugin, see below.
+- `Player`: IP address, permissions (`ReferenceHub.serverRoles.Permissions`), overwatch, bypass, noclip, and
+  the connection's `rtt` and `lastMessageTime`. The permissions and the connection are read four times a second.
+- `Server.Tps`, `Server.RunCommand` and `ServerConsole.EnterCommand`. The command runs after the frame and its
+  answer goes to the console, so what comes back is empty.
+- `PreAuthenticated` comes with the join, not before it. `ValidatedVisibility` is asked ten times a second;
+  who is not visible looks like a spectator to that player, but is still heard.
 
-Not yet: the other events, such as voice and toys, a firearm's other modules, Unity components.
+Not yet: the other events, such as toys, voice messages, a firearm's other modules, the Server-specific tab.
+`ReceivingVoiceMessage` and `NetworkServer.OnErrorEvent` can be subscribed to but never come, which the console
+says at start.
 
 The weight of a pickup changes how long picking it up takes, not how it falls. The server always makes an
 attachment code valid. In events that hold an action, a firearm shows its state of the last frame.
@@ -97,6 +106,22 @@ shown role itself; of what a plugin writes, only the first byte counts, as the u
 Entries that plugins add to Remote Admin's dummy menu load but do not show.
 
 In events that hold an action, `AddItem` returns null because the item only comes on the next frame.
+
+## Unity
+
+`GameObject`, `Transform` and components work without Unity:
+
+- A plugin's `MonoBehaviour` gets `Awake`, `OnEnable`, `Start`, `FixedUpdate`, `Update`, `LateUpdate`,
+  `OnDisable` and `OnDestroy`, coroutines and `Invoke`. One that fails is named in the console once.
+- Objects have parents, children, `SetActive`, `Destroy` and `GetComponent` in all its forms.
+- `GameObject` and `transform` of a player, pickup, door or room follow the real one. A player and a pickup can
+  be moved that way; a door and a room cannot. What a plugin adds to a player goes when they leave.
+- A reload destroys everything that plugins have made.
+
+Players see nothing of an object that a plugin makes. Nothing collides, so `OnTriggerEnter` and the like never
+come. Components of the game or Unity, such as `Rigidbody`, cannot be added, and there is no `Instantiate`.
+Sizes are multiplied axis by axis, so a turned child of a stretched parent is not slanted.
+`Debug` writes warnings and errors to the console; the rest only reaches `Application.logMessageReceived`.
 
 ## Harmony
 

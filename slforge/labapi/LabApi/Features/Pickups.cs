@@ -30,11 +30,18 @@ public class Pickup
     private int _readAt = -1;
     private bool _isDestroyed;
 
-    internal Pickup(ItemType type, Vector3 position, Quaternion rotation = default) => (Type, _position, _rotation) = (type, position, rotation);
+    internal Pickup(ItemType type, Vector3 position, Quaternion rotation = default)
+    {
+        (Type, _position, _rotation) = (type, position, rotation);
+        Base.Real = new PickupPlace(this);
+    }
 
     /// <summary>One the server tells about.</summary>
-    internal Pickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : this(type, position) =>
+    internal Pickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : this(type, position)
+    {
         (_serial, Base) = (serial, pickup);
+        Base.Real = new PickupPlace(this);
+    }
 
     internal static Pickup Of(ItemType type, ushort serial, uint netId, Vector3 position, int charges)
     {
@@ -105,6 +112,9 @@ public class Pickup
     public static bool TryGet(ushort itemSerial, [NotNullWhen(true)] out Pickup? pickup) => (pickup = Get(itemSerial)) is not null;
 
     public ItemPickupBase Base { get; } = new();
+    public GameObject GameObject => Base.gameObject;
+    public Transform Transform => Base.transform;
+    internal Vector3 Size => _scale;
     public ItemType Type { get; }
     public ItemCategory Category => Type.CategoryOf();
     public ushort Serial => _pickup?.Serial ?? _serial;

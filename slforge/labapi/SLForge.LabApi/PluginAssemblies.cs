@@ -68,7 +68,12 @@ internal sealed class PluginAssemblies : AssemblyLoadContext
             MemberReference member = reader.GetMemberReference(handle);
             if (NameOf(reader, member.Parent) is not { } type)
                 continue;
-            try { assembly.ManifestModule.ResolveMember(MetadataTokens.GetToken(handle)); }
+            try
+            {
+                if (assembly.ManifestModule.ResolveMember(MetadataTokens.GetToken(handle)) is { } found
+                    && (found.IsDefined(typeof(UnityEngine.NotYetAttribute), false) || found.DeclaringType?.IsDefined(typeof(UnityEngine.NotYetAttribute), false) == true))
+                    missing.Add($"{type}.{reader.GetString(member.Name)}");
+            }
             catch (Exception e) when (e is MissingMemberException or TypeLoadException or FileNotFoundException)
             {
                 missing.Add($"{type}.{reader.GetString(member.Name)}");

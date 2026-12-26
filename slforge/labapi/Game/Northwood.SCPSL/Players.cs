@@ -14,6 +14,8 @@ public sealed class ReferenceHub : NetworkBehaviour, IEquatable<ReferenceHub>
         Player = player;
         netId = player.NetId;
         connectionToClient = new NetworkConnectionToClient(player.ConnectionId);
+        playerStats = new PlayerStatsSystem.PlayerStats(this);
+        serverRoles = new ServerRoles(this);
         playerEffectsController = new PlayerEffectsController(this);
         roleManager = new PlayerRoleManager(this);
     }
@@ -30,7 +32,16 @@ public sealed class ReferenceHub : NetworkBehaviour, IEquatable<ReferenceHub>
     public Inventory inventory = new();
     public PlayerEffectsController playerEffectsController;
     public PlayerRoleManager roleManager;
-    public PlayerStatsSystem.PlayerStats playerStats = new();
+    public PlayerStatsSystem.PlayerStats playerStats;
+    public ServerRoles serverRoles;
+
+    /// <summary>Ties it and its parts to the real player.</summary>
+    internal void Follow(UnityEngine.IPlace place)
+    {
+        UnityEngine.Component[] parts = [this, inventory, playerEffectsController, roleManager, playerStats, serverRoles];
+        foreach (UnityEngine.Component part in parts)
+            part.Real = place;
+    }
 
     public int PlayerId => Player.PlayerId;
     public NetworkConnectionToClient connectionToClient { get; }

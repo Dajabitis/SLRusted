@@ -293,6 +293,12 @@ effect, the warhead's start and stop, waves, and the end of the round with anoth
 candies, SCP-914, SCP-049, doors, elevators, lockers, generators, the radio, unloading and spectating.
 Two unit tests for the questions compile but were not run.
 
+Unity objects, 26 December 2026: checked on an offline server with two `sl-bot` players and 14 plugins. A test
+plugin's component got its methods, coroutines and timers, ended with its object, with the player and on a
+reload, and objects of players, pickups, doors and rooms had the real places. AdminTools' `/size`, `/ghost`,
+`/model`, `/rocket` and `/explode` worked; the other bot was told the hidden player is a spectator and the
+disguised one is SCP-049. Updater only started, as it has no repository set. Not checked with the game's client.
+
 ## Built-in map editor · 22 December 2026
 
 25 December 2026: `Prefab` places 26 pieces of the game. The code and its tests compile; the test suites

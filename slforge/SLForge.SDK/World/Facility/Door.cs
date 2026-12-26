@@ -107,6 +107,8 @@ public readonly struct Door : IEquatable<Door>
         TryRefresh(out var fresh) && fresh.ActiveLocks.HasFlag(reason);
 
     /// <summary>The name Remote Admin knows the door by, such as <c>GATE_A</c>. Most doors have none.</summary>
+    /// <summary>The direction the door faces.</summary>
+    public bool TryGetForward(out Vector3 forward) => SlForgeGame.TryDoorForward(NetId, out forward);
     public bool TryGetName(out string name) => SlForgeGame.TryDoorTag(NetId, ComponentIndex, out name);
     public bool TryRepair() => SlForgeGame.RepairDoor(snapshot);
 

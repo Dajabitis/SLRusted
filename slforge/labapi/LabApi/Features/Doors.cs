@@ -26,11 +26,24 @@ namespace LabApi.Features.Wrappers
         private readonly SdkDoor? _door;
 
         /// <summary>A door that a player uses. <see cref="Base"/> knows it as it was then.</summary>
-        internal Door(DoorVariant door) =>
+        internal Door(DoorVariant door)
+        {
             (Base, _door) = (door, SdkDoors.List.Where(known => known.NetId == door.netId).Select(known => (SdkDoor?)known).FirstOrDefault());
+            Place();
+        }
 
-        internal Door(SdkDoor door) =>
+        internal Door(SdkDoor door)
+        {
             (Base, _door) = (new DoorVariant(door.NetId, default, door.TargetOpen), door);
+            Place();
+        }
+
+        private void Place() => Base.Real = new FixedPlace(Base.netId, "Door", Position, Rotation, () => !IsDestroyed);
+
+        public Quaternion Rotation => _door is { } door && door.TryGetForward(out var ahead)
+            ? Quaternion.LookRotation(new(ahead.X, ahead.Y, ahead.Z)) : Quaternion.identity;
+        public GameObject GameObject => Base.gameObject;
+        public Transform Transform => Base.transform;
 
         public static IReadOnlyCollection<Door> List => [.. SdkDoors.List.Select(door => new Door(door))];
 

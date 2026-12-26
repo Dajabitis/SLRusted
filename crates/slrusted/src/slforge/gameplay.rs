@@ -1320,6 +1320,106 @@ unsafe extern "C" fn player_console(
     })
 }
 
+/// The round trip and the time since the last message in milliseconds, the two halves of the Remote
+/// Admin permissions, and the bits of the body's height.
+unsafe extern "C" fn player_facts(
+    ctx: *mut (),
+    handle: Handle,
+    out: *mut i32,
+    cap: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let (session, server) = (&*api.session, &*api.server);
+        let permissions = session.plugin_account(conn).map_or(0, |known| known.0);
+        let milliseconds = |seconds: f64| (seconds.max(0.0) * 1000.0) as i32;
+        let quiet = server
+            .last_message_time(conn)
+            .map_or(0.0, |heard| api.now - heard);
+        let values = [
+            milliseconds(server.rtt(conn).unwrap_or(0.0)),
+            milliseconds(quiet),
+            permissions as i32,
+            (permissions >> 32) as i32,
+            session.plugin_body_height(conn).to_bits() as i32,
+        ];
+        if count.is_null() || out.is_null() || (cap as usize) < values.len() || cap < 0 {
+            return 3;
+        }
+        std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len());
+        count.write(values.len() as i32);
+        0
+    })
+}
+
+unsafe extern "C" fn player_address(
+    ctx: *mut (),
+    handle: Handle,
+    out: *mut u8,
+    cap: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let Some((_, address)) = (&*api.session).plugin_account(conn) else {
+            return 2;
+        };
+        copy_player_buffer(address.as_bytes(), out, cap, count, 256)
+    })
+}
+
+/// Four numbers of the room's rotation in the world.
+unsafe extern "C" fn room_rotation(ctx: *mut (), world_id: u64, index: u32, out: *mut f32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let session = &*api.session;
+        let index = index as usize;
+        if out.is_null() {
+            return 3;
+        }
+        if room_state(session, index).is_none_or(|room| room.world_id != world_id) {
+            return 2;
+        }
+        let Some(rotation) = session.rooms_ref().room_rotation(index) else {
+            return 2;
+        };
+        std::ptr::copy_nonoverlapping(rotation.as_ptr(), out, rotation.len());
+        0
+    })
+}
+
+/// Three numbers of the direction that the door faces.
+unsafe extern "C" fn door_forward(ctx: *mut (), net_id: u32, out: *mut f32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if api.doors.is_null() {
+            return 1;
+        }
+        if out.is_null() {
+            return 3;
+        }
+        let Some(forward) = (&*api.doors).door_forward(net_id) else {
+            return 2;
+        };
+        std::ptr::copy_nonoverlapping(forward.as_ptr(), out, forward.len());
+        0
+    })
+}
+
+/// Runs with the console's own lines, after this frame.
+unsafe extern "C" fn server_command(ctx: *mut (), text: *const u8, len: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(line) = broadcast_text(text, len).filter(|line| !line.contains('\n')) else {
+            return 3;
+        };
+        (&mut *api.session).plugin_command(line);
+        0
+    })
+}
+
 /// The watched player's net id, 0 for nobody.
 unsafe extern "C" fn player_spectated(ctx: *mut (), handle: Handle, out: *mut u32) -> i32 {
     with_player_api(ctx, false, |api| unsafe {
@@ -3179,6 +3279,11 @@ pub(super) fn table() -> GameplayApiV1 {
         pickup_attachments,
         item_details,
         judge_text,
+        player_facts,
+        player_address,
+        server_command,
+        room_rotation,
+        door_forward,
     }
 }
 
@@ -3191,7 +3296,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            124 * std::mem::size_of::<usize>()
+            129 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);
