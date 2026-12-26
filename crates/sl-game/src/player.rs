@@ -239,6 +239,15 @@ impl PlayerFactory {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_stub_with_strangled_effect() -> Self {
+        let mut factory = Self::test_stub();
+        factory
+            .effects
+            .push(crate::effects::Effect::Strangled.script().into());
+        factory
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_stub_with_grappled_effect() -> Self {
         let mut factory = Self::test_stub();
         factory
