@@ -9,25 +9,25 @@ public sealed class ActionHooksPlugin : Plugin
 {
     public override void OnEnabled()
     {
-        // Before: refuse or change it. The game may be busy, so only use what the event tells.
-        Events.Inventory.DroppingItem.Before(e =>
+        // "-ing" is before it happens: refuse or change it. The game may be busy, so only use what the event tells.
+        Events.Inventory.DroppingItem(e =>
         {
             if (e.ItemType == ItemTypeId.Coin)
                 e.IsAllowed = false;
         });
-        Events.Facility.InteractingDoor.Before(e =>
+        Events.Facility.InteractingDoor(e =>
         {
             if (e.TryGetPlayer(out KnownPlayer player) && player.Role == RoleTypeId.Tutorial)
                 e.CanOpen = true;
         });
 
-        // After: nobody has refused it, and the game can be used.
-        Events.Player.ReceivingLoadout.After(e =>
+        // "-ed" is after it: nobody has refused it, and the game can be used.
+        Events.Player.ReceivedLoadout(e =>
         {
             if (e.Role == RoleTypeId.ClassD && Players.TryGetByNetId(e.PlayerNetId, out Player player))
                 player.Inventory.TryGive(ItemTypeId.Coin, out _);
         });
-        Events.Scp.Scp173Snapping.After(e =>
+        Events.Scp.Scp173Snapped(e =>
         {
             if (e.TryGetPlayer(out KnownPlayer scp) && e.TryGetTarget(out KnownPlayer victim))
                 Log.Info($"{scp.Nickname} snapped the neck of {victim.Nickname}");

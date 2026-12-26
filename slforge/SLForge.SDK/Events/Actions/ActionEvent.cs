@@ -6,9 +6,9 @@ namespace SLForge.SDK.Events;
 public readonly record struct KnownPlayer(uint NetId, int PlayerId, string Nickname, RoleTypeId Role);
 
 /// <summary>
-/// Something that is about to happen, for <see cref="ActionHooks{T}.Before"/>, or has been let happen, for
-/// <see cref="ActionHooks{T}.After"/>. Before it happens the game may be in the middle of its work: decide with what
-/// the event holds, and use the game in <c>After</c>.
+/// Something that is about to happen, for the events that end in "-ing", or has been let happen, for those in "-ed".
+/// Before it happens the game may be in the middle of its work: decide with what the event holds, and use the game
+/// afterwards.
 /// </summary>
 public abstract class ActionEvent : ICancellableEvent
 {

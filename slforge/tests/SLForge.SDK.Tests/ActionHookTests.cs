@@ -32,10 +32,10 @@ internal static unsafe partial class Program
         QuestionSubject item = new(0, 5, (int)ItemTypeId.Medkit, 0, -1, 0, false, default);
         var heard = new List<string>();
         ItemDroppingEvent? late = null;
-        IDisposable throws = first.Inventory.DroppingItem.Before(e => { e.IsThrown = true; throw new InvalidOperationException(); }, 10);
-        first.Inventory.DroppingItem.Before(e => heard.Add($"first {e.IsThrown} {e.Serial} {e.ItemType}"));
-        second.Inventory.DroppingItem.Before(e => e.IsThrown = true);
-        second.Inventory.DroppingItem.After(e => { late = e; heard.Add($"after {e.IsThrown}"); });
+        IDisposable throws = first.Inventory.DroppingItem(e => { e.IsThrown = true; throw new InvalidOperationException(); }, 10);
+        first.Inventory.DroppingItem(e => heard.Add($"first {e.IsThrown} {e.Serial} {e.ItemType}"));
+        second.Inventory.DroppingItem(e => e.IsThrown = true);
+        second.Inventory.DroppedItem(e => { late = e; heard.Add($"after {e.IsThrown}"); });
         ActionHub.Turn();
         Check(listenedTo == (int)DecisionKinds.DropItem && hasJudge, "the server asks about what plugins subscribe to");
 
@@ -63,13 +63,13 @@ internal static unsafe partial class Program
         Check(direct.SequenceEqual(["DropItem True True"]) && !drop.IsThrown && heard.Last() == "after False",
             "the direct listener gets what the plugins left, and has the last word");
         int before = heard.Count;
-        IDisposable refuses = first.Inventory.DroppingItem.Before(e => e.IsAllowed = false, 5);
-        second.Inventory.DroppingItem.Before(e => e.IsAllowed = true, -5);
+        IDisposable refuses = first.Inventory.DroppingItem(e => e.IsAllowed = false, 5);
+        second.Inventory.DroppingItem(e => e.IsAllowed = true, -5);
         drop = Asked(DecisionKinds.DropItem, item);
         ActionHub.Judge(drop);
         RunTurns();
         Check(!drop.IsAllowed && direct.Count == 1 && !heard.Skip(before).Any(line => line.StartsWith("after")),
-            "what is refused stays refused, and neither the direct listener nor After hears of it");
+            "what is refused stays refused, and neither the direct listener nor the event after it hears of it");
         refuses.Dispose();
 
         ActionHub.Judge(Asked(DecisionKinds.ChangeItem, item));
@@ -86,39 +86,39 @@ internal static unsafe partial class Program
         second.Clear();
         ActionHub.Turn();
         Check(listenedTo == 0 && !hasJudge && !ActionHub.NeedsTurn, "nothing is left of plugins that are gone");
-        Expect<ObjectDisposedException>(() => first.Player.Dying.Before(static _ => { }));
+        Expect<ObjectDisposedException>(() => first.Player.Dying(static _ => { }));
         WaitingActions(Plugin(), RunTurns);
     }
 
     static void TypedActions(PluginEventSubscriptions plugin)
     {
         string? cuffed = null, freed = null;
-        plugin.Player.Cuffing.Before(e => cuffed = $"{e.PlayerNetId} {e.TargetNetId}");
-        plugin.Player.Uncuffing.Before(e => freed = $"{e.TargetNetId}");
+        plugin.Player.Cuffing(e => cuffed = $"{e.PlayerNetId} {e.TargetNetId}");
+        plugin.Player.Uncuffing(e => freed = $"{e.TargetNetId}");
         ActionHub.Judge(Asked(DecisionKinds.Cuff, new(9, 0, -1, 0, -1, 1, true, default)));
         Check(cuffed == $"{NetId} 9" && freed is null, "cuffing is not uncuffing");
 
-        plugin.Player.Spawning.Before(e => (e.UsesSpawnPoint, e.Position, e.Rotation) = (false, new(1, 2, 3), 90));
+        plugin.Player.Spawning(e => (e.UsesSpawnPoint, e.Position, e.Rotation) = (false, new(1, 2, 3), 90));
         Question spawn = Asked(DecisionKinds.Action, new(0, 0, (int)RoleTypeId.ClassD, 0, -1, 1, true, default), DecisionActions.Spawn);
         ActionHub.Judge(spawn);
         Check(spawn.Detail == 0 && spawn.Position == new Vector3(1, 2, 3) && spawn.Duration == 90, "a spawn can be moved");
-        plugin.Player.Spawning.Before(e => e.Position = new(float.NaN, 0, 0), -1);
+        plugin.Player.Spawning(e => e.Position = new(float.NaN, 0, 0), -1);
         ActionHub.Judge(spawn);
         Check(spawn.Position == new Vector3(1, 2, 3), "a place that is no number does not count");
 
         LoadoutReceivingEvent? loadout = null;
-        plugin.Player.ReceivingLoadout.Before(e => loadout = e);
+        plugin.Player.ReceivingLoadout(e => loadout = e);
         ActionHub.Judge(Asked(DecisionKinds.Action, new(0, 0, (int)RoleTypeId.ClassD, 0, -1, 1, true, default), DecisionActions.Loadout, text: "14 0 22:30"));
         Check(loadout!.Items.SequenceEqual([(ItemTypeId)14, (ItemTypeId)0]) && loadout.Ammo.Single() is { Key: (ItemTypeId)22, Value: 30 }, "a loadout is read");
 
-        plugin.Player.Banning.Before(e => (e.Reason, e.Seconds) = ("other", 60));
+        plugin.Player.Banning(e => (e.Reason, e.Seconds) = ("other", 60));
         Question ban = Asked(DecisionKinds.Action, new(3, 0, 0, 0, -1, 600, true, default), DecisionActions.Ban, text: "why");
         ActionHub.Judge(ban);
         Check(ban.Effect == "other" && ban.Detail == 60, "a ban can be changed");
 
         ActionHub.SetPlayersForTests(new KnownPlayer(NetId, PlayerId, "Someone", RoleTypeId.Scp173));
         KnownPlayer known = default;
-        plugin.Scp.Scp173Snapping.Before(e => e.TryGetPlayer(out known));
+        plugin.Scp.Scp173Snapping(e => e.TryGetPlayer(out known));
         ActionHub.Judge(Asked(DecisionKinds.Action, new(9, 0, -1, 0, -1, 0, false, default), DecisionActions.Scp173Snap));
         Check(known is { Nickname: "Someone", Role: RoleTypeId.Scp173 }, "players are known during a question");
     }
@@ -127,14 +127,14 @@ internal static unsafe partial class Program
     {
         var told = new List<string>();
         int asked = 0;
-        plugin.Facility.InteractingDoor.Before(e =>
+        plugin.Facility.InteractingDoor(e =>
         {
             asked++;
             if (e.ObjectNetId == 1) e.Cancel();
             else e.CanOpen = true;
         });
-        plugin.Facility.InteractingDoor.After(e => told.Add($"door {e.ObjectNetId} {e.RequiredPermissions}"));
-        plugin.Player.Escaping.Before(e => (e.Scenario, e.NewRole) = (EscapeScenario.Scientist, RoleTypeId.Tutorial));
+        plugin.Facility.InteractedDoor(e => told.Add($"door {e.ObjectNetId} {e.RequiredPermissions}"));
+        plugin.Player.Escaping(e => (e.Scenario, e.NewRole) = (EscapeScenario.Scientist, RoleTypeId.Tutorial));
         heldActions.AddRange([Held(1, DecisionKinds.Door, target: 1), Held(2, DecisionKinds.Door), Held(3, DecisionKinds.Escape, role: 1)]);
         ActionHub.Turn();
         Check(answers.SequenceEqual([(1, false, false, 0, -1), (2, true, true, 0, -1), (3, true, false, 3, (int)RoleTypeId.Tutorial)]),

@@ -79,17 +79,18 @@ Do not invoke live game calls inside staged decision callbacks. The repository's
 
 ### Actions, before and after
 
-Most actions of players, SCPs and the server have an `ActionHooks<T>` in their group of `Events`; `Events/Actions/ActionSubscriptions.cs` lists them. `slforge/examples/ActionHooksPlugin` is a working example.
+Most actions of players, SCPs and the server have a pair of events with LabAPI's names, such as `StartingWarhead` and `StartedWarhead`; `Events/Actions/ActionSubscriptions.cs` lists them. `slforge/examples/ActionHooksPlugin` is a working example.
 
 ```csharp
-Events.Inventory.DroppingItem.Before(e => e.IsAllowed = e.ItemType != ItemTypeId.Coin);
-Events.Scp.Scp173Snapping.After(e => Log.Info($"{e.TargetNetId} was snapped"));
+Events.Inventory.DroppingItem(e => e.IsAllowed = e.ItemType != ItemTypeId.Coin);
+Events.Scp.Scp173Snapped(e => Log.Info($"{e.TargetNetId} was snapped"));
 ```
 
-- `Before` follows the rules of staged decisions above. The server waits for it, usually in the middle of its work, so do not call the game there. `TryGetPlayer` gives a player's name, ID and role without doing so.
-- `After` runs in the plugin's next owner turn, when the game can be used. No plugin has refused the action, but the game may still have stopped it for a reason of its own. The event cannot be changed any more.
+- "-ing" follows the rules of staged decisions above. The server waits for it, usually in the middle of its work, so do not call the game there. `TryGetPlayer` gives a player's name, ID and role without doing so.
+- "-ed" runs in the plugin's next owner turn, when the game can be used. No plugin has refused the action, but the game may still have stopped it for a reason of its own. The event cannot be changed any more.
 - The server only asks about what a plugin subscribes to. These events need the gameplay table and have no `EventKind`.
-- `Decisions` remains for the one plugin that answers by itself, such as the LabAPI bridge. It is asked after all `Before` handlers and only about what they allow.
+- `Decisions` remains for the one plugin that answers by itself, such as the LabAPI bridge. It is asked after all "-ing" handlers and only about what they allow.
+- Where an older event tells the same, it stays the only one: `Player.Died` and `Escaped`, `Server.RoundEnded`, `Scp.Scp914KnobChanged` and `Scp914Activated`. `UsedItem` and `ReloadedWeapon` run when the use or the reload has finished.
 - Damage and role changes keep their own events, `Player.Hurting` and `Player.ChangingRole`.
 
 ## Host capabilities

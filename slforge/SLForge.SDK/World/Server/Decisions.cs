@@ -242,7 +242,8 @@ public readonly record struct HitReport(uint VictimNetId, uint AttackerNetId, in
 
 /// <summary>
 /// Lets a plugin decide about actions by itself. Only one can at a time, the last to call <see cref="TryListen"/>, and
-/// it is asked after the handlers of <see cref="Events.ActionHooks{T}"/>, which most plugins should use instead.
+/// it is asked after the handlers of events such as <see cref="InventorySubscriptions.DroppingItem"/>, which most
+/// plugins should use instead.
 /// </summary>
 public static class Decisions
 {
