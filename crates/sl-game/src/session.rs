@@ -8112,7 +8112,13 @@ impl Session {
                         let mut out = Vec::new();
                         state.on_player_removed(&p, &self.context(now), conn, now, &mut out);
                         for action in out {
-                            self.pending_scp3114_actions.push((owner, action));
+                            // Role reset above already released this target's effect. A
+                            // deferred disable could clear a fresh hold acquired in this
+                            // same event batch; preserve the old owner's terminal RPC.
+                            if !matches!(&action, crate::scp3114::Action::Strangled { victim, enabled: false } if *victim == conn)
+                            {
+                                self.pending_scp3114_actions.push((owner, action));
+                            }
                         }
                     }
                     self.scp3114.insert(owner, state);
@@ -12802,6 +12808,54 @@ mod scp3114_departure_tests {
         session.scp3114_finish_retired_targets(&replacement, &mut world);
         assert!(session.scp3114_strangle_victim(2));
         assert!(session.scp3114_pending_retired_targets.is_empty());
+    }
+
+    #[test]
+    fn old_role_change_release_does_not_clear_new_strangle() {
+        let (mut session, players, mut world) = setup();
+        let fresh_target = session.scp3114.get_mut(&3).unwrap().target.take().unwrap();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        for conn in [1, 2, 3] {
+            server.on_connected(conn, 0.0);
+            server.set_ready(conn);
+        }
+        // Actual role reset clears the old hold but queues its terminal notification.
+        assert!(session.set_role_with_flags(
+            2,
+            role::SCIENTIST,
+            0,
+            &players,
+            &mut world,
+            &mut server,
+            0.1,
+            &mut rand::thread_rng()
+        ));
+        assert_eq!(session.roles[&2].role, role::SCIENTIST);
+        assert!(session.scp3114[&1].target.is_none());
+        assert!(!session.scp3114_strangle_victim(2));
+        assert!(session.pending_scp3114_actions.iter().any(|(owner, action)| {
+            *owner == 1 && matches!(action, crate::scp3114::Action::Rpc { payload, .. } if payload.first().copied() == Some(crate::scp3114::strangle_rpc::TARGET_KILLED))
+        }));
+        // Another owner acquires the same surviving connection's new role before
+        // queued notifications drain. Use the same effect action as on_strangle.
+        session.scp3114.get_mut(&3).unwrap().target = Some(fresh_target);
+        session.run_scp3114_action(
+            3,
+            crate::scp3114::Action::Strangled {
+                victim: 2,
+                enabled: true,
+            },
+            &players,
+            &mut world,
+            &mut server,
+            0.1,
+        );
+        assert!(session.scp3114_strangle_victim(2));
+        for (owner, action) in std::mem::take(&mut session.pending_scp3114_actions) {
+            session.run_scp3114_action(owner, action, &players, &mut world, &mut server, 0.1);
+        }
+        assert_eq!(session.scp3114[&3].target, Some(fresh_target));
+        assert!(session.scp3114_strangle_victim(2));
     }
 
     #[test]

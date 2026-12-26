@@ -705,6 +705,7 @@
         "session::scp3114_departure_tests::retired_owner_releases_strangled_only_after_last_live_hold",
         "session::scp3114_departure_tests::retired_owner_does_not_clear_reused_target_identity",
         "session::scp3114_departure_tests::missing_owner_view_releases_last_strangle_hold",
+        "session::scp3114_departure_tests::old_role_change_release_does_not_clear_new_strangle",
         "scp3114::tests::capsule_closest_point",
         "scp3114::tests::network_behaviour_encoding",
         "scp3114::tests::params_parse_sync_indices_and_settings",
