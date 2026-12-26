@@ -12807,6 +12807,43 @@ mod scp953_late_join_tests {
         assert!(!session.interactions_blocked(2));
     }
 
+    #[test]
+    fn departed_grapple_distinguishes_queued_target_incarnations() {
+        for same_incarnation in [true, false] {
+            let mut session = session_with_grapple();
+            let mut players = roster();
+            players.factory = crate::player::PlayerFactory::test_stub_with_grappled_effect();
+            let mut world = World::new();
+            let mut server = connected_server();
+            session.roles.get_mut(&2).unwrap().role = role::CLASS_D;
+            session.roles.get_mut(&3).unwrap().role = role::SCP_953;
+            session.admin_flags.insert(2, admin::admin_flag::GOD_MODE);
+            session
+                .effects
+                .enable_until_disabled(2, Status::Grappled, 0.0, &players, &mut world);
+            let mut other = Scp953::spawn(0.0, 0);
+            let mut grapple = session.scp953[&1].grapple.clone().unwrap();
+            grapple.serial = 8;
+            other.grapple = Some(grapple);
+            session.scp953.insert(3, other);
+            session.scp953_queue_gone(1, &players);
+            if same_incarnation {
+                session.scp953_queue_gone(3, &players);
+            } else {
+                let other_roster = Players::test_roster(&[(1, 10), (2, 999), (3, 30), (4, 40)]);
+                session.scp953_queue_gone(3, &other_roster);
+            }
+            assert_eq!(session.scp953_pending_gone.len(), 2);
+            // Inspect the exact first release stage before synchronous damage/drain.
+            session.scp953_release_pending_gone_marker(&players, &mut world);
+            assert_eq!(session.scp953_grappled(2), same_incarnation);
+            session.scp953_finish_pending_gone(&players, &mut world, &mut server, 0.1);
+            assert!(session.scp953_pending_gone.is_empty());
+            assert!(!session.scp953_grappled(2));
+            assert_eq!(session.roles[&2].role, role::CLASS_D);
+        }
+    }
+
     fn connected_server() -> MirrorServer {
         let mut server = MirrorServer::new(sl_net::ServerConfig::default());
         for conn in [1, 2, 3, 4] {

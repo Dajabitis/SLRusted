@@ -1088,6 +1088,33 @@ impl Session {
         });
     }
 
+    /// Match terminal FateChanged cleanup: do not release the shared interaction
+    /// marker while another current owner still holds this victim. The front
+    /// remains queued until synchronous departure damage completes.
+    pub(super) fn scp953_release_pending_gone_marker(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+    ) {
+        let Some(p) = self.scp953_pending_gone.front() else {
+            return;
+        };
+        let victim = p.grapple.victim;
+        if p.victim_net_id.is_some()
+            && p.victim_net_id == players.get(victim).map(|h| h.net_id)
+            && !self
+                .scp953
+                .values()
+                .any(|state| state.grapple_victim() == Some(victim))
+            && !self.scp953_pending_gone.iter().skip(1).any(|pending| {
+                pending.grapple.victim == victim && pending.victim_net_id == p.victim_net_id
+            })
+        {
+            self.effects
+                .disable(victim, Effect::Grappled, players, world);
+        }
+    }
+
     /// Drains queued attacker-gone grapples (`ServerHandleScp953Death`): the victim
     /// dies to the pounce handler and the fate becomes Abandoned.
     pub(super) fn scp953_finish_pending_gone(
@@ -1101,6 +1128,7 @@ impl Session {
         // ragdoll creation event sets the serial and sends DraggedDead first. Only the
         // entries present at this tick's start are drained; fresh departures wait.
         for _ in 0..self.scp953_pending_gone.len() {
+            self.scp953_release_pending_gone_marker(players, world);
             let Some(p) = self.scp953_pending_gone.front() else {
                 break;
             };
@@ -1108,20 +1136,6 @@ impl Session {
             let same_victim = p.victim_net_id.is_some()
                 && p.victim_net_id == players.get(victim).map(|h| h.net_id);
             if same_victim {
-                // Match terminal FateChanged cleanup: a departed simulator does not
-                // release the shared interaction marker while another current owner
-                // (live or queued) still has this victim. Skip the front being drained.
-                if !self
-                    .scp953
-                    .values()
-                    .any(|state| state.grapple_victim() == Some(victim))
-                    && !self.scp953_pending_gone.iter().skip(1).any(|pending| {
-                        pending.grapple.victim == victim && pending.victim_net_id == p.victim_net_id
-                    })
-                {
-                    self.effects
-                        .disable(victim, Effect::Grappled, players, world);
-                }
                 if p.grapple.fate_sent == scp953::fate::DRAGGED_ALIVE {
                     let handler = DamageHandler::scp953(
                         p.attacker.clone(),

@@ -963,6 +963,7 @@
         "session::scp953_late_join_tests::round_start_discards_pending_snapshot_for_next_tick",
         "session::scp953_late_join_tests::terminal_grapple_releases_surviving_victim_only_after_last_owner",
         "session::scp953_late_join_tests::departed_grapple_releases_marker_only_after_last_current_owner",
+        "session::scp953_late_join_tests::departed_grapple_distinguishes_queued_target_incarnations",
         "admin::commands::shared::tests::pb2_ridlist_reports_nested_duplicate_unnamed_and_rebuilt_rosters",
         "session::scp953_late_join_tests::repeated_ready_does_not_replay_role_rpcs_or_snapshot",
         "zones::tests::nested_room_identifiers_are_recorded_for_ridlist",
