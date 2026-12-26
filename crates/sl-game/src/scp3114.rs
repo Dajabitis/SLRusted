@@ -1176,10 +1176,10 @@ fn closest_point_on_capsule(point: Vec3, center: Vec3, height: f32, radius: f32)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn params() -> Scp3114Params {
+    pub(crate) fn params() -> Scp3114Params {
         let json = serde_json::json!({
             "role": ROLE, "team": 0, "object": "Scp3114", "active": true,
             "subroutines": [

@@ -839,6 +839,8 @@ pub struct Session {
     pub(crate) scp3114_initial_ragdolls_done: bool,
     /// SCP-3114 actions queued by `on_disconnected` (no world/server there).
     pub(crate) pending_scp3114_actions: Vec<(ConnectionId, crate::scp3114::Action)>,
+    /// Retired strangle victims awaiting an identity-checked effect release.
+    scp3114_pending_retired_targets: Vec<(ConnectionId, i32, u32)>,
     /// Ragdolls destroyed by cleanup; the wearers are revealed on the next update.
     pub(crate) pending_scp3114_ragdoll_removals: Vec<u32>,
     /// `Scp3114History.RoundOverallHistory`: what `scp3114history` prints.
@@ -1142,6 +1144,7 @@ impl Session {
             pinata_doors: Vec::new(),
             scp3114_initial_ragdolls_done: false,
             pending_scp3114_actions: Vec::new(),
+            scp3114_pending_retired_targets: Vec::new(),
             pending_scp3114_ragdoll_removals: Vec::new(),
             scp3114_history: Default::default(),
             pending_actions: Vec::new(),
@@ -6410,7 +6413,7 @@ impl Session {
                 }
             }
         }
-        self.scp3114.remove(&conn);
+        self.scp3114_queue_retired_owner(conn);
         self.scp3114_history.forget(conn);
         self.scp1507.remove(&conn);
         self.pending_actions.retain(|(c, _)| *c != conn);
@@ -7864,6 +7867,7 @@ impl Session {
         for (owner, a) in std::mem::take(&mut self.pending_actions) {
             logs.extend(self.run_action(owner, a, players, world, server, now));
         }
+        self.scp3114_finish_retired_targets(players, world);
         for (owner, a) in std::mem::take(&mut self.pending_scp3114_actions) {
             logs.extend(self.run_scp3114_action(owner, a, players, world, server, now));
         }
@@ -8615,7 +8619,7 @@ impl Session {
         }
         self.scp079_on_role_changed(conn, r, players, world, server, now);
         self.afk_on_role_changed(conn);
-        self.scp3114.remove(&conn);
+        self.scp3114_retire_owner(conn, players, world);
         self.scp3114_history.forget(conn);
         if r == crate::scp3114::ROLE
             && let Some(p) = &self.scp3114_params
@@ -13029,6 +13033,92 @@ mod pry_gate_tests {
         );
         assert!(session.pending_world_events.is_empty());
         assert!(session.pending_door_ops.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod scp3114_departure_tests {
+    use super::*;
+
+    fn setup() -> (Session, Players, World) {
+        let mut session = super::view_yaw_tests::test_session();
+        let params = crate::scp3114::tests::params();
+        let mut players = Players::test_roster(&[(1, 10), (2, 20), (3, 30)]);
+        players.factory = crate::player::PlayerFactory::test_stub_with_strangled_effect();
+        session.order = vec![1, 2, 3];
+        for (conn, role) in [
+            (1, crate::scp3114::ROLE),
+            (2, role::CLASS_D),
+            (3, crate::scp3114::ROLE),
+        ] {
+            session.roles.insert(
+                conn,
+                PlayerRole {
+                    role,
+                    ..PlayerRole::default()
+                },
+            );
+            let handle = players.get(conn).unwrap();
+            session.set_scp079_ids(conn, handle.player_id, handle.net_id);
+        }
+        for owner in [1, 3] {
+            let mut state = crate::scp3114::Scp3114::spawn(&params, 0.0);
+            state.target = Some(crate::scp3114::StrangleTarget {
+                victim: 2,
+                victim_player_id: 2,
+                target_position: [0.0; 3],
+                attacker_position: [0.0; 3],
+            });
+            session.scp3114.insert(owner, state);
+        }
+        session.set_scp3114(params);
+        let mut world = World::new();
+        session
+            .effects
+            .enable_until_disabled(2, Status::Strangled, 0.0, &players, &mut world);
+        assert!(session.scp3114_strangle_victim(2));
+        (session, players, world)
+    }
+
+    #[test]
+    fn retired_owner_releases_strangled_only_after_last_live_hold() {
+        let (mut session, players, mut world) = setup();
+        // Exact retirement stage used by the ordinary role change path.
+        session.scp3114_retire_owner(1, &players, &mut world);
+        assert!(!session.scp3114.contains_key(&1));
+        assert!(session.scp3114_strangle_victim(2));
+        session.on_disconnected(3, Some(30));
+        assert!(!session.scp3114.contains_key(&3));
+        assert!(session.scp3114_strangle_victim(2));
+        assert_eq!(session.scp3114_pending_retired_targets.len(), 1);
+        session.scp3114_finish_retired_targets(&players, &mut world);
+        assert!(!session.scp3114_strangle_victim(2));
+        assert!(session.scp3114_pending_retired_targets.is_empty());
+    }
+
+    #[test]
+    fn retired_owner_does_not_clear_reused_target_identity() {
+        let (mut session, players, mut world) = setup();
+        session.scp3114_retire_owner(1, &players, &mut world);
+        session.on_disconnected(3, Some(30));
+        let mut replacement = Players::test_roster(&[(1, 10), (2, 99)]);
+        replacement.factory = crate::player::PlayerFactory::test_stub_with_strangled_effect();
+        // Same connection and player id, different object identity.
+        session.scp3114_finish_retired_targets(&replacement, &mut world);
+        assert!(session.scp3114_strangle_victim(2));
+        assert!(session.scp3114_pending_retired_targets.is_empty());
+    }
+
+    #[test]
+    fn missing_owner_view_releases_last_strangle_hold() {
+        let (mut session, players, mut world) = setup();
+        session.scp3114_retire_owner(1, &players, &mut world);
+        // The frame update drops this owner because Me cannot be constructed.
+        session.roles.remove(&3);
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        session.update_scp3114(&players, &mut world, &mut server, 0.1, 0.1);
+        assert!(!session.scp3114.contains_key(&3));
+        assert!(!session.scp3114_strangle_victim(2));
     }
 }
 

@@ -13,7 +13,9 @@ use crate::geometry::{Vec3, add, euler, multiply, rotate};
 use crate::players::Players;
 use crate::roles::role;
 use crate::scp173::Recipients;
-use crate::scp3114::{Action, Me, RagdollView, Scp3114, Scp3114Params, attack_result};
+use crate::scp3114::{
+    Action, Me, RagdollView, Scp3114, Scp3114Params, StrangleTarget, attack_result,
+};
 
 /// `MapGeneration.RoomName.Lcz173`.
 const ROOM_LCZ_173: i32 = 7;
@@ -221,6 +223,80 @@ impl Session {
         Ok(logs)
     }
 
+    /// Release only a surviving target's current incarnation, and only after
+    /// its last live owner has retired. No new role RPC/cooldown is synthesized.
+    fn scp3114_release_retired_target(
+        &mut self,
+        victim: ConnectionId,
+        player_id: i32,
+        net_id: u32,
+        players: &Players,
+        world: &mut World,
+    ) {
+        if players
+            .get(victim)
+            .is_some_and(|h| h.player_id == player_id && h.net_id == net_id)
+            && !self.scp3114.values().any(|state| {
+                state.target.is_some_and(|target| {
+                    target.victim == victim && target.victim_player_id == player_id
+                })
+            })
+        {
+            self.effects
+                .disable(victim, Status::Strangled, players, world);
+        }
+    }
+
+    fn scp3114_release_retired_hold(
+        &mut self,
+        target: StrangleTarget,
+        players: &Players,
+        world: &mut World,
+    ) {
+        if let Some(handle) = players.get(target.victim) {
+            self.scp3114_release_retired_target(
+                target.victim,
+                target.victim_player_id,
+                handle.net_id,
+                players,
+                world,
+            );
+        }
+    }
+
+    pub(super) fn scp3114_retire_owner(
+        &mut self,
+        owner: ConnectionId,
+        players: &Players,
+        world: &mut World,
+    ) {
+        if let Some(target) = self.scp3114.remove(&owner).and_then(|state| state.target) {
+            self.scp3114_release_retired_hold(target, players, world);
+        }
+    }
+
+    /// Disconnect has no live player/world arguments; bind the pending release
+    /// to the same cached identity used by the session's other departure hooks.
+    pub(super) fn scp3114_queue_retired_owner(&mut self, owner: ConnectionId) {
+        if let Some(target) = self.scp3114.remove(&owner).and_then(|state| state.target)
+            && self.scp079_player_ids.get(&target.victim) == Some(&target.victim_player_id)
+            && let Some(&net_id) = self.scp079_net_ids.get(&target.victim)
+        {
+            self.scp3114_pending_retired_targets.push((
+                target.victim,
+                target.victim_player_id,
+                net_id,
+            ));
+        }
+    }
+
+    pub(super) fn scp3114_finish_retired_targets(&mut self, players: &Players, world: &mut World) {
+        for (victim, player_id, net_id) in std::mem::take(&mut self.scp3114_pending_retired_targets)
+        {
+            self.scp3114_release_retired_target(victim, player_id, net_id, players, world);
+        }
+    }
+
     /// Every SCP-3114's frame update.
     pub(super) fn update_scp3114(
         &mut self,
@@ -240,6 +316,9 @@ impl Session {
                 continue;
             };
             let Some(me) = self.scp3114_me(conn, players) else {
+                if let Some(target) = state.target {
+                    self.scp3114_release_retired_hold(target, players, world);
+                }
                 continue;
             };
             let viewers = self.viewers(conn, players, now);
