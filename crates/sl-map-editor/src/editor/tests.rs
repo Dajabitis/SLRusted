@@ -118,7 +118,6 @@ fn settle(editor: &mut MapEditor, next: &mut u32) -> (Vec<Placement>, Vec<u32>) 
                     Content::Toy(_)
                     | Content::Door(_)
                     | Content::Tesla(_)
-                    | Content::Elevator(_)
                     | Content::Generator(_)
                     | Content::Locker(_)
                     | Content::Workstation { .. }

@@ -66,8 +66,8 @@ Requires `FacilityManagement`.
 | `mp save <map>` | Merges created objects into a map file and reloads it |
 
 Objects: `Primitive`, `Light`, `Door`, `ItemSpawnpoint`, `PlayerSpawnpoint`, `Capybara`, `Text`,
-`ShootingTarget`, `Teleport`, `Interactable`, `Waypoint`, `Scp079Camera`, `Generator`, `TeslaGate`, `Elevator`,
-`Locker`, `Workstation`, `PlayerBlocker`, `Prefab`. An object is aimed at by its collider or
+`ShootingTarget`, `Teleport`, `Interactable`, `Waypoint`, `Scp079Camera`, `Generator`, `TeslaGate`, `Locker`,
+`Workstation`, `PlayerBlocker`, `Prefab`. An object is aimed at by its collider or
 its indicator; new objects always have one.
 
 A primitive's `primitive_type` is one of `Sphere`, `Capsule`, `Cylinder`, `Cube`, `Plane`, `Quad`,
@@ -103,19 +103,6 @@ the game's own while below 0. Scale 1 is the model's own size; the facility's ga
 Scale does not change the ranges. When the shock hits is decided by the client's animation, whatever
 the times say. Cameras and Tesla gates need a `colliders.json` extracted with the current
 `tools/asset-extract`.
-
-An `Elevator` carries players and items between two places. The object is the cabin at the lower stop and
-`top_offset` is how far the other stop is, in meters, as seen from the cabin: `(0, 10, 0)` is 10 m up
-(`mp modify topoffset 0 10 0`). It can also lead sideways or down. `travel_time` is the seconds between
-the stops, from 0.5, and `door_type` the doors at them. The buttons of those doors and the panel in the
-cabin send it to the other stop; locking either door stops it. A turquoise box shows the other stop while
-indicators are on. The way between the stops has to be free: the cabin goes through walls. It has one
-size, whatever the scale, and moving or changing it makes it anew at the lower stop. ProjectMER does not
-know the section `elevators`.
-
-Clients cannot drive an elevator they do not know, so the server tells them where the cabin is, as
-ProjectMER's elevators in schematics do. Passengers see nothing move until it stops. It needs
-`elevators.json` and `colliders.json`.
 
 A locker's `locker_type` is `PedestalScp500`, `LargeGun`, `RifleRack`, `Misc`, `Medkit`, `Adrenaline`,
 `ExperimentalWeapon` or a pedestal of another SCP item (`PedestalScp018`, `...207`, `...244`, `...268`,
@@ -212,7 +199,7 @@ Using the gun and its keys requires `FacilityManagement`, whoever picked it up.
 
 ## Differences from ProjectMER
 
-- **Not supported yet**: elevators in schematics (`Elevator` and `ElevatorDoor` blocks), camera transfers, audio, light flicker, damageable blocks and triggers that
+- **Not supported yet**: camera transfers, audio, light flicker, damageable blocks and triggers that
   react to other triggers. `mp load` lists what it left out, and `mp save` keeps those
   sections of the file.
 - `Clutter` blocks of a schematic are there with their `SpawnChance`, with everything below them. It is

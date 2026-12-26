@@ -200,7 +200,7 @@ fn moves_to(from: &Placement, to: &Placement) -> bool {
         && (from.hidden, from.parent) == (to.hidden, to.parent)
         && !matches!(
             from.content,
-            Content::Pickup { .. } | Content::CullingParent { .. } | Content::Elevator(_)
+            Content::Pickup { .. } | Content::CullingParent { .. }
         )
         // Clients never look at a static toy's position again.
         && !from.is_static

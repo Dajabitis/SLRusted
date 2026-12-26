@@ -447,11 +447,6 @@ impl Waypoints {
         }
     }
 
-    /// `WaypointBase.OnDestroy`: frees a movable waypoint's id.
-    pub fn remove_movable(&mut self, id: u8) {
-        self.movable.retain(|m| m.id != id);
-    }
-
     pub fn set_physics_sample(&mut self, id: u8, motion: Motion) {
         if let Some(m) = self.movable.iter_mut().find(|m| m.id == id) {
             m.physics_motion = Some(motion);

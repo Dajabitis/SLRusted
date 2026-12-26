@@ -172,7 +172,6 @@ impl Session {
         for (old, new) in self.take_moved_map_objects() {
             self.map_editor.renumbered(old, new);
         }
-        self.send_map_elevators(world, server, now);
         self.fill_map_lockers(world, server, now);
         self.admin_toys.rest(world, now);
         self.admin_toys
@@ -309,9 +308,6 @@ impl Session {
                     .map_or_else(Spawned::Failed, Spawned::Toy),
                 Content::Tesla(tesla) => self
                     .spawn_map_tesla(tesla, &pose, doors, world, server, now)
-                    .map_or_else(Spawned::Failed, Spawned::Toy),
-                Content::Elevator(elevator) => self
-                    .spawn_map_elevator(elevator, &pose, doors, world, server, now)
                     .map_or_else(Spawned::Failed, Spawned::Toy),
                 Content::Generator(generator) => self
                     .spawn_map_generator(generator, &pose, doors, world, server, now)

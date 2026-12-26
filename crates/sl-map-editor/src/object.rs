@@ -41,7 +41,6 @@ pub enum Content {
     },
     Door(DoorSpec),
     Tesla(TeslaSpec),
-    Elevator(ElevatorSpec),
     Generator(GeneratorSpec),
     Locker(LockerSpec),
     Workstation {
@@ -119,31 +118,6 @@ impl Default for TeslaSpec {
         }
     }
 }
-
-/// An elevator between two stops. The object itself is the cabin at the first one.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ElevatorSpec {
-    /// The second stop as the cabin sees it from the first, in meters.
-    pub top_offset: Vec3,
-    /// Seconds between the stops.
-    pub travel_time: f32,
-    /// ProjectMER's `DoorType` of the doors at the stops, 0 to 11.
-    pub door: i32,
-}
-
-impl Default for ElevatorSpec {
-    fn default() -> Self {
-        Self {
-            top_offset: [0.0, 10.0, 0.0],
-            travel_time: 5.0,
-            door: 0,
-        }
-    }
-}
-
-/// The middle of the cabin from its floor, and its size inside.
-pub const CABIN_CENTER: Vec3 = [0.0, 1.7918, -0.2625];
-pub const CABIN_SIZE: Vec3 = [4.066, 4.1005, 4.3777];
 
 /// An SCP-079 generator as a map describes it.
 #[derive(Clone, Copy, Debug, PartialEq)]

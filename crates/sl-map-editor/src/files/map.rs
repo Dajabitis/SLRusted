@@ -5,12 +5,10 @@ use crate::files::values;
 use crate::files::yaml::Yaml;
 use crate::math::Vec3;
 use crate::object::placed::PlacedKind;
-use crate::object::{
-    Content, DoorSpec, ElevatorSpec, GeneratorSpec, LockerSpec, TEXT_SIZE, TeslaSpec, target,
-};
+use crate::object::{Content, DoorSpec, GeneratorSpec, LockerSpec, TEXT_SIZE, TeslaSpec, target};
 
 /// The sections this server spawns, in ProjectMER's spawn order.
-pub const SECTIONS: [&str; 20] = [
+pub const SECTIONS: [&str; 19] = [
     "primitives",
     "lights",
     "doors",
@@ -27,7 +25,6 @@ pub const SECTIONS: [&str; 20] = [
     "player_blockers",
     "generators",
     "tesla_gates",
-    "elevators",
     PREFABS,
     "schematics",
     "teleports",
@@ -49,7 +46,7 @@ const SPLIT_PREFABS: [(&str, &str, &str, i32); 2] = [
 ];
 
 /// The section and default properties of an object type `mp create` accepts.
-pub const CREATABLE: [(&str, &str); 19] = [
+pub const CREATABLE: [(&str, &str); 18] = [
     ("Primitive", "primitives"),
     ("Light", "lights"),
     ("Door", "doors"),
@@ -67,7 +64,6 @@ pub const CREATABLE: [(&str, &str); 19] = [
     ("PlayerBlocker", "player_blockers"),
     ("Generator", "generators"),
     ("TeslaGate", "tesla_gates"),
-    ("Elevator", "elevators"),
     ("Prefab", PREFABS),
 ];
 
@@ -250,15 +246,6 @@ pub fn object(section: &str, entry: &Yaml) -> Result<(Anchor, Body), String> {
                 cooldown_time: read!("cooldown_time", values::number, default.cooldown_time),
             };
             return Ok((anchor, Body::Object(Content::Tesla(tesla))));
-        }
-        "elevators" => {
-            let default = ElevatorSpec::default();
-            let elevator = ElevatorSpec {
-                top_offset: read!("top_offset", values::vector, default.top_offset),
-                travel_time: read!("travel_time", values::number, default.travel_time),
-                door: read!("door_type", values::door_type, default.door),
-            };
-            return Ok((anchor, Body::Object(Content::Elevator(elevator))));
         }
         "generators" => {
             let default = GeneratorSpec::default();
@@ -530,17 +517,6 @@ mod tests {
                 unlocked: true,
                 permissions: 0,
                 ..GeneratorSpec::default()
-            })
-        );
-        assert_eq!(
-            content(
-                "elevators",
-                "top_offset: (0, 4.5, 2)\ntravel_time: 3\ndoor_type: Ez\n"
-            ),
-            Content::Elevator(ElevatorSpec {
-                top_offset: [0.0, 4.5, 2.0],
-                travel_time: 3.0,
-                door: 2,
             })
         );
         assert_eq!(

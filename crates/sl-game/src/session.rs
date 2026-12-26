@@ -2388,7 +2388,7 @@ impl Session {
 
     /// Whether a door interaction targets an elevator door or chamber.
     pub fn elevator_handles(&self, net_id: u32) -> bool {
-        self.elevators.handles(net_id) || self.is_map_elevator(net_id)
+        self.elevators.handles(net_id)
     }
 
     pub(crate) fn interactions_blocked(&self, conn: ConnectionId) -> bool {
@@ -2474,22 +2474,17 @@ impl Session {
             action: plugin_decisions::action::ELEVATOR,
             ..Default::default()
         };
-        let accepted = if self.is_map_elevator(net_id) {
-            let is_allowed = || asker.acts(player, subject).is_some();
-            self.call_map_elevator(net_id, collider_id, state.position, world, doors, is_allowed)
-        } else {
-            self.elevators.interact(
-                &self.schema,
-                world,
-                doors,
-                net_id,
-                state.position,
-                collider_id,
-                now,
-                trace,
-                || asker.acts(player, subject).is_some(),
-            )
-        };
+        let accepted = self.elevators.interact(
+            &self.schema,
+            world,
+            doors,
+            net_id,
+            state.position,
+            collider_id,
+            now,
+            trace,
+            || asker.acts(player, subject).is_some(),
+        );
         if accepted {
             self.pending_world_events.push(
                 crate::session::admin::PendingWorldEvent::ElevatorUsed {
@@ -2536,7 +2531,6 @@ impl Session {
             .update_with_simulation(world, doors, &mut self.waypoints, now, dt);
         self.move_elevator_passengers(&chamber_frames);
         self.pose_chambers();
-        self.update_map_elevators(world, doors, now);
         self.update_decontamination_map(world, doors, now, dt);
         self.update_warhead_map(world, doors, now);
         self.update_lockdown(world, doors, now);

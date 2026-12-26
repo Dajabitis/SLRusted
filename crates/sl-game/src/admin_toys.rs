@@ -2099,36 +2099,6 @@ impl AdminToys {
         }
     }
 
-    /// The id of a waypoint toy's waypoint.
-    pub(crate) fn waypoint_of(&self, net_id: u32) -> Option<u8> {
-        self.toys.get(&net_id)?.waypoint
-    }
-
-    /// Moves a toy without a parent, and tells no client.
-    pub(crate) fn carry(
-        &mut self,
-        net_id: u32,
-        position: Vec3,
-        world: &mut World,
-        waypoints: &mut Waypoints,
-    ) {
-        let Some(toy) = self.toys.get_mut(&net_id) else {
-            return;
-        };
-        toy.position = position;
-        let (rotation, waypoint) = (toy.rotation, toy.waypoint);
-        self.set_var(net_id, "Position", vec3_json(position), world);
-        if let Some(object) = world.get_mut(net_id) {
-            object.position = position;
-            for component in &mut object.components {
-                component.state_mut().sync_vars.clear_dirty();
-            }
-        }
-        if let Some(id) = waypoint {
-            waypoints.move_toy_waypoint(id, position, rotation);
-        }
-    }
-
     fn waypoint_priority(&self, net_id: u32) -> f32 {
         self.toys.get(&net_id).map_or(0.0, |t| t.waypoint_priority)
     }

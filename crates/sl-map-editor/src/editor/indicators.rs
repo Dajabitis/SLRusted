@@ -5,7 +5,7 @@ use crate::files::values::PREFAB_TYPES;
 use crate::math::transform::Transform;
 use crate::math::{Vec3, add, euler, rotate};
 use crate::object::placed::PlacedKind;
-use crate::object::{CABIN_CENTER, CABIN_SIZE, Catalog, Content, Placement, SMOOTHING};
+use crate::object::{Catalog, Content, Placement, SMOOTHING};
 
 /// `PrimitiveType` and `PrimitiveFlags.Visible`.
 const SPHERE: i32 = 0;
@@ -90,13 +90,6 @@ pub fn of(body: &Body, frames: &[Transform], scale: Vec3, catalog: &Catalog) -> 
                 mark(CUBE, color, VISIBLE, at.position, at.rotation, scale);
                 let (position, rotation) = arrow(at, 0.6);
                 mark(CUBE, color, VISIBLE, position, rotation, [0.1, 0.1, 1.0]);
-            }
-            // Where the cabin stops at the top.
-            Body::Object(Content::Elevator(elevator)) => {
-                let offset = rotate(at.rotation, add(elevator.top_offset, CABIN_CENTER));
-                let color = [0.11, 0.98, 0.92, 0.3];
-                let position = add(at.position, offset);
-                mark(CUBE, color, VISIBLE, position, at.rotation, CABIN_SIZE);
             }
             Body::Object(Content::Prefab(kind)) => {
                 let color = [1.0, 0.0, 0.0, 0.5];
