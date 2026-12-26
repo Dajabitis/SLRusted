@@ -330,11 +330,7 @@ impl Session {
                     if doors.try_pry_gate(world, server, door, now, role)
                         && let Some(conn) = conn
                     {
-                        let opened = doors
-                            .target_states(world, door.0)
-                            .first()
-                            .copied()
-                            .unwrap_or(true);
+                        let opened = doors.target_state(world, door);
                         self.pending_world_events.push(
                             crate::session::admin::PendingWorldEvent::DoorInteracted {
                                 conn,
