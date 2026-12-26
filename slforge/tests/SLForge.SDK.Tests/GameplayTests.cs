@@ -43,7 +43,7 @@ internal static unsafe partial class Program
         Expect<NotSupportedException>(() => _ = Map.Capture());
         Check(nativeCalls == beforeCaptureWithoutCapability, "map capture fails closed before any host call without GameplayApiV1");
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
-        PickupSpawnCapabilityTests();
+        WorldSpawnCapabilityTests();
         SetGameplayTable();
         SlForgeGame.SetPlayerApi(PlayerTable());
         CheckGameplayApi();

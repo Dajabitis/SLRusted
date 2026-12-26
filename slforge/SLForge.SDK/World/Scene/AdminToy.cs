@@ -113,11 +113,12 @@ public static class AdminToys
         TryGet(handle, out var toy) ? toy
         : throw new GameEntityUnavailableException($"Admin toy object {handle} is unavailable");
 
+    /// <summary>Spawns a primitive and returns its handle and requested pose unless a fresh gameplay observation is available.</summary>
     public static bool TrySpawnPrimitive(PrimitiveSettings settings, out AdminToy toy)
     {
         bool ok = SlForgeGame.SpawnPrimitive(settings, out var obj);
         toy = ok ? new AdminToy(new AdminToySnapshot(obj.Handle, settings.Pose.Position, settings.Pose.Rotation, settings.Pose.Scale)) : default;
-        if (ok && TryGet(obj.Handle, out var fresh))
+        if (ok && SlForgeGame.HasGameplayApiV1 && TryGet(obj.Handle, out var fresh))
             toy = fresh;
         return ok;
     }

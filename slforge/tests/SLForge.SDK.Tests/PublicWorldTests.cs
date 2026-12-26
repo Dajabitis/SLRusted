@@ -72,15 +72,33 @@ internal static unsafe partial class Program
         return 0;
     }
 
-    static void PickupSpawnCapabilityTests()
+    static int primitiveCapabilitySpawnCalls, primitiveCapabilitySpawnResult;
+    static EntityHandle primitiveCapabilityHandle;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WPrimitiveSpawnCapability(IntPtr c, PrimitiveNative* p, EntityHandle* o)
     {
-        Check(!SlForgeGame.HasWorldApiV1 && !SlForgeGame.HasGameplayApiV1, "pickup capabilities start absent");
+        int status = Status();
+        if (status != 0) return status;
+        primitiveCapabilitySpawnCalls++;
+        if (primitiveCapabilitySpawnResult != 0) return primitiveCapabilitySpawnResult;
+        *o = primitiveCapabilityHandle;
+        return 0;
+    }
+
+    static void WorldSpawnCapabilityTests()
+    {
+        Check(!SlForgeGame.HasWorldApiV1 && !SlForgeGame.HasGameplayApiV1, "world spawn capabilities start absent");
         var table = WorldTable();
         table.PickupSpawn = &WPickupSpawnCapability;
+        table.PrimitiveSpawn = &WPrimitiveSpawnCapability;
         SlForgeGame.SetWorldApi(table);
         var position = new Vector3(3, 4, 5);
         var rotation = Quaternion.Identity;
+        var settings = new PrimitiveSettings(PrimitiveShape.Cube, new ObjectPose(position, rotation, new Vector3(3, 3, 3)),
+            Vector4.One, PrimitiveFlags.Visible);
         pickupCapabilityHandle = new EntityHandle(70, 8);
+        primitiveCapabilityHandle = new EntityHandle(100, 10);
         bool previousContext = contextReady;
         try
         {
@@ -96,6 +114,16 @@ internal static unsafe partial class Program
                 !rejected.IsAssigned && pickupCapabilitySpawnCalls == 2, "world-only native rejection stays false");
             pickupCapabilitySpawnResult = 0;
 
+            before = nativeCalls;
+            Check(AdminToys.TrySpawnPrimitive(settings, out var partialToy) && partialToy.Handle == primitiveCapabilityHandle &&
+                partialToy.Position == settings.Pose.Position && partialToy.Rotation == settings.Pose.Rotation &&
+                partialToy.Scale == settings.Pose.Scale && primitiveCapabilitySpawnCalls == 1 && nativeCalls == before + 1,
+                "world-only primitive spawn returns committed handle with requested pose, no gameplay probe");
+            primitiveCapabilitySpawnResult = 2;
+            Check(!AdminToys.TrySpawnPrimitive(settings, out var rejectedToy) && !rejectedToy.IsAssigned &&
+                primitiveCapabilitySpawnCalls == 2, "world-only primitive rejection stays false");
+            primitiveCapabilitySpawnResult = 0;
+
             SetGameplayTable();
             Check(Pickups.TrySpawn(ItemTypeId.Medkit, position, rotation, out var observed) &&
                 observed.Handle == pickupCapabilityHandle && observed.Serial == 1 &&
@@ -107,10 +135,20 @@ internal static unsafe partial class Program
                 pending.Position == position && pickupCapabilitySpawnCalls == 4,
                 "both capabilities retain the fallback when the new handle is not listed");
 
+            Check(AdminToys.TrySpawnPrimitive(settings, out var observedToy) && observedToy.Handle == primitiveCapabilityHandle &&
+                observedToy.Position == Vector3.Zero && observedToy.Scale.X == 2 && primitiveCapabilitySpawnCalls == 3,
+                "both capabilities retain the fresh listed primitive observation");
+            primitiveCapabilityHandle = new EntityHandle(101, 10);
+            Check(AdminToys.TrySpawnPrimitive(settings, out var pendingToy) && pendingToy.Handle == primitiveCapabilityHandle &&
+                pendingToy.Position == settings.Pose.Position && pendingToy.Scale == settings.Pose.Scale &&
+                primitiveCapabilitySpawnCalls == 4, "both capabilities retain the primitive pose fallback when not listed");
+
             contextReady = false;
             ExpectReason(GameApiUnavailableReason.ContextRejected, () =>
                 Pickups.TrySpawn(ItemTypeId.Medkit, position, rotation, out _));
-            Check(pickupCapabilitySpawnCalls == 4, "rejected context cannot commit another spawn");
+            Check(pickupCapabilitySpawnCalls == 4, "rejected context cannot commit another pickup spawn");
+            ExpectReason(GameApiUnavailableReason.ContextRejected, () => AdminToys.TrySpawnPrimitive(settings, out _));
+            Check(primitiveCapabilitySpawnCalls == 4, "rejected context cannot commit another primitive spawn");
         }
         finally
         {
@@ -119,6 +157,8 @@ internal static unsafe partial class Program
             SlForgeGame.ResetWorldApi();
             pickupCapabilityHandle = default;
             pickupCapabilitySpawnCalls = pickupCapabilitySpawnResult = 0;
+            primitiveCapabilityHandle = default;
+            primitiveCapabilitySpawnCalls = primitiveCapabilitySpawnResult = 0;
         }
     }
 
