@@ -242,7 +242,7 @@ public struct Quaternion(float x, float y, float z, float w) : IEquatable<Quater
     public override readonly string ToString() => FormattableString.Invariant($"({x:F5}, {y:F5}, {z:F5}, {w:F5})");
 }
 
-public struct Color(float r, float g, float b, float a) : IEquatable<Color>
+public partial struct Color(float r, float g, float b, float a) : IEquatable<Color>
 {
     public float r = r, g = g, b = b, a = a;
     public Color(float r, float g, float b) : this(r, g, b, 1) { }

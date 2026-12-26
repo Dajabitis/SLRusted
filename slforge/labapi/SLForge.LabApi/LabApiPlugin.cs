@@ -81,8 +81,11 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             FollowDummies();
             _actions.Update();
             if (ServerTurn.Frame % ConnectionFrames == 0)
+            {
                 foreach (Player player in Player.List)
                     player.ReadConnection();
+                Respawning.WaveManager.Refresh();
+            }
             Timing.Update();
             UnityEngine.Scene.Update();
             _seenRoles.Update();
@@ -159,6 +162,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             known.Remember();
             known.IsReady = true;
             known.ReadConnection();
+            DisplayCanvas.Welcome(known.ReferenceHub);
             PlayerEvents.PreAuthenticated.Invoke(new PlayerPreAuthenticatedEventArgs(known.UserId, known.IpAddress));
             PlayerEvents.Joined.Invoke(new PlayerJoinedEventArgs(known));
         }));

@@ -22,6 +22,17 @@ public static class DisplayCanvasExtensions
             canvas.Spawn(player.ReferenceHub);
     }
 
+    public static bool Show(this DisplayCanvas canvas, Player player) => player.IsPlayer && canvas.Show(player.ReferenceHub);
+    public static bool Hide(this DisplayCanvas canvas, Player player) => player.IsPlayer && canvas.Hide(player.ReferenceHub);
+    public static bool SetVisibility(this DisplayCanvas canvas, Player player, bool visible) =>
+        visible ? canvas.Show(player) : canvas.Hide(player);
+
+    public static DisplayCanvas HideByDefault(this DisplayCanvas canvas)
+    {
+        canvas.DefaultVisibility = CanvasVisibility.Hidden;
+        return canvas;
+    }
+
     public static DisplayCanvas WithSortOrder(this DisplayCanvas canvas, int sortOrder)
     {
         canvas.SortOrder = sortOrder;

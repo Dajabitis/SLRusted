@@ -1,5 +1,10 @@
 # Changelog
 
+## LabAPI bridge: respawn timers · unpublished, 2026-12-26
+
+- Plugins such as Timers load: canvases for everybody that can be hidden per player, the time of the four respawn waves, and all named colors of Unity.
+- Server-specific settings with headers and two buttons load too, but are not sent to the client; everybody has the default.
+
 ## LabAPI bridge: more Harmony patches · unpublished, 2026-12-26
 
 - Harmony patches now work on about 80 more methods of the game: items, weapons, the warhead, SCP-914, lockers, elevators, waves and the abilities of SCPs. A prefix that returns false stops the action. The list is in `slforge/labapi/README.md`.

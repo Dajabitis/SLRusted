@@ -1,5 +1,6 @@
 extern alias sdk;
 using DisplayKit.Elements;
+using DisplayKit.Enums;
 using DisplayKit.Interfaces;
 using Mirror;
 using sdk::SLForge.SDK.Features.Players;
@@ -7,6 +8,8 @@ using UnityEngine.UIElements;
 
 namespace DisplayKit.Enums
 {
+    public enum CanvasVisibility { Hidden, Visible }
+
     public enum FontType : byte
     {
         Default, LiberationSans, RobotoRegular, RobotoItalic, RobotoBold, RobotoBoldItalic, RobotoLight, RobotoLightItalic,
@@ -144,6 +147,9 @@ namespace DisplayKit.Elements
     {
         private static readonly HashSet<DisplayCanvas> Spawned = [];
 
+        /// <summary>Those who have the canvas, and whether they are to see it.</summary>
+        private readonly Dictionary<ReferenceHub, bool> _observers = [];
+        /// <summary>Those who see it. For the others the server has no screen at all.</summary>
         private readonly Dictionary<ReferenceHub, Screen> _viewers = [];
         /// <summary>Those whose screen plugins have not been told about.</summary>
         private readonly List<ReferenceHub> _new = [];
@@ -155,14 +161,75 @@ namespace DisplayKit.Elements
         /// <summary>Counts for players who get the canvas afterwards.</summary>
         public int? SortOrder { get; set; }
 
+        /// <summary>For players who get the canvas afterwards.</summary>
+        public CanvasVisibility DefaultVisibility { get; set; } = CanvasVisibility.Visible;
+
+        /// <summary>Whoever joins gets it too.</summary>
+        public bool IsGloballySpawned { get; private set; }
+
         public event Action<NetworkConnectionToClient>? OnPlayerCanvasConstructed;
 
         public static DisplayCanvas Create() => new();
 
+        public void Spawn()
+        {
+            IsGloballySpawned = true;
+            Spawned.Add(this);
+            foreach (ReferenceHub hub in ReferenceHub.AllHubs)
+                Spawn(hub);
+        }
+
         public void Spawn(ReferenceHub hub) => ServerTurn.Do(() =>
         {
             // Dummies and the server have no screen.
-            if (hub.Player.ConnectionId <= 0 || _viewers.ContainsKey(hub) || !hub.Player.TryOpenScreen(out Screen screen, SortOrder))
+            if (hub.Player.ConnectionId <= 0 || !_observers.TryAdd(hub, DefaultVisibility == CanvasVisibility.Visible))
+                return;
+            Spawned.Add(this);
+            _new.Add(hub);
+            Update(hub);
+        });
+
+        public void Show() => SetVisibility(true);
+        public bool Show(ReferenceHub hub) => SetVisibility(hub, true);
+        public void Hide() => SetVisibility(false);
+        public bool Hide(ReferenceHub hub) => SetVisibility(hub, false);
+
+        public void SetVisibility(bool visible)
+        {
+            foreach (ReferenceHub hub in _observers.Keys.ToArray())
+                SetVisibility(hub, visible);
+        }
+
+        /// <summary>False for someone who does not have the canvas.</summary>
+        internal bool SetVisibility(ReferenceHub hub, bool visible)
+        {
+            // Someone who is joining has a role before they have joined.
+            if (IsGloballySpawned)
+                Spawn(hub);
+            if (!_observers.ContainsKey(hub))
+                return false;
+            ServerTurn.Do(() =>
+            {
+                if (!_observers.ContainsKey(hub))
+                    return;
+                _observers[hub] = visible;
+                Update(hub);
+            });
+            return true;
+        }
+
+        /// <summary>Opens or closes the screen of someone who has the canvas.</summary>
+        private void Update(ReferenceHub hub)
+        {
+            if (_observers[hub] == _viewers.ContainsKey(hub))
+                return;
+            if (_viewers.Remove(hub, out Screen shown))
+            {
+                shown.TryClose();
+                ((IDisplayElement)this).Node.Forget(hub);
+                return;
+            }
+            if (!hub.Player.TryOpenScreen(out Screen screen, SortOrder))
                 return;
             if (!((IDisplayElement)this).Node.Build(hub, screen, screen.Root) || !screen.TryShow())
             {
@@ -171,13 +238,12 @@ namespace DisplayKit.Elements
                 throw new InvalidOperationException($"The server refused a screen for player {hub.PlayerId}");
             }
             _viewers.Add(hub, screen);
-            _new.Add(hub);
-            Spawned.Add(this);
-        });
+        }
 
         public void Destroy()
         {
             OnPlayerCanvasConstructed = null;
+            IsGloballySpawned = false;
             ServerTurn.Do(() =>
             {
                 foreach (var (hub, screen) in _viewers)
@@ -185,10 +251,23 @@ namespace DisplayKit.Elements
                     screen.TryClose();
                     ((IDisplayElement)this).Node.Forget(hub);
                 }
+                _observers.Clear();
                 _viewers.Clear();
                 _new.Clear();
                 Spawned.Remove(this);
             });
+        }
+
+        /// <summary>A player joined. One who was here before could not have a screen yet.</summary>
+        internal static void Welcome(ReferenceHub hub)
+        {
+            foreach (DisplayCanvas canvas in Spawned.ToArray())
+            {
+                if (canvas._observers.ContainsKey(hub))
+                    canvas.Update(hub);
+                else if (canvas.IsGloballySpawned)
+                    canvas.Spawn(hub);
+            }
         }
 
         /// <summary>A player left: the server has removed their screens already.</summary>
@@ -196,11 +275,12 @@ namespace DisplayKit.Elements
         {
             foreach (DisplayCanvas canvas in Spawned.ToArray())
             {
-                if (!canvas._viewers.Remove(hub))
+                if (!canvas._observers.Remove(hub))
                     continue;
                 canvas._new.Remove(hub);
-                ((IDisplayElement)canvas).Node.Forget(hub);
-                if (canvas._viewers.Count == 0)
+                if (canvas._viewers.Remove(hub))
+                    ((IDisplayElement)canvas).Node.Forget(hub);
+                if (canvas._observers.Count == 0 && !canvas.IsGloballySpawned)
                     Spawned.Remove(canvas);
             }
         }

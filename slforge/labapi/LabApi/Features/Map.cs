@@ -1,4 +1,6 @@
 extern alias sdk;
+using Respawning;
+using Respawning.Waves;
 using Interactables.Interobjects.DoorUtils;
 using InventorySystem.Items;
 using InventorySystem.Items.Usables.Scp330;
@@ -56,24 +58,62 @@ public class Elevator { internal Elevator() { } }
 
 public abstract class RespawnWave
 {
-    private protected RespawnWave(Faction faction) => Faction = faction;
+    private protected RespawnWave(TimeBasedWave wave) => Base = wave;
 
     internal static RespawnWave Of(int kind) => kind switch
     {
-        0 => new MtfWave(),
-        1 => new ChaosWave(),
-        2 => new MiniMtfWave(),
-        _ => new MiniChaosWave(),
+        0 => RespawnWaves.PrimaryMtfWave,
+        1 => RespawnWaves.PrimaryChaosWave,
+        2 => RespawnWaves.MiniMtfWave,
+        _ => RespawnWaves.MiniChaosWave,
     };
 
-    public Faction Faction { get; }
+    public TimeBasedWave Base { get; }
+    public Faction Faction => Base.TargetFaction;
+
+    /// <summary>Seconds. Below 0 while the wave is on its way.</summary>
+    public float TimeLeft => Base.Timer.TimeLeft;
+    public int RespawnTokens => Base.Timer.State.Tokens;
+    public float Influence => Base.Timer.State.Influence;
+    public bool IsForcefullyPaused => Base.Timer.IsForcefullyPaused;
 }
 
-public class MtfWave : RespawnWave { internal MtfWave() : base(Faction.FoundationStaff) { } }
-public class ChaosWave : RespawnWave { internal ChaosWave() : base(Faction.FoundationEnemy) { } }
-public abstract class MiniRespawnWave : RespawnWave { private protected MiniRespawnWave(Faction faction) : base(faction) { } }
-public class MiniMtfWave : MiniRespawnWave { internal MiniMtfWave() : base(Faction.FoundationStaff) { } }
-public class MiniChaosWave : MiniRespawnWave { internal MiniChaosWave() : base(Faction.FoundationEnemy) { } }
+public class MtfWave : RespawnWave
+{
+    internal MtfWave(NtfSpawnWave wave) : base(wave) => Base = wave;
+    public new NtfSpawnWave Base { get; }
+}
+
+public class ChaosWave : RespawnWave
+{
+    internal ChaosWave(ChaosSpawnWave wave) : base(wave) => Base = wave;
+    public new ChaosSpawnWave Base { get; }
+}
+
+public abstract class MiniRespawnWave : RespawnWave { private protected MiniRespawnWave(TimeBasedWave wave) : base(wave) { } }
+
+public class MiniMtfWave : MiniRespawnWave
+{
+    internal MiniMtfWave(NtfMiniWave wave) : base(wave) => Base = wave;
+    public new NtfMiniWave Base { get; }
+}
+
+public class MiniChaosWave : MiniRespawnWave
+{
+    internal MiniChaosWave(ChaosMiniWave wave) : base(wave) => Base = wave;
+    public new ChaosMiniWave Base { get; }
+}
+
+public static class RespawnWaves
+{
+    public static MtfWave PrimaryMtfWave { get; } = new(WaveManager.Waves.OfType<NtfSpawnWave>().First());
+    public static ChaosWave PrimaryChaosWave { get; } = new(WaveManager.Waves.OfType<ChaosSpawnWave>().First());
+    public static MiniMtfWave MiniMtfWave { get; } = new(WaveManager.Waves.OfType<NtfMiniWave>().First());
+    public static MiniChaosWave MiniChaosWave { get; } = new(WaveManager.Waves.OfType<ChaosMiniWave>().First());
+
+    public static RespawnWave? Get(SpawnableWaveBase? baseWave) => baseWave is null ? null
+        : new RespawnWave[] { PrimaryMtfWave, PrimaryChaosWave, MiniMtfWave, MiniChaosWave }.FirstOrDefault(wave => wave.Base == baseWave);
+}
 
 public class Locker { internal Locker() { } }
 

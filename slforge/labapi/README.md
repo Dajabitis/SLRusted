@@ -57,6 +57,12 @@ it reaches one of these.
 - `CustomEventsHandler` and `CustomHandlersManager`. The console names overridden events that are missing.
 - MEC coroutines. DisplayKit screens with boxes, texts and all styles. What is added to a screen after
   a player got it is not shown to them, as in the game.
+- DisplayKit canvases for everybody (`Spawn()`), shown and hidden per player. The server has no hidden screens:
+  showing one opens it anew.
+- The four respawn waves with their time, tokens and influence, to read only. `IsPaused` only knows of missing
+  tokens, not of the short pause after another wave.
+- `ServerSpecificSettings` with headers and two buttons, so that plugins load. Nothing is sent to the client,
+  and everybody has the default.
 
 A plugin can refuse or allow the use of doors, lockers, generators and the warhead button, using an
 item and flipping a coin, and decide about escapes. The server holds such an action until the next
