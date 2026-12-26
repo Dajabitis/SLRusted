@@ -386,6 +386,13 @@ Open: global bans, global mutes and global badges with a real affected account, 
 several players, and the public listing. Vectors prove the encodings and checks, not acceptance by
 the real service.
 
+## Elevator of the map editor · 26 December 2026
+
+`tests/map_editor_elevators.rs` rides one 10 m up with the real cabin, doors and colliders: a player and a
+medkit arrive, the doors close and open in order, a passenger is told of the new place only at the stop, and
+nothing is left after deleting it. An offline server with one `sl-bot` loaded and unloaded one without
+warnings. How it looks and feels in the game is unchecked, see CLIENT_QA_REQUIRED.
+
 ## CPU of an empty server · 26 December 2026
 
 Measured offline over 10 seconds with the old and new release server side by side on the owner's PC, at

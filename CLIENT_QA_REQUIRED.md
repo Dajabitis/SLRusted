@@ -1,5 +1,16 @@
 # Original-client acceptance
 
+## Elevator of the map editor · pending (26 December 2026)
+
+Checked by `tests/map_editor_elevators.rs` and by loading one on a server with a bot; never seen in the game.
+
+1. `mp create Elevator` on the Surface: the cabin stands with open doors, a turquoise box shows the other stop.
+2. Press the panel in the cabin and ride: the doors close, nothing shakes, the player arrives at the other stop and can walk out.
+3. Watch another player ride from outside, and spectate a rider.
+4. Call it with the button of the door at the stop it is not at.
+5. Drop an item in the cabin and ride with it.
+6. Try a sideways `top_offset`, then `mp delete`: nothing is left. The elevators of the facility still work.
+
 ## Built-in map editor · pending (22 December 2026)
 
 1. `mp create Primitive` while looking at a floor, then `mp create <schematic>`: both appear there;

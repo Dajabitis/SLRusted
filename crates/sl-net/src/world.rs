@@ -970,6 +970,45 @@ impl World {
         }
     }
 
+    /// Tells those who have an object where it is, with a spawn message: clients then move the one
+    /// they have. `with_state` also sends every SyncVar.
+    pub fn send_pose(
+        &mut self,
+        server: &mut MirrorServer,
+        net_id: u32,
+        told: impl Fn(ConnectionId) -> bool,
+        with_state: bool,
+        now: f64,
+    ) {
+        let state = with_state
+            .then(|| self.serialize_initial(net_id, now))
+            .flatten();
+        let Some(object) = self.objects.get(&net_id).filter(|o| !o.server_only) else {
+            return;
+        };
+        for &conn in object.observers.iter().filter(|conn| told(**conn)) {
+            let is_owner = object.owner == Some(conn);
+            self.spawn_writer.clear();
+            write_spawn(
+                &mut self.spawn_writer,
+                SpawnRef {
+                    net_id,
+                    is_local_player: false,
+                    is_owner,
+                    scene_id: object.scene_id,
+                    asset_id: object.asset_id,
+                    position: object.position,
+                    rotation: object.rotation,
+                    scale: object.scale,
+                    payload: state.as_ref().map(|(owner, observers)| {
+                        if is_owner { owner } else { observers }.as_slice()
+                    }),
+                },
+            );
+            server.send_packed(conn, self.spawn_writer.as_bytes(), RELIABLE, now);
+        }
+    }
+
     /// `NetworkServer.Destroy`: observers get `ObjectDestroyMessage`.
     pub fn destroy(&mut self, server: &mut MirrorServer, net_id: u32, now: f64) {
         self.take(server, net_id, now);

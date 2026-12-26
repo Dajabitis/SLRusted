@@ -626,6 +626,13 @@ impl Elevators {
         }
     }
 
+    /// How long the doors of the ordinary cabin take to close, and the center and size of its bounds.
+    pub(crate) fn standard_cabin(&self) -> Option<(f32, [Vec3; 2])> {
+        let cabin = &self.data.as_ref()?.default;
+        let size = [cabin.bounds_size, cabin.bounds_height, cabin.bounds_size];
+        Some((cabin.door_close_time, [cabin.bounds_center, size]))
+    }
+
     pub fn chamber_count(&self) -> usize {
         self.chambers.len()
     }

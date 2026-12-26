@@ -28,6 +28,6 @@ pub use files::map::CREATABLE;
 pub use files::values::{LOCKER_TYPES, PREFAB_TYPES, parse_html_color};
 pub use object::placed::PlacedKind;
 pub use object::{
-    Catalog, Content, DoorSpec, GeneratorSpec, LockerChamber, LockerLoot, LockerSpec, Placement,
-    TeslaSpec,
+    CABIN_CENTER, CABIN_SIZE, Catalog, Content, DoorSpec, ElevatorSpec, GeneratorSpec,
+    LockerChamber, LockerLoot, LockerSpec, Placement, TeslaSpec,
 };

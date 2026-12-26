@@ -103,6 +103,11 @@ const TESLA: &[Field] = &[
     field("windup_time", Kind::Float, "-1"),
     field("cooldown_time", Kind::Float, "-1"),
 ];
+const ELEVATOR: &[Field] = &[
+    field("top_offset", Kind::Vector, "(0.000, 10.000, 0.000)"),
+    field("travel_time", Kind::Float, "5"),
+    field("door_type", Kind::Enum(values::DOOR_TYPES), "Lcz"),
+];
 const PREFAB: &[Field] = &[field(
     "prefab_type",
     Kind::Enum(values::PREFAB_TYPES),
@@ -165,6 +170,7 @@ pub fn of(section: &str) -> &'static [Field] {
         "scp079_cameras" => CAMERA,
         "generators" => GENERATOR,
         "tesla_gates" => TESLA,
+        "elevators" => ELEVATOR,
         "prefabs" => PREFAB,
         "workstations" => WORKSTATION,
         "lockers" => LOCKER,

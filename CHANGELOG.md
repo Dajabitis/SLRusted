@@ -1,5 +1,10 @@
 # Changelog
 
+## Elevators in the map editor · unpublished, 2026-12-26
+
+- `mp create Elevator` makes an elevator between two places of your choosing, with the game's cabin and doors. `top_offset` says where the other stop is, `travel_time` how long the ride takes and `door_type` which doors it has. It carries players and items.
+- Elevators in schematics are not read yet.
+
 ## LabAPI: Unity objects · unpublished, 2026-12-26
 
 - Plugins can make `GameObject`s and add components of their own to them, to players, pickups, doors and rooms. `Update`, coroutines, parents and `Destroy` work.

@@ -1,6 +1,7 @@
-//! Doors, tesla gates, generators, lockers, workstations and prefabs of the map editor: spawned
+//! Doors, tesla gates, generators, lockers, workstations, elevators and prefabs of the map editor: spawned
 //! like the facility's own, but at any place and size.
 
+mod elevator;
 mod lockers;
 mod prefabs;
 
@@ -68,6 +69,8 @@ enum Kind {
     /// Solid, and nothing more.
     Structure,
     Phone,
+    /// The cabin; its doors are objects of their own.
+    Elevator,
     Hazard(prefabs::Hazard),
     CullingParent,
 }
@@ -88,6 +91,8 @@ pub(super) struct MapObjects {
     /// By net id, the order of `NetIdWaypoint`s.
     placed: BTreeMap<u32, MapObject>,
     lockers: lockers::Lockers,
+    /// By the net id of the cabin.
+    elevators: BTreeMap<u32, elevator::Elevator>,
     hazards: BTreeMap<u32, prefabs::PlacedHazard>,
     /// Old and new net ids of objects that were moved, for the editor.
     moved: Vec<(u32, u32)>,
@@ -99,6 +104,7 @@ impl MapObjects {
             name == TESLA
                 || name == GENERATOR
                 || name == CULLING_PARENT
+                || name == elevator::CABIN
                 || lockers::Lockers::is_prefab(name)
                 || prefabs::is_prefab(name)
                 || PREFABS
@@ -128,8 +134,9 @@ impl MapObjects {
     /// The object a hit collider's group belongs to.
     pub fn of_group(&self, group: u32) -> Option<u32> {
         let id = group & !FRAME_GROUP;
-        self.contains(id)
-            .then_some(id)
+        // An elevator's doors are part of it.
+        self.elevator_of(id)
+            .or_else(|| self.contains(id).then_some(id))
             .or_else(|| self.lockers.of_group(group))
     }
 }
@@ -142,6 +149,7 @@ fn collider_key(kind: Kind, template: &ObjectTemplate) -> String {
             format!("structure:{}", template.object)
         }
         Kind::Clutter => format!("connector:{}", template.object),
+        Kind::Elevator => format!("elevator:{}", template.object),
         Kind::Phone | Kind::Hazard(_) | Kind::CullingParent => {
             format!("prefab:{}", template.asset_id)
         }
@@ -475,7 +483,11 @@ impl Session {
                 }
             }
             // Its contents need more than a pose: see `settle_map_locker`.
-            Kind::Locker | Kind::Clutter | Kind::Structure | Kind::CullingParent => {}
+            Kind::Locker
+            | Kind::Clutter
+            | Kind::Structure
+            | Kind::CullingParent
+            | Kind::Elevator => {}
             Kind::Phone => self.settle_map_phone(net_id, old_id, &scaled(), pose),
             Kind::Hazard(hazard) => {
                 let placed = prefabs::PlacedHazard::new(hazard, *pose);
@@ -500,7 +512,20 @@ impl Session {
         let motions = (kind == Kind::Door)
             .then(|| doors.panel_motions_of(net_id))
             .flatten();
-        let root = collider_root(pose, prefab_scale);
+        // A cabin moves on, so its colliders are placed around its own origin.
+        let moves = kind == Kind::Elevator;
+        let root = if moves {
+            collider_root(
+                &Pose {
+                    position: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    ..*pose
+                },
+                prefab_scale,
+            )
+        } else {
+            collider_root(pose, prefab_scale)
+        };
         physics.set_group_enabled(net_id, true);
         physics.set_group_trigger(net_id, false);
         physics.add_prefab_body(
@@ -510,6 +535,9 @@ impl Session {
             room.map_or(0, |room| room as u32 + 1),
             &root,
             |collider| {
+                if kind == Kind::Elevator && collider.path == elevator::CABIN_LEAVES {
+                    return None;
+                }
                 let (motions, _) = panel_motion_for(motions.as_ref(), &collider.path);
                 let layer = Some(usize::from(collider.layer));
                 let moves = !motions.is_empty() || moving.contains(&layer);
@@ -520,6 +548,9 @@ impl Session {
                 })
             },
         );
+        if moves {
+            physics.set_body_pose(net_id, pose.position, pose.rotation);
+        }
         if kind == Kind::Door {
             physics.register_body_panels(net_id);
         }
@@ -611,9 +642,11 @@ impl Session {
                     Kind::Hazard(_) => {
                         self.map_objects.hazards.remove(&id);
                     }
-                    Kind::Clutter | Kind::Structure | Kind::CullingParent => {}
+                    // The editor makes an elevator anew instead.
+                    Kind::Clutter | Kind::Structure | Kind::CullingParent | Kind::Elevator => {}
                 }
                 self.map_objects.placed.insert(new_id, object);
+                self.map_objects.renumber_stop(id, new_id);
             }
             self.remove_map_body(id);
             self.settle_map_object(new_id, Some(id), &pose, doors, now);
@@ -669,6 +702,7 @@ impl Session {
                 Kind::Hazard(_) => {
                     self.map_objects.hazards.remove(&id);
                 }
+                Kind::Elevator => self.forget_map_elevator(id, doors, world, server, now),
                 Kind::Clutter | Kind::Structure | Kind::CullingParent => {}
                 Kind::Generator => {
                     self.generators.remove(id);
