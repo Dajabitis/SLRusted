@@ -41,6 +41,7 @@ impl Profile {
 struct Args {
     command: String,
     profile: Option<Profile>,
+    jobs: usize,
     /// What follows `--`, for the server.
     server: Vec<String>,
 }
@@ -70,12 +71,12 @@ fn run() -> Result<()> {
     match args.command.as_str() {
         "build" => {
             println!("{}", "SLRusted build".bold().cyan());
-            build(&root, args.profile.unwrap_or(Profile::Release))
+            build(&root, args.profile.unwrap_or(Profile::Release), args.jobs)
         }
         "build-run" => {
             println!("{}", "SLRusted build and run".bold().cyan());
             let profile = args.profile.unwrap_or(Profile::Release);
-            build(&root, profile)?;
+            build(&root, profile, args.jobs)?;
             println!();
             start(&root, profile, &args.server)
         }
@@ -90,7 +91,7 @@ fn run() -> Result<()> {
         }
         "package" => {
             println!("{}", "SLRusted package".bold().cyan());
-            package(&root)
+            package(&root, args.jobs)
         }
         "clean" => {
             println!("{}", "SLRusted clean".bold().cyan());
@@ -107,6 +108,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut parsed = Args {
         command: String::new(),
         profile: None,
+        // The other half keeps the computer usable.
+        jobs: (std::thread::available_parallelism().map_or(4, usize::from) / 2).max(2),
         server: Vec::new(),
     };
     while let Some(arg) = args.next() {
@@ -114,6 +117,12 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args> {
             "--" => parsed.server = args.by_ref().collect(),
             "--release" | "-r" | "release" => parsed.profile = Some(Profile::Release),
             "--debug" | "-d" | "debug" => parsed.profile = Some(Profile::Debug),
+            "--jobs" | "-j" => {
+                let jobs = args.next().and_then(|jobs| jobs.parse().ok());
+                parsed.jobs = jobs
+                    .filter(|jobs| *jobs > 0)
+                    .context("--jobs needs a number")?;
+            }
             "help" | "--help" | "-h" => parsed.command = "help".into(),
             "build" | "build-run" | "run" | "package" | "clean" if parsed.command.is_empty() => {
                 parsed.command = arg;
@@ -151,6 +160,10 @@ fn help() {
         "--debug, -d".bold()
     );
     println!(
+        "  {}   threads for building, half of the computer's by default",
+        "--jobs, -j N".bold()
+    );
+    println!(
         "  {} options for the server, such as {}",
         "-- <options> ".bold(),
         "-- --offline --port 7778".dimmed()
@@ -169,11 +182,11 @@ fn human(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1024.0 / 1024.0)
 }
 
-fn build(root: &Path, profile: Profile) -> Result<()> {
+fn build(root: &Path, profile: Profile, jobs: usize) -> Result<()> {
     let started = Instant::now();
     println!("{} {}\n", "Configuration".dimmed(), profile.name().bold());
     step("Build");
-    compile(root, profile)?;
+    compile(root, profile, jobs)?;
     let binary = profile.binary(root);
     let size = fs::metadata(&binary).with_context(|| format!("Missing {}", binary.display()))?;
     let path = binary.strip_prefix(root).unwrap_or(&binary);
@@ -193,21 +206,8 @@ const PACKAGE_GLIBC: &str = "2.36";
 
 /// Puts together what `tools/egg/install.sh` expects. Nothing from the game goes in: the
 /// installer makes `data` from the dedicated server that Steam gives it.
-fn package(root: &Path) -> Result<()> {
+fn package(root: &Path, jobs: usize) -> Result<()> {
     let started = Instant::now();
-    step("Build");
-    let mut cargo = Command::new("cargo");
-    cargo.args(["zigbuild", "--release", "--target"]);
-    cargo.arg(format!("{PACKAGE_TARGET}.{PACKAGE_GLIBC}"));
-    compile_with(root, cargo).context("This needs zig and cargo-zigbuild")?;
-    let host = "slforge/greenfield/SLForge.Host.Game";
-    let bridge = "slforge/labapi/SLForge.LabApi";
-    for project in [host, bridge] {
-        dotnet(root, &["build", project, "-c", "Release"])?;
-    }
-    done("Plugin host and LabAPI bridge built");
-
-    step("Package");
     let dist = root.join("dist");
     let stage = dist.join("package.tmp");
     if stage.exists() {
@@ -215,26 +215,21 @@ fn package(root: &Path) -> Result<()> {
     }
     let extract = stage.join("extract");
     fs::create_dir_all(&extract)?;
-    let extract_arg = extract.to_str().context("The path is not UTF-8")?;
-    dotnet(
-        root,
-        &[
-            "publish",
-            "tools/schema-extract",
-            "-c",
-            "Release",
-            "-r",
-            "linux-x64",
-            "--self-contained",
-            "-p:PublishSingleFile=true",
-            "-p:InvariantGlobalization=true",
-            "-p:DebugType=none",
-            // The same program for the same source: the installer makes `data` anew when it changes.
-            "-p:IncludeSourceRevisionInInformationalVersion=false",
-            "-o",
-            extract_arg,
-        ],
-    )?;
+    let host = "slforge/greenfield/SLForge.Host.Game";
+    let bridge = "slforge/labapi/SLForge.LabApi";
+
+    step("Build");
+    let mut cargo = Command::new("cargo");
+    cargo.args(["zigbuild", "--release", "--target"]);
+    cargo.arg(format!("{PACKAGE_TARGET}.{PACKAGE_GLIBC}"));
+    std::thread::scope(|scope| {
+        let managed = scope.spawn(|| build_managed(root, &[host, bridge], &extract));
+        compile_with(root, cargo, jobs).context("This needs zig and cargo-zigbuild")?;
+        managed.join().expect("the .NET build does not panic")
+    })?;
+    done("Plugin host and LabAPI bridge built");
+
+    step("Package");
     copy_files(&root.join("tools/asset-extract"), &extract, |name| {
         name.ends_with(".py") && !name.starts_with("test_")
     })?;
@@ -268,7 +263,7 @@ fn package(root: &Path) -> Result<()> {
     }
     let status = Command::new("zip")
         .current_dir(&stage)
-        .args(["-qr9", "../slrusted.zip", "."])
+        .args(["-qr6", "../slrusted.zip", "."])
         .status()
         .context("Failed to run zip")?;
     if !status.success() {
@@ -287,6 +282,32 @@ fn package(root: &Path) -> Result<()> {
         .dimmed()
     );
     Ok(())
+}
+
+/// The C# projects, and the schema extractor as one program that needs no .NET.
+fn build_managed(root: &Path, projects: &[&str], extract: &Path) -> Result<()> {
+    for project in projects {
+        dotnet(root, &["build", project, "-c", "Release"])?;
+    }
+    dotnet(
+        root,
+        &[
+            "publish",
+            "tools/schema-extract",
+            "-c",
+            "Release",
+            "-r",
+            "linux-x64",
+            "--self-contained",
+            "-p:PublishSingleFile=true",
+            "-p:InvariantGlobalization=true",
+            "-p:DebugType=none",
+            // The same program for the same source: the installer makes `data` anew when it changes.
+            "-p:IncludeSourceRevisionInInformationalVersion=false",
+            "-o",
+            extract.to_str().context("The path is not UTF-8")?,
+        ],
+    )
 }
 
 fn dotnet(root: &Path, args: &[&str]) -> Result<()> {
@@ -371,19 +392,19 @@ fn clean(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn compile(root: &Path, profile: Profile) -> Result<()> {
+fn compile(root: &Path, profile: Profile, jobs: usize) -> Result<()> {
     let mut cargo = Command::new("cargo");
     cargo.arg("build");
     if profile == Profile::Release {
         cargo.arg("--release");
     }
-    compile_with(root, cargo)
+    compile_with(root, cargo, jobs)
 }
 
-fn compile_with(root: &Path, mut cargo: Command) -> Result<()> {
+fn compile_with(root: &Path, mut cargo: Command, jobs: usize) -> Result<()> {
     cargo
         .current_dir(root)
-        .args(["--locked", "-p", "slrusted", "--jobs", "2"])
+        .args(["--locked", "-p", "slrusted", "--jobs", &jobs.to_string()])
         .env("CARGO_TERM_COLOR", "always")
         // Cargo counts the crates only for a terminal, unless it is told to.
         .env("CARGO_TERM_PROGRESS_WHEN", "always")
