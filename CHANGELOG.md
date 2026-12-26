@@ -1,5 +1,10 @@
 # Changelog
 
+## SLForge: events before and after an action · unpublished, 2026-12-26
+
+- SLForge plugins get 79 actions that only LabAPI plugins could decide about: items, doors, weapons, the warhead, waves, kicks and bans, reports, SCP-914 and the abilities of SCPs. `Before` can refuse or change one, `After` tells that nobody refused it.
+- They work next to the LabAPI bridge. SLForge plugins are asked first, and what they refuse the bridge does not see.
+
 ## Fixes from the Alpha 6 candidate · unpublished, 2026-12-26
 
 Taken from `integration/sem-alpha6-midday-candidate-20261226`, without its build, CI and test tooling:

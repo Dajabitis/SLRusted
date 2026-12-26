@@ -1,7 +1,7 @@
 namespace SLForge.SDK.Events;
 
 /// <summary>Inventory event subscriptions for the current plugin generation.</summary>
-public sealed class InventorySubscriptions
+public sealed partial class InventorySubscriptions
 {
     private readonly PluginEventSubscriptions events;
 

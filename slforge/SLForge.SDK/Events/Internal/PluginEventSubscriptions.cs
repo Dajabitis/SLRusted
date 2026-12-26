@@ -2,6 +2,9 @@ namespace SLForge.SDK.Events;
 
 internal sealed class PluginEventSubscriptions : IPluginEvents
 {
+    internal PluginActions Actions { get; }
+    private bool isCleared;
+
     private readonly List<IGenerationEventChannel> ownedChannels = [];
     private readonly Action publishInterest;
     private readonly Action<string, Exception>? reportError;
@@ -102,6 +105,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal PluginEventSubscriptions(Action<Action> defer, Action<string, Exception>? reportError = null)
     {
         this.reportError = reportError;
+        Actions = new(name => new ActionChannels(this, name), defer, reportError);
         Player = new(this, defer);
         Inventory = new(this);
         Firearm = new(this);
@@ -256,13 +260,21 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     {
         var channel = new EventChannel<T>(onChanged, name, reportError);
         ownedChannels.Add(channel);
+        // Hooks are made late, but a plugin that is gone cannot subscribe any more.
+        if (isCleared) channel.Clear();
         return channel;
+    }
+
+    private sealed class ActionChannels(PluginEventSubscriptions owner, string name) : IActionChannels
+    {
+        public EventChannel<T> Create<T>(Action onChanged) => owner.CreateChannel<T>(name, onChanged);
     }
 
     internal void Clear()
     {
         // Interest observers see each cleared snapshot before the next channel retires.
-        foreach (var channel in ownedChannels)
+        isCleared = true;
+        foreach (var channel in ownedChannels.ToArray())
             channel.Clear();
     }
 }

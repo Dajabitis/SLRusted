@@ -1,7 +1,7 @@
 namespace SLForge.SDK.Events;
 
 /// <summary>Scp event subscriptions for the current plugin generation.</summary>
-public sealed class ScpSubscriptions
+public sealed partial class ScpSubscriptions
 {
     private readonly PluginEventSubscriptions events;
 

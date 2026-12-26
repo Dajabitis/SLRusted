@@ -1,7 +1,7 @@
 namespace SLForge.SDK.Events;
 
 /// <summary>Firearm event subscriptions for the current plugin generation.</summary>
-public sealed class FirearmSubscriptions
+public sealed partial class FirearmSubscriptions
 {
     private readonly PluginEventSubscriptions events;
 

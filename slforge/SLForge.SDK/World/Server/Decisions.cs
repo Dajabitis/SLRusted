@@ -72,7 +72,7 @@ public enum DecisionKinds
 }
 
 /// <summary>What a question of <see cref="DecisionKinds.Action"/> is about. <c>action</c> in the server's
-/// <c>plugin_decisions.rs</c> has the same numbers and says what the subject holds.</summary>
+/// <c>session/plugins/decisions/kinds.rs</c> has the same numbers and says what the subject holds.</summary>
 public enum DecisionActions
 {
     None = 0,
@@ -196,6 +196,31 @@ public sealed class Question(DecisionKinds kind, uint playerNetId, HitReport hit
     public bool IsThrown { get => Detail != 0; set => Detail = value ? 1 : 0; }
     /// <summary>For <see cref="DecisionKinds.RoundEnd"/>: the game's <c>LeadingTeam</c>.</summary>
     public int Winner { get => Item; set => Item = value; }
+
+    /// <summary>For what waits for an answer.</summary>
+    internal PendingDecision Pending { get; init; }
+
+    internal readonly record struct Changes(bool IsAllowed, float Damage, string Effect, byte Intensity, float Duration,
+        Vector3 Position, int Item, int Detail)
+    {
+        internal bool IsValid => float.IsFinite(Damage) && float.IsFinite(Duration) && Effect is not null
+            && float.IsFinite(Position.X) && float.IsFinite(Position.Y) && float.IsFinite(Position.Z);
+    }
+
+    /// <summary>Everything that an answer can change.</summary>
+    internal Changes State
+    {
+        get => new(IsAllowed, Damage, Effect, Intensity, Duration, Position, Item, Detail);
+        set => (IsAllowed, Damage, Effect, Intensity, Duration, Position, Item, Detail) =
+            (value.IsAllowed, value.Damage, value.Effect, value.Intensity, value.Duration, value.Position, value.Item, value.Detail);
+    }
+
+    /// <summary>The question as it stands now, for the next one to ask.</summary>
+    internal Question Again() => new(Kind, PlayerNetId, Hit with { Damage = Damage }, Effect,
+        Subject with { ItemType = Item, Detail = Detail, IsSet = Detail != 0, Position = Position })
+    {
+        Action = Action, Pending = Pending, State = State,
+    };
 }
 
 /// <summary>What a question from <see cref="DecisionKinds.PickUp"/> on is about.</summary>
@@ -216,16 +241,18 @@ public readonly record struct HitReport(uint VictimNetId, uint AttackerNetId, in
     float HumeShield, Vector3 VictimPosition);
 
 /// <summary>
-/// Lets a plugin decide about actions while it may use the game, which events do not allow. One
-/// plugin at a time: the last call of <see cref="TryListen"/> counts for the whole server.
+/// Lets a plugin decide about actions by itself. Only one can at a time, the last to call <see cref="TryListen"/>, and
+/// it is asked after the handlers of <see cref="Events.ActionHooks{T}"/>, which most plugins should use instead.
 /// </summary>
 public static class Decisions
 {
     /// <summary>What waits from now on. <see cref="DecisionKinds.None"/> lets everything go on.</summary>
-    public static bool TryListen(DecisionKinds kinds) => SlForgeGame.DecisionsListen((int)kinds);
+    public static bool TryListen(DecisionKinds kinds) => ActionHub.ListenDirect(kinds);
 
     /// <summary>The first waiting action after the one with the id <paramref name="after"/>.</summary>
-    public static bool TryNext(int after, out PendingDecision pending)
+    public static bool TryNext(int after, out PendingDecision pending) => ActionHub.TryNextForDirect(after, out pending);
+
+    internal static bool TryNextOfAll(int after, out PendingDecision pending)
     {
         Span<int> raw = stackalloc int[13];
         bool ok = SlForgeGame.TryDecisionNext(after, raw);
@@ -242,6 +269,9 @@ public static class Decisions
     /// <param name="escapeScenario">For an escape, the game's <c>EscapeScenarioType</c>; 0 for none.</param>
     /// <param name="escapeRole">For an escape, the new role.</param>
     public static bool TryAnswer(int id, bool allow, bool grant = false, int escapeScenario = 0, int escapeRole = -1) =>
+        ActionHub.AnswerForDirect(id, allow, grant, escapeScenario, escapeRole);
+
+    internal static bool AnswerServer(int id, bool allow, bool grant = false, int escapeScenario = 0, int escapeRole = -1) =>
         SlForgeGame.DecisionAnswer(id, allow, grant, escapeScenario, escapeRole);
 
     /// <summary>Takes the oldest hit that has not been taken yet.</summary>
@@ -262,7 +292,9 @@ public static class Decisions
     /// Who answers questions of the kinds given to <see cref="TryListen"/>; null for nobody. The server
     /// waits meanwhile, so answer quickly. If the judge throws, the server goes on by itself.
     /// </summary>
-    public static bool TrySetJudge(Action<Question>? judge)
+    public static bool TrySetJudge(Action<Question>? judge) => ActionHub.SetDirectJudge(judge);
+
+    internal static bool SetServerJudge(Action<Question>? judge)
     {
         if (judge is null)
             return SlForgeGame.SetJudge(null);

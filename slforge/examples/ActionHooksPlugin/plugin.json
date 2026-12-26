@@ -1,0 +1,8 @@
+{
+  "id": "example.actionhooks",
+  "entryAssembly": "ActionHooksPlugin.dll",
+  "entryType": "ActionHooksPlugin",
+  "apiVersion": 2,
+  "dependencies": [],
+  "sharedAssemblies": []
+}

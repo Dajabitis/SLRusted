@@ -14,6 +14,7 @@ internal sealed class OwnerWorkPump(PluginManager<Plugin> plugins,
 
     internal bool HasPending()
     {
+        if (ActionHub.NeedsTurn) return true;
         using var active = plugins.EnterCallbacks();
         for (int i = 0; i < active.Count; i++)
             if (active[i].Instance.OwnerWork.HasPending) return true;
@@ -22,6 +23,15 @@ internal sealed class OwnerWorkPump(PluginManager<Plugin> plugins,
 
     internal void Drain()
     {
+        if (ActionHub.NeedsTurn)
+        {
+            try { ActionHub.Turn(); }
+            catch (Exception error)
+            {
+                try { recordFailure("<host>", "ask_plugins", error); }
+                catch (Exception) { /* Diagnostics cannot stop the plugins' own work. */ }
+            }
+        }
         using var active = plugins.EnterCallbacks();
         int count = active.Count;
         if (count == 0) return;

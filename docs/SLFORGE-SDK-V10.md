@@ -77,6 +77,21 @@ The four installed synchronous decision types (`BeforeDamageEvent`, `BeforeRoleC
 
 Do not invoke live game calls inside staged decision callbacks. The repository's `InventoryLoadoutPlugin` demonstrates deferred identity re-resolution with the installed live-player capability. The Greenfield example `RoundHooksPlugin` uses scoped roster snapshots. Event subscriptions are bound to a plugin generation and are cleared on retirement. Keep the returned token to unsubscribe early. Link background or delayed work to `LifetimeToken` and use `OnDisabled` for cleanup; the token is already cancelled at that point.
 
+### Actions, before and after
+
+Most actions of players, SCPs and the server have an `ActionHooks<T>` in their group of `Events`; `Events/Actions/ActionSubscriptions.cs` lists them. `slforge/examples/ActionHooksPlugin` is a working example.
+
+```csharp
+Events.Inventory.DroppingItem.Before(e => e.IsAllowed = e.ItemType != ItemTypeId.Coin);
+Events.Scp.Scp173Snapping.After(e => Log.Info($"{e.TargetNetId} was snapped"));
+```
+
+- `Before` follows the rules of staged decisions above. The server waits for it, usually in the middle of its work, so do not call the game there. `TryGetPlayer` gives a player's name, ID and role without doing so.
+- `After` runs in the plugin's next owner turn, when the game can be used. No plugin has refused the action, but the game may still have stopped it for a reason of its own. The event cannot be changed any more.
+- The server only asks about what a plugin subscribes to. These events need the gameplay table and have no `EventKind`.
+- `Decisions` remains for the one plugin that answers by itself, such as the LabAPI bridge. It is asked after all `Before` handlers and only about what they allow.
+- Damage and role changes keep their own events, `Player.Hurting` and `Player.ChangingRole`.
+
 ## Host capabilities
 
 Greenfield is the sole managed architecture for SLForge 1.0. Greenfield's managed service registry accepts `IServiceAccess.Register<T>` during `OnEnabled` and permits lookup from the provider itself or a declared dependent plugin on the owner thread. Sidecar manifests can declare the same shared contract DLL so the provider and consumer use one CLR type identity. Place that DLL in a configured dependency root or directly in the sidecar package. The registry admits exact bytes for the host component lifetime and rejects updates to a previously admitted identity. Retiring a plugin releases its service registrations. Its declared consumers must retire before the provider is replaced.

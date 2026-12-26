@@ -1,7 +1,7 @@
 namespace SLForge.SDK.Events;
 
 /// <summary>Facility event subscriptions for the current plugin generation.</summary>
-public sealed class FacilitySubscriptions
+public sealed partial class FacilitySubscriptions
 {
     private readonly PluginEventSubscriptions events;
 

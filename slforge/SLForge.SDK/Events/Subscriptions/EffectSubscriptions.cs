@@ -1,7 +1,7 @@
 namespace SLForge.SDK.Events;
 
 /// <summary>Effect event subscriptions for the current plugin generation.</summary>
-public sealed class EffectSubscriptions
+public sealed partial class EffectSubscriptions
 {
     private readonly PluginEventSubscriptions events;
 

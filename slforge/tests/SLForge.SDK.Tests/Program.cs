@@ -158,6 +158,13 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} SCP-914 outcome assertions");
                 return 0;
             }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_ACTION_HOOKS_ONLY") == "1")
+            {
+                ActionHookTests();
+                Console.WriteLine($"PASS: {assertions} action hook assertions");
+                return 0;
+            }
+            ActionHookTests();
             TypedOnlyEventContractTests();
             EventChannelCleanupTests();
             SubscriberDiagnosticsTests();

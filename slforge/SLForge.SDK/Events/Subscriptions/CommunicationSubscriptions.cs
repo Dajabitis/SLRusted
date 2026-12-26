@@ -1,7 +1,7 @@
 namespace SLForge.SDK.Events;
 
 /// <summary>Communication event subscriptions for the current plugin generation.</summary>
-public sealed class CommunicationSubscriptions
+public sealed partial class CommunicationSubscriptions
 {
     private readonly PluginEventSubscriptions events;
 

@@ -4,7 +4,7 @@ namespace SLForge.SDK.Events;
 public readonly record struct PlayerJoinedEvent(Player Player);
 
 /// <summary>Subscriptions belong to this plugin generation. Dispose the returned token to unsubscribe early.</summary>
-public sealed class PlayerSubscriptions
+public sealed partial class PlayerSubscriptions
 {
     private readonly PluginEventSubscriptions events;
     private readonly Action<Action> defer;

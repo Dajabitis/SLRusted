@@ -353,7 +353,11 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GDummies(IntPtr c, EntityHandle* dummies, int len, int* count) { *count = 0; return 0; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GSetJudge(IntPtr c, IntPtr judge) => 0;
+    static int GSetJudge(IntPtr c, IntPtr judge)
+    {
+        hasJudge = judge != 0;
+        return 0;
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GStamina(IntPtr c, EntityHandle h, float* stamina) { *stamina = 1; return GPlayer(h); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -397,11 +401,25 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GDoorForward(IntPtr c, uint id, float* forward) => 2;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GListen(IntPtr c, int mask) => 0;
+    static int GListen(IntPtr c, int mask)
+    {
+        listenedTo = mask;
+        return 0;
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GDecisionNext(IntPtr c, int after, int* values, int len) => 2;
+    static int GDecisionNext(IntPtr c, int after, int* values, int len)
+    {
+        if (heldActions.Find(held => held[0] > after) is not { } next) return 2;
+        next.CopyTo(new Span<int>(values, len));
+        return 0;
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GDecisionAnswer(IntPtr c, int id, int allow, int grant, int scenario, int role) => 2;
+    static int GDecisionAnswer(IntPtr c, int id, int allow, int grant, int scenario, int role)
+    {
+        if (heldActions.RemoveAll(held => held[0] == id) == 0) return 2;
+        answers.Add((id, allow != 0, grant != 0, scenario, role));
+        return 0;
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GHitNext(IntPtr c, int* values, int len, float* amounts, int count) => 2;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
