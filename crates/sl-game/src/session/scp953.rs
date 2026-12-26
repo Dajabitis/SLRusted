@@ -1135,16 +1135,14 @@ impl Session {
             let victim = p.grapple.victim;
             let same_victim = p.victim_net_id.is_some()
                 && p.victim_net_id == players.get(victim).map(|h| h.net_id);
-            if same_victim {
-                if p.grapple.fate_sent == scp953::fate::DRAGGED_ALIVE {
-                    let handler = DamageHandler::scp953(
-                        p.attacker.clone(),
-                        -1.0,
-                        crate::damage::scp953_damage::POUNCE,
-                        RelativePosition::NONE,
-                    );
-                    self.deal_damage(victim, handler, None, players, world, server, now);
-                }
+            if same_victim && p.grapple.fate_sent == scp953::fate::DRAGGED_ALIVE {
+                let handler = DamageHandler::scp953(
+                    p.attacker.clone(),
+                    -1.0,
+                    crate::damage::scp953_damage::POUNCE,
+                    RelativePosition::NONE,
+                );
+                self.deal_damage(victim, handler, None, players, world, server, now);
             }
             let p = self
                 .scp953_pending_gone
