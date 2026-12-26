@@ -14,7 +14,7 @@ use sl_net::{ConnectionId, MirrorServer};
 use super::{Kind, Session, checked};
 use crate::admin_toys::PlacedToy;
 use crate::doors::{Doors, MAX_DISTANCE};
-use crate::geometry::{Vec3, add, conjugate, length, rotate, sqr_distance, sub};
+use crate::geometry::{Vec3, add, conjugate, length, multiply, rotate, sqr_distance, sub};
 use crate::objects::{instantiate, set_sync_var};
 use crate::session::rebase_chamber_history;
 
@@ -26,8 +26,10 @@ pub(super) const CABIN_LEAVES: &str = "ElevatorChamber/Elevator Door/Door";
 const GROUP: i32 = 1000;
 /// Where a door is from the cabin that stops at it: the elevator doors' `_targetPosition`.
 const STOP_DOOR: Vec3 = [0.0, -0.003_637_245, 2.007_760_0];
-/// The door that closes the cabin, and its size, as in ProjectMER.
-const CABIN_DOOR: Vec3 = [0.12, 0.0, 1.844];
+/// The door that closes the cabin, and its size. ProjectMER has it at x = 0.12 and not turned: there it
+/// slides open away from the doors of most stops, and leaves half a meter to walk through.
+const CABIN_DOOR: Vec3 = [0.15, 0.0, 1.844];
+const CABIN_DOOR_TURN: [f32; 4] = [0.0, 1.0, 0.0, 0.0];
 const CABIN_DOOR_SCALE: Vec3 = [1.0, 1.0, 0.35516];
 const PRISON_DOOR: i32 = 11;
 const TRAVEL_TIME: std::ops::RangeInclusive<f32> = 0.5..=600.0;
@@ -184,28 +186,32 @@ impl Session {
             permissions: 0,
             require_all: true,
         };
+        let turned = multiply(pose.rotation, CABIN_DOOR_TURN);
         let wanted = [
             (
                 door(spec.door, true),
                 add(pose.position, rotate(pose.rotation, STOP_DOOR)),
+                pose.rotation,
                 [1.0; 3],
             ),
             (
                 door(spec.door, false),
                 add(top, rotate(pose.rotation, STOP_DOOR)),
+                pose.rotation,
                 [1.0; 3],
             ),
             (
                 door(PRISON_DOOR, true),
                 elevator.at(CABIN_DOOR),
+                turned,
                 CABIN_DOOR_SCALE,
             ),
         ];
         let mut result = Ok(());
-        for (door, position, scale) in wanted {
+        for (door, position, rotation, scale) in wanted {
             let at = Pose {
                 position,
-                rotation: pose.rotation,
+                rotation,
                 scale,
             };
             match self.spawn_map_door(&door, &at, doors, world, server, now) {
@@ -341,7 +347,8 @@ impl Session {
                 .find(|panel| panel.elevator_panel.is_some() && collider == Some(panel.collider_id))
                 .map(|panel| elevator.at(panel.point))
         } else if net_id == elevator.cabin_door {
-            None
+            // Next to the cabin's own panel, and easily pressed instead of it.
+            (collider.is_some() && elevator.holds(player)).then_some(player)
         } else {
             collider.and_then(|id| doors.interaction_point(net_id, id))
         };

@@ -213,6 +213,30 @@ impl Game {
             .map(|hit| hit.group)
     }
 
+    /// How wide the way through the open doors of the lower stop is, from head to foot.
+    fn entrance(&self) -> f32 {
+        const STEP: f32 = 0.02;
+        let physics = self.session.physics().unwrap();
+        let solid = Filter::solid(physics.layers().mask(&["Default", "Door", "Glass"]));
+        let free = |x: f32| {
+            [0.3, 1.2, 1.9].into_iter().all(|y| {
+                let from = [x, BOTTOM[1] + y, 4.0];
+                let hit = physics.raycast(from, [0.0, 0.0, -1.0], 3.0, solid);
+                hit.is_none()
+            })
+        };
+        let (mut widest, mut width) = (0.0f32, 0.0);
+        for step in -50..=50 {
+            width = if free(step as f32 * STEP) {
+                width + STEP
+            } else {
+                0.0
+            };
+            widest = widest.max(width);
+        }
+        widest
+    }
+
     fn open(&self, door: u32) -> bool {
         self.doors.target_states(&self.world, door)[0]
     }
@@ -275,6 +299,10 @@ fn it_carries_its_passengers_and_their_things() {
     };
     assert!(game.open(lower) && game.open(inner) && !game.open(upper));
 
+    game.run(3.0);
+    let width = game.entrance();
+    assert!(width > 0.85, "room to walk in: {width}");
+
     // A passenger and a medkit on the floor of the cabin.
     let inside = [0.5, BOTTOM[1] + 1.0, 0.0];
     assert!(
@@ -304,7 +332,6 @@ fn it_carries_its_passengers_and_their_things() {
     let look = game.session.editor_look(RIDER).unwrap().position;
     game.stands = Some(in_toy_frame(&game, look));
 
-    assert!(!game.press(inner), "the cabin's door has no button");
     assert!(game.press(cabin));
     assert!(!game.press(cabin), "it is on its way");
     game.run(1.5);
@@ -345,6 +372,7 @@ fn it_carries_its_passengers_and_their_things() {
         game.session
             .teleport(RIDER, outside, &mut game.server, game.now)
     );
+    assert!(!game.press(inner), "the cabin's door is for passengers");
     assert!(game.press(lower));
     game.run(4.5);
     assert!(game.open(lower) && !game.open(upper));
