@@ -235,6 +235,7 @@ fn observe_locker_fixture(
                             == (PickupSource::Locker {
                                 locker: reference,
                                 chamber: 9,
+                                ammo: None,
                             })
                     })
                     .collect();

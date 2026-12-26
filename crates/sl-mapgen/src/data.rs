@@ -366,6 +366,9 @@ pub struct LockerData {
     pub max_chambers_to_fill: i32,
     /// `ExperimentalWeaponLocker._globalLimits`: per round, across all such lockers.
     pub global_limits: Vec<GlobalLimit>,
+    /// `PersonnelLocker.Loots`, which these have instead of `loot`.
+    #[serde(default)]
+    pub personnel_loot: Vec<PersonnelLootData>,
     pub chambers: Vec<ChamberData>,
     /// `MicroHIDPedestal._hidDoor`: the path (in the room) of the door whose opening unlocks the
     /// Micro-HID.
@@ -376,6 +379,10 @@ pub struct LockerData {
 impl LockerData {
     pub fn is_experimental(&self) -> bool {
         self.script == "MapGeneration.Distributors.ExperimentalWeaponLocker"
+    }
+
+    pub fn is_personnel(&self) -> bool {
+        self.script == "MapGeneration.Distributors.PersonnelLocker"
     }
 
     /// `MicroHIDPedestal`: always one locked Micro-HID in its single chamber.
@@ -391,6 +398,20 @@ pub struct LockerLootData {
     pub max_per_chamber: i32,
     pub probability_points: i32,
     pub min_per_chamber: i32,
+}
+
+/// `PersonnelLockerLoot`: what one chamber may hold.
+#[derive(Clone, Debug, Deserialize)]
+pub struct PersonnelLootData {
+    pub chance: f32,
+    pub items: Vec<PersonnelLootItem>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PersonnelLootItem {
+    pub item: i32,
+    /// Pickups, or the rounds in a single pickup of ammo.
+    pub count: i32,
 }
 
 #[derive(Clone, Debug, Deserialize)]

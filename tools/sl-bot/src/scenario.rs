@@ -449,6 +449,11 @@ impl Runner {
                 let collider = step.opt_num("collider").unwrap_or(0.0) as u8;
                 self.bot(step.bot)?.interact(target, collider)
             }
+            "open_locker" => {
+                // Opens every chamber of one locker of this prefab, standing in
+                // front of it, and waits for `OpenedChambers` to say so.
+                self.open_locker(step)
+            }
             "open_door" => {
                 // Finds the closest door the bot can open, teleports to its button, interacts
                 // and waits for TargetState = open in the door's EntityState.
@@ -962,6 +967,61 @@ impl Runner {
             "DOOR_ROUTE_CLIENT target={target} collider={collider} actor_net={player_net} actor_id={player_id} before=0 after=1"
         );
         Ok(())
+    }
+
+    fn open_locker(&mut self, step: &Step) -> Result<(), String> {
+        let name = step.str("object")?;
+        let chambers = step.num("chambers")? as u8;
+        let id = self.player_id(step.bot)?;
+        let bot = self.bot(step.bot)?;
+        let (locker, at, turn) = bot
+            .world
+            .objects
+            .iter()
+            .filter(|(_, o)| o.template.as_ref().is_some_and(|t| t.object == name))
+            .map(|(net_id, o)| (*net_id, o.spawn.position, o.spawn.rotation))
+            .min_by_key(|(net_id, ..)| *net_id)
+            .ok_or(format!("no {name} in this facility"))?;
+        let pickups = |bot: &Bot| {
+            let is_pickup = |o: &&crate::bot::BotObject| {
+                let mut components = o.components.values();
+                components.any(|c| c.var("Info").is_some_and(|v| v.get("ItemId").is_some()))
+            };
+            bot.world.objects.values().filter(is_pickup).count()
+        };
+        let before = pickups(bot);
+        let ahead = sl_game::geometry::rotate(turn, [0.0, 0.0, 1.0]);
+        self.server.console(&format!(
+            "tp {id} {} {} {}",
+            at[0] + ahead[0],
+            at[1] + 1.0,
+            at[2] + ahead[2]
+        ))?;
+        self.wait_for_bot(step.bot, Duration::from_secs(1), |_| false)?;
+        for chamber in 0..chambers {
+            self.bot(step.bot)?.interact(locker, chamber)?;
+            self.wait_for_bot(step.bot, Duration::from_millis(300), |_| false)?;
+        }
+        let expected = (1u64 << chambers) - 1;
+        let timeout = self.capped(step.step_timeout(5.0));
+        let opened = |bot: &Bot| {
+            let mut components = bot.world.objects.get(&locker)?.components.values();
+            components.find_map(|c| c.var("OpenedChambers")?.as_u64())
+        };
+        self.wait_for_bot(step.bot, timeout, |b| opened(b) == Some(expected))?;
+        let bot = self.bot(step.bot)?;
+        let state = opened(bot);
+        println!(
+            "{name} {locker}: opened {state:?}, {} more pickups",
+            pickups(bot) as i64 - before as i64
+        );
+        if state == Some(expected) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{name} {locker} has {state:?} open, expected {expected}"
+            ))
+        }
     }
 
     fn pickup_nearest(&mut self, step: &Step) -> Result<(), String> {

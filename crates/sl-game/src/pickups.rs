@@ -1868,6 +1868,23 @@ pub fn instantiate_pickup(
             "SyncedFlags": if pickup.locked { 1 } else { 0 },
         }),
     )?;
+    if let sl_mapgen::pickups::PickupSource::Locker {
+        ammo: Some(ammo), ..
+    } = pickup.source
+        && let Some(b) = template
+            .behaviours
+            .iter()
+            .find(|b| b.sync_var_index("SavedAmmo").is_some())
+    {
+        set_sync_var(
+            schema,
+            template,
+            &mut object,
+            &b.script,
+            "SavedAmmo",
+            json!(ammo),
+        )?;
+    }
     // `PickupStandardPhysics` initializes this list before a throw applies its linear and
     // angular velocity. The first active RPC publishes the launched body's motion.
     let mut w = NetworkWriter::new();

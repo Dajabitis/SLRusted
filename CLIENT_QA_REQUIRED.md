@@ -307,6 +307,7 @@ Owner-operated tests, not automated server test claims. **15.0 acceptance is pen
 - [ ] SCP-953 slash, fox hunt, bewitch, essence, disguise transitions, appearance, chase theme, sounds/subtitles; living and dead target drag; abandoned body freeze. Active late join and fresh join after attacker disconnect are different scenarios.
 - [ ] ChaosCar: first/third-person driving visuals, settings, steering/braking, position override, exiting role, current and new observer.
 - [ ] Surface ArtPass and Christmas: SZ doors, Gate A closed/open, passenger enters/exits rotated cabin, stops and cabin leaves; Gate B, Miniwave and diagonal cargo, blast gates/chopper in correct variant.
+- [ ] Staff lockers (green, with a bench), in the facility and from the Map Editor: the door and the drawer open and close smoothly, the items lie inside and can be taken, ammo gives the amount shown.
 - [ ] Facility: EWL and other lockers, Jailbird/3-X pickup binding while moving, open/reverse/close, accepted-item revalidation, late join/reconnect, pedestal interaction and dynamic collision.
 - [ ] Physics: G-drop vertical/horizontal/stopped player, keycard/weapon/medkit, shallow passive grenade sliding, sleep/wake, death drop and ragdoll. SCP-018 initial bounce, subsequent bounce/acceleration and visible divergence. Record initial conditions separately.
 - [ ] Weapons: SCP-127 pickup voice/draw, Logicer hold LMB/full-empty reload, shotgun single missing/14 of 16/empty/interrupted reload and firing readiness. Separate animation mismatch from ammo/chamber state.

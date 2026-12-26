@@ -1,5 +1,10 @@
 # Changelog
 
+## Staff lockers · unpublished, 2026-12-26
+
+- The green lockers of the staff open: the door and the drawer, by anyone, with what the game puts in them. The extractors skipped these five prefabs, so the server only showed them closed. They work in the Map Editor as well (`mp create Prefab`, `PersonnelLocker...`).
+- This needs `data` made again with the new extractors. With the old one they stay closed.
+
 ## LabAPI bridge: respawn timers · unpublished, 2026-12-26
 
 - Plugins such as Timers load: canvases for everybody that can be hidden per player, the time of the four respawn waves, and all named colors of Unity.

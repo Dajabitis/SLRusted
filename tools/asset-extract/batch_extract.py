@@ -45,7 +45,7 @@ STAGES = {
     stage.mode: stage for stage in (
         Stage("items", "items.json", "items", 70, ("item_type",), ("script", "prefab", "category", "fields"), "9f10fa091c5b152bd5b765977602d8afe64509bbe3b38fc62c1c7e97e89279e8"),
         Stage("roles", "roles.json", None, 45, ("role", "script", "object"), ("team", "movement", "spawnpoint_handler"), "99c56d6cecf7a888056937663ba627be7a42fbdc40ef0fb7159166ff64ffeb3c"),
-        Stage("lockers", "locker_anim.json", "prefabs", 25, ("object",), ("chambers",), "41ca8dc2af7a1c412e0ceedf61222b4f99052d9ed1628d0a9ecd9e32fb4ddf67"),
+        Stage("lockers", "locker_anim.json", "prefabs", 30, ("object",), ("chambers",), "41ca8dc2af7a1c412e0ceedf61222b4f99052d9ed1628d0a9ecd9e32fb4ddf67"),
         Stage("chopper", "chopper.json", "clips", 3, ("name",), ("value",), "3c45ac1a9fb80cf073d20097b765bc9c121d56451e5f1169f81cb17febb3d987"),
         Stage("cassie", "cassie.json", "lines", 974, ("api_name", "type"), ("duration",), "4494a32126b11e51c3a4ffefebd177a20dc43a4ab486feb443d14b94f6b0ffb1"),
         Stage("disguises", "disguises.json", "disguises", 16, ("name", "target_role"), ("script", "essence_cost"), "a41c1090c3855d0aa4499628a9ecc2ae96e1ba99fa428ed6e114c8ed5fab7d05"),

@@ -21,6 +21,8 @@ use crate::structures::{SpawnedStructure, UnityRandom, named_doors};
 const ITEM_NONE: i32 = -1;
 /// `ItemType.MicroHID`.
 const ITEM_MICRO_HID: i32 = 16;
+/// `ItemCategory.Ammo`.
+const CATEGORY_AMMO: i32 = 8;
 
 /// Item templates as `InventoryItemLoader.AvailableItems`.
 pub type AvailableItems<'a> = std::collections::BTreeMap<i32, &'a ItemTemplate>;
@@ -45,7 +47,12 @@ pub enum PickupSource {
     /// An item spawnpoint in a room (its hierarchy path).
     Spawnpoint(String),
     /// A chamber of a locker.
-    Locker { locker: LockerRef, chamber: usize },
+    Locker {
+        locker: LockerRef,
+        chamber: usize,
+        /// `AmmoPickup.SavedAmmo`, when it is not the prefab's own.
+        ammo: Option<u16>,
+    },
 }
 
 /// Which locker an item is in.
@@ -266,10 +273,14 @@ pub fn fill_lockers(
         if locker.is_micro_hid_pedestal() {
             // MicroHIDPedestal.ServerFillChambers: one Micro-HID, kept locked.
             let before = pickups.len();
-            spawn_in_chamber(instance, 0, ITEM_MICRO_HID, 1, items, &mut pickups);
+            spawn_in_chamber(instance, 0, ITEM_MICRO_HID, 1, None, items, &mut pickups);
             for p in &mut pickups[before..] {
                 p.locked = true;
             }
+            continue;
+        }
+        if locker.is_personnel() {
+            fill_personnel(instance, items, rng, &mut pickups);
             continue;
         }
         // Each instance has its own copy of the loot table (RemainingUses counts down).
@@ -292,11 +303,43 @@ pub fn fill_lockers(
                 fill_regular(locker, chamber, &mut remaining, rng)
             };
             if let Some((item, amount)) = pick {
-                spawn_in_chamber(instance, chamber, item, amount, items, &mut pickups);
+                spawn_in_chamber(instance, chamber, item, amount, None, items, &mut pickups);
             }
         }
     }
     pickups
+}
+
+/// `PersonnelLocker.ServerFillChambers`: each chamber gets one set of items, or nothing.
+fn fill_personnel(
+    instance: &LockerInstance,
+    items: &AvailableItems,
+    rng: &mut impl UnityRandom,
+    out: &mut Vec<SpawnedPickup>,
+) {
+    let locker = instance.data;
+    for (index, chamber) in locker.chambers.iter().enumerate() {
+        let mut roll = rng.range_f32(0.0, 1.0);
+        let picked = locker.personnel_loot.iter().find(|loot| {
+            roll -= loot.chance;
+            roll <= 0.0
+        });
+        for loot in picked.iter().flat_map(|set| &set.items) {
+            let accepted = &chamber.acceptable_items;
+            if !accepted.is_empty() && !accepted.contains(&loot.item) {
+                continue;
+            }
+            let is_ammo = items
+                .get(&loot.item)
+                .is_some_and(|item| item.category == CATEGORY_AMMO);
+            let (amount, ammo) = if is_ammo {
+                (1, u16::try_from(loot.count).ok())
+            } else {
+                (loot.count, None)
+            };
+            spawn_in_chamber(instance, index, loot.item, amount, ammo, items, out);
+        }
+    }
 }
 
 /// `Locker.FillChamber`: a loot entry weighted by `ProbabilityPoints + 1`, and an amount.
@@ -359,6 +402,7 @@ fn spawn_in_chamber(
     chamber_index: usize,
     item: i32,
     amount: i32,
+    ammo: Option<u16>,
     items: &AvailableItems,
     out: &mut Vec<SpawnedPickup>,
 ) {
@@ -402,6 +446,7 @@ fn spawn_in_chamber(
             source: PickupSource::Locker {
                 locker: instance.reference,
                 chamber: chamber_index,
+                ammo,
             },
             deferred: (chamber.spawn_on_first_opening && chamber.has_animator)
                 .then_some(Deferral::ChamberOpening),

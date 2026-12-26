@@ -55,6 +55,8 @@ const _: () = assert!(PREFABS.len() == LOCKER_TYPES.len());
 pub(super) struct Lockers {
     /// By [`PREFABS`] index: the prefab clients can spawn and what it holds.
     types: BTreeMap<usize, (u32, LockerData)>,
+    /// The staff's lockers, which maps place as a `Prefab`, by the prefab's name.
+    personnel: BTreeMap<String, LockerData>,
     animations: LockerAnimations,
     items: BTreeMap<i32, ItemTemplate>,
     placed: BTreeMap<u32, Placed>,
@@ -82,6 +84,10 @@ impl Placed {
 impl Lockers {
     pub fn is_prefab(name: &str) -> bool {
         name == WORKSTATION || PREFABS.contains(&name)
+    }
+
+    pub fn personnel(&self, prefab: &str) -> Option<LockerData> {
+        self.personnel.get(prefab).cloned()
     }
 
     /// The locker a flap belongs to.
@@ -126,6 +132,13 @@ impl Session {
                 let found = templates.find(|t| t.prefab == *name)?;
                 Some((kind, (found.asset_id?, found.locker.clone()?)))
             })
+            .collect();
+        lockers.personnel = mapgen
+            .structures
+            .templates
+            .iter()
+            .filter_map(|t| Some((t.prefab.clone(), t.locker.clone()?)))
+            .filter(|(_, data)| data.is_personnel())
             .collect();
         lockers.animations = animations;
         lockers.items = items
@@ -254,6 +267,19 @@ impl Session {
             server,
             now,
         );
+        self.set_up_map_locker(id, data, open, &pose, now);
+        Ok(id)
+    }
+
+    /// Makes a spawned object a locker that can be opened.
+    pub(super) fn set_up_map_locker(
+        &mut self,
+        id: u32,
+        data: LockerData,
+        open: Vec<usize>,
+        pose: &Pose,
+        now: f64,
+    ) {
         self.map_objects.lockers.placed.insert(
             id,
             Placed {
@@ -263,8 +289,7 @@ impl Session {
                 fill_at: Some(now),
             },
         );
-        self.settle_map_locker(id, &pose);
-        Ok(id)
+        self.settle_map_locker(id, pose);
     }
 
     /// `SerializableWorkstation.SpawnOrUpdateObject`.

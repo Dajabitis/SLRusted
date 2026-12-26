@@ -63,11 +63,11 @@ const PREFABS: [(&str, Kind); 26] = [
     ("Landline Phone", Kind::Phone),
     ("BlastDoor", Kind::Door),
     ("914 Door", Kind::Door),
-    ("EngineerPersonnelLocker", Kind::Structure),
-    ("FacilityGuardPersonnelLocker", Kind::Structure),
-    ("OfficeWorkerPersonnelLocker", Kind::Structure),
-    ("ScientistPersonnelLocker", Kind::Structure),
-    ("VacantPersonnelLocker", Kind::Structure),
+    ("EngineerPersonnelLocker", Kind::Locker),
+    ("FacilityGuardPersonnelLocker", Kind::Locker),
+    ("OfficeWorkerPersonnelLocker", Kind::Locker),
+    ("ScientistPersonnelLocker", Kind::Locker),
+    ("VacantPersonnelLocker", Kind::Locker),
 ];
 
 const _: () = assert!(PREFABS.len() == PREFAB_TYPES.len());
@@ -125,6 +125,12 @@ impl Session {
             .ok()
             .and_then(|kind| PREFABS.get(kind))
             .ok_or("unknown prefab type")?;
+        let contents = self.map_objects.lockers.personnel(name);
+        let kind = match kind {
+            // Data from before these were extracted: it cannot be opened.
+            Kind::Locker if contents.is_none() => Kind::Structure,
+            kind => kind,
+        };
         let mut template = self.map_prefab(kind, name)?;
         for behaviour in &mut template.behaviours {
             if behaviour.door.is_some()
@@ -141,6 +147,9 @@ impl Session {
         }
         let id = self.spawn_map_object(kind, template, object, &pose, doors, world, server, now);
         doors.add_airlock(world, id);
+        if let Some(contents) = contents {
+            self.set_up_map_locker(id, contents, Vec::new(), &pose, now);
+        }
         Ok(id)
     }
 

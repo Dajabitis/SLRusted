@@ -33,7 +33,9 @@ ITEM_SPAWNPOINT_SCRIPTS = {
     "MapGeneration.Distributors.RandomItemGroupSpawnpoint": "group",
     "MapGeneration.Distributors.PredefinedItemSpawnpoint": "predefined",
 }
+SCRIPT_PERSONNEL_LOCKER = "MapGeneration.Distributors.PersonnelLocker"
 LOCKER_SCRIPTS = {
+    SCRIPT_PERSONNEL_LOCKER,
     "MapGeneration.Distributors.Locker",
     "MapGeneration.Distributors.PedestalScpLocker",
     "MapGeneration.Distributors.ExperimentalWeaponLocker",
@@ -720,10 +722,15 @@ def _locker_data(h: dict, component: dict, ex=None) -> dict:
             {"item": loot["TargetItem"], "remaining_uses": loot["RemainingUses"],
              "max_per_chamber": loot["MaxPerChamber"], "probability_points": loot["ProbabilityPoints"],
              "min_per_chamber": loot["MinPerChamber"]}
-            for loot in locker["Loot"]
+            for loot in locker.get("Loot", [])
         ],
-        "min_chambers_to_fill": locker["MinChambersToFill"],
-        "max_chambers_to_fill": locker["MaxChambersToFill"],
+        # PersonnelLocker.Loots: one set per chamber, by chances that need not add up to 1.
+        "personnel_loot": [
+            {"chance": loot["Chance"], "items": [{"item": i["Item"], "count": i["Count"]} for i in loot["Items"]]}
+            for loot in locker.get("Loots", [])
+        ],
+        "min_chambers_to_fill": locker.get("MinChambersToFill", 0),
+        "max_chambers_to_fill": locker.get("MaxChambersToFill", 0),
         "global_limits": [{"item": g["ItemType"], "limit": g["Limit"]} for g in locker.get("_globalLimits", [])],
         "chambers": chambers,
         # MicroHIDPedestal._hidDoor: the Micro-HID stays locked until this door opens.

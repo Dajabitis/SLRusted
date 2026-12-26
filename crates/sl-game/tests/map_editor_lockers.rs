@@ -366,6 +366,70 @@ fn every_type_of_locker_can_be_placed() {
 }
 
 #[test]
+fn staff_lockers_open_and_hold_their_owners_things() {
+    let Some(mut game) = game() else { return };
+    // `ItemType`s of each prefab's `PersonnelLocker.Loots`.
+    let all = [
+        ("Engineer", vec![item::FLASHLIGHT]),
+        (
+            "FacilityGuard",
+            vec![
+                item::AMMO_9,
+                item::AMMO_556,
+                item::RADIO,
+                item::KEYCARD_GUARD,
+            ],
+        ),
+        ("OfficeWorker", vec![item::ADRENALINE, item::PAINKILLERS]),
+        ("Scientist", vec![item::KEYCARD_SCIENTIST, item::MEDKIT]),
+        ("Vacant", vec![item::COIN]),
+    ];
+    for (owner, items) in all {
+        let kind = format!("PersonnelLocker{owner}");
+        let (id, locker) = game.place("Prefab", &[&["prefabtype", &kind]]);
+        assert_eq!(
+            game.contents(locker),
+            [[0; 0], [0; 0]],
+            "{owner}: held back"
+        );
+        // The door and the drawer, by anyone.
+        for chamber in 0..2 {
+            assert!(is_open(&game.open(locker, chamber)), "{owner} {chamber}");
+        }
+        game.run(1.5);
+        assert_eq!(
+            game.session.lockers().opened(&game.world, locker),
+            Some(0b11)
+        );
+        let contents = game.contents(locker);
+        assert!(
+            contents.iter().flatten().all(|i| items.contains(i)),
+            "{owner}: {contents:?}"
+        );
+        if owner == "FacilityGuard" {
+            assert!(contents.iter().all(|c| !c.is_empty()), "always stocked");
+            let views = game.session.pickup_views(&game.world);
+            let ammo = |v: &&sl_game::pickups::PickupView| {
+                [item::AMMO_9, item::AMMO_556].contains(&v.item_type)
+            };
+            for pickup in views.iter().filter(ammo) {
+                let rounds = pickup.saved_ammo.unwrap();
+                assert!([20, 40, 50, 60, 80, 90].contains(&rounds), "{rounds}");
+            }
+            assert!(views.iter().any(|v| ammo(&v)));
+        }
+        assert!(matches!(
+            game.open(locker, 0),
+            LockerInteraction::Toggled { open: false, .. }
+        ));
+        game.session.map_editor().delete(Some(ME), &id).unwrap();
+        game.run(4.0 * DT);
+        assert!(!game.session.lockers().handles(locker));
+    }
+    assert!(game.session.pickup_views(&game.world).is_empty());
+}
+
+#[test]
 fn a_workstation_starts_only_when_it_is_interactable() {
     let Some(mut game) = game() else { return };
     let (id, station) = game.place("Workstation", &[]);

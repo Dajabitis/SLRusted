@@ -525,7 +525,7 @@ fn items_follow_distribution_rules() {
             let ours_lockers: Vec<InLocker> = lockers
                 .iter()
                 .map(|p| {
-                    let PickupSource::Locker { locker, chamber } = p.source else {
+                    let PickupSource::Locker { locker, chamber, .. } = p.source else {
                         unreachable!()
                     };
                     let (id, instance) = instances
