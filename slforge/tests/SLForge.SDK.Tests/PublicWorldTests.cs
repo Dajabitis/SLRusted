@@ -58,6 +58,70 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int WPrivateDestroy(IntPtr c, PrivateVisualNative id) => 0;
 
+    static int pickupCapabilitySpawnCalls, pickupCapabilitySpawnResult;
+    static EntityHandle pickupCapabilityHandle;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WPickupSpawnCapability(IntPtr c, int t, PoseNative* p, EntityHandle* o)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        pickupCapabilitySpawnCalls++;
+        if (pickupCapabilitySpawnResult != 0) return pickupCapabilitySpawnResult;
+        *o = pickupCapabilityHandle;
+        return 0;
+    }
+
+    static void PickupSpawnCapabilityTests()
+    {
+        Check(!SlForgeGame.HasWorldApiV1 && !SlForgeGame.HasGameplayApiV1, "pickup capabilities start absent");
+        var table = WorldTable();
+        table.PickupSpawn = &WPickupSpawnCapability;
+        SlForgeGame.SetWorldApi(table);
+        var position = new Vector3(3, 4, 5);
+        var rotation = Quaternion.Identity;
+        pickupCapabilityHandle = new EntityHandle(70, 8);
+        bool previousContext = contextReady;
+        try
+        {
+            int before = nativeCalls;
+            Check(Pickups.TrySpawn(ItemTypeId.Medkit, position, rotation, out var partial) &&
+                partial.Handle == pickupCapabilityHandle && partial.Type == ItemTypeId.Medkit &&
+                partial.Serial == 0 && partial.Position == position && partial.Rotation == rotation &&
+                pickupCapabilitySpawnCalls == 1 && nativeCalls == before + 1,
+                "world-only pickup spawn returns committed handle with unknown serial, no gameplay probe");
+
+            pickupCapabilitySpawnResult = 2;
+            Check(!Pickups.TrySpawn(ItemTypeId.Medkit, position, rotation, out var rejected) &&
+                !rejected.IsAssigned && pickupCapabilitySpawnCalls == 2, "world-only native rejection stays false");
+            pickupCapabilitySpawnResult = 0;
+
+            SetGameplayTable();
+            Check(Pickups.TrySpawn(ItemTypeId.Medkit, position, rotation, out var observed) &&
+                observed.Handle == pickupCapabilityHandle && observed.Serial == 1 &&
+                observed.Position == Vector3.Zero && pickupCapabilitySpawnCalls == 3,
+                "both capabilities retain the fresh listed pickup observation");
+            pickupCapabilityHandle = new EntityHandle(71, 8);
+            Check(Pickups.TrySpawn(ItemTypeId.Medkit, position, rotation, out var pending) &&
+                pending.Handle == pickupCapabilityHandle && pending.Serial == 0 &&
+                pending.Position == position && pickupCapabilitySpawnCalls == 4,
+                "both capabilities retain the fallback when the new handle is not listed");
+
+            contextReady = false;
+            ExpectReason(GameApiUnavailableReason.ContextRejected, () =>
+                Pickups.TrySpawn(ItemTypeId.Medkit, position, rotation, out _));
+            Check(pickupCapabilitySpawnCalls == 4, "rejected context cannot commit another spawn");
+        }
+        finally
+        {
+            contextReady = previousContext;
+            SlForgeGame.ResetGameplayApi();
+            SlForgeGame.ResetWorldApi();
+            pickupCapabilityHandle = default;
+            pickupCapabilitySpawnCalls = pickupCapabilitySpawnResult = 0;
+        }
+    }
+
     static void SetWorldTable() => SlForgeGame.SetWorldApi(WorldTable());
 
     static WorldApiNative WorldTable() => new()

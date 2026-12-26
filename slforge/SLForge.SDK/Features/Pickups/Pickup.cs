@@ -129,7 +129,8 @@ public static class Pickups
 
     /// <summary>
     /// Spawns a pickup. On success the returned facade carries a fresh host observation
-    /// when the host already lists it; otherwise the requested type/pose with serial 0
+    /// when gameplay observations are supported and the host already lists it;
+    /// otherwise the requested type/pose with serial 0
     /// (unknown until <see cref="Pickup.TryRefresh"/> succeeds) — never trust Serial 0.
     /// </summary>
     public static bool TrySpawn(ItemTypeId type, Vector3 position, Quaternion rotation, out Pickup pickup) =>
@@ -140,7 +141,7 @@ public static class Pickups
     {
         bool ok = SlForgeGame.SpawnPickup(type, position, rotation, scale, out var obj);
         pickup = ok ? new Pickup(new PickupSnapshot(obj.Handle, type, 0, position, rotation, false, null)) : default;
-        if (ok && TryGet(obj.Handle, out var fresh))
+        if (ok && SlForgeGame.HasGameplayApiV1 && TryGet(obj.Handle, out var fresh))
             pickup = fresh;
         return ok;
     }
