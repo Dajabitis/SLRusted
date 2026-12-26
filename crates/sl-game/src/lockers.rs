@@ -673,6 +673,7 @@ impl Lockers {
                 component: 0,
                 opened_index: 0,
                 toggleable: true,
+                is_pedestal: false,
                 chambers: vec![Chamber {
                     permissions: 0,
                     has_door: true,
@@ -701,6 +702,7 @@ impl Lockers {
                             center: [0.0; 3],
                             extents: [1.0; 3],
                         }),
+                        placed: false,
                     }),
                 }],
                 colliders: Vec::new(),

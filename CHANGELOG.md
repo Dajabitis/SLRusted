@@ -1,5 +1,15 @@
 # Changelog
 
+## Fixes from the Alpha 6 candidate · unpublished, 2026-12-26
+
+Taken from `integration/sem-alpha6-midday-candidate-20261226`, without its build, CI and test tooling:
+
+- SCP-3114: a victim is let go when SCP-3114 leaves or changes role, and strangling is blocked from the moment the disguise drops.
+- SCP-953: its grapple ends properly when it leaves.
+- Items stay on a locker's drawer until it has stopped. Spectators let go of a player who cannot be watched any more. White candy's after-effects count from the right moment.
+- Plugins hear the state of the gate that was pried, not of the first one of the object.
+- SLForge: no error for a player without an inventory, and spawned pickups and primitives are returned without the gameplay table.
+
 ## LabAPI: Unity objects · unpublished, 2026-12-26
 
 - Plugins can make `GameObject`s and add components of their own to them, to players, pickups, doors and rooms. `Update`, coroutines, parents and `Destroy` work.

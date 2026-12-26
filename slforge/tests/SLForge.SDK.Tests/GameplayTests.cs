@@ -31,7 +31,7 @@ internal static unsafe partial class Program
         Check(!default(Item).Exists && !default(Item).IsCurrent && !default(Item).TryDrop(), "unassigned item needs no capability");
         Check(!default(Firearm).TryRead(out _) && !default(Firearm).TrySetAttachments(1, out var absentCode)
             && absentCode == 0, "unassigned firearm needs no capability");
-        Check(sizeof(GameplayApiNative) == 80 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 129 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
@@ -99,6 +99,8 @@ internal static unsafe partial class Program
             ScreenText = &GScreenText, ScreenShow = &GHideText, ScreenClose = &GHideText,
             AttachmentTable = &GAttachmentTable, FirearmDetails = &GFirearmDetails, FirearmChange = &GFirearmChange,
             PickupDetails = &GPickupDetails, PickupChange = &GPickupChange, PickupAttachments = &GPickupAttachments,
+            ItemDetails = &GItemDetails, JudgeText = &GText, ServerCommand = &GText, PlayerFacts = &GPlayerFacts,
+            PlayerAddress = &GPlayerAddress, RoomRotation = &GRoomRotation, DoorForward = &GDoorForward,
         };
 
     static void CheckGameplayApi()
@@ -183,8 +185,8 @@ internal static unsafe partial class Program
         Check(Round.TryCancelEnding(), "round cancel ending delegates");
         Check(Intercom.TrySetState(IntercomState.Cooldown) && lastIntercomState == 3, "intercom state delegates");
         Check(Facility.TryEngageAllGenerators(), "engage all generators delegates");
-        Check(p.Movement.TrySetScale(new(2, 3, 4)) && lastVec3 == (2f, 3f, 4f), "scale delegates");
         Check(p.Movement.TrySetScale(new(1, -1, 1)) && lastVec3 == (1f, -1f, 1f), "a mirrored scale delegates");
+        Check(p.Movement.TrySetScale(new(2, 3, 4)) && lastVec3 == (2f, 3f, 4f), "scale delegates");
         Expect<ArgumentOutOfRangeException>(() => p.Movement.TrySetScale(default));
         Check(p.Movement.TrySetGravity(new(0, -9.8f, 0)) && lastVec3 == (0f, -9.8f, 0f), "gravity delegates");
         Check(p.TrySetAdminFlag(AdminFlag.GodMode, true) && lastAdminFlag == 2u && lastAdminOn == 1, "admin flag delegates");
@@ -382,6 +384,18 @@ internal static unsafe partial class Program
     static int GVase(IntPtr c, int item, float x, float y, float z) => 0;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GDoorTag(IntPtr c, uint id, uint component, byte* p, int len, int* count) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GItemDetails(IntPtr c, EntityHandle h, int serial, int* values, int len, int* count) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GText(IntPtr c, byte* p, int len) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GPlayerFacts(IntPtr c, EntityHandle h, int* values, int len, int* count) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GPlayerAddress(IntPtr c, EntityHandle h, byte* p, int capacity, int* count) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRoomRotation(IntPtr c, ulong world, uint index, float* rotation) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GDoorForward(IntPtr c, uint id, float* forward) => 2;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GListen(IntPtr c, int mask) => 0;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
