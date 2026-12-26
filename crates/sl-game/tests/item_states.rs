@@ -146,7 +146,7 @@ fn cards_radio_lights_and_coin_keep_serial_state_and_validate_ownership() {
     let radio = inv
         .give(1, 12, 1, &players, &mut world, &mut server, 1.0)
         .unwrap();
-    assert!(inv.on_radio_command(1, &[2])); // long range wraps to short (15.0: two ranges)
+    assert!(inv.on_radio_command(1, 0, &[2])); // long range wraps to short (15.0: two ranges)
     inv.update(600.0); // SR idle 1.2 percent/minute * ten minutes * 0.5 held factor = 6 percent
     let messages = inv.radio_snapshots(&players);
     let (id, bytes) = unpack(&messages[0]).unwrap();
@@ -171,7 +171,7 @@ fn cards_radio_lights_and_coin_keep_serial_state_and_validate_ownership() {
     assert_eq!(r.read_i8().unwrap(), 0);
     assert_eq!(r.read_u8().unwrap(), battery);
     assert_eq!(r.read_u32().unwrap(), players.get(2).unwrap().net_id);
-    assert!(inv.on_radio_command(2, &[1]));
+    assert!(inv.on_radio_command(2, 0, &[1]));
     let raw: serde_json::Value = serde_json::from_str(&json).unwrap();
     let radio_asset = raw["items"]
         .as_array()
@@ -205,8 +205,8 @@ fn cards_radio_lights_and_coin_keep_serial_state_and_validate_ownership() {
     );
     let disabled = inv.radio_snapshots(&players);
     assert_eq!(unpack(&disabled[0]).unwrap().1[0], 255);
-    assert!(!inv.on_radio_command(2, &[3]));
-    assert!(!inv.on_radio_command(2, &[0, 0]));
+    assert!(!inv.on_radio_command(2, 0, &[3]));
+    assert!(!inv.on_radio_command(2, 0, &[0, 0]));
 
     let light = inv
         .give(1, 15, 1, &players, &mut world, &mut server, 601.0)
@@ -215,12 +215,12 @@ fn cards_radio_lights_and_coin_keep_serial_state_and_validate_ownership() {
     let mut w = NetworkWriter::new();
     w.write_u16(light).write_bool(false);
     inv.take_item_messages();
-    assert!(inv.on_light(2, w.as_bytes()));
+    assert!(inv.on_light(2, 0, w.as_bytes()));
     assert!(
         inv.take_item_messages().is_empty(),
         "cannot toggle somebody else's light"
     );
-    assert!(inv.on_light(1, w.as_bytes()));
+    assert!(inv.on_light(1, 0, w.as_bytes()));
     let snapshot = sl_game::item_states::light_message(light, false);
     assert!(inv.item_snapshots().contains(&snapshot));
     assert!(inv.take_item_messages().contains(&snapshot));
@@ -362,7 +362,7 @@ fn pb1_map_radio_preserves_state_and_disables_dropped_pickup_at_zero_battery() {
         (false, 1, 100)
     );
 
-    assert!(inv.on_radio_command(1, &[0])); // Normal owner's Enable action.
+    assert!(inv.on_radio_command(1, 0, &[0])); // Normal owner's Enable action.
     let state = inv.radio_state(serial).unwrap();
     assert_eq!(
         (state.enabled, state.range, state.percent()),

@@ -1270,6 +1270,17 @@ impl State {
             out.push(Effect::ToolShot);
             return;
         } else {
+            if ctx
+                .acts(
+                    crate::session::plugin_decisions::action::DRY_FIRE,
+                    serial,
+                    item_type,
+                    0,
+                )
+                .is_none()
+            {
+                return;
+            }
             self.cocked = false;
             out.push(tmpl.action_sync(self));
             let mut w = NetworkWriter::new();

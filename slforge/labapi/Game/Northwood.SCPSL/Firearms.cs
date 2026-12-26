@@ -8,8 +8,7 @@ using SdkSnapshot = sdk::SLForge.SDK.Features.Items.FirearmSnapshot;
 
 namespace InventorySystem.Items.Firearms
 {
-    /// <summary>A firearm in a player's inventory. It knows its state and attachments, but has none of the
-    /// game's modules.</summary>
+    /// <summary>A firearm in a player's inventory.</summary>
     public class Firearm : ItemBase
     {
         /// <summary>What was read last, for when the server cannot be asked.</summary>
@@ -40,7 +39,61 @@ namespace InventorySystem.Items.Firearms
 
         public Attachment[] Attachments => field ??= [.. AttachmentsUtils.Table(ItemTypeId)
             .Select((attachment, index) => new Attachment(this, (AttachmentName)attachment.Name, (AttachmentSlot)attachment.Slot, (byte)index))];
+
+        /// <summary>Its magazine and what its shots start from. The game has more modules.</summary>
+        public Modules.ModuleBase[] Modules => field ??= ModulesOf();
+
+        private Modules.ModuleBase[] ModulesOf()
+        {
+            List<Modules.ModuleBase> modules = [];
+            if (ItemTypeId is not (ItemType.GunRevolver or ItemType.GunShotgun or ItemType.ParticleDisruptor))
+                modules.Add(new Modules.MagazineModule(this));
+            if (ItemTypeId == ItemType.GunShotgun)
+                modules.Add(new Modules.BuckshotHitreg(this));
+            else if (ItemTypeId != ItemType.ParticleDisruptor)
+                modules.Add(new Modules.SingleBulletHitscan(this));
+            return [.. modules];
+        }
+
+        public bool TryGetModule<T>(out T? module, bool ignoreSubmodules = true) =>
+            (module = Modules.OfType<T>().FirstOrDefault()) is not null;
     }
+}
+
+namespace InventorySystem.Items.Firearms.Modules
+{
+    public abstract class ModuleBase : UnityEngine.MonoBehaviour
+    {
+        internal ModuleBase(Firearm firearm) => Firearm = firearm;
+        public Firearm Firearm { get; }
+    }
+
+    public class MagazineModule : ModuleBase
+    {
+        internal MagazineModule(Firearm firearm) : base(firearm) { }
+        public ItemType AmmoType => (ItemType?)(int?)Firearm.Read().Details.AmmoType ?? ItemType.None;
+        public int AmmoMax => Firearm.Read().Details.MaxAmmo;
+        public int AmmoStored => Firearm.Read().State.MagazineAmmo;
+        public bool MagazineInserted => Firearm.Read().Details.HasMagazine;
+
+        public void ServerModifyAmmo(int amt) =>
+            Firearm.Do(gun => gun.TrySetStoredAmmo(Math.Max(0, Firearm.Read().State.MagazineAmmo + amt)));
+        public void ServerInsertEmptyMagazine() => Firearm.Do(gun => gun.TrySetMagazine(true));
+        /// <summary>Its rounds go back to the player.</summary>
+        public void ServerRemoveMagazine() => Firearm.Do(gun => gun.TrySetMagazine(false));
+    }
+
+    /// <summary>What a shot starts from, before attachments. It can only be read.</summary>
+    public abstract class HitscanHitregModuleBase : ModuleBase
+    {
+        internal HitscanHitregModuleBase(Firearm firearm) : base(firearm) { }
+        public virtual float BaseDamage => Firearm.Read().Details.Hitreg?.Damage ?? 0;
+        public virtual float BasePenetration => Firearm.Read().Details.Hitreg?.Penetration ?? 0;
+        public virtual float BaseBulletInaccuracy => Firearm.Read().Details.Hitreg?.Inaccuracy ?? 0;
+    }
+
+    public class SingleBulletHitscan : HitscanHitregModuleBase { internal SingleBulletHitscan(Firearm firearm) : base(firearm) { } }
+    public class BuckshotHitreg : HitscanHitregModuleBase { internal BuckshotHitreg(Firearm firearm) : base(firearm) { } }
 }
 
 namespace InventorySystem.Items.Firearms.Attachments

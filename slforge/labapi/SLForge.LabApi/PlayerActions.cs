@@ -70,6 +70,13 @@ internal sealed class PlayerActions
         Add(WarheadEvents.Stopping.IsUsed || WarheadEvents.Stopped.IsUsed, DecisionKinds.WarheadStop);
         Add(ServerEvents.WaveRespawning.IsUsed, DecisionKinds.Wave);
         Add(ServerEvents.RoundEnding.IsUsed, DecisionKinds.RoundEnd);
+        Add(ActionEvents.IsUsed, DecisionKinds.Action);
+        // Whether an item has been searched is only told when it is picked up.
+        Add(PlayerEvents.SearchedPickup.IsUsed, DecisionKinds.PickUp);
+        Add(Scp096Events.AddedTarget.IsUsed, DecisionKinds.Scp096Target);
+        Add(HarmonyPatches.IsPatched("PlayerStats.DealDamage"), DecisionKinds.Hurting);
+        Add(HarmonyPatches.IsPatched("PlayerRoleManager.ServerSetRole"), DecisionKinds.ChangeRole);
+        Add(HarmonyPatches.IsPatched("DoorVariant.ServerInteract"), DecisionKinds.Door);
         return wanted;
     }
 
@@ -77,7 +84,10 @@ internal sealed class PlayerActions
     {
         // Plugins may patch at any time.
         if (_frames++ % FramesBetweenPatchChecks == 0)
+        {
             HarmonyPatches.Refresh();
+            Room.Remember();
+        }
         if (InventorySystem.Inventory.IsRead)
             foreach (Player player in Player.List)
                 player.ReferenceHub.inventory.Refresh(player.ReferenceHub.Player);
@@ -109,12 +119,20 @@ internal sealed class PlayerActions
         | DecisionKinds.PickUp | DecisionKinds.ChangeItem | DecisionKinds.Scp096Target | DecisionKinds.Explode
         | DecisionKinds.ChangeRole | DecisionKinds.DropItem | DecisionKinds.Cuff | DecisionKinds.Shoot | DecisionKinds.Reload
         | DecisionKinds.Throw | DecisionKinds.Candy | DecisionKinds.Tesla | DecisionKinds.Pocket | DecisionKinds.WarheadStart
-        | DecisionKinds.WarheadStop | DecisionKinds.Wave | DecisionKinds.RoundEnd;
+        | DecisionKinds.WarheadStop | DecisionKinds.Wave | DecisionKinds.RoundEnd | DecisionKinds.Action;
 
     public void Start()
     {
         StatusEffectBase.Changing = Judge;
-        Decisions.TrySetJudge(Judge);
+        Decisions.TrySetJudge(question =>
+        {
+            try { Judge(question); }
+            catch (Exception e)
+            {
+                string about = question.Kind == DecisionKinds.Action ? $"{question.Action}" : $"{question.Kind}";
+                Logger.Write("LabAPI", "ERROR", $"Plugins could not be asked about {about}: {e}");
+            }
+        });
     }
 
     public void Stop()
@@ -132,7 +150,8 @@ internal sealed class PlayerActions
         if (ServerTurn.IsSettled)
             return;
         if (question.Kind is DecisionKinds.Explode or DecisionKinds.WarheadStart or DecisionKinds.WarheadStop
-            or DecisionKinds.Wave or DecisionKinds.RoundEnd)
+            or DecisionKinds.Wave or DecisionKinds.RoundEnd
+            || (question.Kind == DecisionKinds.Action && question.PlayerNetId == 0))
         {
             ServerTurn.Answer(() => question.IsAllowed = JudgeServer(question));
             return;
@@ -158,7 +177,9 @@ internal sealed class PlayerActions
         StandardDamageHandler handler = HandlerOf(hit);
         player.KnowHealth(hit.Health);
         ServerTurn.Answer(() => question.IsAllowed = question.Kind == DecisionKinds.Hurting
-            ? Raise(PlayerEvents.Hurting, new PlayerHurtingEventArgs(attacker, player, handler)).IsAllowed
+            ? (!HarmonyPatches.IsPatched("PlayerStats.DealDamage")
+                || ServerCall.Runs("DealDamage", () => player.ReferenceHub.playerStats.DealDamage(handler)))
+                && Raise(PlayerEvents.Hurting, new PlayerHurtingEventArgs(attacker, player, handler)).IsAllowed
             : Raise(PlayerEvents.Dying, new PlayerDyingEventArgs(attacker, player, handler)).IsAllowed);
         question.Damage = handler.Damage;
     }
@@ -170,6 +191,8 @@ internal sealed class PlayerActions
         Player? player = Player.Find(question.PlayerNetId);
         switch (question.Kind)
         {
+            case DecisionKinds.Action:
+                return ActionEvents.JudgeServer(question);
             case DecisionKinds.Explode:
                 TimedGrenadeProjectile grenade = GrenadeOf(subject);
                 return Told(Raise(ServerEvents.ProjectileExploding, new ProjectileExplodingEventArgs(player, grenade)).IsAllowed,
@@ -191,10 +214,10 @@ internal sealed class PlayerActions
         }
     }
 
-    private static Player? Host => Player.List.FirstOrDefault(player => player.IsHost);
+    internal static Player? Host => Player.List.FirstOrDefault(player => player.IsHost);
 
     /// <summary>Tells plugins afterwards that what they have been asked about has happened.</summary>
-    private static bool Told<T>(bool isAllowed, global::LabApi.Events.LabEvent<T> happened, Func<T> args) where T : EventArgs
+    internal static bool Told<T>(bool isAllowed, global::LabApi.Events.LabEvent<T> happened, Func<T> args) where T : EventArgs
     {
         if (isAllowed && happened.IsUsed)
             ServerTurn.Later(() => happened.Invoke(args()));
@@ -206,7 +229,17 @@ internal sealed class PlayerActions
         QuestionSubject subject = question.Subject;
         switch (question.Kind)
         {
+            case DecisionKinds.Action:
+                return ActionEvents.Judge(question, player);
             case DecisionKinds.ChangeRole:
+                if (HarmonyPatches.IsPatched("PlayerRoleManager.ServerSetRole"))
+                {
+                    PlayerRoleManager roles = player.ReferenceHub.roleManager;
+                    if (!ServerCall.Runs(nameof(roles.ServerSetRole), () => roles.ServerSetRole((RoleTypeId)question.NewRole,
+                        LabApiPlugin.ReasonOf(question.Effect), (RoleSpawnFlags)question.SpawnFlags)))
+                        return false;
+                    (question.NewRole, question.SpawnFlags) = ((int)roles.Asked.Role, (int)roles.Asked.Flags);
+                }
                 PlayerChangingRoleEventArgs role = Raise(PlayerEvents.ChangingRole, new PlayerChangingRoleEventArgs(player,
                     new PlayerRoleBase((RoleTypeId)subject.OldItemType), (RoleTypeId)question.NewRole,
                     LabApiPlugin.ReasonOf(question.Effect), (RoleSpawnFlags)question.SpawnFlags));
@@ -247,6 +280,7 @@ internal sealed class PlayerActions
                 return Raise(PlayerEvents.EnteringPocketDimension, new PlayerEnteringPocketDimensionEventArgs(player)).IsAllowed;
             case DecisionKinds.PickUp:
                 Pickup pickup = Pickup.Of((ItemType)subject.ItemType, subject.Serial, subject.NetId, At(subject), subject.Detail);
+                PlayerEvents.SearchedPickup.Invoke(new(player, pickup));
                 return Raise(PlayerEvents.PickingUpItem, new PlayerPickingUpItemEventArgs(player, pickup)).IsAllowed;
             case DecisionKinds.ChangeItem:
                 Item? taken = ItemOf(player, subject.ItemType, subject.Serial);
@@ -256,7 +290,8 @@ internal sealed class PlayerActions
                 return Raise(PlayerEvents.ChangingItem, new PlayerChangingItemEventArgs(player, held, taken)).IsAllowed;
             default:
                 return Player.Find(subject.NetId) is not { } target
-                    || Raise(Scp096Events.AddingTarget, new Scp096AddingTargetEventArgs(player, target, subject.IsSet)).IsAllowed;
+                    || Told(Raise(Scp096Events.AddingTarget, new Scp096AddingTargetEventArgs(player, target, subject.IsSet)).IsAllowed,
+                        Scp096Events.AddedTarget, () => new(player, target, subject.IsSet));
         }
     }
 
@@ -319,6 +354,15 @@ internal sealed class PlayerActions
         }
 
         DoorPermissionsPolicy policy = new((DoorPermissionFlags)pending.RequiredPermissions, pending.RequiresAll);
+        if (pending.Kind == DecisionKinds.Door && HarmonyPatches.IsPatched("DoorVariant.ServerInteract"))
+        {
+            DoorVariant used = new(pending.TargetNetId, policy, pending.IsOpen);
+            if (!ServerCall.Runs(nameof(used.ServerInteract), () => used.ServerInteract(player.ReferenceHub, pending.ColliderId)))
+            {
+                Decisions.TryAnswer(pending.Id, false);
+                return;
+            }
+        }
         IAccessEvent access = pending.Kind switch
         {
             DecisionKinds.Door => Raise(PlayerEvents.InteractingDoor, new(player,

@@ -199,7 +199,8 @@ impl Session {
         let viewers = self.viewers(conn, players, now);
         let ragdolls = self.scp3114_ragdoll_views(world);
         let mut rng = rand::thread_rng();
-        let actions = state.on_command(
+        let before = self.before_ability(&state);
+        let mut actions = state.on_command(
             &p,
             &self.context(now),
             index,
@@ -209,6 +210,9 @@ impl Session {
             &ragdolls,
             &mut rng,
         );
+        if let Ok(actions) = &mut actions {
+            self.judge_ability(conn, before, &mut state, actions);
+        }
         self.scp3114.insert(conn, state);
         let mut logs = Vec::new();
         for action in actions? {

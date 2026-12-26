@@ -268,6 +268,8 @@ enum PickupSpawnState {
     Default,
     Candy(crate::scp330::Candy),
     DeployedJar,
+    /// A plugin's, larger or smaller than usual. Its body in the physics keeps the usual size.
+    Scaled([f32; 3]),
     Scp914(Option<u16>),
 }
 
@@ -297,6 +299,7 @@ mod movement;
 mod objectives;
 mod outlines;
 mod pit_death;
+pub(crate) mod plugin_abilities;
 pub mod plugin_decisions;
 pub mod plugin_items;
 pub mod plugin_players;
@@ -2005,6 +2008,38 @@ impl Session {
         )
     }
 
+    /// `plugin_spawn_pickup` in another size.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_spawn_scaled_pickup(
+        &mut self,
+        item_type: i32,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        scale: [f32; 3],
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u32> {
+        let (_, weight) = self.searches.template(item_type)?;
+        let pickup = sl_mapgen::pickups::SpawnedPickup {
+            item_type,
+            position,
+            rotation,
+            weight: *weight,
+            locked: false,
+            source: sl_mapgen::pickups::PickupSource::Spawnpoint("SLForge".to_owned()),
+            deferred: None,
+        };
+        self.place_pickup_with_state(
+            &pickup,
+            PickupSpawnState::Scaled(scale),
+            world,
+            server,
+            now,
+        )
+        .ok()
+    }
+
     /// `plugin_spawn_pickup`, optionally with `PickupSyncInfo.Locked` set: nobody can take it.
     #[allow(clippy::too_many_arguments)]
     pub fn plugin_spawn_pickup_with_lock(
@@ -2427,6 +2462,14 @@ impl Session {
                 state.position
             );
         }
+        let asker = self.plugin_asker();
+        let player = self.players_net_id(conn).unwrap_or(0);
+        let subject = plugin_decisions::Subject {
+            net_id,
+            detail: collider_id.map_or(-1, i32::from),
+            action: plugin_decisions::action::ELEVATOR,
+            ..Default::default()
+        };
         let accepted = self.elevators.interact(
             &self.schema,
             world,
@@ -2436,6 +2479,7 @@ impl Session {
             collider_id,
             now,
             trace,
+            || asker.acts(player, subject).is_some(),
         );
         if accepted {
             self.pending_world_events.push(
@@ -3415,7 +3459,9 @@ impl Session {
         )
         .map_err(|e| e.to_string())?;
         let sync = match state {
-            PickupSpawnState::Default | PickupSpawnState::Scp914(None) => None,
+            PickupSpawnState::Default
+            | PickupSpawnState::Scaled(_)
+            | PickupSpawnState::Scp914(None) => None,
             PickupSpawnState::Scp914(Some(ammo)) => Some((
                 "InventorySystem.Items.Firearms.Ammo.AmmoPickup",
                 "SavedAmmo",
@@ -3449,6 +3495,11 @@ impl Session {
         if let Err(error) = inv.apply_pickup_state(&self.schema, &template, &mut object, serial) {
             inv.destroy_item_state(serial);
             return Err(error.to_string());
+        }
+        if let PickupSpawnState::Scaled(scale) = state {
+            for (axis, factor) in object.scale.iter_mut().zip(scale) {
+                *axis *= factor;
+            }
         }
         let net_id = world.spawn(server, object, None, now);
         self.searches.register(world, net_id, &template);
@@ -3957,8 +4008,10 @@ impl Session {
         let search_mult =
             crate::scp1853::search_time_multiplier(self.effects.intensity(conn, Status::Scp1853));
         let (cold_multiplier, cold_addition) = self.cold_search_modifiers(conn);
+        let player = self.players_net_id(conn).unwrap_or(0);
         if self.searches.start_search(
             conn,
+            player,
             request_id,
             target,
             false,
@@ -4963,13 +5016,14 @@ impl Session {
         {
             return true;
         }
+        let player = self.players_net_id(conn).unwrap_or(0);
         let Some(inv) = &mut self.inventories else {
             return true;
         };
         if id == message_id(crate::item_states::RADIO_COMMAND) {
-            inv.on_radio_command(conn, payload)
+            inv.on_radio_command(conn, player, payload)
         } else {
-            inv.on_light(conn, payload)
+            inv.on_light(conn, player, payload)
         }
     }
 
@@ -5831,7 +5885,25 @@ impl Session {
     ) -> Vec<Log> {
         let mut logs = Vec::new();
         let detonated = self.warhead.as_ref().is_some_and(|w| w.detonated());
-        if let Some(payload) = self.cassie.update(now, detonated, &mut rand::thread_rng()) {
+        let played = self
+            .cassie
+            .update(now, detonated, &mut rand::thread_rng())
+            .filter(|payload| {
+                let subject = plugin_decisions::Subject {
+                    // `Faction` of the wave it announces.
+                    item: self.cassie.current_wave().map_or(-1, i32::from),
+                    action: plugin_decisions::action::ANNOUNCEMENT,
+                    ..Default::default()
+                };
+                let text = payload.content.clone();
+                self.plugin_asker()
+                    .act(0, subject, [0.0; 3], 0.0, text)
+                    .is_some()
+            });
+        if played.is_none() && self.cassie.starts_at(now) {
+            self.cassie.refuse_current(now);
+        }
+        if let Some(payload) = played {
             let packet = payload.packet();
             for &(conn, _) in ready_clients {
                 server.send_packed(conn, &packet, RELIABLE, now);
@@ -8453,6 +8525,10 @@ impl Session {
             state.position = [0.0, 6000.0, 0.0];
             state.yaw = 0.0;
         }
+        // `RoleSpawnpointManager.SetPosition`: only roles with a body.
+        if state.is_alive() && r != role::SCP_079 {
+            self.ask_about_spawn(conn, &mut state, prev, players);
+        }
         self.roles.insert(conn, state);
         self.sync_card_owner(conn);
         self.sync_round_target_count(world);
@@ -9048,7 +9124,8 @@ impl Session {
             };
             let me = self.me(conn, players, now);
             let viewers = self.viewers(conn, players, now);
-            let result = s.on_command(
+            let before = self.before_ability(&s);
+            let mut result = s.on_command(
                 &p,
                 &self.context(now),
                 msg.index,
@@ -9056,6 +9133,9 @@ impl Session {
                 &me,
                 &viewers,
             );
+            if let Ok(actions) = &mut result {
+                self.judge_ability(conn, before, &mut s, actions);
+            }
             self.scp173.insert(conn, s);
             let mut logs = Vec::new();
             match result {
@@ -9128,7 +9208,14 @@ impl Session {
         let Some(mut s) = self.scp079.remove(&conn) else {
             return Ok(Vec::new());
         };
-        let result = self.scp079_command(&p, &mut s, conn, msg, players, world, server, now);
+        let before = self.before_ability(&s);
+        let mut result = self.scp079_command(&p, &mut s, conn, msg, players, world, server, now);
+        if let Ok(actions) = &mut result
+            && self.judge_ability(conn, before, &mut s, actions)
+            && msg.index == p.camera
+        {
+            actions.push(s.refuse_camera(&p));
+        }
         self.scp079.insert(conn, s);
         let mut logs = Vec::new();
         for a in result? {

@@ -813,6 +813,7 @@ impl Elevators {
         collider_id: Option<u8>,
         now: Option<f64>,
         trace: bool,
+        is_allowed: impl FnOnce() -> bool,
     ) -> bool {
         let Some((i, floor_door)) = self.chamber_for(net_id) else {
             return false;
@@ -915,7 +916,7 @@ impl Elevators {
                 self.panel_display(world, doors, net_id)
             );
         }
-        if reason != "accepted" {
+        if reason != "accepted" || !is_allowed() {
             return false;
         }
         let next = c.next_level();

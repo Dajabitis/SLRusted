@@ -28,7 +28,7 @@ use crate::players::Players;
 use crate::roles::role;
 use crate::scp330::{Candy, MAX_CANDIES};
 use crate::scp1509::{Scp1509Template, Scp1509s};
-use crate::session::plugin_decisions::{Asker, Subject, listen};
+use crate::session::plugin_decisions::{Asker, Subject, action, listen};
 
 const INVENTORY: &str = "InventorySystem.Inventory";
 pub const CMD_SELECT_ITEM: &str =
@@ -1407,6 +1407,33 @@ impl Inventories {
     }
 
     /// `AttachmentsServerHandler.ServerReceiveChangeRequest`: the held firearm only.
+    /// One that plugins may refuse or change.
+    pub(crate) fn request_attachments(
+        &mut self,
+        conn: ConnectionId,
+        player: u32,
+        serial: u16,
+        requested: u32,
+    ) -> bool {
+        let Some((_, item)) = self.current(conn).filter(|(held, _)| *held == serial) else {
+            return false;
+        };
+        let Some(old) = self.firearms.get(serial).map(|firearm| firearm.code) else {
+            return false;
+        };
+        let subject = Subject {
+            serial,
+            item,
+            old_item: old as i32,
+            detail: requested as i32,
+            action: action::ATTACHMENTS,
+            ..Subject::default()
+        };
+        self.asker.acts(player, subject).is_some_and(|answer| {
+            self.on_workstation_attachment_change(conn, serial, answer.detail as u32)
+        })
+    }
+
     pub fn on_workstation_attachment_change(
         &mut self,
         conn: ConnectionId,
@@ -1824,6 +1851,12 @@ impl Inventories {
             .unwrap_or(0);
         (base + extra).clamp(-8, 8).unsigned_abs() as usize
     }
+
+    /// How much more ammo of a type the player can carry.
+    pub(crate) fn ammo_room(&self, conn: ConnectionId, item_type: i32) -> u16 {
+        self.ammo_limit(conn, item_type)
+            .saturating_sub(self.reserve_ammo(conn, item_type))
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn collect_ammo(
         &mut self,
@@ -1838,10 +1871,7 @@ impl Inventories {
         if !self.is_ammo(item_type) || players.get(conn).is_none() {
             return 0;
         }
-        let take = amount.min(
-            self.ammo_limit(conn, item_type)
-                .saturating_sub(self.reserve_ammo(conn, item_type)),
-        );
+        let take = amount.min(self.ammo_room(conn, item_type));
         if let Some(p) = self.players.get_mut(&conn) {
             p.add_ammo(item_type, take as i32);
         } else {
@@ -2490,7 +2520,7 @@ impl Inventories {
         }
     }
 
-    pub fn on_radio_command(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
+    pub fn on_radio_command(&mut self, conn: ConnectionId, player: u32, payload: &[u8]) -> bool {
         let [command] = payload else { return false };
         if *command > 2 {
             return false;
@@ -2505,7 +2535,36 @@ impl Inventories {
         };
         if let Some(state) = self.radios.get_mut(&serial) {
             let before = (state.enabled, state.range);
-            state.command(*command, count);
+            let mut after = *state;
+            after.command(*command, count);
+            if (after.enabled, after.range) != before {
+                let is_range = after.range != before.1;
+                let subject = Subject {
+                    serial,
+                    item: item::RADIO,
+                    detail: if is_range {
+                        i32::from(after.range)
+                    } else {
+                        i32::from(after.enabled)
+                    },
+                    action: if is_range {
+                        action::RADIO_RANGE
+                    } else {
+                        action::TOGGLE_RADIO
+                    },
+                    ..Subject::default()
+                };
+                let Some(answer) = self.asker.acts(player, subject) else {
+                    return true;
+                };
+                if is_range
+                    && let Ok(range) = u8::try_from(answer.detail)
+                    && usize::from(range) < count
+                {
+                    after.range = range;
+                }
+            }
+            *state = after;
             if conn >= 0 && (state.enabled, state.range) != before {
                 self.pending_item_events
                     .push(PendingItemEvent::RadioToggled {
@@ -2538,7 +2597,7 @@ impl Inventories {
         self.lights.get(&serial).copied().unwrap_or(true)
     }
 
-    pub fn on_light(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
+    pub fn on_light(&mut self, conn: ConnectionId, player: u32, payload: &[u8]) -> bool {
         let mut r = NetworkReader::new(payload);
         let (Ok(serial), Ok(enabled)) = (r.read_u16(), r.read_bool()) else {
             return false;
@@ -2549,10 +2608,21 @@ impl Inventories {
         if serial == 0 {
             return true;
         } // the late-join snapshot is already sent on AddPlayer
-        if self
+        if let Some((_, item)) = self
             .current(conn)
-            .is_some_and(|(s, t)| s == serial && is_light(t))
+            .filter(|&(s, t)| s == serial && is_light(t))
         {
+            let subject = Subject {
+                serial,
+                item,
+                detail: i32::from(enabled),
+                action: action::TOGGLE_LIGHT,
+                ..Subject::default()
+            };
+            let Some(answer) = self.asker.acts(player, subject) else {
+                return true;
+            };
+            let enabled = answer.detail != 0;
             self.lights.insert(serial, enabled);
             self.item_messages
                 .push(crate::item_states::light_message(serial, enabled));
@@ -2611,6 +2681,20 @@ impl Inventories {
         if let Some(radio) = self.radios.get_mut(&serial) {
             radio.battery = 1.0;
         }
+    }
+
+    /// `RadioItem.BatteryPercent`. An empty radio goes off by itself.
+    pub(crate) fn set_radio_battery(&mut self, serial: u16, battery: f32) -> bool {
+        self.radios
+            .get_mut(&serial)
+            .map(|radio| radio.battery = battery)
+            .is_some()
+    }
+
+    /// `JailbirdItem.ServerReset`.
+    pub(crate) fn reset_jailbird(&mut self, conn: ConnectionId, serial: u16) {
+        let effects = self.jailbirds.on_scp914_upgraded(serial, false);
+        self.push_effects(conn, serial, item::JAILBIRD, effects);
     }
 
     pub(crate) fn take_depleted_world_radios(&mut self) -> Vec<u16> {
@@ -3804,6 +3888,28 @@ impl Inventories {
         now: f64,
     ) {
         let (items, ammo) = loadout(r);
+        if self.asker.asks(listen::ACTION) {
+            let subject = Subject {
+                item: i32::from(r),
+                detail: i32::from(reset_inventory),
+                action: action::LOADOUT,
+                ..Subject::default()
+            };
+            let text = items
+                .iter()
+                .map(|item| item.to_string())
+                .chain(ammo.iter().map(|(kind, count)| format!("{kind}:{count}")))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let player = players.get(conn).map_or(0, |player| player.net_id);
+            if self
+                .asker
+                .act(player, subject, [0.0; 3], 0.0, text)
+                .is_none()
+            {
+                return;
+            }
+        }
         let old = if reset_inventory {
             self.players.remove(&conn).unwrap_or_default()
         } else {

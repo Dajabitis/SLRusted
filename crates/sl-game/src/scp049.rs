@@ -254,7 +254,7 @@ pub struct Scp049 {
     pub special_zombies: HashSet<ConnectionId>,
     call_cooldown: AbilityCooldown,
     call_duration: AbilityCooldown,
-    call_triggered: bool,
+    pub(crate) call_triggered: bool,
     /// `RagdollAbilityBase.CurRagdoll` / `_completionTime` / `_errorCode`.
     resurrect_ragdoll: Option<u32>,
     resurrect_completion: f64,

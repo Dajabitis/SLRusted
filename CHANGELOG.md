@@ -1,5 +1,11 @@
 # Changelog
 
+## More LabAPI events and Harmony methods · unpublished, 2026-12-26
+
+- LabAPI plugins get about 100 more events: ammo, armor, candies, searching, radio, lights, attachments, generators, elevators, spawning, loadouts, kicks, bans, mutes, CASSIE and the abilities of seven SCPs. Most can be refused.
+- Radio and Jailbird details, two kinds of weapon modules, and the room and size of pickups.
+- Harmony patches also work on role changes, damage, doors, generators, kicks, bans and the start of CASSIE announcements.
+
 ## Clutter and culling in schematics · unpublished, 2026-12-25
 
 - Map editor: `Clutter`, `CullingZone` and `CullingParent` blocks of schematics work.

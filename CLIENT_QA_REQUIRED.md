@@ -71,6 +71,11 @@
     gates, SCP-106's attack, SCP-914, the warhead, a wave and the end of the round work as before.
 15. `BetterCoin`'s `CoinRain`: the coins fall fast and spin. A plugin that changes a gun's attachments,
     ammo or flashlight: the gun in hand, on another player and on the ground looks and counts right.
+16. With a plugin that logs events: pick up and drop ammo, armor and candies, switch the radio and its range,
+   a flashlight and a weapon light, change attachments, fire an empty gun, use an elevator, a generator, the
+   warhead lever and SCP-914. Each is told once, and nothing changes on screen when it is refused.
+17. The same for abilities of SCP-049, 079, 096, 106, 173, 939 and 3114: a refused one starts no cooldown
+   and leaves no effect on screen.
 
 ## Player actions of plugins · pending (23 December 2026)
 

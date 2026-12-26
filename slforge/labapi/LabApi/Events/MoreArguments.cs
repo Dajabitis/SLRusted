@@ -191,7 +191,6 @@ namespace LabApi.Events.Arguments.PlayerEvents
         public UsableItem UsableItem { get; }
     }
 
-    /// <summary>Also when only the range changes.</summary>
     public class PlayerToggledRadioEventArgs : EventArgs, IPlayerEvent
     {
         internal PlayerToggledRadioEventArgs(Player player, RadioItem radioItem, bool newState) =>

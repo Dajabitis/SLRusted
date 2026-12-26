@@ -1,0 +1,135 @@
+using System.Runtime.CompilerServices;
+using CommandSystem;
+using PlayerRoles;
+using PlayerStatsSystem;
+
+// Methods that the server calls when a plugin has patched them. A patch that keeps one from running
+// stops what it stands for.
+
+/// <summary>Marks a method that the server really calls, so that a patch of it does something.</summary>
+[AttributeUsage(AttributeTargets.Method)]
+internal sealed class ServerCallsAttribute : Attribute;
+
+internal static class ServerCall
+{
+    private static string? _expected;
+    private static bool _ran;
+
+    /// <summary>Calls such a method. False when a patch did not let it run.</summary>
+    public static bool Runs(string name, Action call)
+    {
+        (_expected, _ran) = (name, false);
+        try { call(); }
+        finally { _expected = null; }
+        return _ran;
+    }
+
+    /// <summary>In the method itself: whether the server calls it, and not a plugin.</summary>
+    public static bool IsIt([CallerMemberName] string name = "")
+    {
+        if (_expected != name)
+            return false;
+        (_expected, _ran) = (null, true);
+        return true;
+    }
+}
+
+public static class BanPlayer
+{
+    [ServerCalls]
+    public static bool KickUser(ReferenceHub target, ICommandSender issuer, string reason) =>
+        ServerCall.IsIt() ? true : throw new NotSupportedException("Plugins cannot kick players yet");
+
+    [ServerCalls]
+    public static bool BanUser(ReferenceHub target, ICommandSender issuer, string reason, long duration) =>
+        ServerCall.IsIt() ? true : throw new NotSupportedException("Plugins cannot ban players yet");
+}
+
+namespace PlayerStatsSystem
+{
+    public class PlayerStats : Mirror.NetworkBehaviour
+    {
+        internal PlayerStats() { }
+
+        /// <summary>For the server's own hits. Plugins use LabAPI's <c>Player.Damage</c>.</summary>
+        [ServerCalls]
+        public bool DealDamage(DamageHandlerBase handler) =>
+            ServerCall.IsIt() ? true : throw new NotSupportedException("Use Player.Damage of LabAPI to hurt somebody");
+    }
+}
+
+namespace PlayerRoles
+{
+    public class PlayerRoleManager : Mirror.NetworkBehaviour
+    {
+        private readonly ReferenceHub _hub;
+
+        internal PlayerRoleManager(ReferenceHub hub) => _hub = hub;
+
+        /// <summary>LabAPI's way to set a role.</summary>
+        internal static Action<ReferenceHub, RoleTypeId, RoleChangeReason, RoleSpawnFlags> Set = (_, _, _, _) => { };
+
+        /// <summary>What a patch has left of the role that the server is about to give.</summary>
+        internal (RoleTypeId Role, RoleSpawnFlags Flags) Asked { get; private set; }
+
+        [ServerCalls]
+        public void ServerSetRole(RoleTypeId newRole, RoleChangeReason reason, RoleSpawnFlags spawnFlags = RoleSpawnFlags.All,
+            Action<PlayerRoleBase>? beforeSendAction = null)
+        {
+            if (ServerCall.IsIt())
+                Asked = (newRole, spawnFlags);
+            else
+                Set(_hub, newRole, reason, spawnFlags);
+        }
+    }
+}
+
+namespace Respawning.Waves
+{
+    public interface IAnnouncedWave;
+
+    /// <summary>Only whose wave it is.</summary>
+    public abstract class SpawnableWaveBase
+    {
+        private protected SpawnableWaveBase(Faction faction) => TargetFaction = faction;
+        public virtual Faction TargetFaction { get; }
+    }
+
+    internal sealed class AnnouncedWave(Faction faction) : SpawnableWaveBase(faction), IAnnouncedWave;
+}
+
+namespace Cassie
+{
+    public readonly struct CassieTtsPayload
+    {
+        public readonly string Content;
+        internal CassieTtsPayload(string content) => Content = content;
+    }
+
+    public class CassieAnnouncement
+    {
+        internal CassieAnnouncement(CassieTtsPayload payload) => Payload = payload;
+
+        internal static CassieAnnouncement Of(string content, int faction) => faction < 0
+            ? new CassieAnnouncement(new(content))
+            : new CassieWaveAnnouncement(new Respawning.Waves.AnnouncedWave((Faction)faction), new(content));
+
+        /// <summary>Changing it changes nothing: the server has made its text already.</summary>
+        public CassieTtsPayload Payload;
+
+        /// <summary>A frame after it has started.</summary>
+        [ServerCalls]
+        public virtual void OnStartedPlaying() { }
+    }
+
+    public class CassieWaveAnnouncement : CassieAnnouncement
+    {
+        internal CassieWaveAnnouncement(Respawning.Waves.IAnnouncedWave wave, CassieTtsPayload payload) : base(payload) => Wave = wave;
+        public readonly Respawning.Waves.IAnnouncedWave Wave;
+    }
+}
+
+namespace PlayerRoles.PlayableScps.Scp939
+{
+    public enum Scp939LungeState : byte { None, Triggered, LandHit, LandRegular, LandHarsh }
+}

@@ -479,14 +479,16 @@ impl State {
         _r: &mut NetworkReader,
         now: f64,
         item_usage_blocked: bool,
+        decide: impl FnOnce(bool) -> Option<bool>,
         out: &mut Vec<Effect>,
     ) -> Result<bool, ReadError> {
         if table.flashlight_sync_id == Some(sync_id) {
             if self.flashlight_bit(table, code)
                 && !item_usage_blocked
                 && now >= self.flashlight_cooldown
+                && let Some(enabled) = decide(!self.flashlight_enabled)
             {
-                self.flashlight_enabled = !self.flashlight_enabled;
+                self.flashlight_enabled = enabled;
                 self.flashlight_cooldown = now + 0.5;
                 Self::flashlight_rpc(table, self.flashlight_enabled, out);
             }

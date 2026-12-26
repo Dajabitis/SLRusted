@@ -5,6 +5,7 @@
 //! ticks only, so the action itself waits: it is held when the player asks for it, the plugin
 //! answers in its own turn, and the next tick carries it out through the normal path.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -71,7 +72,90 @@ pub mod listen {
     pub const WAVE: i32 = 1 << 27;
     /// `ServerEvents.RoundEnding`.
     pub const ROUND_END: i32 = 1 << 28;
-    pub const ALL: i32 = (1 << 29) - 1;
+    /// Everything in [`action`](super::action), asked at once.
+    pub const ACTION: i32 = 1 << 29;
+    pub const ALL: i32 = (1 << 30) - 1;
+}
+
+/// What a question of [`listen::ACTION`] is about, in [`Subject::action`]. The names are those of
+/// LabAPI's events. `DecisionActions` of the SDK has the same numbers.
+pub mod action {
+    /// `item` and `detail` are the ammo and its amount, which a plugin may change.
+    pub const DROP_AMMO: u8 = 1;
+    /// Only tells: the ammo lies there as `net_id`.
+    pub const DROPPED_AMMO: u8 = 2;
+    /// The search of the pickup `net_id` may start.
+    pub const SEARCH: u8 = 3;
+    /// `detail` is the amount, which a plugin may lower.
+    pub const PICK_UP_AMMO: u8 = 4;
+    pub const PICK_UP_ARMOR: u8 = 5;
+    pub const PICK_UP_CANDY: u8 = 6;
+    /// `detail` is the new state.
+    pub const TOGGLE_RADIO: u8 = 7;
+    /// `detail` is the new range, which a plugin may change.
+    pub const RADIO_RANGE: u8 = 8;
+    /// `detail` is the new state, which a plugin may change.
+    pub const TOGGLE_LIGHT: u8 = 9;
+    pub const TOGGLE_WEAPON_LIGHT: u8 = 10;
+    /// `old_item` and `detail` are the codes; a plugin may change the new one.
+    pub const ATTACHMENTS: u8 = 11;
+    pub const ELEVATOR: u8 = 12;
+    /// `old_item` is the collider, `detail` whether it opens or starts.
+    pub const GENERATOR: u8 = 13;
+    pub const WARHEAD_LEVER: u8 = 14;
+    /// `old_item` and `detail` are the settings; a plugin may change the new one.
+    pub const SCP914_KNOB: u8 = 15;
+    /// `detail` is the setting.
+    pub const SCP914_START: u8 = 16;
+    pub const DRY_FIRE: u8 = 17;
+    pub const NOCLIP: u8 = 18;
+    /// `item` is the role, `detail` whether the spawnpoint is used. A plugin may change that, the
+    /// position and the rotation, which is the question's duration.
+    pub const SPAWN: u8 = 19;
+    /// `item` is the role, `detail` whether the inventory is emptied first. The text lists the
+    /// items, then the ammo as `type:amount`.
+    pub const LOADOUT: u8 = 20;
+    /// `net_id` is who does it, the text the reason.
+    pub const KICK: u8 = 21;
+    /// `detail` is the duration in seconds, which a plugin may change.
+    pub const BAN: u8 = 22;
+    /// `item` is 1 for the intercom, `detail` whether they get muted.
+    pub const MUTE: u8 = 23;
+    /// Only tells that light containment is sealed.
+    pub const DECONTAMINATED: u8 = 24;
+    /// A CASSIE announcement starts. `item` is the `Faction` of the wave it is for or -1.
+    pub const ANNOUNCEMENT: u8 = 25;
+    /// Abilities of SCPs start here. `net_id` is the target or the door.
+    pub const FIRST_ABILITY: u8 = 40;
+    pub const SCP049_ATTACK: u8 = 40;
+    pub const SCP049_SENSE: u8 = 41;
+    pub const SCP049_CALL: u8 = 42;
+    pub const SCP079_CAMERA: u8 = 43;
+    pub const SCP079_BLACKOUT_ROOM: u8 = 44;
+    /// `detail` is the zone.
+    pub const SCP079_BLACKOUT_ZONE: u8 = 45;
+    pub const SCP079_LOCKDOWN: u8 = 46;
+    pub const SCP079_LOCK_DOOR: u8 = 47;
+    pub const SCP079_UNLOCK_DOOR: u8 = 48;
+    pub const SCP079_TESLA: u8 = 49;
+    pub const SCP096_CHARGE: u8 = 50;
+    pub const SCP096_PRY_GATE: u8 = 51;
+    pub const SCP096_TRY_NOT_TO_CRY: u8 = 52;
+    pub const SCP106_ATTACK: u8 = 53;
+    /// `detail` is the new state.
+    pub const SCP106_STALK: u8 = 54;
+    pub const SCP106_ATLAS: u8 = 55;
+    pub const SCP173_BREAKNECK: u8 = 56;
+    pub const SCP173_TANTRUM: u8 = 57;
+    pub const SCP173_SNAP: u8 = 58;
+    pub const SCP173_TELEPORT: u8 = 59;
+    pub const SCP939_ATTACK: u8 = 60;
+    pub const SCP939_LUNGE: u8 = 61;
+    pub const SCP939_CLOUD: u8 = 62;
+    pub const SCP3114_DISGUISE: u8 = 63;
+    pub const SCP3114_REVEAL: u8 = 64;
+    pub const SCP3114_STRANGLE: u8 = 65;
+    pub const SCP3114_DANCE: u8 = 66;
 }
 
 /// What a [`Question`] is about besides the player.
@@ -90,6 +174,8 @@ pub struct Subject {
     /// looked at SCP-096, cuffing, unloading, a strong throw and an automatic warhead. A plugin may
     /// change the role's `RoleSpawnFlags` and whether an item is thrown (1) or dropped.
     pub detail: i32,
+    /// One of [`action`] for [`listen::ACTION`], otherwise 0.
+    pub action: u8,
 }
 
 /// Something a plugin decides about at once, without using the game: the server is in the middle
@@ -100,8 +186,8 @@ pub struct Question {
     /// For hits and deaths. Only `damage` may be changed, and `health` is what the victim has.
     pub hit: Hit,
     pub player_net_id: u32,
-    /// For a role the reason of the change.
-    pub effect: &'static str,
+    /// For a role the reason of the change, for an action its text.
+    pub effect: Cow<'static, str>,
     /// 0 ends the effect.
     pub intensity: u8,
     /// 0 is without an end.
@@ -123,12 +209,17 @@ impl Question {
         }
     }
 
-    pub(crate) fn effect(player: u32, effect: &'static str, intensity: u8, duration: f32) -> Self {
+    pub(crate) fn effect(
+        player: u32,
+        effect: impl Into<Cow<'static, str>>,
+        intensity: u8,
+        duration: f32,
+    ) -> Self {
         Self {
             kind: listen::EFFECTS,
             hit: Hit::default(),
             player_net_id: player,
-            effect,
+            effect: effect.into(),
             intensity,
             duration,
             subject: Subject::default(),
@@ -175,11 +266,58 @@ impl Asker {
             return Some(subject);
         };
         let mut question = Question {
-            effect: reason,
+            effect: reason.into(),
             ..Question::about(kind, player, subject, position)
         };
         judge(&mut question);
         question.allowed.then_some(question.subject)
+    }
+
+    /// Asks about one of [`action`]. The question as the plugin leaves it, or `None` when it
+    /// refuses.
+    pub(crate) fn act(
+        &self,
+        player: u32,
+        subject: Subject,
+        position: [f32; 3],
+        yaw: f32,
+        text: impl Into<Cow<'static, str>>,
+    ) -> Option<Question> {
+        let mut question = Question {
+            effect: text.into(),
+            duration: yaw,
+            ..Question::about(listen::ACTION, player, subject, position)
+        };
+        if self.asks(listen::ACTION)
+            && let Some(judge) = &self.judge
+        {
+            judge(&mut question);
+        }
+        question.allowed.then_some(question)
+    }
+
+    /// [`Self::act`] in a room. Whether it is allowed.
+    pub(crate) fn act_in(
+        &self,
+        player: u32,
+        subject: Subject,
+        position: [f32; 3],
+        room: Option<usize>,
+    ) -> bool {
+        let mut question = Question::about(listen::ACTION, player, subject, position);
+        question.hit.room = room.and_then(|room| i32::try_from(room).ok()).unwrap_or(-1);
+        if self.asks(listen::ACTION)
+            && let Some(judge) = &self.judge
+        {
+            judge(&mut question);
+        }
+        question.allowed
+    }
+
+    /// [`Self::act`] where the place and the text do not matter.
+    pub(crate) fn acts(&self, player: u32, subject: Subject) -> Option<Subject> {
+        self.act(player, subject, [0.0; 3], 0.0, "")
+            .map(|question| question.subject)
     }
 }
 
@@ -384,7 +522,7 @@ impl Session {
         }
     }
 
-    pub(super) fn plugin_asker(&self) -> Asker {
+    pub(crate) fn plugin_asker(&self) -> Asker {
         self.plugin_decisions.asker()
     }
 
@@ -486,7 +624,7 @@ impl Session {
                 ..hit_of(handler)
             },
             player_net_id: net_id(victim),
-            effect: "",
+            effect: Cow::Borrowed(""),
             intensity: 0,
             duration: 0.0,
             subject: Subject::default(),

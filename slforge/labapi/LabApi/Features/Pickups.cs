@@ -26,6 +26,7 @@ public class Pickup
     private SdkPickup? _pickup;
     private Vector3 _position;
     private Quaternion _rotation;
+    private Vector3 _scale = Vector3.one;
     private int _readAt = -1;
     private bool _isDestroyed;
 
@@ -62,6 +63,7 @@ public class Pickup
         ItemType.SCP244a or ItemType.SCP244b => new Scp244Pickup(type, serial, position, pickup),
         ItemType.Jailbird => new JailbirdPickup(type, serial, position, pickup),
         ItemType.MicroHID => new MicroHIDPickup(type, serial, position, pickup),
+        ItemType.SCP330 => new Scp330Pickup(type, serial, position, pickup),
         ItemType.Radio => new RadioPickup(type, serial, position, pickup),
         _ when type.IsFirearm() => new FirearmPickup(type, serial, position, pickup),
         _ => type.CategoryOf() switch
@@ -160,6 +162,9 @@ public class Pickup
 
     public bool IsInUse => Details.IsInUse;
 
+    /// <summary>Null outside of rooms. In events that hold an action, the one that was read last.</summary>
+    public Room? Room => Details is { Weight: > 0 } known ? Room.At(known.Room) : null;
+
     /// <summary>It changes how long picking up takes, not how the pickup falls.</summary>
     public float Weight
     {
@@ -246,15 +251,13 @@ public class Pickup
     public static Pickup? Create(ItemType type, Vector3 position, Quaternion rotation) => Create(type, position, rotation, Vector3.one);
     public static Pickup? Create(ItemType type, Vector3 position, Quaternion rotation, Vector3 scale) => Create(type, position, rotation, scale, true);
 
-    /// <summary>The scale has to be one.</summary>
+    /// <summary>One in another size still falls like one of the usual size.</summary>
     public static Pickup? Create(ItemType type, Vector3 position, Quaternion rotation, Vector3 scale, bool networkSpawn = true)
     {
         if (type == ItemType.None)
             return null;
-        if (scale != Vector3.one)
-            throw new NotSupportedException("Pickups cannot be scaled yet");
         Pickup pickup = Make(type, 0, position, type == ItemType.Jailbird ? new BaseJailbirdPickup() : new ItemPickupBase());
-        pickup._rotation = rotation;
+        (pickup._rotation, pickup._scale) = (rotation, scale);
         if (networkSpawn)
             pickup.Spawn();
         return pickup;
@@ -263,7 +266,8 @@ public class Pickup
     public virtual void Spawn() => ServerTurn.Do(() =>
     {
         if (_pickup is not null || _isDestroyed
-            || !SdkMap.TrySpawnPickup((SdkItemType)Type, new(_position.x, _position.y, _position.z), out SdkPickup pickup, Turned))
+            || !SdkPickups.TrySpawn((SdkItemType)Type, new(_position.x, _position.y, _position.z),
+                Turned ?? System.Numerics.Quaternion.Identity, new(_scale.x, _scale.y, _scale.z), out SdkPickup pickup))
             return;
         Take(pickup);
         Known[pickup.NetId] = this;
@@ -333,6 +337,11 @@ public class BodyArmorPickup : Pickup
 public class KeycardPickup : Pickup
 {
     internal KeycardPickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : base(type, serial, position, pickup) { }
+}
+
+public class Scp330Pickup : Pickup
+{
+    internal Scp330Pickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : base(type, serial, position, pickup) { }
 }
 
 public class RadioPickup : Pickup

@@ -141,15 +141,15 @@ public static unsafe partial class SlForgeGame
         return Accepted(worldApi.RoomColor(Api.Ctx, room.WorldId, room.Index, values));
     }
 
-    internal static bool SpawnPickup(ItemTypeId type, Vector3 position, Quaternion rotation, out GameObject obj)
+    internal static bool SpawnPickup(ItemTypeId type, Vector3 position, Quaternion rotation, Vector3 scale, out GameObject obj)
     {
         EnsureWorldApi();
         if ((int)type < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(type));
         }
-        Finite(new ObjectPose(position, rotation, Vector3.One), nameof(position));
-        var pose = PoseNative.From(new(position, rotation, Vector3.One));
+        Finite(new ObjectPose(position, rotation, scale), nameof(position));
+        var pose = PoseNative.From(new(position, rotation, scale));
         EntityHandle handle = default;
         bool ok = Accepted(worldApi.PickupSpawn(Api.Ctx, (int)type, &pose, &handle));
         obj = ok ? new(handle) : default;

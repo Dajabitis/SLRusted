@@ -52,8 +52,29 @@ public class Item
     public bool IsDestroyed => !Base.Holder.Exists || !Base.Holder.Inventory.TryGetItem(Serial, out _);
 }
 
-public class JailbirdItem : Item { internal JailbirdItem(ItemBase item) : base(item) { } }
-public class RadioItem : Item { internal RadioItem(ItemBase item) : base(item) { } }
+
+/// <summary>In events that hold an action, it shows what was read last, as does <see cref="RadioItem"/>.</summary>
+public class JailbirdItem : Item
+{
+    internal JailbirdItem(ItemBase item) : base(item) { }
+    public new InventorySystem.Items.Jailbird.JailbirdItem Base => (InventorySystem.Items.Jailbird.JailbirdItem)base.Base;
+    public InventorySystem.Items.Jailbird.JailbirdWearState WearState => Base.Wear;
+    public int TotalChargesPerformed => Base.TotalChargesPerformed;
+    public bool IsCharging => Base.MovementOverrideActive;
+    public void Reset() => Base.ServerReset();
+}
+
+public class RadioItem : Item
+{
+    internal RadioItem(ItemBase item) : base(item) { }
+    public new InventorySystem.Items.Radio.RadioItem Base => (InventorySystem.Items.Radio.RadioItem)base.Base;
+    /// <summary>On, and with something left in the battery.</summary>
+    public bool IsUsable => Base.IsUsable;
+    /// <summary>From 0 to 100.</summary>
+    public byte BatteryPercent { get => Base.BatteryPercent; set => Base.BatteryPercent = value; }
+    public InventorySystem.Items.Radio.RadioMessages.RadioRangeLevel RangeLevel => Base.RangeLevel;
+}
+
 public class LightItem : Item { internal LightItem(ItemBase item) : base(item) { } }
 public class BodyArmorItem : Item { internal BodyArmorItem(ItemBase item) : base(item) { } }
 public class ThrowableItem : Item { internal ThrowableItem(ItemBase item) : base(item) { } }

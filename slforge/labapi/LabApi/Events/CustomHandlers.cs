@@ -2,6 +2,11 @@ using System.Reflection;
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Arguments.Scp049Events;
 using LabApi.Events.Arguments.Scp096Events;
+using LabApi.Events.Arguments.Scp079Events;
+using LabApi.Events.Arguments.Scp106Events;
+using LabApi.Events.Arguments.Scp173Events;
+using LabApi.Events.Arguments.Scp939Events;
+using LabApi.Events.Arguments.Scp3114Events;
 using LabApi.Events.Arguments.Scp914Events;
 using LabApi.Events.Arguments.ServerEvents;
 using LabApi.Events.Arguments.WarheadEvents;
@@ -14,7 +19,6 @@ namespace LabApi.Events.CustomHandlers;
 public abstract class CustomEventsHandler
 {
     internal List<(IHandlers Event, Delegate Handler)> Registered { get; } = [];
-
 
     public virtual void OnPlayerJoined(PlayerJoinedEventArgs ev) { }
     public virtual void OnPlayerLeft(PlayerLeftEventArgs ev) { }
@@ -76,6 +80,51 @@ public abstract class CustomEventsHandler
     public virtual void OnPlayerChangedSpectator(PlayerChangedSpectatorEventArgs ev) { }
     public virtual void OnPlayerRoomChanged(PlayerRoomChangedEventArgs ev) { }
     public virtual void OnPlayerZoneChanged(PlayerZoneChangedEventArgs ev) { }
+    public virtual void OnPlayerDroppingAmmo(PlayerDroppingAmmoEventArgs ev) { }
+    public virtual void OnPlayerDroppedAmmo(PlayerDroppedAmmoEventArgs ev) { }
+    public virtual void OnPlayerSearchingPickup(PlayerSearchingPickupEventArgs ev) { }
+    public virtual void OnPlayerSearchedPickup(PlayerSearchedPickupEventArgs ev) { }
+    public virtual void OnPlayerSearchingAmmo(PlayerSearchingAmmoEventArgs ev) { }
+    public virtual void OnPlayerSearchedAmmo(PlayerSearchedAmmoEventArgs ev) { }
+    public virtual void OnPlayerSearchingArmor(PlayerSearchingArmorEventArgs ev) { }
+    public virtual void OnPlayerSearchedArmor(PlayerSearchedArmorEventArgs ev) { }
+    public virtual void OnPlayerPickingUpAmmo(PlayerPickingUpAmmoEventArgs ev) { }
+    public virtual void OnPlayerPickedUpAmmo(PlayerPickedUpAmmoEventArgs ev) { }
+    public virtual void OnPlayerPickingUpArmor(PlayerPickingUpArmorEventArgs ev) { }
+    public virtual void OnPlayerPickedUpArmor(PlayerPickedUpArmorEventArgs ev) { }
+    public virtual void OnPlayerPickingUpScp330(PlayerPickingUpScp330EventArgs ev) { }
+    public virtual void OnPlayerPickedUpScp330(PlayerPickedUpScp330EventArgs ev) { }
+    public virtual void OnPlayerTogglingRadio(PlayerTogglingRadioEventArgs ev) { }
+    public virtual void OnPlayerChangingRadioRange(PlayerChangingRadioRangeEventArgs ev) { }
+    public virtual void OnPlayerChangedRadioRange(PlayerChangedRadioRangeEventArgs ev) { }
+    public virtual void OnPlayerTogglingFlashlight(PlayerTogglingFlashlightEventArgs ev) { }
+    public virtual void OnPlayerToggledFlashlight(PlayerToggledFlashlightEventArgs ev) { }
+    public virtual void OnPlayerTogglingWeaponFlashlight(PlayerTogglingWeaponFlashlightEventArgs ev) { }
+    public virtual void OnPlayerToggledWeaponFlashlight(PlayerToggledWeaponFlashlightEventArgs ev) { }
+    public virtual void OnPlayerChangingAttachments(PlayerChangingAttachmentsEventArgs ev) { }
+    public virtual void OnPlayerChangedAttachments(PlayerChangedAttachmentsEventArgs ev) { }
+    public virtual void OnPlayerDryFiringWeapon(PlayerDryFiringWeaponEventArgs ev) { }
+    public virtual void OnPlayerInteractingElevator(PlayerInteractingElevatorEventArgs ev) { }
+    public virtual void OnPlayerInteractingGenerator(PlayerInteractingGeneratorEventArgs ev) { }
+    public virtual void OnPlayerInteractedGenerator(PlayerInteractedGeneratorEventArgs ev) { }
+    public virtual void OnPlayerOpeningGenerator(PlayerOpeningGeneratorEventArgs ev) { }
+    public virtual void OnPlayerClosingGenerator(PlayerClosingGeneratorEventArgs ev) { }
+    public virtual void OnPlayerActivatingGenerator(PlayerActivatingGeneratorEventArgs ev) { }
+    public virtual void OnPlayerDeactivatingGenerator(PlayerDeactivatingGeneratorEventArgs ev) { }
+    public virtual void OnPlayerInteractingWarheadLever(PlayerInteractingWarheadLeverEventArgs ev) { }
+    public virtual void OnPlayerTogglingNoclip(PlayerTogglingNoclipEventArgs ev) { }
+    public virtual void OnPlayerToggledNoclip(PlayerToggledNoclipEventArgs ev) { }
+    public virtual void OnPlayerSpawning(PlayerSpawningEventArgs ev) { }
+    public virtual void OnPlayerReceivingLoadout(PlayerReceivingLoadoutEventArgs ev) { }
+    public virtual void OnPlayerReceivedLoadout(PlayerReceivedLoadoutEventArgs ev) { }
+    public virtual void OnPlayerKicking(PlayerKickingEventArgs ev) { }
+    public virtual void OnPlayerKicked(PlayerKickedEventArgs ev) { }
+    public virtual void OnPlayerBanning(PlayerBanningEventArgs ev) { }
+    public virtual void OnPlayerBanned(PlayerBannedEventArgs ev) { }
+    public virtual void OnPlayerMuting(PlayerMutingEventArgs ev) { }
+    public virtual void OnPlayerMuted(PlayerMutedEventArgs ev) { }
+    public virtual void OnPlayerUnmuting(PlayerUnmutingEventArgs ev) { }
+    public virtual void OnPlayerUnmuted(PlayerUnmutedEventArgs ev) { }
 
     public virtual void OnServerWaitingForPlayers() { }
     public virtual void OnServerRoundStarted() { }
@@ -88,6 +137,9 @@ public abstract class CustomEventsHandler
     public virtual void OnServerProjectileExploded(ProjectileExplodedEventArgs ev) { }
     public virtual void OnServerLczDecontaminationAnnounced(LczDecontaminationAnnouncedEventArgs ev) { }
     public virtual void OnServerGeneratorActivated(GeneratorActivatedEventArgs ev) { }
+    public virtual void OnServerCassiePlayingAnnouncement(CassiePlayingAnnouncementEventArgs ev) { }
+    public virtual void OnServerCassiePlayedAnnouncement(CassiePlayedAnnouncementEventArgs ev) { }
+    public virtual void OnServerLczDecontaminationStarted() { }
 
     public virtual void OnWarheadDetonated(WarheadDetonatedEventArgs ev) { }
     public virtual void OnWarheadStarting(WarheadStartingEventArgs ev) { }
@@ -96,11 +148,73 @@ public abstract class CustomEventsHandler
     public virtual void OnWarheadStopped(WarheadStoppedEventArgs ev) { }
 
     public virtual void OnScp049ResurrectedBody(Scp049ResurrectedBodyEventArgs ev) { }
+    public virtual void OnScp049Attacking(Scp049AttackingEventArgs ev) { }
+    public virtual void OnScp049Attacked(Scp049AttackedEventArgs ev) { }
+    public virtual void OnScp049UsingSense(Scp049UsingSenseEventArgs ev) { }
+    public virtual void OnScp049UsedSense(Scp049UsedSenseEventArgs ev) { }
+    public virtual void OnScp049UsingDoctorsCall(Scp049UsingDoctorsCallEventArgs ev) { }
+    public virtual void OnScp049UsedDoctorsCall(Scp049UsedDoctorsCallEventArgs ev) { }
 
     public virtual void OnScp096AddingTarget(Scp096AddingTargetEventArgs ev) { }
+    public virtual void OnScp096AddedTarget(Scp096AddedTargetEventArgs ev) { }
+    public virtual void OnScp096Charging(Scp096ChargingEventArgs ev) { }
+    public virtual void OnScp096Charged(Scp096ChargedEventArgs ev) { }
+    public virtual void OnScp096PryingGate(Scp096PryingGateEventArgs ev) { }
+    public virtual void OnScp096PriedGate(Scp096PriedGateEventArgs ev) { }
+    public virtual void OnScp096TryingNotToCry(Scp096TryingNotToCryEventArgs ev) { }
+    public virtual void OnScp096TriedNotToCry(Scp096TriedNotToCryEventArgs ev) { }
 
     public virtual void OnScp914Activated(Scp914ActivatedEventArgs ev) { }
     public virtual void OnScp914KnobChanged(Scp914KnobChangedEventArgs ev) { }
+    public virtual void OnScp914Activating(Scp914ActivatingEventArgs ev) { }
+    public virtual void OnScp914KnobChanging(Scp914KnobChangingEventArgs ev) { }
+
+    public virtual void OnScp079ChangingCamera(Scp079ChangingCameraEventArgs ev) { }
+    public virtual void OnScp079ChangedCamera(Scp079ChangedCameraEventArgs ev) { }
+    public virtual void OnScp079BlackingOutRoom(Scp079BlackingOutRoomEventArgs ev) { }
+    public virtual void OnScp079BlackedOutRoom(Scp079BlackedOutRoomEventArgs ev) { }
+    public virtual void OnScp079BlackingOutZone(Scp079BlackingOutZoneEventArgs ev) { }
+    public virtual void OnScp079BlackedOutZone(Scp079BlackedOutZoneEventArgs ev) { }
+    public virtual void OnScp079LockingDownRoom(Scp079LockingDownRoomEventArgs ev) { }
+    public virtual void OnScp079LockedDownRoom(Scp079LockedDownRoomEventArgs ev) { }
+    public virtual void OnScp079LockingDoor(Scp079LockingDoorEventArgs ev) { }
+    public virtual void OnScp079LockedDoor(Scp079LockedDoorEventArgs ev) { }
+    public virtual void OnScp079UnlockingDoor(Scp079UnlockingDoorEventArgs ev) { }
+    public virtual void OnScp079UnlockedDoor(Scp079UnlockedDoorEventArgs ev) { }
+    public virtual void OnScp079UsingTesla(Scp079UsingTeslaEventArgs ev) { }
+    public virtual void OnScp079UsedTesla(Scp079UsedTeslaEventArgs ev) { }
+
+    public virtual void OnScp106Attacking(Scp106AttackingEventArgs ev) { }
+    public virtual void OnScp106Attacked(Scp106AttackedEventArgs ev) { }
+    public virtual void OnScp106ChangingStalkMode(Scp106ChangingStalkModeEventArgs ev) { }
+    public virtual void OnScp106ChangedStalkMode(Scp106ChangedStalkModeEventArgs ev) { }
+    public virtual void OnScp106UsingHunterAtlas(Scp106UsingHunterAtlasEventArgs ev) { }
+    public virtual void OnScp106UsedHunterAtlas(Scp106UsedHunterAtlasEventArgs ev) { }
+
+    public virtual void OnScp173BreakneckSpeedChanging(Scp173BreakneckSpeedChangingEventArgs ev) { }
+    public virtual void OnScp173BreakneckSpeedChanged(Scp173BreakneckSpeedChangedEventArgs ev) { }
+    public virtual void OnScp173CreatingTantrum(Scp173CreatingTantrumEventArgs ev) { }
+    public virtual void OnScp173CreatedTantrum(Scp173CreatedTantrumEventArgs ev) { }
+    public virtual void OnScp173Snapping(Scp173SnappingEventArgs ev) { }
+    public virtual void OnScp173Snapped(Scp173SnappedEventArgs ev) { }
+    public virtual void OnScp173Teleporting(Scp173TeleportingEventArgs ev) { }
+    public virtual void OnScp173Teleported(Scp173TeleportedEventArgs ev) { }
+
+    public virtual void OnScp939Attacking(Scp939AttackingEventArgs ev) { }
+    public virtual void OnScp939Attacked(Scp939AttackedEventArgs ev) { }
+    public virtual void OnScp939CreatingAmnesticCloud(Scp939CreatingAmnesticCloudEventArgs ev) { }
+    public virtual void OnScp939CreatedAmnesticCloud(Scp939CreatedAmnesticCloudEventArgs ev) { }
+    public virtual void OnScp939Lunging(Scp939LungingEventArgs ev) { }
+    public virtual void OnScp939Lunged(Scp939LungedEventArgs ev) { }
+
+    public virtual void OnScp3114Disguising(Scp3114DisguisingEventArgs ev) { }
+    public virtual void OnScp3114Disguised(Scp3114DisguisedEventArgs ev) { }
+    public virtual void OnScp3114Revealing(Scp3114RevealingEventArgs ev) { }
+    public virtual void OnScp3114Revealed(Scp3114RevealedEventArgs ev) { }
+    public virtual void OnScp3114StrangleStarting(Scp3114StrangleStartingEventArgs ev) { }
+    public virtual void OnScp3114StrangleStarted(Scp3114StrangleStartedEventArgs ev) { }
+    public virtual void OnScp3114StartDancing(Scp3114StartingDanceEventArgs ev) { }
+    public virtual void OnScp3114Dance(Scp3114StartedDanceEventArgs ev) { }
 }
 
 public static class CustomHandlersManager

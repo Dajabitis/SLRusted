@@ -7,6 +7,8 @@ use sl_net::server::RELIABLE;
 use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 
+use super::plugin_abilities::Ability;
+use super::plugin_decisions::action;
 use super::{Log, Session};
 use crate::damage::{DamageHandler, Kind, translation};
 use crate::doors::{Doors, Interaction, lock};
@@ -442,6 +444,19 @@ impl Session {
             if s.aux() < p.tesla_cost as f32 || !self.teslas_scp079_ready(gate, s, p) {
                 return Ok(Vec::new());
             }
+            let tesla = Ability {
+                action: action::SCP079_TESLA,
+                net_id: gate,
+                position: self
+                    .teslas
+                    .gate_positions()
+                    .find(|(id, _)| *id == gate)
+                    .map_or([0.0; 3], |(_, position)| position),
+                ..Ability::default()
+            };
+            if !self.allows_ability(conn, tesla) {
+                return Ok(Vec::new());
+            }
             let room = self.scp079_camera_room(s.camera);
             let previous = s.clone();
             let mut actions = s.cmd_tesla(p, room, conn, now);
@@ -680,7 +695,7 @@ impl Session {
         }
     }
 
-    fn players_net_id(&self, conn: ConnectionId) -> Option<u32> {
+    pub(crate) fn players_net_id(&self, conn: ConnectionId) -> Option<u32> {
         // The session does not own the Players handles; the net id is cached at role set.
         self.scp079_net_ids.get(&conn).copied()
     }

@@ -392,7 +392,8 @@ impl Session {
         let previous_rage = s.rage();
         let filter = self.scp096_target_filter(conn, players);
         let may_target = filter.as_ref().map(|filter| filter as TargetFilter);
-        let result = s.on_command(
+        let before = self.before_ability(&s);
+        let mut result = s.on_command(
             &p,
             &self.scp096_context(now, may_target),
             msg.index,
@@ -402,6 +403,9 @@ impl Session {
             &targets,
             &destructibles,
         );
+        if let Ok(actions) = &mut result {
+            self.judge_ability(conn, before, &mut s, actions);
+        }
         let rage_changed =
             (previous_rage != s.rage()).then(|| self.plugin_player_incarnation(conn));
         self.scp096.insert(conn, s);

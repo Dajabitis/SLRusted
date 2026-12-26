@@ -3,7 +3,9 @@ using Interactables.Interobjects.DoorUtils;
 using InventorySystem.Items;
 using UnityEngine;
 using SdkDecisions = sdk::SLForge.SDK.World.Decisions;
+using SdkJailbird = sdk::SLForge.SDK.Features.Items.JailbirdDetails;
 using SdkPlayer = sdk::SLForge.SDK.Features.Players.Player;
+using SdkRadio = sdk::SLForge.SDK.Features.Items.RadioDetails;
 
 namespace InventorySystem.Items
 {
@@ -66,6 +68,7 @@ namespace InventorySystem.Items
             bool known = ServerTurn.IsOpen && SdkDecisions.TryGetItemAccess(holder, serial, false, out permissions, out isSingleUse);
             ItemBase item = type == ItemType.SCP1344 ? new Usables.Scp1344.Scp1344Item()
                 : type == ItemType.Jailbird ? new Jailbird.JailbirdItem()
+                : type == ItemType.Radio ? new Radio.RadioItem()
                 : type.IsFirearm() ? new Firearms.Firearm()
                 : !known || (permissions == 0 && !isSingleUse) ? new PlainItem()
                 : isSingleUse ? new Keycards.SingleUseKeycardItem() : new Keycards.KeycardItem();
@@ -82,14 +85,61 @@ namespace InventorySystem.Items.Jailbird
     public class JailbirdItem : ItemBase
     {
         internal JailbirdItem() { }
-        /// <summary>Only known in <c>PlayerEvents.ChangingItem</c>, otherwise 0.</summary>
-        public int TotalChargesPerformed { get; internal set; }
+
+        private SdkJailbird _known;
+
+        public int TotalChargesPerformed { get => Read().Charges; internal set => _known = _known with { Charges = value }; }
+        internal JailbirdWearState Wear => (JailbirdWearState)Read().Wear;
+        public bool MovementOverrideActive => Read().IsCharging;
+        public void ServerReset() => ServerTurn.Do(() => Holder.Inventory.TrySetEnergy(ItemSerial, 1));
+
+        private SdkJailbird Read()
+        {
+            if (ServerTurn.IsOpen && Holder.Exists && Holder.Inventory.TryReadJailbird(ItemSerial, out SdkJailbird now))
+                _known = now;
+            return _known;
+        }
     }
+
+    public enum JailbirdWearState { Healthy, LowWear, MediumWear, HighWear, AlmostBroken, Broken }
 
     public class JailbirdPickup : Pickups.ItemPickupBase
     {
         internal JailbirdPickup() { }
         public int TotalCharges { get; internal set; }
+    }
+}
+
+namespace InventorySystem.Items.Radio
+{
+    public static class RadioMessages
+    {
+        public enum RadioRangeLevel : sbyte { RadioDisabled = -1, Short, Long }
+    }
+
+    public class RadioItem : ItemBase
+    {
+        private SdkRadio _known;
+
+        internal RadioItem() { }
+
+        public bool IsUsable => Read() is { IsOn: true, Battery: > 0 };
+        public RadioMessages.RadioRangeLevel RangeLevel =>
+            Read().IsOn ? (RadioMessages.RadioRangeLevel)_known.Range : RadioMessages.RadioRangeLevel.RadioDisabled;
+
+        /// <summary>From 0 to 100.</summary>
+        public byte BatteryPercent
+        {
+            get => (byte)Math.Round(Read().Battery * 100);
+            set => ServerTurn.Do(() => Holder.Inventory.TrySetEnergy(ItemSerial, value / 100f));
+        }
+
+        private SdkRadio Read()
+        {
+            if (ServerTurn.IsOpen && Holder.Exists && Holder.Inventory.TryReadRadio(ItemSerial, out SdkRadio now))
+                _known = now;
+            return _known;
+        }
     }
 }
 

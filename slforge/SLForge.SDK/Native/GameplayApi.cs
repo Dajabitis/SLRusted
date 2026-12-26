@@ -168,6 +168,13 @@ public static unsafe partial class SlForgeGame
         return Accepted(gameplayApi.FirearmChange(Api.Ctx, h, serial, (int)what, value));
     }
 
+    /// <summary>Empty for anything but a radio or a Jailbird.</summary>
+    internal static int[] ReadItemDetails(EntityHandle h, ushort serial)
+    {
+        EnsureGameplayApi();
+        return ReadValues((p, n, c) => gameplayApi.ItemDetails(Api.Ctx, h, serial, p, n, c));
+    }
+
     internal static int[] ReadPickupDetails(EntityHandle h)
     {
         EnsureGameplayApi();
@@ -662,7 +669,7 @@ public static unsafe partial class SlForgeGame
         }
     }
 
-    internal const int QuestionValues = 19;
+    internal const int QuestionValues = 20;
     internal const int QuestionAmounts = 8;
 
     internal static bool ExtendEffect(EntityHandle h, string name, byte intensity, float duration)

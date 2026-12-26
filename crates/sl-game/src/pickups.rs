@@ -6,7 +6,7 @@ use sl_net::world::NetObject;
 use sl_proto::{ObjectTemplate, Schema};
 
 use crate::objects::{ObjectError, instantiate, set_sync_var};
-use crate::session::plugin_decisions::{Subject, listen};
+use crate::session::plugin_decisions::{Subject, action, listen};
 
 use crate::inventory::{Inventories, item};
 use crate::players::Players;
@@ -497,6 +497,25 @@ impl Searches {
         if to_drop == 0 {
             return Vec::new();
         }
+        let player = players.get(conn).map_or(0, |player| player.net_id);
+        let subject = Subject {
+            item: item_type,
+            detail: i32::from(to_drop),
+            action: action::DROP_AMMO,
+            ..Subject::default()
+        };
+        // Another type of ammo than the one asked about is not dropped.
+        let Some(dropped) = inventories
+            .asker
+            .acts(player, subject)
+            .filter(|dropped| dropped.item == item_type)
+        else {
+            return Vec::new();
+        };
+        to_drop = u16::try_from(dropped.detail).unwrap_or(0).min(reserve);
+        if to_drop == 0 {
+            return Vec::new();
+        }
         // `AmmoPickup.MaxAmmo` limits each spawned pickup; `AmmoItem.Weight` uses the drop
         // model's `SavedAmmo`, not the amount being dropped.
         let max_ammo = inventories.ammo_pickup_max(item_type).max(1);
@@ -552,6 +571,13 @@ impl Searches {
             .map(|object| {
                 let id = world.spawn(server, object, None, now);
                 self.register(world, id, &template);
+                let told = Subject {
+                    net_id: id,
+                    serial: self.pickup_serial(id).unwrap_or(0),
+                    action: action::DROPPED_AMMO,
+                    ..subject
+                };
+                inventories.asker.act(player, told, position, 0.0, "");
                 id
             })
             .collect()
@@ -1486,6 +1512,7 @@ impl Searches {
             SearchMessage::Request { id, target } => {
                 self.start_search(
                     conn,
+                    0,
                     id,
                     target,
                     disarmed,
@@ -1506,6 +1533,7 @@ impl Searches {
     pub(crate) fn start_search(
         &mut self,
         conn: ConnectionId,
+        player: u32,
         request_id: u8,
         target: u32,
         disarmed: bool,
@@ -1534,6 +1562,23 @@ impl Searches {
         self.cancel(conn, world, server, now);
         if !self.valid(conn, target, roles, inventories, world)
             || self.active.values().any(|s| s.target == target)
+        {
+            SearchMessage::invalidate(server, conn, request_id, now);
+            return false;
+        }
+        let searched = &self.pickups[&target];
+        let subject = Subject {
+            net_id: target,
+            serial: searched.serial,
+            item: searched.item,
+            action: action::SEARCH,
+            ..Subject::default()
+        };
+        let position = world.get(target).map_or([0.0; 3], |object| object.position);
+        if inventories
+            .asker
+            .act(player, subject, position, 0.0, "")
+            .is_none()
         {
             SearchMessage::invalidate(server, conn, request_id, now);
             return false;
@@ -1588,7 +1633,33 @@ impl Searches {
                 continue;
             }
             let p = &self.pickups[&s.target];
+            let player = players.get(conn).map_or(0, |player| player.net_id);
+            let position = world
+                .get(s.target)
+                .map_or([0.0; 3], |object| object.position);
+            let subject = Subject {
+                net_id: s.target,
+                serial: p.serial,
+                item: p.item,
+                ..Subject::default()
+            };
+            // The game also asks about an amount it then changes.
+            let asks = |inventories: &Inventories, action, detail| {
+                let subject = Subject {
+                    action,
+                    detail,
+                    ..subject
+                };
+                inventories
+                    .asker
+                    .act(player, subject, position, 0.0, "")
+                    .map(|question| question.subject.detail)
+            };
             if p.item == item::SCP330 {
+                if asks(inventories, action::PICK_UP_CANDY, 0).is_none() {
+                    self.cancel(conn, world, server, now);
+                    continue;
+                }
                 if self.collect_candy_pickup(
                     conn,
                     s.target,
@@ -1624,8 +1695,13 @@ impl Searches {
                     world.destroy(server, s.target, now);
                     continue;
                 }
+                let offered = amount.min(inventories.ammo_room(conn, item));
+                let wanted = asks(inventories, action::PICK_UP_AMMO, i32::from(offered))
+                    .and_then(|wanted| u16::try_from(wanted).ok())
+                    .unwrap_or(0)
+                    .min(amount);
                 let take =
-                    inventories.collect_ammo(conn, item, amount, players, world, server, now);
+                    inventories.collect_ammo(conn, item, wanted, players, world, server, now);
                 if take == 0 {
                     self.cancel(conn, world, server, now);
                     continue;
@@ -1663,6 +1739,11 @@ impl Searches {
                     self.cancel(conn, world, server, now);
                     continue;
                 }
+            }
+            if inventories.is_armor(p.item) && asks(inventories, action::PICK_UP_ARMOR, 0).is_none()
+            {
+                self.cancel(conn, world, server, now);
+                continue;
             }
             if inventories.is_armor(p.item)
                 && let Some((old, _)) = inventories.worn_armor(conn)

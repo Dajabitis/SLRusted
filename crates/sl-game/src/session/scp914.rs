@@ -8,6 +8,7 @@ use sl_plugin_api::{Scp914ItemOutcome, Scp914ItemOutput, Scp914ItemSetting, Scp9
 use sl_proto::ObjectTemplate;
 
 use super::admin::PendingWorldEvent;
+use super::plugin_decisions::Subject;
 use super::{Log, PickupSpawnState, Session};
 use crate::doors::{Doors, MAX_DISTANCE};
 use crate::firearms::AddReason;
@@ -120,6 +121,8 @@ impl Session {
         let Some(state) = self.roles.get(&conn) else {
             return false;
         };
+        let asker = self.plugin_asker();
+        let player = players.get(conn).map_or(0, |player| player.net_id);
         let Some(station) = self.scp914.as_mut() else {
             return false;
         };
@@ -146,7 +149,20 @@ impl Session {
         {
             return false;
         }
-        let event = station.controller.interact(collider, None);
+        let mut requested = None;
+        if let Some((action, old, new)) = station.controller.next_interaction(collider) {
+            let subject = Subject {
+                old_item: i32::from(old),
+                detail: i32::from(new),
+                action,
+                ..Subject::default()
+            };
+            let Some(answer) = asker.acts(player, subject) else {
+                return true;
+            };
+            requested = u8::try_from(answer.detail).ok();
+        }
+        let event = station.controller.interact(collider, requested);
         let Some(event) = event else { return true };
         match event {
             crate::scp914::Event::KnobChanged { previous, current } => {
@@ -183,7 +199,6 @@ impl Session {
             }
             _ => {}
         }
-        let _ = players;
         true
     }
 

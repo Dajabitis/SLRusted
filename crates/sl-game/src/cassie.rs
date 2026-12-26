@@ -255,6 +255,8 @@ pub struct Queue {
     last_update: Option<f64>,
     /// What the announcement currently playing will report when its playback window closes.
     current_finished: Option<Finished>,
+    /// When the current one began.
+    started: Option<f64>,
     /// Completion events for SCP-127, drained once per frame by `Session`.
     finished: Vec<Finished>,
 }
@@ -315,6 +317,26 @@ impl Queue {
         std::mem::take(&mut self.finished)
     }
 
+    /// The faction of the wave that is being announced.
+    pub(crate) fn current_wave(&self) -> Option<u8> {
+        match self.current_finished {
+            Some(Finished::Wave(faction)) => Some(faction),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn starts_at(&self, now: f64) -> bool {
+        self.started == Some(now) && self.finish_time.is_some()
+    }
+
+    /// A cancelled `CassiePlayingAnnouncementEventArgs`: the next one can play at once.
+    pub(crate) fn refuse_current(&mut self, now: f64) {
+        self.started = None;
+        self.finish_time = None;
+        self.current_finished = None;
+        self.next_time = now;
+    }
+
     /// `UpdateQueue`, once per game update. Returns the payload to `SendToAuthenticated`,
     /// glitchified as `OnStartedPlaying` does (the warhead doubles the glitch scale).
     pub fn update(
@@ -372,6 +394,7 @@ impl Queue {
         let db = self.database.as_ref()?;
         let duration = total_duration(db, &announcement.payload);
         self.current_finished = announcement.finished;
+        self.started = Some(now);
         self.finish_time = Some(now + duration);
         self.next_time = now + duration + announcement.post_cooldown();
         Some(announcement.payload)

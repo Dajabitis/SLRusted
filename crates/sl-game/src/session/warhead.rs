@@ -3,6 +3,7 @@
 use sl_net::{MirrorServer, server::RELIABLE, world::World};
 use sl_proto::ObjectTemplate;
 
+use super::plugin_decisions::{Subject, action};
 use super::{Log, Session};
 use crate::damage::{DamageHandler, KILL, Kind, Outcome};
 use crate::doors::{Doors, Interactor};
@@ -60,6 +61,23 @@ impl Session {
             permissions: self.door_permissions(conn),
             bypass: self.has_admin_flag(conn, crate::session::admin::admin_flag::BYPASS_MODE),
         };
+        if let Some(on) = self.warhead_panels.next_lever(id, collider, player) {
+            let subject = Subject {
+                net_id: id,
+                detail: i32::from(on),
+                action: action::WARHEAD_LEVER,
+                ..Subject::default()
+            };
+            let owner = self.players_net_id(conn).unwrap_or(0);
+            // The lever only has two states, so another one than the next is a refusal.
+            if self
+                .plugin_asker()
+                .acts(owner, subject)
+                .is_none_or(|answer| (answer.detail != 0) != on)
+            {
+                return;
+            }
+        }
         let (action, feedback) = self.warhead_panels.interact_with_feedback(
             id,
             collider,

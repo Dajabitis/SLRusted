@@ -67,6 +67,67 @@ public enum DecisionKinds
     Wave = 1 << 27,
     /// <summary>The end of the round. <see cref="Question.Winner"/> may be changed.</summary>
     RoundEnd = 1 << 28,
+    /// <summary>Everything in <see cref="DecisionActions"/>, asked like the ones above.</summary>
+    Action = 1 << 29,
+}
+
+/// <summary>What a question of <see cref="DecisionKinds.Action"/> is about. <c>action</c> in the server's
+/// <c>plugin_decisions.rs</c> has the same numbers and says what the subject holds.</summary>
+public enum DecisionActions
+{
+    None = 0,
+    DropAmmo = 1,
+    DroppedAmmo = 2,
+    Search = 3,
+    PickUpAmmo = 4,
+    PickUpArmor = 5,
+    PickUpCandy = 6,
+    ToggleRadio = 7,
+    RadioRange = 8,
+    ToggleLight = 9,
+    ToggleWeaponLight = 10,
+    Attachments = 11,
+    Elevator = 12,
+    Generator = 13,
+    WarheadLever = 14,
+    Scp914Knob = 15,
+    Scp914Start = 16,
+    DryFire = 17,
+    Noclip = 18,
+    Spawn = 19,
+    Loadout = 20,
+    Kick = 21,
+    Ban = 22,
+    Mute = 23,
+    Decontaminated = 24,
+    Announcement = 25,
+    Scp049Attack = 40,
+    Scp049Sense = 41,
+    Scp049Call = 42,
+    Scp079Camera = 43,
+    Scp079BlackoutRoom = 44,
+    Scp079BlackoutZone = 45,
+    Scp079Lockdown = 46,
+    Scp079LockDoor = 47,
+    Scp079UnlockDoor = 48,
+    Scp079Tesla = 49,
+    Scp096Charge = 50,
+    Scp096PryGate = 51,
+    Scp096TryNotToCry = 52,
+    Scp106Attack = 53,
+    Scp106Stalk = 54,
+    Scp106Atlas = 55,
+    Scp173Breakneck = 56,
+    Scp173Tantrum = 57,
+    Scp173Snap = 58,
+    Scp173Teleport = 59,
+    Scp939Attack = 60,
+    Scp939Lunge = 61,
+    Scp939Cloud = 62,
+    Scp3114Disguise = 63,
+    Scp3114Reveal = 64,
+    Scp3114Strangle = 65,
+    Scp3114Dance = 66,
 }
 
 [Flags]
@@ -110,16 +171,20 @@ public sealed class Question(DecisionKinds kind, uint playerNetId, HitReport hit
     public HitReport Hit { get; } = hit;
     /// <summary>For hits: before armor. -1 kills.</summary>
     public float Damage { get; set; }
-    /// <summary>For effects: the full name of the game's class. For a role change its reason.</summary>
+    /// <summary>For effects: the full name of the game's class. For a role change its reason. For an action its text.</summary>
     public string Effect { get; } = effect;
     /// <summary>For effects. 0 ends the effect, and then stays 0.</summary>
     public byte Intensity { get; set; }
-    /// <summary>For effects, in seconds. 0 is without an end.</summary>
+    /// <summary>For effects, in seconds. 0 is without an end. For a spawn the rotation.</summary>
     public float Duration { get; set; }
     public bool IsAllowed { get; set; } = true;
 
+    public DecisionActions Action { get; init; }
+    /// <summary>For actions that let it be changed.</summary>
+    public Vector3 Position { get; set; } = subject.Position;
     internal int Item { get; private set; } = subject.ItemType;
-    internal int Detail { get; private set; } = subject.Detail;
+    /// <summary>For actions that let it be changed.</summary>
+    public int Detail { get; set; } = subject.Detail;
     /// <summary>For <see cref="DecisionKinds.ChangeRole"/>. The role so far is <see cref="QuestionSubject.OldItemType"/>.</summary>
     public int NewRole { get => Item; set => Item = value; }
     /// <summary>For <see cref="DecisionKinds.ChangeRole"/>.</summary>
@@ -209,10 +274,12 @@ public static class Decisions
                 Intensity = (byte)values[2],
                 Duration = amounts[0],
                 Damage = amounts[1],
+                Action = (DecisionActions)about[6],
             };
             judge(question);
             (values[2], amounts[0], amounts[1]) = (question.Intensity, question.Duration, question.Damage);
             (values[15], values[18]) = (question.Item, question.Detail);
+            (amounts[5], amounts[6], amounts[7]) = (question.Position.X, question.Position.Y, question.Position.Z);
             return question.IsAllowed;
         });
     }

@@ -357,7 +357,8 @@ impl Session {
         };
         let rooms = &self.rooms;
         let physics = self.physics.as_ref();
-        let result = s.on_command(
+        let before = self.before_ability(&s);
+        let mut result = s.on_command(
             &p,
             &self.scp106_context(world, None, now),
             msg.index,
@@ -368,6 +369,9 @@ impl Session {
             conn,
             &spectators,
         );
+        if let Ok(actions) = &mut result {
+            self.judge_ability(conn, before, &mut s, actions);
+        }
         // ServerShoot commits its cooldown and rewards only after DealDamage succeeds.
         let mut logs = Vec::new();
         for a in result? {

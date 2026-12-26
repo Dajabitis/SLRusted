@@ -24,6 +24,11 @@ internal static class HarmonyPatches
     private static readonly MethodInfo EffectsOnRoleChanged =
         typeof(PlayerEffectsController).GetMethod("OnRoleChanged", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
+    /// <summary>The methods of the stand-ins that something patches, as <c>Type.Method</c>.</summary>
+    private static readonly HashSet<string> PatchedNames = [];
+
+    public static bool IsPatched(string method) => PatchedNames.Contains(method);
+
     /// <summary>A plugin decides what a role change does to effects.</summary>
     public static bool ChangesRoleEffects { get; private set; }
 
@@ -79,6 +84,7 @@ internal static class HarmonyPatches
         if (_harmony is null)
             return;
         ChangesRoleEffects = false;
+        PatchedNames.Clear();
         foreach (MethodBase method in Patched())
         {
             (string, Assembly From)[] patches = [.. PatchesOf(method)];
@@ -86,6 +92,8 @@ internal static class HarmonyPatches
                 continue;
             ChangesRoleEffects |= method == EffectsOnRoleChanged;
             bool isStandIn = PluginAssemblies.IsStandIn(method.Module.Assembly);
+            if (isStandIn)
+                PatchedNames.Add($"{method.DeclaringType?.Name}.{method.Name}");
             if (isStandIn && !method.IsDefined(typeof(ServerCallsAttribute)) && Reported.Add(method))
                 Logger.Write("LabAPI", "WARN", $"{patches[0].From.GetName().Name} patches {method.DeclaringType?.Name}.{method.Name}, "
                     + "which the server itself never calls. The patch only sees calls from plugins");
@@ -96,6 +104,7 @@ internal static class HarmonyPatches
     public static void Remove(AssemblyLoadContext plugins)
     {
         ChangesRoleEffects = false;
+        PatchedNames.Clear();
         Reported.Clear();
         if (_harmony is null)
             return;

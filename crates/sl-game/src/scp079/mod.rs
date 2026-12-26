@@ -1422,6 +1422,19 @@ impl Scp079 {
         out
     }
 
+    /// `Scp079CurrentCameraSync.ServerProcessCmd` when a plugin refuses the switch.
+    pub(crate) fn refuse_camera(&self, p: &Params) -> Action {
+        let mut w = NetworkWriter::new();
+        w.write_u8(switch_state::NONE)
+            .write_u16(self.camera)
+            .write_u8(hud::SIGNAL_LOST);
+        Action::Rpc {
+            index: p.camera,
+            payload: w.into_bytes(),
+            to: Recipients::All,
+        }
+    }
+
     /// The current camera was destroyed: SCP-079 falls back to the default one. The game keeps the
     /// destroyed camera and leaves the player stuck.
     pub fn leave_camera(&mut self, p: &Params, default: u16) -> Vec<Action> {

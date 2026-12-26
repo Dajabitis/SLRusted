@@ -7,6 +7,7 @@ use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 use sl_proto::ObjectTemplate;
 
+use super::plugin_decisions::{Subject, action};
 use super::{Log, Session};
 use crate::decontamination::{AutoBroadcast, Decontamination, Event, KILL_CHECK_INTERVAL, Status};
 use crate::doors::{Doors, OpenerEvent, lock};
@@ -182,6 +183,11 @@ impl Session {
                     .trigger_event(world, OpenerEvent::DeconEvac, |p| rooms.zone_at(p, physics)),
                 Event::Finish => {
                     doors.decontamination_finished(world);
+                    let told = Subject {
+                        action: action::DECONTAMINATED,
+                        ..Subject::default()
+                    };
+                    self.plugin_decisions.asker().acts(0, told);
                     doors.trigger_event(world, OpenerEvent::DeconFinish, |p| {
                         rooms.zone_at(p, physics)
                     });

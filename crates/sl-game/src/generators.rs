@@ -333,6 +333,33 @@ impl Generators {
         })
     }
 
+    /// Whether a door that opens or a switch that starts, when the player can use it. Unlocking is
+    /// not among them, see [`Self::access`].
+    pub(crate) fn next_state(
+        &self,
+        net_id: u32,
+        collider_id: u8,
+        player: Interactor,
+        role_is_scp: bool,
+        now: f64,
+    ) -> Option<bool> {
+        let g = self.entries.get(&net_id)?;
+        let collider = g.colliders.iter().find(|c| c.id == collider_id)?;
+        let is_near = geometry::sqr_distance(player.position, collider.point)
+            <= crate::doors::MAX_DISTANCE * crate::doors::MAX_DISTANCE;
+        if !player.alive || !is_near || now < g.next_interaction || g.flags & UNLOCKED == 0 {
+            return None;
+        }
+        let (is_open, is_active) = (g.flags & OPEN != 0, g.flags & ACTIVATING != 0);
+        match collider_id {
+            collider::DOOR => Some(!is_open),
+            _ if !is_open || g.flags & ENGAGED != 0 => None,
+            collider::SWITCH if !role_is_scp || is_active => Some(!is_active),
+            collider::CANCEL_BUTTON if is_active => Some(false),
+            _ => None,
+        }
+    }
+
     /// `Scp079Generator.ServerInteract` collider ids.
     #[allow(clippy::too_many_arguments)]
     pub fn interact_with_feedback(

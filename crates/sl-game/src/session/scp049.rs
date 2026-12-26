@@ -189,7 +189,8 @@ impl Session {
             fog_blocks_sight: Some(&fog_blocks_sight),
             ..self.scp049_context(now)
         };
-        let result = s.on_command(
+        let before = self.before_ability(&s);
+        let mut result = s.on_command(
             &p,
             &context,
             msg.index,
@@ -201,6 +202,9 @@ impl Session {
             &|c| self.scp049_resurrections(c),
             &|c| self.scp049_spawnable(c),
         );
+        if let Ok(actions) = &mut result {
+            self.judge_ability(conn, before, &mut s, actions);
+        }
         self.scp049.insert(conn, s);
         let mut logs = Vec::new();
         for a in result? {

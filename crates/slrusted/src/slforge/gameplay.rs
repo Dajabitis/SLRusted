@@ -1711,10 +1711,10 @@ fn hit_amounts(hit: &Hit) -> [f32; HIT_AMOUNTS] {
 }
 
 /// `kind, player, intensity`, the values of a hit and of the subject; `duration`, the amounts of a hit; the effect.
-/// Intensity, duration and damage may be changed. 0 stops what was asked about.
+/// Intensity, duration, damage and position may be changed. 0 stops what was asked about.
 type JudgeFn = unsafe extern "C" fn(*mut i32, *mut f32, *const u8, i32) -> i32;
 
-const SUBJECT_VALUES: usize = 6;
+const SUBJECT_VALUES: usize = 7;
 const SUBJECT_ITEM: usize = 3 + HIT_VALUES + 2;
 const SUBJECT_DETAIL: usize = 3 + HIT_VALUES + 5;
 const QUESTION_VALUES: usize = 3 + HIT_VALUES + SUBJECT_VALUES;
@@ -1744,6 +1744,7 @@ unsafe extern "C" fn set_judge(ctx: *mut (), judge: *mut ()) -> i32 {
                 i32::from(question.subject.old_serial),
                 question.subject.old_item,
                 question.subject.detail,
+                i32::from(question.subject.action),
             ]);
             let mut amounts = [question.duration; QUESTION_AMOUNTS];
             amounts[1..].copy_from_slice(&hit_amounts(&question.hit));
@@ -1760,6 +1761,10 @@ unsafe extern "C" fn set_judge(ctx: *mut (), judge: *mut ()) -> i32 {
             question.subject.detail = values[SUBJECT_DETAIL];
             question.duration = amounts[0];
             question.hit.damage = amounts[1];
+            question
+                .hit
+                .position
+                .copy_from_slice(&amounts[QUESTION_AMOUNTS - 3..]);
         })));
         0
     })
@@ -2745,7 +2750,8 @@ unsafe extern "C" fn attachment_table(
     })
 }
 
-/// The fields of `firearms::Details` in their order; weight and length as the bits of an f32.
+/// The fields of `firearms::Details` in their order; weight, length and what follows as the bits of
+/// f32s.
 unsafe extern "C" fn firearm_details(
     ctx: *mut (),
     handle: Handle,
@@ -2776,6 +2782,8 @@ unsafe extern "C" fn firearm_details(
             gun.weight.to_bits() as i32,
             gun.length.to_bits() as i32,
         ];
+        let hitreg = gun.hitreg.into_iter().flatten().map(|v| v.to_bits() as i32);
+        let values: Vec<i32> = values.into_iter().chain(hitreg).collect();
         copy_player_buffer(&values, out, cap, count, PLAYER_API_MAX_ENTRIES)
     })
 }
@@ -2813,7 +2821,7 @@ unsafe extern "C" fn firearm_change(
 }
 
 /// Speed, spin and weight as the bits of f32s, whether it is being picked up, and the code of its
-/// attachments.
+/// attachments, and its room or -1.
 unsafe extern "C" fn pickup_details(
     ctx: *mut (),
     handle: Handle,
@@ -2825,7 +2833,7 @@ unsafe extern "C" fn pickup_details(
         if !resolve_object(api, handle) {
             return 2;
         }
-        let Some(pickup) = (&*api.session).plugin_pickup_details(handle.id) else {
+        let Some(pickup) = (&*api.session).plugin_pickup_details(handle.id, &*api.world) else {
             return 2;
         };
         let values: Vec<i32> = pickup
@@ -2834,8 +2842,48 @@ unsafe extern "C" fn pickup_details(
             .chain(pickup.angular_velocity)
             .chain([pickup.weight])
             .map(|value| value.to_bits() as i32)
-            .chain([i32::from(pickup.in_use), pickup.attachments as i32])
+            .chain([
+                i32::from(pickup.in_use),
+                pickup.attachments as i32,
+                pickup.room.map_or(-1, |room| room as i32),
+            ])
             .collect();
+        copy_player_buffer(&values, out, cap, count, PLAYER_API_MAX_ENTRIES)
+    })
+}
+
+/// For a radio whether it is on, its range and the bits of its battery; for a Jailbird its charges,
+/// its wear and whether it charges.
+unsafe extern "C" fn item_details(
+    ctx: *mut (),
+    handle: Handle,
+    serial: i32,
+    out: *mut i32,
+    cap: i32,
+    count: *mut i32,
+) -> i32 {
+    use sl_game::session::plugin_items::ItemDetails;
+    with_player_api(ctx, false, |api| unsafe {
+        let Ok(serial) = u16::try_from(serial) else {
+            return 3;
+        };
+        let Some(details) = resolve_player_v1(api, handle)
+            .and_then(|conn| (&*api.session).plugin_item_details(conn, serial))
+        else {
+            return 2;
+        };
+        let values = match details {
+            ItemDetails::Radio(radio) => [
+                i32::from(radio.enabled),
+                i32::from(radio.range),
+                radio.battery.to_bits() as i32,
+            ],
+            ItemDetails::Jailbird {
+                charges,
+                wear,
+                is_charging,
+            } => [charges, wear, i32::from(is_charging)],
+        };
         copy_player_buffer(&values, out, cap, count, PLAYER_API_MAX_ENTRIES)
     })
 }
@@ -3102,6 +3150,7 @@ pub(super) fn table() -> GameplayApiV1 {
         pickup_details,
         pickup_change,
         pickup_attachments,
+        item_details,
     }
 }
 
@@ -3114,7 +3163,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            80 * std::mem::size_of::<usize>()
+            123 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);

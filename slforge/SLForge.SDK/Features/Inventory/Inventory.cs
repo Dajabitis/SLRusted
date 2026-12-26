@@ -232,8 +232,23 @@ public readonly partial struct Inventory : IEquatable<Inventory>
     public bool TryRemove(ushort serial) => SlForgeGame.RemoveItem(Handle, serial);
     /// <summary>Replaces what is in a bag of SCP-330: one to six ids of the game's <c>CandyKindID</c>.</summary>
     public bool TrySetCandies(ushort serial, ReadOnlySpan<byte> candies) => SlForgeGame.SetCandies(Handle, serial, candies);
-    /// <summary>The energy of a Micro-HID, from 0 to 1.</summary>
+    /// <summary>The energy of a Micro-HID or the battery of a radio, from 0 to 1. A Jailbird only takes 1,
+    /// which makes it new.</summary>
     public bool TrySetEnergy(ushort serial, float energy) => SlForgeGame.SetEnergy(Handle, serial, energy);
+
+    public bool TryReadRadio(ushort serial, out RadioDetails details)
+    {
+        int[] raw = SlForgeGame.ReadItemDetails(Handle, serial);
+        details = raw.Length == 0 ? default : new(raw[0] != 0, raw[1], BitConverter.Int32BitsToSingle(raw[2]));
+        return raw.Length != 0;
+    }
+
+    public bool TryReadJailbird(ushort serial, out JailbirdDetails details)
+    {
+        int[] raw = SlForgeGame.ReadItemDetails(Handle, serial);
+        details = raw.Length == 0 ? default : new(raw[0], raw[1], raw[2] != 0);
+        return raw.Length != 0;
+    }
     public bool TryDrop(ushort serial) => SlForgeGame.PlayerDropItem(Handle, serial);
 
     public void Drop(ushort serial)
@@ -275,3 +290,13 @@ public readonly partial struct Inventory : IEquatable<Inventory>
     public static bool operator ==(Inventory left, Inventory right) => left.Handle == right.Handle;
     public static bool operator !=(Inventory left, Inventory right) => left.Handle != right.Handle;
 }
+
+/// <param name="IsOn">Whether it is on.</param>
+/// <param name="Range">0 is the shortest.</param>
+/// <param name="Battery">From 0 to 1.</param>
+public readonly record struct RadioDetails(bool IsOn, int Range, float Battery);
+
+/// <param name="Charges">The charges it has made.</param>
+/// <param name="Wear">The game's <c>JailbirdWearState</c>.</param>
+/// <param name="IsCharging">Whether its owner is charging with it.</param>
+public readonly record struct JailbirdDetails(int Charges, int Wear, bool IsCharging);

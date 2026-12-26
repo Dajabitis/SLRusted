@@ -83,6 +83,14 @@ namespace Interactables.Interobjects.DoorUtils
 
         public DoorPermissionsPolicy PermissionsPolicy => RequiredPermissions;
         public string RequesterLogSignature => $"Door_{netId}";
+
+        /// <summary>For players who use the door.</summary>
+        [ServerCalls]
+        public void ServerInteract(ReferenceHub ply, byte colliderId)
+        {
+            if (!ServerCall.IsIt())
+                throw new NotSupportedException("A plugin opens doors with Door.IsOpened of LabAPI");
+        }
     }
 }
 
@@ -93,6 +101,16 @@ namespace MapGeneration.Distributors
         internal GeneratorBase(uint id, DoorPermissionsPolicy policy) => (netId, PermissionsPolicy) = (id, policy);
         public DoorPermissionsPolicy PermissionsPolicy { get; }
         public string RequesterLogSignature => $"Generator_{netId}";
+
+        public enum GeneratorColliderId : byte { Door, Switch }
+
+        /// <summary>For players who use the generator.</summary>
+        [ServerCalls]
+        public virtual void ServerInteract(ReferenceHub ply, byte colliderId)
+        {
+            if (!ServerCall.IsIt())
+                throw new NotSupportedException("Plugins cannot use generators yet");
+        }
     }
 
     public class LockerChamber : UnityEngine.MonoBehaviour, IDoorPermissionRequester

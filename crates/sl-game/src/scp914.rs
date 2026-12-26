@@ -317,6 +317,20 @@ impl Controller {
         self.doors_open = open;
     }
 
+    /// What an interaction comes to: the action, the setting now and the one after.
+    pub(crate) fn next_interaction(&self, collider: u8) -> Option<(u8, u8, u8)> {
+        use crate::session::plugin_decisions::action;
+        if self.remaining_cooldown > 0.0 {
+            return None;
+        }
+        let now = self.setting;
+        match collider {
+            interact::CHANGE_MODE => Some((action::SCP914_KNOB, now, (now + 1) % knob::COUNT)),
+            interact::ACTIVATE => Some((action::SCP914_START, now, now)),
+            _ => None,
+        }
+    }
+
     /// Scp914Controller.ServerInteract: interaction cooldown applies to both the knob and cycle.
     pub fn interact(&mut self, collider: u8, requested_setting: Option<u8>) -> Option<Event> {
         if self.remaining_cooldown > 0.0 {

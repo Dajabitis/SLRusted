@@ -78,6 +78,18 @@ impl OwnerContext {
         };
         self.asker.allows(kind, self.net_id, subject, [0.0; 3])
     }
+
+    /// The new state as plugins leave it, or `None` when they refuse.
+    pub(crate) fn acts(&self, action: u8, serial: u16, item: i32, detail: i32) -> Option<i32> {
+        let subject = crate::session::plugin_decisions::Subject {
+            serial,
+            item,
+            detail,
+            action,
+            ..Default::default()
+        };
+        self.asker.acts(self.net_id, subject).map(|s| s.detail)
+    }
 }
 
 /// `InstantStatusSubEffect` percent deltas for weapon parameters used by the server.

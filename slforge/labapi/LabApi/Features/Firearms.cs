@@ -13,6 +13,8 @@ public class FirearmItem : Item
 
     public new Firearm Base => (Firearm)base.Base;
 
+    public InventorySystem.Items.Firearms.Modules.ModuleBase[] Modules => Base.Modules;
+
     public float Weight => Base.Read().Details.Weight;
     public float Length => Base.Read().Details.Length;
     public bool IsReloading => Base.Read().Details.IsReloading;

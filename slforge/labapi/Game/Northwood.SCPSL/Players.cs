@@ -15,6 +15,7 @@ public sealed class ReferenceHub : NetworkBehaviour, IEquatable<ReferenceHub>
         netId = player.NetId;
         connectionToClient = new NetworkConnectionToClient(player.ConnectionId);
         playerEffectsController = new PlayerEffectsController(this);
+        roleManager = new PlayerRoleManager(this);
     }
 
     internal SdkPlayer Player { get; }
@@ -28,6 +29,8 @@ public sealed class ReferenceHub : NetworkBehaviour, IEquatable<ReferenceHub>
 
     public Inventory inventory = new();
     public PlayerEffectsController playerEffectsController;
+    public PlayerRoleManager roleManager;
+    public PlayerStatsSystem.PlayerStats playerStats = new();
 
     public int PlayerId => Player.PlayerId;
     public NetworkConnectionToClient connectionToClient { get; }

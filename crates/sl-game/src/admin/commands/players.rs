@@ -17,6 +17,7 @@ use super::{Entry, affected};
 use crate::admin::command::{CommandDef, Outcome, Registry};
 use crate::admin::{Ctx, Sender, broadcast, roles, targets};
 use crate::session::admin::mute_flag;
+use crate::session::plugin_decisions::{Subject, action};
 
 pub fn commands() -> Vec<Entry> {
     vec![
@@ -136,8 +137,41 @@ fn log(ctx: &mut Ctx, module: Module, text: &str, kind: LogType) {
     ctx.server_log(module, text, kind);
 }
 
+/// What a plugin leaves of a kick, ban or mute: its number, or `None` when it refuses.
+fn ask_plugins(
+    ctx: &Ctx,
+    sender: &Sender,
+    target: ConnectionId,
+    action: u8,
+    is_intercom: bool,
+    detail: i64,
+    reason: &str,
+) -> Option<i64> {
+    let net_id = |conn| ctx.players.get(conn).map_or(0, |player| player.net_id);
+    let asked = i32::try_from(detail).unwrap_or(i32::MAX);
+    let subject = Subject {
+        net_id: sender.conn().map_or(0, net_id),
+        item: i32::from(is_intercom),
+        detail: asked,
+        action,
+        ..Subject::default()
+    };
+    let answer = ctx.session.plugin_asker().act(
+        net_id(target),
+        subject,
+        [0.0; 3],
+        0.0,
+        reason.to_owned(),
+    )?;
+    let left = answer.subject.detail;
+    Some(if left == asked { detail } else { left.into() })
+}
+
 /// `BanPlayer.KickUser`.
-fn kick_user(ctx: &mut Ctx, target: ConnectionId, reason: &str) {
+fn kick_user(ctx: &mut Ctx, sender: &Sender, target: ConnectionId, reason: &str) {
+    if ask_plugins(ctx, sender, target, action::KICK, false, 0, reason).is_none() {
+        return;
+    }
     ctx.auth.kick(
         ctx.players,
         ctx.world,
@@ -227,9 +261,14 @@ fn global_ban_kick(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 /// (`BypassStaff`) is not ported, so nobody is exempt.
 fn ban_user(ctx: &mut Ctx, sender: &Sender, target: ConnectionId, reason: &str, duration: i64) {
     if duration == 0 {
-        kick_user(ctx, target, reason);
+        kick_user(ctx, sender, target, reason);
         return;
     }
+    let Some(duration) = ask_plugins(ctx, sender, target, action::BAN, false, duration, reason)
+        .filter(|&duration| duration > 0)
+    else {
+        return;
+    };
     let settings = &ctx.info.bans;
     let name = validate_nick(
         &ctx.player_nickname(target),
@@ -558,6 +597,19 @@ fn mute_targets(
     let t = targets::process(ctx, args, 0, false);
     let mut count = 0;
     for target in t.players {
+        if ask_plugins(
+            ctx,
+            sender,
+            target,
+            action::MUTE,
+            intercom,
+            muted.into(),
+            "",
+        )
+        .is_none()
+        {
+            continue;
+        }
         let user_id = ctx.auth.user_id(target).unwrap_or_default().to_owned();
         set_local_mute(ctx, &user_id, intercom, muted);
         let text = format!(

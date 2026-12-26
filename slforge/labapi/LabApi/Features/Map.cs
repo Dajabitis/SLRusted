@@ -44,6 +44,14 @@ public class Tesla
     public Vector3 Position { get; }
 }
 
+/// <summary>Only what an event is about; the bridge knows no list of them.</summary>
+public class Camera
+{
+    internal Camera(Vector3 position, Room? room) => (Position, Room) = (position, room);
+    public Vector3 Position { get; }
+    public Room? Room { get; }
+}
+
 public class Elevator { internal Elevator() { } }
 
 public abstract class RespawnWave
@@ -104,12 +112,18 @@ public class Room
         return Known[(room.WorldId, room.Index)] = new Room(room);
     }
 
+    /// <summary>While the server waits for an answer, only the rooms from the last <see cref="Remember"/> are known.</summary>
     internal static Room? At(int index)
     {
+        if (ServerTurn.IsOpen)
+            Remember();
+        return Known.FirstOrDefault(known => known.Key.Index == index).Value;
+    }
+
+    internal static void Remember()
+    {
         foreach (SdkRoom room in SdkMap.Rooms)
-            if (room.Index == index)
-                return Of(room);
-        return null;
+            Of(room);
     }
 
     internal static void ForgetAll() => Known.Clear();

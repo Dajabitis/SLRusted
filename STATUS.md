@@ -253,6 +253,15 @@ from 40 to 5) and unload, ammo changed in `ShootingWeapon`, a gun on the ground,
 spun, moved, pushed, locked and destroyed. The bot saw the lock and the weight. The client's view of guns
 was not checked. One unit test covers changes to a gun; it compiles but was not run.
 
+The events of 26 December were checked with a bot, dummies and a plugin that logs every event. Seen: spawning
+and loadouts, which were also changed and refused, kicks, bans, mutes, CASSIE, decontamination, the call of
+SCP-049, also refused, the cloud of SCP-939 and the tantrum of SCP-173. Radio, Jailbird and firearm module
+details and a pickup of three times the size were read back. Harmony patches of role changes and kicks
+stopped them; those of damage, bans and CASSIE were called. The ten installed plugins load and reload.
+Not seen: ammo, armor and candies, searching, radio and lights, attachments, dry firing, generators,
+elevators, noclip, the warhead lever, SCP-914, the other abilities, and patches of doors and generators.
+Two unit tests cover abilities; they compile but were not run.
+
 Dummies were checked on an offline server: two spawned, one given effects, a role, a kill, the other
 removed. SLForge logs no error, and LabAPI plugins see them in `Player.List` and hear of their roles,
 hits, death and leaving. The console calls their connections -2 and lower; -1 stands for nobody.

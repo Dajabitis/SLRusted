@@ -286,6 +286,28 @@ impl Panels {
             })
     }
 
+    /// The state the lever would come to, when the player can pull it.
+    pub(crate) fn next_lever(
+        &self,
+        id: u32,
+        collider_id: u8,
+        player: crate::doors::Interactor,
+    ) -> Option<bool> {
+        let panel = self.entries.get(&id)?;
+        let is_near = panel.colliders.iter().any(|(collider, point)| {
+            *collider == collider_id
+                && crate::geometry::sqr_distance(*point, player.position)
+                    <= crate::doors::MAX_DISTANCE.powi(2)
+        });
+        let is_moving = panel.lever_status > 0.0 && panel.lever_status < 1.0;
+        (panel.script == INTERNAL_PANEL
+            && collider_id == LEVER
+            && player.alive
+            && is_near
+            && !is_moving)
+            .then_some(!panel.enabled)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn interact_with_feedback(
         &mut self,

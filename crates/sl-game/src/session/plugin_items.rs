@@ -33,9 +33,22 @@ pub struct PickupDetails {
     pub in_use: bool,
     /// 0 for anything but a firearm.
     pub attachments: u32,
+    pub room: Option<usize>,
 }
 
 const NO_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// What plugins read of an item that is no firearm.
+#[derive(Clone, Copy, Debug)]
+pub enum ItemDetails {
+    Radio(crate::item_states::RadioState),
+    /// The wear is a `JailbirdWearState`.
+    Jailbird {
+        charges: i32,
+        wear: i32,
+        is_charging: bool,
+    },
+}
 
 impl Session {
     /// `Inventory.ServerRemoveItem`.
@@ -71,17 +84,42 @@ impl Session {
             })
     }
 
-    /// `EnergyManagerModule.ServerSetEnergy` of a Micro-HID, from 0 to 1.
+    /// `EnergyManagerModule.ServerSetEnergy` of a Micro-HID or the battery of a radio, from 0 to 1.
+    /// 1 makes a Jailbird new, as `JailbirdItem.ServerReset` does; it takes nothing else.
     pub fn plugin_set_energy(&mut self, conn: ConnectionId, serial: u16, energy: f32) -> bool {
         self.inventories.as_mut().is_some_and(|inventories| {
-            inventories.item_by_serial(conn, serial) == Some(item::MICRO_HID)
-                && inventories
+            let energy = energy.clamp(0.0, 1.0);
+            match inventories.item_by_serial(conn, serial) {
+                Some(item::MICRO_HID) => inventories
                     .microhids
                     .instances
                     .get_mut(&serial)
-                    .map(|instance| instance.energy = energy.clamp(0.0, 1.0))
-                    .is_some()
+                    .map(|instance| instance.energy = energy)
+                    .is_some(),
+                Some(item::RADIO) => inventories.set_radio_battery(serial, energy),
+                Some(item::JAILBIRD) if energy == 1.0 => {
+                    inventories.reset_jailbird(conn, serial);
+                    true
+                }
+                _ => false,
+            }
         })
+    }
+
+    pub fn plugin_item_details(&self, conn: ConnectionId, serial: u16) -> Option<ItemDetails> {
+        let inventories = self.inventories.as_ref()?;
+        match inventories.item_by_serial(conn, serial)? {
+            item::RADIO => inventories.radio_state(serial).map(ItemDetails::Radio),
+            item::JAILBIRD => {
+                let jailbird = inventories.jailbirds.get(serial)?;
+                Some(ItemDetails::Jailbird {
+                    charges: jailbird.total_charges,
+                    wear: jailbird.wear_state,
+                    is_charging: jailbird.charging,
+                })
+            }
+            _ => None,
+        }
     }
 
     pub fn plugin_firearm_details(&self, conn: ConnectionId, serial: u16) -> Option<Details> {
@@ -149,7 +187,7 @@ impl Session {
                 .is_some_and(|gun| if unload { gun.unloading } else { gun.reloading })
     }
 
-    pub fn plugin_pickup_details(&self, id: u32) -> Option<PickupDetails> {
+    pub fn plugin_pickup_details(&self, id: u32, world: &World) -> Option<PickupDetails> {
         let dynamics = self.physics.as_ref().and_then(|physics| physics.dynamics());
         let motion = self.searches.pickup_motion(id, dynamics);
         let serial = self.searches.pickup_serial(id)?;
@@ -158,6 +196,9 @@ impl Session {
             angular_velocity: motion.map_or([0.0; 3], |motion| motion.angular_velocity),
             weight: self.searches.tracked_pickup_weight(id)?,
             in_use: self.searches.is_searched(id),
+            room: world
+                .get(id)
+                .and_then(|object| self.rooms.room_at(object.position, self.physics.as_ref())),
             attachments: self
                 .inventories
                 .as_ref()

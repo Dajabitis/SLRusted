@@ -172,13 +172,14 @@ unsafe extern "C" fn pickup_spawn(
         let Some(pose) = pose.as_ref().copied() else {
             return 3;
         };
-        if out.is_null() || item < 0 || !valid_pose(pose) || pose.scale != [1.0; 3] {
+        if out.is_null() || item < 0 || !valid_pose(pose) {
             return 3;
         }
-        let Some(id) = (&mut *api.session).plugin_spawn_pickup(
+        let Some(id) = (&mut *api.session).plugin_spawn_scaled_pickup(
             item,
             pose.position,
             pose.rotation,
+            pose.scale,
             &mut *api.world,
             &mut *api.server,
             api.now,

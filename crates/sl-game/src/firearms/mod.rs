@@ -24,6 +24,7 @@ use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 use crate::fpc::write_player_id;
 use crate::hume_shield::HumeProvider;
 use crate::motor::MobilityModifiers;
+use crate::session::plugin_decisions::action;
 use crate::waypoints::RelativePosition;
 
 pub use attachments::param;
@@ -408,6 +409,8 @@ pub struct Details {
     pub flashlight: bool,
     pub weight: f32,
     pub length: f32,
+    /// `BaseDamage`, `BasePenetration` and `BaseBulletInaccuracy` of its hitscan module.
+    pub hitreg: Option<[f32; 3]>,
 }
 
 /// Every firearm on the server.
@@ -492,6 +495,19 @@ impl Firearms {
                 .is_emitting_light(&template.attachment_table, gun.code),
             weight: template.total_weight_kg(gun.code),
             length: template.total_length_in(gun.code),
+            hitreg: match &template.archetype {
+                ArchetypeTemplate::Automatic(t) => Some([t.damage, t.penetration, t.inaccuracy]),
+                ArchetypeTemplate::Scp127(t) => {
+                    let t = &t.automatic;
+                    Some([t.damage, t.penetration, t.inaccuracy])
+                }
+                ArchetypeTemplate::Shotgun(t) => Some([t.damage, t.penetration, t.inaccuracy]),
+                ArchetypeTemplate::Revolver(t) => {
+                    let hitreg = t.hitreg(&template.attachment_table, gun.code);
+                    Some([hitreg.damage, hitreg.penetration, hitreg.inaccuracy])
+                }
+                ArchetypeTemplate::Disruptor(_) => None,
+            },
         })
     }
 
@@ -1390,6 +1406,15 @@ impl Firearms {
             &mut r,
             now,
             ctx.item_usage_blocked,
+            |on| {
+                ctx.acts(
+                    action::TOGGLE_WEAPON_LIGHT,
+                    serial,
+                    item_type,
+                    i32::from(on),
+                )
+                .map(|on| on != 0)
+            },
             &mut out,
         )? {
             return Ok(out);

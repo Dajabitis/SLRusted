@@ -15,13 +15,15 @@ public readonly record struct PickupSnapshot(EntityHandle Handle, ItemTypeId Typ
 
 internal enum PickupChange { Position, Rotation, Velocity, AngularVelocity, Locked, Weight, Ammo }
 
-/// <summary>How a pickup moves, and what else is known of it. The code is 0 for anything but a firearm.</summary>
-public readonly record struct PickupDetails(Vector3 Velocity, Vector3 AngularVelocity, float Weight, bool IsInUse, uint AttachmentCode)
+/// <summary>How a pickup moves, and what else is known of it. The code is 0 for anything but a firearm,
+/// the room -1 for none.</summary>
+public readonly record struct PickupDetails(Vector3 Velocity, Vector3 AngularVelocity, float Weight, bool IsInUse, uint AttachmentCode,
+    int Room)
 {
     internal static PickupDetails From(int[] raw)
     {
         float At(int index) => BitConverter.Int32BitsToSingle(raw[index]);
-        return new(new(At(0), At(1), At(2)), new(At(3), At(4), At(5)), At(6), raw[7] != 0, unchecked((uint)raw[8]));
+        return new(new(At(0), At(1), At(2)), new(At(3), At(4), At(5)), At(6), raw[7] != 0, unchecked((uint)raw[8]), raw[9]);
     }
 }
 
@@ -130,9 +132,13 @@ public static class Pickups
     /// when the host already lists it; otherwise the requested type/pose with serial 0
     /// (unknown until <see cref="Pickup.TryRefresh"/> succeeds) — never trust Serial 0.
     /// </summary>
-    public static bool TrySpawn(ItemTypeId type, Vector3 position, Quaternion rotation, out Pickup pickup)
+    public static bool TrySpawn(ItemTypeId type, Vector3 position, Quaternion rotation, out Pickup pickup) =>
+        TrySpawn(type, position, rotation, Vector3.One, out pickup);
+
+    /// <summary>One in another size, which it keeps. It still falls like one of the usual size.</summary>
+    public static bool TrySpawn(ItemTypeId type, Vector3 position, Quaternion rotation, Vector3 scale, out Pickup pickup)
     {
-        bool ok = SlForgeGame.SpawnPickup(type, position, rotation, out var obj);
+        bool ok = SlForgeGame.SpawnPickup(type, position, rotation, scale, out var obj);
         pickup = ok ? new Pickup(new PickupSnapshot(obj.Handle, type, 0, position, rotation, false, null)) : default;
         if (ok && TryGet(obj.Handle, out var fresh))
             pickup = fresh;

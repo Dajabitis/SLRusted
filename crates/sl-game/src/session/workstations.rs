@@ -169,6 +169,7 @@ impl Workstations {
     pub fn attachment_change(
         &self,
         conn: ConnectionId,
+        player: u32,
         payload: &[u8],
         position: [f32; 3],
         inventories: &mut Inventories,
@@ -183,7 +184,7 @@ impl Workstations {
         if !self.any_online_near(position) {
             return true;
         }
-        let _ = inventories.on_workstation_attachment_change(conn, serial, code);
+        let _ = inventories.request_attachments(conn, player, serial, code);
         true
     }
 
@@ -257,11 +258,12 @@ impl super::Session {
         if !crate::roles::is_human(role.role) || !role.is_alive() {
             return true;
         }
+        let player = self.players_net_id(conn).unwrap_or(0);
         let Some(inventories) = &mut self.inventories else {
             return true;
         };
         self.workstations
-            .attachment_change(conn, payload, role.position, inventories)
+            .attachment_change(conn, player, payload, role.position, inventories)
     }
 
     /// `ForceAttachmentsCommand`: inspects or forces an attachment code on `conn`'s held firearm.

@@ -322,7 +322,8 @@ impl Session {
         };
         let targets = self.scp939_targets(conn, players, now, sphere);
         let destructibles = sphere.map_or_else(Vec::new, |(c, r)| self.scp939_destructibles(c, r));
-        let result = s.on_command(
+        let before = self.before_ability(&s);
+        let mut result = s.on_command(
             &p,
             &self.scp939_context(now),
             msg.index,
@@ -331,6 +332,9 @@ impl Session {
             &targets,
             &destructibles,
         );
+        if let Ok(actions) = &mut result {
+            self.judge_ability(conn, before, &mut s, actions);
+        }
         self.scp939.insert(conn, s);
         let mut lunge_acknowledgement = 0.0;
         let mut logs = Vec::new();

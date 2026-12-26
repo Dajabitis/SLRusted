@@ -271,7 +271,7 @@ pub struct Scp106 {
     /// The filtered vigor ability index (`_lastActiveVigorAbility`).
     last_vigor_slot: Option<u8>,
     /// `Scp106HuntersAtlasAbility`.
-    atlas_active: bool,
+    pub(crate) atlas_active: bool,
     atlas_destination: Vec3,
     /// `_syncRoom`: the room sent with the atlas command (not re-resolved from the
     /// destination point at emergence).

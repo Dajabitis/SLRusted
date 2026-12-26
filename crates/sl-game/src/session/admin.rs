@@ -6,6 +6,7 @@ use sl_net::world::HOST_CONNECTION;
 use sl_net::{ConnectionId, MirrorServer, server::RELIABLE};
 
 use super::Session;
+use super::plugin_decisions::{Subject, action};
 use crate::damage::{DamageHandler, Outcome, translation};
 use crate::fpc::write_player_id;
 use crate::players::Players;
@@ -2981,6 +2982,13 @@ impl Session {
             return Some("Noclip is not supported for this class.");
         }
         let on = !self.has_admin_flag(conn, admin_flag::NOCLIP);
+        let subject = Subject {
+            detail: i32::from(on),
+            action: action::NOCLIP,
+            ..Subject::default()
+        };
+        let player = players.get(conn).map_or(0, |player| player.net_id);
+        self.plugin_asker().acts(player, subject)?;
         self.set_admin_flag(conn, admin_flag::NOCLIP, on, players, server, now);
         None
     }

@@ -534,6 +534,14 @@ impl Scp3114 {
         out.push(self.rpc(p.voice_lines, w.into_bytes()));
     }
 
+    pub(crate) fn is_disguising(&self) -> bool {
+        self.progress.is_some()
+    }
+
+    pub(crate) fn dance_id(&self) -> u8 {
+        self.dance_id
+    }
+
     /// A `SubroutineMessage` from SCP-3114's owner.
     #[allow(clippy::too_many_arguments)]
     pub fn on_command(

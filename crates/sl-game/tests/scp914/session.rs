@@ -1353,7 +1353,7 @@ fn scp914_recharges_an_upgraded_radio_without_changing_its_settings() {
     let serial = f.give(item::RADIO);
     {
         let inv = f.session.inventories_mut().unwrap();
-        assert!(inv.on_radio_command(OWNER, &[2])); // LR wraps to SR (15.0 has two ranges)
+        assert!(inv.on_radio_command(OWNER, 0, &[2])); // LR wraps to SR (15.0 has two ranges)
         inv.update(3600.0);
         let state = inv.radio_state(serial).unwrap();
         assert_eq!(state.range, 0);

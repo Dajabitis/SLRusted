@@ -341,6 +341,11 @@ impl Scp173 {
         self.current_observers
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_breakneck_since(&mut self, since: Option<f64>) {
+        self.breakneck_since = since;
+    }
+
     pub fn breakneck_active(&self) -> bool {
         self.breakneck_since.is_some()
     }

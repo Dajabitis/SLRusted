@@ -1,4 +1,5 @@
 use super::Session;
+use super::plugin_decisions::{Subject, action};
 use crate::doors::Interactor;
 use crate::generators::Interaction as GeneratorInteraction;
 use crate::objectives::{Completion, HubFootprint};
@@ -92,6 +93,25 @@ impl Session {
         let Some(actor) = self.objective_hub(conn) else {
             return GeneratorInteraction::Ignored;
         };
+        if let Some(on) = self.generators.next_state(
+            net_id,
+            collider_id,
+            interactor,
+            crate::roles::is_scp(role.role),
+            now,
+        ) {
+            let subject = Subject {
+                net_id,
+                old_item: i32::from(collider_id),
+                detail: i32::from(on),
+                action: action::GENERATOR,
+                ..Subject::default()
+            };
+            let player = players.get(conn).map_or(0, |player| player.net_id);
+            if self.plugin_asker().acts(player, subject).is_none() {
+                return GeneratorInteraction::Ignored;
+            }
+        }
         let (was_open, was_unlocked, was_any_activating) = self.generators.state_flags(net_id);
         let was_activating =
             collider_id == crate::generators::collider::SWITCH && was_any_activating;

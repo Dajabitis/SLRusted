@@ -59,6 +59,7 @@ public class Player
     {
         ReferenceHub.Everyone = () => List.Select(player => player.ReferenceHub);
         ReferenceHub.RoleOf = hub => Get(hub)?.Role ?? RoleTypeId.None;
+        PlayerRoleManager.Set = (hub, role, reason, flags) => Get(hub)?.SetRole(role, reason, flags);
     }
 
     private Player(SdkPlayer player)

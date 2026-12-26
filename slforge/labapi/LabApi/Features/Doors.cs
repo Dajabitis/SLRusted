@@ -78,4 +78,7 @@ namespace LabApi.Features.Wrappers
         public override bool Equals(object? obj) => obj is Door other && other.Base.netId == Base.netId;
         public override int GetHashCode() => Base.netId.GetHashCode();
     }
+
+    /// <summary>One that SCP-096 can pry open. Only events tell of it as such.</summary>
+    public class Gate : Door { internal Gate(DoorVariant door) : base(door) { } }
 }

@@ -56,11 +56,11 @@ pub(crate) enum Chamber {
 /// buckshot override enabled by an attachment (`UniqueComponentId`).
 #[derive(Clone, Debug)]
 pub(crate) struct HitregParams {
-    damage: f32,
-    penetration: f32,
+    pub(super) damage: f32,
+    pub(super) penetration: f32,
     full_damage_distance: f32,
     falloff_distance: f32,
-    inaccuracy: f32,
+    pub(super) inaccuracy: f32,
     buckshot: Option<Pattern>,
 }
 
@@ -232,7 +232,7 @@ impl Template {
     }
 
     /// The active hitreg for an attachment code (`AttachmentDependentHitreg.TargetModule`).
-    fn hitreg(&self, table: &AttachmentTable, code: u32) -> &HitregParams {
+    pub(super) fn hitreg(&self, table: &AttachmentTable, code: u32) -> &HitregParams {
         for (id, params) in &self.overrides {
             let enabled = table
                 .attachments
@@ -1092,7 +1092,15 @@ impl State {
                 inaccuracy,
                 kind,
             }));
-        } else {
+        } else if ctx
+            .acts(
+                crate::session::plugin_decisions::action::DRY_FIRE,
+                serial,
+                item_type,
+                0,
+            )
+            .is_some()
+        {
             let mut w = NetworkWriter::new();
             sub(&mut w, tmpl.action, msg::RPC_DRY_FIRE);
             out.push(Effect::Rpc {

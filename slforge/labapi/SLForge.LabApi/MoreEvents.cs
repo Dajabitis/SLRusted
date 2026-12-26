@@ -54,11 +54,6 @@ internal sealed class MoreEvents(IPluginEvents events, Action<Action> post)
                 PlayerEvents.ThrewProjectile.Invoke(new(player, item, TimedGrenadeProjectile.Of((ItemType)thrown.ItemType,
                     (ushort)thrown.Serial, player.Position, thrown.ProjectileNetId), thrown.Full));
         }));
-        events.Inventory.RadioToggled(radio => Tell(radio.NetId, player =>
-        {
-            if (ItemOf<RadioItem>(player, (int)radio.ItemType, radio.Serial) is { } item)
-                PlayerEvents.ToggledRadio.Invoke(new(player, item, radio.Enabled));
-        }));
     }
 
     private void Weapons()

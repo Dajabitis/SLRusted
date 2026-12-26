@@ -56,10 +56,6 @@ public class PlayerEffectsController : NetworkBehaviour
         OnRoleChanged(_hub, new PlayerRoleBase(oldRole), new PlayerRoleBase(newRole));
 }
 
-/// <summary>Marks a method that the server really calls, so that a patch of it does something.</summary>
-[AttributeUsage(AttributeTargets.Method)]
-internal sealed class ServerCallsAttribute : Attribute;
-
 public class Scp559Effect : StatusEffectBase { internal Scp559Effect() { } public override EffectClassification Classification => EffectClassification.Technical; }
 public class Scp956Target : StatusEffectBase { internal Scp956Target() { } public override EffectClassification Classification => EffectClassification.Technical; }
 public class Snowed : StatusEffectBase { internal Snowed() { } }

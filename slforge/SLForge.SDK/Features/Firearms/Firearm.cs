@@ -18,12 +18,17 @@ internal enum FirearmChange { StoredAmmo, Chambered, Cocked, BoltLocked, Magazin
 /// <summary>What a firearm is like with its attachments. Chambers, bolts and magazines are only told of
 /// ordinary automatic firearms.</summary>
 public readonly record struct FirearmDetails(ItemTypeId? AmmoType, int MaxAmmo, int MaxChambered, bool HasOpenBolt,
-    bool IsBoltLocked, bool HasMagazine, bool IsReloading, bool IsUnloading, bool IsFlashlightOn, float Weight, float Length)
+    bool IsBoltLocked, bool HasMagazine, bool IsReloading, bool IsUnloading, bool IsFlashlightOn, float Weight, float Length,
+    FirearmHitreg? Hitreg)
 {
     internal static FirearmDetails From(int[] raw) => new(raw[0] < 0 ? null : (ItemTypeId)raw[0], raw[1], raw[2], raw[3] != 0,
         raw[4] != 0, raw[5] != 0, raw[6] != 0, raw[7] != 0, raw[8] != 0,
-        BitConverter.Int32BitsToSingle(raw[9]), BitConverter.Int32BitsToSingle(raw[10]));
+        BitConverter.Int32BitsToSingle(raw[9]), BitConverter.Int32BitsToSingle(raw[10]),
+        raw.Length < 14 ? null : new(BitConverter.Int32BitsToSingle(raw[11]), BitConverter.Int32BitsToSingle(raw[12]), BitConverter.Int32BitsToSingle(raw[13])));
 }
+
+/// <summary>What a shot starts from, before attachments.</summary>
+public readonly record struct FirearmHitreg(float Damage, float Penetration, float Inaccuracy);
 
 /// <summary>One attachment a type of firearm can have. Its place in the list is its bit in the code.</summary>
 public readonly record struct FirearmAttachment(int Name, int Slot, bool IsBlacklisted);
