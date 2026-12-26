@@ -109,6 +109,7 @@ fn synced_position(hazard: Hazard, position: Vec3) -> Vec3 {
 
 impl Session {
     /// `SerializableMirrorPrefab` and `SerializableGamePrefab.SpawnOrUpdateObject`.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::session) fn spawn_map_prefab(
         &mut self,
         kind: i32,
