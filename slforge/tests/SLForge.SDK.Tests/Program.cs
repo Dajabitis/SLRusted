@@ -169,6 +169,10 @@ internal static unsafe partial class Program
             Check(sizeof(PlayerInfoNative) == 16, "player info ABI size");
             Check(sizeof(GameApiNative) == 7 * IntPtr.Size, "ABI 2 game table size");
             Check(!default(EntityHandle).IsAssigned, "default handle");
+            int beforeUnconfiguredCurrent = nativeCalls;
+            Check(!default(SLForge.SDK.Features.Items.Inventory).TryGetCurrentItem(out _) &&
+                default(Player).CurrentItem is null && nativeCalls == beforeUnconfiguredCurrent,
+                "unassigned current item needs no configured host");
             ExpectReason(GameApiUnavailableReason.HostNotConfigured, () => Players.TryGetByConnectionId(0, out _));
             Expect<ArgumentException>(() => SlForgeGame.SetApi(default));
             SlForgeGame.SetApi(CreateTable());
@@ -906,6 +910,12 @@ internal static unsafe partial class Program
             "generated ABI fingerprint and manifest");
         Check(sizeof(InventoryEntry) == 16 && sizeof(AmmoEntry) == 8, "entry layout");
         Check(!SlForgeGame.HasPlayerApiV1, "old host has no extension");
+        int beforeUnassignedCurrent = nativeCalls;
+        var unassignedInventory = default(SLForge.SDK.Features.Items.Inventory);
+        Check(!unassignedInventory.TryGetCurrentItem(out var noCurrent) && noCurrent == default &&
+            unassignedInventory.CurrentItem is null && default(Player).CurrentItem is null &&
+            nativeCalls == beforeUnassignedCurrent, "unassigned current item needs no player capability or host call");
+        Expect<NotSupportedException>(() => _ = Player.GetByConnectionId(ConnectionId).CurrentItem);
         Expect<NotSupportedException>(() => _ = Players.List);
         Expect<ArgumentException>(() => SlForgeGame.SetPlayerApi(default));
         SlForgeGame.SetPlayerApi(PlayerTable());
@@ -977,6 +987,10 @@ internal static unsafe partial class Program
         contextReady = false;
         ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = Players.List);
         ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = player.Role.Type);
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => player.Inventory.TryGetCurrentItem(out _));
+        int beforeUnassignedRejectedContext = nativeCalls;
+        Check(!unassignedInventory.TryGetCurrentItem(out _) && nativeCalls == beforeUnassignedRejectedContext,
+            "unassigned current item does not probe a rejected context");
         contextReady = true;
         int before = nativeCalls;
         Exception? workerError = null;
@@ -995,6 +1009,8 @@ internal static unsafe partial class Program
         invalidListCount = false;
         playerGeneration += 2;
         Expect<GameEntityUnavailableException>(() => _ = player.Role.Type);
+        Check(!player.Inventory.TryGetCurrentItem(out var staleCurrent) && staleCurrent == default &&
+            player.Inventory.CurrentItem is null, "stale assigned inventory has no current item");
         Check(!player.TryGetNickname(out _) && !player.Movement.TryTeleport(default), "stale extension handle");
         Expect<GameEntityUnavailableException>(() => player.SetMaxHealth(1));
         Check(Player.GetByConnectionId(ConnectionId).MaxHealth == 40, "stale setter cannot change new player");

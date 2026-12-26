@@ -71,8 +71,11 @@ public readonly partial struct Inventory : IEquatable<Inventory>
         }
     }
 
+    /// <summary>False when nothing is held or this view is unassigned or stale; context/thread errors still throw for assigned views.</summary>
     public bool TryGetCurrentItem(out Item item)
     {
+        item = default;
+        if (!Handle.IsAssigned) return false;
         ushort? serial;
         try { serial = CurrentSerial; }
         catch (GameEntityUnavailableException) { item = default; return false; }
