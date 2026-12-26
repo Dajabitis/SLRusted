@@ -1,5 +1,9 @@
 # Changelog
 
+## Less CPU for doors · unpublished, 2026-12-26
+
+- The server uses about a third of the CPU it did: 7 % of a core instead of 23 % when empty, 9 % instead of 23 % in a round with one bot, at 60 TPS. Each tick compared every door with every other one and searched for the rooms of all doors again, for SCP-079, even without one.
+
 ## Reports of players · unpublished, 2026-12-26
 
 - Reporting a player works: staff read it in the admin chat, the console logs it, and a Discord webhook gets it when `report_send_using_discord_webhook` and `report_discord_webhook_url` are set. Reports of cheaters go to Northwood, but only from a verified server.

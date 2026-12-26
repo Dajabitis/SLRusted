@@ -813,6 +813,8 @@ pub struct Session {
     pub(crate) scp079_hid_damage_cooldown: f64,
     /// The door states SCP-079's commands and update read (refreshed each frame from Doors).
     pub(crate) scp079_door_snapshot: HashMap<u32, crate::scp079::DoorViewRooms>,
+    /// The room at each point that a door looks for its rooms at.
+    pub(crate) scp079_door_rooms: std::cell::RefCell<HashMap<[u32; 3], Option<usize>>>,
     pub(crate) scp079_door_info: HashMap<u32, (u16, f32)>,
     pub(crate) scp079_door_forward: HashMap<u32, [f32; 3]>,
     /// Doors whose class accepts `ServerInteract` (BasicDoor subclasses).
@@ -1126,6 +1128,7 @@ impl Session {
             scp079_hid_available: false,
             scp079_hid_damage_cooldown: f64::NEG_INFINITY,
             scp079_door_snapshot: HashMap::new(),
+            scp079_door_rooms: Default::default(),
             scp079_door_info: HashMap::new(),
             scp079_door_forward: HashMap::new(),
             scp079_door_interactable: Default::default(),
@@ -1579,6 +1582,7 @@ impl Session {
             })
             .collect();
         self.physics = Some(physics);
+        self.scp079_door_rooms.get_mut().clear();
         self.pit_contacts.clear();
         self.pose_chambers();
         self.sync_chopper_physics(0.0);

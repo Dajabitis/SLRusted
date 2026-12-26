@@ -380,6 +380,14 @@ Open: global bans, global mutes and global badges with a real affected account, 
 several players, and the public listing. Vectors prove the encodings and checks, not acceptance by
 the real service.
 
+## CPU of an empty server · 26 December 2026
+
+Measured offline over 10 seconds with the old and new release server side by side on the owner's PC, at
+60 TPS: 23 % to 7 % of a core when empty, 23 % to 9 % in a round with one bot. The door, elevator and SCP-079
+tests of `sl-game` give the same results as before the change. Three of them failed before it too:
+`door_panels_register_once_and_never_duplicate_as_static`, `a_map_tesla_gate_triggers_at_its_range_and_place`
+and `a_map_generator_is_operated_moved_and_counted`. Not measured with many players.
+
 ## Reports of players, server address and `!` commands · 26 December 2026
 
 No request to the official Central Server was made. Checked offline with two bots, a local webhook and a
