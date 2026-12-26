@@ -128,25 +128,48 @@ impl AdminPlayer {
     }
 }
 
-/// `PlayerAuthenticationManager.RemoteAdminGlobalAccess` via the validated badge.
-/// A temporary command mask can delegate permissions but does not delegate the signed identity.
-pub(crate) fn may_globally_moderate(ctx: &Ctx, sender: &Sender) -> bool {
+/// The player whose signed token and badge speak for the sender. A temporary command mask can
+/// delegate permissions but does not delegate the signed identity.
+fn own_account(ctx: &Ctx, sender: &Sender) -> Option<ConnectionId> {
     if ctx.roles.query_delegation().is_some() {
-        return false;
+        return None;
     }
-    let Some(conn) = sender.conn() else {
+    sender.conn().filter(|&conn| {
+        let player = ctx.roles.get(conn);
+        player.is_some_and(|player| player.permission_mask.is_none())
+    })
+}
+
+/// `PlayerAuthenticationManager.BypassBansFlagSet` of the sender.
+pub(crate) fn sender_bypasses_bans(ctx: &Ctx, sender: &Sender) -> bool {
+    own_account(ctx, sender).is_some_and(|conn| ctx.auth.bypasses_bans(conn))
+}
+
+/// `PlayerAuthenticationManager.NorthwoodStaff` of the sender.
+pub(crate) fn sender_is_staff(ctx: &Ctx, sender: &Sender) -> bool {
+    own_account(ctx, sender).is_some_and(|conn| is_staff(ctx, conn))
+}
+
+/// `PlayerAuthenticationManager.NorthwoodStaff`.
+pub(crate) fn is_staff(ctx: &Ctx, conn: ConnectionId) -> bool {
+    ctx.auth.badge(conn).is_some_and(|badge| badge.claims.staff)
+}
+
+/// `PlayerAuthenticationManager.RemoteAdminGlobalAccess`.
+pub(crate) fn has_global_access(ctx: &Ctx, conn: ConnectionId) -> bool {
+    ctx.auth
+        .badge(conn)
+        .is_some_and(|badge| badge.claims.management || badge.claims.global_banning)
+}
+
+/// Whether the sender has `RemoteAdminGlobalAccess`.
+pub(crate) fn may_globally_moderate(ctx: &Ctx, sender: &Sender) -> bool {
+    let Some(conn) = own_account(ctx, sender) else {
         return false;
     };
     ctx.auth.settings.online_mode
         && ctx.auth.has_encryption_key(conn)
-        && ctx
-            .auth
-            .badge(conn)
-            .is_some_and(|badge| badge.claims.management || badge.claims.global_banning)
-        && ctx
-            .roles
-            .get(conn)
-            .is_some_and(|player| player.permission_mask.is_none())
+        && has_global_access(ctx, conn)
 }
 
 /// Effective rights for a synchronous hardened Query delegation, not an identity.
@@ -755,12 +778,20 @@ pub const REAL_ID_PERMISSIONS: u64 = perm::BANNING_UP_TO_DAY
     | perm::PLAYER_SENSITIVE_DATA_ACCESS
     | perm::VIEW_HIDDEN_GLOBAL_BADGES;
 
+fn sees_real_ids(ctx: &Ctx, conn: ConnectionId) -> bool {
+    is_staff(ctx, conn)
+        || ctx.roles.get(conn).is_some_and(|p| {
+            sl_admin::PermissionsHandler::is_permitted(
+                p.effective_permissions(),
+                REAL_ID_PERMISSIONS,
+            )
+        })
+}
+
 /// `ServerRoles.SendRealIds`: an admin who may see user ids gets every player's real id
 /// (`PlayerAuthenticationManager.TargetSetRealId`); losing the permission clears them.
 fn send_real_ids(ctx: &mut Ctx, conn: ConnectionId) {
-    let allowed = ctx.roles.get(conn).is_some_and(|p| {
-        sl_admin::PermissionsHandler::is_permitted(p.effective_permissions(), REAL_ID_PERMISSIONS)
-    });
+    let allowed = sees_real_ids(ctx, conn);
     let last = ctx.roles.get(conn).is_some_and(|p| p.last_real_id_perm);
     if !allowed && !last {
         return;
@@ -796,14 +827,7 @@ pub fn refresh_real_id(ctx: &mut Ctx, conn: ConnectionId) {
         .join_order
         .iter()
         .copied()
-        .filter(|c| {
-            ctx.roles.get(*c).is_some_and(|p| {
-                sl_admin::PermissionsHandler::is_permitted(
-                    p.effective_permissions(),
-                    REAL_ID_PERMISSIONS,
-                )
-            })
-        })
+        .filter(|c| sees_real_ids(ctx, *c))
         .collect();
     for admin in admins {
         ctx.auth.target_set_real_id(
@@ -891,15 +915,48 @@ pub fn refresh_local_tag(ctx: &mut Ctx, conn: ConnectionId) {
     refresh_permissions(ctx, conn, true);
 }
 
-/// `ServerRoles.TryHideTag` (`hidetag`) for a local badge; false when there is nothing to
-/// hide.
+/// `ServerRoles.RefreshGlobalTag` (`globaltag`): the global badge instead of the local one, until
+/// the group is applied again. False without one.
+pub fn refresh_global_tag(ctx: &mut Ctx, conn: ConnectionId) -> bool {
+    if ctx.auth.badge(conn).is_none() {
+        return false;
+    }
+    set_badge(ctx, conn, None, None);
+    if let Some(p) = ctx.roles.get_mut(conn) {
+        p.hidden_badge = None;
+        p.global_hidden = false;
+        p.global_visibility = BadgeVisibility::Visible;
+        p.badge_cover = false;
+    }
+    refresh_global_badge(ctx, conn);
+    true
+}
+
+/// `ServerRoles.TryHideTag` (`hidetag`); false when there is nothing to hide.
 pub fn try_hide_tag(ctx: &mut Ctx, conn: ConnectionId) -> bool {
     let Some(p) = ctx.roles.get(conn) else {
         return false;
     };
     let Some(text) = p.text.clone().filter(|t| !t.is_empty()) else {
-        // A global badge or the bypass-bans flag would be handled here; neither is ported.
-        return false;
+        let has_global = |badge: &crate::auth::VerifiedBadge| badge.claims.has_badge();
+        if ctx.auth.badge(conn).is_some_and(has_global) {
+            if let Some(p) = ctx.roles.get_mut(conn) {
+                p.global_visibility = BadgeVisibility::Hidden;
+                p.badge_cover = false;
+            }
+            refresh_global_badge(ctx, conn);
+            return true;
+        }
+        if !ctx.auth.bypasses_bans(conn) {
+            return false;
+        }
+        if let Some(p) = ctx.roles.get_mut(conn) {
+            p.global_hidden = false;
+            p.hidden_badge = None;
+        }
+        set_badge(ctx, conn, None, None);
+        refresh_hidden_tag(ctx, conn);
+        return true;
     };
     // GlobalSet: without a global badge, a [bracketed] text counts as global.
     let global = text.starts_with('[') && text.ends_with(']');

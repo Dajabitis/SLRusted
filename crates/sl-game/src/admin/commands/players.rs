@@ -256,11 +256,14 @@ fn global_ban_kick(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 }
 
 /// `BanPlayer.BanUser` for a connected player: a kick for 0 seconds; otherwise an IP ban
-/// (`ApplyIpBan`, with `ip_banning`), a user id ban, and the disconnect. Global staff
-/// (`BypassStaff`) is not ported, so nobody is exempt.
+/// (`ApplyIpBan`, with `ip_banning`), a user id ban, and the disconnect. Accounts with the
+/// bypass-bans flag (`BypassStaff`) cannot be banned.
 fn ban_user(ctx: &mut Ctx, sender: &Sender, target: ConnectionId, reason: &str, duration: i64) {
     if duration == 0 {
         kick_user(ctx, sender, target, reason);
+        return;
+    }
+    if ctx.auth.bypasses_bans(target) {
         return;
     }
     let Some((duration, reason)) =
@@ -384,6 +387,11 @@ fn ban(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             &text,
             LogType::RemoteAdminActivityGameChanging,
         );
+        if ctx.auth.settings.verified && ctx.auth.bypasses_bans(target) {
+            kick_user(ctx, sender, target, &reason);
+            done += 1;
+            continue;
+        }
         let settings = ctx.info.bans.clone();
         if duration == 0 && settings.broadcast_kicks {
             let text = settings.broadcast_kick_text.replace("%nick%", &combined);

@@ -4,7 +4,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     net::IpAddr,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
         mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
@@ -93,6 +93,8 @@ pub struct Registration {
     last_full: Option<ListingInfo>,
     inflight: bool,
     contact_configured: bool,
+    token_path: PathBuf,
+    is_verified: bool,
 }
 
 impl Registration {
@@ -116,7 +118,10 @@ impl Registration {
             ));
         }
         let token_path = config.admin.app_folder.join("verkey.txt");
-        let passcode = read_passcode(&token_path).unwrap_or_default();
+        let saved = read_passcode(&token_path);
+        let is_verified = saved.is_some();
+        let passcode = saved.unwrap_or_default();
+        let worker_token_path = token_path.clone();
         let contact = contact_address(config).to_owned();
         let contact_configured = !contact.is_empty();
         let (request, work) = mpsc::sync_channel(1);
@@ -151,7 +156,7 @@ impl Registration {
                             !token.is_empty() && token.len() as u64 <= TOKEN_FILE_LIMIT
                         });
                     if let Some(token) = token
-                        && let Err(error) = cache_passcode(&token_path, token)
+                        && let Err(error) = cache_passcode(&worker_token_path, token)
                     {
                         super::log(format!(
                             "could not save the Central Server verification token: {error}"
@@ -191,7 +196,28 @@ impl Registration {
             last_full: None,
             inflight: false,
             contact_configured,
+            token_path,
+            is_verified,
         }))
+    }
+
+    /// `CustomNetworkManager.IsVerified`: there is a verification token. As in the game, a failed
+    /// request or a refusal does not take it back while the server runs.
+    pub fn is_verified(&self) -> bool {
+        self.is_verified
+    }
+
+    /// `ServerConsole.RefreshToken`: the token file may have been put there by hand.
+    fn refresh_token(&mut self) {
+        let Some(token) = read_passcode(&self.token_path) else {
+            return;
+        };
+        self.is_verified = true;
+        if token != self.passcode {
+            super::log("Verification token reloaded.");
+            self.passcode = token;
+            self.last_full = None;
+        }
     }
 
     /// A console command that starts with `!`, without that. The answer goes to the log.
@@ -245,6 +271,7 @@ impl Registration {
                 .as_ref()
                 .filter(|token| !token.is_empty() && token.len() as u64 <= TOKEN_FILE_LIMIT)
             {
+                self.is_verified = true;
                 self.passcode.clone_from(token);
                 self.last_full = None;
             }
@@ -274,6 +301,9 @@ impl Registration {
         };
         self.next = now + HEARTBEAT_INTERVAL;
         self.iteration = self.iteration % 15 + 1;
+        if self.iteration == 15 || self.passcode.is_empty() && matches!(self.iteration, 5 | 12) {
+            self.refresh_token();
+        }
         if self.last_full.is_some() && self.passcode.is_empty() && self.iteration != 15 {
             return;
         }
@@ -561,7 +591,7 @@ mod tests {
                 ("200 OK", r#"{"success":true,"verified":true}"#),
                 // 5. !verify static
                 ("200 OK", "OK"),
-                // 6. Failure response drops verified state
+                // 6. Failure response keeps the verified state
                 ("500 Internal Server Error", "err"),
             ];
             let mut captured = Vec::new();
@@ -635,6 +665,7 @@ mod tests {
         reg.tick(now, 20, listing_info);
         let third = poll_reply(&mut reg).unwrap();
         assert!(third.effects.verified);
+        assert!(reg.is_verified());
 
         // 4. !verify static
         reg.request_command("verify", "static").unwrap();
@@ -647,6 +678,7 @@ mod tests {
         reg.tick(now, 20, listing_info);
         let failed = poll_reply(&mut reg);
         assert!(failed.is_err());
+        assert!(reg.is_verified(), "one failed request changes nothing");
 
         drop(reg);
         let captured = mock.join().unwrap();
@@ -670,6 +702,28 @@ mod tests {
         assert!(captured[5].0.starts_with("POST /v5/authenticator.php "));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_token_verifies_the_server_before_the_first_reply() {
+        let dir = passcode_fixture_dir();
+        let config = test_config(dir.clone(), true, true);
+        let address = find_address(&config).unwrap();
+        let start = || {
+            // Nothing listens there, and nothing is sent.
+            let client = ListingClient::loopback(1);
+            Registration::start_with_client(&config, &address, client)
+                .unwrap()
+                .unwrap()
+        };
+        let mut unverified = start();
+        assert!(!unverified.is_verified());
+        fs::write(dir.join("verkey.txt"), "fixture token\n").unwrap();
+        assert!(start().is_verified());
+        unverified.refresh_token();
+        assert!(unverified.is_verified());
+        assert_eq!(unverified.passcode, "fixture token");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -235,6 +235,16 @@ impl Game {
         client_key: &SigningKey,
         client_ecdh: &EcdhKeys,
     ) -> AuthResponse {
+        self.answer_with(challenge, client_key, client_ecdh, false)
+    }
+
+    fn answer_with(
+        &self,
+        challenge: &str,
+        client_key: &SigningKey,
+        client_ecdh: &EcdhKeys,
+        bypass_bans: bool,
+    ) -> AuthResponse {
         let mut response = AuthResponse {
             signed_auth_token: None,
             signed_badge_token: None,
@@ -247,7 +257,7 @@ impl Game {
         let now = Utc::now();
         let token = serde_json::json!({
             "RequestIp": "203.0.113.5", "Asn": 64500, "GlobalBan": "NO", "VacSession": null,
-            "DoNotTrack": false, "SkipIpCheck": false, "BypassBans": false, "BypassGeoRestrictions": false,
+            "DoNotTrack": false, "SkipIpCheck": false, "BypassBans": bypass_bans, "BypassGeoRestrictions": false,
             "BypassWhitelists": false, "GlobalBadge": false, "PrivateBetaOwnership": false, "SyncHashed": false,
             "PublicKey": response.public_key_hash(), "Challenge": challenge,
             "PlayerId": self.players.get(1).unwrap().player_id, "GameVersion": "15.0.0", "UserId": USER,
@@ -321,6 +331,134 @@ fn global_ban_kick_requires_a_signed_staff_claim_and_the_separate_ip_setting() {
             assert_eq!(g.server.poll_disconnect(), None);
         }
     }
+}
+
+/// Joins player 1 with a signed badge.
+fn join(bypass_bans: bool, claims: impl FnOnce(&mut serde_json::Value)) -> Option<Game> {
+    let mut g = game()?;
+    let (challenge, _) = g.request();
+    let (key, ecdh) = (SigningKey::generate(), EcdhKeys::generate());
+    let mut response = g.answer_with(&challenge, &key, &ecdh, bypass_bans);
+    response.signed_badge_token = Some(g.badge(claims));
+    assert!(g.respond(&response).is_some());
+    Some(g)
+}
+
+#[test]
+fn accounts_that_bypass_bans_are_kicked_at_most() {
+    use sl_game::admin::{Sender, detector, process_query};
+    for (bypass, verified) in [(false, true), (true, false), (true, true)] {
+        let Some(mut g) = join(bypass, |_| {}) else {
+            return;
+        };
+        g.auth.settings.verified = verified;
+        g.with_admin(false, &Default::default(), |ctx, _| {
+            let target = ctx.player_id(1).unwrap();
+            process_query(ctx, &Sender::Console, &format!("ban {target}. 1h fixture"));
+            let banned = |ctx: &mut sl_game::admin::Ctx| {
+                let bans = &mut ctx.data.bans;
+                let (user, ip) = bans
+                    .query_ban(Some(USER), Some("203.0.113.5"), Utc::now())
+                    .unwrap();
+                (user.is_some(), ip.is_some())
+            };
+            assert_eq!(banned(ctx), (!bypass, !bypass), "{bypass} {verified}");
+
+            // The teamkill detector bans someone who already left.
+            detector::execute(
+                ctx,
+                &sl_game::friendly_fire::Trigger {
+                    conn: None,
+                    detector: "fixture",
+                    nickname: "Paw".to_owned(),
+                    role: 1,
+                    user_id: Some(USER.to_owned()),
+                    ip: Some("203.0.113.5".to_owned()),
+                    action: sl_game::friendly_fire::Action::Ban,
+                    ban_time: 60,
+                    ban_reason: "fixture".to_owned(),
+                    kill_reason: String::new(),
+                    admin_message: None,
+                    broadcast: None,
+                    webhook: false,
+                },
+            );
+            assert_eq!(banned(ctx), (!bypass, !bypass), "detector");
+        });
+        for _ in 0..150 {
+            g.fixed_update();
+        }
+        let message = match (bypass, verified) {
+            (false, _) => Some("You have been banned. Reason: fixture"),
+            (true, true) => Some("You have been kicked. Reason: fixture"),
+            (true, false) => None,
+        };
+        let expected = message.map(|text| (1, Some(kicked_payload(text))));
+        assert_eq!(g.server.poll_disconnect(), expected);
+    }
+}
+
+#[test]
+fn the_admin_panel_marks_staff_and_overwatch_leaves_them_alone() {
+    use sl_admin::permissions::perm;
+    use sl_game::admin::{Sender, process_query};
+    use sl_game::roles::role;
+    for (claim, icon, status) in [
+        ("Staff", "RA_StudioStaff", "Studio Staff</color>"),
+        ("Management", "RA_RaEverywhere", "Studio GLOBAL Staff"),
+        ("None", "RA_Admin", ""),
+    ] {
+        let Some(mut g) = join(true, |claims| {
+            claims[claim] = true.into();
+            claims["RaPermissions"] = (perm::OVERWATCH | perm::FACILITY_MANAGEMENT).into();
+        }) else {
+            return;
+        };
+        g.with_admin(true, &Default::default(), |ctx, _| {
+            let target = ctx.player_id(1).unwrap();
+            process_query(ctx, &Sender::Console, "$0 0 0 0");
+            process_query(ctx, &Sender::Console, &format!("$1 1 {target}."));
+            let said: String = ctx.requests.logs.iter().map(|(l, _)| l.as_str()).collect();
+            assert!(said.contains(icon), "{claim}: {said}");
+            assert_eq!(said.contains("Studio Status"), !status.is_empty());
+            assert!(said.contains(status), "{claim}: {said}");
+
+            process_query(ctx, &Sender::Player(1), "overwatch");
+            let is_overwatch = ctx
+                .session
+                .role(1)
+                .is_some_and(|r| r.role == role::OVERWATCH);
+            assert_eq!(is_overwatch, claim == "Staff", "{claim}");
+        });
+    }
+}
+
+#[test]
+fn tag_commands_work_on_the_global_badge() {
+    use sl_game::admin::{Sender, process_query};
+    let Some(mut g) = join(false, |_| {}) else {
+        return;
+    };
+    g.with_admin(true, &Default::default(), |ctx, templates| {
+        let shown = |ctx: &sl_game::admin::Ctx| {
+            let object = ctx.world.get(ctx.players.get(1).unwrap().net_id).unwrap();
+            let factory = &ctx.players.factory;
+            let component = usize::from(factory.component_index("ServerRoles").unwrap());
+            let behaviour = &templates.prefabs[&object.asset_id].behaviours[component];
+            let index = behaviour.sync_var_index("GlobalBadge").unwrap();
+            let vars = &object.components[component].state().sync_vars;
+            let badge = NetworkReader::new(vars.get(index)).read_string().unwrap();
+            badge.is_some_and(|text| !text.is_empty())
+        };
+        assert!(shown(ctx));
+        process_query(ctx, &Sender::Player(1), "hidetag");
+        assert!(!shown(ctx));
+        let hidden = ctx.roles.get(1).unwrap().hidden_badge.clone();
+        assert_eq!(hidden.as_deref(), Some("Local fixture"));
+        process_query(ctx, &Sender::Player(1), "globaltag");
+        assert!(shown(ctx));
+        assert_eq!(ctx.roles.get(1).unwrap().hidden_badge, None);
+    });
 }
 
 fn rpc(messages: &[Vec<u8>], signature: &str) -> Option<RemoteCall> {

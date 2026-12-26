@@ -1,5 +1,13 @@
 # Changelog
 
+## Northwood staff and the verified state like in the game · unpublished, 2026-12-26
+
+- An account that bypasses bans can no longer be banned, by a command or by the teamkill detector. A verified server kicks it instead.
+- A server with `verkey.txt` counts as verified from the start and stays so while it runs. Before, one failed request to the Central Server took that away, and with it the rights of staff.
+- Remote Admin marks Northwood staff and lets them see user IDs and IP addresses as the game does. Only staff and admins who manage permissions can put these accounts into overwatch.
+- Hidden badges in a player's details show only to admins who may see them. `hidetag` and `globaltag` work on global badges.
+- When the Central Server asks for a restart, the server restarts at once, not after the round.
+
 ## Staff lockers · unpublished, 2026-12-26
 
 - The green lockers of the staff open: the door and the drawer, by anyone, with what the game puts in them. The extractors skipped these five prefabs, so the server only showed them closed. They work in the Map Editor as well (`mp create Prefab`, `PersonnelLocker...`).

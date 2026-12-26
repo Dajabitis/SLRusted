@@ -1057,6 +1057,7 @@ fn build_info_text(data_version: Option<&str>, active_holiday: i32) -> String {
 fn contact(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     if let Sender::Player(conn) = sender
         && !ctx.roles.get(*conn).is_some_and(|p| p.remote_admin)
+        && !roles::sender_bypasses_bans(ctx, sender)
     {
         return (
             false,
@@ -1392,10 +1393,13 @@ fn srvcfg(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     let info = ctx.info;
     let extended = match sender {
         Sender::Console => true,
-        Sender::Player(_) | Sender::Query(_) => PermissionsHandler::is_permitted(
-            ctx.permissions(sender),
-            perm::SERVER_CONSOLE_COMMANDS | perm::SERVER_CONFIGS,
-        ),
+        Sender::Player(_) | Sender::Query(_) => {
+            roles::sender_bypasses_bans(ctx, sender)
+                || PermissionsHandler::is_permitted(
+                    ctx.permissions(sender),
+                    perm::SERVER_CONSOLE_COMMANDS | perm::SERVER_CONFIGS,
+                )
+        }
     };
     let password = yes_no(ctx.data.permissions.override_enabled());
     let friendly_fire = yes_no(ctx.session.config.friendly_fire);
@@ -1597,7 +1601,11 @@ fn perm_command(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 
 /// `GroupsCommand`.
 pub(super) fn groups(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
-    if let Err(_e) = ctx.check_permission(sender, perm::PERMISSIONS_MANAGEMENT) {
+    if !roles::sender_bypasses_bans(ctx, sender)
+        && ctx
+            .check_permission(sender, perm::PERMISSIONS_MANAGEMENT)
+            .is_err()
+    {
         return (
             false,
             "You don't have permissions to execute this command.".to_owned(),
@@ -1632,10 +1640,11 @@ fn hide_tag(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     let Sender::Player(conn) = *sender else {
         return (false, "You must be in-game to use this command!".to_owned());
     };
-    if ctx
-        .roles
-        .get(conn)
-        .is_some_and(|p| p.hidden_badge.as_deref().is_some_and(|b| !b.is_empty()))
+    if !ctx.auth.bypasses_bans(conn)
+        && ctx
+            .roles
+            .get(conn)
+            .is_some_and(|p| p.hidden_badge.as_deref().is_some_and(|b| !b.is_empty()))
     {
         return (false, "Your badge is already hidden.".to_owned());
     }
@@ -1654,13 +1663,15 @@ fn show_tag(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     (true, "Local tag refreshed.".to_owned())
 }
 
-/// `GlobalTagCommand`: global badges come from the Central Server badge token, which is not
-/// ported, so nobody has one.
-fn global_tag(_: &[&str], sender: &Sender, _: &mut Ctx) -> Outcome {
-    if !matches!(sender, Sender::Player(_)) {
+/// `GlobalTagCommand`.
+fn global_tag(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    let Sender::Player(conn) = *sender else {
         return (false, "You must be in-game to use this command!".to_owned());
+    };
+    if !roles::refresh_global_tag(ctx, conn) {
+        return (false, "You don't have a global tag.".to_owned());
     }
-    (false, "You don't have a global tag.".to_owned())
+    (true, "Global tag refreshed.".to_owned())
 }
 
 /// `SeedCommand`.

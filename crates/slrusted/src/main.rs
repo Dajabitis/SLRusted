@@ -3206,7 +3206,19 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             }
         }
         if let Some(listing) = listing.as_mut() {
-            if let Some(reply) = listing.poll() {
+            let reply = listing.poll();
+            if listing.is_verified() && !auth.settings.verified {
+                auth.settings.verified = true;
+                preauth.config.verified = true;
+                admin_data.permissions.set_verified(true);
+                players.override_password_enabled = admin_data.permissions.override_enabled();
+                let now = driver.now();
+                let mut ctx = admin_ctx!(now);
+                for &conn in &join_order {
+                    admin::roles::refresh_permissions(&mut ctx, conn, false);
+                }
+            }
+            if let Some(reply) = reply {
                 let effects = match reply {
                     Ok(reply) => reply.effects,
                     Err(error) => sl_auth::authenticator::ResponseEffects {
@@ -3221,17 +3233,6 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                 listing_failed = failed;
                 if let Some(challenge) = effects.verification {
                     preauth.verification = Some(challenge);
-                }
-                if auth.settings.verified != effects.verified {
-                    auth.settings.verified = effects.verified;
-                    preauth.config.verified = effects.verified;
-                    admin_data.permissions.set_verified(effects.verified);
-                    players.override_password_enabled = admin_data.permissions.override_enabled();
-                    let now = driver.now();
-                    let mut ctx = admin_ctx!(now);
-                    for &conn in &join_order {
-                        admin::roles::refresh_permissions(&mut ctx, conn, false);
-                    }
                 }
                 for message in effects.messages {
                     log_as("Central", &message);
@@ -3251,10 +3252,13 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                 for action in effects.actions {
                     match action.as_str() {
                         "Restart" => {
-                            requests.next_round = Some(NextRoundAction::Restart);
+                            log("Server restart requested by the Central Server.");
+                            requests.restart_server = true;
+                        }
+                        "RoundRestart" => {
+                            log("Round restart requested by the Central Server.");
                             requests.restart_round = true;
                         }
-                        "RoundRestart" => requests.restart_round = true,
                         "RefreshKey" => {
                             let _ = refresh_key.try_send(());
                         }
@@ -5271,10 +5275,15 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         {
             requests.shutdown |= shutdown_signal.load(std::sync::atomic::Ordering::Relaxed);
         }
-        if std::mem::take(&mut requests.shutdown) {
+        let restart_server = std::mem::take(&mut requests.restart_server);
+        if std::mem::take(&mut requests.shutdown) || restart_server {
             // ServerShutdown: players are told the server is going down (a full restart
             // without reconnecting).
-            send_code(OutputCode::ExitActionShutdown);
+            send_code(if restart_server {
+                OutputCode::ExitActionRestart
+            } else {
+                OutputCode::ExitActionShutdown
+            });
             let payload = vec![REGULAR_RESTART];
             let msg = pack(message_id(ROUND_RESTART_MESSAGE), &payload);
             let connections: Vec<_> = driver.mirror.connections().collect();
@@ -5301,7 +5310,11 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             if let Some(query) = query_server.take() {
                 query.stop();
             }
-            log("Shutting down the server...");
+            log(if restart_server {
+                "Restarting the server..."
+            } else {
+                "Shutting down the server..."
+            });
             session.note_shutdown();
             if let Some(sf) = slforge.as_mut() {
                 let now = driver.now();
@@ -5314,7 +5327,11 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     now,
                 );
             }
-            return Ok(Exit::Quit);
+            return Ok(if restart_server && !console.is_local_admin() {
+                Exit::Restart
+            } else {
+                Exit::Quit
+            });
         }
         if take_admin_round_restart_request(
             &mut requests.restart_round,

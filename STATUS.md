@@ -391,6 +391,16 @@ Open: global bans, global mutes and global badges with a real affected account, 
 several players, and the public listing. Vectors prove the encodings and checks, not acceptance by
 the real service.
 
+## Staff flags outside sign-in, compared with the 15.0 build · 26 December 2026
+
+Every use of `BypassBansFlagSet`, `NorthwoodStaff`, `RemoteAdminGlobalAccess` and `IsVerified` in
+`Northwood.SCPSL.dll` was listed and compared. Changed to match: `BanPlayer.BanUser` and `BanCommand`,
+`RaPlayer`, `RaPlayerList`, `ServerRoles.SendRealIds`, `TryHideTag` and `RefreshGlobalTag`, `OverwatchCommand`,
+`srvcfg`, `groups`, `contact`, when `IsVerified` is set, and the `Restart` action.
+
+Checked with tokens signed by a test key (`auth_flow`) and a local listing server. The restart is only
+reviewed: it shares the code of `quit` and `rnr`. Open: real staff accounts and a verified server.
+
 ## CPU of an empty server · 26 December 2026
 
 Measured offline over 10 seconds with the old and new release server side by side on the owner's PC, at

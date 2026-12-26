@@ -106,6 +106,11 @@ pub fn execute(ctx: &mut Ctx, trigger: &Trigger) {
 /// identity was not captured cannot be written to the ban files; that is logged instead of
 /// pretending the ban happened.
 fn ban(ctx: &mut Ctx, trigger: &Trigger) {
+    // `Footprint.BypassStaff`.
+    let user_id = trigger.user_id.as_deref();
+    if user_id.is_some_and(|id| ctx.auth.is_ban_exempt(id)) {
+        return;
+    }
     let settings = ctx.info.bans.clone();
     let issuer = ctx.log_name(&Sender::Console);
     let name = validate_nick(

@@ -13,7 +13,7 @@ use sl_net::ConnectionId;
 
 use super::{Entry, affected};
 use crate::admin::command::{CommandDef, Outcome, Registry};
-use crate::admin::roles::{DelegationRights, QueryDelegation};
+use crate::admin::roles::{self, DelegationRights, QueryDelegation};
 use crate::admin::text::{format_float, format_float_fixed, parse_float, parse_float_any};
 use crate::admin::{Ctx, Sender, targets};
 use crate::roles::{is_supported, role, role_display_name, role_name};
@@ -2784,8 +2784,7 @@ fn noclip(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 }
 
 /// `OverwatchCommand` (Remote Admin). Players with the bypass-bans flag are skipped unless
-/// the sender may manage permissions; that flag comes from the badge token, which is not
-/// ported.
+/// the sender is staff or may manage permissions.
 fn overwatch(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     if let Err(e) = ctx.check_permission(sender, perm::OVERWATCH) {
         return (false, e);
@@ -2798,7 +2797,11 @@ fn overwatch(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         );
     }
     let (players, rest) = self_or_targets(ctx, args, sender);
-    run_flag_command(&OVERWATCH, players, rest, sender, ctx, |_, _| false)
+    let may_move_staff = roles::sender_is_staff(ctx, sender)
+        || ctx.has_permission(sender, perm::PERMISSIONS_MANAGEMENT);
+    run_flag_command(&OVERWATCH, players, rest, sender, ctx, |ctx, target| {
+        !may_move_staff && ctx.auth.bypasses_bans(target)
+    })
 }
 
 fn dot_overwatch_subcommands() -> Registry {

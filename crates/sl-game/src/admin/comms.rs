@@ -38,6 +38,8 @@ const MUTED_BADGE: &str =
     "<link=RA_Muted><color=white>[</color>\u{1f507}<color=white>]</color></link> ";
 const ADMIN_BADGE: &str = "<link=RA_Admin><color=white>[\u{f406}]</color></link> ";
 const DUMMY_BADGE: &str = "[<color=#fcba03>\u{1f4bb}</color>] ";
+const GLOBAL_STAFF_BADGE: &str = "<link=RA_RaEverywhere><color=white>[<color=#EFC01A>\u{f3ed}</color><color=white>]</color></link> ";
+const STAFF_BADGE: &str = "<link=RA_StudioStaff><color=white>[<color=#005EBC>\u{f0ad}</color><color=white>]</color></link> ";
 const COPY_ICON: &str = "\u{f0c5}";
 
 /// `CommunicationProcessor`: a panel request by id. Unknown ids are ignored.
@@ -170,7 +172,15 @@ fn prefix(ctx: &Ctx, conn: ConnectionId, view_local: bool, view_global: bool) ->
     {
         return "";
     }
-    if p.remote_admin { ADMIN_BADGE } else { "" }
+    if super::roles::has_global_access(ctx, conn) {
+        GLOBAL_STAFF_BADGE
+    } else if super::roles::is_staff(ctx, conn) {
+        STAFF_BADGE
+    } else if p.remote_admin {
+        ADMIN_BADGE
+    } else {
+        ""
+    }
 }
 
 /// `RaPlayerList.ReceiveData`: `<silent> <sorting> <descending>`.
@@ -277,14 +287,17 @@ fn player_info(ctx: &mut Ctx, sender: &Sender, data: &str) {
         return;
     };
     let redact_ip = mode == 1;
-    let sensitive_perms = ctx.has_permission(sender, perm::PLAYER_SENSITIVE_DATA_ACCESS);
+    let sensitive_perms = ctx.has_permission(sender, perm::PLAYER_SENSITIVE_DATA_ACCESS)
+        || super::roles::sender_bypasses_bans(ctx, sender)
+        || super::roles::may_globally_moderate(ctx, sender);
     let list = targets::process(ctx, &parts[1..], 0, false).players;
     if list.is_empty() {
         ctx.reply(sender, &format!("${} ", id::PLAYER), true, true, "");
         return;
     }
     let user_id_perms =
-        sl_admin::PermissionsHandler::is_permitted(ctx.permissions(sender), REAL_ID_PERMISSIONS);
+        sl_admin::PermissionsHandler::is_permitted(ctx.permissions(sender), REAL_ID_PERMISSIONS)
+            || super::roles::sender_is_staff(ctx, sender);
     if list.len() > 1 {
         if !redact_ip && !sensitive_perms {
             return;
@@ -385,10 +398,10 @@ fn player_info(ctx: &mut Ctx, sender: &Sender, data: &str) {
     }
     out.push_str("\nServer role: ");
     out.push_str(&ctx.roles.colored_role_string(target));
-    // A player sender may always see hidden badges here (flag3/flag4 forced true).
+    // Only a sender that is not a player sees every hidden badge.
     let (view_local, view_global) = match sender {
-        Sender::Player(_) => (true, true),
-        Sender::Console | Sender::Query(_) => (
+        Sender::Console | Sender::Query(_) => (true, true),
+        Sender::Player(_) => (
             ctx.has_permission(sender, perm::VIEW_HIDDEN_BADGES),
             ctx.has_permission(sender, perm::VIEW_HIDDEN_GLOBAL_BADGES),
         ),
@@ -414,6 +427,11 @@ fn player_info(ctx: &mut Ctx, sender: &Sender, data: &str) {
                 "LOCAL"
             }
         ));
+    }
+    if can_see && super::roles::has_global_access(ctx, target) {
+        out.push_str("\nStudio Status: <color=#BCC6CC>Studio GLOBAL Staff (management or global moderation)</color>");
+    } else if can_see && super::roles::is_staff(ctx, target) {
+        out.push_str("\nStudio Status: <color=#94B9CF>Studio Staff</color>");
     }
     let mutes = ctx.session.mute_flags(target);
     if mutes != 0 {

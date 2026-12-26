@@ -53,6 +53,8 @@ pub struct Requests {
     pub logs: Vec<(String, LogColor)>,
     /// Stop the server (`quit`, `ServerShutdown`).
     pub shutdown: bool,
+    /// Restart the whole server at once (`AuthenticatorQuery.HandleAction("Restart")`).
+    pub restart_server: bool,
     /// Restart the round (`roundrestart`, `RoundRestart.InitiateRoundRestart`).
     pub restart_round: bool,
     /// What happens once the current round ends (`ServerStatic.StopNextRound`).

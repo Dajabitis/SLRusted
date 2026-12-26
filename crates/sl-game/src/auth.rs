@@ -5,7 +5,7 @@
 //! `ServerConsole.Disconnect` does: a `TargetSetDisconnectError`, then the transport disconnect
 //! 150 fixed frames later.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use mirror_proto::{NetworkReader, NetworkWriter, RemoteCall, function_hash, message_id, pack};
@@ -52,7 +52,7 @@ pub struct AuthSettings {
     pub timeout: u32,
     pub server_version: (u8, u8, u8),
     pub test_server: bool,
-    /// `CustomNetworkManager.IsVerified`: always false for this server.
+    /// `CustomNetworkManager.IsVerified`: the Central Server gave this server a token.
     pub verified: bool,
     pub use_global_bans: bool,
     pub global_mutes_voicechat: bool,
@@ -161,11 +161,23 @@ pub struct Authentication {
     /// Decrypted Remote Admin and admin chat messages waiting for their handlers.
     inbox: Vec<(ConnectionId, Channel, String)>,
     pub report_to_central: bool,
+    /// User ids whose last token had `BypassBans`. Kept after they leave, as a `Footprint` does.
+    ban_exempt: HashSet<String>,
 }
 
 impl Authentication {
     pub(crate) fn badge(&self, conn: ConnectionId) -> Option<&VerifiedBadge> {
         self.players.get(&conn)?.badge.as_ref()
+    }
+
+    /// `BypassBansFlagSet` of whoever has, or had, this user id.
+    pub fn is_ban_exempt(&self, user_id: &str) -> bool {
+        self.ban_exempt.contains(user_id)
+    }
+
+    /// `PlayerAuthenticationManager.BypassBansFlagSet`.
+    pub fn bypasses_bans(&self, conn: ConnectionId) -> bool {
+        self.user_id(conn).is_some_and(|id| self.is_ban_exempt(id))
     }
 
     pub fn new(settings: AuthSettings, token_key: Option<PublicKey>) -> Self {
@@ -178,6 +190,7 @@ impl Authentication {
             encrypted_id: message_id(ENCRYPTED_MESSAGE),
             inbox: Vec::new(),
             report_to_central: false,
+            ban_exempt: HashSet::new(),
         }
     }
 
@@ -640,6 +653,11 @@ impl Authentication {
         }
         if let Some(m) = &self.metrics {
             m.auth_ok.inc();
+        }
+        if auth.token.bypass_bans {
+            self.ban_exempt.insert(auth.user_id.clone());
+        } else {
+            self.ban_exempt.remove(&auth.user_id);
         }
         if self.report_to_central
             && let Some(p) = self.players.get_mut(&conn)
