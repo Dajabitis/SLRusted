@@ -214,7 +214,8 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
         fs::remove_dir_all(&stage)?;
     }
     let extract = stage.join("extract");
-    fs::create_dir_all(&extract)?;
+    // Stays between packages, so it is only as new as its last change.
+    let extractor = root.join("target/schema-extract");
     let host = "slforge/greenfield/SLForge.Host.Game";
     let bridge = "slforge/labapi/SLForge.LabApi";
 
@@ -223,13 +224,14 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
     cargo.args(["zigbuild", "--release", "--target"]);
     cargo.arg(format!("{PACKAGE_TARGET}.{PACKAGE_GLIBC}"));
     std::thread::scope(|scope| {
-        let managed = scope.spawn(|| build_managed(root, &[host, bridge], &extract));
+        let managed = scope.spawn(|| build_managed(root, &[host, bridge], &extractor));
         compile_with(root, cargo, jobs).context("This needs zig and cargo-zigbuild")?;
         managed.join().expect("the .NET build does not panic")
     })?;
     done("Plugin host and LabAPI bridge built");
 
     step("Package");
+    copy_files(&extractor, &extract, |_| true)?;
     copy_files(&root.join("tools/asset-extract"), &extract, |name| {
         name.ends_with(".py") && !name.starts_with("test_")
     })?;
@@ -250,7 +252,7 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
     copy_files(&root.join(host).join(output), &runtime, needed)?;
     let host_pack = dotnet_pack("microsoft.netcore.app.host.linux-x64")?;
     let nethost = host_pack.join("runtimes/linux-x64/native/libnethost.so");
-    fs::copy(&nethost, runtime.join("libnethost.so"))?;
+    copy_file(&nethost, &runtime.join("libnethost.so"))?;
     stage_dotnet(&parts.join("dotnet"))?;
     let labapi = parts.join("LabApi");
     copy_files(&root.join(bridge).join(output), &labapi, |name| {
@@ -258,15 +260,14 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
     })?;
 
     let archive = dist.join("slrusted.zip");
-    if archive.exists() {
-        fs::remove_file(&archive)?;
-    }
     let status = Command::new("zip")
         .current_dir(&stage)
-        .args(["-qr6", "../slrusted.zip", "."])
+        // What has not changed is taken over from the last package.
+        .args(["-qr6", "-FS", "../slrusted.zip", "."])
         .status()
         .context("Failed to run zip")?;
-    if !status.success() {
+    // 12: nothing has changed at all.
+    if !status.success() && status.code() != Some(12) {
         bail!("zip failed");
     }
     fs::remove_dir_all(&stage)?;
@@ -323,6 +324,17 @@ fn dotnet(root: &Path, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Keeps the time of the file: zip knows by it what has changed.
+fn copy_file(from: &Path, to: &Path) -> Result<()> {
+    fs::copy(from, to)?;
+    let changed = fs::metadata(from)?.modified()?;
+    fs::File::options()
+        .append(true)
+        .open(to)?
+        .set_modified(changed)?;
+    Ok(())
+}
+
 /// The files of one folder, without those below it.
 fn copy_files(from: &Path, to: &Path, wanted: impl Fn(&str) -> bool) -> Result<()> {
     fs::create_dir_all(to)?;
@@ -330,7 +342,7 @@ fn copy_files(from: &Path, to: &Path, wanted: impl Fn(&str) -> bool) -> Result<(
     for entry in fs::read_dir(from).with_context(|| format!("Missing {}", from.display()))? {
         let entry = entry?;
         if entry.file_type()?.is_file() && wanted(&entry.file_name().to_string_lossy()) {
-            fs::copy(entry.path(), to.join(entry.file_name()))?;
+            copy_file(&entry.path(), &to.join(entry.file_name()))?;
             copied += 1;
         }
     }
