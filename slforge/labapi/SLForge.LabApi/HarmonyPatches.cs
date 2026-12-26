@@ -98,6 +98,7 @@ internal static class HarmonyPatches
                 Logger.Write("LabAPI", "WARN", $"{patches[0].From.GetName().Name} patches {method.DeclaringType?.Name}.{method.Name}, "
                     + "which the server itself never calls. The patch only sees calls from plugins");
         }
+        PatchedMethods.Refresh();
     }
 
     /// <summary>Takes back what the plugins of a load context have patched and left behind, and the bridge's own.</summary>
@@ -113,5 +114,6 @@ internal static class HarmonyPatches
         foreach (string owner in owners)
             Harmony.GetMethod("UnpatchAll", [typeof(string)])!.Invoke(Activator.CreateInstance(Harmony, owner), [owner]);
         _harmony = null;
+        PatchedMethods.Refresh();
     }
 }

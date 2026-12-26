@@ -32,6 +32,16 @@ internal static class ServerCall
         (_expected, _ran) = (null, true);
         return true;
     }
+
+    /// <summary>Such a method must stay a call, or a patch of it would come too late.</summary>
+    public const MethodImplOptions Kept = MethodImplOptions.NoInlining;
+
+    /// <summary>The whole body of a method that only stands for something.</summary>
+    /// <param name="instead">What a plugin can use to do it.</param>
+    public static bool Is(string? instead = null, [CallerMemberName] string name = "") => IsIt(name) ? true
+        : throw new NotSupportedException(instead is null ? $"Plugins cannot call {name} yet" : $"Use {instead} instead of {name}");
+
+    public static void Here(string? instead = null, [CallerMemberName] string name = "") => Is(instead, name);
 }
 
 public static class BanPlayer
@@ -61,6 +71,10 @@ namespace PlayerStatsSystem
         [ServerCalls]
         public bool DealDamage(DamageHandlerBase handler) =>
             ServerCall.IsIt() ? true : throw new NotSupportedException("Use Player.Damage of LabAPI to hurt somebody");
+
+        /// <summary>For a player who has no health left.</summary>
+        [ServerCalls, MethodImpl(ServerCall.Kept)]
+        public bool KillPlayer(DamageHandlerBase handler) => ServerCall.Is("Player.Kill of LabAPI");
     }
 }
 

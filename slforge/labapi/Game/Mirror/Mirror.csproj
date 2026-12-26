@@ -2,6 +2,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Northwood.SCPSL" />
     <InternalsVisibleTo Include="LabApi" />
+    <InternalsVisibleTo Include="SLForge.LabApi" />
     <ProjectReference Include="../UnityEngine.CoreModule/UnityEngine.CoreModule.csproj" />
   </ItemGroup>
 </Project>

@@ -18,6 +18,7 @@ using PlayerStatsSystem;
 using sdk::SLForge.SDK.World;
 using Door = LabApi.Features.Wrappers.Door;
 using Generator = LabApi.Features.Wrappers.Generator;
+using Locker = LabApi.Features.Wrappers.Locker;
 using LockerChamber = LabApi.Features.Wrappers.LockerChamber;
 using Room = LabApi.Features.Wrappers.Room;
 using Round = LabApi.Features.Wrappers.Round;
@@ -75,9 +76,10 @@ internal sealed class PlayerActions
         Add(PlayerEvents.SearchedPickup.IsUsed, DecisionKinds.PickUp);
         Add(Scp096Events.AddedTarget.IsUsed, DecisionKinds.Scp096Target);
         Add(HarmonyPatches.IsPatched("PlayerStats.DealDamage"), DecisionKinds.Hurting);
+        Add(HarmonyPatches.IsPatched("PlayerStats.KillPlayer"), DecisionKinds.Dying);
         Add(HarmonyPatches.IsPatched("PlayerRoleManager.ServerSetRole"), DecisionKinds.ChangeRole);
         Add(HarmonyPatches.IsPatched("DoorVariant.ServerInteract"), DecisionKinds.Door);
-        return wanted;
+        return wanted | PatchedMethods.Wanted;
     }
 
     public void Update()
@@ -180,13 +182,17 @@ internal sealed class PlayerActions
             ? (!HarmonyPatches.IsPatched("PlayerStats.DealDamage")
                 || ServerCall.Runs("DealDamage", () => player.ReferenceHub.playerStats.DealDamage(handler)))
                 && Raise(PlayerEvents.Hurting, new PlayerHurtingEventArgs(attacker, player, handler)).IsAllowed
-            : Raise(PlayerEvents.Dying, new PlayerDyingEventArgs(attacker, player, handler)).IsAllowed);
+            : (!HarmonyPatches.IsPatched("PlayerStats.KillPlayer")
+                || ServerCall.Runs("KillPlayer", () => player.ReferenceHub.playerStats.KillPlayer(handler)))
+                && Raise(PlayerEvents.Dying, new PlayerDyingEventArgs(attacker, player, handler)).IsAllowed);
         question.Damage = handler.Damage;
     }
 
     /// <summary>What the server does, or a player who may be gone.</summary>
     private static bool JudgeServer(Question question)
     {
+        if (!PatchedMethods.Allow(question, Player.Find(question.PlayerNetId)))
+            return false;
         QuestionSubject subject = question.Subject;
         Player? player = Player.Find(question.PlayerNetId);
         switch (question.Kind)
@@ -226,6 +232,8 @@ internal sealed class PlayerActions
 
     private static bool Judge(Question question, Player player)
     {
+        if (!PatchedMethods.Allow(question, player))
+            return false;
         QuestionSubject subject = question.Subject;
         switch (question.Kind)
         {
@@ -328,6 +336,11 @@ internal sealed class PlayerActions
     {
         if (Player.Find(pending.PlayerNetId) is not { } player)
             return;
+        if (!PatchedMethods.Allow(pending, player))
+        {
+            Decisions.TryAnswer(pending.Id, false);
+            return;
+        }
         if (pending.Kind == DecisionKinds.Escape)
         {
             DecideEscape(pending, player);

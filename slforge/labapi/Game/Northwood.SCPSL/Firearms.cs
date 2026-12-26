@@ -60,12 +60,21 @@ namespace InventorySystem.Items.Firearms
     }
 }
 
+namespace InventorySystem.Items.Firearms
+{
+    public abstract class FirearmSubcomponentBase : UnityEngine.MonoBehaviour
+    {
+        private protected FirearmSubcomponentBase(Firearm firearm) => Firearm = firearm;
+        public Firearm Firearm { get; }
+    }
+}
+
 namespace InventorySystem.Items.Firearms.Modules
 {
-    public abstract class ModuleBase : UnityEngine.MonoBehaviour
+    public abstract class ModuleBase : FirearmSubcomponentBase
     {
-        internal ModuleBase(Firearm firearm) => Firearm = firearm;
-        public Firearm Firearm { get; }
+        internal ModuleBase(Firearm firearm) : base(firearm) { }
+        public virtual void ServerProcessCmd(Mirror.NetworkReader reader) { }
     }
 
     public class MagazineModule : ModuleBase

@@ -9,6 +9,13 @@ public class NetworkBehaviour : MonoBehaviour
 
 public interface NetworkMessage;
 
+/// <summary>The server has read the message already, so there is nothing left in it.</summary>
+public class NetworkReader
+{
+    internal NetworkReader() { }
+    public int Remaining => 0;
+}
+
 /// <summary>Plugins only write; the server makes its own messages.</summary>
 public class NetworkWriter
 {

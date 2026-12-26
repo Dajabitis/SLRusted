@@ -10,6 +10,7 @@ using LabApi.Features.Wrappers;
 using MapGeneration.Distributors;
 using Scp914;
 using sdk::SLForge.SDK.Events;
+using Locker = LabApi.Features.Wrappers.Locker;
 using LockerChamber = LabApi.Features.Wrappers.LockerChamber;
 
 namespace SLForge.LabApi;

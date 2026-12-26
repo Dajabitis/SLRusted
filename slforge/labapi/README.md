@@ -143,6 +143,22 @@ on purpose:
 
 A prefix that returns false stops what the method stands for, except in the first and the last.
 
+The methods below only stand for what the server is about to do. A prefix can look at the arguments and at
+`Owner`, `Hub` or `Firearm`, and stop it by returning false. Nothing else can be changed that way; LabAPI's
+events can. The method is empty and called before LabAPI's event, so a postfix runs before anything has happened,
+and also when an event refuses it later. A `NetworkReader` is always empty.
+
+| What | Methods |
+|---|---|
+| Items | `Inventory.ServerSelectItem`, `ServerDropItem`; `InventoryExtensions.ServerDropAmmo`; `InventoryItemProvider.ServerGrantLoadout`; `ValidateStart` of `Pickup`, `Item`, `Ammo` and `ArmorSearchCompletor`; `Complete` of `Item`, `Ammo`, `Armor` and `Scp330SearchCompletor`; `UsableItemsController.ServerReceivedStatus`; `ThrowableItem.ServerProcessThrowConfirmation`; `TimeGrenade.ServerFuseEnd`; `ServerProcessCmd` of `Coin` and `RadioItem`; `FlashlightNetworkHandler.ServerProcessMessage` |
+| Weapons | `ServerProcessCmd` of `AutomaticActionModule`, `PumpActionModule`, `DoubleActionModule`, `DisruptorActionModule`, `AnimatorReloaderModuleBase` and `FlashlightAttachment`; `UpdateServer` of the first two; `AutomaticActionModule.ServerShoot`; `DoubleActionModule.FireLive`, `FireDry`; `DisruptorActionModule.ServerProcessStartCmd`; `AttachmentsServerHandler.ServerReceiveChangeRequest` |
+| Players | `PlayerStats.KillPlayer`, `RoleSpawnpointManager.SetPosition`, `Escape.ServerHandlePlayer`, `DisarmingHandlers.ServerProcessDisarmMessage`, `FpcNoclipToggleMessage.ProcessMessage`, `CheaterReport.UserCode_CmdReport__…` |
+| Facility | `ServerInteract` of `Locker`, `ElevatorChamber`, `Scp330Interobject`, `Scp914Controller`, `AlphaWarheadNukesitePanel` and `AlphaWarheadActivationPanel`; `AlphaWarheadActivationPanel.ServerInteractKeycard`; `AlphaWarheadController.StartDetonation`, `CancelDetonation(ReferenceHub)`; `WaveSpawner.SpawnWave` |
+| SCPs | `ServerProcessCmd` of the abilities of SCP-049, 079, 096, 106, 173, 939 and 3114; `Scp079DoorLockChanger.ServerUnlock`; `Scp096TargetsTracker.AddTarget`; `PryableDoor.TryPryGate`; `Scp106StalkAbility.ServerSetStalk`; `Scp106Attack.ServerShoot`; `Scp173TeleportAbility.TryBlink`; `Scp939ClawAbility.DamagePlayer` |
+
+The server knows no single method for these, so use the events: Tesla gates, the end of the round, mutes, the
+pocket dimension and changes of effects. `PatchedMethods` holds the table.
+
 Any other method of a stand-in can be patched too, but only calls from plugins reach the patch. The
 console names such patches. A patch of a method that the stand-ins lack fails, and its plugin with it.
 A stand-in gets such a method by calling it from the bridge and marking it `ServerCalls`.

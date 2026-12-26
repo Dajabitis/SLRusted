@@ -1,4 +1,5 @@
 extern alias sdk;
+using System.Runtime.CompilerServices;
 using Interactables.Interobjects.DoorUtils;
 using InventorySystem.Items;
 using UnityEngine;
@@ -60,6 +61,15 @@ namespace InventorySystem.Items
         public ItemCategory Category => ItemTypeId.CategoryOf();
         public ushort ItemSerial { get; internal set; }
         internal SdkPlayer Holder { get; private set; }
+        /// <summary>Null for one who has left.</summary>
+        public new ReferenceHub? Owner => ReferenceHub.Everyone().FirstOrDefault(hub => hub.netId == Holder.NetId);
+
+        /// <summary>The same item for the game's code, which knows more kinds than are of use to plugins.</summary>
+        internal T As<T>(T item) where T : ItemBase
+        {
+            (item.Holder, item.ItemTypeId, item.ItemSerial) = (Holder, ItemTypeId, ItemSerial);
+            return item;
+        }
 
         internal static ItemBase Of(SdkPlayer holder, ItemType type, ushort serial)
         {
@@ -115,6 +125,7 @@ namespace InventorySystem.Items.Radio
     public static class RadioMessages
     {
         public enum RadioRangeLevel : sbyte { RadioDisabled = -1, Short, Long }
+        public enum RadioCommand : byte { Enable, Disable, ChangeRange }
     }
 
     public class RadioItem : ItemBase
@@ -133,6 +144,9 @@ namespace InventorySystem.Items.Radio
             get => (byte)Math.Round(Read().Battery * 100);
             set => ServerTurn.Do(() => Holder.Inventory.TrySetEnergy(ItemSerial, value / 100f));
         }
+
+        [ServerCalls, MethodImpl(ServerCall.Kept)]
+        public void ServerProcessCmd(RadioMessages.RadioCommand command) => ServerCall.Here();
 
         private SdkRadio Read()
         {
@@ -155,7 +169,13 @@ namespace InventorySystem.Items.Pickups
 namespace InventorySystem.Items.ThrowableProjectiles
 {
     public class ThrownProjectile : Pickups.ItemPickupBase { internal ThrownProjectile() { } }
-    public class TimeGrenade : ThrownProjectile { internal TimeGrenade() { } }
+    public class TimeGrenade : ThrownProjectile
+    {
+        internal TimeGrenade() { }
+        [ServerCalls, MethodImpl(ServerCall.Kept)]
+        public virtual bool ServerFuseEnd() => ServerCall.Is();
+    }
+
     public class EffectGrenade : TimeGrenade { internal EffectGrenade() { } }
     public class ExplosionGrenade : EffectGrenade { internal ExplosionGrenade() { } }
     public class FlashbangGrenade : EffectGrenade { internal FlashbangGrenade() { } }
@@ -253,6 +273,20 @@ namespace InventorySystem
         internal static bool IsRead { get; set; }
 
         public InventoryInfo UserInventory = new();
+
+        [ServerCalls, MethodImpl(ServerCall.Kept)]
+        public void ServerSelectItem(ushort itemSerial) => ServerCall.Here("Player.CurrentItem of LabAPI");
+
+        [ServerCalls, MethodImpl(ServerCall.Kept)]
+        public void ServerDropItem(ushort itemSerial, bool isThrowing) => ServerCall.Here("Player.DropItem of LabAPI");
+
+        /// <summary>The same inventory with an item in it that may have come since the last frame.</summary>
+        internal Inventory With(ItemBase? item)
+        {
+            if (item is not null)
+                UserInventory.Items.TryAdd(item.ItemSerial, item);
+            return this;
+        }
 
         internal void Refresh(SdkPlayer player)
         {

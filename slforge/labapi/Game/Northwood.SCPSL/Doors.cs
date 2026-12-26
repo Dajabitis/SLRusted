@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Interactables.Interobjects.DoorUtils;
 using MapGeneration.Distributors;
 using Mirror;
@@ -8,11 +9,22 @@ public class AlphaWarheadActivationPanel : NetworkBehaviour, IDoorPermissionRequ
     public static AlphaWarheadActivationPanel Instance { get; } = new();
     public DoorPermissionsPolicy PermissionsPolicy => new(DoorPermissionFlags.AlphaWarhead);
     public string RequesterLogSignature => "AlphaWarheadActivationPanel";
+
+    [ServerCalls, MethodImpl(ServerCall.Kept)]
+    public void ServerInteract(ReferenceHub ply, byte colliderId) => ServerCall.Here();
+
+    /// <summary>For the cover of the button.</summary>
+    [ServerCalls, MethodImpl(ServerCall.Kept)]
+    internal void ServerInteractKeycard(ReferenceHub ply) => ServerCall.Here();
 }
 
 public static class Escape
 {
     public enum EscapeScenarioType { None, ClassD, CuffedClassD, Scientist, CuffedScientist, Custom }
+
+    /// <summary>Only for players in the escape zone.</summary>
+    [ServerCalls, MethodImpl(ServerCall.Kept)]
+    internal static void ServerHandlePlayer(ReferenceHub hub) => ServerCall.Here();
 }
 
 namespace Interactables.Interobjects.DoorUtils

@@ -262,6 +262,11 @@ Not seen: ammo, armor and candies, searching, radio and lights, attachments, dry
 elevators, noclip, the warhead lever, SCP-914, the other abilities, and patches of doors and generators.
 Two unit tests cover abilities; they compile but were not run.
 
+A plugin built against the game's own 15.0 assemblies patches 79 more methods, and all of them are found. Each of
+the 82 entries of the table was called with a made-up question, once let through and once stopped. With bots,
+dropping a coin and starting the warhead were stopped for real. Abilities of SCPs and weapons were not tried by
+players.
+
 Dummies were checked on an offline server: two spawned, one given effects, a role, a kill, the other
 removed. SLForge logs no error, and LabAPI plugins see them in `Player.List` and hear of their roles,
 hits, death and leaving. The console calls their connections -2 and lower; -1 stands for nobody.

@@ -1,5 +1,9 @@
 # Changelog
 
+## LabAPI bridge: more Harmony patches · unpublished, 2026-12-26
+
+- Harmony patches now work on about 80 more methods of the game: items, weapons, the warhead, SCP-914, lockers, elevators, waves and the abilities of SCPs. A prefix that returns false stops the action. The list is in `slforge/labapi/README.md`.
+
 ## SLForge: events before and after an action · unpublished, 2026-12-26
 
 - SLForge plugins get events for 79 actions that only LabAPI plugins could decide about: items, doors, weapons, the warhead, waves, kicks and bans, reports, SCP-914 and the abilities of SCPs. They have LabAPI's names: `DroppingItem` can refuse or change it, `DroppedItem` tells that nobody refused it.

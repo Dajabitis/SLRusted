@@ -2,6 +2,7 @@ using LabApi.Features.Wrappers;
 using MapGeneration.Distributors;
 using MapGeneration;
 using LockerChamber = LabApi.Features.Wrappers.LockerChamber;
+using Locker = LabApi.Features.Wrappers.Locker;
 
 namespace LabApi.Events.Arguments.PlayerEvents
 {

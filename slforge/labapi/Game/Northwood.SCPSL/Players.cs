@@ -27,6 +27,10 @@ public sealed class ReferenceHub : NetworkBehaviour, IEquatable<ReferenceHub>
     /// <summary>The role LabAPI knows, which also answers while the server cannot be asked.</summary>
     internal static Func<ReferenceHub, PlayerRoles.RoleTypeId> RoleOf = _ => PlayerRoles.RoleTypeId.None;
 
+    public static bool TryGetHub(NetworkConnection? connection, out ReferenceHub? hub) =>
+        (hub = connection is null ? null : Everyone().FirstOrDefault(known => known.connectionToClient.connectionId == connection.connectionId)) is not null;
+    public static bool TryGetHub(int playerId, out ReferenceHub? hub) => (hub = Everyone().FirstOrDefault(known => known.PlayerId == playerId)) is not null;
+
     public static HashSet<ReferenceHub> AllHubs => [.. Everyone()];
 
     public Inventory inventory = new();
