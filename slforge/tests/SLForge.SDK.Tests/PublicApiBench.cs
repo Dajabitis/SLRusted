@@ -157,7 +157,7 @@ internal static unsafe partial class Program
             && Player.List.Contains(player), "public numeric RA lookup");
         Check(!Player.TryGet(" ", out _) && Player.Find((string?)null) is null && Player.Find(-100) is null,
             "nullable/blank and missing players");
-        Check(Server.PlayerCount == Server.Players.Count && Server.Players.Contains(player),
+        Check(Players.Count == Server.Players.Count && Server.Players.Contains(player),
             "count-only host probe and server listing agree");
         var names = new Players.NameMatches();
         names.Add(default, "FinorA", "Finor");

@@ -89,14 +89,14 @@ impl MirrorServer {
             .is_some_and(|c| c.waiting.is_some() && !c.closing)
     }
 
+    /// Everybody who takes a slot, also while they load. The host and dummies have no connection.
+    pub fn inside(&self) -> usize {
+        self.connections().count()
+    }
+
     /// How many more fit into the game.
     pub fn free_slots(&self) -> usize {
-        let inside = self
-            .connections
-            .values()
-            .filter(|c| c.waiting.is_none())
-            .count();
-        self.config.max_connections.saturating_sub(inside)
+        self.config.max_connections.saturating_sub(self.inside())
     }
 
     /// Tells the listener of a waiting connection.
@@ -334,7 +334,7 @@ mod tests {
         }
         assert!(server.step_waiting(0.0).is_empty());
         assert_eq!(entered(&mut server), [1]);
-        assert_eq!(server.free_slots(), 0);
+        assert_eq!((server.inside(), server.free_slots()), (1, 0));
         assert_eq!(ids(&mut server, 3, 0.1), [message_id(SHOW_POPUP)]);
         assert!(server.step_waiting(0.2).is_empty());
         assert!(ids(&mut server, 3, 0.3).is_empty(), "said once");

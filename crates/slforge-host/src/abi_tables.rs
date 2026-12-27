@@ -152,6 +152,7 @@ game_tables! {
         pub newcomer_popup: unsafe extern "C" fn(*mut (), i32, *const u8, i32) -> i32,
         pub connection_state: unsafe extern "C" fn(*mut (), i32, *mut i32) -> i32,
         pub server_slots: unsafe extern "C" fn(*mut (), *mut i32) -> i32,
+        pub server_players: unsafe extern "C" fn(*mut (), *mut i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

@@ -235,7 +235,7 @@ changes only what the others see, and `player.TrySetGhost(true)` hides the playe
 (no body, nearby voice, damage or Tesla reaction). A fake role and a ghost end with the next
 role change. A role set by plugin code does not raise `BeforeRoleChange`. `Server.Broadcast("Round starts soon", 5)` or
 `Server.TryBroadcast` reaches everyone; `Server.Players` takes the same snapshot as
-`Player.List` and `Server.PlayerCount` is **not** the number of active players.
+`Player.List`. `Server.PlayerCount` is the number of players who take a slot, without the host and dummies.
 
 ## Examples and test fixtures
 

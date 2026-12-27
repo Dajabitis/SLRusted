@@ -106,7 +106,14 @@ public class Player
     public static IReadOnlyCollection<Player> List =>
         ServerTurn.IsOpen ? [.. SdkPlayers.List.Concat(SdkPlayers.Dummies).Select(Of)] : [.. Known.Values];
     public static IEnumerable<Player> ReadyList => List.Where(player => player.IsReady);
-    public static int Count => ReadyList.Count();
+
+    /// <summary>Who is let in already and not counted by the server yet.</summary>
+    internal static Func<int>? Entering;
+    private static int _count;
+
+    /// <summary>Who takes a slot. Unlike in LabAPI that is everybody from the moment they are let in, and no dummy.</summary>
+    public static int Count =>
+        ServerTurn.IsOpen ? _count = sdk::SLForge.SDK.World.Server.PlayerCount + (Entering?.Invoke() ?? 0) : _count;
 
     public static Player? Get(ReferenceHub? referenceHub) => referenceHub is null ? null : Find(referenceHub.netId);
     public static Player? Get(ICommandSender? sender) => sender is PlayerCommandSender player ? Get(player.ReferenceHub) : null;

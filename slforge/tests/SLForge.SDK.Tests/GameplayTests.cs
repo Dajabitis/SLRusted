@@ -31,7 +31,7 @@ internal static unsafe partial class Program
         Check(!default(Item).Exists && !default(Item).IsCurrent && !default(Item).TryDrop(), "unassigned item needs no capability");
         Check(!default(Firearm).TryRead(out _) && !default(Firearm).TrySetAttachments(1, out var absentCode)
             && absentCode == 0, "unassigned firearm needs no capability");
-        Check(sizeof(GameplayApiNative) == 139 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 140 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
@@ -104,6 +104,7 @@ internal static unsafe partial class Program
             SettingsDefine = &GSettingsDefine, SettingsSend = &GSettingsSend, SettingsUpdate = &GSettingsUpdate, SettingsNext = &GSettingsNext,
             NewcomersListen = &GNewcomersListen, NewcomerNext = &GNewcomerNext, NewcomerAnswer = &GNewcomerAnswer,
             NewcomerPopup = &GNewcomerPopup, ConnectionState = &GConnectionState, ServerSlots = &GServerSlots,
+            ServerPlayers = &GServerPlayers,
         };
 
     static void ServerSettingsTests()

@@ -2,6 +2,7 @@ extern alias sdk;
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Handlers;
 using LabApi.Features;
+using LabApi.Features.Wrappers;
 using Mirror;
 using sdk::SLForge.SDK.Events;
 using ConnectionState = sdk::SLForge.SDK.World.ConnectionState;
@@ -17,7 +18,7 @@ internal sealed class Newcomers(IPluginEvents events)
 {
     private const string Failed = "Authentication failed.";
 
-    private readonly Dictionary<int, PlayerAuthenticatingEvent> _waiting = [];
+    private readonly Dictionary<int, PlayerAuthenticatingEventArgs> _waiting = [];
     private IDisposable? _subscription;
 
     /// <summary>Once a frame. Someone who is inside for long is only looked at now and then.</summary>
@@ -41,7 +42,12 @@ internal sealed class Newcomers(IPluginEvents events)
         }
     }
 
-    public void Start() => NetworkConnection.Closing = Close;
+    public void Start()
+    {
+        NetworkConnection.Closing = Close;
+        Player.Entering = () => _waiting.Values.Count(args => args is { IsEntering: true, IsRejected: false }
+            && SdkServer.GetConnectionState(args.Connection.connectionId) == ConnectionState.Waiting);
+    }
 
     public void Stop()
     {
@@ -55,23 +61,28 @@ internal sealed class Newcomers(IPluginEvents events)
         NetworkServer.connections.Remove(newcomer.ConnectionId);
         NetworkConnectionToClient connection = NetworkServer.Of(newcomer.ConnectionId);
         connection.address = newcomer.IpAddress;
-        _waiting[newcomer.ConnectionId] = newcomer;
+        PlayerAuthenticatingEventArgs args = new(connection, newcomer);
+        _waiting[newcomer.ConnectionId] = args;
         IDisposable hold = newcomer.Hold();
-        MainThread.Start(() => _ = AskAll(new(connection, newcomer), newcomer, hold));
+        MainThread.Start(() => _ = AskAll(args, hold));
     }
 
-    private static async Task AskAll(PlayerAuthenticatingEventArgs args, PlayerAuthenticatingEvent newcomer, IDisposable hold)
+    private static async Task AskAll(PlayerAuthenticatingEventArgs args, IDisposable hold)
     {
         // Named in the console already. Nobody gets in past a plugin that could not decide.
         try { await PlayerEvents.Authenticating.InvokeAsync(args); }
-        catch (Exception) { newcomer.Reject(Failed); }
-        finally { hold.Dispose(); }
+        catch (Exception) { args.Reject(Failed); }
+        finally
+        {
+            args.IsEntering = true;
+            hold.Dispose();
+        }
     }
 
     private void Close(NetworkConnection connection)
     {
-        if (_waiting.TryGetValue(connection.connectionId, out PlayerAuthenticatingEvent? newcomer))
-            newcomer.Reject(string.Empty);
+        if (_waiting.TryGetValue(connection.connectionId, out PlayerAuthenticatingEventArgs? args))
+            args.Reject(string.Empty);
         else
             ServerTurn.Do(() => SdkServer.TryDisconnect(connection.connectionId, string.Empty));
     }

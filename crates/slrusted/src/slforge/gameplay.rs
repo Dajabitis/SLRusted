@@ -29,7 +29,7 @@ use items::{
 use map_reads::{doors, pickups, room_state, rooms};
 use newcomers::{
     connection_state, newcomer_answer, newcomer_next, newcomer_popup, newcomers_listen,
-    server_slots,
+    server_players, server_slots,
 };
 use players::{
     dummies, effect_assign, effect_end, effect_extend, player_address, player_console,
@@ -1958,6 +1958,7 @@ pub(super) fn table() -> GameplayApiV1 {
         newcomer_popup,
         connection_state,
         server_slots,
+        server_players,
     }
 }
 
@@ -1970,7 +1971,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            139 * std::mem::size_of::<usize>()
+            140 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);

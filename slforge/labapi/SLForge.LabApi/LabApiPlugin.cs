@@ -124,6 +124,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         _respawned.Clear();
         Room.ForgetAll();
         Player.RoleSet = null;
+        Player.Entering = null;
         Player.ForgetAll();
     }
 

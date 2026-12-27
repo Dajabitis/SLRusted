@@ -128,3 +128,14 @@ pub(super) unsafe extern "C" fn server_slots(ctx: *mut (), out: *mut i32) -> i32
         0
     })
 }
+
+/// Those who take a slot: neither the host, nor dummies, nor who still waits.
+pub(super) unsafe extern "C" fn server_players(ctx: *mut (), out: *mut i32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        out.write(i32::try_from((&*api.server).inside()).unwrap_or(i32::MAX));
+        0
+    })
+}

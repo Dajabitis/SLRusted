@@ -19,8 +19,9 @@ public static class Server
     /// This does not imply authentication. Each access captures a new snapshot.</summary>
     public static IReadOnlyList<Player> Players => Player.List;
 
-    /// <summary>Count-only host probe with the same inclusion rules as Players.</summary>
-    public static int PlayerCount => Features.Players.Players.Count;
+    /// <summary>How many players take a slot, also while they load. Compare it with <see cref="MaxPlayers"/>.
+    /// Unlike <see cref="Players"/> it leaves out the host, and dummies as well.</summary>
+    public static int PlayerCount => SlForgeGame.ServerPlayers();
 
     /// <summary>How many players fit in, <c>max_players</c> of the config.</summary>
     public static int MaxPlayers => SlForgeGame.ServerSlots();

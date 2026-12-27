@@ -22,17 +22,23 @@ public sealed class PlayerAuthenticatingEventArgs : EventArgs, ILabAsyncEventArg
     public string RejectionReason => _newcomer.RejectionReason ?? string.Empty;
     public bool IsPropagationStopped => IsRejected;
 
+    /// <summary>Whether the plugins let them go on: they take a slot, although the server does not count them yet.</summary>
+    internal bool IsEntering { get; set; }
+
     /// <summary>The text is on its way with the next frame.</summary>
     public Task ShowMessageAsync(string message)
     {
         if (string.IsNullOrEmpty(message))
             return ClearMessageAsync();
+        IsEntering = false;
         _newcomer.ShowMessage(message);
         return Task.CompletedTask;
     }
 
     public Task ClearMessageAsync()
     {
+        // A plugin takes its text away when the wait is over.
+        IsEntering = true;
         _newcomer.ClearMessage();
         return Task.CompletedTask;
     }

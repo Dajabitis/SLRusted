@@ -722,6 +722,14 @@ public static unsafe partial class SlForgeGame
         return (ConnectionState)state;
     }
 
+    internal static int ServerPlayers()
+    {
+        EnsureGameplayApi();
+        int players;
+        Check(gameplayApi.ServerPlayers(Api.Ctx, &players));
+        return players;
+    }
+
     internal static int ServerSlots()
     {
         EnsureGameplayApi();

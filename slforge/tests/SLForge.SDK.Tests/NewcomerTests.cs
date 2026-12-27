@@ -21,6 +21,7 @@ internal static unsafe partial class Program
         bool hasLeft = false;
 
         Check(!NewcomerHub.NeedsTurn && Server.MaxPlayers == 20, "nobody listens to newcomers");
+        Check(Server.PlayerCount == 7, "players are counted by the server, without the host");
         first.Player.Authenticating(args =>
         {
             seen.Add(args);
@@ -124,6 +125,12 @@ internal static unsafe partial class Program
     static int GConnectionState(IntPtr c, int id, int* state)
     {
         *state = Connections.GetValueOrDefault(id);
+        return 0;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GServerPlayers(IntPtr c, int* players)
+    {
+        *players = 7;
         return 0;
     }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

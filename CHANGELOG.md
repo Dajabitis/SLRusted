@@ -1,5 +1,10 @@
 # Changelog
 
+## Counting players · unpublished, 2026-12-27
+
+- `Server.PlayerCount` of SLForge no longer counts the server itself. It is the number of taken slots, so it can be compared with `Server.MaxPlayers`.
+- `Player.Count` of LabAPI plugins counts players who still load and no longer counts dummies. With ServerQueue only as many get in as there are free slots, and the others keep seeing their position.
+
 ## Plugins decide who gets in · unpublished, 2026-12-27
 
 - A plugin can keep someone who connects waiting before they get in, with a text on their screen, let them in or turn them away. In SLForge that is `Events.Player.Authenticating`, in LabAPI the async `PlayerEvents.Authenticating` of the LabAPI that ServerQueue needs.
