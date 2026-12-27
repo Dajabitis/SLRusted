@@ -325,6 +325,7 @@ impl Harness {
             objects
                 .iter()
                 .enumerate()
+                .filter(|(_, o)| o.template.net_id_waypoint)
                 .map(|(i, o)| (100 + i as u32, o.world_position))
                 .collect(),
         );
@@ -1210,4 +1211,76 @@ fn recovery_after_a_packet_gap() {
         lag < 0.5,
         "the server did not catch up after the gap: {lag:.3} m"
     );
+}
+
+/// Jumping up the stairs outside Gate A, as a player did who died in the pit below them. The
+/// slope rises faster than a jump near its top, so the capsule meets it on the way up as well.
+#[test]
+fn jumping_up_stairs_does_not_drop_the_server_copy_through_them() {
+    const JUMP_SPEED: f32 = 4.9;
+    const GRAVITY: f32 = 19.6;
+    const DT: f32 = 1.0 / 60.0;
+    let Some(data) = load() else {
+        return;
+    };
+    let mut h = Harness::new(&data, 12345);
+    let stand = h.capsule.height / 2.0 + h.capsule.skin_width;
+    let lowest = h.capsule.height / 2.0 - h.capsule.radius;
+    for lag in 0..8 {
+        for speed in [3.9, 5.4] {
+            // The highest place of a standing capsule there, from above the stairs.
+            let ground = |h: &Harness, z: f32| {
+                let from = [-46.2, 308.0, z];
+                let hit = h
+                    .physics
+                    .sphere_cast(from, h.capsule.radius, [0.0, -1.0, 0.0], 8.0, h.solid)
+                    .expect("the stairs outside Gate A");
+                from[1] - hit.distance + lowest + h.capsule.skin_width
+            };
+            let mut at = [-46.2, 0.0, 12.0];
+            at[1] = ground(&h, at[2]);
+            assert!((301.0..303.0).contains(&(at[1] - stand)), "{at:?}");
+            h.session.teleport(1, at, &mut h.server, h.now);
+            for _ in 0..40 {
+                h.send(state::WALKING, at);
+                h.tick();
+            }
+            let mut sent = VecDeque::new();
+            let mut rise = 0.0;
+            let mut airborne = false;
+            for _ in 0..150 {
+                let jumps = !airborne;
+                if jumps {
+                    rise = JUMP_SPEED;
+                }
+                rise -= GRAVITY * DT;
+                at[2] = (at[2] + speed * DT).min(18.0);
+                let floor = ground(&h, at[2]);
+                at[1] = (at[1] + rise * DT).max(floor);
+                airborne = at[1] > floor;
+                sent.push_back((at, jumps));
+                if sent.len() > lag {
+                    let (position, custom) = sent.pop_front().unwrap();
+                    let mut w = NetworkWriter::new();
+                    SyncData {
+                        movement_state: state::SPRINTING,
+                        position: Some(h.waypoints.relative(position)),
+                        rotation: None,
+                        custom,
+                    }
+                    .write(&mut w);
+                    assert!(h.session.on_fpc_from_client(1, w.as_bytes()));
+                }
+                h.tick();
+                let server = h.position();
+                let floor = ground(&h, server[2]);
+                assert!(
+                    server[1] > floor - 0.15,
+                    "lag {lag}, speed {speed}: {server:?} is in the stairs at {floor}, client {at:?}"
+                );
+            }
+            assert!(h.session.health(1).is_some());
+            assert!(horizontal(h.position(), at) < 0.5);
+        }
+    }
 }

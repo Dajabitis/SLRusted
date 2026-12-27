@@ -510,9 +510,40 @@ fn solve_motor(
         Follow::Moved(position) => position,
         Follow::Rejected => start,
     };
+    let was_grounded = vertical.grounded;
+    // A slope a grounded capsule climbs with its step. In the air `CharacterController.Move`
+    // slides up it: left inside, the capsule would fall through, for no cast from there sees it.
+    let (dx, dz) = (position[0] - start[0], position[2] - start[2]);
+    let travel = dx.hypot(dz);
+    if !was_grounded && travel > 0.0 {
+        let half = (capsule.height / 2.0 - capsule.radius).max(0.0);
+        let steepest = travel * slope_limit.to_radians().tan() + capsule.skin_width;
+        let lowest = position[1] - center - half;
+        let inside = physics
+            .sphere_cast_with_normal(
+                [position[0], lowest + steepest, position[2]],
+                capsule.radius,
+                [0.0, -1.0, 0.0],
+                steepest,
+                solid,
+                |normal| normal[1] >= walkable,
+            )
+            .map(|hit| steepest - hit.distance);
+        if let Some(depth) = inside {
+            let raise = depth + capsule.skin_width;
+            let top = [position[0], position[1] - center + half, position[2]];
+            if physics
+                .sphere_cast(top, capsule.radius, [0.0, 1.0, 0.0], raise, solid)
+                .is_none()
+            {
+                position[1] += raise;
+            } else {
+                position = start;
+            }
+        }
+    }
     let mut body = position;
     body[1] -= center;
-    let was_grounded = vertical.grounded;
     let step = vertical.step(
         body,
         &capsule,
