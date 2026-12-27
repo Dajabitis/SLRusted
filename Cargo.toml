@@ -30,6 +30,8 @@ hmac = "0.12"
 md-5 = "0.10"
 rand = "0.8"
 regex = "1"
+# Bundled: the server needs no SQLite of the system.
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 # Every test program holds most of the server, and Cargo keeps the old ones: with full debug info
 # and incremental files target/debug grew to 300 GB in two days. Backtraces still name the line.

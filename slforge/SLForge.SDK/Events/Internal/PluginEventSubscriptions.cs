@@ -4,6 +4,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
 {
     internal PluginActions Actions { get; }
     internal PluginNewcomers Newcomers { get; }
+    internal PluginPermissionNews PermissionNews { get; }
     private bool isCleared;
 
     private readonly List<IGenerationEventChannel> ownedChannels = [];
@@ -109,6 +110,8 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         Actions = new(name => new ActionChannels(this, name), defer, reportError);
         Newcomers = new(changed => CreateChannel<PlayerAuthenticatingEvent>("Authenticating", changed),
             error => reportError?.Invoke("Authenticating", error));
+        PermissionNews = new(changed => CreateChannel<PermissionsChangedEvent>("PermissionsChanged", changed),
+            error => reportError?.Invoke("PermissionsChanged", error));
         Player = new(this, defer);
         Inventory = new(this);
         Firearm = new(this);

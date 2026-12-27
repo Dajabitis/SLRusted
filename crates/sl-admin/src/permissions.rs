@@ -1,12 +1,15 @@
 //! Remote Admin groups and permissions: `PlayerPermissions`, `UserGroup` and
 //! `PermissionsHandler`, loaded from `config_remoteadmin.txt`.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::config_file::{YamlConfig, parse_comma_separated_string};
 use crate::fileio;
+use crate::perm::{Book, DEFAULT_RANK, Holder, RA_PREFIX, Rank};
 
 /// `PlayerPermissions` (flags, `ulong`), values from `schema.json` `enums`.
 pub mod perm {
@@ -225,6 +228,10 @@ pub fn permission_type_color(kind: u8) -> &'static str {
         _ => "#7FDB88",
     }
 }
+
+/// The colour of a group that shows no badge.
+const NO_BADGE: &str = "none";
+const DEFAULT_BADGE_COLOR: &str = "default";
 
 /// `UserGroup`: a Remote Admin group.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -489,6 +496,10 @@ pub struct PermissionsHandler {
     /// `CustomNetworkManager.IsVerified`.
     verified: bool,
     warnings: Vec<String>,
+    /// The ranks of `perm`, which then stand in for the groups and members of the config.
+    book: Option<Arc<Book>>,
+    /// What [`Self::user_group`] gives each member, and `default` under an empty id.
+    assigned: HashMap<String, UserGroup>,
 }
 
 /// Creates a missing groups file so loading it does not fail.
@@ -558,6 +569,8 @@ impl PermissionsHandler {
                 .map(|(v, n)| ((*n).to_owned(), *v))
                 .collect(),
             ra_permissions: 0,
+            book: None,
+            assigned: HashMap::new(),
             registered_ra: 0,
             full_perm: 0,
             last_perm: 1,
@@ -718,6 +731,10 @@ impl PermissionsHandler {
     /// `Permissions` (and `SharedPermissions`). List entries are matched to group names
     /// exactly, without trimming.
     pub fn refresh_permissions(&mut self) {
+        if self.book.is_some() {
+            self.derive_ranks();
+            return;
+        }
         for group in &mut self.groups {
             group.permissions = 0;
         }
@@ -758,6 +775,73 @@ impl PermissionsHandler {
                 }
             }
         }
+    }
+
+    /// Takes the groups and members from `perm` from now on.
+    pub fn use_ranks(&mut self, book: Arc<Book>) {
+        self.book = Some(book);
+        self.derive_ranks();
+    }
+
+    pub fn ranks(&self) -> Option<&Arc<Book>> {
+        self.book.as_ref()
+    }
+
+    fn derive_ranks(&mut self) {
+        let Some(book) = self.book.clone() else {
+            return;
+        };
+        self.warnings
+            .retain(|warning| warning.contains("enable_northwood_access"));
+        let mask = |holder: &Holder| {
+            self.permissions
+                .iter()
+                .filter(|(name, _)| holder.has(&format!("{RA_PREFIX}{}", name.to_lowercase())))
+                .fold(0, |mask, (_, value)| mask | value)
+        };
+        let group = |rank: &Rank, permissions| UserGroup {
+            name: rank.name.clone(),
+            badge_text: rank.title.clone(),
+            badge_color: if rank.title.is_empty() {
+                NO_BADGE.to_owned()
+            } else if rank.color.is_empty() {
+                DEFAULT_BADGE_COLOR.to_owned()
+            } else {
+                rank.color.clone()
+            },
+            permissions,
+            cover: true,
+            hidden_by_default: rank.hidden,
+            shared: false,
+            kick_power: rank.weight,
+            required_kick_power: rank.weight,
+        };
+        let mut ranks: Vec<&Rank> = book.ranks.values().collect();
+        ranks.sort_by_key(|rank| std::cmp::Reverse(rank.weight));
+        let groups = ranks
+            .iter()
+            .map(|rank| group(rank, mask(&book.rank_holder(&rank.name))))
+            .collect();
+        let ids = book.users.keys().map(String::as_str).chain([""]);
+        let mut assigned = HashMap::new();
+        for id in ids {
+            let permissions = mask(&book.player(id, None));
+            let Some(rank) = book.ranks_of(id).first().copied() else {
+                continue;
+            };
+            // Without a rank and without the Remote Admin there is nothing to assign.
+            if rank.name != DEFAULT_RANK || permissions != 0 {
+                assigned.insert(id.to_owned(), group(rank, permissions));
+            }
+        }
+        let members = book
+            .users
+            .iter()
+            .flat_map(|(id, user)| user.ranks.iter().map(move |r| (id.clone(), r.clone())))
+            .collect();
+        self.groups = groups;
+        self.assigned = assigned;
+        self.members = members;
     }
 
     /// Re-reads every file and rebuilds (the `reload` command and `pm reload`).
@@ -850,12 +934,26 @@ impl PermissionsHandler {
         if user_id.is_empty() {
             return None;
         }
+        if let Some(book) = &self.book {
+            let known = if book.users.contains_key(user_id) {
+                user_id
+            } else {
+                ""
+            };
+            return self.assigned.get(known);
+        }
         let (_, group) = self.members.iter().find(|(u, _)| u == user_id)?;
         self.group(group)
     }
 
     /// `PermissionsHandler.GetGroup` (the C# returns a clone; clone it if you need one).
     pub fn group(&self, name: &str) -> Option<&UserGroup> {
+        if self.book.is_some() {
+            return self
+                .groups
+                .iter()
+                .find(|g| g.name.eq_ignore_ascii_case(name));
+        }
         self.groups.iter().find(|g| g.name == name)
     }
 

@@ -1,12 +1,6 @@
-extern alias sdk;
 using CommandSystem;
 using LabApi.Features.Console;
 using LabApi.Features.Wrappers;
-using LabApi.Loader.Features.Paths;
-using LabApi.Loader.Features.Yaml;
-using YamlDotNet.Core;
-using SdkGroup = sdk::SLForge.SDK.Plugin.PermissionGroup;
-using SdkPermissions = sdk::SLForge.SDK.Plugin.PluginPermissions;
 
 namespace LabApi.Features.Permissions
 {
@@ -22,7 +16,7 @@ namespace LabApi.Features.Permissions
         void ReloadPermissions() { }
     }
 
-    /// <summary>A player has what any provider gives. The first one is SLForge's own file.</summary>
+    /// <summary>A player has what any provider gives. The first one is the server's own.</summary>
     public static class PermissionsManager
     {
         private static readonly Dictionary<Type, IPermissionsProvider> Providers = new()
@@ -78,48 +72,27 @@ namespace LabApi.Features.Permissions
 
 namespace LabApi.Features.Permissions.Providers
 {
-    /// <summary>SLForge's <c>permissions.json</c>, so that plugins of both kinds share it. LabAPI keeps a
-    /// <c>permissions.yml</c> of its own instead.</summary>
+    /// <summary>The server's <c>perm</c>, so that plugins of both kinds get the same answer. LabAPI keeps a
+    /// <c>permissions.yml</c> of its own instead. Plugins for LabAPI may only read it.</summary>
     public class DefaultPermissionsProvider : IPermissionsProvider
     {
-        private const string LabApiFile = "permissions.yml";
+        private static readonly HashSet<string> Warned = [];
 
-        /// <summary>A group as LabAPI's file has it.</summary>
-        private sealed class Group
-        {
-            public string[]? InheritedGroups { get; set; }
-            public string[]? Permissions { get; set; }
-        }
-
-        public string[] GetPermissions(Player player) => [.. SdkPermissions.Of(player.PermissionsGroupName)];
-        public bool HasPermission(Player player, string specificPermission) => SdkPermissions.Has(player.PermissionsGroupName, specificPermission);
+        public string[] GetPermissions(Player player) => [.. player.GivenPermissions];
+        public bool HasPermission(Player player, string specificPermission) => player.IsGiven(specificPermission);
         public bool HasPermissions(Player player, params string[] permissions) => permissions.All(permission => HasPermission(player, permission));
         public bool HasAnyPermission(Player player, params string[] permissions) => permissions.Any(permission => HasPermission(player, permission));
-        public void AddPermissions(Player player, params string[] permissions) => SdkPermissions.Add(player.PermissionsGroupName, permissions);
-        public void RemovePermissions(Player player, params string[] permissions) => SdkPermissions.Remove(player.PermissionsGroupName, permissions);
-        void IPermissionsProvider.ReloadPermissions() => SdkPermissions.Reload();
+        public void AddPermissions(Player player, params string[] permissions) => Refuse("AddPermissions");
+        public void RemovePermissions(Player player, params string[] permissions) => Refuse("RemovePermissions");
 
-        /// <summary>Takes over the groups of a server that has used LabAPI, as long as SLForge's file gives nobody anything.</summary>
-        internal static void TakeOver()
+        private static void Refuse(string method)
         {
-            string file = Path.Combine(PathManager.Configs.FullName, LabApiFile);
-            if (!File.Exists(file) || SdkPermissions.Groups.Values.Any(group => group.Permissions.Count + group.InheritedGroups.Count > 0))
-                return;
-            try
-            {
-                Dictionary<string, SdkGroup> groups = (YamlConfigParser.Deserializer.Deserialize<Dictionary<string, Group?>?>(File.ReadAllText(file)) ?? [])
-                    .ToDictionary(pair => pair.Key, pair => new SdkGroup
-                    {
-                        InheritedGroups = pair.Value?.InheritedGroups ?? [],
-                        Permissions = pair.Value?.Permissions ?? [],
-                    });
-                if (groups.Values.Any(group => group.Permissions.Count > 0) && SdkPermissions.SetGroups(groups))
-                    Logger.Write("LabAPI", "INFO", $"The permissions of {LabApiFile} are in SLForge's permissions.json now. Change them there, {LabApiFile} is not read any more");
-            }
-            catch (Exception e) when (e is YamlException or IOException or UnauthorizedAccessException)
-            {
-                Logger.Write("LabAPI", "ERROR", $"{file} could not be taken over: {e.Message}");
-            }
+            string plugin = new System.Diagnostics.StackTrace().GetFrames()
+                .Select(frame => frame.GetMethod()?.DeclaringType?.Assembly)
+                .FirstOrDefault(assembly => assembly is not null && assembly != typeof(Player).Assembly)?.GetName().Name ?? "A plugin";
+            lock (Warned)
+                if (!Warned.Add($"{plugin} {method}")) return;
+            Logger.Write("LabAPI", "WARN", $"{plugin} called {method}, which does nothing here: permissions are only changed with the perm command and by SLForge plugins");
         }
     }
 }

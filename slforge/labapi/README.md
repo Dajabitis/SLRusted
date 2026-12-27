@@ -18,8 +18,9 @@ its folder. LabAPI plugins then go where LabAPI keeps them:
 
 `slforge reload slforge.labapi` in the server console loads them again, new files included.
 
-Permissions of plugins are in [SLForge's `permissions.json`](../README.md#permissions), shared with SLForge plugins.
-A `permissions.yml` in `configs` is taken over at the start while that file gives nobody anything, and not read after that.
+Permissions of plugins come from the server's [`perm` command](../../docs/PERMISSIONS.md), shared with SLForge plugins.
+Plugins for LabAPI may only read them: `AddPermissions` and `RemovePermissions` do nothing, and the console names the
+plugin that calls them. A `permissions.yml` in `configs` is not read.
 
 At start the console names what a plugin uses and the bridge lacks. Such a plugin may still run until
 it reaches one of these.

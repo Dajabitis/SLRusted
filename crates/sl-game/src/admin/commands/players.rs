@@ -6,8 +6,9 @@ use std::net::IpAddr;
 
 use sl_admin::bans::{relative_time_to_seconds, required_ban_permission, validate_nick};
 use sl_admin::logs::{LogType, Module};
+use sl_admin::perm::{Actor, Change, DEFAULT_RANK};
 use sl_admin::permissions::perm;
-use sl_admin::{BanDetails, BanType, PermissionsError};
+use sl_admin::{BanDetails, BanType, PermissionsError, UserGroup};
 use sl_net::ConnectionId;
 
 use super::shared::groups;
@@ -714,6 +715,13 @@ fn set_group(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             failures += 1;
             continue;
         }
+        if let Some(store) = ctx.data.perm.clone()
+            && let Err(e) = may_set_group(ctx, sender, &store, target, group.as_ref())
+        {
+            errors.push_str(&format!("{}: {e}\n", ctx.player_nickname(target)));
+            failures += 1;
+            continue;
+        }
         let text = match group {
             None => format!(
                 "{} removed local group from player {}.",
@@ -742,6 +750,42 @@ fn set_group(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         false,
         format!("Failed to execute the command! Failures: {failures}\nError log:\n{errors}"),
     )
+}
+
+/// `setgroup` follows the rules of `perm`, or it would be a way around them.
+fn may_set_group(
+    ctx: &Ctx,
+    sender: &Sender,
+    store: &sl_admin::PermStore,
+    target: ConnectionId,
+    group: Option<&UserGroup>,
+) -> Result<(), String> {
+    let actor = super::perm::actor(ctx, sender)?;
+    let theirs = ctx.roles.get(target).map_or(0, |role| role.kick_power());
+    // The rank they have right now may not be the one that is kept.
+    if let Actor::Player { weight, .. } = actor
+        && theirs >= weight
+    {
+        return Err(format!(
+            "You cannot change them: their weight is {theirs} and yours is {weight}."
+        ));
+    }
+    let id = ctx.auth.user_id(target).unwrap_or_default().to_lowercase();
+    let rank = group.map_or(DEFAULT_RANK, |group| &group.name);
+    store
+        .may(&actor, &Change::SetParent(id, rank.to_owned()))
+        .map_err(|e| e.to_string())
+}
+
+/// Why the subcommands of `pm` that write to `config_remoteadmin.txt` do nothing any more.
+fn moved_to_perm(ctx: &Ctx) -> Result<(), Outcome> {
+    match ctx.data.permissions.ranks() {
+        None => Ok(()),
+        Some(_) => Err((
+            false,
+            "Ranks are managed with \"perm\" now. Type \"perm help\".".to_owned(),
+        )),
+    }
 }
 
 fn pm_subcommands() -> Registry {
@@ -800,6 +844,9 @@ fn pm_reload(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     if let Err(e) = ctx.data.permissions.reload() {
         return (false, e.to_string());
     }
+    if let Some(Err(e)) = ctx.data.perm.as_ref().map(|store| store.reload()) {
+        return (false, e.to_string());
+    }
     (true, "Permissions file reloaded.".to_owned())
 }
 
@@ -807,6 +854,9 @@ fn pm_reload(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 fn pm_set_group(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     if let Err(e) = ctx.check_permission(sender, perm::PERMISSIONS_MANAGEMENT) {
         return (false, e);
+    }
+    if let Err(moved) = moved_to_perm(ctx) {
+        return moved;
     }
     if args.len() < 2 {
         return not_enough(&def_of("setgroup"), 2);
@@ -839,12 +889,14 @@ fn pm_users(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         return (false, e);
     }
     let mut out = "Players with assigned groups:".to_owned();
-    for (user, group) in ctx
-        .data
-        .permissions
-        .config()
-        .get_string_dictionary("Members")
-    {
+    let permissions = &ctx.data.permissions;
+    let members = if permissions.ranks().is_some() {
+        let owned = |(user, group): (&str, &str)| (user.to_owned(), group.to_owned());
+        permissions.members().map(owned).collect()
+    } else {
+        permissions.config().get_string_dictionary("Members")
+    };
+    for (user, group) in members {
         out.push_str(&format!("\n{user} - {group}"));
     }
     (true, out)
@@ -905,6 +957,9 @@ fn group_command<'a>(
 ) -> Result<&'a str, Outcome> {
     ctx.check_permission(sender, perm::PERMISSIONS_MANAGEMENT)
         .map_err(|e| (false, e))?;
+    if name != "info" {
+        moved_to_perm(ctx)?;
+    }
     if args.len() < count {
         return Err(not_enough(&def_of(name), count));
     }

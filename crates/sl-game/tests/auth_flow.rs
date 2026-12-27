@@ -808,3 +808,228 @@ fn three_wrong_passwords_lock_the_player_out() {
         Some(PasswordOutcome::Accepted)
     );
 }
+
+const OTHER: &str = "76561198000000009@steam";
+
+/// Runs with an authenticated player and an empty `perm` database.
+fn with_ranks(name: &str, run: impl FnOnce(&mut sl_game::admin::Ctx)) {
+    let Some(mut g) = game() else { return };
+    let (challenge, _) = g.request();
+    let (client_key, client_ecdh) = (SigningKey::generate(), EcdhKeys::generate());
+    g.respond(&g.answer(&challenge, &client_key, &client_ecdh))
+        .expect("authenticated");
+    let folder = std::env::temp_dir().join(format!("sl-perm-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    g.with_admin(false, &Default::default(), |ctx, _| {
+        let store = sl_admin::PermStore::open(&folder.join("permissions.db")).unwrap();
+        ctx.data.use_perm(Some(store));
+        sl_game::admin::roles::sync_ranks(ctx);
+        run(ctx);
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A command from the Remote Admin, and what the server does after it.
+#[track_caller]
+fn perm(ctx: &mut sl_game::admin::Ctx, sender: &sl_game::admin::Sender, line: &str, part: &str) {
+    let reply = sl_game::admin::execute_command(ctx, sender, line).unwrap_or_default();
+    assert!(reply.contains(part), "{line}: {reply}");
+    sl_game::admin::roles::sync_ranks(ctx);
+}
+
+#[test]
+fn ranks_of_perm_reach_a_player_on_the_server_at_once() {
+    use sl_admin::permissions::perm as ra;
+    use sl_game::admin::Sender;
+    with_ranks("live", |ctx| {
+        let (console, player) = (Sender::Console, Sender::Player(1));
+        assert_eq!(ctx.permissions(&player), 0);
+        assert!(
+            ctx.data.permissions.group("admin").is_none(),
+            "old groups do not count"
+        );
+        perm(ctx, &player, "perm user 1 info", "don't have permissions");
+        perm(
+            ctx,
+            &console,
+            "perm creategroup admin",
+            "created rank admin",
+        );
+        perm(ctx, &console, "perm group admin setweight 50", "Done");
+        perm(
+            ctx,
+            &console,
+            "perm group admin setname Big Admin",
+            "\"Big Admin\"",
+        );
+        perm(
+            ctx,
+            &console,
+            "perm group admin permission set ra.Noclip true",
+            "Done",
+        );
+        perm(
+            ctx,
+            &console,
+            "perm group admin permission set ra.Nothing true",
+            "ra.Noclip",
+        );
+        perm(
+            ctx,
+            &console,
+            "perm group admin permission set shop.buy yes",
+            "true or false",
+        );
+        perm(
+            ctx,
+            &console,
+            "perm user Nick parent set admin",
+            "not a user ID",
+        );
+        let number = ctx.player_id(1).unwrap();
+        perm(
+            ctx,
+            &console,
+            &format!("perm user {number} parent set admin"),
+            USER,
+        );
+        assert_eq!(ctx.permissions(&player), ra::NOCLIP);
+        assert_eq!(ctx.kick_power(&player), 50);
+        assert_eq!(ctx.roles.get(1).unwrap().text.as_deref(), Some("Big Admin"));
+
+        // Without the right to manage them they may still see what they have.
+        perm(ctx, &player, "perm", "Noclip (2097152): YES");
+        perm(ctx, &player, "perm listgroups", "don't have permissions");
+        perm(
+            ctx,
+            &console,
+            "perm user 76561198000000000@steam permission set ra.* true",
+            "Done",
+        );
+        assert_eq!(ctx.permissions(&player), ctx.data.permissions.full_perm());
+        perm(ctx, &console, "perm search ra.noclip", "rank admin");
+        perm(ctx, &console, "perm deletegroup admin", "1 player(s)");
+        perm(ctx, &console, "perm deletegroup admin confirm", "Done");
+        assert_eq!(ctx.kick_power(&player), 0);
+        assert_eq!(ctx.roles.get(1).unwrap().text, None, "the badge is gone");
+        perm(ctx, &console, &format!("perm user {USER} clear"), "Done");
+        assert_eq!(ctx.permissions(&player), 0);
+        assert!(!ctx.roles.get(1).unwrap().remote_admin);
+    });
+}
+
+#[test]
+fn a_player_cannot_reach_up_with_perm_or_setgroup() {
+    use sl_admin::permissions::perm as ra;
+    use sl_game::admin::Sender;
+    with_ranks("limits", |ctx| {
+        let (console, player) = (Sender::Console, Sender::Player(1));
+        for line in [
+            "perm creategroup owner",
+            "perm group owner setweight 100",
+            "perm group owner permission set ra.* true",
+            "perm creategroup admin",
+            "perm group admin setweight 50",
+            "perm group admin permission set ra.PermissionsManagement true",
+            "perm group admin permission set ra.SetGroup true",
+            "perm creategroup vip",
+            "perm group vip setweight 5",
+        ] {
+            perm(ctx, &console, line, "Done");
+        }
+        perm(
+            ctx,
+            &console,
+            &format!("perm user {USER} parent set admin"),
+            "Done",
+        );
+        let mine = ra::PERMISSIONS_MANAGEMENT | ra::SET_GROUP;
+        assert_eq!(ctx.permissions(&player), mine);
+        let number = ctx.player_id(1).unwrap();
+        for (line, reply) in [
+            (
+                format!("perm user {USER} parent set owner"),
+                "cannot change yourself",
+            ),
+            (
+                format!("perm user {OTHER} parent set owner"),
+                "its weight is 100",
+            ),
+            (
+                format!("perm user {OTHER} permission set ra.Noclip true"),
+                "do not have all",
+            ),
+            (
+                "perm group vip permission set .* true".into(),
+                "do not have all",
+            ),
+            ("perm group vip setweight 50".into(), "yours is 50"),
+            ("perm group owner clear".into(), "its weight is 100"),
+            ("perm import x confirm".into(), "Only the server console"),
+            (format!("setgroup {number} owner"), "cannot change them"),
+            (format!("pm setgroup {USER} owner"), "\"perm\""),
+            ("pm group grant vip Noclip".into(), "\"perm\""),
+        ] {
+            perm(ctx, &player, &line, reply);
+        }
+        assert_eq!(ctx.permissions(&player), mine);
+        perm(
+            ctx,
+            &player,
+            &format!("perm user {OTHER} parent add vip"),
+            "Done",
+        );
+        perm(ctx, &console, "perm log", "REFUSED");
+        perm(
+            ctx,
+            &console,
+            &format!("perm log user {OTHER}"),
+            "gave rank vip",
+        );
+    });
+}
+
+#[test]
+fn a_rank_set_until_the_player_leaves_counts_instead_of_their_own() {
+    use sl_game::admin::Sender;
+    with_ranks("temporary", |ctx| {
+        let console = Sender::Console;
+        for line in [
+            "perm creategroup owner",
+            "perm group owner setweight 100",
+            "perm creategroup vip",
+            "perm group vip setweight 5",
+        ] {
+            perm(ctx, &console, line, "Done");
+        }
+        perm(
+            ctx,
+            &console,
+            &format!("perm user {USER} parent set owner"),
+            "Done",
+        );
+        let number = ctx.player_id(1).unwrap();
+        let instead =
+            |ctx: &sl_game::admin::Ctx| ctx.roles.get(1).unwrap().instead().map(str::to_owned);
+        assert_eq!(instead(ctx), None);
+        perm(
+            ctx,
+            &console,
+            &format!("setgroup {number} vip"),
+            "affected 1 player",
+        );
+        assert_eq!(instead(ctx).as_deref(), Some("vip"));
+        // A change of that rank reaches them, one of their own does not.
+        perm(ctx, &console, "perm group vip setweight 7", "Done");
+        perm(ctx, &console, "perm group owner setweight 90", "Done");
+        assert_eq!(ctx.kick_power(&Sender::Player(1)), 7);
+        perm(
+            ctx,
+            &console,
+            &format!("setgroup {number} -1"),
+            "affected 1 player",
+        );
+        assert_eq!(instead(ctx).as_deref(), Some("default"));
+        assert_eq!(ctx.kick_power(&Sender::Player(1)), 0);
+    });
+}

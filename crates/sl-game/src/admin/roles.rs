@@ -114,6 +114,8 @@ pub struct AdminPlayer {
     commands_synced: bool,
     /// `ServerRoles._lastRealIdPerm`.
     last_real_id_perm: bool,
+    /// The group was set until the player leaves, by `setgroup` or the password.
+    temporary: bool,
     rate_limit: RateLimit,
 }
 
@@ -125,6 +127,14 @@ impl AdminPlayer {
     /// `ServerRoles.KickPower`: the group's.
     pub fn kick_power(&self) -> u8 {
         self.group.as_ref().map_or(0, |g| g.kick_power)
+    }
+
+    /// The rank of `perm` that counts in place of the player's own until they leave.
+    pub fn instead(&self) -> Option<&str> {
+        self.temporary.then(|| {
+            let group = self.group.as_ref();
+            group.map_or(sl_admin::perm::DEFAULT_RANK, |group| &group.name)
+        })
     }
 }
 
@@ -240,6 +250,10 @@ pub struct ServerRoles {
     pub rate_limit_kick: bool,
     /// Optional metric registry (counts dropped commands only).
     pub metrics: Option<std::sync::Arc<sl_metrics::Metrics>>,
+    /// Who turned `perm verbose` on.
+    pub(super) verbose_to: Option<Sender>,
+    /// The state of `perm` the players' groups were taken from.
+    ranks_revision: u64,
 }
 
 impl ServerRoles {
@@ -251,6 +265,8 @@ impl ServerRoles {
             rate_limit: COMMANDS_RATE_LIMIT,
             rate_limit_kick: true,
             metrics: None,
+            verbose_to: None,
+            ranks_revision: 0,
         }
     }
 
@@ -440,11 +456,81 @@ pub fn refresh_permissions(ctx: &mut Ctx, conn: ConnectionId, disp: bool) {
     let Some(user_id) = ctx.auth.user_id(conn).map(str::to_owned) else {
         return;
     };
-    if let Some(group) = ctx.data.permissions.user_group(&user_id).cloned() {
+    let role = ctx.roles.get(conn);
+    if ctx.data.permissions.ranks().is_some()
+        && let Some(role) = role.filter(|role| role.temporary)
+    {
+        // The rank may have changed; one that is gone gives nothing more.
+        if let Some(name) = role.group.as_ref().map(|group| group.name.clone()) {
+            let group = ctx.data.permissions.group(&name).cloned();
+            set_group(ctx, conn, group, true, disp);
+        }
+    } else if let Some(group) = ctx.data.permissions.user_group(&user_id).cloned() {
         set_group(ctx, conn, Some(group), false, disp);
     } else if ctx.auth.badge(conn).is_some() {
         finalize_set_group(ctx, conn);
     }
+}
+
+/// Gives players on the server what changed in `perm`, here or on the server of another port, and
+/// shows what plugins asked.
+pub fn sync_ranks(ctx: &mut Ctx) {
+    let Some(store) = ctx.data.perm.clone() else {
+        return;
+    };
+    if let Err(e) = store.poll() {
+        ctx.log_color(format!("[Permissions] {e}"), super::LogColor::Red);
+    }
+    if let Some(sender) = ctx.roles.verbose_to.clone() {
+        if sender
+            .conn()
+            .is_some_and(|conn| ctx.roles.get(conn).is_none())
+        {
+            store.set_verbose(false);
+            ctx.roles.verbose_to = None;
+        }
+        for question in store.take_questions() {
+            let line = format!("[Permissions] {question}");
+            match sender.conn() {
+                Some(conn) => ctx.game_console(conn, &line, "gray"),
+                None => ctx.print(&sender, &line),
+            }
+        }
+    }
+    let revision = store.revision();
+    if std::mem::replace(&mut ctx.roles.ranks_revision, revision) == revision {
+        return;
+    }
+    ctx.data.permissions.use_ranks(store.book());
+    let order = ctx.join_order;
+    for &conn in order {
+        refresh_rank(ctx, conn);
+    }
+}
+
+fn refresh_rank(ctx: &mut Ctx, conn: ConnectionId) {
+    let Some(role) = ctx.roles.get(conn) else {
+        return;
+    };
+    let ranks = &ctx.data.permissions;
+    let next = if role.temporary {
+        let name = role.group.as_ref().map(|group| group.name.clone());
+        name.and_then(|name| ranks.group(&name))
+    } else {
+        ctx.auth.user_id(conn).and_then(|id| ranks.user_group(id))
+    };
+    if role.group.as_ref() == next {
+        return;
+    }
+    let (next, temporary) = (next.cloned(), role.temporary);
+    // A rank without a badge leaves the old one, as `SetGroup` does.
+    if next
+        .as_ref()
+        .is_some_and(|group| group.badge_color == NO_BADGE_COLOR)
+    {
+        set_badge(ctx, conn, None, None);
+    }
+    set_group(ctx, conn, next, temporary, false);
 }
 
 /// `ServerRoles.SetGroup`.
@@ -455,9 +541,10 @@ pub fn set_group(
     by_admin: bool,
     disp: bool,
 ) {
-    if ctx.roles.get(conn).is_none() {
+    let Some(role) = ctx.roles.get_mut(conn) else {
         return;
-    }
+    };
+    role.temporary = by_admin;
     let Some(group) = group else {
         if let Some(p) = ctx.roles.get_mut(conn) {
             p.remote_admin = false;

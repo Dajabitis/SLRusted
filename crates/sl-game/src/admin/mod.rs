@@ -100,6 +100,14 @@ pub enum HandlerKind {
     Client,
 }
 
+/// A permission a plugin told about.
+#[derive(Clone, Debug)]
+pub struct DeclaredPermission {
+    pub name: String,
+    pub plugin: String,
+    pub about: String,
+}
+
 /// What commands report about the server process.
 #[derive(Clone, Debug)]
 pub struct ServerInfo {
@@ -154,6 +162,8 @@ pub struct ServerInfo {
     /// `EncryptedChannelManager.CryptographyDebug` (`enable_crypto_debug`): the `enkey`
     /// command is disabled unless this is set.
     pub crypto_debug: bool,
+    /// The permissions plugins told about, for `perm permissions`.
+    pub declared_permissions: Option<fn() -> Vec<DeclaredPermission>>,
 }
 
 /// The gameplay config keys `BanCommand` and `BanPlayer` read.
@@ -225,6 +235,7 @@ impl Default for ServerInfo {
             query_port_shift: 0,
             translations: None,
             crypto_debug: false,
+            declared_permissions: None,
         }
     }
 }

@@ -54,7 +54,7 @@ the event CSVs. They supersede any guess here about an individual event.
    only a post-event exists, do not assume a veto works.
 5. **Replace the command layer** with explicit registrations and explicit
    permissions. LabAPI's `HasPermissions("a.b")` becomes `HasPermission("a.b")` with
-   the same names, kept in [`permissions.json`](../../slforge/README.md#permissions); custom permissions are accepted only by the
+   the same names, given with the [`perm` command](../PERMISSIONS.md); custom permissions are accepted only by the
    string-permission `Register` family (not the queued family).
 6. **Replace background/coroutine work** with owner work and posted results.
    Re-resolve identity; never carry a live `Player` across threads.

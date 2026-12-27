@@ -12,7 +12,7 @@ use sl_config::{SlForgeSettings, slforge::ManagedScope};
 use sl_game::doors::Doors;
 use sl_game::players::{NO_CONNECTION, Players};
 
-mod gameplay;
+pub(crate) mod gameplay;
 #[cfg(all(
     feature = "greenfield-game-interop",
     target_arch = "x86_64",

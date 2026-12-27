@@ -1,98 +1,91 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using SLForge.SDK.Events;
 using SLForge.SDK.Features.Players;
 using SLForge.SDK.Plugin;
 
+/// <summary>What the server decides is tested in Rust; here is what plugins send and get.</summary>
 internal static unsafe partial class Program
 {
+    static readonly List<string> AskedPermissions = [];
+    static string permissionReply = "+true";
+
     static void PermissionTests()
     {
-        string directory = Directory.CreateTempSubdirectory("slforge-permissions").FullName;
-        string file = Path.Combine(directory, "configs", "permissions.json");
-        try
-        {
-            PluginPermissions.Use(file);
-            Check(File.ReadAllText(file).Contains("\"inherited_groups\": []") && !PluginPermissions.Has(null, "a.b"), "a new file gives nothing");
+        const string id = "76561198000000001@steam";
+        var player = Player.GetByConnectionId(ConnectionId);
+        Check(player.GroupName == "vip" && player.HasPermission(" fixture.Yes ") && !player.HasPermission("fixture.no"), "a player");
+        Check(AskedPermissions.SequenceEqual(["0 fixture.Yes", "0 fixture.no"]), "asked by the handle");
+        AskedPermissions.Clear();
+        Check(Permissions.User(id).Has("fixture.yes") && !Permissions.Group("vip").Has("fixture.no"), "a user and a rank");
+        Check(AskedPermissions.SequenceEqual([$"1 {id}\nfixture.yes", "2 vip\nfixture.no"]), "asked by name");
 
-            void Write(string text)
-            {
-                File.WriteAllText(file, text);
-                PluginPermissions.Reload();
-            }
-            Write("""
-                {
-                  // Comments and a last comma are fine.
-                  "default": { "permissions": ["shop.buy", null], },
-                  "vip": { "inherited_groups": ["default", "loop"], "permissions": ["queue.*"] },
-                  "loop": { "inherited_groups": ["vip"], "permissions": null },
-                  "owner": { "permissions": [".*"] },
-                  "admin": { "inherited_groups": ["limits"], "permissions": ["-admintools.rocket", ".*", "-secret.^*"] },
-                  "deep": { "permissions": ["one.*", "two.*.*", "all.^*", "-all.not.*", "-all.*"] },
-                  "root": { "permissions": [".^*"] },
-                  "exact": { "permissions": ["tools.heal", "-tools.*", "same.a", "-same.a"] },
-                  "mod": { "permissions": ["tools.*", "-tools.rocket", "-other.x"] },
-                  "head": { "inherited_groups": ["mod"], "permissions": ["tools.rocket", "-tools.kick"] },
-                  "chief": { "inherited_groups": ["head"] },
-                  "both": { "inherited_groups": ["mod", "gives"] },
-                  "gives": { "permissions": ["tools.rocket", "other.^*"] },
-                  "limits": { "permissions": ["-shop.buy"] },
-                  "empty": null,
-                }
-                """);
-            Check(PluginPermissions.Has(null, "shop.buy") && !PluginPermissions.Has(null, "shop.sell"), "players without a group");
-            Check(!PluginPermissions.Has("unknown", "shop.buy") && !PluginPermissions.Has("empty", "shop.buy"), "a group without permissions");
-            Check(PluginPermissions.Has("vip", "queue.skip") && !PluginPermissions.Has("vip", "queue.skip.all")
-                && !PluginPermissions.Has("vip", "queue") && !PluginPermissions.Has("vip", "queuer.skip"), "a star stands for one level");
-            Check(PluginPermissions.Has("deep", "two.a") && PluginPermissions.Has("deep", "two.a.b")
-                && !PluginPermissions.Has("deep", "two.a.b.c") && !PluginPermissions.Has("deep", "two"), "two stars stand for up to two levels");
-            Check(PluginPermissions.Has("deep", "all.a.b") && PluginPermissions.Has("deep", "all.a.b.c.d")
-                && !PluginPermissions.Has("deep", "all.a") && !PluginPermissions.Has("deep", "all.not.a")
-                && PluginPermissions.Has("deep", "all.not.a.b") && PluginPermissions.Has("root", "a.b.c"), "every level, less what is refused");
-            Check(PluginPermissions.Of("deep").SequenceEqual(["one.*", "two.*.*", "all.^*"]), "a smaller refusal does not hide what is given");
-            Check(PluginPermissions.Has("vip", "shop.buy") && PluginPermissions.Has("loop", "queue.skip"), "inherited, also in a circle");
-            Check(PluginPermissions.Has("owner", "admintools.rocket") && PluginPermissions.Has("owner", "word"), "everything");
-            Check(PluginPermissions.Has("admin", "admintools.heal") && !PluginPermissions.Has("admin", "admintools.rocket")
-                && !PluginPermissions.Has("admin", "secret.door") && !PluginPermissions.Has("admin", "secret.door.open")
-                && PluginPermissions.Has("admin", "shop.buy"), "a group's own entry wins over an inherited one");
-            Check(PluginPermissions.Has("exact", "tools.heal") && !PluginPermissions.Has("exact", "tools.kick")
-                && !PluginPermissions.Has("exact", "same.a"), "the more exact entry wins, and a refusal over its equal");
-            Check(!PluginPermissions.Has("mod", "tools.rocket") && PluginPermissions.Has("head", "tools.rocket")
-                && PluginPermissions.Has("mod", "tools.kick") && !PluginPermissions.Has("head", "tools.kick")
-                && PluginPermissions.Has("head", "tools.heal"), "a group changes what it inherits");
-            Check(PluginPermissions.Has("chief", "tools.rocket") && !PluginPermissions.Has("chief", "tools.kick"), "the nearer group wins");
-            Check(!PluginPermissions.Has("both", "tools.rocket") && !PluginPermissions.Has("both", "other.x")
-                && PluginPermissions.Has("both", "other.y"), "groups inherited side by side count as one");
-            Check(PluginPermissions.Of("head").SequenceEqual(["tools.rocket", "tools.*"]) && PluginPermissions.Of("exact").SequenceEqual(["tools.heal"]), "list of what counts");
-            Check(!PluginPermissions.Has("limits", "admintools.heal"), "a refusal gives nothing");
-            Check(PluginPermissions.Of("vip").SequenceEqual(["queue.*", "shop.buy"]) && PluginPermissions.Of("admin").SequenceEqual([".*"]), "list");
+        AskedPermissions.Clear();
+        string plugin = typeof(Program).Assembly.GetName().Name;
+        Check(Permissions.User(id).Set("shop.buy", true) && Permissions.Group("vip").SetWeight(9), "changed");
+        Check(AskedPermissions[0] == $"{{\"op\":\"change\",\"plugin\":\"{plugin}\",\"what\":\"set\",\"user\":\"{id}\",\"value\":\"shop.buy\",\"on\":true}}", AskedPermissions[0]);
+        Check(AskedPermissions[1].Contains("\"what\":\"weight\",\"rank\":\"vip\"") && AskedPermissions[1].Contains("\"number\":9"), AskedPermissions[1]);
+        permissionReply = "+false";
+        Check(Permissions.Group("vip").Create(), "it was like that already");
+        permissionReply = "-There is no rank vip.";
+        Check(!Permissions.Group("vip").Delete() && Permissions.User(id).Info is null && Permissions.Groups.Count == 0, "refused");
 
-            Check(PluginPermissions.Add("vip", "shop.sell", "shop.sell") && PluginPermissions.Remove("vip", "queue.*"), "changed");
-            Check(PluginPermissions.Add("admin", "admintools.rocket"), "no longer refused");
-            PluginPermissions.Reload();
-            Check(PluginPermissions.Has("vip", "shop.sell") && !PluginPermissions.Has("vip", "queue.skip")
-                && PluginPermissions.Has("admin", "admintools.rocket") && !PluginPermissions.Has("admin", "secret.door"), "changes are in the file");
+        permissionReply = """+[{"name":"vip","title":"VIP","color":"red","weight":9,"hidden":true,"inherits":["default"],"permissions":{"shop.buy":true,"shop.sell":false}}]""";
+        PermissionGroupInfo vip = Permissions.Group("VIP").Info;
+        Check(vip is { Name: "vip", Title: "VIP", Color: "red", Weight: 9, IsHidden: true } && vip.InheritedGroups.Single() == "default"
+            && vip.Permissions["shop.buy"] && !vip.Permissions["shop.sell"], "a rank");
+        permissionReply = $$$"""+{"id":"{{{id}}}","nickname":"Nick","ranks":["vip"],"permissions":{}}""";
+        Check(Permissions.User(id).Info is { Nickname: "Nick" } user && user.Groups.Single() == "vip", "a user");
+        permissionReply = "+[" + string.Join(',', Enumerable.Repeat("\"some.permission\"", 1000)) + "]";
+        Check(player.GetPermissions().Count == 1000, "a reply longer than the first buffer");
 
-            Write("{ \"vip\": ");
-            string broken = File.ReadAllText(file);
-            Check(PluginPermissions.Has("vip", "shop.sell"), "a broken file changes nothing");
-            Check(!PluginPermissions.Add("vip", "x.y") && File.ReadAllText(file) == broken, "a broken file is not written over");
-            Write("""{ "vip": { "permissions": ["fixture.CustomPermission"] } }""");
+        List<PermissionsChangedEvent> heard = [];
+        PluginEventSubscriptions events = new(action => action());
+        permissionReply = """+[{"revision":4,"user":null,"rank":"old","text":"before"}]""";
+        Check(!PermissionHub.NeedsTurn, "nobody listens");
+        IDisposable listening = events.Server.PermissionsChanged(heard.Add);
+        PermissionHub.Turn();
+        Check(heard.Count == 0, "what was before is no news");
+        AskedPermissions.Clear();
+        permissionReply = $$"""+[{"revision":5,"user":"{{id}}","rank":null,"text":"gave rank vip"},{"revision":6,"user":null,"rank":null,"text":""}]""";
+        PermissionHub.Turn();
+        Check(AskedPermissions.Single().Contains("\"after\":4") && heard.Count == 2 && heard[0].UserId == id && heard[0].Group is null
+            && heard[1].UserId is null && heard[1].Text.Length == 0, "told in order");
+        listening.Dispose();
+        Check(!PermissionHub.NeedsTurn, "no longer");
 
-            var player = Player.GetByConnectionId(ConnectionId);
-            Check(player.GroupName == "vip" && player.HasPermission("fixture.CustomPermission") && !player.HasPermission("x.y"), "a player's group");
-            var console = new PluginCommandContext("c", [], CommandSenderKind.ServerConsole, null, 0, ulong.MaxValue);
-            var query = new PluginCommandContext("c", [], CommandSenderKind.Query, null, 0, 1);
-            Check(CommandSystem.CommandExtensions.CheckPermission(console, "x.y") && !query.HasPermission("x.y"), "console and a limited query client");
-            Check(!CommandSystem.CommandExtensions.CheckPermission(query, "x.y", out string reply) && reply.Contains("x.y"), "the reply names it");
-        }
-        finally { Directory.Delete(directory, recursive: true); }
+        permissionReply = "+true";
+        var console = new PluginCommandContext("c", [], CommandSenderKind.ServerConsole, null, 0, ulong.MaxValue);
+        var query = new PluginCommandContext("c", [], CommandSenderKind.Query, null, 0, 1);
+        Check(CommandSystem.CommandExtensions.CheckPermission(console, "x.y") && !query.HasPermission("x.y"), "console and a limited query client");
+        Check(!CommandSystem.CommandExtensions.CheckPermission(query, "x.y", out string reply) && reply.Contains("x.y"), "the reply names it");
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GPlayerGroup(IntPtr c, SLForge.SDK.EntityHandle h, byte* bytes, int capacity, int* count)
     {
         *count = Encoding.UTF8.GetBytes("vip", new Span<byte>(bytes, capacity));
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GPermissionCheck(IntPtr c, int who, SLForge.SDK.EntityHandle h, byte* bytes, int length, int* given)
+    {
+        string asked = Encoding.UTF8.GetString(bytes, length);
+        AskedPermissions.Add($"{who} {asked}");
+        *given = asked.EndsWith("yes", StringComparison.OrdinalIgnoreCase) || asked == "fixture.CustomPermission" ? 1 : 0;
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GPermissionRequest(IntPtr c, SLForge.SDK.EntityHandle h, byte* bytes, int length, byte* reply, int capacity, int* count)
+    {
+        AskedPermissions.Add(Encoding.UTF8.GetString(bytes, length));
+        byte[] text = Encoding.UTF8.GetBytes(permissionReply);
+        *count = text.Length;
+        if (text.Length > capacity) return 4;
+        text.CopyTo(new Span<byte>(reply, capacity));
         return 0;
     }
 }

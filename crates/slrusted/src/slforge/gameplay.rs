@@ -15,6 +15,7 @@ mod facility;
 mod items;
 pub(super) mod map_reads;
 mod newcomers;
+pub(crate) mod permissions;
 mod players;
 mod screens;
 mod settings;
@@ -36,6 +37,7 @@ use newcomers::{
     connection_state, newcomer_answer, newcomer_next, newcomer_popup, newcomers_listen,
     server_players, server_slots,
 };
+use permissions::{permission_check, permission_request};
 use players::{
     dummies, effect_assign, effect_end, effect_extend, player_address, player_console,
     player_explode, player_facts, player_flags, player_ghost, player_group, player_kill_reason,
@@ -54,7 +56,12 @@ fn accepted(value: bool) -> i32 {
 
 /// The pointer must be a readable ABI buffer for this synchronous call.
 unsafe fn text(ptr: *const u8, len: i32) -> Option<String> {
-    if ptr.is_null() || !(1..=256).contains(&len) {
+    // SAFETY: the caller's promise is passed on.
+    unsafe { text_up_to(ptr, len, 256) }
+}
+
+unsafe fn text_up_to(ptr: *const u8, len: i32, most: i32) -> Option<String> {
+    if ptr.is_null() || !(1..=most).contains(&len) {
         return None;
     }
     let value =
@@ -1975,6 +1982,8 @@ pub(super) fn table() -> GameplayApiV1 {
         autosync_send,
         relative_position,
         player_group,
+        permission_check,
+        permission_request,
     }
 }
 
@@ -1987,7 +1996,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            151 * std::mem::size_of::<usize>()
+            153 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);

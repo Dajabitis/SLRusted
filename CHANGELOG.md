@@ -1,12 +1,15 @@
 # Changelog
 
-## One permission file for all plugins · unpublished, 2026-12-27
+## Ranks and permissions by command · unpublished, 2026-12-27
 
-- `SLForge/configs/permissions.json` gives the groups of `config_remoteadmin.txt` permissions of plugins, such as `myplugin.heal`. SLForge plugins and LabAPI plugins ask the same file. Before, a LabAPI plugin's permission was given to nobody unless another plugin did it.
-- `-` in front refuses a permission: `.*` with `-admintools.rocket` is everything but that one. The more exact entry wins, and a group's own entries win over inherited ones.
-- `myplugin.*` gives one level, as in LabAPI, `myplugin.*.*` up to two and `myplugin.^*` all of them.
-- An edited file counts within a second. LabAPI's `permissions.yml` is taken over once.
-- SLForge gets `player.HasPermission`, `player.GroupName`, `sender.CheckPermission("...")` and `PluginPermissions`. A command registered with a permission of its own can now be used by players who have it.
+- `perm` manages ranks and permissions from the server console and the Remote Admin. They are kept in `SLForge/permissions.db`, count at once and are shared by all ports. See [Permissions](docs/PERMISSIONS.md).
+- **Ranks and members in `config_remoteadmin.txt` are not used any more, and not taken over.** Until the first rank is made nobody has the Remote Admin, and the console says which commands to type. The other settings of that file stay.
+- Permissions can be given to one player, not only to a rank, and a player can have several ranks. The weight of a rank decides which one is shown and wins, and takes the place of the kick power.
+- Nobody can give a rank or change somebody of their own weight or above, nor give what they do not have. This goes for `setgroup` too. Changes and refusals are in `perm log`.
+- `myplugin.*` gives one level, `myplugin.*.*` up to two, `myplugin.^*` all of them, and `.*` everything but the Remote Admin, which is `ra.*`.
+- `perm search`, `perm verbose`, `perm export` and `perm import` find who has what, show what plugins ask, and make and load backups.
+- SLForge plugins get `player.HasPermission`, `sender.CheckPermission("...")`, `Permissions` to read and change everything, and `Events.Server.PermissionsChanged`. LabAPI plugins get the same answers and may only read.
+- A command registered with a permission of its own can be used by players who have it.
 
 ## Sinkholes and corpse cleanup for plugins · unpublished, 2026-12-27
 

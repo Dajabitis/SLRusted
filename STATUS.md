@@ -220,13 +220,15 @@ about 1 GB of memory. The `data` made from build 27538155 equals the one made by
 are packed differently, with the same pixels. The server started with the egg's command, a bot joined it
 offline, all 10 LabAPI plugins ran, and a second installation kept the changed settings and files.
 
-## Shared plugin permissions · 27 December 2026
+## Ranks and permissions by command · 27 December 2026
 
-Checked on an offline server with a protocol bot and two test plugins, one for SLForge and one for LabAPI: both see the
-same group and permissions, `-` refuses, a permission given by the LabAPI plugin counts for the SLForge one, and after
-`setgroup` to none the player has neither. The console may do everything, and `permissions.yml` was taken over. The SDK
-tests cover the rules of the file. That test run still stops later at the mapping of event numbers, and before the
-gameplay tests at the retirement count of event channels, which was left out for this run.
+Unit tests cover the rules, who may change what, the log, backups, and two servers on one database. With a player logged
+in by a token signed with a test key, a rank given, changed or deleted by `perm` reaches them at once, and neither `perm`
+nor `setgroup` gets them past their own weight. On an offline server with a protocol bot and two test plugins, one for
+SLForge and one for LabAPI, both see the same permissions, the SLForge one creates a rank and hears of every change, the
+LabAPI one cannot change anything, a backup is made and loaded, and ranks outlast a round restart. The SDK test run still
+stops after these at the mapping of event numbers, and the retirement count of event channels was left out of it. Badges,
+the Remote Admin panel and kicking by weight have not been seen in the game yet.
 
 ## Ragdolls for LabAPI plugins · 27 December 2026
 

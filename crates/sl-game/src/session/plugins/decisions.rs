@@ -112,6 +112,8 @@ pub struct PluginAccount {
     pub address: String,
     /// The key of the Remote Admin group, empty without one.
     pub group: String,
+    /// The rank of `perm` that counts in place of the player's own until they leave.
+    pub instead: Option<String>,
 }
 
 #[derive(Default)]
@@ -410,8 +412,12 @@ impl Session {
         permissions: u64,
         address: &str,
         group: &str,
+        instead: Option<&str>,
     ) {
         let known = self.plugin_decisions.accounts.entry(conn).or_default();
+        if known.instead.as_deref() != instead {
+            known.instead = instead.map(str::to_owned);
+        }
         known.permissions = permissions;
         for (known, now) in [(&mut known.address, address), (&mut known.group, group)] {
             if known != now {

@@ -10,6 +10,7 @@ pub mod dummies;
 pub mod facility;
 pub mod gameplay;
 pub mod map_editor;
+pub mod perm;
 pub mod players;
 pub mod shared;
 pub mod toys;

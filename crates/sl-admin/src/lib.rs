@@ -22,6 +22,7 @@ pub mod config_file;
 pub mod fileio;
 pub mod lists;
 pub mod logs;
+pub mod perm;
 pub mod permissions;
 pub mod time;
 
@@ -34,6 +35,7 @@ pub use bans::{BanDetails, BanHandler, BanType};
 pub use config_file::YamlConfig;
 pub use lists::{Mutes, ReservedSlots, WhiteList};
 pub use logs::{LogType, Module, ServerLogs};
+pub use perm::PermStore;
 pub use permissions::{GroupSharing, PermissionsError, PermissionsHandler, UserGroup};
 
 /// Where each file lives (see the crate docs). The optional dirs are the `ConfigSharing`
@@ -44,6 +46,8 @@ pub struct AdminPaths {
     pub config: PathBuf,
     /// `<app>/ServerLogs/<port>`.
     pub server_logs: PathBuf,
+    /// The database of `perm`, one for all ports.
+    pub permissions: PathBuf,
     /// `ConfigSharing.Paths[0]` (bans), when shared.
     pub bans_dir: Option<PathBuf>,
     /// `ConfigSharing.Paths[1]` (mutes), when shared.
@@ -60,6 +64,7 @@ impl AdminPaths {
         Self {
             config: app_folder.join("config").join(&port),
             server_logs: app_folder.join("ServerLogs").join(&port),
+            permissions: app_folder.join("SLForge/permissions.db"),
             bans_dir: None,
             mutes_dir: None,
             whitelist_dir: None,
@@ -145,6 +150,8 @@ fn io_at(path: &Path) -> impl FnOnce(io::Error) -> AdminDataError + '_ {
 #[derive(Debug, Clone)]
 pub struct AdminData {
     pub permissions: PermissionsHandler,
+    /// The database behind `perm`; `None` without one.
+    pub perm: Option<PermStore>,
     pub bans: BanHandler,
     pub whitelist: WhiteList,
     pub reserved_slots: ReservedSlots,
@@ -189,6 +196,7 @@ impl AdminData {
         let mutes = Mutes::load(&mutes_path).map_err(io_at(&mutes_path))?;
         Ok(Self {
             permissions,
+            perm: None,
             bans,
             whitelist,
             reserved_slots,
@@ -203,6 +211,7 @@ impl AdminData {
     pub fn in_memory() -> Self {
         Self {
             permissions: PermissionsHandler::from_text(permissions::DEFAULT_REMOTE_ADMIN_CONFIG),
+            perm: None,
             bans: BanHandler::in_memory(),
             whitelist: WhiteList::in_memory(false),
             reserved_slots: ReservedSlots::in_memory(),
@@ -210,6 +219,14 @@ impl AdminData {
             logs: ServerLogs::in_memory(),
             paths: None,
         }
+    }
+
+    /// Takes ranks and permissions from `perm` instead of the groups of the config. When the
+    /// database cannot be used nobody has a rank, and nothing can be changed.
+    pub fn use_perm(&mut self, store: Option<PermStore>) {
+        let book = store.as_ref().map(PermStore::book).unwrap_or_default();
+        self.permissions.use_ranks(book);
+        self.perm = store;
     }
 
     /// `ConfigFile.ReloadGameConfigs`: re-reads the groups and the lists. Returns the

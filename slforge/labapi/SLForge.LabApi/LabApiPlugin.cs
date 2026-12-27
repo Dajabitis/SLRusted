@@ -54,7 +54,6 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             throw new InvalidOperationException("Install the LabAPI bridge in SLForge/plugins/<port>, not in global");
         Server.Port = port;
         PathManager.Use(Path.Combine(root.FullName, "LabAPI"));
-        global::LabApi.Features.Permissions.Providers.DefaultPermissionsProvider.TakeOver();
 
         Player.RoleSet = OnRoleSet;
         Timing.Failed = error =>

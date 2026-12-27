@@ -267,6 +267,11 @@ public sealed partial class FacilitySubscriptions
 
 public sealed partial class ServerSubscriptions
 {
+    /// <summary>Soon after ranks or permissions were changed, by a command, a plugin or the server of another port. See
+    /// <see cref="Plugin.Permissions"/>.</summary>
+    public IDisposable PermissionsChanged(Action<PermissionsChangedEvent> handler, int priority = 0) =>
+        events.PermissionNews.Subscribe(handler, priority);
+
     /// <summary>A respawn wave.</summary>
     public IDisposable WaveRespawning(Action<WaveRespawningEvent> handler, int priority = 0) =>
         events.Actions.Of<WaveRespawningEvent>(DecisionKinds.Wave).Before(handler, priority);

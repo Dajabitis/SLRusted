@@ -259,7 +259,11 @@ pub fn commands() -> Vec<Entry> {
         ),
         Entry::new(
             "PermCommand",
-            CommandDef::new("perm", "Lists your permissions.", perm_command),
+            CommandDef::new(
+                "perm",
+                "Manages ranks and permissions. Type \"perm help\" for help.",
+                perm_command,
+            ),
         ),
         Entry::new(
             "GroupsCommand",
@@ -1568,7 +1572,15 @@ fn refresh_commands(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 }
 
 /// `PermCommand`.
-fn perm_command(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+///
+/// In SLRusted it also manages the ranks; without arguments, who may not do that sees what the
+/// game's command shows.
+fn perm_command(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Some(store) = ctx.data.perm.clone()
+        && (!args.is_empty() || ctx.has_permission(sender, perm::PERMISSIONS_MANAGEMENT))
+    {
+        return super::perm::command(args, sender, ctx, &store);
+    }
     let required = match sender {
         Sender::Player(conn) => ctx
             .roles

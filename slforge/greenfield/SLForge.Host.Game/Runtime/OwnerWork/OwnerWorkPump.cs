@@ -14,7 +14,7 @@ internal sealed class OwnerWorkPump(PluginManager<Plugin> plugins,
 
     internal bool HasPending()
     {
-        if (ActionHub.NeedsTurn || NewcomerHub.NeedsTurn) return true;
+        if (ActionHub.NeedsTurn || NewcomerHub.NeedsTurn || PermissionHub.NeedsTurn) return true;
         using var active = plugins.EnterCallbacks();
         for (int i = 0; i < active.Count; i++)
             if (active[i].Instance.OwnerWork.HasPending) return true;
@@ -35,6 +35,7 @@ internal sealed class OwnerWorkPump(PluginManager<Plugin> plugins,
     {
         if (ActionHub.NeedsTurn) AskPlugins(ActionHub.Turn);
         if (NewcomerHub.NeedsTurn) AskPlugins(NewcomerHub.Turn);
+        if (PermissionHub.NeedsTurn) AskPlugins(PermissionHub.Turn);
         using var active = plugins.EnterCallbacks();
         int count = active.Count;
         if (count == 0) return;

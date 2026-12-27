@@ -163,6 +163,9 @@ public class Player
 
     private string? _group;
 
+    internal bool IsGiven(string permission) => CanAsk && !string.IsNullOrWhiteSpace(permission) && _player.HasPermission(permission);
+    internal IReadOnlyList<string> GivenPermissions => CanAsk ? _player.GetPermissions() : [];
+
     /// <summary>Unlike in LabAPI this is the group the player is in now, also one given with <c>setgroup</c>.</summary>
     public string? PermissionsGroupName => CanAsk ? _group = _player.GroupName : _group;
 

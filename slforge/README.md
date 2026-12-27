@@ -126,31 +126,27 @@ public class HealCommand : ICommand
 
 ### Permissions
 
-Plugins make up permissions of their own, such as `myplugin.heal`. The server owner gives them to the groups of
-`config_remoteadmin.txt` in `<AppData>/SLForge/configs/permissions.json`. All ports share the file, and LabAPI plugins
-ask the same one:
-
-```json
-{
-  "default": { "inherited_groups": [], "permissions": ["shop.buy"] },
-  "admin": { "inherited_groups": ["default"], "permissions": ["myplugin.*", "swap.force"] },
-  "owner": { "inherited_groups": [], "permissions": [".*", "-admintools.rocket"] }
-}
-```
-
-- `default` is for players without a group. A group that is not in the file has nothing.
-- `myplugin.*` gives one level, such as `myplugin.heal`. `myplugin.*.*` gives up to two, so `myplugin.heal.all` too,
-  and so on. `myplugin.^*` gives all levels. `.*` alone gives everything.
-- A `-` in front refuses: `owner` has everything but `admintools.rocket`.
-- The more exact entry wins: `-admintools.*` with `admintools.heal` leaves `heal`. For the same entry with and without
-  `-`, the refusal wins.
-- A group's own entries win over inherited ones, so a group can give back what the one below refuses, and the other way
-  round. Its own `.*` gives everything, whatever the inherited groups refuse.
-- Changes count within a second. A file with a mistake is reported in the console and the old permissions stay.
-- The server console has every permission.
+Plugins make up permissions of their own, such as `myplugin.heal`. The server owner gives them to ranks and players
+with the [`perm` command](../docs/PERMISSIONS.md), which the Remote Admin uses too. LabAPI plugins get the same answers.
 
 In code: `player.HasPermission("myplugin.heal")`, `sender.CheckPermission(...)`, or the permission of
-`Commands.Register(name, handler, "myplugin.heal")`. `PluginPermissions` changes the file, `player.GroupName` is the group.
+`Commands.Register(name, handler, "myplugin.heal")`. `player.GroupName` is the player's rank. The server console has
+every permission.
+
+`Permissions` does what the command does, with the plugin's name in `perm log`:
+
+```csharp
+Permissions.Declare("myplugin.heal", "Heals other players");   // listed by "perm permissions"
+Permissions.User(player).Set("myplugin.heal", true);
+Permissions.User("76561198000000000@steam").AddGroup("vip");
+Permissions.Group("admin").Set("admintools.rocket", false);
+string? why = Permissions.Group("admin").Explain("admintools.rocket");
+
+Events.Server.PermissionsChanged(change => Log.Info($"{change.UserId ?? change.Group}: {change.Text}"));
+```
+
+A change returns false when it could not be done, and the console says why. Plugins are not limited by weight, so check
+who asks before a plugin changes something for them.
 
 HelloPlugin demonstrates the live gameplay API. Its source is an example, not
 a new installed-runtime acceptance result for a particular game build.

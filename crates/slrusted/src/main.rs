@@ -940,6 +940,7 @@ fn tell_plugins_account(
         role.map_or(0, |r| r.effective_permissions()),
         auth.address(conn).unwrap_or_default(),
         group.map_or("", |g| g.name.as_str()),
+        role.and_then(|r| r.instead()),
     );
 }
 
@@ -2818,6 +2819,24 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
     let mut driver = NetDriver::bind_game_owner(bind, server_config)?;
     #[cfg(feature = "network-thread-experiment")]
     let mut driver = NetDriver::bind(bind, litenet::Config::default(), server_config)?;
+    // Plugins ask for permissions as soon as they start.
+    let ranks = AdminPaths::new(&config.admin.app_folder, config.network.port).permissions;
+    let perm_store = match sl_admin::PermStore::open(&ranks) {
+        Ok(store) => {
+            slforge::gameplay::permissions::use_store(store.clone());
+            Some(store)
+        }
+        Err(e) => {
+            log_color(
+                format!(
+                    "[Permissions] {} cannot be used: {e}. Nobody has a rank until this is fixed.",
+                    ranks.display()
+                ),
+                ConsoleColor::Red,
+            );
+            None
+        }
+    };
     let mut slforge = match sl_config::slforge::Installation::prepare(
         &config.admin.app_folder,
         config.network.port,
@@ -3009,6 +3028,13 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         validate_configs,
         Utc::now(),
     )?;
+    let first_steps = perm_store
+        .as_ref()
+        .and_then(|store| admin::commands::perm::first_steps(&store.book()));
+    admin_data.use_perm(perm_store);
+    if let Some(steps) = first_steps {
+        log_color(steps, ConsoleColor::Yellow);
+    }
     for w in admin_data.permissions.warnings() {
         log_color(w, ConsoleColor::Yellow);
     }
@@ -3070,6 +3096,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         query_enabled: game_settings.settings.query.enabled,
         query_port_shift: game_settings.settings.query.port_shift,
         translations: load_translations(),
+        declared_permissions: Some(slforge::gameplay::permissions::declared),
         ..Default::default()
     };
     let mut requests = Requests::default();
@@ -5266,6 +5293,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                 ConsoleColor::Yellow,
             );
         }
+        admin::roles::sync_ranks(&mut admin_ctx!(now));
         for (admin, text) in session.take_admin_toy_console(&players, now) {
             auth.console(&mut driver.mirror, admin, &text, "green", now);
         }

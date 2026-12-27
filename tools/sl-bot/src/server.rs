@@ -97,6 +97,7 @@ impl TestServer {
             );
             std::fs::write(config_dir.join("config_remoteadmin.txt"), text)
                 .map_err(|e| e.to_string())?;
+            add_owner(&dir.join("app/SLForge/permissions.db"))?;
         }
         let child = command
             .arg("--config")
@@ -229,6 +230,23 @@ impl Drop for TestServer {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
+}
+
+/// The rank `override_password_role` names, with the whole Remote Admin.
+fn add_owner(database: &Path) -> Result<(), String> {
+    use sl_admin::perm::{Actor, Change, RA_ALL, Target};
+    let store = sl_admin::PermStore::open(database).map_err(|e| e.to_string())?;
+    let owner = || "owner".to_owned();
+    for change in [
+        Change::Create(owner()),
+        Change::Weight(owner(), u8::MAX),
+        Change::Set(Target::Rank(owner()), RA_ALL.to_owned(), true),
+    ] {
+        store
+            .change(&Actor::Console, &change, None)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

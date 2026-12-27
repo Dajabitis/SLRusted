@@ -47,8 +47,8 @@ public sealed class PluginCommandContext : CommandSystem.ICommandSender
     public ulong Permissions { get; }
 
     /// <summary>True when the sender has a plugin's permission, such as "myplugin.heal". The server console has all of
-    /// them, and so has a query client with every Remote Admin permission. A player has those of their group in
-    /// <see cref="PluginPermissions"/>; one who has left has none.</summary>
+    /// them, and so has a query client with every Remote Admin permission. A player has those of the
+    /// server's <c>perm</c> command; one who has left has none.</summary>
     public bool HasPermission(string permission) => ConnectionId is null
         ? Permissions == ulong.MaxValue
         : TryGetPlayer(out var player) && player.HasPermission(permission);

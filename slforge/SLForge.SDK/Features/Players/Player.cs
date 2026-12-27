@@ -220,11 +220,16 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     }
     /// <summary>The address the player has connected from. Personal data: keep it out of logs.</summary>
     public bool TryGetAddress(out string address) => SlForgeGame.TryPlayerAddress(Handle, out address);
-    /// <summary>The key of the player's group in <c>config_remoteadmin.txt</c>, null without one.</summary>
+    /// <summary>The player's rank with the most weight, null when it gives neither a badge nor the Remote Admin.</summary>
     public string? GroupName => SlForgeGame.TryPlayerGroup(Handle, out var group) && group.Length > 0 ? group : null;
-    /// <summary>True when <c>permissions.json</c> gives the player's group this permission, such as "myplugin.heal".
-    /// See <see cref="SLForge.SDK.Plugin.PluginPermissions"/>.</summary>
-    public bool HasPermission(string permission) => SLForge.SDK.Plugin.PluginPermissions.Has(GroupName, permission);
+    /// <summary>True when the player has a permission such as "myplugin.heal", of their own or by a rank. To change it
+    /// see <see cref="SLForge.SDK.Plugin.Permissions"/>.</summary>
+    public bool HasPermission(string permission) =>
+        SlForgeGame.PermissionCheck(SLForge.SDK.Plugin.PermissionRequest.OfPlayer, Handle, permission);
+    /// <summary>Everything the player is given. One like "myplugin.*" is told as written, even when something below it
+    /// is refused, so ask <see cref="HasPermission"/> about a single permission.</summary>
+    public IReadOnlyList<string> GetPermissions() =>
+        SLForge.SDK.Plugin.PermissionRequest.Ask<string[]>(new { op = "given" }, Handle) ?? [];
     /// <summary>The player this one watches as a spectator.</summary>
     public bool TryGetSpectated(out Player target)
     {
