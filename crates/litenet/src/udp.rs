@@ -51,6 +51,7 @@ pub struct ReceivePollStats {
     updates: u64,
     flushes: u64,
     sent: u64,
+    send_errors: u64,
     receive_ns_total: u128,
     receive_ns_last: u128,
 }
@@ -95,6 +96,10 @@ impl ReceivePollStats {
     /// Datagrams the socket accepted during those flushes.
     pub fn sent(&self) -> u64 {
         self.sent
+    }
+    /// Datagrams the socket refused during those flushes; they are dropped.
+    pub fn send_errors(&self) -> u64 {
+        self.send_errors
     }
     /// Total time spent in the socket receive loop, nanoseconds.
     pub fn receive_ns_total(&self) -> u128 {
@@ -228,7 +233,9 @@ impl<I: DatagramIo> UdpHost<I> {
             match self.socket.send_to(&data, to) {
                 Ok(_) => self.stats.sent += 1,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(e) => return Err(e),
+                // One datagram that the OS refuses (for example an unroutable address) must not
+                // take the whole server down: drop it and keep sending the rest.
+                Err(_) => self.stats.send_errors += 1,
             }
         }
         Ok(())
@@ -284,6 +291,7 @@ mod tests {
     struct FakeIo {
         steps: VecDeque<Step>,
         sent: Vec<(Vec<u8>, SocketAddr)>,
+        refused_sends: usize,
     }
 
     impl FakeIo {
@@ -291,6 +299,7 @@ mod tests {
             Self {
                 steps: steps.into_iter().collect(),
                 sent: Vec::new(),
+                refused_sends: 0,
             }
         }
     }
@@ -311,6 +320,10 @@ mod tests {
         }
 
         fn send_to(&mut self, buf: &[u8], to: SocketAddr) -> io::Result<usize> {
+            if self.refused_sends > 0 {
+                self.refused_sends -= 1;
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
             self.sent.push((buf.to_vec(), to));
             Ok(buf.len())
         }
@@ -335,6 +348,30 @@ mod tests {
                 ..Config::default()
             },
         )
+    }
+
+    #[test]
+    fn a_refused_datagram_does_not_stop_the_others() {
+        let mut udp = fake_host([], 8);
+        udp.socket.refused_sends = 1;
+        udp.host.connect(PEER, &[]);
+        udp.host.connect(SocketAddr::new(PEER.ip(), 2), &[]);
+        udp.flush().unwrap();
+        assert_eq!(udp.socket.sent.len(), 1);
+        assert_eq!(udp.receive_stats().send_errors(), 1);
+        assert_eq!(udp.receive_stats().sent(), 1);
+    }
+
+    #[test]
+    fn a_datagram_from_port_zero_gets_no_answer() {
+        let mut udp = fake_host([], 8);
+        // A connect request of another protocol is answered at once.
+        let request = Packet::new(Property::ConnectRequest, 0).0;
+        let nowhere = SocketAddr::new(PEER.ip(), 0);
+        udp.host.receive(nowhere, &request, Instant::now());
+        assert_eq!(udp.host.poll_transmit(), None);
+        udp.host.receive(PEER, &request, Instant::now());
+        assert!(udp.host.poll_transmit().is_some());
     }
 
     #[test]

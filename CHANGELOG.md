@@ -1,5 +1,9 @@
 # Changelog
 
+## A bad datagram no longer stops the server · unpublished, 2026-12-27
+
+- A datagram with source port 0 is ignored, and a datagram that the system refuses to send is dropped. Before, one such packet closed the server.
+
 ## Full servers, staff and nicknames · unpublished, 2026-12-27
 
 - Northwood staff and players with a reserved slot get into a full server, as in the game. They were let through the first check and then disconnected.

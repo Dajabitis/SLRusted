@@ -1370,7 +1370,10 @@ impl Host {
             m.datagrams_in.inc();
             m.bytes_in.add(data.len() as u64);
         }
-        if data.is_empty() || !verify(data) {
+        // A source port of 0 is not a routable reply target: the OS rejects a send to it and
+        // would crash the owner. Such a datagram can only be spoofed, so drop it before a peer
+        // is ever created for it.
+        if data.is_empty() || from.port() == 0 || !verify(data) {
             return;
         }
         let packet = Packet(data.to_vec());
