@@ -230,7 +230,7 @@ internal static unsafe class ProductionStartupContracts
             "Demanded: SLFORGE.SDK, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null. " +
             "Found: SLFORGE.SDK, Version=2.0.0.0, Culture=neutral, PublicKeyToken=null.";
         Need(stopStatus == 0 && File.ReadAllLines(witnessLog).SequenceEqual(["enable", "disable"]) &&
-            !File.Exists(legacyLog) && output.ToString().Contains("started: 1 active, 2 refused.", StringComparison.Ordinal),
+            !File.Exists(legacyLog) && output.ToString().Contains("1 of 3 plugins enabled", StringComparison.Ordinal),
             "Wrong Greenfield active roster or SDK2 lifecycle.");
         Need(refusals.Length == 2 && refusals.Any(line => line.Contains(
                 $"refused {Path.GetFileName(Path.GetDirectoryName(duplicate))}/{Path.GetFileName(duplicate)}: Duplicate sidecar manifest field.", StringComparison.Ordinal)) &&

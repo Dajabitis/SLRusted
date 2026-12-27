@@ -60,7 +60,7 @@ public static unsafe partial class GameIngress
                 Log(DescribeRefusal(item.Id, item.Origin, item.Reason));
             int activeCount = reservation.CompleteStart(recapture,
                 inputs.FullRoutes == 1 ? request => batch.Load(host.Plugins, request) : null);
-            Log($"started: {activeCount} active, {refused.Count} refused.", information: true);
+            LogInfo($"{activeCount} of {activeCount + refused.Count} plugins enabled");
             return (int)GameOwnerStatus.Ok;
         }
         catch (Exception failure)
@@ -157,9 +157,32 @@ public static unsafe partial class GameIngress
         return $"refused {scope}/{Path.GetFileName(origin)}{plugin}: {reason}";
     }
 
-    private static void Log(string message, bool information = false)
+    private static void Log(string message)
     {
-        try { (information ? Console.Out : Console.Error).WriteLine("SLForge: " + message); }
+        try { Console.Error.WriteLine("SLForge: " + message); }
         catch (Exception) { /* Diagnostic transport cannot own or extend a plugin lifetime. */ }
+    }
+
+    private static void LogInfo(string message)
+    {
+        try { Console.Out.WriteLine("[SLForge] INFO: " + message); }
+        catch (Exception) { /* Diagnostic transport cannot own or extend a plugin lifetime. */ }
+    }
+
+    internal static void LogEnabled(Plugin plugin)
+    {
+        string about;
+        try { about = Describe(plugin.Name, plugin.Version, plugin.Author, plugin.GetType().Assembly.GetName().Name); }
+        // These are the plugin's own code. It runs already, so a bad name must not stop it.
+        catch (Exception) { about = plugin.Id; }
+        LogInfo("Enabled " + about);
+    }
+
+    /// <summary>"Hello 1.2.0 by Someone". The compiler writes the assembly name as the author when none is set.</summary>
+    internal static string Describe(string name, Version version, string author, string? assembly)
+    {
+        string number = version is { Build: >= 0, Revision: 0 } ? version.ToString(3) : version.ToString();
+        string by = string.IsNullOrWhiteSpace(author) || author == assembly ? "" : $" by {author}";
+        return $"{name} {number}{by}".ReplaceLineEndings(" ");
     }
 }

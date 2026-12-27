@@ -49,7 +49,7 @@ def run_case(args, image, name, host, entry, crossed):
         raise ValueError(f"{run}: unexpected ADS crossing or committed payload {witness}")
     matches = re.findall(r"SLFORGE_ADS_TRACE:([^:\s]+):([^\s]+)", output)
     expected = [(SUBSCRIBER_ID, first), (SUBSCRIBER_ID, second)] if name == "live-subscribed" else []
-    startup = f"SLForge: started: {int(entry is not None and not refused)} active, {int(refused)} refused."
+    startup = f"{int(entry is not None and not refused)} of {int(entry is not None)} plugins enabled"
     sealed = "ADS native-only: sealed empty roster"
     retired = "GREENFIELD_ADS_EMPTY_STOP native=3 managed_after=0"
     if matches != expected or output.count(startup) != 1 or output.count(sealed) != int(crossed == 0) or output.count(retired) != 1:

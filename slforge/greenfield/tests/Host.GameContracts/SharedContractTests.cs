@@ -27,7 +27,8 @@ internal static unsafe class SharedContractTests
         var hostNextGen = typeof(SLForge.NextGen.Runtime.Hosting.INextGenPluginRegistration).Assembly;
         var hostContracts = typeof(SLForge.NextGen.Contracts.BeforeDamageArgs).Assembly;
         string hostSharedDirectory = Path.GetDirectoryName(hostNextGen.Location)!;
-        var hostPins = SharedContracts.Capture(hostSharedDirectory, [],
+        PackageFiles OpenHost() => new DirectoryFiles(hostSharedDirectory);
+        var hostPins = SharedContracts.Capture(OpenHost, OpenHost(), [],
             ["SLForge.NextGen.Runtime.dll", "SLForge.NextGen.Contracts.dll"]);
         var hostPlatform = SLForge.PackageModel.EmbeddedAssemblyPlan.ReadTrustedContracts(typeof(Plugin).Assembly);
         var hostBound = SharedContracts.Bind(typeof(Plugin).Assembly, hostPlatform, hostPins);

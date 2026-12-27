@@ -41,7 +41,7 @@ def run_case(args, image, count, subscriptions):
         raise ValueError(f"{run}: wrong native crossing witness: {witness}")
     actual = re.findall(r"SLFORGE_ARCH_TRACE:([^:\s]+):([^\s]+)", output)
     expected = [(plugin_id, payload) for plugin_id in ids[:subscriptions]]
-    startup = f"SLForge: started: {count} active, 0 refused."
+    startup = f"{count} of {count} plugins enabled"
     if actual != expected or output.count(startup) != 1 or output.count("GREENFIELD_BOOT_HEAL_STOP native=2 post_stop_crossings=0") != 1:
         raise ValueError(f"{run}: roster, ordered plugin output or stop witness mismatch: {actual}")
     return {"plugins": count, "subscriptions": subscriptions, "crossings": int(crossed),

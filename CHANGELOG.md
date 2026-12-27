@@ -1,5 +1,9 @@
 # Changelog
 
+## SLForge lists its plugins · unpublished, 2026-12-27
+
+- The console tells which SLForge plugins were enabled, with version and author, and how many of them, as it does for LabAPI plugins.
+
 ## A bad datagram no longer stops the server · unpublished, 2026-12-27
 
 - A datagram with source port 0 is ignored, and a datagram that the system refuses to send is dropped. Before, one such packet closed the server.

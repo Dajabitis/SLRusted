@@ -275,7 +275,7 @@ def run_witness(args, host, manifest, fixture, fixture_sha, manifest_sha, base_e
 
     need("invalid managed" not in raw and "invalid managed" not in errs,
          "host reported an invalid managed seam response")
-    need(raw.count("SLForge: started: 1 active, 0 refused.") == 1,
+    need(raw.count("1 of 1 plugins enabled") == 1,
          "host did not start exactly the one witness plugin")
     need(raw.count("greenfield shutdown acknowledged") == 1,
          "the native runtime did not acknowledge the clean stop")

@@ -13,6 +13,19 @@ namespace SLForge.Greenfield.GameContracts;
 
 internal static unsafe partial class Program
 {
+    private static void VerifyPluginNames()
+    {
+        (string Shown, string Expected)[] cases =
+        [
+            (GameIngress.Describe("Hello", new Version(1, 2, 0, 0), "Someone", "HelloPlugin"), "Hello 1.2.0 by Someone"),
+            (GameIngress.Describe("Hello", new Version(1, 2, 3, 4), "HelloPlugin", "HelloPlugin"), "Hello 1.2.3.4"),
+            (GameIngress.Describe("Two\nlines", new Version(1, 0), "", null), "Two lines 1.0"),
+        ];
+        foreach (var (shown, expected) in cases)
+            if (shown != expected) throw new InvalidOperationException($"'{shown}' instead of '{expected}'.");
+        Console.WriteLine("PASS: enabled plugins are listed with their version and author");
+    }
+
     private static void Main(string[] args)
     {
         if (args is ["--shared-contracts", var root, var fixture, var contract])
@@ -48,6 +61,11 @@ internal static unsafe partial class Program
         if (args is ["--empty-roster", var scope])
         {
             EmptyRosterContracts.Run(scope);
+            return;
+        }
+        if (args is ["--plugin-names"])
+        {
+            VerifyPluginNames();
             return;
         }
         if (args is ["--utf8-ingress-status"])

@@ -93,6 +93,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
             policies?.SetActive(owner, true);
             services.Active = true;
             enabled = true;
+            Greenfield.Game.GameIngress.LogEnabled(plugin);
             return plugin;
         }
         finally { SlForgeNative.SubscriptionTag = previous; }

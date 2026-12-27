@@ -431,7 +431,7 @@ pub fn default_color(text: &str) -> ConsoleColor {
     if lower.starts_with("rejected connection") && lower.ends_with("(reason 13)") {
         return ConsoleColor::DarkGray;
     }
-    if starts(READY) || lower.ends_with(", 0 refused.") {
+    if starts(READY) {
         return ConsoleColor::Green;
     }
     // Missing extracted data quotes the I/O error but only turns one feature off.
@@ -592,8 +592,12 @@ mod tests {
             ),
             ("[SLForge] WARN: a: b", ("SLForge", Level::Warn, "a: b")),
             (
-                "SLForge: started: 2 active, 0 refused.",
-                ("SLForge", Level::Info, "started: 2 active, 0 refused."),
+                "[SLForge] INFO: Enabled ErrorLog 1.0.0 by Someone",
+                (
+                    "SLForge",
+                    Level::Info,
+                    "Enabled ErrorLog 1.0.0 by Someone",
+                ),
             ),
             (
                 "SLForge: start failed: x",

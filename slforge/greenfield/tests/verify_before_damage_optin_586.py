@@ -120,7 +120,7 @@ def run_arm(root, name, exe, host, nethost, data, probe):
          f"{name}: unexpected exact semantics")
     need((raw + "\n" + errs).count("SLForge: greenfield BeforeDamage: invalid managed before-damage response") == faults,
          f"{name}: invalid-reply diagnostic/cardinality mismatch")
-    need(raw.count("SLForge: started: 1 active, 0 refused.") == 1 and
+    need(raw.count("1 of 1 plugins enabled") == 1 and
          raw.count("greenfield shutdown acknowledged") == 1,
          f"{name}: installed roster or stop mismatch")
     return {"row": row, "argv": argv, "exit": proc.returncode, "host_sha256": sha(host),
