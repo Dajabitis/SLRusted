@@ -28,8 +28,10 @@ internal static class Scene
             owner.transform.Real = place;
             if (place is { Id: not 0 })
                 Known[place.Id] = owner;
+            place?.Fill(owner);
         }
-        owner.Attach(component);
+        if (component.Owner is null)
+            owner.Attach(component);
         return owner;
     }
 

@@ -36,6 +36,8 @@ it reaches one of these.
   inaccuracy, which can only be read.
 - `Pickup.List` and finding pickups by serial. Position, rotation, lock, weight, attachments and ammo of
   a pickup, its room, destroying it, creating one in another size, and its `Rigidbody`: speed, spin and pushes with `Impulse` or `VelocityChange`.
+- `Ragdoll`: the list, role, name, place and damage, spawning and destroying. One cannot be moved, frozen or changed.
+  `SpawnedRagdoll` comes on the next frame; `SpawningRagdoll` is missing. The damage handler of a ragdoll can be given to a new one.
 - Candies of an SCP-330 bag and the energy of a Micro-HID. Both can only be set.
 - Doors: position, opening, `AdminCommand` locks, and finding them by name tag, room or the `DoorName`
   of a gate or escape door. Not every map has every name.
@@ -135,7 +137,8 @@ In events that hold an action, `AddItem` returns null because the item only come
 - A reload destroys everything that plugins have made.
 
 Players see nothing of an object that a plugin makes. Nothing collides, so `OnTriggerEnter` and the like never
-come. Components of the game or Unity, such as `Rigidbody`, cannot be added, and there is no `Instantiate`.
+come. Components of the game or Unity, such as `Rigidbody`, cannot be added. `Instantiate` only copies what is in `NetworkClient.prefabs`, which is the
+sinkhole. One that is spawned with `NetworkServer.Spawn` is only to be seen: it slows nobody down.
 Sizes are multiplied axis by axis, so a turned child of a stretched parent is not slanted.
 `Debug` writes warnings and errors to the console; the rest only reaches `Application.logMessageReceived`.
 
@@ -156,8 +159,9 @@ on purpose:
 | `GeneratorBase.ServerInteract` | When a player uses a generator that is unlocked |
 | `BanPlayer.KickUser`, `BanPlayer.BanUser` | Before a kick or ban from the Remote Admin or the console |
 | `CassieAnnouncement.OnStartedPlaying` | A frame after an announcement has started |
+| `Scp106PocketItemManager.Update` | When an item is about to fall out of the Pocket Dimension and when it does, not every frame. A transpiler may replace `SendToAll` and `TryGetComponent` in it. `TrackedItems` only holds items from the warning on |
 
-A prefix that returns false stops what the method stands for, except in the first and the last.
+A prefix that returns false stops what the method stands for, except in the first and for `OnStartedPlaying`.
 
 The methods below only stand for what the server is about to do. A prefix can look at the arguments and at
 `Owner`, `Hub` or `Firearm`, and stop it by returning false. Nothing else can be changed that way; LabAPI's

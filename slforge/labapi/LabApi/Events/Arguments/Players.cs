@@ -238,6 +238,15 @@ namespace LabApi.Events.Arguments.PlayerEvents
         public Player? NewTarget { get; }
     }
 
+    /// <summary>With the next frame. The player is where they died until every handler has run.</summary>
+    public class PlayerSpawnedRagdollEventArgs : EventArgs, IPlayerEvent
+    {
+        internal PlayerSpawnedRagdollEventArgs(Player player, Ragdoll ragdoll) => (Player, Ragdoll) = (player, ragdoll);
+        public Player Player { get; }
+        public Ragdoll Ragdoll { get; }
+        public PlayerStatsSystem.DamageHandlerBase DamageHandler => Ragdoll.DamageHandler;
+    }
+
     /// <summary>Refused or without the spawn point, the player stays where they were.</summary>
     public class PlayerSpawningEventArgs : EventArgs, IPlayerEvent, ICancellableEvent
     {

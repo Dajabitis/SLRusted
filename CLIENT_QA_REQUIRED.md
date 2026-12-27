@@ -330,6 +330,7 @@ Owner-operated tests, not automated server test claims. **15.0 acceptance is pen
 - [ ] Egg in Pterodactyl or Calagopus: import, first installation without the package, Reinstall with it, Start, the panel shows the server as running, join, Stop, Reinstall again keeps configs and plugins.
 - [ ] LabAPI plugin Timers: the timers show for the dead, follow the waves and hide after a respawn. Once a client shows server-specific settings: its switch is in the menu and turns the timers off.
 - [ ] LabAPI plugin ServerQueue with `max_players: 1`: the second player sees the queue text while connecting, its time goes on, and gets in when the first one leaves. The third moves up. A round restart keeps those who wait.
+- [ ] LabAPI plugin CorpsesFallPocketDimension with `chance_to_drop_corpse: 1`: die in the Pocket Dimension and leave items there. Within four minutes the sound plays, a small sinkhole shows on the ceiling for four seconds, and the body falls with blood under it.
 - [ ] Server restart/reload, multi-client lifecycle, disabled CLR baseline and trusted plugin fixture if enabled; repeat affected cases on Linux when matching build exists.
 
 Do not reopen previously accepted 14.2.9 cases unless changed or needed for a 15.0 acceptance scenario. Server tests and Oracle traces complement, not replace, these checks. Conversely client appearance does not replace strict server checks or the missing SCP-953 authoritative pose.

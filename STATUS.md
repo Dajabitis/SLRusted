@@ -220,6 +220,14 @@ about 1 GB of memory. The `data` made from build 27538155 equals the one made by
 are packed differently, with the same pixels. The server started with the egg's command, a bot joined it
 offline, all 10 LabAPI plugins ran, and a second installation kept the changed settings and files.
 
+## Ragdolls for LabAPI plugins · 27 December 2026
+
+Checked on an offline server without clients: CorpsesFallPocketDimension loads, a dummy that dies in the Pocket
+Dimension is reported as a ragdoll there, the next item that is due becomes that body in the facility and is gone
+itself, and later items fall as usual. A copied sinkhole and a blood decal are sent without an error. What a client
+shows of the sinkhole, the blood and the sound has not been seen yet. Its patches of `SinkholeEnvironmentalHazard.OnEnter`
+and `CorpsesCommand.Execute` are named in the console and do nothing; the plugin does not need them here.
+
 ## LabAPI plugins · 24 December 2026
 
 `slforge/labapi` loads LabAPI plugins through stand-in assemblies. Checked on an offline server with

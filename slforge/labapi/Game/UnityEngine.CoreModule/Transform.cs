@@ -12,6 +12,12 @@ internal interface IPlace
     Vector3 Position { get; set; }
     Quaternion Rotation { get; set; }
     Vector3 Scale { get; set; }
+
+    /// <summary>Gives a new object the components that belong to it.</summary>
+    void Fill(GameObject owner) { }
+
+    /// <summary>Takes it from the server.</summary>
+    void Destroy() => throw new NotSupportedException($"Plugins cannot destroy a {Name}");
 }
 
 /// <summary>

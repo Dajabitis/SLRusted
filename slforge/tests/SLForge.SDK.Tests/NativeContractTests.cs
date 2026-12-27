@@ -11,7 +11,7 @@ internal static unsafe partial class Program
     static void NativeContractTests()
     {
         CheckMissingSlots(PlayerTable(), SlForgeGame.SetPlayerApi, "player", 10);
-        CheckMissingSlots(GameplayTable(), SlForgeGame.SetGameplayApi, "gameplay", 140);
+        CheckMissingSlots(GameplayTable(), SlForgeGame.SetGameplayApi, "gameplay", 150);
         CheckMissingSlots(WorldTable(), SlForgeGame.SetWorldApi, "world", 15);
         Check(!SlForgeGame.HasPlayerApiV1 && !SlForgeGame.HasGameplayApiV1 && !SlForgeGame.HasWorldApiV1,
             "no incomplete table was published");

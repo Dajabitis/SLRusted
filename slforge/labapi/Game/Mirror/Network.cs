@@ -7,6 +7,9 @@ namespace Mirror;
 public class NetworkBehaviour : MonoBehaviour
 {
     public uint netId { get; protected internal set; }
+
+    /// <summary>Shows it to the players, for what plugins can make.</summary>
+    internal virtual void ServerSpawn() => throw new NotSupportedException($"Plugins cannot spawn a {GetType().Name} yet");
 }
 
 public interface NetworkMessage;
@@ -111,9 +114,34 @@ public static class NetworkServer
         return known;
     }
 
+    /// <summary>What sends the messages that plugins may send.</summary>
+    internal static Action<NetworkMessage>? Sending;
+
+    /// <summary>Only for the few messages that the server knows from plugins.</summary>
+    public static void SendToAll<T>(T message, int channelId = 0, bool sendToReadyOnly = false) where T : struct, NetworkMessage =>
+        Sending?.Invoke(message);
+
+    public static void Spawn(GameObject obj, NetworkConnection? ownerConnection = null) =>
+        (obj.GetComponent<NetworkBehaviour>() ?? throw new NotSupportedException($"{obj.name} is nothing that the server could show")).ServerSpawn();
+
+    /// <summary>For ragdolls, pickups and what plugins have spawned.</summary>
+    public static void Destroy(GameObject? obj)
+    {
+        if (!obj)
+            return;
+        obj!.transform.Real?.Destroy();
+        UnityEngine.Object.Destroy(obj);
+    }
+
     /// <summary>The server deals with these itself.</summary>
     [NotYet]
     public static Action<NetworkConnectionToClient, TransportError, string>? OnErrorEvent;
+}
+
+public static class NetworkClient
+{
+    /// <summary>Those that a plugin can copy and spawn. The keys are not those of the game.</summary>
+    public static readonly Dictionary<uint, GameObject> prefabs = [];
 }
 
 public abstract class NetworkConnection(int connectionId)

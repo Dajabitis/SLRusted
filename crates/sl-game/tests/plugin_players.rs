@@ -9,6 +9,7 @@ use sl_game::damage::{DamageHandler, Outcome, translation};
 use sl_game::fpc::{FPC_POSITION, read_player_id};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
+use sl_game::pocket_dimension::ItemAction;
 use sl_game::roles::{ROLE_SYNC_INFO, role};
 use sl_game::session::plugins::players::SeenRole;
 use sl_game::session::spectating::SPECTATABLE_VISIBILITY_MESSAGE;
@@ -318,4 +319,48 @@ fn a_kill_shows_its_own_text() {
     }
     assert_eq!(reader.read_string().unwrap().as_deref(), Some(reason));
     assert_eq!(reader.remaining(), 0);
+}
+
+/// `Scp106PocketItemManager.TimerRange` and the time of the warning.
+const LONGEST_POCKET_WAIT: f64 = 240.0;
+
+/// The rarity whose items always come back.
+const UNIQUE: usize = 2;
+
+#[test]
+fn a_plugin_moves_the_items_that_leave_the_pocket_dimension() {
+    let Some(mut game) = Game::new() else { return };
+    let position = [1.0, 2.0, 3.0];
+    let due = |game: &mut Game| {
+        let start = game.now;
+        game.session.add_pocket_item(77, UNIQUE, position, start);
+        game.now += LONGEST_POCKET_WAIT + 1.0;
+    };
+
+    due(&mut game);
+    assert_eq!(game.session.plugin_next_pocket_action(game.now), None);
+    let own = game
+        .session
+        .update_pocket_items(&mut game.world, &mut game.server, game.now);
+    assert!(own.is_empty(), "the plugin has them: {own:?}");
+    let (warn, fall) = (
+        ItemAction::Warn {
+            net_id: 77,
+            position,
+        },
+        ItemAction::Return {
+            net_id: 77,
+            position,
+        },
+    );
+    assert_eq!(game.session.plugin_next_pocket_action(game.now), Some(warn));
+    assert_eq!(game.session.plugin_next_pocket_action(game.now), Some(fall));
+    assert_eq!(game.session.plugin_next_pocket_action(game.now), None);
+
+    // Nobody asks any more.
+    due(&mut game);
+    let own = game
+        .session
+        .update_pocket_items(&mut game.world, &mut game.server, game.now);
+    assert_eq!(own, [warn, fall]);
 }

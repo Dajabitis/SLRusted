@@ -303,6 +303,14 @@ impl FirearmTemplates {
         self.templates.get(&item_type)
     }
 
+    /// A firearm that shows impacts, and the index of its `ImpactEffectsModule`.
+    pub fn impact_module(&self) -> Option<(i32, u8)> {
+        self.templates
+            .iter()
+            .filter_map(|(&item, gun)| Some((item, gun.impact_effects(0)?.0)))
+            .min()
+    }
+
     pub fn len(&self) -> usize {
         self.templates.len()
     }

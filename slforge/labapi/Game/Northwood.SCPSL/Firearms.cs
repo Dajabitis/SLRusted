@@ -9,7 +9,7 @@ using SdkSnapshot = sdk::SLForge.SDK.Features.Items.FirearmSnapshot;
 namespace InventorySystem.Items.Firearms
 {
     /// <summary>A firearm in a player's inventory.</summary>
-    public class Firearm : ItemBase
+    public class Firearm : Autosync.ModularAutosyncItem
     {
         /// <summary>What was read last, for when the server cannot be asked.</summary>
         private static readonly Dictionary<ushort, (SdkSnapshot State, SdkDetails Details)> Known = [];
@@ -62,7 +62,7 @@ namespace InventorySystem.Items.Firearms
 
 namespace InventorySystem.Items.Firearms
 {
-    public abstract class FirearmSubcomponentBase : UnityEngine.MonoBehaviour
+    public abstract class FirearmSubcomponentBase : Autosync.SubcomponentBase
     {
         private protected FirearmSubcomponentBase(Firearm firearm) => Firearm = firearm;
         public Firearm Firearm { get; }

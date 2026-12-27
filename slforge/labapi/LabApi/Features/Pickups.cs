@@ -183,7 +183,7 @@ public class Pickup
     }
 
     /// <summary>For placing and pushing it.</summary>
-    public Rigidbody? Rigidbody => field ??= new Rigidbody(new Body(this));
+    public Rigidbody? Rigidbody => field ??= new Rigidbody(new Body(this)) { Real = Base.Real };
 
     private protected sdk::SLForge.SDK.Features.Items.PickupDetails Details
     {

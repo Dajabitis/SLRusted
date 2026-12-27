@@ -1,3 +1,4 @@
+extern alias sdk;
 using Mirror;
 using PlayerRoles.FirstPersonControl;
 using UnityEngine;
@@ -83,15 +84,24 @@ namespace PlayerRoles.Spectating
 
 namespace RelativePositioning
 {
-    /// <summary>For messages, which the server writes itself.</summary>
-    public readonly struct RelativePosition(ReferenceHub hub) : NetworkMessage
+    /// <summary>It only becomes relative when it is written.</summary>
+    public readonly struct RelativePosition(Vector3 targetPos) : NetworkMessage
     {
-        public Vector3 Position { get; } = hub.transform.position;
+        public RelativePosition(ReferenceHub hub) : this(hub.transform.position) { }
+        public Vector3 Position { get; } = targetPos;
     }
 
     public static class RelativePositionSerialization
     {
-        public static void WriteRelativePosition(this NetworkWriter writer, RelativePosition msg) { }
+        /// <summary>While the server cannot be asked it is nowhere, which is a zero.</summary>
+        public static void WriteRelativePosition(this NetworkWriter writer, RelativePosition msg)
+        {
+            byte[] written = ServerTurn.IsOpen
+                ? sdk::SLForge.SDK.World.GameVisuals.WriteRelativePosition(new(msg.Position.x, msg.Position.y, msg.Position.z))
+                : [0];
+            foreach (byte part in written)
+                writer.WriteByte(part);
+        }
     }
 }
 

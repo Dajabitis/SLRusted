@@ -875,6 +875,7 @@ pub struct Session {
     /// without the admin state.
     gameplay_data: std::collections::HashSet<ConnectionId>,
     plugin_players: plugins::players::PluginPlayers,
+    plugin_corpses: plugins::corpses::Corpses,
     plugin_screens: plugins::screens::PluginScreens,
     plugin_decisions: plugins::decisions::PluginDecisions,
     pub(crate) ragdolls: Ragdolls,
@@ -1165,6 +1166,7 @@ impl Session {
             noclip_permitted: Default::default(),
             gameplay_data: Default::default(),
             plugin_players: Default::default(),
+            plugin_corpses: plugins::corpses::Corpses::default(),
             plugin_screens: Default::default(),
             plugin_decisions: Default::default(),
             ragdolls: Ragdolls::default(),
@@ -1968,10 +1970,7 @@ impl Session {
             .map(|(net_id, _)| net_id)
             .collect();
         for &net_id in &targets {
-            self.ragdolls_alive.retain(|(id, _)| *id != net_id);
-            self.ragdolls.forget(net_id);
-            self.pending_scp3114_ragdoll_removals.push(net_id);
-            self.ragdoll_records.remove(&net_id);
+            self.remove_ragdoll(net_id);
             world.destroy(server, net_id, now);
         }
         targets.len()

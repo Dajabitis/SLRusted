@@ -78,6 +78,7 @@ public abstract class CustomEventsHandler
     public virtual void OnPlayerUnlockedWarheadButton(PlayerUnlockedWarheadButtonEventArgs ev) { }
     public virtual void OnPlayerInteractedWarheadLever(PlayerInteractedWarheadLeverEventArgs ev) { }
     public virtual void OnPlayerChangedSpectator(PlayerChangedSpectatorEventArgs ev) { }
+    public virtual void OnPlayerSpawnedRagdoll(PlayerSpawnedRagdollEventArgs ev) { }
     public virtual void OnPlayerRoomChanged(PlayerRoomChangedEventArgs ev) { }
     public virtual void OnPlayerZoneChanged(PlayerZoneChangedEventArgs ev) { }
     public virtual void OnPlayerDroppingAmmo(PlayerDroppingAmmoEventArgs ev) { }

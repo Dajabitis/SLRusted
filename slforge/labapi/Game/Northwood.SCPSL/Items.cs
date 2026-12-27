@@ -60,6 +60,7 @@ namespace InventorySystem.Items
         public ItemType ItemTypeId;
         public ItemCategory Category => ItemTypeId.CategoryOf();
         public ushort ItemSerial { get; internal set; }
+        public Identifiers.ItemIdentifier ItemId => new(ItemTypeId, ItemSerial);
         internal SdkPlayer Holder { get; private set; }
         /// <summary>Null for one who has left.</summary>
         public new ReferenceHub? Owner => ReferenceHub.Everyone().FirstOrDefault(hub => hub.netId == Holder.NetId);
@@ -163,6 +164,7 @@ namespace InventorySystem.Items.Pickups
     public class ItemPickupBase : Mirror.NetworkBehaviour
     {
         internal ItemPickupBase() { }
+        public void DestroySelf() => Mirror.NetworkServer.Destroy(gameObject);
     }
 }
 

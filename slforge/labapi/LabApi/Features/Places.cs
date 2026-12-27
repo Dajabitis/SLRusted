@@ -23,6 +23,13 @@ internal sealed class PickupPlace(Pickup pickup) : IPlace
     public Vector3 Position { get => pickup.Position; set => pickup.Position = value; }
     public Quaternion Rotation { get => pickup.Rotation; set => pickup.Rotation = value; }
     public Vector3 Scale { get => pickup.Size; set => throw new NotSupportedException("A pickup keeps the size it was made with"); }
+    public void Destroy() => pickup.Destroy();
+    public void Fill(GameObject owner)
+    {
+        foreach (Component? part in new Component?[] { pickup.Base, pickup.Rigidbody })
+            if (part is { Owner: null })
+                owner.Attach(part);
+    }
 }
 
 /// <summary>For rooms and doors, which stay where the map has them.</summary>

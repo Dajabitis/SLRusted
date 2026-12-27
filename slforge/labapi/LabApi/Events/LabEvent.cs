@@ -192,6 +192,7 @@ namespace LabApi.Events.Handlers
         public static LabEvent<PlayerUnlockedWarheadButtonEventArgs> UnlockedWarheadButton = new();
         public static LabEvent<PlayerInteractedWarheadLeverEventArgs> InteractedWarheadLever = new();
         public static LabEvent<PlayerChangedSpectatorEventArgs> ChangedSpectator = new();
+        public static LabEvent<PlayerSpawnedRagdollEventArgs> SpawnedRagdoll = new();
         public static LabEvent<PlayerRoomChangedEventArgs> RoomChanged = new();
         public static LabEvent<PlayerZoneChangedEventArgs> ZoneChanged = new();
         public static LabEvent<PlayerDroppingAmmoEventArgs> DroppingAmmo = new();

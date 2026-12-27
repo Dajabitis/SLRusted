@@ -153,6 +153,16 @@ game_tables! {
         pub connection_state: unsafe extern "C" fn(*mut (), i32, *mut i32) -> i32,
         pub server_slots: unsafe extern "C" fn(*mut (), *mut i32) -> i32,
         pub server_players: unsafe extern "C" fn(*mut (), *mut i32) -> i32,
+        pub ragdolls: unsafe extern "C" fn(*mut (), *mut u32, i32, *mut i32) -> i32,
+        pub ragdoll_details: unsafe extern "C" fn(*mut (), u32, *mut u8, i32, *mut i32) -> i32,
+        pub ragdoll_spawn: unsafe extern "C" fn(*mut (), i32, Handle, u32, *const f32, *const u8, i32, *mut u32) -> i32,
+        pub corpse_destroy: unsafe extern "C" fn(*mut (), u32) -> i32,
+        pub pocket_next: unsafe extern "C" fn(*mut (), *mut i32, *mut u32, *mut f32) -> i32,
+        pub pocket_do: unsafe extern "C" fn(*mut (), i32, u32, f32, f32, f32) -> i32,
+        pub sinkhole_spawn: unsafe extern "C" fn(*mut (), *const f32, *mut u32) -> i32,
+        pub impact_module: unsafe extern "C" fn(*mut (), *mut i32, *mut i32) -> i32,
+        pub autosync_send: unsafe extern "C" fn(*mut (), i32, i32, *const u8, i32) -> i32,
+        pub relative_position: unsafe extern "C" fn(*mut (), f32, f32, f32, *mut u8, i32, *mut i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

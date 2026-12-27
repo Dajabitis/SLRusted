@@ -196,6 +196,12 @@ impl Session {
             })
     }
 
+    /// The prefab of a hazard, by its name.
+    pub(super) fn map_hazard_prefab(&self, name: &str) -> Option<ObjectTemplate> {
+        let prefabs = &self.map_objects.prefabs;
+        prefabs.iter().find(|t| t.object == name).cloned()
+    }
+
     /// `SerializableTeslaGate.SpawnOrUpdateObject`.
     pub(super) fn spawn_map_tesla(
         &mut self,

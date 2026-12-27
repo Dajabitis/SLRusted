@@ -1,5 +1,11 @@
 # Changelog
 
+## Ragdolls and the Pocket Dimension for plugins · unpublished, 2026-12-27
+
+- LabAPI plugins get `Ragdoll`, `PlayerEvents.SpawnedRagdoll` and patches of `Scp106PocketItemManager.Update`. CorpsesFallPocketDimension works: bodies fall out of the Pocket Dimension in place of items, with a sinkhole and blood.
+- They can also copy and spawn the sinkhole from `NetworkClient.prefabs`, send an `AutosyncRpc` to everybody, and get the `Rigidbody` of a pickup with `GetComponent`.
+- SLForge gets `Ragdolls`, `PocketItems` and `GameVisuals`.
+
 ## SLForge lists its plugins · unpublished, 2026-12-27
 
 - The console tells which SLForge plugins were enabled, with version and author, and how many of them, as it does for LabAPI plugins.

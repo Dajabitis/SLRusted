@@ -176,21 +176,38 @@ impl Session {
         now: f64,
     ) -> Vec<crate::pocket_dimension::ItemAction> {
         let actions = self.pocket_dimension.take_item_actions(now);
-        for action in &actions {
+        let actions = self.hold_pocket_actions(actions, now);
+        self.carry_out_pocket_actions(&actions, world, server, now);
+        actions
+    }
+
+    /// `Scp106PocketItemManager.WarningMessage`: the sound before something falls.
+    pub fn send_pocket_warning(&self, position: [f32; 3], server: &mut MirrorServer, now: f64) {
+        const WARNING: &str =
+            "PlayerRoles.PlayableScps.Scp106.Scp106PocketItemManager+WarningMessage";
+        let mut writer = NetworkWriter::new();
+        self.waypoints.relative(position).write(&mut writer);
+        let packed = pack(message_id(WARNING), writer.as_bytes());
+        for conn in server
+            .connections()
+            .filter(|&conn| server.is_ready(conn))
+            .collect::<Vec<_>>()
+        {
+            server.send_packed(conn, &packed, RELIABLE, now);
+        }
+    }
+
+    pub fn carry_out_pocket_actions(
+        &mut self,
+        actions: &[crate::pocket_dimension::ItemAction],
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        for action in actions {
             match *action {
                 crate::pocket_dimension::ItemAction::Warn { position, .. } => {
-                    const WARNING: &str =
-                        "PlayerRoles.PlayableScps.Scp106.Scp106PocketItemManager+WarningMessage";
-                    let mut writer = NetworkWriter::new();
-                    self.waypoints.relative(position).write(&mut writer);
-                    let packed = pack(message_id(WARNING), writer.as_bytes());
-                    for conn in server
-                        .connections()
-                        .filter(|&conn| server.is_ready(conn))
-                        .collect::<Vec<_>>()
-                    {
-                        server.send_packed(conn, &packed, RELIABLE, now);
-                    }
+                    self.send_pocket_warning(position, server, now);
                 }
                 crate::pocket_dimension::ItemAction::Destroy { net_id } => {
                     if let Some(serial) = self.searches.forget_pickup(net_id) {
@@ -229,7 +246,6 @@ impl Session {
                 }
             }
         }
-        actions
     }
 
     /// ServerSetState for PocketCorroding: capture on the zero-to-nonzero transition.

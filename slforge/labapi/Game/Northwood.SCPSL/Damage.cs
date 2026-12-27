@@ -60,6 +60,8 @@ namespace PlayerStatsSystem
     public abstract class DamageHandlerBase
     {
         internal DamageHandlerBase() { }
+        /// <summary>The ragdoll that it was read from, which the server remembers it by.</summary>
+        internal uint Ragdoll { get; set; }
     }
 
     public abstract class StandardDamageHandler : DamageHandlerBase

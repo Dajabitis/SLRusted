@@ -44,6 +44,17 @@ public class Object
         }
     }
 
+    /// <summary>Only for objects of the game that plugins may copy, such as those in <c>NetworkClient.prefabs</c>.</summary>
+    public static T Instantiate<T>(T original, Vector3 position, Quaternion rotation) where T : Object
+    {
+        GameObject? from = original as GameObject ?? (original as Component)?.gameObject;
+        GameObject copy = from?.Copy?.Invoke() ?? throw new NotSupportedException($"Plugins cannot copy {original} yet");
+        copy.transform.SetPositionAndRotation(position, rotation);
+        return original is GameObject ? (T)(Object)copy : (T)(Object)copy.GetComponent(original.GetType())!;
+    }
+
+    public static T Instantiate<T>(T original) where T : Object => Instantiate(original, Vector3.zero, Quaternion.identity);
+
     /// <summary>There is only one scene, which stays.</summary>
     public static void DontDestroyOnLoad(Object target) { }
 
@@ -80,6 +91,9 @@ public sealed class GameObject : Object
         foreach (Type component in components)
             AddComponent(component);
     }
+
+    /// <summary>Makes another one like it, for a prefab.</summary>
+    internal Func<GameObject>? Copy { get; init; }
 
     public Transform transform { get; }
     public GameObject gameObject => this;

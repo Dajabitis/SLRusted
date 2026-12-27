@@ -36,6 +36,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
     private readonly SeenRooms _seenRooms = new();
     private readonly PlayerActions _actions = new();
     private readonly SeenRoles _seenRoles = new();
+    private readonly Corpses _corpses = new();
     private PluginLoader? _loader;
     private Newcomers? _newcomers;
 
@@ -77,6 +78,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             _actions.Start();
             _newcomers = new Newcomers(Events);
             _newcomers.Start();
+            _corpses.Start();
             _loader = new PluginLoader(Commands);
             _loader.LoadAll();
         });
@@ -87,6 +89,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             _newcomers?.Update(ServerTurn.Frame % ConnectionFrames == 0);
             FollowDummies();
             _actions.Update();
+            _corpses.Update();
             if (ServerTurn.Frame % ConnectionFrames == 0)
             {
                 foreach (Player player in Player.List)
@@ -109,6 +112,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         _newcomers?.Stop();
         _newcomers = null;
         MainThread.Forget();
+        Corpses.Stop();
         Timing.KillCoroutines();
         UnityEngine.Scene.Clear();
         PlayerRoles.Spectating.SpectatableVisibilityManager.ForgetAll();

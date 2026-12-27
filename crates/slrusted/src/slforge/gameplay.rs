@@ -9,6 +9,7 @@ use slforge_host::game::{
     WarheadStateV1, WaveStateV1,
 };
 
+mod corpses;
 mod decisions;
 mod facility;
 mod items;
@@ -17,6 +18,10 @@ mod newcomers;
 mod players;
 mod screens;
 mod settings;
+use corpses::{
+    autosync_send, corpse_destroy, impact_module, pocket_do, pocket_next, ragdoll_details,
+    ragdoll_spawn, ragdolls, relative_position, sinkhole_spawn,
+};
 use decisions::{
     decision_answer, decision_next, decisions_listen, hit_next, judge_text, set_judge,
 };
@@ -1959,6 +1964,16 @@ pub(super) fn table() -> GameplayApiV1 {
         connection_state,
         server_slots,
         server_players,
+        ragdolls,
+        ragdoll_details,
+        ragdoll_spawn,
+        corpse_destroy,
+        pocket_next,
+        pocket_do,
+        sinkhole_spawn,
+        impact_module,
+        autosync_send,
+        relative_position,
     }
 }
 
@@ -1971,7 +1986,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            140 * std::mem::size_of::<usize>()
+            150 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);
