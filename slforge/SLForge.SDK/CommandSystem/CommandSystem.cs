@@ -146,6 +146,19 @@ public static class CommandExtensions
         return allowed;
     }
 
+    /// <summary>True when the sender has a plugin's permission, such as "myplugin.heal".
+    /// See <see cref="PluginPermissions"/>.</summary>
+    public static bool CheckPermission(this ICommandSender sender, string permission) =>
+        sender is PluginCommandContext context && context.HasPermission(permission);
+
+    /// <summary>Same, with a ready response when the permission is missing.</summary>
+    public static bool CheckPermission(this ICommandSender sender, string permission, out string response)
+    {
+        bool allowed = sender.CheckPermission(permission);
+        response = allowed ? "" : $"You don't have permission to use this command! ({permission})";
+        return allowed;
+    }
+
     /// <summary>The argument at this position.</summary>
     public static string At(this ArraySegment<string> arguments, int index) => arguments[index];
 }

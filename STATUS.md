@@ -220,6 +220,14 @@ about 1 GB of memory. The `data` made from build 27538155 equals the one made by
 are packed differently, with the same pixels. The server started with the egg's command, a bot joined it
 offline, all 10 LabAPI plugins ran, and a second installation kept the changed settings and files.
 
+## Shared plugin permissions · 27 December 2026
+
+Checked on an offline server with a protocol bot and two test plugins, one for SLForge and one for LabAPI: both see the
+same group and permissions, `-` refuses, a permission given by the LabAPI plugin counts for the SLForge one, and after
+`setgroup` to none the player has neither. The console may do everything, and `permissions.yml` was taken over. The SDK
+tests cover the rules of the file. That test run still stops later at the mapping of event numbers, and before the
+gameplay tests at the retirement count of event channels, which was left out for this run.
+
 ## Ragdolls for LabAPI plugins · 27 December 2026
 
 Checked on an offline server without clients: CorpsesFallPocketDimension loads, a dummy that dies in the Pocket

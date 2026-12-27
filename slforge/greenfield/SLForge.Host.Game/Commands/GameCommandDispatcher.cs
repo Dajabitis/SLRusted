@@ -10,7 +10,8 @@ internal enum CommandExecutionResult { UnknownTicket, Denied, StaleClaim, Handle
 /// <summary>Managed half of an owner-thread query/execute transaction. No wire installed.</summary>
 internal sealed class GameCommandDispatcher(PluginManager<Plugin> plugins)
 {
-    private sealed record Pending(long Ticket, long Generation, long Registration, PluginCommandContext Invocation);
+    private sealed record Pending(long Ticket, long Generation, long Registration, PluginCommandContext Invocation,
+        string? PluginPermission);
     private Pending? pending;
     private long nextTicket;
     private bool closing;
@@ -49,8 +50,10 @@ internal sealed class GameCommandDispatcher(PluginManager<Plugin> plugins)
 
         var invocation = new PluginCommandContext(name, args, sender, connection, incarnation, effectivePermissions);
         ticket = checked(++nextTicket);
-        pending = new(ticket, selected, registration, invocation);
-        permission = required;
+        // The server decides about its own permissions. Those of plugins wait for Complete, where the player can be asked about.
+        bool isPlugins = required is not null && !AdminPermission.TryParse(required, out _);
+        pending = new(ticket, selected, registration, invocation, isPlugins ? required : null);
+        permission = isPlugins ? null : required;
         return CommandClaimResult.Claimed;
     }
 
@@ -92,6 +95,11 @@ internal sealed class GameCommandDispatcher(PluginManager<Plugin> plugins)
             {
                 SlForgeNative.SubscriptionTag = candidate.Owner;
                 claim.Invocation.ScopedSenderResolver = candidate.Instance.Context.GameReads.CommandSender;
+                if (claim.PluginPermission is { } needed && !claim.Invocation.HasPermission(needed))
+                {
+                    response = $"You do not have permission to execute this command. ({needed})";
+                    return CommandExecutionResult.Failed;
+                }
                 return candidate.Instance.TryDispatchClaimedCommand(claim.Invocation, claim.Registration, out response)
                     ? claim.Invocation.Failed ? CommandExecutionResult.Failed : CommandExecutionResult.Handled
                     : CommandExecutionResult.StaleClaim;

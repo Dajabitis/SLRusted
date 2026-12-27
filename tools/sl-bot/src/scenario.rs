@@ -632,6 +632,11 @@ impl Runner {
                 let to_northwood = step.opt_bool("to_northwood");
                 self.bot(step.bot)?.report(target, &reason, to_northwood)
             }
+            // A line in the player's own console, such as `.help`. Needs `ra_login` for the channel.
+            "game_console" => {
+                let line = step.str("line")?;
+                self.bot(step.bot)?.game_console(&line)
+            }
             "spectate" => {
                 let target_bot = step.opt_num("target_bot").unwrap_or(0.0) as usize;
                 let target = self

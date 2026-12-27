@@ -77,10 +77,26 @@ internal static class CommandDispatchContracts
             host.Plugins.Unload("z-first");
             Require(Query("probe-alias", out long absent, out _) == CommandClaimResult.Unclaimed &&
                 absent == 0 && !host.OwnerWork.HasPending() && errors.Count == 0, "cleanup retained registry or work");
+            VerifyPluginPermission(host);
             VerifyOwnerTeardown(source);
             Console.WriteLine("PASS: Greenfield managed command claim order, stale denial, atomic approval and owner teardown (no wire)");
         }
         finally { host.Plugins.StopAll(); }
+    }
+
+    /// <summary>The server does not know a plugin's own permission, so the host refuses the command itself.</summary>
+    private static void VerifyPluginPermission(GameHost host)
+    {
+        host.Plugins.Load("own-permission", Program.CreateProbeSource(typeof(OwnPermissionProbe)));
+        CommandExecutionResult Run(ulong permissions, out string? response)
+        {
+            Require(host.Commands.Query("own-permission", [], CommandSenderKind.Query, null, 0, permissions,
+                out long ticket, out string? policy) == CommandClaimResult.Claimed && policy is null, "own permission sent to the server");
+            return host.Commands.Complete(ticket, true, out response);
+        }
+        Require(Run(1, out string? refusal) == CommandExecutionResult.Failed && refusal!.Contains("probe.own"),
+            "a plugin's own permission was not checked");
+        Require(Run(ulong.MaxValue, out string? reply) == CommandExecutionResult.Handled && reply == "ran", "full access was refused");
     }
 
     private static void VerifyOwnerTeardown(PluginImageSource source)
@@ -163,4 +179,9 @@ public sealed class CommandSelectionProbe : Plugin
         Observation = FormattableString.Invariant(
             $"{context.Name}/{context.ConnectionId}/{context.PlayerIncarnation}/{string.Join(",", context.Args)}");
     }
+}
+
+public sealed class OwnPermissionProbe : SLForge.SDK.Plugin.Plugin
+{
+    public override void OnEnabled() => Commands.Register("own-permission", _ => "ran", "probe.own");
 }

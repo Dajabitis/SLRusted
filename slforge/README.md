@@ -114,6 +114,7 @@ public class HealCommand : ICommand
 
 - `RemoteAdminCommandHandler` is the Remote Admin panel and `/command` in the server console,
   `GameConsoleCommandHandler` the server console and `ClientCommandHandler` the player's `.command`.
+- `sender.CheckPermission("myplugin.heal", out response)` asks for a permission of your own, see below.
 - A command without `CheckPermission` is open to everyone who can reach its handler.
 - `Player.TryGet(sender, out var player)` is the player who ran it.
 - Remote Admin suggests the command with its description. Implement `IUsageProvider` too to show the
@@ -122,6 +123,30 @@ public class HealCommand : ICommand
   subcommand with `[CommandHandler(typeof(FunParentCommand))]`.
 - The command acts on the live game at once. Unlike LabAPI, `Player` is a struct, so use `TryGet`.
 - Server commands win over plugin commands of the same name. `help` does not list plugin commands.
+
+### Permissions
+
+Plugins make up permissions of their own, such as `myplugin.heal`. The server owner gives them to the groups of
+`config_remoteadmin.txt` in `<AppData>/SLForge/configs/permissions.json`. All ports share the file, and LabAPI plugins
+ask the same one:
+
+```json
+{
+  "default": { "inherited_groups": [], "permissions": ["shop.buy"] },
+  "admin": { "inherited_groups": ["default"], "permissions": ["myplugin.*", "swap.force"] },
+  "owner": { "inherited_groups": [], "permissions": [".*", "-admintools.rocket"] }
+}
+```
+
+- `default` is for players without a group. A group that is not in the file has nothing.
+- `myplugin.*` gives `myplugin.heal` but not `myplugin.heal.all`. `.*` gives everything.
+- A `-` in front refuses. It wins wherever it stands, also when it is inherited: `owner` has everything but
+  `admintools.rocket`.
+- Changes count within a second. A file with a mistake is reported in the console and the old permissions stay.
+- The server console has every permission.
+
+In code: `player.HasPermission("myplugin.heal")`, `sender.CheckPermission(...)`, or the permission of
+`Commands.Register(name, handler, "myplugin.heal")`. `PluginPermissions` changes the file, `player.GroupName` is the group.
 
 HelloPlugin demonstrates the live gameplay API. Its source is an example, not
 a new installed-runtime acceptance result for a particular game build.

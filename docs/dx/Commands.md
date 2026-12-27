@@ -41,8 +41,9 @@ intent is explicit. The built-in permission values are static members of
 `AdminPermission` and accept a built-in name through `TryParse`; see
 [`AdminCommands.cs`](../../slforge/SLForge.SDK/Plugin/AdminCommands.cs) for the
 full list. An arbitrary custom permission name is accepted only by the
-string-permission `Register`/`RegisterQueued` family; the admin helpers require a
-built-in `AdminPermission`.
+string-permission `Register` family; the admin helpers require a
+built-in `AdminPermission`. Groups get custom permissions in
+[`permissions.json`](../../slforge/README.md#permissions).
 
 A permission check is done before dispatch. A sender without the required grant
 gets no handler call — including a client-console sender. The effective sender

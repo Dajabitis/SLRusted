@@ -72,6 +72,9 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
             {
                 plugin.ConfigurationDirectory = storage.Configuration;
                 plugin.DataDirectory = storage.Data;
+                // configs/<port>/<plugin>: every port and plugin shares the file in configs.
+                if (Path.GetDirectoryName(Path.GetDirectoryName(storage.Configuration)) is { } configs)
+                    PluginPermissions.Use(Path.Combine(configs, PluginPermissions.FileName));
             }
             plugin.Attach(new ManagedContext(plugin, nativeServices?.ForGeneration(plugin.LifetimeToken) ?? default,
                 nativeServices?.ForGenerationReads(plugin.LifetimeToken, owner) ?? default, services));

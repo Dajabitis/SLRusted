@@ -220,6 +220,11 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     }
     /// <summary>The address the player has connected from. Personal data: keep it out of logs.</summary>
     public bool TryGetAddress(out string address) => SlForgeGame.TryPlayerAddress(Handle, out address);
+    /// <summary>The key of the player's group in <c>config_remoteadmin.txt</c>, null without one.</summary>
+    public string? GroupName => SlForgeGame.TryPlayerGroup(Handle, out var group) && group.Length > 0 ? group : null;
+    /// <summary>True when <c>permissions.json</c> gives the player's group this permission, such as "myplugin.heal".
+    /// See <see cref="SLForge.SDK.Plugin.PluginPermissions"/>.</summary>
+    public bool HasPermission(string permission) => SLForge.SDK.Plugin.PluginPermissions.Has(GroupName, permission);
     /// <summary>The player this one watches as a spectator.</summary>
     public bool TryGetSpectated(out Player target)
     {

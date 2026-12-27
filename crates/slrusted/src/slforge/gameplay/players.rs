@@ -231,7 +231,9 @@ pub(super) unsafe extern "C" fn player_facts(
             return 2;
         };
         let (session, server) = (&*api.session, &*api.server);
-        let permissions = session.plugin_account(conn).map_or(0, |known| known.0);
+        let permissions = session
+            .plugin_account(conn)
+            .map_or(0, |known| known.permissions);
         let milliseconds = |seconds: f64| (seconds.max(0.0) * 1000.0) as i32;
         let quiet = server
             .last_message_time(conn)
@@ -263,10 +265,29 @@ pub(super) unsafe extern "C" fn player_address(
         let Some(conn) = resolve_player_v1(api, handle) else {
             return 2;
         };
-        let Some((_, address)) = (&*api.session).plugin_account(conn) else {
+        let Some(account) = (&*api.session).plugin_account(conn) else {
             return 2;
         };
-        copy_player_buffer(address.as_bytes(), out, cap, count, 256)
+        copy_player_buffer(account.address.as_bytes(), out, cap, count, 256)
+    })
+}
+
+/// The key of the player's Remote Admin group, empty without one.
+pub(super) unsafe extern "C" fn player_group(
+    ctx: *mut (),
+    handle: Handle,
+    out: *mut u8,
+    cap: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let Some(account) = (&*api.session).plugin_account(conn) else {
+            return 2;
+        };
+        copy_player_buffer(account.group.as_bytes(), out, cap, count, 256)
     })
 }
 

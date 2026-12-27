@@ -137,6 +137,7 @@ public class Player
         if (!CanAsk || !_player.TryGetFacts(out var facts))
             return;
         (ConnectionToClient.rtt, ConnectionToClient.lastMessageTime) = (facts.RoundTrip.TotalSeconds, Time.time - (float)facts.Silence.TotalSeconds);
+        _ = PermissionsGroupName;
         (ReferenceHub.serverRoles.Permissions, ReferenceHub.serverRoles.RemoteAdmin) = (facts.Permissions, RemoteAdminAccess);
         if (ConnectionToClient.address.Length == 0 && _player.TryGetAddress(out string address))
             ConnectionToClient.address = address;
@@ -159,6 +160,11 @@ public class Player
     public bool IsDestroyed { get; private set; }
     /// <summary>Has joined the game, rather than still being on the way in.</summary>
     public bool IsReady { get; internal set; }
+
+    private string? _group;
+
+    /// <summary>Unlike in LabAPI this is the group the player is in now, also one given with <c>setgroup</c>.</summary>
+    public string? PermissionsGroupName => CanAsk ? _group = _player.GroupName : _group;
 
     public string Nickname
     {

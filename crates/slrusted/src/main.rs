@@ -926,6 +926,23 @@ fn load_translations() -> Option<Arc<sl_game::translations::Translations>> {
     }
 }
 
+/// Tells the plugins' side what a player may do and which Remote Admin group they are in.
+fn tell_plugins_account(
+    session: &mut Session,
+    roles: &ServerRoles,
+    auth: &Authentication,
+    conn: ConnectionId,
+) {
+    let role = roles.get(conn);
+    let group = role.and_then(|r| r.group.as_ref());
+    session.set_plugin_account(
+        conn,
+        role.map_or(0, |r| r.effective_permissions()),
+        auth.address(conn).unwrap_or_default(),
+        group.map_or("", |g| g.name.as_str()),
+    );
+}
+
 /// `QueryUser.HandleMessage` → `ServerConsole.EnterCommand(command, QueryCommandSender)`:
 /// the same dispatcher the console uses, with the query client's own permissions.
 fn run_query_command(ctx: &mut Ctx, command: sl_console::QueryCommand) {
@@ -4207,6 +4224,8 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                             admin::roles::refresh_permissions(&mut ctx, j.conn, false);
                             admin::roles::refresh_real_id(&mut ctx, j.conn);
                         }
+                        // Plugins ask for the group as soon as they hear of the player.
+                        tell_plugins_account(&mut session, &roles, &auth, j.conn);
                         // ServerSpecificSettingsSync: the settings pack once authenticated.
                         session.sss_on_authenticated(j.conn, &mut driver.mirror, now);
                         if let Some(l) = session.on_ready_client(
@@ -5261,9 +5280,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             }),
         );
         for conn in players.connections() {
-            let permissions = roles.get(conn).map_or(0, |r| r.effective_permissions());
-            let address = auth.address(conn).unwrap_or_default();
-            session.set_plugin_account(conn, permissions, address);
+            tell_plugins_account(&mut session, &roles, &auth, conn);
         }
         deferred_commands.extend(session.take_plugin_commands());
         for (conn, text, color) in session.take_plugin_console() {

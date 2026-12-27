@@ -104,6 +104,16 @@ pub struct Hit {
     pub position: [f32; 3],
 }
 
+/// What plugins may know of a player's account.
+#[derive(Default)]
+pub struct PluginAccount {
+    /// `ServerRoles.Permissions`.
+    pub permissions: u64,
+    pub address: String,
+    /// The key of the Remote Admin group, empty without one.
+    pub group: String,
+}
+
 #[derive(Default)]
 pub(in crate::session) struct PluginDecisions {
     listening: i32,
@@ -121,8 +131,7 @@ pub(in crate::session) struct PluginDecisions {
     hits: VecDeque<Hit>,
     seed: i32,
     flags: HashMap<ConnectionId, i32>,
-    /// `ServerRoles.Permissions` and the address of each player.
-    pub(in crate::session) accounts: HashMap<ConnectionId, (u64, String)>,
+    pub(in crate::session) accounts: HashMap<ConnectionId, PluginAccount>,
 }
 
 impl PluginDecisions {
@@ -394,18 +403,25 @@ impl Session {
         }
     }
 
-    /// The Remote Admin permissions and the address of a player.
-    pub fn set_plugin_account(&mut self, conn: ConnectionId, permissions: u64, address: &str) {
+    /// The Remote Admin permissions, the address and the group of a player.
+    pub fn set_plugin_account(
+        &mut self,
+        conn: ConnectionId,
+        permissions: u64,
+        address: &str,
+        group: &str,
+    ) {
         let known = self.plugin_decisions.accounts.entry(conn).or_default();
-        known.0 = permissions;
-        if known.1 != address {
-            address.clone_into(&mut known.1);
+        known.permissions = permissions;
+        for (known, now) in [(&mut known.address, address), (&mut known.group, group)] {
+            if known != now {
+                now.clone_into(known);
+            }
         }
     }
 
-    pub fn plugin_account(&self, conn: ConnectionId) -> Option<(u64, &str)> {
-        let (permissions, address) = self.plugin_decisions.accounts.get(&conn)?;
-        Some((*permissions, address))
+    pub fn plugin_account(&self, conn: ConnectionId) -> Option<&PluginAccount> {
+        self.plugin_decisions.accounts.get(&conn)
     }
 
     /// The height of a player's `CharacterController`, 0 for roles without a body.

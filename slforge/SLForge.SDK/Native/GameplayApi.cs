@@ -947,6 +947,19 @@ public static unsafe partial class SlForgeGame
         return ok;
     }
 
+    /// <summary>The key of the player's Remote Admin group, empty without one.</summary>
+    internal static bool TryPlayerGroup(EntityHandle h, out string group)
+    {
+        EnsureGameplayApi();
+        Span<byte> bytes = stackalloc byte[256];
+        int count = 0;
+        bool ok;
+        fixed (byte* p = bytes)
+            ok = Accepted(gameplayApi.PlayerGroup(Api.Ctx, h, p, bytes.Length, &count));
+        group = ok ? System.Text.Encoding.UTF8.GetString(bytes[..count]) : string.Empty;
+        return ok;
+    }
+
     internal static bool ServerCommand(string line)
     {
         EnsureGameplayApi();

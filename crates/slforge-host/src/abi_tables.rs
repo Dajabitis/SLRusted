@@ -163,6 +163,7 @@ game_tables! {
         pub impact_module: unsafe extern "C" fn(*mut (), *mut i32, *mut i32) -> i32,
         pub autosync_send: unsafe extern "C" fn(*mut (), i32, i32, *const u8, i32) -> i32,
         pub relative_position: unsafe extern "C" fn(*mut (), f32, f32, f32, *mut u8, i32, *mut i32) -> i32,
+        pub player_group: unsafe extern "C" fn(*mut (), Handle, *mut u8, i32, *mut i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

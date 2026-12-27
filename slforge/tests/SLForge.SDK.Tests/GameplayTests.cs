@@ -31,7 +31,7 @@ internal static unsafe partial class Program
         Check(!default(Item).Exists && !default(Item).IsCurrent && !default(Item).TryDrop(), "unassigned item needs no capability");
         Check(!default(Firearm).TryRead(out _) && !default(Firearm).TrySetAttachments(1, out var absentCode)
             && absentCode == 0, "unassigned firearm needs no capability");
-        Check(sizeof(GameplayApiNative) == 150 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 151 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
@@ -108,6 +108,7 @@ internal static unsafe partial class Program
             Ragdolls = &GRagdolls, RagdollDetails = &GRagdollDetails, RagdollSpawn = &GRagdollSpawn, CorpseDestroy = &GCorpseDestroy,
             PocketNext = &GPocketNext, PocketDo = &GPocketDo, SinkholeSpawn = &GSinkholeSpawn, ImpactModule = &GImpactModule,
             AutosyncSend = &GAutosyncSend, RelativePosition = &GRelativePosition,
+            PlayerGroup = &GPlayerGroup,
         };
 
     static void ServerSettingsTests()
@@ -130,6 +131,7 @@ internal static unsafe partial class Program
         ServerSettingsTests();
         NewcomerTests();
         CorpseTests();
+        PermissionTests();
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
         var p = Player.GetByConnectionId(ConnectionId);
         Check(p.TrySetRole(RoleTypeId.Scientist, RoleSpawnFlags.AssignInventory | RoleSpawnFlags.ShowIntroScreen)

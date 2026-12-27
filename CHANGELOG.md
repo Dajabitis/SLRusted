@@ -1,5 +1,12 @@
 # Changelog
 
+## One permission file for all plugins · unpublished, 2026-12-27
+
+- `SLForge/configs/permissions.json` gives the groups of `config_remoteadmin.txt` permissions of plugins, such as `myplugin.heal`. SLForge plugins and LabAPI plugins ask the same file. Before, a LabAPI plugin's permission was given to nobody unless another plugin did it.
+- `-` in front refuses a permission: `.*` with `-admintools.rocket` is everything but that one.
+- An edited file counts within a second. LabAPI's `permissions.yml` is taken over once.
+- SLForge gets `player.HasPermission`, `player.GroupName`, `sender.CheckPermission("...")` and `PluginPermissions`. A command registered with a permission of its own can now be used by players who have it.
+
 ## Sinkholes and corpse cleanup for plugins · unpublished, 2026-12-27
 
 - Patches of `SinkholeEnvironmentalHazard.OnEnter` and `CorpsesCommand.Execute` are called, so the console no longer warns about them with CorpsesFallPocketDimension.

@@ -46,6 +46,13 @@ public sealed class PluginCommandContext : CommandSystem.ICommandSender
     /// <summary>Effective permission mask of the sender (console = all bits).</summary>
     public ulong Permissions { get; }
 
+    /// <summary>True when the sender has a plugin's permission, such as "myplugin.heal". The server console has all of
+    /// them, and so has a query client with every Remote Admin permission. A player has those of their group in
+    /// <see cref="PluginPermissions"/>; one who has left has none.</summary>
+    public bool HasPermission(string permission) => ConnectionId is null
+        ? Permissions == ulong.MaxValue
+        : TryGetPlayer(out var player) && player.HasPermission(permission);
+
     internal Func<int, ulong, SLForge.SDK.Features.Players.PlayerIdentity?>? ScopedSenderResolver { private get; set; }
 
     /// <summary>Copies the sender identity when Greenfield offers scoped sender resolution.

@@ -38,7 +38,7 @@ use newcomers::{
 };
 use players::{
     dummies, effect_assign, effect_end, effect_extend, player_address, player_console,
-    player_explode, player_facts, player_flags, player_ghost, player_kill_reason,
+    player_explode, player_facts, player_flags, player_ghost, player_group, player_kill_reason,
     player_set_fake_role, player_set_ghost, player_set_seen_role, player_set_stamina,
     player_spectated, player_stamina,
 };
@@ -1974,6 +1974,7 @@ pub(super) fn table() -> GameplayApiV1 {
         impact_module,
         autosync_send,
         relative_position,
+        player_group,
     }
 }
 
@@ -1986,7 +1987,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            150 * std::mem::size_of::<usize>()
+            151 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);
