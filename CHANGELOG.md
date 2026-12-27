@@ -1,5 +1,9 @@
 # Changelog
 
+## Faster round restart · unpublished, 2026-12-27
+
+- A round restart no longer waits 3.2 seconds before the new map is made. The map is made while the players load, as in the game. Bots are back in the lobby in about 1 second or less instead of 3.5 to 3.8; the original client has not been tried yet.
+
 ## Landing after noclip · unpublished, 2026-12-26
 
 - Turning noclip off with the Remote Admin command no longer leaves the server's copy of the player behind. On thin floors, such as the walkway outside Gate A, that copy fell through and the player died in the pit.

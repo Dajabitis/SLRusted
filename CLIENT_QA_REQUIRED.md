@@ -1,5 +1,11 @@
 # Original-client acceptance
 
+## Round restart without the wait · pending (27 December 2026)
+
+1. `roundrestart` in the lobby, during a round and after a round has ended, several times in a row:
+   the loading screen ends in the lobby each time, with the new map, and nobody is disconnected.
+2. The same with a second player who is slower to load.
+
 ## Built-in map editor · pending (22 December 2026)
 
 1. `mp create Primitive` while looking at a floor, then `mp create <schematic>`: both appear there;
