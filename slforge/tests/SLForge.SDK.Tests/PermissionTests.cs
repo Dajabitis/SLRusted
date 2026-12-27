@@ -30,6 +30,12 @@ internal static unsafe partial class Program
                   "admin": { "inherited_groups": ["limits"], "permissions": ["-admintools.rocket", ".*", "-secret.^*"] },
                   "deep": { "permissions": ["one.*", "two.*.*", "all.^*", "-all.not.*", "-all.*"] },
                   "root": { "permissions": [".^*"] },
+                  "exact": { "permissions": ["tools.heal", "-tools.*", "same.a", "-same.a"] },
+                  "mod": { "permissions": ["tools.*", "-tools.rocket", "-other.x"] },
+                  "head": { "inherited_groups": ["mod"], "permissions": ["tools.rocket", "-tools.kick"] },
+                  "chief": { "inherited_groups": ["head"] },
+                  "both": { "inherited_groups": ["mod", "gives"] },
+                  "gives": { "permissions": ["tools.rocket", "other.^*"] },
                   "limits": { "permissions": ["-shop.buy"] },
                   "empty": null,
                 }
@@ -48,7 +54,16 @@ internal static unsafe partial class Program
             Check(PluginPermissions.Has("owner", "admintools.rocket") && PluginPermissions.Has("owner", "word"), "everything");
             Check(PluginPermissions.Has("admin", "admintools.heal") && !PluginPermissions.Has("admin", "admintools.rocket")
                 && !PluginPermissions.Has("admin", "secret.door") && !PluginPermissions.Has("admin", "secret.door.open")
-                && !PluginPermissions.Has("admin", "shop.buy"), "refusals win");
+                && PluginPermissions.Has("admin", "shop.buy"), "a group's own entry wins over an inherited one");
+            Check(PluginPermissions.Has("exact", "tools.heal") && !PluginPermissions.Has("exact", "tools.kick")
+                && !PluginPermissions.Has("exact", "same.a"), "the more exact entry wins, and a refusal over its equal");
+            Check(!PluginPermissions.Has("mod", "tools.rocket") && PluginPermissions.Has("head", "tools.rocket")
+                && PluginPermissions.Has("mod", "tools.kick") && !PluginPermissions.Has("head", "tools.kick")
+                && PluginPermissions.Has("head", "tools.heal"), "a group changes what it inherits");
+            Check(PluginPermissions.Has("chief", "tools.rocket") && !PluginPermissions.Has("chief", "tools.kick"), "the nearer group wins");
+            Check(!PluginPermissions.Has("both", "tools.rocket") && !PluginPermissions.Has("both", "other.x")
+                && PluginPermissions.Has("both", "other.y"), "groups inherited side by side count as one");
+            Check(PluginPermissions.Of("head").SequenceEqual(["tools.rocket", "tools.*"]) && PluginPermissions.Of("exact").SequenceEqual(["tools.heal"]), "list of what counts");
             Check(!PluginPermissions.Has("limits", "admintools.heal"), "a refusal gives nothing");
             Check(PluginPermissions.Of("vip").SequenceEqual(["queue.*", "shop.buy"]) && PluginPermissions.Of("admin").SequenceEqual([".*"]), "list");
 

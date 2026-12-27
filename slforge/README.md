@@ -141,8 +141,11 @@ ask the same one:
 - `default` is for players without a group. A group that is not in the file has nothing.
 - `myplugin.*` gives one level, such as `myplugin.heal`. `myplugin.*.*` gives up to two, so `myplugin.heal.all` too,
   and so on. `myplugin.^*` gives all levels. `.*` alone gives everything.
-- A `-` in front refuses. It wins wherever it stands, also when it is inherited: `owner` has everything but
-  `admintools.rocket`.
+- A `-` in front refuses: `owner` has everything but `admintools.rocket`.
+- The more exact entry wins: `-admintools.*` with `admintools.heal` leaves `heal`. For the same entry with and without
+  `-`, the refusal wins.
+- A group's own entries win over inherited ones, so a group can give back what the one below refuses, and the other way
+  round. Its own `.*` gives everything, whatever the inherited groups refuse.
 - Changes count within a second. A file with a mistake is reported in the console and the old permissions stay.
 - The server console has every permission.
 

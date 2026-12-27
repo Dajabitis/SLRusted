@@ -9,7 +9,8 @@ public sealed class PermissionGroup
     public IReadOnlyList<string> InheritedGroups { get; init; } = [];
     /// <summary>Permissions such as "myplugin.heal". "myplugin.*" stands for the level below "myplugin",
     /// "myplugin.*.*" for up to two levels, "myplugin.^*" for all levels, and ".*" for every permission.
-    /// A "-" in front takes them away, also from what is inherited: ".*" with "-myplugin.heal" is everything but that.</summary>
+    /// A "-" in front takes them away: ".*" with "-myplugin.heal" is everything but that. The more exact entry wins, and
+    /// the group's own entries win over inherited ones.</summary>
     public IReadOnlyList<string> Permissions { get; init; } = [];
 }
 
@@ -84,27 +85,43 @@ public static class PluginPermissions
     public static bool Has(string? group, string permission)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(permission);
-        return IsGiven(Written(group), permission);
+        return IsGiven(Layers(group), permission);
     }
 
     /// <summary>What the group has, inherited permissions included. One like "myplugin.*" is told as written, even
     /// when something below it is refused, so ask <see cref="Has"/> about a single permission.</summary>
     public static IReadOnlyList<string> Of(string? group)
     {
-        var written = Written(group);
-        return [.. written.Where(entry => entry[0] != Refused && IsGiven(written, entry)).Distinct(StringComparer.Ordinal)];
+        var layers = Layers(group);
+        return [.. layers.SelectMany(layer => layer).Where(entry => entry[0] != Refused && IsGiven(layers, entry))
+            .Distinct(StringComparer.Ordinal)];
     }
 
-    /// <summary>A refusal counts wherever it stands.</summary>
-    private static bool IsGiven(List<string> written, string permission)
+    /// <summary>The nearest group that says anything decides, there the most exact entry, and a refusal over its equal.</summary>
+    private static bool IsGiven(List<List<string>> layers, string permission)
     {
-        return written.Any(entry => Covers(entry, permission))
-            && !written.Any(entry => entry[0] == Refused && Covers(entry.AsSpan(1), permission));
+        foreach (var layer in layers)
+        {
+            (int, int)? best = null;
+            bool given = false;
+            foreach (string entry in layer)
+            {
+                bool refuses = entry[0] == Refused;
+                if (Match(refuses ? entry.AsSpan(1) : entry, permission) is not { } exactness) continue;
+                int order = best is { } before ? exactness.CompareTo(before) : 1;
+                if (order > 0) (best, given) = (exactness, !refuses);
+                else if (order == 0 && refuses) given = false;
+            }
+            if (best is not null) return given;
+        }
+        return false;
     }
 
-    private static bool Covers(ReadOnlySpan<char> entry, ReadOnlySpan<char> permission)
+    /// <summary>How exactly an entry names the permission, null when it does not cover it. More text in front of the
+    /// stars is more exact, then fewer levels.</summary>
+    private static (int Named, int Narrowness)? Match(ReadOnlySpan<char> entry, ReadOnlySpan<char> permission)
     {
-        if (entry.SequenceEqual(permission)) return true;
+        if (entry.SequenceEqual(permission)) return (int.MaxValue, 0);
         int levels = 0;
         if (entry.EndsWith(AllLevels))
         {
@@ -112,16 +129,15 @@ public static class PluginPermissions
             levels = int.MaxValue;
         }
         for (; levels != int.MaxValue && entry.EndsWith(OneLevel); levels++) entry = entry[..^OneLevel.Length];
-        if (levels == 0) return false;
+        if (levels == 0) return null;
         // Nothing in front, as in ".*".
-        if (entry.IsEmpty) return true;
-        if (!permission.StartsWith(entry) || permission.Length <= entry.Length + 1 || permission[entry.Length] != '.') return false;
+        if (entry.IsEmpty) return (0, 0);
+        if (!permission.StartsWith(entry) || permission.Length <= entry.Length + 1 || permission[entry.Length] != '.') return null;
         var below = permission[entry.Length..];
         // Of() asks about entries too, and one for all levels is more than any number of stars.
-        return levels == int.MaxValue || !below.EndsWith(AllLevels) && below.Count('.') <= levels;
+        return levels == int.MaxValue || !below.EndsWith(AllLevels) && below.Count('.') <= levels
+            ? (entry.Length, -levels) : null;
     }
-
-    private static List<string> Written(string? group) => [.. Inherited(group).SelectMany(one => one.Permissions)];
 
     /// <summary>Gives permissions to a group, or refuses them with a "-" in front, and saves the file.</summary>
     /// <returns>False when the file could not be read or written.</returns>
@@ -171,20 +187,21 @@ public static class PluginPermissions
         }
     }
 
-    private static List<PermissionGroup> Inherited(string? group)
+    /// <summary>The entries of the group, then those of the groups it inherits, then of the ones these inherit.</summary>
+    private static List<List<string>> Layers(string? group)
     {
         var all = Groups;
-        List<PermissionGroup> found = [];
+        List<List<string>> layers = [];
+        // Groups may inherit from each other in a circle.
         HashSet<string> seen = [];
-        Queue<string> open = new([group ?? DefaultGroup]);
-        while (open.TryDequeue(out var name))
+        List<string> names = [group ?? DefaultGroup];
+        while (names.Count > 0)
         {
-            // Groups may inherit from each other in a circle.
-            if (!seen.Add(name) || !all.TryGetValue(name, out var one)) continue;
-            found.Add(one);
-            foreach (string next in one.InheritedGroups) open.Enqueue(next);
+            var found = names.Where(seen.Add).Select(all.GetValueOrDefault).OfType<PermissionGroup>().ToList();
+            layers.Add([.. found.SelectMany(one => one.Permissions)]);
+            names = [.. found.SelectMany(one => one.InheritedGroups)];
         }
-        return found;
+        return layers;
     }
 
     private static void Look()
