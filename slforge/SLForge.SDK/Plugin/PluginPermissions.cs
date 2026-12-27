@@ -7,7 +7,8 @@ public sealed class PermissionGroup
 {
     /// <summary>Groups whose permissions this one has too.</summary>
     public IReadOnlyList<string> InheritedGroups { get; init; } = [];
-    /// <summary>Permissions such as "myplugin.heal". "myplugin.*" stands for all below "myplugin", ".*" for every one.
+    /// <summary>Permissions such as "myplugin.heal". "myplugin.*" stands for the level below "myplugin",
+    /// "myplugin.*.*" for up to two levels, "myplugin.^*" for all levels, and ".*" for every permission.
     /// A "-" in front takes them away, also from what is inherited: ".*" with "-myplugin.heal" is everything but that.</summary>
     public IReadOnlyList<string> Permissions { get; init; } = [];
 }
@@ -15,15 +16,16 @@ public sealed class PermissionGroup
 /// <summary>
 /// Permissions that plugins make up themselves, given to the groups of <c>config_remoteadmin.txt</c> in
 /// <c>SLForge/configs/permissions.json</c>. All ports share the file, and LabAPI plugins ask it too. Players without a
-/// group have those of "default". The rules are LabAPI's, but "myplugin.*" reaches
-/// all levels and "-" refuses. An edited file counts within a second.
+/// group have those of "default". The rules are LabAPI's, with more
+/// than one level and "-" to refuse. An edited file counts within a second.
 /// </summary>
 public static class PluginPermissions
 {
     internal const string FileName = "permissions.json";
     /// <summary>The group of players who have none.</summary>
     public const string DefaultGroup = "default";
-    private const string Everything = ".*";
+    private const string OneLevel = ".*";
+    private const string AllLevels = ".^*";
     private const char Refused = '-';
     private const long LookEveryMilliseconds = 1000;
 
@@ -96,11 +98,27 @@ public static class PluginPermissions
     /// <summary>A refusal counts wherever it stands.</summary>
     private static bool IsGiven(List<string> written, string permission)
     {
-        // "myplugin.*" covers what starts with "myplugin."
-        bool Covers(ReadOnlySpan<char> entry) => entry.SequenceEqual(Everything) || entry.SequenceEqual(permission) ||
-            entry.EndsWith(Everything) && permission.AsSpan().StartsWith(entry[..^1]);
-        return written.Any(entry => Covers(entry))
-            && !written.Any(entry => entry[0] == Refused && Covers(entry.AsSpan(1)));
+        return written.Any(entry => Covers(entry, permission))
+            && !written.Any(entry => entry[0] == Refused && Covers(entry.AsSpan(1), permission));
+    }
+
+    private static bool Covers(ReadOnlySpan<char> entry, ReadOnlySpan<char> permission)
+    {
+        if (entry.SequenceEqual(permission)) return true;
+        int levels = 0;
+        if (entry.EndsWith(AllLevels))
+        {
+            entry = entry[..^AllLevels.Length];
+            levels = int.MaxValue;
+        }
+        for (; levels != int.MaxValue && entry.EndsWith(OneLevel); levels++) entry = entry[..^OneLevel.Length];
+        if (levels == 0) return false;
+        // Nothing in front, as in ".*".
+        if (entry.IsEmpty) return true;
+        if (!permission.StartsWith(entry) || permission.Length <= entry.Length + 1 || permission[entry.Length] != '.') return false;
+        var below = permission[entry.Length..];
+        // Of() asks about entries too, and one for all levels is more than any number of stars.
+        return levels == int.MaxValue || !below.EndsWith(AllLevels) && below.Count('.') <= levels;
     }
 
     private static List<string> Written(string? group) => [.. Inherited(group).SelectMany(one => one.Permissions)];

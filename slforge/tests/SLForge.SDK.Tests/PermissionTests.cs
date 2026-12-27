@@ -27,15 +27,23 @@ internal static unsafe partial class Program
                   "vip": { "inherited_groups": ["default", "loop"], "permissions": ["queue.*"] },
                   "loop": { "inherited_groups": ["vip"], "permissions": null },
                   "owner": { "permissions": [".*"] },
-                  "admin": { "inherited_groups": ["limits"], "permissions": ["-admintools.rocket", ".*", "-secret.*"] },
+                  "admin": { "inherited_groups": ["limits"], "permissions": ["-admintools.rocket", ".*", "-secret.^*"] },
+                  "deep": { "permissions": ["one.*", "two.*.*", "all.^*", "-all.not.*", "-all.*"] },
+                  "root": { "permissions": [".^*"] },
                   "limits": { "permissions": ["-shop.buy"] },
                   "empty": null,
                 }
                 """);
             Check(PluginPermissions.Has(null, "shop.buy") && !PluginPermissions.Has(null, "shop.sell"), "players without a group");
             Check(!PluginPermissions.Has("unknown", "shop.buy") && !PluginPermissions.Has("empty", "shop.buy"), "a group without permissions");
-            Check(PluginPermissions.Has("vip", "queue.skip") && PluginPermissions.Has("vip", "queue.skip.all")
-                && !PluginPermissions.Has("vip", "queue") && !PluginPermissions.Has("vip", "queuer.skip"), "a star stands for all below");
+            Check(PluginPermissions.Has("vip", "queue.skip") && !PluginPermissions.Has("vip", "queue.skip.all")
+                && !PluginPermissions.Has("vip", "queue") && !PluginPermissions.Has("vip", "queuer.skip"), "a star stands for one level");
+            Check(PluginPermissions.Has("deep", "two.a") && PluginPermissions.Has("deep", "two.a.b")
+                && !PluginPermissions.Has("deep", "two.a.b.c") && !PluginPermissions.Has("deep", "two"), "two stars stand for up to two levels");
+            Check(PluginPermissions.Has("deep", "all.a.b") && PluginPermissions.Has("deep", "all.a.b.c.d")
+                && !PluginPermissions.Has("deep", "all.a") && !PluginPermissions.Has("deep", "all.not.a")
+                && PluginPermissions.Has("deep", "all.not.a.b") && PluginPermissions.Has("root", "a.b.c"), "every level, less what is refused");
+            Check(PluginPermissions.Of("deep").SequenceEqual(["one.*", "two.*.*", "all.^*"]), "a smaller refusal does not hide what is given");
             Check(PluginPermissions.Has("vip", "shop.buy") && PluginPermissions.Has("loop", "queue.skip"), "inherited, also in a circle");
             Check(PluginPermissions.Has("owner", "admintools.rocket") && PluginPermissions.Has("owner", "word"), "everything");
             Check(PluginPermissions.Has("admin", "admintools.heal") && !PluginPermissions.Has("admin", "admintools.rocket")

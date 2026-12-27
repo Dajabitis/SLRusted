@@ -4,7 +4,7 @@
 
 - `SLForge/configs/permissions.json` gives the groups of `config_remoteadmin.txt` permissions of plugins, such as `myplugin.heal`. SLForge plugins and LabAPI plugins ask the same file. Before, a LabAPI plugin's permission was given to nobody unless another plugin did it.
 - `-` in front refuses a permission: `.*` with `-admintools.rocket` is everything but that one.
-- `myplugin.*` reaches all levels, such as `myplugin.heal.all`. In LabAPI it is only the first one.
+- `myplugin.*` gives one level, as in LabAPI, `myplugin.*.*` up to two and `myplugin.^*` all of them.
 - An edited file counts within a second. LabAPI's `permissions.yml` is taken over once.
 - SLForge gets `player.HasPermission`, `player.GroupName`, `sender.CheckPermission("...")` and `PluginPermissions`. A command registered with a permission of its own can now be used by players who have it.
 
