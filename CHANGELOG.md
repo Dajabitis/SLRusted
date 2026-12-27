@@ -1,9 +1,13 @@
 # Changelog
 
+## Jumping up stairs · unpublished, 2026-12-27
+
+- Jumping up stairs or a slope no longer pushes the server's copy of the player through them. Outside Gate A it fell into the pit and the player died at the top of the stairs.
+
 ## Shut doors and pit deaths · unpublished, 2026-12-27
 
 - A player who jumps while a door is shut on them is no longer lifted onto the door and the roof above it on the server.
-- The console says where a player was, on the server and by their own account, in the last seconds before a death in a pit. The falls reported on the walkway outside Gate A are not explained yet.
+- The console says where a player was, on the server and by their own account, in the last seconds before a death in a pit.
 
 ## Faster round restart · unpublished, 2026-12-27
 
