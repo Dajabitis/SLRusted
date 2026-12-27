@@ -139,7 +139,7 @@ ask the same one:
 ```
 
 - `default` is for players without a group. A group that is not in the file has nothing.
-- `myplugin.*` gives `myplugin.heal` but not `myplugin.heal.all`. `.*` gives everything.
+- `myplugin.*` gives everything below `myplugin`, such as `myplugin.heal` and `myplugin.heal.all`. `.*` gives everything.
 - A `-` in front refuses. It wins wherever it stands, also when it is inherited: `owner` has everything but
   `admintools.rocket`.
 - Changes count within a second. A file with a mistake is reported in the console and the old permissions stay.

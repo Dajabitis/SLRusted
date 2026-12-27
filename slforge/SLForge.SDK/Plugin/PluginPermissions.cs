@@ -7,7 +7,7 @@ public sealed class PermissionGroup
 {
     /// <summary>Groups whose permissions this one has too.</summary>
     public IReadOnlyList<string> InheritedGroups { get; init; } = [];
-    /// <summary>Permissions such as "myplugin.heal". "myplugin.*" stands for all directly below "myplugin", ".*" for every one.
+    /// <summary>Permissions such as "myplugin.heal". "myplugin.*" stands for all below "myplugin", ".*" for every one.
     /// A "-" in front takes them away, also from what is inherited: ".*" with "-myplugin.heal" is everything but that.</summary>
     public IReadOnlyList<string> Permissions { get; init; } = [];
 }
@@ -15,7 +15,8 @@ public sealed class PermissionGroup
 /// <summary>
 /// Permissions that plugins make up themselves, given to the groups of <c>config_remoteadmin.txt</c> in
 /// <c>SLForge/configs/permissions.json</c>. All ports share the file, and LabAPI plugins ask it too. Players without a
-/// group have those of "default". The rules are LabAPI's, and "-" to refuse. An edited file counts within a second.
+/// group have those of "default". The rules are LabAPI's, but "myplugin.*" reaches
+/// all levels and "-" refuses. An edited file counts within a second.
 /// </summary>
 public static class PluginPermissions
 {
@@ -95,10 +96,9 @@ public static class PluginPermissions
     /// <summary>A refusal counts wherever it stands.</summary>
     private static bool IsGiven(List<string> written, string permission)
     {
-        int dot = permission.LastIndexOf('.');
-        string? above = dot < 0 ? null : permission[..dot] + Everything;
+        // "myplugin.*" covers what starts with "myplugin."
         bool Covers(ReadOnlySpan<char> entry) => entry.SequenceEqual(Everything) || entry.SequenceEqual(permission) ||
-            above is not null && entry.SequenceEqual(above);
+            entry.EndsWith(Everything) && permission.AsSpan().StartsWith(entry[..^1]);
         return written.Any(entry => Covers(entry))
             && !written.Any(entry => entry[0] == Refused && Covers(entry.AsSpan(1)));
     }

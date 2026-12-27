@@ -34,12 +34,13 @@ internal static unsafe partial class Program
                 """);
             Check(PluginPermissions.Has(null, "shop.buy") && !PluginPermissions.Has(null, "shop.sell"), "players without a group");
             Check(!PluginPermissions.Has("unknown", "shop.buy") && !PluginPermissions.Has("empty", "shop.buy"), "a group without permissions");
-            Check(PluginPermissions.Has("vip", "queue.skip") && !PluginPermissions.Has("vip", "queue.skip.all")
-                && !PluginPermissions.Has("vip", "queue"), "a star stands for one level");
+            Check(PluginPermissions.Has("vip", "queue.skip") && PluginPermissions.Has("vip", "queue.skip.all")
+                && !PluginPermissions.Has("vip", "queue") && !PluginPermissions.Has("vip", "queuer.skip"), "a star stands for all below");
             Check(PluginPermissions.Has("vip", "shop.buy") && PluginPermissions.Has("loop", "queue.skip"), "inherited, also in a circle");
             Check(PluginPermissions.Has("owner", "admintools.rocket") && PluginPermissions.Has("owner", "word"), "everything");
             Check(PluginPermissions.Has("admin", "admintools.heal") && !PluginPermissions.Has("admin", "admintools.rocket")
-                && !PluginPermissions.Has("admin", "secret.door") && !PluginPermissions.Has("admin", "shop.buy"), "refusals win");
+                && !PluginPermissions.Has("admin", "secret.door") && !PluginPermissions.Has("admin", "secret.door.open")
+                && !PluginPermissions.Has("admin", "shop.buy"), "refusals win");
             Check(!PluginPermissions.Has("limits", "admintools.heal"), "a refusal gives nothing");
             Check(PluginPermissions.Of("vip").SequenceEqual(["queue.*", "shop.buy"]) && PluginPermissions.Of("admin").SequenceEqual([".*"]), "list");
 
