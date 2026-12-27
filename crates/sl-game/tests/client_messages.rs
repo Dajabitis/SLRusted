@@ -476,6 +476,24 @@ fn the_first_nickname_command_sanitizes_and_the_next_ones_are_ignored() {
 }
 
 #[test]
+fn a_filtered_nickname_is_only_shown_changed() {
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    f.session.reload_gameplay_config(SessionConfig {
+        online_mode: false,
+        nickname_filter: sl_game::nickname::NicknameFilter::new("bad", "good").unwrap(),
+        ..Default::default()
+    });
+    f.set_nick(&encoded_string("BadPaw"));
+    assert_eq!(f.session.nickname(1), Some("BadPaw"));
+    assert_eq!(
+        f.session.display_name(1).as_deref(),
+        Some("goodPaw<color=#855439>*</color>")
+    );
+}
+
+#[test]
 fn nickname_command_fallbacks_match_the_original() {
     // Null, empty and overlong names: the game bans or kicks; the nickname is a placeholder.
     for (payload, expected) in [

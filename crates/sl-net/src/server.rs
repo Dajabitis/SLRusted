@@ -61,7 +61,11 @@ pub struct ServerConfig {
     pub scene_name: String,
     /// The peer MTU (fixed in SCP:SL's LiteNetLib).
     pub mtu: usize,
+    /// `NetworkManager.maxConnections`: more are refused here, whoever they are. Preauthentication
+    /// refuses at the slots, but lets some exceed them.
     pub max_connections: usize,
+    /// `CustomNetworkManager.slots`.
+    pub slots: usize,
     /// `disconnectInactiveConnections` / `disconnectInactiveTimeout`.
     pub inactive_timeout: Option<f64>,
     /// Per-connection game-message rate guard (messages per second, sustained). The game
@@ -78,6 +82,7 @@ impl Default for ServerConfig {
             scene_name: "Assets/_Scenes/Facility.unity".into(),
             mtu: litenet::packet::MTU,
             max_connections: usize::MAX,
+            slots: usize::MAX,
             inactive_timeout: None,
             message_rate_limit: 4096,
         }
@@ -85,6 +90,11 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
+    /// `CustomNetworkManager.MaxPlayers` for so many slots and reserved ones.
+    pub fn connections_for(slots: usize, reserved: usize) -> usize {
+        ((slots + reserved) * 2 + 50).min(usize::from(u16::MAX))
+    }
+
     /// Validate the Mirror threshold against the fixed LiteNetLib transport MTU.
     pub fn validate(&self) -> Result<(), &'static str> {
         if !(MIN_SERVER_MTU..=litenet::packet::MTU).contains(&self.mtu) {
@@ -527,6 +537,12 @@ impl MirrorServer {
         self.config.max_connections = max_connections;
     }
 
+    /// `max_players` and `reserved_slots`, with room for those who may exceed them.
+    pub fn set_slots(&mut self, slots: usize, reserved: usize) {
+        self.config.slots = slots;
+        self.config.max_connections = ServerConfig::connections_for(slots, reserved);
+    }
+
     /// Accepts a game message id. Like Mirror, a message without a handler disconnects the client.
     pub fn register(&mut self, id: u16) {
         self.registered.insert(id);
@@ -680,7 +696,7 @@ impl MirrorServer {
     ) -> bool {
         if conn == 0
             || self.connections.contains_key(&conn)
-            || self.connections.len() >= self.most_connections()
+            || self.connections.len() >= self.config.max_connections
         {
             self.disconnects.push_back((conn, None));
             return false;

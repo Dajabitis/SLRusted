@@ -332,6 +332,8 @@ pub mod workstations;
 pub struct SessionConfig {
     /// `PlayerAuthenticationManager.OnlineMode`: `CmdSetNick` is ignored while it is set.
     pub online_mode: bool,
+    /// `nickname_filter`.
+    pub nickname_filter: Option<crate::nickname::NicknameFilter>,
     pub dms_enabled: bool,
     pub dms_activation_time: f64,
     /// `team_respawn_queue`.
@@ -399,6 +401,7 @@ impl Default for SessionConfig {
     fn default() -> Self {
         Self {
             online_mode: true,
+            nickname_filter: None,
             dms_enabled: true,
             dms_activation_time: crate::deadman::DEFAULT_ACTIVATION_TIME,
             team_queue: crate::roles::DEFAULT_TEAM_QUEUE.into(),
@@ -2197,6 +2200,20 @@ impl Session {
         self.sync_card_owner(conn);
     }
 
+    /// `NicknameSync.SetNick`: a name that the filter changes is only shown changed. The console
+    /// and the logs keep the real one.
+    pub fn filter_nickname(&mut self, conn: ConnectionId, players: &Players, world: &mut World) {
+        let shown = self
+            .config
+            .nickname_filter
+            .as_ref()
+            .zip(self.nicknames.get(&conn))
+            .and_then(|(filter, nickname)| filter.apply(nickname));
+        if let Some(shown) = shown {
+            self.set_display_name(conn, Some(&shown), players, world);
+        }
+    }
+
     /// `NicknameSync.DisplayName`: the cleaned custom name, or `MyNick` when none is set.
     pub fn display_name(&self, conn: ConnectionId) -> Option<String> {
         self.player_meta
@@ -2870,6 +2887,7 @@ impl Session {
         }
         self.nicknames.insert(conn, synced);
         self.sync_card_owner(conn);
+        self.filter_nickname(conn, players, world);
         Some(if nickname == Nickname::Empty {
             NickCommand::Empty
         } else {

@@ -118,6 +118,8 @@ pub struct PreauthOverrides {
     pub delay_time: u8,
     pub geoblock_ignore_whitelisted: bool,
     pub use_reserved_slots: bool,
+    /// `reserved_slots`. None: as many as there are players with one.
+    pub reserved_slots: Option<u32>,
     /// `enable_proxy_ip_passthrough` with `trusted_proxies_ip_addresses`.
     pub trusted_proxies: Vec<String>,
 }
@@ -143,6 +145,7 @@ impl Default for PreauthOverrides {
             delay_time: 5,
             geoblock_ignore_whitelisted: true,
             use_reserved_slots: true,
+            reserved_slots: None,
             trusted_proxies: Vec::new(),
         }
     }
@@ -458,6 +461,9 @@ fn supported(key: &str) -> bool {
             | "enable_proxy_ip_passthrough"
             | "trusted_proxies_ip_addresses"
             | "use_reserved_slots"
+            | "reserved_slots"
+            | "nickname_filter"
+            | "nickname_filter_replacement"
             | "geoblocking_ignore_whitelisted"
             | "broadcast_kicks"
             | "broadcast_kick_text"
@@ -791,6 +797,14 @@ pub fn overlay(base: &Config, yaml: &YamlConfig, toml_keys: &HashSet<String>) ->
             "auto_decon_broadcast_message",
             "Light Containment Zone is being decontaminated",
         )
+    );
+    set!(
+        gameplay.nickname_filter,
+        yaml.get_string("nickname_filter", "")
+    );
+    set!(
+        gameplay.nickname_filter_replacement,
+        yaml.get_string("nickname_filter_replacement", "")
     );
     set!(
         gameplay.auto_decon_broadcast_time,
@@ -1155,6 +1169,10 @@ pub fn overlay(base: &Config, yaml: &YamlConfig, toml_keys: &HashSet<String>) ->
         delay_time: yaml.get_byte("connections_delay_time", 5),
         geoblock_ignore_whitelisted: yaml.get_bool("geoblocking_ignore_whitelisted", true),
         use_reserved_slots: yaml.get_bool("use_reserved_slots", true),
+        reserved_slots: match yaml.get_int("reserved_slots", i32::MIN) {
+            i32::MIN => None,
+            slots => Some(slots.max(0) as u32),
+        },
         trusted_proxies: Vec::new(),
     };
     if preauth.challenge_mode == 0 {
@@ -1611,6 +1629,9 @@ ff_detector_window_ban_time: 1h
              enable_proxy_ip_passthrough: true\n\
              trusted_proxies_ip_addresses:\n - 127.0.0.1\n\
              use_reserved_slots: false\n\
+             reserved_slots: 3\n\
+             nickname_filter: bad.*word\n\
+             nickname_filter_replacement: nice\n\
              geoblocking_ignore_whitelisted: false\n",
         );
         let s = overlay(&Config::default(), &yaml, &HashSet::new());
@@ -1637,6 +1658,11 @@ ff_detector_window_ban_time: 1h
         assert_eq!(p.issued_threshold, 50);
         assert_eq!(p.trusted_proxies, vec!["127.0.0.1".to_owned()]);
         assert!(!p.use_reserved_slots);
+        assert_eq!(p.reserved_slots, Some(3));
+        assert_eq!(PreauthOverrides::default().reserved_slots, None);
+        let gameplay = &s.config.gameplay;
+        assert_eq!(gameplay.nickname_filter, "bad.*word");
+        assert_eq!(gameplay.nickname_filter_replacement, "nice");
         assert!(!p.geoblock_ignore_whitelisted);
     }
 

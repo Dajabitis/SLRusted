@@ -100,6 +100,7 @@ Every other event comes after the fact.
 - `Authenticating`, which Northwood's LabAPI lacks and the changed one of ServerQueue has. Handlers may take as long as
   they like, one after another, and show a text meanwhile; what comes after an `await` runs on the server's thread.
   While a plugin listens, people can connect to a full server. The server itself never lets in more than fit.
+  Northwood staff get in without a plugin being asked.
 - `Player.Count` is how many slots are taken: everybody from the moment they are let in, and no dummies. LabAPI itself
   counts dummies and leaves out who still loads, with which ServerQueue let the whole queue in at once. `ReadyList` is
   as in LabAPI.

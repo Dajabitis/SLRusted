@@ -71,16 +71,12 @@ impl MirrorServer {
     }
 
     pub fn slots(&self) -> usize {
-        self.config.max_connections
+        self.config.slots
     }
 
-    /// `CustomNetworkManager.MaxPlayers`: the connections there may be while some of them wait.
+    /// The connections there may be, those who wait included.
     pub fn most_connections(&self) -> usize {
-        if self.gate.is_held {
-            self.config.max_connections * 2 + 50
-        } else {
-            self.config.max_connections
-        }
+        self.config.max_connections
     }
 
     pub fn is_waiting(&self, conn: ConnectionId) -> bool {
@@ -96,7 +92,7 @@ impl MirrorServer {
 
     /// How many more fit into the game.
     pub fn free_slots(&self) -> usize {
-        self.config.max_connections.saturating_sub(self.inside())
+        self.config.slots.saturating_sub(self.inside())
     }
 
     /// Tells the listener of a waiting connection.
@@ -108,6 +104,18 @@ impl MirrorServer {
         {
             waiting.reserved = reserved;
             self.gate.newcomers.push_back(newcomer);
+        }
+    }
+
+    /// Lets someone in whom no plugin may keep out. `reserved` as in [`Self::announce_newcomer`].
+    pub fn admit_at_once(&mut self, conn: ConnectionId, reserved: bool) {
+        if let Some(waiting) = self
+            .connections
+            .get_mut(&conn)
+            .and_then(|c| c.waiting.as_mut())
+        {
+            waiting.reserved = reserved;
+            self.accept_newcomer(conn);
         }
     }
 
@@ -232,7 +240,7 @@ mod tests {
 
     fn server(slots: usize) -> MirrorServer {
         let mut server = MirrorServer::new(ServerConfig {
-            max_connections: slots,
+            slots,
             scene_name: "Facility".into(),
             ..ServerConfig::default()
         });
@@ -366,6 +374,35 @@ mod tests {
         server.accept_newcomer(2);
         server.step_waiting(0.0);
         assert_eq!(entered(&mut server), [1, 2]);
+    }
+
+    #[test]
+    fn more_than_the_slots_may_connect_when_preauthentication_lets_them() {
+        let mut server = server(1);
+        server.hold_newcomers(false, 0.0);
+        server.set_slots(1, 0);
+        for conn in 1..=3 {
+            server.on_connected(conn, 0.0);
+        }
+        assert_eq!(server.poll_disconnect(), None);
+        assert_eq!((server.inside(), server.slots()), (3, 1));
+        for conn in 4..=53 {
+            server.on_connected(conn, 0.0);
+        }
+        assert_eq!(server.poll_disconnect(), Some((53, None)), "the hard limit");
+    }
+
+    #[test]
+    fn no_plugin_hears_of_someone_it_may_not_keep_out() {
+        let mut server = server(1);
+        connect(&mut server, 1);
+        server.accept_newcomer(1);
+        server.on_connected(2, 0.0);
+        server.admit_at_once(2, true);
+        server.step_waiting(0.0);
+        assert_eq!(entered(&mut server), [1, 2]);
+        assert_eq!(server.next_newcomer().map(|n| n.conn), Some(1));
+        assert_eq!(server.next_newcomer(), None);
     }
 
     #[test]

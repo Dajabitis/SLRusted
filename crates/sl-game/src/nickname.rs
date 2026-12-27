@@ -153,9 +153,50 @@ pub(crate) fn my_nick(value: &str) -> String {
     }
 }
 
+/// `NicknameSync._nickFilter` and `_replacement`.
+#[derive(Clone, Debug)]
+pub struct NicknameFilter {
+    pattern: regex::Regex,
+    replacement: String,
+}
+
+impl NicknameFilter {
+    /// None for an empty pattern. Nearly all of .NET's syntax works, but not looking around.
+    pub fn new(pattern: &str, replacement: &str) -> Result<Option<Self>, String> {
+        if pattern.is_empty() {
+            return Ok(None);
+        }
+        regex::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .build()
+            .map(|pattern| {
+                Some(Self {
+                    pattern,
+                    replacement: replacement.to_owned(),
+                })
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    /// The name to show instead, if it has to be another one.
+    pub fn apply(&self, nickname: &str) -> Option<String> {
+        let shown = self.pattern.replace_all(nickname, &self.replacement);
+        (shown != nickname).then(|| shown.into_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_filter_replaces_in_any_case_and_leaves_other_names_alone() {
+        let filter = NicknameFilter::new("bad(word)?", "***").unwrap().unwrap();
+        assert_eq!(filter.apply("xBADWORDx Bad"), Some("x***x ***".into()));
+        assert_eq!(filter.apply("Pawmii"), None);
+        assert!(NicknameFilter::new("", "x").unwrap().is_none());
+        assert!(NicknameFilter::new("(", "x").is_err());
+    }
 
     #[test]
     fn cleaning() {

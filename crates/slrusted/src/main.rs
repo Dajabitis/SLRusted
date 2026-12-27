@@ -847,6 +847,7 @@ fn preauth_config(
         delay_time: overrides.delay_time,
         geoblock_ignore_whitelisted: overrides.geoblock_ignore_whitelisted,
         use_reserved_slots: overrides.use_reserved_slots,
+        reserved_slots: overrides.reserved_slots,
         trusted_proxies: (!trusted_proxies.is_empty()).then_some(trusted_proxies),
         ..Default::default()
     }
@@ -1078,7 +1079,15 @@ fn apply_config_reload(
         tickrate: next.idle.idle_mode_tickrate,
     });
     idle.set_normal_tickrate(next.network.tickrate);
-    server.set_live_config(next.network.tickrate, next.network.slots as usize);
+    let reserved_wanted = candidate.settings.preauth().reserved_slots;
+    preauth.config.reserved_slots = reserved_wanted;
+    let slots = next.network.slots as usize;
+    let reserved = reserved_slots(admin_data, reserved_wanted);
+    server.set_live_config(
+        next.network.tickrate,
+        ServerConfig::connections_for(slots, reserved),
+    );
+    server.set_slots(slots, reserved);
     // Authentication settings (not the online mode or the key: those need a restart).
     auth.settings.timeout = next.authentication.timeout;
     auth.settings.use_global_bans = next.authentication.use_global_bans;
@@ -1336,6 +1345,14 @@ fn friendly_fire_config(src: &sl_config::FriendlyFire) -> sl_game::friendly_fire
 fn session_config(config: &Config) -> sl_game::session::SessionConfig {
     sl_game::session::SessionConfig {
         online_mode: config.network.online,
+        nickname_filter: sl_game::nickname::NicknameFilter::new(
+            &config.gameplay.nickname_filter,
+            &config.gameplay.nickname_filter_replacement,
+        )
+        .unwrap_or_else(|e| {
+            log(format!("nickname_filter is not used: {e}"));
+            None
+        }),
         dms_enabled: config.warhead.dms_enabled,
         dms_activation_time: config.warhead.dms_activation_time,
         team_queue: config.roles.team_queue.clone(),
@@ -1470,10 +1487,19 @@ fn log_idle_transition(transition: IdleTransition) {
 struct View<'a> {
     peers: usize,
     slots: usize,
+    reserved_slots: usize,
     has_waiting_room: bool,
     /// `BanHandler.QueryBan` drops expired bans as it reads, hence the cell.
     data: RefCell<&'a mut AdminData>,
     online: bool,
+}
+
+/// `CustomNetworkManager.reservedSlots`.
+fn reserved_slots(admin_data: &sl_admin::AdminData, wanted: Option<u32>) -> usize {
+    wanted.map_or_else(
+        || admin_data.reserved_slots.users().count(),
+        |slots| slots as usize,
+    )
 }
 
 /// `BanDetails` as preauthentication reports it to the client.
@@ -1528,8 +1554,7 @@ impl ServerView for View<'_> {
         self.slots
     }
     fn reserved_slots(&self) -> usize {
-        // CustomNetworkManager.ReservedMaxPlayers: no slots beyond max_players are configured.
-        0
+        self.reserved_slots
     }
     fn has_waiting_room(&self) -> bool {
         self.has_waiting_room
@@ -1583,6 +1608,8 @@ impl NetHandler for Frame<'_> {
                 if self.preauthenticated.len() < 8192 {
                     self.preauthenticated.insert(addr, (p, Instant::now()));
                 }
+                // Several may ask at once, before any of them is a connection.
+                self.view.peers += 1;
                 RequestAnswer::Accept
             }
             Decision::Reject { data, force } => {
@@ -2766,7 +2793,8 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
     let bind = config.bind_address();
     let server_config = ServerConfig {
         send_rate: config.network.tickrate,
-        max_connections: config.network.slots as usize,
+        max_connections: ServerConfig::connections_for(config.network.slots as usize, 0),
+        slots: config.network.slots as usize,
         ..Default::default()
     };
     #[cfg(not(feature = "network-thread-experiment"))]
@@ -3601,6 +3629,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             let view = View {
                 peers: addresses.len(),
                 slots: config.network.slots as usize,
+                reserved_slots: reserved_slots(&admin_data, preauth.config.reserved_slots),
                 has_waiting_room: driver.mirror.holds_newcomers()
                     && addresses.len() < driver.mirror.most_connections(),
                 data: RefCell::new(&mut admin_data),
@@ -3690,6 +3719,10 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                         let view = View {
                             peers: driver.mirror.connections().count(),
                             slots: config.network.slots as usize,
+                            reserved_slots: reserved_slots(
+                                &admin_data,
+                                preauth.config.reserved_slots,
+                            ),
                             has_waiting_room: true,
                             data: RefCell::new(&mut admin_data),
                             online: config.network.online,
@@ -3703,7 +3736,11 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                             address: addr.map_or_else(String::new, |a| a.ip().to_string()),
                         };
                         let reserved = preauth.may_exceed_slots(user_id, flags, &view);
-                        driver.mirror.announce_newcomer(newcomer, reserved);
+                        if flags & sl_auth::preauth::flags::BYPASS != 0 {
+                            driver.mirror.admit_at_once(conn, reserved);
+                        } else {
+                            driver.mirror.announce_newcomer(newcomer, reserved);
+                        }
                     }
                     connection_info.insert(
                         conn,
@@ -4147,6 +4184,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                             }
                         }
                         session.set_nickname(j.conn, j.nickname.clone());
+                        session.filter_nickname(j.conn, &players, &mut world);
                         // The `Footprint` of a later explosion detector keeps these.
                         session.set_player_identity(
                             j.conn,

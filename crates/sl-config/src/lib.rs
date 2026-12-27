@@ -78,6 +78,9 @@ disable_decontamination = false
 auto_decon_broadcast_enabled = false
 auto_decon_broadcast_message = "Light Containment Zone is being decontaminated"
 auto_decon_broadcast_time = 10
+# Regular expression for what is replaced in nicknames, in any case. Empty: nothing.
+nickname_filter = ""
+nickname_filter_replacement = ""
 # Permit standard door, locker and elevator interactions while detained.
 allow_disarmed_interaction = false
 # Stamina used per second of sprinting (stamina_balance_use).
@@ -299,6 +302,8 @@ pub struct Gameplay {
     pub auto_decon_broadcast_enabled: bool,
     pub auto_decon_broadcast_message: String,
     pub auto_decon_broadcast_time: u16,
+    pub nickname_filter: String,
+    pub nickname_filter_replacement: String,
     pub allow_disarmed_interaction: bool,
     pub stamina_balance_use: f32,
     pub stamina_balance_immunity: f32,
@@ -350,6 +355,8 @@ impl Default for Gameplay {
             auto_decon_broadcast_enabled: false,
             auto_decon_broadcast_message: "Light Containment Zone is being decontaminated".into(),
             auto_decon_broadcast_time: 10,
+            nickname_filter: String::new(),
+            nickname_filter_replacement: String::new(),
             allow_disarmed_interaction: false,
             stamina_balance_use: 0.05,
             stamina_balance_immunity: 3.0,

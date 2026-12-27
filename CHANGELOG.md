@@ -1,5 +1,11 @@
 # Changelog
 
+## Full servers, staff and nicknames · unpublished, 2026-12-27
+
+- Northwood staff and players with a reserved slot get into a full server, as in the game. They were let through the first check and then disconnected.
+- A plugin that makes people wait before they get in, such as ServerQueue, is not asked about Northwood staff. The Community Server Guidelines do not allow to keep them out.
+- `reserved_slots`, `nickname_filter` and `nickname_filter_replacement` in `config_gameplay.txt` work. They were ignored before. Without `reserved_slots` there are as many as there are players in `UserIDReservedSlots.txt`.
+
 ## Counting players · unpublished, 2026-12-27
 
 - `Server.PlayerCount` of SLForge no longer counts the server itself. It is the number of taken slots, so it can be compared with `Server.MaxPlayers`.

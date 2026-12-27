@@ -53,6 +53,10 @@ pub mod flags {
     pub const GLOBALLY_BANNED: u8 = 0x10;
     pub const NORTHWOOD_STAFF: u8 = 0x20;
     pub const AUTH_REJECTED: u8 = 0x40;
+
+    /// Studio Staff: plugins must not keep them out (Community Server Guidelines, 7.1.1 and 7.2).
+    pub const BYPASS: u8 =
+        RESERVED_SLOT | IGNORE_BANS | IGNORE_WHITELIST | IGNORE_GEOBLOCK | NORTHWOOD_STAFF;
 }
 
 /// `ChallengeType` (`preauth_challenge_mode`).
@@ -131,6 +135,8 @@ pub struct PreauthConfig {
     /// `enable_proxy_ip_passthrough` with `trusted_proxies_ip_addresses` (online mode only).
     pub trusted_proxies: Option<HashSet<IpAddr>>,
     pub use_reserved_slots: bool,
+    /// `reserved_slots`. None: as many as there are players with one.
+    pub reserved_slots: Option<u32>,
     /// `reconnectDelay` of the transport, used by the overload heuristic.
     pub reconnect_delay_ms: i64,
     /// Most live challenges kept at once (a resource guard the game does not have). The
@@ -167,6 +173,7 @@ impl Default for PreauthConfig {
             geoblock_ignore_whitelisted: true,
             trusted_proxies: None,
             use_reserved_slots: true,
+            reserved_slots: None,
             reconnect_delay_ms: 1200,
             max_challenges: 8192,
         }
