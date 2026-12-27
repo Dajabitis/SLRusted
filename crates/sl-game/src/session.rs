@@ -298,6 +298,7 @@ mod microhid;
 mod movement;
 mod objectives;
 mod outlines;
+mod fall_report;
 mod pit_death;
 pub mod plugins;
 mod pocket_dimension;
@@ -665,6 +666,8 @@ pub struct Session {
     /// `SLRUSTED_MOTOR_TRACE`: the last logged (contact instance, divergence bucket) per player,
     /// so near-identical frames are not logged every tick.
     pub(crate) motor_trace_last: HashMap<ConnectionId, (Option<usize>, u32)>,
+    fall_traces: HashMap<ConnectionId, fall_report::FallTrace>,
+    fall_reports: Vec<String>,
     /// `FpcGravityController.SyncedValues`: the gravity of each player it was changed for.
     pub(crate) gravities: HashMap<ConnectionId, Vec3>,
     /// `FpcServerPositionDistributor.PreviouslySent`: (receiver, target) → what it last got.
@@ -1040,6 +1043,8 @@ impl Session {
             fpc: HashMap::new(),
             motors: HashMap::new(),
             motor_trace_last: HashMap::new(),
+            fall_traces: HashMap::new(),
+            fall_reports: Vec::new(),
             gravities: HashMap::new(),
             sent: HashMap::new(),
             last_update: None,
@@ -6420,6 +6425,7 @@ impl Session {
         self.pending_scp049_actions.retain(|(c, _)| *c != conn);
         self.scp079_pending_signal_loss.retain(|(c, _)| *c != conn);
         self.motor_trace_last.remove(&conn);
+        self.fall_traces.remove(&conn);
         for damaged in self.scp018_damaged.values_mut() {
             damaged.remove(&conn);
         }

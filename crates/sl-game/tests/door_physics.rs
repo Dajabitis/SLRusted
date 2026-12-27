@@ -16,7 +16,7 @@ use sl_game::doors::Doors;
 use sl_game::fpc::SyncData;
 use sl_game::inventory::{Inventories, ItemData};
 use sl_game::map::{apply_spawn_state, map_objects};
-use sl_game::motor::state;
+use sl_game::motor::{Capsule, Vertical, state};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
@@ -873,6 +873,53 @@ fn walk_door_scenario_in(room: Option<&str>, object_name: &str, room_embedded: b
         blocked_along < 0.0,
         "{object_name}: a closed door stops the walk before the plane (along {blocked_along})"
     );
+}
+
+/// A door that shut on a player is no ladder. `CharacterController.Move` raises the capsule by the
+/// step offset first, and only as far as there is room above it; a client in the middle of a jump
+/// raises that offset almost to its own height.
+#[test]
+fn a_player_in_a_shut_door_is_not_lifted_onto_it() {
+    let Some(f) = DoorFixture::new() else {
+        return;
+    };
+    let physics = &f.physics;
+    let mask = physics
+        .layers()
+        .colliding_with(physics.layers().index("Player").unwrap());
+    let solid = Filter::solid(mask);
+    let capsule = Capsule {
+        radius: 0.36,
+        height: 1.8,
+        step_offset: 0.22,
+        skin_width: 0.06,
+    };
+    // The door at the top of the stairs outside Gate A, with the player on its threshold.
+    let start = [-43.52605, 305.70697, 12.162882];
+    let step = capsule.step_offset(1.0, 4.9);
+    let cast = |origin, dir: f32, max| {
+        physics
+            .sphere_cast(origin, capsule.radius, [0.0, dir, 0.0], max, solid)
+            .map(|hit| hit.distance)
+    };
+    let raised = [start[0], start[1] + step, start[2]];
+    assert!(
+        cast(raised, -1.0, step).is_some_and(|down| down < step),
+        "the door is no longer in the way"
+    );
+    let mut vertical = Vertical::default();
+    vertical.grounded = true;
+    let moved = vertical.step(
+        start,
+        &capsule,
+        step,
+        4.9,
+        [0.0, -19.6, 0.0],
+        1.0 / 60.0,
+        cast,
+    );
+    assert!(moved.y - start[1] < 0.05, "lifted to {}", moved.y);
+    assert!(vertical.grounded);
 }
 
 /// Every door group that has colliders in the collision world must get animated panels

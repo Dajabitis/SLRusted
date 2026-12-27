@@ -1786,6 +1786,16 @@ impl Session {
             received_waypoint,
             delta,
         } = MotorTraceCapture::capture(trace, motor.received, position, |r| waypoints.world(&r));
+        self.fall_traces
+            .entry(conn)
+            .or_default()
+            .note(super::fall_report::FallSample {
+                at: now,
+                server: position,
+                client: motor.received.map(|r| waypoints.world(&r)),
+                grounded: fpc.grounded,
+                corrected: rejected,
+            });
         let accepted_waypoint = fpc.position.waypoint;
         let grounded = fpc.grounded;
         let moved = position != start;
@@ -1985,6 +1995,7 @@ impl Session {
             server,
             now,
         ) {
+            self.report_pit_death(conn, role, player_mask, players, now);
             return;
         }
         if let Some(damage) = landing {

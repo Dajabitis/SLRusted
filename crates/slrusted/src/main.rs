@@ -5191,6 +5191,9 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         for (conn, text, color) in session.take_plugin_console() {
             auth.console(&mut driver.mirror, conn, &text, &color, now);
         }
+        for line in session.take_fall_reports() {
+            log(line);
+        }
         // What the commands asked for.
         for (text, color) in std::mem::take(&mut requests.logs) {
             log_color(text, color);

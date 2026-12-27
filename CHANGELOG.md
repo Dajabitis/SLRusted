@@ -1,5 +1,10 @@
 # Changelog
 
+## Shut doors and pit deaths · unpublished, 2026-12-27
+
+- A player who jumps while a door is shut on them is no longer lifted onto the door and the roof above it on the server.
+- The console says where a player was, on the server and by their own account, in the last seconds before a death in a pit. The falls reported on the walkway outside Gate A are not explained yet.
+
 ## Faster round restart · unpublished, 2026-12-27
 
 - A round restart no longer waits 3.2 seconds before the new map is made. The map is made while the players load, as in the game. Bots are back in the lobby in about 1 second or less instead of 3.5 to 3.8; the original client has not been tried yet.

@@ -662,7 +662,16 @@ impl Vertical {
                 if let Some(t) = cast(origin, -1.0, reach) {
                     // Unity CharacterController maintains skinWidth between the capsule and a
                     // supporting surface. The sphere cast reports geometric contact instead.
-                    out.y = origin[1] - t + half + capsule.skin_width;
+                    let y = origin[1] - t + half + capsule.skin_width;
+                    let raise = y - position[1];
+                    let top = [position[0], position[1] + half, position[2]];
+                    // `CharacterController.Move` raises the capsule before it comes down on a
+                    // step, so nothing may be in the way above it. The probe starts up there
+                    // already and would climb whatever the capsule is stuck in, such as a door
+                    // that shut on the player.
+                    if raise <= 0.0 || cast(top, 1.0, raise).is_none() {
+                        out.y = y;
+                    }
                     self.velocity = 0.0;
                     return out;
                 }
