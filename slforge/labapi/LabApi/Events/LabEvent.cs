@@ -14,9 +14,10 @@ namespace LabApi.Events
     {
         private readonly List<(LoadPriority Priority, T Handler)> _handlers = [];
 
-        public void Add(T handler)
+        /// <param name="otherwise">For a handler that does not name one itself.</param>
+        public void Add(T handler, LoadPriority otherwise = LoadPriority.Medium)
         {
-            LoadPriority priority = handler.Method.GetCustomAttribute<Attributes.EventPriorityAttribute>()?.Priority ?? LoadPriority.Medium;
+            LoadPriority priority = handler.Method.GetCustomAttribute<Attributes.EventPriorityAttribute>()?.Priority ?? otherwise;
             int at = _handlers.FindIndex(known => known.Priority > priority);
             _handlers.Insert(at < 0 ? _handlers.Count : at, (priority, handler));
         }
@@ -29,6 +30,7 @@ namespace LabApi.Events
         }
 
         public bool IsEmpty => _handlers.Count == 0;
+        public T[] All => [.. _handlers.Select(known => known.Handler)];
         public void Clear() => _handlers.Clear();
 
         public void Invoke(Action<T> call)
@@ -131,6 +133,7 @@ namespace LabApi.Events.Handlers
         public static LabEvent<PlayerJoinedEventArgs> Joined = new();
         public static LabEvent<PlayerLeftEventArgs> Left = new();
         public static LabEvent<PlayerPreAuthenticatedEventArgs> PreAuthenticated = new();
+        public static LabAsyncEvent<PlayerAuthenticatingEventArgs> Authenticating = new();
         public static LabEvent<PlayerValidatedVisibilityEventArgs> ValidatedVisibility = new();
         [UnityEngine.NotYet] public static LabEvent<PlayerReceivingVoiceMessageEventArgs> ReceivingVoiceMessage = new();
         public static LabEvent<PlayerChangedRoleEventArgs> ChangedRole = new();

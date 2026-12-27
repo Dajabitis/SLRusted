@@ -1470,6 +1470,7 @@ fn log_idle_transition(transition: IdleTransition) {
 struct View<'a> {
     peers: usize,
     slots: usize,
+    has_waiting_room: bool,
     /// `BanHandler.QueryBan` drops expired bans as it reads, hence the cell.
     data: RefCell<&'a mut AdminData>,
     online: bool,
@@ -1529,6 +1530,9 @@ impl ServerView for View<'_> {
     fn reserved_slots(&self) -> usize {
         // CustomNetworkManager.ReservedMaxPlayers: no slots beyond max_players are configured.
         0
+    }
+    fn has_waiting_room(&self) -> bool {
+        self.has_waiting_room
     }
 }
 
@@ -3597,6 +3601,8 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             let view = View {
                 peers: addresses.len(),
                 slots: config.network.slots as usize,
+                has_waiting_room: driver.mirror.holds_newcomers()
+                    && addresses.len() < driver.mirror.most_connections(),
                 data: RefCell::new(&mut admin_data),
                 online: config.network.online,
             };
@@ -3620,6 +3626,10 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         let phase_start = Instant::now();
         #[cfg(feature = "profiling")]
         let _profile_events = sl_profiling::begin(sl_profiling::scopes::EVENTS);
+        for conn in driver.mirror.step_waiting(now) {
+            let payload = sl_game::auth::kicked_payload("The server is full.");
+            driver.mirror.disconnect_with_data(conn, payload);
+        }
         // Interactions a plugin has decided about come first, as the player sent them.
         let mut released = session.take_released_interactions(now).into_iter();
         loop {
@@ -3676,6 +3686,25 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                         addr.map_or("?".into(), |a| a.to_string())
                     ));
                     let pre = addr.and_then(|a| preauthenticated.remove(&a).map(|(p, _)| p));
+                    if driver.mirror.is_waiting(conn) {
+                        let view = View {
+                            peers: driver.mirror.connections().count(),
+                            slots: config.network.slots as usize,
+                            has_waiting_room: true,
+                            data: RefCell::new(&mut admin_data),
+                            online: config.network.online,
+                        };
+                        let (user_id, flags) = pre
+                            .as_ref()
+                            .map_or(("", 0), |p| (p.user_id.as_str(), p.flags));
+                        let newcomer = sl_net::Newcomer {
+                            conn,
+                            user_id: user_id.to_owned(),
+                            address: addr.map_or_else(String::new, |a| a.ip().to_string()),
+                        };
+                        let reserved = preauth.may_exceed_slots(user_id, flags, &view);
+                        driver.mirror.announce_newcomer(newcomer, reserved);
+                    }
                     connection_info.insert(
                         conn,
                         ConnectionInfo {
@@ -3686,6 +3715,17 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     );
                     // Mirror sends Scene before CustomNetworkManager.ServerOnClientConnected,
                     // then SeedSynchronizer.OnNewPlayerConnected sends the layout seed.
+                    if restart_at.is_none() && !driver.mirror.is_waiting(conn) {
+                        SceneLoadProgress::send_current(
+                            &mut driver.mirror,
+                            conn,
+                            physics_settled,
+                            now,
+                        );
+                        send_seed(&mut driver.mirror, conn, seed, now);
+                    }
+                }
+                ServerEvent::Entered(conn) => {
                     if restart_at.is_none() {
                         SceneLoadProgress::send_current(
                             &mut driver.mirror,

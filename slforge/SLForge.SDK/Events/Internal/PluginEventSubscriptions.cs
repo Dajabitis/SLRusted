@@ -3,6 +3,7 @@ namespace SLForge.SDK.Events;
 internal sealed class PluginEventSubscriptions : IPluginEvents
 {
     internal PluginActions Actions { get; }
+    internal PluginNewcomers Newcomers { get; }
     private bool isCleared;
 
     private readonly List<IGenerationEventChannel> ownedChannels = [];
@@ -106,6 +107,8 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     {
         this.reportError = reportError;
         Actions = new(name => new ActionChannels(this, name), defer, reportError);
+        Newcomers = new(changed => CreateChannel<PlayerAuthenticatingEvent>("Authenticating", changed),
+            error => reportError?.Invoke("Authenticating", error));
         Player = new(this, defer);
         Inventory = new(this);
         Firearm = new(this);

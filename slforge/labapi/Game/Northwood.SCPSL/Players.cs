@@ -13,7 +13,7 @@ public sealed class ReferenceHub : NetworkBehaviour, IEquatable<ReferenceHub>
     {
         Player = player;
         netId = player.NetId;
-        connectionToClient = new NetworkConnectionToClient(player.ConnectionId);
+        connectionToClient = NetworkServer.Of(player.ConnectionId);
         playerStats = new PlayerStatsSystem.PlayerStats(this);
         serverRoles = new ServerRoles(this);
         playerEffectsController = new PlayerEffectsController(this);

@@ -5,6 +5,11 @@ namespace SLForge.SDK.Events;
 
 public sealed partial class PlayerSubscriptions
 {
+    /// <summary>Someone who has connected and is about to get in. A handler can make them wait, with a text on their
+    /// screen. While there is one, people can connect to a full server too, and then get in as slots become free.</summary>
+    public IDisposable Authenticating(Action<PlayerAuthenticatingEvent> handler, int priority = 0) =>
+        events.Newcomers.Subscribe(handler, priority);
+
     /// <summary>A player who has no health left. Refused, they stay alive. See <see cref="Died"/>.</summary>
     public IDisposable Dying(Action<PlayerDyingEvent> handler, int priority = 0) =>
         events.Actions.Of<PlayerDyingEvent>(DecisionKinds.Dying).Before(handler, priority);

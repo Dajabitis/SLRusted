@@ -460,6 +460,9 @@ public static class Server
 {
     public static ushort Port { get; internal set; }
 
+    /// <summary>As in <c>config_gameplay.txt</c>. Plugins cannot change it here.</summary>
+    public static int MaxPlayers => sdk::SLForge.SDK.World.Server.MaxPlayers;
+
     /// <summary>Frames a second of the plugins, 60 at most. The server itself may do more.</summary>
     public static double Tps => Time.smoothDeltaTime > 0 ? Math.Round(1 / Time.smoothDeltaTime) : 0;
 

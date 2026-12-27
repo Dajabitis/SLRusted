@@ -97,6 +97,11 @@ Every other event comes after the fact.
   the connection's `rtt` and `lastMessageTime`. The permissions and the connection are read four times a second.
 - `Server.Tps`, `Server.RunCommand` and `ServerConsole.EnterCommand`. The command runs after the frame and its
   answer goes to the console, so what comes back is empty.
+- `Authenticating`, which Northwood's LabAPI lacks and the changed one of ServerQueue has. Handlers may take as long as
+  they like, one after another, and show a text meanwhile; what comes after an `await` runs on the server's thread.
+  While a plugin listens, people can connect to a full server. The server itself never lets in more than fit.
+- `NetworkServer.connections`, `isReady` and `Disconnect` of a connection, and `NetworkManager.singleton` to hang a
+  component on. The rest of Mirror is not there.
 - `PreAuthenticated` comes with the join, not before it. `ValidatedVisibility` is asked ten times a second;
   who is not visible looks like a spectator to that player, but is still heard.
 

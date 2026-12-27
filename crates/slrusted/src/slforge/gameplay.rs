@@ -13,6 +13,7 @@ mod decisions;
 mod facility;
 mod items;
 pub(super) mod map_reads;
+mod newcomers;
 mod players;
 mod screens;
 mod settings;
@@ -26,6 +27,10 @@ use items::{
     pickup_details, tantrum_spawn, vase_spawn,
 };
 use map_reads::{doors, pickups, room_state, rooms};
+use newcomers::{
+    connection_state, newcomer_answer, newcomer_next, newcomer_popup, newcomers_listen,
+    server_slots,
+};
 use players::{
     dummies, effect_assign, effect_end, effect_extend, player_address, player_console,
     player_explode, player_facts, player_flags, player_ghost, player_kill_reason,
@@ -1947,6 +1952,12 @@ pub(super) fn table() -> GameplayApiV1 {
         settings_send,
         settings_update,
         settings_next,
+        newcomers_listen,
+        newcomer_next,
+        newcomer_answer,
+        newcomer_popup,
+        connection_state,
+        server_slots,
     }
 }
 
@@ -1959,7 +1970,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            133 * std::mem::size_of::<usize>()
+            139 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);

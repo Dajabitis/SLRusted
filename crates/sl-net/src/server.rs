@@ -4,6 +4,8 @@
 //! Transport events go in through `on_*`; batches to send come out of [`MirrorServer::broadcast`]
 //! and [`MirrorServer::poll_transmit`]. Times are `NetworkTime.localTime`: seconds since start.
 
+pub mod waiting;
+
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, Weak};
 
@@ -126,6 +128,8 @@ pub enum ServerEvent {
     /// `ReadyMessage`: the connection is now ready; the game spawns its observed objects.
     Ready(ConnectionId),
     AddPlayer(ConnectionId),
+    /// A connection that a plugin has held may take part in the game now (`ServerAccept`).
+    Entered(ConnectionId),
     Command {
         conn: ConnectionId,
         call: RemoteCall,
@@ -404,6 +408,7 @@ struct RestartJoin {
 
 #[derive(Debug)]
 struct Connection {
+    waiting: Option<waiting::Waiting>,
     restart_join: Option<RestartJoin>,
     ready: bool,
     closing: bool,
@@ -427,6 +432,7 @@ pub struct MirrorServer {
     // send would allocate a temporary writer for every recipient and message.
     channel_limits: [(usize, usize); CHANNELS.len()],
     scene_loading: bool,
+    gate: waiting::Gate,
     connections: BTreeMap<ConnectionId, Connection>,
     registered: HashSet<u16>,
     last_send_time: f64,
@@ -465,6 +471,7 @@ impl MirrorServer {
             config,
             channel_limits,
             scene_loading: false,
+            gate: waiting::Gate::default(),
             connections: BTreeMap::new(),
             registered: HashSet::new(),
             last_send_time: 0.0,
@@ -525,8 +532,12 @@ impl MirrorServer {
         self.registered.insert(id);
     }
 
+    /// Everybody whom the game knows, so not those who still wait to be let in.
     pub fn connections(&self) -> impl Iterator<Item = ConnectionId> + '_ {
-        self.connections.keys().copied()
+        self.connections
+            .iter()
+            .filter(|(_, c)| c.waiting.is_none())
+            .map(|(&conn, _)| conn)
     }
 
     /// Fills `out` with every ready connection id, ascending. One pass over the map: callers
@@ -669,7 +680,7 @@ impl MirrorServer {
     ) -> bool {
         if conn == 0
             || self.connections.contains_key(&conn)
-            || self.connections.len() >= self.config.max_connections
+            || self.connections.len() >= self.most_connections()
         {
             self.disconnects.push_back((conn, None));
             return false;
@@ -683,6 +694,7 @@ impl MirrorServer {
         self.connections.insert(
             conn,
             Connection {
+                waiting: self.gate.is_held().then(waiting::Waiting::default),
                 restart_join: None,
                 ready: false,
                 closing: false,
@@ -706,7 +718,7 @@ impl MirrorServer {
         self.plugin_events.dispatch(&mut ConnectionOpened {
             connection_id: conn,
         });
-        if !self.scene_loading {
+        if !self.scene_loading && !self.is_waiting(conn) {
             self.send_scene(conn, now);
         }
         true
@@ -845,6 +857,7 @@ impl MirrorServer {
         conn: ConnectionId,
         receive: Option<OwnerDispatchLease>,
     ) {
+        self.gate.forget(conn);
         if self.connections.remove(&conn).is_some() {
             self.restart_events.retain(|(owner, _)| *owner != conn);
             if let Some(metrics) = &self.metrics {
@@ -1128,6 +1141,19 @@ impl MirrorServer {
             return true;
         }
         let c = self.connections.get_mut(&conn).unwrap();
+        // Mirror disconnects who sends one of these before it is authenticated. A client that is
+        // only early may stay; nothing it sends counts.
+        if c.waiting.is_some()
+            && !matches!(
+                decoded,
+                Ok(Some(
+                    Message::Ping { .. } | Message::Pong { .. } | Message::TimeSnapshot
+                )) | Err(_)
+            )
+        {
+            c.last_message_time = now;
+            return true;
+        }
         let event = match decoded {
             Ok(Some(message @ (Message::Ready | Message::AddPlayer))) if self.scene_loading => {
                 // PB1 can finish the client's Facility load before the server. Retain

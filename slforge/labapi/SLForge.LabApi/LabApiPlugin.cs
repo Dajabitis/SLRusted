@@ -4,6 +4,7 @@ using DisplayKit.Elements;
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Arguments.ServerEvents;
 using LabApi.Events.Handlers;
+using LabApi.Features;
 using LabApi.Features.Console;
 using LabApi.Features.Wrappers;
 using LabApi.Loader.Features.Paths;
@@ -36,6 +37,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
     private readonly PlayerActions _actions = new();
     private readonly SeenRoles _seenRoles = new();
     private PluginLoader? _loader;
+    private Newcomers? _newcomers;
 
     /// <summary>Between looks at the connections and permissions.</summary>
     private const int ConnectionFrames = 15;
@@ -73,12 +75,16 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
                 player.IsReady = !player.IsHost && (player.IsDummy || player.Role != RoleTypeId.None);
             }
             _actions.Start();
+            _newcomers = new Newcomers(Events);
+            _newcomers.Start();
             _loader = new PluginLoader(Commands);
             _loader.LoadAll();
         });
         RunEvery(Frame, () =>
         {
             ServerTurn.Flush(error => Logger.Write("LabAPI", "ERROR", $"What a plugin did in an event failed: {error}"));
+            MainThread.Update(error => Logger.Write("LabAPI", "ERROR", $"What a plugin had waited for failed: {error}"));
+            _newcomers?.Update(ServerTurn.Frame % ConnectionFrames == 0);
             FollowDummies();
             _actions.Update();
             if (ServerTurn.Frame % ConnectionFrames == 0)
@@ -100,6 +106,9 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
     {
         _loader?.UnloadAll();
         _loader = null;
+        _newcomers?.Stop();
+        _newcomers = null;
+        MainThread.Forget();
         Timing.KillCoroutines();
         UnityEngine.Scene.Clear();
         PlayerRoles.Spectating.SpectatableVisibilityManager.ForgetAll();

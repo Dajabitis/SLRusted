@@ -267,7 +267,8 @@ pub struct Bot {
     /// Local clock for batch timestamps (`NetworkTime.localTime`).
     started: Instant,
     /// Scene/seed/ready handshake state for the current scene generation.
-    scene_seen: bool,
+    pub scene_seen: bool,
+    pub popup: Option<String>,
     seed_seen: bool,
     ready_sent: bool,
     /// The disconnect payload, when the server dropped the connection.
@@ -400,6 +401,7 @@ impl Bot {
             templates,
             started: Instant::now(),
             scene_seen: false,
+            popup: None,
             seed_seen: false,
             ready_sent: false,
             disconnected: None,
@@ -535,6 +537,15 @@ impl Bot {
                 self.record(NetEvent::Seed(seed));
             }
             self.maybe_ready(to_send);
+            return;
+        }
+        // `ConnectedPopup`: comes before the scene, while a plugin keeps the bot waiting.
+        if id == message_id("ShowPopup") {
+            self.popup = NetworkReader::new(payload).read_string().ok().flatten();
+            return;
+        }
+        if id == message_id("ClearPopup") {
+            self.popup = None;
             return;
         }
         if id == message_id(ROUND_RESTART_MESSAGE) {

@@ -98,6 +98,19 @@ public static class NetworkServer
 {
     public static bool active => true;
 
+    /// <summary>Everybody who is connected, also those who are not let in yet.</summary>
+    public static readonly Dictionary<int, NetworkConnectionToClient> connections = [];
+
+    /// <summary>There is one object for a connection. The host and dummies have none.</summary>
+    internal static NetworkConnectionToClient Of(int connectionId)
+    {
+        if (connectionId <= 0)
+            return new(connectionId);
+        if (!connections.TryGetValue(connectionId, out NetworkConnectionToClient? known))
+            connections.Add(connectionId, known = new(connectionId));
+        return known;
+    }
+
     /// <summary>The server deals with these itself.</summary>
     [NotYet]
     public static Action<NetworkConnectionToClient, TransportError, string>? OnErrorEvent;
@@ -105,7 +118,14 @@ public static class NetworkServer
 
 public abstract class NetworkConnection(int connectionId)
 {
+    internal static Action<NetworkConnection>? Closing;
+
     public readonly int connectionId = connectionId;
+
+    /// <summary>Whether they have loaded the map. Up to date a few times a second.</summary>
+    public bool isReady;
+
+    public void Disconnect() => Closing?.Invoke(this);
 
     /// <summary>When something has come from the player last, on the clock of <c>Time.time</c>. Up to date a few times a second.</summary>
     public float lastMessageTime = Time.time;

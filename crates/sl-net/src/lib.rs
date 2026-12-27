@@ -4,6 +4,7 @@ pub mod driver;
 pub mod server;
 pub mod world;
 
+pub use server::waiting::{MOST_POPUP, Newcomer};
 pub use server::{ConnectionId, MirrorServer, ServerConfig, ServerEvent, Transmit};
 
 #[cfg(feature = "network-thread-experiment")]

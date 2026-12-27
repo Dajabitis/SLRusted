@@ -250,6 +250,54 @@ impl Runner {
                 self.bots[step.bot] = Some(bot);
                 Ok(())
             }
+            // Connects, and does not expect to get in at once.
+            "knock" => {
+                let bot = Bot::connect_with(
+                    self.server.addr,
+                    self.schema.clone(),
+                    self.templates.clone(),
+                    t(40.0),
+                    || self.poll_bots(),
+                )?;
+                if self.bots.len() <= step.bot {
+                    self.bots.resize_with(step.bot + 1, || None);
+                }
+                self.bots[step.bot] = Some(bot);
+                Ok(())
+            }
+            "wait_popup" => {
+                let needle = step.str("contains")?;
+                let seen = self.wait_for_bot(step.bot, t(10.0), |b| {
+                    b.popup.as_ref().is_some_and(|text| text.contains(&needle))
+                })?;
+                let bot = self.bot(step.bot)?;
+                if !seen {
+                    Err(format!("popup is {:?}, not {needle:?}", bot.popup))
+                } else if bot.scene_seen {
+                    Err("got the scene while waiting".into())
+                } else {
+                    Ok(())
+                }
+            }
+            // Let in after a wait: the popup is gone and the player is there.
+            "wait_entered" => {
+                let entered = self.wait_for_bot(step.bot, t(60.0), |b| b.net_id != 0)?;
+                let bot = self.bot(step.bot)?;
+                if !entered || bot.popup.is_some() {
+                    Err(format!("entered: {entered}, popup: {:?}", bot.popup))
+                } else {
+                    Ok(())
+                }
+            }
+            "wait_disconnected" => {
+                // Waiting on a bot that is disconnected fails.
+                let _ = self.wait_for_bot(step.bot, t(10.0), |b| b.disconnected.is_some());
+                if self.bot(step.bot)?.disconnected.is_some() {
+                    Ok(())
+                } else {
+                    Err("still connected".into())
+                }
+            }
             "console" => self.server.console(&step.str("line")?),
             "clear_events" => {
                 for bot in self.bots.iter_mut().flatten() {

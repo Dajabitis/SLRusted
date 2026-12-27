@@ -23,8 +23,11 @@ public class Object
 
     public int GetInstanceID() => _id;
 
-    /// <summary>At the end of the frame, or that many seconds later.</summary>
-    public static void Destroy(Object? obj, float t = 0)
+    /// <summary>At the end of the frame.</summary>
+    public static void Destroy(Object? obj) => Destroy(obj, 0);
+
+    /// <summary>At the end of the frame, that many seconds later.</summary>
+    public static void Destroy(Object? obj, float t)
     {
         if (obj)
             Scene.DestroyLater(obj!, t);

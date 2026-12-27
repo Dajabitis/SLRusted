@@ -1,4 +1,6 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
+using System.Text;
 using static SLForge.SDK.Native.GameInterop;
 
 namespace SLForge.SDK.Native;
@@ -657,6 +659,75 @@ public static unsafe partial class SlForgeGame
             ? new(values[0], (byte)values[2], values[3], SettingValue[..written], false)
             : new(values[0], null, values[2], [], values[3] != 0);
         return true;
+    }
+
+    internal static void NewcomersListen(bool isListening)
+    {
+        EnsureGameplayApi();
+        Check(gameplayApi.NewcomersListen(Api.Ctx, isListening ? 1 : 0));
+    }
+
+    internal static bool NewcomerNext([NotNullWhen(true)] out Newcomer? newcomer)
+    {
+        EnsureGameplayApi();
+        // A user id and an address.
+        const int Capacity = 512;
+        int* values = stackalloc int[3];
+        byte* names = stackalloc byte[Capacity];
+        Check(gameplayApi.NewcomerNext(Api.Ctx, values, names, Capacity));
+        newcomer = null;
+        if (values[0] == 0) return false;
+        ValidateCount(values[1], Capacity);
+        ValidateCount(values[2], Capacity - values[1]);
+        newcomer = new(values[0], Encoding.UTF8.GetString(names, values[1]), Encoding.UTF8.GetString(names + values[1], values[2]));
+        return true;
+    }
+
+    /// <summary>Lets them in, or turns them away for a reason.</summary>
+    internal static bool NewcomerAnswer(int connection, string? rejection)
+    {
+        EnsureGameplayApi();
+        if (rejection is null) return Accepted(gameplayApi.NewcomerAnswer(Api.Ctx, connection, null, 0));
+        byte[] text = ShortText(rejection);
+        fixed (byte* p = text.Length == 0 ? Nothing : text)
+            return Accepted(gameplayApi.NewcomerAnswer(Api.Ctx, connection, p, text.Length));
+    }
+
+    internal static bool NewcomerPopup(int connection, string? shown)
+    {
+        EnsureGameplayApi();
+        if (shown is null) return Accepted(gameplayApi.NewcomerPopup(Api.Ctx, connection, null, 0));
+        byte[] text = ShortText(shown);
+        fixed (byte* p = text.Length == 0 ? Nothing : text)
+            return Accepted(gameplayApi.NewcomerPopup(Api.Ctx, connection, p, text.Length));
+    }
+
+    /// <summary>What a popup may hold; the rest is left out.</summary>
+    private static byte[] ShortText(string text)
+    {
+        const int MostBytes = 8 * 1024;
+        byte[] all = Encoding.UTF8.GetBytes(text);
+        if (all.Length <= MostBytes) return all;
+        int end = MostBytes;
+        // Not in the middle of a letter.
+        while ((all[end] & 0xC0) == 0x80) end--;
+        return all[..end];
+    }
+
+    internal static ConnectionState StateOfConnection(int connection)
+    {
+        EnsureGameplayApi();
+        int state;
+        Check(gameplayApi.ConnectionState(Api.Ctx, connection, &state));
+        return (ConnectionState)state;
+    }
+
+    internal static int ServerSlots()
+    {
+        EnsureGameplayApi();
+        int slots;
+        Check(gameplayApi.ServerSlots(Api.Ctx, &slots));
+        return slots;
     }
 
     internal static bool DecisionsListen(int mask)

@@ -200,6 +200,10 @@ pub trait ServerView {
     fn connected_peers(&self) -> usize;
     fn slots(&self) -> usize;
     fn reserved_slots(&self) -> usize;
+    /// Whether someone may connect to a full server, because a plugin makes them wait.
+    fn has_waiting_room(&self) -> bool {
+        false
+    }
 }
 
 /// A client allowed to connect.
@@ -791,15 +795,17 @@ impl Preauth {
 
     /// `IsServerFull` with `HasReservedSlot`.
     fn is_server_full(&self, user_id: Option<&str>, flags: u8, server: &impl ServerView) -> bool {
-        if let Some(user_id) = user_id.filter(|u| !u.is_empty()) {
-            let reserved = (flags & flags::RESERVED_SLOT != 0 && server.ban_team_slots())
+        server.connected_peers() >= server.slots()
+            && !server.has_waiting_room()
+            && !self.may_exceed_slots(user_id.unwrap_or_default(), flags, server)
+    }
+
+    /// `HasReservedSlot`.
+    pub fn may_exceed_slots(&self, user_id: &str, flags: u8, server: &impl ServerView) -> bool {
+        !user_id.is_empty()
+            && ((flags & flags::RESERVED_SLOT != 0 && server.ban_team_slots())
                 || (self.config.use_reserved_slots
                     && server.has_reserved_slot(user_id)
-                    && server.slots() + server.reserved_slots() > server.connected_peers());
-            if reserved {
-                return false;
-            }
-        }
-        server.connected_peers() >= server.slots()
+                    && server.slots() + server.reserved_slots() > server.connected_peers()))
     }
 }

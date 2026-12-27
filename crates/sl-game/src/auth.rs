@@ -936,7 +936,7 @@ impl Authentication {
 #[allow(clippy::too_many_arguments)]
 /// `KickedResponse.Write` (15.0): response id 10, then the LiteNetLib
 /// `NetDataWriter.Put(string)` encoding (u16 byte count + 1, 0 for empty).
-fn kicked_payload(message: &str) -> Vec<u8> {
+pub fn kicked_payload(message: &str) -> Vec<u8> {
     let mut out = vec![10u8];
     if message.is_empty() {
         out.extend_from_slice(&0u16.to_le_bytes());

@@ -1,5 +1,11 @@
 # Changelog
 
+## Plugins decide who gets in · unpublished, 2026-12-27
+
+- A plugin can keep someone who connects waiting before they get in, with a text on their screen, let them in or turn them away. In SLForge that is `Events.Player.Authenticating`, in LabAPI the async `PlayerEvents.Authenticating` of the LabAPI that ServerQueue needs.
+- While a plugin does that, people can connect to a full server and wait. Bans, the whitelist and the login are checked before, as always. Without such a plugin nothing changes.
+- SLForge also gets `Server.MaxPlayers`, `Server.GetConnectionState` and `Server.TryDisconnect`.
+
 ## Jumping up stairs · unpublished, 2026-12-27
 
 - Jumping up stairs or a slope no longer pushes the server's copy of the player through them. Outside Gate A it fell into the pit and the player died at the top of the stairs.
