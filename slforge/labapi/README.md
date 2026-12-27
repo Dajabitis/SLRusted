@@ -138,7 +138,7 @@ In events that hold an action, `AddItem` returns null because the item only come
 
 Players see nothing of an object that a plugin makes. Nothing collides, so `OnTriggerEnter` and the like never
 come. Components of the game or Unity, such as `Rigidbody`, cannot be added. `Instantiate` only copies what is in `NetworkClient.prefabs`, which is the
-sinkhole. One that is spawned with `NetworkServer.Spawn` is only to be seen: it slows nobody down.
+sinkhole. One that is spawned with `NetworkServer.Spawn` slows players down like any other, whatever its size.
 Sizes are multiplied axis by axis, so a turned child of a stretched parent is not slanted.
 `Debug` writes warnings and errors to the console; the rest only reaches `Application.logMessageReceived`.
 
@@ -159,9 +159,11 @@ on purpose:
 | `GeneratorBase.ServerInteract` | When a player uses a generator that is unlocked |
 | `BanPlayer.KickUser`, `BanPlayer.BanUser` | Before a kick or ban from the Remote Admin or the console |
 | `CassieAnnouncement.OnStartedPlaying` | A frame after an announcement has started |
+| `SinkholeEnvironmentalHazard.OnEnter` | When a player steps into a sinkhole, again on every tick while it returns false. `IsActive` counts |
+| `CorpsesCommand.Execute` | A frame after `cleanup corpses` has removed the ragdolls, for postfixes. A prefix cannot keep them |
 | `Scp106PocketItemManager.Update` | When an item is about to fall out of the Pocket Dimension and when it does, not every frame. A transpiler may replace `SendToAll` and `TryGetComponent` in it. `TrackedItems` only holds items from the warning on |
 
-A prefix that returns false stops what the method stands for, except in the first and for `OnStartedPlaying`.
+A prefix that returns false stops what the method stands for, except in the first, `OnStartedPlaying` and `CorpsesCommand.Execute`.
 
 The methods below only stand for what the server is about to do. A prefix can look at the arguments and at
 `Owner`, `Hub` or `Firearm`, and stop it by returning false. Nothing else can be changed that way; LabAPI's

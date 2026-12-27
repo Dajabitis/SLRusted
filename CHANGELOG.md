@@ -1,5 +1,10 @@
 # Changelog
 
+## Sinkholes and corpse cleanup for plugins · unpublished, 2026-12-27
+
+- Patches of `SinkholeEnvironmentalHazard.OnEnter` and `CorpsesCommand.Execute` are called, so the console no longer warns about them with CorpsesFallPocketDimension.
+- A sinkhole that a LabAPI plugin spawns slows players down, unless the plugin keeps them out. Before, it was only to be seen.
+
 ## Ragdolls and the Pocket Dimension for plugins · unpublished, 2026-12-27
 
 - LabAPI plugins get `Ragdoll`, `PlayerEvents.SpawnedRagdoll` and patches of `Scp106PocketItemManager.Update`. CorpsesFallPocketDimension works: bodies fall out of the Pocket Dimension in place of items, with a sinkhole and blood.

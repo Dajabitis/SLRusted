@@ -50,10 +50,10 @@ public static class PocketItems
     public static bool TryReturn(uint pickupNetId, Vector3 position) => SlForgeGame.DoPocketItem(2, pickupNetId, position);
 }
 
-/// <summary>What only shows something to players.</summary>
+/// <summary>Things of the game that show something to players.</summary>
 public static class GameVisuals
 {
-    /// <summary>A sinkhole that does nothing to those who step into it.</summary>
+    /// <summary>A sinkhole. It does nothing to players unless something allows <see cref="DecisionActions.Sinkhole"/>.</summary>
     public static bool TrySpawnSinkhole(Vector3 position, Quaternion rotation, Vector3 scale, out uint netId) =>
         SlForgeGame.SpawnSinkhole(position, rotation, scale, out netId);
 

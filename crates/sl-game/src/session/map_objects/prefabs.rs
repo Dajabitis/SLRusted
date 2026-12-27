@@ -15,6 +15,7 @@ use crate::objects::instantiate;
 use crate::players::Players;
 use crate::roles::{self, role, team};
 use crate::scp173::TANTRUM_HEIGHT;
+use crate::session::plugins::decisions::{Subject, action, listen};
 use crate::session::tantrum;
 
 /// `BarbedWireHazard.EffectDuration`.
@@ -81,6 +82,8 @@ pub(super) struct PlacedHazard {
     hazard: Hazard,
     pose: Pose,
     inside: Vec<ConnectionId>,
+    /// It only does something to players when a plugin says so.
+    by_plugin: bool,
 }
 
 impl PlacedHazard {
@@ -89,6 +92,7 @@ impl PlacedHazard {
             hazard,
             pose,
             inside: Vec::new(),
+            by_plugin: false,
         }
     }
 }
@@ -203,6 +207,9 @@ impl Session {
         }
         let cloud = self.map_cloud();
         let mut hazards = std::mem::take(&mut self.map_objects.hazards);
+        // Those of plugins go with the round.
+        hazards.retain(|&id, placed| !placed.by_plugin || world.get(id).is_some());
+        let asker = self.plugin_asker();
         let bodies: Vec<_> = self
             .roles
             .iter()
@@ -216,7 +223,7 @@ impl Session {
         for (&net_id, placed) in &mut hazards {
             let (hazard, pose) = (placed.hazard, placed.pose);
             let source = synced_position(hazard, pose.position);
-            let inside: Vec<_> = bodies
+            let mut inside: Vec<_> = bodies
                 .iter()
                 .filter(|(conn, role, at)| match hazard {
                     Hazard::BarbedWire => pose.touches(*at) && !self.resists_wire(*conn),
@@ -242,6 +249,24 @@ impl Session {
                 })
                 .map(|(conn, ..)| *conn)
                 .collect();
+            if hazard == Hazard::Sinkhole {
+                // `SinkholeEnvironmentalHazard.OnEnter`, asked again while it is refused.
+                inside.retain(|conn| {
+                    placed.inside.contains(conn)
+                        || (!placed.by_plugin || asker.asks(listen::ACTION))
+                            && asker.act_in(
+                                players.get(*conn).map_or(0, |player| player.net_id),
+                                Subject {
+                                    net_id,
+                                    item: i32::from(placed.by_plugin),
+                                    action: action::SINKHOLE,
+                                    ..Subject::default()
+                                },
+                                source,
+                                None,
+                            )
+                });
+            }
             let (effect, seconds) = match hazard {
                 Hazard::BarbedWire => (Effect::BarbedWire, WIRE_SECONDS),
                 Hazard::Sinkhole => (Effect::Sinkhole, SINKHOLE_SECONDS),
@@ -277,6 +302,24 @@ impl Session {
             placed.inside = inside;
         }
         self.map_objects.hazards = hazards;
+    }
+
+    pub(in crate::session) fn add_plugin_sinkhole(&mut self, net_id: u32, pose: Pose) {
+        let placed = PlacedHazard {
+            by_plugin: true,
+            ..PlacedHazard::new(Hazard::Sinkhole, pose)
+        };
+        self.map_objects.hazards.insert(net_id, placed);
+    }
+
+    /// Whether it was one of [`Self::add_plugin_sinkhole`].
+    pub(in crate::session) fn remove_plugin_sinkhole(&mut self, net_id: u32) -> bool {
+        let hazards = &mut self.map_objects.hazards;
+        let known = hazards.get(&net_id).is_some_and(|placed| placed.by_plugin);
+        if known {
+            hazards.remove(&net_id);
+        }
+        known
     }
 
     /// `MetalGateHazard.OnPlayerDetected` with the prefab's teams and role. The items' `Metal`

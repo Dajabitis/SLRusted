@@ -110,6 +110,11 @@ pub mod action {
     pub const REPORT_PLAYER: u8 = 26;
     /// The same for a report to Northwood.
     pub const REPORT_CHEATER: u8 = 27;
+    /// Only tells what `cleanup corpses` has done: `item` is 1 with an amount in `detail`, the text
+    /// is its answer.
+    pub const CLEANED_CORPSES: u8 = 28;
+    /// Somebody steps into the sinkhole `net_id`; `item` is 1 for one that a plugin has made.
+    pub const SINKHOLE: u8 = 29;
     /// Abilities of SCPs start here. `net_id` is the target or the door.
     pub const FIRST_ABILITY: u8 = 40;
     pub const SCP049_ATTACK: u8 = 40;

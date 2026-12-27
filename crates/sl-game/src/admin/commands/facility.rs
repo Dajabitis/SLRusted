@@ -22,6 +22,7 @@ use crate::decontamination::Status;
 use crate::doors::{DoorInfo, lock};
 use crate::intercom::State;
 use crate::respawn::Wave;
+use crate::session::plugins::decisions::{Subject, action};
 use crate::zones::zone;
 
 pub fn commands() -> Vec<Entry> {
@@ -1027,7 +1028,22 @@ fn cleanup_corpses(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         ctx.log_name(sender)
     );
     game_changing(ctx, &text);
-    (true, format!("{destroyed} ragdolls have been deleted."))
+    let answer = format!("{destroyed} ragdolls have been deleted.");
+    let player = sender.conn().and_then(|conn| ctx.players.get(conn));
+    let subject = Subject {
+        item: i32::from(requested.is_some()),
+        detail: requested.unwrap_or(0),
+        action: action::CLEANED_CORPSES,
+        ..Subject::default()
+    };
+    ctx.session.plugin_asker().act(
+        player.map_or(0, |player| player.net_id),
+        subject,
+        [0.0; 3],
+        0.0,
+        answer.clone(),
+    );
+    (true, answer)
 }
 
 /// `Cleanup.ItemsCommand`.

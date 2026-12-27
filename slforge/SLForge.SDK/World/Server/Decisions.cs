@@ -103,6 +103,10 @@ public enum DecisionActions
     Announcement = 25,
     ReportPlayer = 26,
     ReportCheater = 27,
+    /// <summary>Only tells: the command <c>cleanup corpses</c> is done.</summary>
+    CleanedCorpses = 28,
+    /// <summary>Somebody steps into a sinkhole.</summary>
+    Sinkhole = 29,
     Scp049Attack = 40,
     Scp049Sense = 41,
     Scp049Call = 42,

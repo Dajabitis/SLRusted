@@ -34,6 +34,7 @@ internal sealed class Corpses
     public static void Stop()
     {
         NetworkClient.prefabs.Clear();
+        SinkholeEnvironmentalHazard.ForgetMade();
         ModularAutosyncItem.ForgetTemplates();
         NetworkServer.Sending = null;
         Scp106PocketItemManager.TrackedItems.Clear();

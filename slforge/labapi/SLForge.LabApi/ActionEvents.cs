@@ -1,5 +1,6 @@
 extern alias sdk;
 using Cassie;
+using Hazards;
 using Interactables.Interobjects.DoorUtils;
 using InventorySystem.Items;
 using LabApi.Events;
@@ -64,9 +65,13 @@ internal static class ActionEvents
 
     /// <summary>Methods of the game that stand for one of these actions.</summary>
     private static readonly string[] Patchable =
-        ["GeneratorBase.ServerInteract", "BanPlayer.KickUser", "BanPlayer.BanUser", "CassieAnnouncement.OnStartedPlaying"];
+        ["GeneratorBase.ServerInteract", "BanPlayer.KickUser", "BanPlayer.BanUser", "CassieAnnouncement.OnStartedPlaying",
+            CorpsesExecute, "SinkholeEnvironmentalHazard.OnEnter", "EnvironmentalHazard.OnEnter"];
 
-    public static bool IsUsed => Events.Any(labEvent => labEvent.IsUsed) || Patchable.Any(HarmonyPatches.IsPatched);
+    private const string CorpsesExecute = "CorpsesCommand.Execute";
+
+    public static bool IsUsed => Events.Any(labEvent => labEvent.IsUsed) || Patchable.Any(HarmonyPatches.IsPatched)
+        || SinkholeEnvironmentalHazard.AnyMade;
 
     /// <summary>What the server does by itself.</summary>
     public static bool JudgeServer(Question question)
@@ -76,6 +81,8 @@ internal static class ActionEvents
             ServerTurn.Later(ServerEvents.LczDecontaminationStarted.Invoke);
             return true;
         }
+        if (question.Action == DecisionActions.CleanedCorpses)
+            return TellOfCleanup(question, new ServerConsoleSender());
         if (question.Action != DecisionActions.Announcement)
             return true;
         CassieAnnouncement announcement = CassieAnnouncement.Of(question.Effect, question.Subject.ItemType);
@@ -87,6 +94,16 @@ internal static class ActionEvents
                 announcement.OnStartedPlaying();
             ServerEvents.CassiePlayedAnnouncement.Invoke(new(announcement));
         });
+        return true;
+    }
+
+    private static bool TellOfCleanup(Question question, CommandSystem.ICommandSender sender)
+    {
+        if (!HarmonyPatches.IsPatched(CorpsesExecute))
+            return true;
+        string answer = question.Effect;
+        string[] arguments = question.Subject.ItemType == 1 ? [$"{question.Subject.Detail}"] : [];
+        ServerTurn.Later(() => CommandSystem.Commands.RemoteAdmin.Cleanup.CorpsesCommand.Tell(arguments, sender, answer));
         return true;
     }
 
@@ -193,6 +210,10 @@ internal static class ActionEvents
                 PlayerReportingCheaterEventArgs alarm = new(player, suspect, question.Effect);
                 return Ask(PlayerEvents.ReportingCheater, alarm, PlayerEvents.ReportedCheater,
                     () => new(player, suspect, alarm.Reason), () => question.Effect = alarm.Reason);
+            case DecisionActions.CleanedCorpses:
+                return TellOfCleanup(question, new RemoteAdmin.PlayerCommandSender(player.ReferenceHub, 0));
+            case DecisionActions.Sinkhole:
+                return SinkholeEnvironmentalHazard.Enters(subject.NetId, subject.ItemType == 1, At(question.Position), player.ReferenceHub);
             case DecisionActions.Kick:
             case DecisionActions.Ban:
             case DecisionActions.Mute:

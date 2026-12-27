@@ -1,8 +1,9 @@
 //! Ragdolls, the items that leave the Pocket Dimension, and what a plugin shows where they land.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 use mirror_proto::{NetworkWriter, pack};
+use sl_map_editor::Pose;
 use sl_net::server::RELIABLE;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer};
@@ -29,7 +30,6 @@ pub(in crate::session) struct Corpses {
     waiting: VecDeque<ItemAction>,
     handlers: HashMap<u32, DamageHandler>,
     handler_order: VecDeque<u32>,
-    sinkholes: HashSet<u32>,
 }
 
 /// Where a ragdoll goes and whose it is.
@@ -171,7 +171,7 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
-        if !self.plugin_corpses.sinkholes.remove(&net_id) && !self.remove_ragdoll(net_id) {
+        if !self.remove_plugin_sinkhole(net_id) && !self.remove_ragdoll(net_id) {
             return false;
         }
         world.destroy(server, net_id, now);
@@ -189,7 +189,7 @@ impl Session {
         known
     }
 
-    /// The `Sinkhole` prefab as it looks. What it does to players is up to the plugin.
+    /// The `Sinkhole` prefab. It slows those whom a plugin lets it, asked with `action::SINKHOLE`.
     #[allow(clippy::too_many_arguments)]
     pub fn plugin_spawn_sinkhole(
         &mut self,
@@ -203,7 +203,12 @@ impl Session {
         let mut object = instantiate(&self.map_hazard_prefab(SINKHOLE)?);
         (object.position, object.rotation, object.scale) = (position, rotation, scale);
         let net_id = world.spawn(server, object, None, now);
-        self.plugin_corpses.sinkholes.insert(net_id);
+        let pose = Pose {
+            position,
+            rotation,
+            scale,
+        };
+        self.add_plugin_sinkhole(net_id, pose);
         Some(net_id)
     }
 

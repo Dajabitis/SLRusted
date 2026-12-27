@@ -140,7 +140,11 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
     {
         Events.Server.WaitingForPlayersEntered(_ => TryPostToOwner(ServerEvents.WaitingForPlayers.Invoke));
         Events.Server.RoundStarted(_ => TryPostToOwner(ServerEvents.RoundStarted.Invoke));
-        Events.Server.RoundRestarted(_ => TryPostToOwner(ServerEvents.RoundRestarted.Invoke));
+        Events.Server.RoundRestarted(_ => TryPostToOwner(() =>
+        {
+            Hazards.SinkholeEnvironmentalHazard.ForgetMade();
+            ServerEvents.RoundRestarted.Invoke();
+        }));
         Events.Server.RoundEnded(ended => TryPostToOwner(() =>
             ServerEvents.RoundEnded.Invoke(new((RoundSummary.LeadingTeam)ended.Winner))));
         Events.Facility.WarheadDetonated(_ => TryPostToOwner(() => WarheadEvents.Detonated.Invoke(new())));

@@ -226,7 +226,8 @@ Checked on an offline server without clients: CorpsesFallPocketDimension loads, 
 Dimension is reported as a ragdoll there, the next item that is due becomes that body in the facility and is gone
 itself, and later items fall as usual. A copied sinkhole and a blood decal are sent without an error. What a client
 shows of the sinkhole, the blood and the sound has not been seen yet. Its patches of `SinkholeEnvironmentalHazard.OnEnter`
-and `CorpsesCommand.Execute` are named in the console and do nothing; the plugin does not need them here.
+and `CorpsesCommand.Execute` are called too: a dummy in the plugin's own sinkhole is not slowed, one in a plain copy
+is until it is gone, and the plugin hears of `cleanup corpses` after it is done.
 
 ## LabAPI plugins · 24 December 2026
 

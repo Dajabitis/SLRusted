@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use mirror_proto::{NetworkReader, message_id, unbatch, unpack};
 use sl_game::damage::{DamageHandler, Outcome, translation};
@@ -11,6 +12,7 @@ use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::pocket_dimension::ItemAction;
 use sl_game::roles::{ROLE_SYNC_INFO, role};
+use sl_game::session::plugins::decisions::{action, listen};
 use sl_game::session::plugins::players::SeenRole;
 use sl_game::session::spectating::SPECTATABLE_VISIBILITY_MESSAGE;
 use sl_game::session::{Session, SessionConfig};
@@ -62,7 +64,7 @@ impl Game {
         let mut players = Players::new(factory, "plugin-players-test".into());
         players.spawn_host(&mut world, &mut server, 0.0).unwrap();
         let spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rand::thread_rng());
-        let session = Session::new(
+        let mut session = Session::new(
             SessionConfig::default(),
             schema,
             spawnpoints,
@@ -70,6 +72,7 @@ impl Game {
             None,
             20,
         );
+        session.set_admin_toy_templates(&templates, Some(0));
         let mut game = Self {
             session,
             players,
@@ -363,4 +366,60 @@ fn a_plugin_moves_the_items_that_leave_the_pocket_dimension() {
         .session
         .update_pocket_items(&mut game.world, &mut game.server, game.now);
     assert_eq!(own, [warn, fall]);
+}
+
+#[test]
+fn a_plugin_says_whom_its_sinkhole_slows() {
+    let Some(mut game) = Game::new() else { return };
+    let position = game.session.role(1).unwrap().position;
+    let hole = game
+        .session
+        .plugin_spawn_sinkhole(
+            position,
+            [0.0, 0.0, 0.0, 1.0],
+            [0.1; 3],
+            &mut game.world,
+            &mut game.server,
+            game.now,
+        )
+        .unwrap();
+    let is_slowed = |game: &mut Game| {
+        game.update();
+        game.session.effect_intensity(1, "Sinkhole") > 0
+    };
+    assert!(!is_slowed(&mut game), "nobody has a say");
+
+    let (allows, asked) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let (says, counts) = (allows.clone(), asked.clone());
+    game.session.plugin_listen(listen::ACTION);
+    game.session
+        .set_plugin_judge(Some(Arc::new(move |question| {
+            if question.subject.action == action::SINKHOLE && question.subject.net_id == hole {
+                assert_eq!(question.subject.item, 1);
+                counts.fetch_add(1, Ordering::Relaxed);
+                question.allowed = says.load(Ordering::Relaxed);
+            }
+        })));
+    assert!(!is_slowed(&mut game), "refused");
+    let refused = asked.load(Ordering::Relaxed);
+    assert!(refused > 0);
+    allows.store(true, Ordering::Relaxed);
+    assert!(is_slowed(&mut game), "allowed");
+    let entered = asked.load(Ordering::Relaxed);
+    assert!(is_slowed(&mut game));
+    assert_eq!(
+        asked.load(Ordering::Relaxed),
+        entered,
+        "asked once for those inside"
+    );
+
+    assert!(
+        game.session
+            .plugin_destroy_corpse(hole, &mut game.world, &mut game.server, game.now,)
+    );
+    game.update();
+    assert!(!is_slowed(&mut game), "gone");
 }

@@ -112,19 +112,40 @@ namespace PlayerRoles.PlayableScps.Scp106
 
 namespace Hazards
 {
-    /// <summary>One that a plugin has made only looks like it: nothing happens to those who step in.</summary>
     public abstract class EnvironmentalHazard : NetworkBehaviour
     {
         private protected EnvironmentalHazard() { }
         public List<ReferenceHub> AffectedPlayers { get; } = [];
         public virtual bool IsActive { get; set; } = true;
-        [MethodImpl(ServerCall.Kept)]
-        public virtual bool OnEnter(ReferenceHub player) => false;
+        /// <summary>Somebody steps in. The server asks again and again while it is false.</summary>
+        [ServerCalls, MethodImpl(ServerCall.Kept)]
+        public virtual bool OnEnter(ReferenceHub player) => ServerCall.Is();
     }
 
     public class SinkholeEnvironmentalHazard : EnvironmentalHazard
     {
         internal SinkholeEnvironmentalHazard() { }
+
+        /// <summary>Those that plugins have spawned.</summary>
+        private static readonly Dictionary<uint, SinkholeEnvironmentalHazard> Made = [];
+        internal static bool AnyMade => Made.Count > 0;
+        internal static void ForgetMade() => Made.Clear();
+
+        /// <summary>Whether a sinkhole slows somebody who steps in.</summary>
+        internal static bool Enters(uint id, bool isMade, Vector3 position, ReferenceHub player)
+        {
+            if (!Made.TryGetValue(id, out SinkholeEnvironmentalHazard? hole))
+            {
+                // One that this bridge has not made is somebody else's.
+                if (isMade)
+                    return false;
+                hole = new() { netId = id };
+                hole.Real = new Spawned(id, position, Quaternion.identity, Vector3.one);
+            }
+            bool enters = false;
+            ServerCall.Runs(nameof(OnEnter), () => enters = hole.OnEnter(player));
+            return enters;
+        }
 
         /// <summary>What <c>NetworkClient.prefabs</c> has of it, for plugins to copy.</summary>
         internal static GameObject MakePrefab()
@@ -134,8 +155,8 @@ namespace Hazards
             return made;
         }
 
-        [MethodImpl(ServerCall.Kept)]
-        public override bool OnEnter(ReferenceHub player) => false;
+        [ServerCalls, MethodImpl(ServerCall.Kept)]
+        public override bool OnEnter(ReferenceHub player) => IsActive && base.OnEnter(player);
 
         internal override void ServerSpawn()
         {
@@ -146,6 +167,7 @@ namespace Hazards
                 throw new InvalidOperationException("The server could not make a sinkhole");
             netId = id;
             transform.Real = new Spawned(id, at, turn, size);
+            Made[id] = this;
         }
 
         private sealed class Spawned(uint id, Vector3 position, Quaternion rotation, Vector3 scale) : IPlace
@@ -162,6 +184,7 @@ namespace Hazards
                 if (!_isGone)
                     ServerTurn.Do(() => SdkVisuals.TryDestroySinkhole(id));
                 _isGone = true;
+                Made.Remove(id);
             }
 
             private static NotSupportedException Stays() => new("A sinkhole stays as it was spawned");
@@ -274,8 +297,22 @@ namespace CommandSystem.Commands.RemoteAdmin.Cleanup
         public string[] Aliases => ["corpse", "ragdolls", "ragdoll", "r", "c", "0"];
         public string Description => "Cleans up ragdolls from the map.";
 
-        [MethodImpl(ServerCall.Kept)]
-        public bool Execute(ArraySegment<string> arguments, ICommandSender sender, out string response) =>
-            throw new NotSupportedException("Use Server.RunCommand of LabAPI to clean up ragdolls");
+        private string _answer = string.Empty;
+
+        /// <summary>Tells patches of the method what the server has done.</summary>
+        internal static void Tell(string[] arguments, ICommandSender sender, string answer)
+        {
+            CorpsesCommand command = new() { _answer = answer };
+            ServerCall.Runs(nameof(Execute), () => command.Execute(arguments, sender, out _));
+        }
+
+        /// <summary>A frame after the ragdolls are gone, so a patch cannot keep them.</summary>
+        [ServerCalls, MethodImpl(ServerCall.Kept)]
+        public bool Execute(ArraySegment<string> arguments, ICommandSender sender, out string response)
+        {
+            ServerCall.Here("Server.RunCommand of LabAPI");
+            response = _answer;
+            return true;
+        }
     }
 }
