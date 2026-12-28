@@ -769,6 +769,33 @@ pub(super) struct Handoff {
     pub(super) pose_spin: Vec3,
 }
 
+/// The colliders a ball is in speculative contact with in this step, with the closest point and
+/// normal of each, in the order in which the island solver resolves them.
+pub(super) fn speculative_contacts(
+    world: &PhysicsWorld,
+    mask: u32,
+    from: Vec3,
+    incoming: Vec3,
+    radius: f32,
+    dt: f32,
+) -> Vec<(usize, Vec3, Vec3)> {
+    let Some(settings) = world.dynamics().and_then(|d| d.contact_settings()) else {
+        return Vec::new();
+    };
+    let reach = radius + length(incoming) * dt + 2.0 * settings.contact_offset;
+    let mut contacts: Vec<_> = world
+        .overlap_sphere(from, reach, Filter::solid(mask))
+        .into_iter()
+        .filter_map(|overlap| {
+            let (point, normal) = world.sphere_contact_at(overlap.instance, from, reach)?;
+            Some((overlap.instance, point, normal))
+        })
+        .collect();
+    contacts.sort_unstable_by_key(|(instance, ..)| *instance);
+    contacts.dedup_by_key(|(instance, ..)| *instance);
+    contacts
+}
+
 /// The step in which PhysX reports the first collision of a ball with speculative contacts.
 ///
 /// A speculative contact exists as soon as a surface is within the travel of one step plus both
@@ -791,21 +818,10 @@ pub(super) fn speculative_handoff(
     // PhysX 4.1 DyContactPrep: a separated contact may close 0.8 of its gap in one step.
     const POSITION_BIAS_FACTOR: f32 = 0.8;
     let settings = world.dynamics()?.contact_settings()?;
-    let reach = radius + length(incoming) * dt + 2.0 * settings.contact_offset;
-    let mut contacts: Vec<_> = world
-        .overlap_sphere(from, reach, Filter::solid(mask))
-        .into_iter()
-        .filter_map(|overlap| {
-            let (point, normal) = world.sphere_contact_at(overlap.instance, from, reach)?;
-            Some((overlap.instance, point, normal))
-        })
-        .collect();
+    let contacts = speculative_contacts(world, mask, from, incoming, radius, dt);
     if contacts.is_empty() {
         return None;
     }
-    // The island solver resolves the contacts in actor order.
-    contacts.sort_unstable_by_key(|(instance, ..)| *instance);
-    contacts.dedup_by_key(|(instance, ..)| *instance);
     let mut velocity = incoming;
     let mut position = add(from, scale(incoming, dt));
     let mut pose_spin = spin;
