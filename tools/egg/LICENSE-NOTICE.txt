@@ -1,0 +1,11 @@
+SLRusted is an unofficial project, not affiliated with Northwood Studios.
+
+It is a fork of https://github.com/klo344343/SLRusted. The Cargo workspace declares the license
+MIT OR Apache-2.0; the source has no separate license text.
+
+This package holds no files of the game. The assemblies in package/LabApi that are named like the
+game's or LabAPI's are our own code. install.sh downloads the SCP:SL dedicated server from Steam and
+makes the data folder from it. Do not share that folder: it comes from the game.
+
+The libraries in this package and their licenses are in THIRD-PARTY-NOTICES.txt, those of .NET in
+package/dotnet.

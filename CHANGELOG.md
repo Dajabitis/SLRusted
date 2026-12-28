@@ -1,5 +1,9 @@
 # Changelog
 
+## Licenses in the package · unpublished, 2026-12-28
+
+- The package holds the license texts of its libraries in `THIRD-PARTY-NOTICES.txt`. A library without one stops the packaging.
+
 ## Ranks and permissions by command · unpublished, 2026-12-27
 
 - `perm` manages ranks and permissions from the server console and the Remote Admin. They are kept in `SLForge/permissions.db`, count at once and are shared by all ports. See [Permissions](docs/PERMISSIONS.md).

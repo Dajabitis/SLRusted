@@ -242,8 +242,8 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
     copy_files(&egg, &stage, |name| {
         name == "install.sh" || name == "start.sh"
     })?;
-    let notice = root.join("tools/release/assets");
-    copy_files(&notice, &stage, |name| name == "LICENSE-NOTICE.txt")?;
+    copy_files(&egg, &stage, |name| name == "LICENSE-NOTICE.txt")?;
+    write_notices(root, &stage.join("THIRD-PARTY-NOTICES.txt"))?;
     let parts = stage.join("package");
     copy_files(&egg, &parts, |name| name.ends_with(".toml"))?;
     let output = "bin/Release/net10.0";
@@ -348,6 +348,20 @@ fn copy_files(from: &Path, to: &Path, wanted: impl Fn(&str) -> bool) -> Result<(
     }
     if copied == 0 {
         bail!("Nothing to copy from {}", from.display());
+    }
+    Ok(())
+}
+
+/// The licenses of the libraries in the package.
+fn write_notices(root: &Path, to: &Path) -> Result<()> {
+    let output = Command::new("python3")
+        .current_dir(root)
+        .args(["-I", "tools/egg/notices.py", PACKAGE_TARGET])
+        .arg(to)
+        .output()
+        .context("Failed to run python3")?;
+    if !output.status.success() {
+        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
     Ok(())
 }
