@@ -683,6 +683,7 @@ fn drop_in_room(
     room: &str,
     item: i32,
     prefab: &str,
+    weight: f32,
     throw: bool,
 ) -> (Rig, u32) {
     const PLAYER_HEIGHT: f32 = 0.96;
@@ -703,7 +704,8 @@ fn drop_in_room(
         .find(|template| template.object == prefab)
         .unwrap()
         .clone();
-    rig.session.add_pickup_template(item, template, Some(0.5));
+    rig.session
+        .add_pickup_template(item, template, Some(weight));
     assert!(
         rig.session
             .teleport(1, [0.0, PLAYER_HEIGHT, 0.0], &mut rig.server, NOW)
@@ -755,8 +757,14 @@ fn a_dropped_scp018_activates_only_when_it_hits_hard_enough() {
         return;
     };
     for throw in [false, true] {
-        let (mut rig, id) =
-            drop_in_room(&data, "room:bare", item::SCP018, "Scp018Projectile", throw);
+        let (mut rig, id) = drop_in_room(
+            &data,
+            "room:bare",
+            item::SCP018,
+            "Scp018Projectile",
+            0.5,
+            throw,
+        );
         let mut bounces = 0;
         for frame in 1..=240 {
             let now = 1.0 + f64::from(frame) / 60.0;
@@ -791,7 +799,8 @@ fn a_dropped_scp2176_shatters_or_activates_like_the_original() {
     let Some(data) = drop_rooms() else {
         return;
     };
-    let drop = |room, throw| drop_in_room(&data, room, item::SCP2176, "Scp2176Projectile", throw);
+    let drop =
+        |room, throw| drop_in_room(&data, room, item::SCP2176, "Scp2176Projectile", 0.5, throw);
 
     let (mut rig, id) = drop("room:bare", false);
     for frame in 1..=120 {
@@ -832,6 +841,40 @@ fn a_dropped_scp2176_shatters_or_activates_like_the_original() {
         rig.update(1.0 + f64::from(frame) / 60.0);
     }
     assert!(rig.world.get(id).is_none(), "its fuse ends");
+}
+
+/// `Scp244Item` only overrides how its pickup is created. `Inventory.ServerDropItem` then throws
+/// it with T like any other item: from the camera, at
+/// `6 * (InverseLerp(7, 0.1, 3.9) + 0.3)` = 4.5 m/s. Without T it falls at the feet.
+#[test]
+fn a_jar_thrown_away_flies_forward_and_a_dropped_one_falls_at_the_feet() {
+    const WEIGHT: f32 = 3.9;
+    let Some(data) = drop_rooms() else {
+        return;
+    };
+    for throw in [false, true] {
+        let (mut rig, id) = drop_in_room(
+            &data,
+            "room:bare",
+            item::SCP244A,
+            "SCP244APickup Variant",
+            WEIGHT,
+            throw,
+        );
+        let mut position = [0.0; 3];
+        for frame in 1..=20 {
+            rig.update(1.0 + f64::from(frame) / 60.0);
+            position = rig.world.get(id).unwrap().position;
+        }
+        assert!(rig.is_pickup(id));
+        if throw {
+            // A third of a second in the air, less the interval of the position updates.
+            assert!((1.0..1.6).contains(&position[2]), "at {position:?}");
+        } else {
+            assert!(position[2].abs() < 0.3, "at {position:?}");
+        }
+        assert!(position[0].abs() < 0.3, "at {position:?}");
+    }
 }
 
 #[test]

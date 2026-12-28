@@ -3837,11 +3837,16 @@ impl Session {
                 conn,
                 serial,
                 false,
+                try_throw,
                 players,
                 world,
                 server,
                 now,
-                crate::inventory::item_event::DROP_VOLUNTARY,
+                if try_throw {
+                    crate::inventory::item_event::DROP_THROWN
+                } else {
+                    crate::inventory::item_event::DROP_VOLUNTARY
+                },
             );
             return true;
         }
@@ -3933,7 +3938,7 @@ impl Session {
     ) -> Option<Motion> {
         let inv = self.inventories.as_ref()?;
         let item = inv.item_by_serial(conn, serial)?;
-        let (template, weight) = self.searches.template(item)?;
+        let (template, _) = self.searches.template(item)?;
         let prefab_rotation = self
             .physics
             .as_ref()?
@@ -3944,29 +3949,46 @@ impl Session {
             crate::geometry::euler(-camera.pitch, camera.yaw, 0.0),
             prefab_rotation,
         );
-        let mut motion = Motion::at(state.position, rotation);
+        let motion = Motion::at(state.position, rotation);
         if throw {
-            // GetVelocity reads FpcMotor.Velocity, not the last two distinct movement samples.
-            let player_velocity = self
-                .motors
-                .get(&conn)
-                .map_or([0.0; 3], movement::Motor::frame_velocity);
-            let mass = inv
-                .pickup_weight(serial, *weight)
-                .unwrap_or_default()
-                .max(crate::pickups::MIN_PHYSICS_WEIGHT);
-            let mass_factor = ((7.0 - mass) / (7.0 - 0.1)).clamp(0.0, 1.0);
-            let velocity = add(
-                scale(player_velocity, 1.0 / 3.0),
-                scale(camera.forward(), 6.0 * (mass_factor + 0.3)),
-            );
-            motion.position = camera.position;
-            motion.velocity = std::array::from_fn(|i| {
-                player_velocity[i].abs().max(velocity[i].abs())
-                    * if velocity[i] < 0.0 { -1.0 } else { 1.0 }
-            });
-            motion.angular_velocity = inv.drop_torque(item, rand::thread_rng().r#gen());
+            return self.throw_motion(conn, serial, state, motion);
         }
+        Some(motion)
+    }
+
+    /// The throw at the end of `Inventory.ServerDropItem`, the same for every item: `motion`
+    /// moves to the camera and gets the weight-dependent velocity.
+    fn throw_motion(
+        &self,
+        conn: ConnectionId,
+        serial: u16,
+        state: &PlayerRole,
+        mut motion: Motion,
+    ) -> Option<Motion> {
+        let inv = self.inventories.as_ref()?;
+        let item = inv.item_by_serial(conn, serial)?;
+        let (_, weight) = self.searches.template(item)?;
+        let camera = self.camera(conn, state);
+        // GetVelocity reads FpcMotor.Velocity, not the last two distinct movement samples.
+        let player_velocity = self
+            .motors
+            .get(&conn)
+            .map_or([0.0; 3], movement::Motor::frame_velocity);
+        let mass = inv
+            .pickup_weight(serial, *weight)
+            .unwrap_or_default()
+            .max(crate::pickups::MIN_PHYSICS_WEIGHT);
+        let mass_factor = ((7.0 - mass) / (7.0 - 0.1)).clamp(0.0, 1.0);
+        let velocity = add(
+            scale(player_velocity, 1.0 / 3.0),
+            scale(camera.forward(), 6.0 * (mass_factor + 0.3)),
+        );
+        motion.position = camera.position;
+        motion.velocity = std::array::from_fn(|i| {
+            player_velocity[i].abs().max(velocity[i].abs())
+                * if velocity[i] < 0.0 { -1.0 } else { 1.0 }
+        });
+        motion.angular_velocity = inv.drop_torque(item, rand::thread_rng().r#gen());
         Some(motion)
     }
 
@@ -5568,6 +5590,7 @@ impl Session {
                             c,
                             s,
                             true,
+                            false,
                             players,
                             world,
                             server,
