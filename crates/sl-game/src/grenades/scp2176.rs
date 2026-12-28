@@ -20,7 +20,7 @@ pub const RPC_MAKE_SOUND: &str =
     "System.Void InventorySystem.Items.ThrowableProjectiles.Scp2176Projectile::RpcMakeSound()";
 
 /// `Scp2176Projectile.ActivateVelocity` squared.
-const ACTIVATE_VELOCITY_SQR: f32 = 42.25;
+pub(super) const ACTIVATE_VELOCITY_SQR: f32 = 42.25;
 /// `Scp2176Projectile.ShatterVelocity` squared.
 const SHATTER_VELOCITY_SQR: f32 = 72.25;
 
@@ -60,6 +60,17 @@ pub(crate) fn on_bounce(
     end: &mut f64,
     _resting: &mut bool,
     _hit: &Hit,
+    sim_time: f64,
+) -> bool {
+    collide(state, incoming, fuse, end, sim_time)
+}
+
+/// The rule of `ProcessCollision` alone. Returns whether it shatters now.
+pub(super) fn collide(
+    state: &mut ProjectileState,
+    incoming: Vec3,
+    fuse: f64,
+    end: &mut f64,
     sim_time: f64,
 ) -> bool {
     let impact = dot(incoming, incoming);

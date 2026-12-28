@@ -10,7 +10,7 @@ use super::Session;
 use crate::damage::{DamageHandler, Kind, explosion_type};
 use crate::doors::{DoorOp, damage_type};
 use crate::geometry::{Vec3, length, ray_capsule, scale, sub};
-use crate::grenades::{Blast, Config, Projectile, Scp018Event, scp018, scp2176};
+use crate::grenades::{Blast, Config, DroppedThrowable, Projectile, Scp018Event, scp018, scp2176};
 use crate::inventory::item;
 use crate::players::Players;
 use crate::roles::is_scp;
@@ -30,6 +30,74 @@ const FLYBY_FILTER_PAD: f32 = 1e-3;
 const FLYBY_FILTER_MIN_PLAYERS: usize = 4;
 
 impl Session {
+    /// Dropped SCP-018 and SCP-2176 that hit something hard enough in the last dynamics update
+    /// activate: they stop being pickups and keep their network object.
+    pub(super) fn activate_dropped_throwables(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(physics) = self.physics.as_ref() else {
+            return;
+        };
+        let steps = physics
+            .dynamics()
+            .map_or(&[][..], |dynamics| dynamics.watched_steps());
+        let mut activated = Vec::new();
+        for step in steps {
+            let id = step.net_id;
+            if activated.iter().any(|&(taken, _)| taken == id) {
+                continue;
+            }
+            let (Some(item), Some(motion_sync), Some(serial), Some(weight)) = (
+                self.searches.pickup_item(id),
+                self.searches.pickup_motion_sync(id),
+                self.searches.pickup_serial(id),
+                self.searches.tracked_pickup_weight(id),
+            ) else {
+                continue;
+            };
+            let dropped = DroppedThrowable {
+                item,
+                motion_sync,
+                net_id: id,
+                serial,
+                weight,
+                owner: self.searches.previous_owner(id).cloned(),
+                motion: self.waypoints.project_pickup(step.motion).0,
+                step_start: now - step.seconds_before_update,
+            };
+            if self.grenades.activate_dropped(dropped, physics) {
+                activated.push((id, serial));
+            }
+        }
+        self.grenades.dropped_touching.retain(|&id, _| {
+            self.searches.pickup_item(id).is_some()
+                && !activated.iter().any(|&(taken, _)| taken == id)
+        });
+        for (id, serial) in activated {
+            let searching: Vec<ConnectionId> = self
+                .searches
+                .active_searches()
+                .filter(|&(_, target)| target == id)
+                .map(|(conn, _)| conn)
+                .collect();
+            for conn in searching {
+                self.searches.cancel(conn, world, server, now);
+            }
+            self.searches.set_locked(world, id, true);
+            self.searches.remove_tracked(id);
+            Self::retire_pickup_state(
+                &mut self.inventories,
+                &mut self.lockers,
+                &mut self.pocket_dimension,
+                id,
+                serial,
+            );
+        }
+    }
+
     /// One step of an activated SCP-018: a bounce damages the windows and doors it touched, a
     /// flyby sweep damages the players it passed through.
     pub(crate) fn apply_scp018_event(
@@ -59,6 +127,8 @@ impl Session {
                 damage,
                 ignore_ff,
             } => {
+                // `IgnoreFriendlyFire`: always for a ball without a `PreviousOwner`.
+                let ignore_ff = ignore_ff || event.attacker.net_id == 0;
                 self.scp018_flyby(
                     cfg, &event, from, to, velocity, damage, ignore_ff, players, world, server, now,
                 );

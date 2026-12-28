@@ -221,9 +221,20 @@ pub struct Dynamics {
     shapes: Shapes,
     previously_active: Vec<r::RigidBodyHandle>,
     transported: HashSet<r::RigidBodyHandle>,
+    watched: HashSet<u32>,
+    watched_steps: Vec<StepStart>,
     pub(crate) skipped_shapes: usize,
     #[cfg(feature = "physics-profiler")]
     advance_phases: AdvancePhases,
+}
+
+/// An item at the start of a fixed step, before gravity and contacts.
+#[derive(Clone, Copy, Debug)]
+pub struct StepStart {
+    pub net_id: u32,
+    pub motion: Motion,
+    /// Scaled time from here to the end of the dynamics update.
+    pub seconds_before_update: f64,
 }
 
 #[derive(Clone)]
@@ -346,6 +357,8 @@ impl Clone for Dynamics {
             shapes: self.shapes.clone(),
             previously_active: Vec::new(),
             transported: self.transported.clone(),
+            watched: self.watched.clone(),
+            watched_steps: Vec::new(),
             skipped_shapes: self.skipped_shapes,
             #[cfg(feature = "physics-profiler")]
             advance_phases: self.advance_phases,
@@ -461,6 +474,8 @@ impl Dynamics {
             shapes: Shapes::default(),
             previously_active: Vec::new(),
             transported: HashSet::new(),
+            watched: HashSet::new(),
+            watched_steps: Vec::new(),
             skipped_shapes: 0,
             #[cfg(feature = "physics-profiler")]
             advance_phases: AdvancePhases::default(),
@@ -1428,6 +1443,7 @@ impl Dynamics {
                 adaptive.ccd_bodies -= 1;
             }
         }
+        self.watched.remove(&net_id);
         self.inventory_falls.retain(|&falling| falling != handle);
         self.angular_limits.remove(&handle);
         self.sleep_energy_times.remove(&handle);
@@ -1435,6 +1451,34 @@ impl Dynamics {
         self.dirty = true;
         self.removals_pending = true;
         true
+    }
+
+    /// Records where this item is at the start of every fixed step (`watched_steps`), for rules
+    /// that need the state before a collision.
+    ///
+    /// One that was thrown also gets the displacement of an ordinary drop (`free_fall`), so that
+    /// it reaches a surface in the same step as in Unity.
+    pub fn watch(&mut self, net_id: u32) {
+        let Some(&handle) = self.items.get(&net_id) else {
+            return;
+        };
+        self.watched.insert(net_id);
+        let body = &self.world.bodies[handle];
+        if body.is_dynamic()
+            && !body.is_sleeping()
+            && body.linvel() != r::Vector::ZERO
+            && body.gravity_scale() != 0.0
+            && body.linear_damping() == 0.0
+            && body.locked_axes().is_empty()
+            && !self.inventory_falls.contains(&handle)
+        {
+            self.inventory_falls.push(handle);
+        }
+    }
+
+    /// The awake watched items at the start of each fixed step of the last update, oldest first.
+    pub fn watched_steps(&self) -> &[StepStart] {
+        &self.watched_steps
     }
 
     pub fn motion(&self, net_id: u32) -> Option<Motion> {
@@ -1792,6 +1836,7 @@ impl Dynamics {
         mut item_contacts: Option<&mut Vec<ItemContact>>,
     ) {
         updated.clear();
+        self.watched_steps.clear();
         #[cfg(feature = "physics-profiler")]
         {
             self.advance_phases = AdvancePhases::default();
@@ -1888,6 +1933,16 @@ impl Dynamics {
                 }
             }
             self.clamp_angular_velocities();
+            for &net_id in &self.watched {
+                let Some(motion) = self.motion(net_id).filter(|motion| !motion.sleeping) else {
+                    continue;
+                };
+                self.watched_steps.push(StepStart {
+                    net_id,
+                    motion,
+                    seconds_before_update: frame_dt * (1.0 - f64::from(t)) + self.fixed_step,
+                });
+            }
             let contact_trace = trace
                 .filter(|_| contact_trace::enabled())
                 .and_then(|id| self.items.get(&id).copied())

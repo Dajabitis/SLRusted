@@ -1828,6 +1828,7 @@ impl Session {
             }
         }
         Self::sample_chambers(&self.elevators, dynamics, &mut self.waypoints);
+        self.activate_dropped_throwables(world, server, now);
         for (id, motion) in self.runtime.physics_updates.drain(..) {
             if let Some(serial) =
                 self.searches
@@ -1842,7 +1843,9 @@ impl Session {
                 );
             }
         }
-        self.searches.remove_bodies(dynamics);
+        if let Some(dynamics) = self.physics.as_mut().and_then(PhysicsWorld::dynamics_mut) {
+            self.searches.remove_bodies(dynamics);
+        }
     }
 
     /// Door panels block while their door is closed: (door net id, open).
@@ -3882,6 +3885,9 @@ impl Session {
                 },
             )
         };
+        if let Some((id, attacker)) = id.zip(self.attacker(conn, players)) {
+            self.searches.set_previous_owner(id, conn, attacker);
+        }
         if let (Some(id), Some(motion)) = (id, motion) {
             self.trace_spawn(conn, id, "drop", motion, now, &role);
         }
@@ -9059,10 +9065,11 @@ impl Session {
                 (serial, motion)
             })
             .collect();
+        let owner = self.attacker(conn, players);
         let Some(inv) = &mut self.inventories else {
             return Vec::new();
         };
-        drops
+        let ids: Vec<u32> = drops
             .into_iter()
             .filter_map(|(serial, motion)| {
                 self.searches.drop_item_with_motion(
@@ -9079,7 +9086,13 @@ impl Session {
                     drop_reason,
                 )
             })
-            .collect()
+            .collect();
+        if let Some(owner) = owner {
+            for &id in &ids {
+                self.searches.set_previous_owner(id, conn, owner.clone());
+            }
+        }
+        ids
     }
 
     /// `SubroutineMessage.ServerApplyTrigger`: an ability command from the role's owner. An error
