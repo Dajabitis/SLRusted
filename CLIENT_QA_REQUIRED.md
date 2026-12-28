@@ -35,7 +35,7 @@
    place and can be taken, and its door does not push or trap players. Repeat after
    `mp modify loot add Medkit` and `mp modify chambers all permissions None`, and after dragging it.
    `mp create Workstation`: attachments can be changed there; with `isinteractable false` it stays dark.
-   Owner, 9697215e (23 December 2026): workstations and lockers work. Not reported one by one: every
+   Owner, ab68d298 (23 December 2026): workstations and lockers work. Not reported one by one: every
    locker type, the decoration, and both inside a schematic.
 11. Load a schematic with an `Interactable` that switches an animation: the block glides, players and
    shots collide with it where it is seen, and pressing again brings it back. Walk into a `Trigger`
@@ -98,7 +98,7 @@ the same role, items and health; an explosion is seen and heard, and the death s
 
 ## Soft restart · partly accepted (23 December 2026)
 
-PASS (owner, one player, 720cf28d): after `sr` the client returned by itself. Pending: the same with two
+PASS (owner, one player, 59423cef): after `sr` the client returned by itself. Pending: the same with two
 players, and `stopnextround <port>` moving players to another server.
 
 ## Alpha 5 PB1 · follow-up to 604e4f70 (17 December 2026)
