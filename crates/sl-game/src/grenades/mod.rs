@@ -1001,6 +1001,43 @@ impl Projectile {
             let distance = length(travel);
             // `Collision.relativeVelocity` before the integrator's own response.
             let incoming = self.velocity;
+            if let (Blast::Scp018(cfg), Some(state)) = (&config.blast, &mut self.scp018)
+                && state.activated_at.is_none()
+                && dot(incoming, incoming) >= cfg.activation_velocity_sqr
+                && let Some(world) = physics
+                && let Some(mass) = self
+                    .throw_mass
+                    .filter(|mass| mass.is_finite() && *mass > 0.0)
+                && let Some(handoff) = scp018::speculative_handoff(
+                    world,
+                    mask,
+                    config.template.asset_id,
+                    from,
+                    incoming,
+                    self.angular,
+                    p.radius,
+                    mass,
+                    p.bounciness,
+                    dt,
+                )
+            {
+                self.position = handoff.activation.position;
+                self.velocity = handoff.activation.velocity;
+                self.angular = handoff.spin;
+                let [x, y, z] = scale(handoff.pose_spin, dt / 2.0);
+                self.rotation = normalize_quaternion(multiply([x, y, z, 1.0], self.rotation));
+                scp018::on_bounce(
+                    cfg,
+                    state,
+                    incoming,
+                    handoff.activation,
+                    &mut self.end,
+                    config.fuse,
+                    step_start,
+                );
+                // `Scp018Physics` owns the ball now; this solver has no part in its flight.
+                break;
+            }
             let hit = physics.and_then(|world| {
                 world.sphere_cast(
                     self.position,

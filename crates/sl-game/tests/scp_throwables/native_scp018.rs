@@ -155,7 +155,11 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
         return Ok(());
     }
     let trace: Trace = serde_json::from_slice(&std::fs::read(&trace_path)?)?;
-    assert_eq!(trace.game_version, "14.2.9");
+    assert!(
+        matches!(trace.game_version.as_str(), "14.2.9" | "15.0.0"),
+        "capture of {}",
+        trace.game_version
+    );
     let trace_case = trace
         .cases
         .iter()

@@ -156,6 +156,25 @@ impl Session {
             let Some(role) = self.roles.get(&conn).filter(|role| role.is_alive()) else {
                 continue;
             };
+            if let Some(model) = self.spawnpoints.model(role.role as i32) {
+                if model
+                    .overlap_capsule(
+                        role.position,
+                        self.view_yaw(conn, role.yaw),
+                        self.scale(conn),
+                        from,
+                        to,
+                        cfg.flyby_hitreg_radius,
+                        self.hitbox_capsule_scale(conn, role.role),
+                        self.model_root_offset(conn, role.role),
+                    )
+                    .is_some()
+                {
+                    hits.push(conn);
+                }
+                continue;
+            }
+            // A role without an extracted model: its movement capsule stands in.
             let stats = self.spawnpoints.stats(role.role as i32);
             let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
             let scale = self.scale(conn);
@@ -394,6 +413,71 @@ fn flyby_may_hit(
     bounds
         .ray_padded([FLYBY_FILTER_PAD; 3], origin, inv_dir, max)
         .is_some()
+}
+
+#[cfg(test)]
+mod flyby_hitbox_tests {
+    use super::*;
+    use crate::session::grenade_actions::flash_tests::fixture;
+
+    /// `FlybyHitregMask` is the `Hitbox` layer: the movement capsule is not a target.
+    #[test]
+    #[ignore = "requires extracted 15.0 data via SLRUSTED_TEST_DATA"]
+    fn a_flyby_hits_the_body_and_not_the_empty_part_of_the_capsule() {
+        let (_, mut session, players, mut world, mut server) = fixture();
+        session.config.spawn_protect.enabled = false;
+        session.config.friendly_fire = true;
+        let Blast::Scp018(cfg) = &session.grenades.configs[&item::SCP018].blast else {
+            panic!("real SCP-018 prefab");
+        };
+        let cfg = cfg.clone();
+        let attacker = session.attacker(1, &players).unwrap();
+        let victim = session.roles[&2].position;
+        assert!(
+            session
+                .spawnpoints
+                .model(session.roles[&2].role as i32)
+                .is_some()
+        );
+        let mut sweep = |net_id: u32, side: f32, height: f32| {
+            let before = session.health(2).unwrap().health;
+            let at = |forward: f32| [victim[0] + side, victim[1] + height, victim[2] + forward];
+            let event = Scp018Event {
+                net_id,
+                item: item::SCP018,
+                owner: 1,
+                attacker: attacker.clone(),
+                event: scp018::Event::Bounce {
+                    position: victim,
+                    damage: 0.0,
+                },
+            };
+            session.scp018_flyby(
+                &cfg,
+                &event,
+                at(-0.5),
+                at(0.5),
+                [0.0, 0.0, 30.0],
+                20.0,
+                true,
+                &players,
+                &mut world,
+                &mut server,
+                1.0,
+            );
+            before - session.health(2).unwrap().health
+        };
+        // Beside the head, above the shoulders: inside the capsule, outside every hitbox.
+        assert_eq!(
+            sweep(900, 0.38, 0.75),
+            0.0,
+            "the ball passed beside the head"
+        );
+        assert!(
+            sweep(901, 0.0, 0.2) > 0.0,
+            "the ball went through the chest"
+        );
+    }
 }
 
 #[cfg(test)]

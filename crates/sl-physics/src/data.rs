@@ -281,11 +281,25 @@ fn axis_scale(m: &Affine, i: usize) -> f32 {
 
 /// A box collider's unit cube transform: the GameObject's transform, then the box's center and
 /// size.
+///
+/// Some panes of the original have a box without any thickness (`GLASS (3)`-`GLASS (6)` of the
+/// checkpoint between Heavy and Entrance) and still stop everything in its physics. They get
+/// `MIN_BOX_THICKNESS`: without it the transform has no inverse and the collider is dropped.
 pub fn box_transform(transform: &Affine, center: Vec3, size: Vec3) -> Affine {
+    /// Metres. Far below what any query resolves, far above what makes a transform singular.
+    const MIN_BOX_THICKNESS: f32 = 1e-5;
+    let size: Vec3 = std::array::from_fn(|i| {
+        let scale = axis_scale(transform, i);
+        if scale > 0.0 {
+            size[i].abs().max(MIN_BOX_THICKNESS / scale)
+        } else {
+            size[i].abs()
+        }
+    });
     transform.then(&Affine([
-        [size[0].abs(), 0.0, 0.0, center[0]],
-        [0.0, size[1].abs(), 0.0, center[1]],
-        [0.0, 0.0, size[2].abs(), center[2]],
+        [size[0], 0.0, 0.0, center[0]],
+        [0.0, size[1], 0.0, center[1]],
+        [0.0, 0.0, size[2], center[2]],
     ]))
 }
 
@@ -712,6 +726,41 @@ impl<'a> WorldBuilder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `GLASS (6)` of the checkpoint: a box 2.3e-15 thick, scaled to 2.9 x 1.8 m.
+    #[test]
+    fn a_box_without_thickness_still_stops_things() {
+        let file: ColliderFile = serde_json::from_str(
+            r#"{"layers": ["Default"], "collision_matrix": [1], "meshes": [], "terrains": [],
+                "prefabs": {"room:x": [
+                  {"layer": 0, "matrix": [145.17,0,0,0, 0,91.25,0,0, 0,0,74.25,5], "identity": null,
+                   "path": "x/glass", "shape": "box", "center": [0, 0, 0],
+                   "size": [0.02, 0.02, 2.2737367036103438e-15]}
+                ]}}"#,
+        )
+        .unwrap();
+        let mut b = WorldBuilder::new(&file);
+        assert!(
+            b.add_prefab("room:x", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 1, |_| 0)
+                .unwrap()
+        );
+        let world = b.build();
+        for (from, dir) in [([0.0, 0.0, 0.0], 1.0), ([0.0, 0.0, 10.0], -1.0)] {
+            let ray = world.raycast(from, [0.0, 0.0, dir], 10.0, 1).unwrap();
+            assert!((ray.distance - 5.0).abs() < 1e-4, "{ray:?}");
+            assert!((ray.normal[2] + dir).abs() < 1e-4, "{ray:?}");
+            let ball = world
+                .sphere_cast(from, 0.05, [0.0, 0.0, dir], 10.0, 1)
+                .unwrap();
+            assert!((ball.distance - 4.95).abs() < 1e-4, "{ball:?}");
+        }
+        assert!(
+            world
+                .raycast([2.0, 0.0, 0.0], [0.0, 0.0, 1.0], 10.0, 1)
+                .is_none(),
+            "past its edge"
+        );
+    }
 
     #[test]
     fn primitives_from_data() {
