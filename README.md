@@ -2,6 +2,8 @@
 
 This is a fork of [klo344343/SLRusted](https://github.com/klo344343/SLRusted). I add the things I want here.
 
+The server fixes come over from the newest branch of the original, not from its `main`. The last ones are from `integration/sem-alpha6-midday-candidate-20261226`.
+
 What I add is fully vibe-coded: the code is written by AI. It gets checked, but there can still be bugs.
 
 This is an unofficial project, not affiliated with Northwood Studios. It contains no game files.
