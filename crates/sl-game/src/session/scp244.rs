@@ -208,13 +208,15 @@ impl Session {
             .map(Some)
     }
 
-    /// `Scp244Item.ServerDropItem`: both normal and primed drops keep the owner's feet and yaw.
+    /// `Scp244Item.ServerDropItem`: both normal and primed drops start at the owner's feet and
+    /// keep the yaw. `Inventory.ServerDropItem` then throws it like any other item.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn drop_jar(
         &mut self,
         conn: ConnectionId,
         serial: u16,
         active: bool,
+        throw: bool,
         players: &Players,
         world: &mut World,
         server: &mut MirrorServer,
@@ -225,6 +227,12 @@ impl Session {
             return;
         };
         let rotation = yaw_rotation(self.camera(conn, role).yaw);
+        let mut motion = Motion::at(role.position, rotation);
+        if throw {
+            motion = self
+                .throw_motion(conn, serial, role, motion)
+                .unwrap_or(motion);
+        }
         let Some(inv) = self.inventories.as_mut() else {
             return;
         };
@@ -232,7 +240,7 @@ impl Session {
             conn,
             serial,
             role.position,
-            Some(Motion::at(role.position, rotation)),
+            Some(motion),
             active,
             inv,
             players,

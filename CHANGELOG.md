@@ -6,6 +6,7 @@
 - SCP-018 starts to bounce on its own at the same moment as on the original server: when a wall is within one step of its travel, not when it touches it.
 - SCP-018 thrown away with T bounces and speeds up after its first hard hit, like a thrown one. Dropped from the inventory it stays an ordinary item, unless it falls from higher up.
 - SCP-2176 thrown away with T shatters on a hard hit, or starts its fuse of 10 s on a weaker one. Dropped from the inventory it stays an ordinary item.
+- SCP-244 thrown away with T flies forward like any other item. It used to fall at the feet.
 - Boxes without any thickness stop things again: the panes `GLASS (3)`-`GLASS (6)` of the checkpoint between Heavy and Entrance, among others. SCP-018 flew through them.
 
 ## One check on GitHub · unpublished, 2026-12-28
