@@ -1,5 +1,9 @@
 # Changelog
 
+## One check on GitHub · unpublished, 2026-12-28
+
+- Every push to `dev` builds the server, SLForge and the LabAPI bridge, and runs Clippy and the tests that need no files of the game. The workflows of the original are gone.
+
 ## Permissions of the map editor · unpublished, 2026-12-28
 
 - The map editor has its own permissions: `ra.map-editor` for all of it, or one for each command, such as `ra.map-editor.load`.

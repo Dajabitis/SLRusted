@@ -1,0 +1,69 @@
+name: Check
+
+# Builds the server and the C# side, and runs the tests that need no files of the game. The others
+# need the data folder, which must never be uploaded here.
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push makes the check of the one before it useless.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  rust:
+    name: Server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust of rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: rust-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Clippy
+        # The two left out come from the original with warnings, and the server does not use them.
+        run: >
+          cargo clippy --locked --workspace --lib --bins
+          --exclude slforge-nextgen-contracts --exclude slforge-nextgen-runtime
+          -- -D warnings
+      - name: Build
+        run: cargo build --locked -p slrusted
+      - name: Tests without files of the game
+        run: >
+          cargo test --locked --no-fail-fast
+          -p litenet -p mirror-proto -p sl-net -p sl-auth -p sl-crypto
+          -p sl-admin -p sl-config -p sl-console -p sl-map-editor
+          -p sl-plugin-api -p slforge-modules
+
+  managed:
+    name: SLForge and LabAPI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Plugin host and SDK
+        run: dotnet build slforge/greenfield/SLForge.Host.Game -c Release --nologo
+      - name: LabAPI bridge
+        run: dotnet build slforge/labapi/SLForge.LabApi -c Release --nologo
+      - name: Schema extractor
+        run: dotnet build tools/schema-extract -c Release --nologo
