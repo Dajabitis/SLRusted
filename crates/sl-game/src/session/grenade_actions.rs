@@ -1093,7 +1093,7 @@ mod explosion_query_tests {
 }
 
 #[cfg(test)]
-mod flash_tests {
+pub(super) mod flash_tests {
     use std::{path::PathBuf, sync::Arc};
 
     use mirror_proto::{unbatch, unpack};
@@ -1108,7 +1108,8 @@ mod flash_tests {
     use crate::waypoints::Waypoints;
     use sl_net::ServerConfig;
 
-    fn fixture() -> (Arc<sl_proto::Schema>, Session, Players, World, MirrorServer) {
+    pub(in crate::session) fn fixture()
+    -> (Arc<sl_proto::Schema>, Session, Players, World, MirrorServer) {
         let data =
             PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").expect("required PB1 data"));
         let schema = Arc::new(sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap());

@@ -761,6 +761,116 @@ impl ProjectileState {
     }
 }
 
+/// The rigidbody at the moment `ProcessCollision` replaces the pickup physics.
+pub(super) struct Handoff {
+    pub(super) activation: Activation,
+    pub(super) spin: Vec3,
+    /// The spin that turned the pose in this step.
+    pub(super) pose_spin: Vec3,
+}
+
+/// The step in which PhysX reports the first collision of a ball with speculative contacts.
+///
+/// A speculative contact exists as soon as a surface is within the travel of one step plus both
+/// contact offsets, in any direction. Unity reports it as a collision then, so the ball changes
+/// its physics up to a few steps before it touches anything, often with its velocity unchanged.
+/// The normal and the gap are those of the closest point at the start of the step.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn speculative_handoff(
+    world: &PhysicsWorld,
+    mask: u32,
+    asset_id: u32,
+    from: Vec3,
+    incoming: Vec3,
+    mut spin: Vec3,
+    radius: f32,
+    mass: f32,
+    bounciness: f32,
+    dt: f32,
+) -> Option<Handoff> {
+    // PhysX 4.1 DyContactPrep: a separated contact may close 0.8 of its gap in one step.
+    const POSITION_BIAS_FACTOR: f32 = 0.8;
+    let settings = world.dynamics()?.contact_settings()?;
+    let reach = radius + length(incoming) * dt + 2.0 * settings.contact_offset;
+    let mut contacts: Vec<_> = world
+        .overlap_sphere(from, reach, Filter::solid(mask))
+        .into_iter()
+        .filter_map(|overlap| {
+            let (point, normal) = world.sphere_contact_at(overlap.instance, from, reach)?;
+            Some((overlap.instance, point, normal))
+        })
+        .collect();
+    if contacts.is_empty() {
+        return None;
+    }
+    // The island solver resolves the contacts in actor order.
+    contacts.sort_unstable_by_key(|(instance, ..)| *instance);
+    contacts.dedup_by_key(|(instance, ..)| *instance);
+    let mut velocity = incoming;
+    let mut position = add(from, scale(incoming, dt));
+    let mut pose_spin = spin;
+    for (instance, point, normal) in contacts {
+        // The local-space normal keeps the tiny lateral components of a mesh contact.
+        let normal = world
+            .mesh_contact_normal(instance, from)
+            .filter(|local| dot(*local, normal) > 0.999)
+            .unwrap_or(normal);
+        let closing = -dot(velocity, normal);
+        let gap = (dot(sub(from, point), normal) - radius).max(0.0);
+        if closing * dt <= gap * POSITION_BIAS_FACTOR {
+            continue;
+        }
+        if closing * dt <= gap {
+            // Not reached in this step: slowed down to the allowed approach, without a bounce.
+            let allowed = gap * POSITION_BIAS_FACTOR / dt;
+            velocity = add(velocity, scale(normal, closing - allowed));
+            position = add(from, scale(velocity, dt));
+            continue;
+        }
+        let restitution = world
+            .pickup_restitution_at(asset_id, instance, closing)
+            .unwrap_or(bounciness);
+        let anchor = match world.instance(instance).map(|i| i.shape) {
+            Some(sl_physics::Shape::Box) => Some(FrictionAnchor::Box),
+            Some(sl_physics::Shape::Mesh(_)) => Some(FrictionAnchor::Mesh),
+            _ => None,
+        };
+        let solved = anchor
+            .zip(world.pickup_friction_at(asset_id, instance))
+            .and_then(|(anchor, friction)| {
+                speculative_contact_friction(
+                    velocity,
+                    spin,
+                    from,
+                    point,
+                    normal,
+                    radius,
+                    mass,
+                    restitution,
+                    dt,
+                    friction,
+                    settings,
+                    anchor,
+                )
+            });
+        if let Some([(pose_velocity, turned), (outgoing, spun)]) = solved {
+            position = add(from, scale(pose_velocity, dt));
+            pose_spin = turned;
+            velocity = outgoing;
+            spin = spun;
+        } else {
+            velocity = add(velocity, scale(normal, (1.0 + restitution) * closing));
+            position =
+                speculative_position(from, velocity, point, normal, radius, dt, restitution > 0.0);
+        }
+    }
+    Some(Handoff {
+        activation: Activation { position, velocity },
+        spin,
+        pose_spin,
+    })
+}
+
 /// `Scp018Physics.BounceTrajectory`: reflect the velocity and add
 /// `_onBounceVelocityAddition` up to `_maximumVelocity`.
 pub(super) fn bounce_velocity(cfg: &Config, incoming: Vec3, normal: Vec3) -> Vec3 {
@@ -1381,6 +1491,73 @@ mod tests {
         };
         assert_eq!(*from, [0.0, 3.0, 0.0]);
         assert_eq!(*to, [1.0, 3.0, 0.0]);
+    }
+
+    /// Throws recorded on the original 15.0 server, turned so that the wall faces -x: the ball
+    /// changes its physics as soon as the wall is within one step of travel, before it hits it.
+    #[test]
+    fn the_ball_activates_when_a_wall_is_within_one_step_of_travel() {
+        const RADIUS: f32 = 0.046655998;
+        let handoff = |gap: f32, incoming: Vec3| {
+            let file: sl_physics::data::ColliderFile = serde_json::from_value(json!({
+                "layers": ["Default"], "collision_matrix": [1], "meshes": [], "terrains": [],
+                "dynamics": {
+                    "gravity": [0.0, -9.81, 0.0], "fixed_step": 0.02, "pickups": {},
+                    "contact_settings": {
+                        "bounce_threshold": 2.0, "contact_offset": 0.01,
+                        "max_depenetration_velocity": 10.0, "max_angular_speed": 7.0,
+                        "sleep_energy_threshold": 0.005, "solver_iterations": 6,
+                        "solver_velocity_iterations": 1
+                    }
+                },
+                "prefabs": {"room:x": [{
+                    "layer": 0, "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0], "identity": null,
+                    "path": "x/wall", "shape": "box",
+                    "center": [gap + RADIUS + 0.5, 0.0, 0.0], "size": [1.0, 20.0, 20.0]
+                }]}
+            }))
+            .unwrap();
+            let mut builder = sl_physics::data::WorldBuilder::new(&file);
+            assert!(
+                builder
+                    .add_prefab("room:x", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 1, |_| 0)
+                    .unwrap()
+            );
+            speculative_handoff(
+                &builder.build_with_dynamics().unwrap(),
+                1,
+                0,
+                [0.0; 3],
+                incoming,
+                [0.0; 3],
+                RADIUS,
+                0.5,
+                0.98,
+                0.02,
+            )
+        };
+        let near = |handoff: Option<Handoff>, velocity: Vec3| {
+            let handoff = handoff.expect("the wall is within reach");
+            assert!(
+                length(sub(handoff.activation.velocity, velocity)) < 0.01,
+                "{:?}",
+                handoff.activation.velocity
+            );
+        };
+        // Flying mostly along the wall: out of reach, then in reach with the velocity unchanged.
+        let along = [4.1345606, -0.33539844, 14.418925];
+        assert!(handoff(0.3789, along).is_none());
+        near(handoff(0.2963, along), along);
+        // Almost there: slowed down in front of the wall, no bounce yet.
+        near(
+            handoff(0.3087, [14.8540, 1.0380, 2.0876]),
+            [12.3471, 1.0380, 2.0876],
+        );
+        // Reached within the step: an ordinary bounce.
+        near(
+            handoff(0.2860, [14.942921, -1.7087978, -1.3073337]),
+            [-14.644066, -1.7087978, -1.3073337],
+        );
     }
 
     #[test]

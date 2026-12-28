@@ -7,7 +7,7 @@ use serde::Deserialize;
 use sl_physics::data::{ShapeData, raycast_primitive};
 use sl_physics::math::Affine;
 
-use crate::geometry::{Vec3, add, length, multiply, rotate, scale, sub};
+use crate::geometry::{Vec3, add, dot, length, multiply, rotate, scale, sub};
 
 pub mod locomotion;
 
@@ -85,6 +85,35 @@ pub struct ModelHitboxes {
     kinds: HashMap<usize, u8>,
     colliders: Vec<HitboxColliderData>,
     prefab: String,
+    /// No collider reaches further than this from the model root at scale 1.
+    reach: f32,
+}
+
+/// The farthest a collider can be from the model root; unbounded for a mesh.
+fn collider_reach(collider: &HitboxColliderData) -> f32 {
+    if matches!(
+        collider.shape,
+        ShapeData::Mesh { .. } | ShapeData::Terrain { .. }
+    ) {
+        return f32::INFINITY;
+    }
+    let affine = Affine::from_rows(&collider.matrix);
+    let (center, size) = shape_center_size(&collider.shape);
+    let axis = |i: usize| {
+        let mut half = [0.0; 3];
+        half[i] = size[i] / 2.0;
+        length(affine.vector(half))
+    };
+    // Physics scales a sphere or capsule radius by the largest axis.
+    let largest = (0..3)
+        .map(|i| {
+            let mut unit = [0.0; 3];
+            unit[i] = 1.0;
+            length(affine.vector(unit))
+        })
+        .fold(0.0, f32::max);
+    let round = size.into_iter().fold(0.0, f32::max) / 2.0 * largest;
+    length(affine.point(center)) + (axis(0) + axis(1) + axis(2)).max(round)
 }
 
 /// The rotation of a player turned `yaw` degrees (`Quaternion.Euler(0, yaw, 0)`).
@@ -96,6 +125,9 @@ fn yaw_rotation(yaw: f32) -> [f32; 4] {
 fn conjugate(q: [f32; 4]) -> [f32; 4] {
     [-q[0], -q[1], -q[2], q[3]]
 }
+
+/// Rounding must not make [`ModelHitboxes::overlap_capsule`] skip a player it would hit.
+const REACH_SLACK: f32 = 0.01;
 
 /// `AntiWallclipSubcontroller` copy radius: the offset sphere is always 0.22 m.
 pub const ANTIWALLCLIP_RADIUS: f32 = 0.22;
@@ -161,6 +193,11 @@ impl ModelHitboxes {
             kinds,
             colliders: data.colliders.clone(),
             prefab: data.prefab.clone(),
+            reach: data
+                .colliders
+                .iter()
+                .map(collider_reach)
+                .fold(0.0, f32::max),
         })
     }
 
@@ -324,6 +361,24 @@ impl ModelHitboxes {
     ) -> Option<u8> {
         let delta = sub(to, from);
         let distance = length(delta);
+        // Most sweeps are nowhere near the player: skip the samples that cannot touch it.
+        let root = add(
+            center,
+            rotate(
+                yaw_rotation(yaw),
+                self.scaled_root_offset(root_offset, hub_scale),
+            ),
+        );
+        let largest = hub_scale.into_iter().map(f32::abs).fold(0.0, f32::max);
+        let reach = self.reach * largest * capsule_scale.max(1.0) + radius + REACH_SLACK;
+        let along = if distance > 0.0 {
+            (dot(sub(root, from), delta) / (distance * distance)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if length(sub(add(from, scale(delta, along)), root)) > reach {
+            return None;
+        }
         let steps = (distance / (radius * 0.5).max(0.02)).ceil().max(1.0) as usize;
         for step in 0..=steps {
             let t = step as f32 / steps as f32;
@@ -699,6 +754,45 @@ mod tests {
             ],
         })
         .unwrap()
+    }
+
+    #[test]
+    fn a_capsule_sweep_skips_no_player_that_its_samples_touch() {
+        let model = model();
+        let center = [3.0, 1.0, -2.0];
+        let (mut hits, mut misses) = (0, 0);
+        for hub_scale in [[1.0; 3], [0.5, 1.0, 2.0], [1.5, 0.7, 1.0]] {
+            for i in 0..40_i16 {
+                for j in 0..12_i16 {
+                    let angle = f32::from(i) * 0.4;
+                    let away = f32::from(j) * 0.3;
+                    let height = f32::from(i % 9) * 0.4 - 1.6;
+                    let from = [
+                        center[0] + angle.cos() * away,
+                        center[1] + height,
+                        center[2] + angle.sin() * away,
+                    ];
+                    let to = add(from, [angle.sin(), 0.2, -angle.cos()]);
+                    let touches = (0..=21_i16).any(|step| {
+                        let point = add(from, scale(sub(to, from), f32::from(step) / 21.0));
+                        !model
+                            .overlap_sphere(center, 30.0, hub_scale, point, 0.1, 1.0, [0.0; 3])
+                            .is_empty()
+                    });
+                    // 1.02 m in steps of at most 5 cm: the 21 samples of the sweep itself.
+                    let swept = model
+                        .overlap_capsule(center, 30.0, hub_scale, from, to, 0.1, 1.0, [0.0; 3])
+                        .is_some();
+                    if touches {
+                        hits += 1;
+                        assert!(swept, "from={from:?} to={to:?} scale={hub_scale:?}");
+                    } else {
+                        misses += 1;
+                    }
+                }
+            }
+        }
+        assert!(hits > 50 && misses > 50, "{hits} hits, {misses} misses");
     }
 
     #[test]

@@ -1,5 +1,11 @@
 # Changelog
 
+## Hits and flight of SCP-018 · unpublished, 2026-12-28
+
+- SCP-018 hurts only players whose body it touches, as in the game. It used to hit the whole movement capsule, also the empty space beside the head.
+- SCP-018 starts to bounce on its own at the same moment as on the original server: when a wall is within one step of its travel, not when it touches it.
+- Boxes without any thickness stop things again: the panes `GLASS (3)`-`GLASS (6)` of the checkpoint between Heavy and Entrance, among others. SCP-018 flew through them.
+
 ## One check on GitHub · unpublished, 2026-12-28
 
 - Every push to `dev` builds the server, SLForge and the LabAPI bridge, and runs Clippy and the tests that need no files of the game. The workflows of the original are gone.
