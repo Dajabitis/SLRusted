@@ -331,6 +331,7 @@ Owner-operated tests, not automated server test claims. **15.0 acceptance is pen
 - [ ] LabAPI plugin Timers: the timers show for the dead, follow the waves and hide after a respawn. Once a client shows server-specific settings: its switch is in the menu and turns the timers off.
 - [ ] LabAPI plugin ServerQueue with `max_players: 1`: the second player sees the queue text while connecting, its time goes on, and gets in when the first one leaves. The third moves up. A round restart keeps those who wait.
 - [ ] LabAPI plugin CorpsesFallPocketDimension with `chance_to_drop_corpse: 1`: die in the Pocket Dimension and leave items there. Within four minutes the sound plays, a small sinkhole shows on the ceiling for four seconds, and the body falls with blood under it.
+- [ ] Map editor permissions: a rank with only `ra.map-editor` opens the Remote Admin and can use `mp` and the Tool Gun, nothing else there; with `ra.FacilityManagement` alone `mp` is refused.
 - [ ] Ranks: with an empty `SLForge/permissions.db` nobody has the Remote Admin and the console says what to type. After these commands the badge and the Remote Admin show without rejoining, a second player with a lighter rank cannot kick, `setgroup` or `perm` the first one, and `perm deletegroup <rank> confirm` takes badge and panel away at once.
 - [ ] Server restart/reload, multi-client lifecycle, disabled CLR baseline and trusted plugin fixture if enabled; repeat affected cases on Linux when matching build exists.
 

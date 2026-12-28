@@ -1,5 +1,10 @@
 # Changelog
 
+## Permissions of the map editor · unpublished, 2026-12-28
+
+- The map editor has its own permissions: `ra.map-editor` for all of it, or one for each command, such as `ra.map-editor.load`.
+- **`ra.FacilityManagement` does not give the map editor any more.** Ranks with `ra.*` keep it, others need `ra.map-editor`.
+
 ## Licenses in the package · unpublished, 2026-12-28
 
 - The package holds the license texts of its libraries in `THIRD-PARTY-NOTICES.txt`. A library without one stops the packaging.

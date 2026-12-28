@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::config_file::{YamlConfig, parse_comma_separated_string};
 use crate::fileio;
-use crate::perm::{Book, DEFAULT_RANK, Holder, RA_PREFIX, Rank};
+use crate::perm::{Book, DEFAULT_RANK, Holder, MAP_EDITOR, RA_PREFIX, Rank};
 
 /// `PlayerPermissions` (flags, `ulong`), values from `schema.json` `enums`.
 pub mod perm {
@@ -780,6 +780,8 @@ impl PermissionsHandler {
     /// Takes the groups and members from `perm` from now on.
     pub fn use_ranks(&mut self, book: Arc<Book>) {
         self.book = Some(book);
+        // One of its own, so that it opens the Remote Admin without giving anything else there.
+        self.register_permission(MAP_EDITOR.trim_start_matches(RA_PREFIX), true, false);
         self.derive_ranks();
     }
 
@@ -796,7 +798,10 @@ impl PermissionsHandler {
         let mask = |holder: &Holder| {
             self.permissions
                 .iter()
-                .filter(|(name, _)| holder.has(&format!("{RA_PREFIX}{}", name.to_lowercase())))
+                .filter(|(name, _)| {
+                    let permission = format!("{RA_PREFIX}{}", name.to_lowercase());
+                    holder.has(&permission) || (permission == MAP_EDITOR && holder.has_map_editor())
+                })
                 .fold(0, |mask, (_, value)| mask | value)
         };
         let group = |rank: &Rank, permissions| UserGroup {

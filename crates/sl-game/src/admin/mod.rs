@@ -410,6 +410,37 @@ impl Ctx<'_> {
         }
     }
 
+    /// For a permission that only `perm` knows. Nobody else can use it in a player's name.
+    pub fn check_named_permission(&self, sender: &Sender, name: &str) -> Result<(), String> {
+        let given = self.roles.query_delegation().is_none()
+            && match sender {
+                _ if sender.full_permissions() => true,
+                Sender::Player(conn) => self.data.perm.as_ref().is_some_and(|store| {
+                    let (id, instead) = self.rank_holder(*conn);
+                    store.ask(&self.player_nickname(*conn), name, |book| {
+                        book.player(&id, instead.as_deref())
+                    })
+                }),
+                _ => false,
+            };
+        if given {
+            Ok(())
+        } else {
+            Err(format!(
+                "You don't have permissions to execute this command.\nRequired permission: {name}"
+            ))
+        }
+    }
+
+    /// The user id `perm` knows a player by, and the rank that counts instead of theirs.
+    pub(super) fn rank_holder(&self, conn: ConnectionId) -> (String, Option<String>) {
+        let role = self.roles.get(conn);
+        (
+            self.auth.user_id(conn).unwrap_or_default().to_lowercase(),
+            role.and_then(|role| role.instead().map(str::to_owned)),
+        )
+    }
+
     /// `Misc.CheckPermission(sender, perms[], out response)`: any one of them.
     pub fn check_any_permission(&self, sender: &Sender, perms: &[u64]) -> Result<(), String> {
         // PermissionsHandler.IsPermitted(perms, check[]): any bit of their union; an empty

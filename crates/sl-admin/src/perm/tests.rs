@@ -112,6 +112,9 @@ fn names_are_checked_and_brought_to_one_spelling() {
         assert_eq!(permission_name(all).unwrap(), ".*", "{all}");
     }
     assert_eq!(permission_name("ra.^*").unwrap(), "ra.*");
+    for all in ["ra.map-editor", "ra.Map-Editor.*", "ra.map-editor.^*"] {
+        assert_eq!(permission_name(all).unwrap(), "ra.map-editor.*", "{all}");
+    }
     for wrong in ["", "-a.b", "a b", "a..b", ".a", "a.*.b", "a*", "<b>.x"] {
         assert!(permission_name(wrong).is_err(), "{wrong}");
     }
@@ -482,4 +485,33 @@ fn questions_of_plugins_are_shown_once() {
         store.take_questions(),
         ["Nick asked for shop.buy: no, nothing gives it"]
     );
+}
+
+#[test]
+fn the_map_editor_is_part_of_the_remote_admin() {
+    let mut changes = with_rank("owner", 100, &[], &[("ra.*", true)]);
+    changes.extend(with_rank("plugins", 90, &[], &[(".*", true)]));
+    changes.extend(with_rank(
+        "builder",
+        10,
+        &[],
+        &[("ra.map-editor.*", true), ("ra.map-editor.delete", false)],
+    ));
+    changes.extend(with_rank("loader", 5, &[], &[("ra.map-editor.load", true)]));
+    changes.extend(with_rank(
+        "admin",
+        50,
+        &[],
+        &[("ra.facilitymanagement", true)],
+    ));
+    let book = build(&changes);
+    let has =
+        |rank: &str, command: &str| book.rank_holder(rank).has(&map_editor_permission(command));
+    assert!(has("owner", "create") && has("owner", "delete"));
+    assert!(has("builder", "create") && !has("builder", "delete"));
+    assert!(has("loader", "load") && !has("loader", "create"));
+    assert!(!has("admin", "list") && !has("plugins", "list"));
+    let any = |rank: &str| book.rank_holder(rank).has_map_editor();
+    assert!(any("owner") && any("builder") && any("loader"));
+    assert!(!any("admin") && !any("plugins") && !any("default"));
 }

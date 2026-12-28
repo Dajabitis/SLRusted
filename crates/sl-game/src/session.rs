@@ -293,6 +293,7 @@ pub mod landline;
 mod map_objects;
 mod map_editor;
 mod tool_gun;
+pub use tool_gun::EditorRights;
 mod marshmallow;
 mod microhid;
 mod movement;

@@ -11,11 +11,13 @@ use serde::Deserialize;
 use serde_json::json;
 use sl_admin::UserGroup;
 use sl_admin::logs::{LogType, Module};
+use sl_admin::perm::map_editor_permission;
 use sl_admin::permissions::perm;
 use sl_net::ConnectionId;
 use sl_net::server::RELIABLE;
 
 use super::{Ctx, Sender};
+use crate::session::EditorRights;
 
 const SERVER_ROLES: &str = "ServerRoles";
 const QUERY_PROCESSOR: &str = "RemoteAdmin.QueryProcessor";
@@ -506,6 +508,25 @@ pub fn sync_ranks(ctx: &mut Ctx) {
     for &conn in order {
         refresh_rank(ctx, conn);
     }
+}
+
+/// Tells the map editor who may use the Tool Gun, of those who have it or are editing.
+pub fn sync_map_editors(ctx: &mut Ctx) {
+    let users = ctx.session.map_editor_users();
+    let mut rights = HashMap::new();
+    if let Some(store) = ctx.data.perm.as_ref().filter(|_| !users.is_empty()) {
+        let book = store.book();
+        for conn in users {
+            let (id, instead) = ctx.rank_holder(conn);
+            let holder = book.player(&id, instead.as_deref());
+            let right = EditorRights {
+                tool_gun: holder.has(&map_editor_permission("toolgun")),
+                any: holder.has_map_editor(),
+            };
+            rights.insert(conn, right);
+        }
+    }
+    ctx.session.set_map_editor_rights(rights);
 }
 
 fn refresh_rank(ctx: &mut Ctx, conn: ConnectionId) {

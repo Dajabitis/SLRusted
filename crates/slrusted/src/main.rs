@@ -5294,6 +5294,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             );
         }
         admin::roles::sync_ranks(&mut admin_ctx!(now));
+        admin::roles::sync_map_editors(&mut admin_ctx!(now));
         for (admin, text) in session.take_admin_toy_console(&players, now) {
             auth.console(&mut driver.mirror, admin, &text, "green", now);
         }

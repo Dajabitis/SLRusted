@@ -1033,3 +1033,67 @@ fn a_rank_set_until_the_player_leaves_counts_instead_of_their_own() {
         assert_eq!(ctx.kick_power(&Sender::Player(1)), 0);
     });
 }
+
+#[test]
+fn the_map_editor_has_permissions_of_its_own() {
+    use sl_admin::permissions::perm as ra;
+    use sl_game::admin::Sender;
+    const REFUSED: &str = "Required permission: ra.map-editor.";
+    with_ranks("map-editor", |ctx| {
+        let (console, player) = (Sender::Console, Sender::Player(1));
+        for line in [
+            "perm creategroup builder",
+            "perm group builder permission set ra.FacilityManagement true",
+        ] {
+            perm(ctx, &console, line, "Done");
+        }
+        let join = format!("perm user {USER} parent set builder");
+        perm(ctx, &console, &join, "Done");
+        assert_eq!(ctx.permissions(&player), ra::FACILITY_MANAGEMENT);
+        for command in sl_admin::perm::MAP_EDITOR_COMMANDS {
+            let line = format!("mp {command}");
+            perm(ctx, &player, &line, &format!("{REFUSED}{command}"));
+        }
+
+        // Only a part of the editor opens the Remote Admin, and gives nothing else in it.
+        for line in [
+            "perm group builder permission unset ra.FacilityManagement",
+            "perm group builder permission set ra.map-editor.load true",
+        ] {
+            perm(ctx, &console, line, "Done");
+        }
+        assert!(ctx.roles.get(1).unwrap().remote_admin);
+        assert_eq!(ctx.permissions(&player) & ra::FACILITY_MANAGEMENT, 0);
+        perm(ctx, &player, "mp l", "provide a map name");
+        perm(ctx, &player, "mp cr Primitive 0 0 0", REFUSED);
+
+        perm(
+            ctx,
+            &console,
+            "perm group builder permission set ra.map-editor true",
+            "ra.map-editor.*",
+        );
+        perm(ctx, &player, "mp create", "spawnable objects");
+        perm(
+            ctx,
+            &console,
+            "perm group builder permission set ra.map-editor.nothing true",
+            "has no permission",
+        );
+        perm(ctx, &console, "perm permissions map-editor", ".toolgun");
+        perm(
+            ctx,
+            &console,
+            "perm group builder permission unset ra.map-editor.load",
+            "Done",
+        );
+        perm(
+            ctx,
+            &console,
+            "perm group builder permission unset ra.map-editor",
+            "Done",
+        );
+        assert!(!ctx.roles.get(1).unwrap().remote_admin);
+        perm(ctx, &console, "mp create", "spawnable objects");
+    });
+}

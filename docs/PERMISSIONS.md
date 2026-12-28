@@ -53,6 +53,7 @@ do not work, because anybody can take one.
 - `myplugin.*` gives one level, such as `myplugin.heal`. `myplugin.*.*` gives up to two, `myplugin.^*` all levels, and
   `.*` everything of plugins.
 - The Remote Admin's permissions are `ra.Noclip` and so on, and `ra.*` is all of them. `.*` does not give them.
+- The map editor has [permissions of its own](MAP-EDITOR.md#permissions): `ra.map-editor`, or `ra.map-editor.<command>` for a part.
 - The player's own entries win over those of ranks. Then the rank with more weight wins, and between equal ones a refusal.
 - A rank's own entries win over inherited ones. In one place the more exact entry wins.
 - `default` is for players without another rank. It has weight 0 and shows no badge.

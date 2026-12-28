@@ -5,8 +5,9 @@ use chrono::DateTime;
 use sl_admin::PermStore;
 use sl_admin::logs::{LogType, Module};
 use sl_admin::perm::{
-    Actor, Book, Change, DEFAULT_RANK, Entries, Holder, LogOf, RA_ALL, RA_PREFIX, Target, User,
-    describe, permission_name, rank_name, user_id,
+    Actor, Book, Change, DEFAULT_RANK, Entries, Holder, LogOf, MAP_EDITOR, MAP_EDITOR_COMMANDS,
+    RA_ALL, RA_PREFIX, Target, User, describe, map_editor_permission, permission_name, rank_name,
+    user_id,
 };
 use sl_admin::permissions::perm as ra;
 
@@ -59,12 +60,12 @@ pub(super) fn actor(ctx: &Ctx, sender: &Sender) -> Result<Actor, String> {
     match sender {
         _ if sender.full_permissions() => Ok(Actor::Console),
         Sender::Player(conn) => {
-            let role = ctx.roles.get(*conn);
+            let (id, instead) = ctx.rank_holder(*conn);
             Ok(Actor::Player {
-                id: ctx.auth.user_id(*conn).unwrap_or_default().to_lowercase(),
+                id,
                 nickname: ctx.player_nickname(*conn),
                 weight: ctx.kick_power(sender),
-                instead: role.and_then(|role| role.instead().map(str::to_owned)),
+                instead,
             })
         }
         _ => Err("This query client does not have all permissions.".to_owned()),
@@ -149,6 +150,14 @@ fn known_permission(ctx: &Ctx, text: &str) -> Result<String, String> {
     let permission = permission_name(text)?;
     let known = &ctx.data.permissions;
     match permission.strip_prefix(RA_PREFIX) {
+        Some(_)
+            if permission
+                .strip_prefix(MAP_EDITOR)
+                .and_then(|command| command.strip_prefix('.'))
+                .is_some_and(|name| name == "*" || MAP_EDITOR_COMMANDS.contains(&name)) =>
+        {
+            Ok(permission)
+        }
         Some(name) if permission != RA_ALL => {
             if known
                 .permissions()
@@ -407,6 +416,8 @@ fn rank_info(book: &Book, name: &str) -> String {
 fn declared(ctx: &Ctx, part: &str) -> String {
     let ra = ctx.data.permissions.permissions().iter();
     let ra = ra.map(|(name, _)| format!("- {RA_PREFIX}{name}"));
+    let editor = MAP_EDITOR_COMMANDS.iter();
+    let editor = editor.map(|command| format!("- {}", map_editor_permission(command)));
     let plugins = ctx
         .info
         .declared_permissions
@@ -418,6 +429,7 @@ fn declared(ctx: &Ctx, part: &str) -> String {
     });
     let lines: Vec<String> = plugins
         .chain(ra)
+        .chain(editor)
         .filter(|line| line.to_lowercase().contains(part))
         .collect();
     if lines.is_empty() {

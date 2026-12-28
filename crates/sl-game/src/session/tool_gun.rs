@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use sl_admin::permissions::perm;
 use sl_map_editor::{Hud, Mode, SCHEMATIC_SETTING};
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer};
@@ -35,9 +34,19 @@ const TABS: [(Mode, &str, [f32; 3]); 3] = [
 pub(super) struct ToolGuns {
     /// Players carrying a ToolGun.
     holders: HashMap<ConnectionId, Holder>,
+    rights: HashMap<ConnectionId, EditorRights>,
     huds: HashMap<ConnectionId, Screen>,
     actions: Vec<(ConnectionId, Action)>,
     refreshed: Option<f64>,
+}
+
+/// What a player may do with the map editor besides its commands.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EditorRights {
+    /// The Tool Gun with all it does, and its keys.
+    pub tool_gun: bool,
+    /// Any command, for the HUD and for dragging an object.
+    pub any: bool,
 }
 
 #[derive(Default)]
@@ -88,6 +97,7 @@ impl ToolGuns {
 
     pub(super) fn forget(&mut self, conn: ConnectionId) {
         self.holders.remove(&conn);
+        self.rights.remove(&conn);
         self.huds.remove(&conn);
         self.actions.retain(|(user, _)| *user != conn);
     }
@@ -176,9 +186,30 @@ impl Session {
         out
     }
 
-    fn may_edit(&self, conn: ConnectionId) -> bool {
-        let permissions = self.sss_permission_cache.get(&conn).copied().unwrap_or(0);
-        permissions & perm::FACILITY_MANAGEMENT != 0
+    /// Everybody whose [`EditorRights`] are needed.
+    pub fn map_editor_users(&self) -> HashSet<ConnectionId> {
+        self.order
+            .iter()
+            .copied()
+            .filter(|conn| {
+                self.tool_guns.holders.contains_key(conn)
+                    || self.tool_guns.huds.contains_key(conn)
+                    || self.map_editor.has_hud(*conn)
+            })
+            .collect()
+    }
+
+    /// The main loop keeps this in step with `perm`.
+    pub fn set_map_editor_rights(&mut self, rights: HashMap<ConnectionId, EditorRights>) {
+        self.tool_guns.rights = rights;
+    }
+
+    fn editor_rights(&self, conn: ConnectionId) -> EditorRights {
+        self.tool_guns
+            .rights
+            .get(&conn)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// The ToolGun in a player's hands, and what it does right now.
@@ -197,7 +228,7 @@ impl Session {
         self.update_plugin_texts(server, now);
         self.update_plugin_screens(server, now);
         for (conn, action) in std::mem::take(&mut self.tool_guns.actions) {
-            if !self.may_edit(conn) {
+            if !self.editor_rights(conn).tool_gun {
                 continue;
             }
             let Some(look) = self.editor_look(conn) else {
@@ -227,18 +258,11 @@ impl Session {
         self.tool_guns.refreshed = Some(now);
         self.update_holders(server, now);
 
-        let users: HashSet<ConnectionId> = self
-            .order
-            .iter()
-            .copied()
-            .filter(|conn| {
-                self.tool_guns.holders.contains_key(conn)
-                    || self.tool_guns.huds.contains_key(conn)
-                    || self.map_editor.has_hud(*conn)
-            })
-            .collect();
-        for conn in users {
-            let hud = match self.editor_look(conn).filter(|_| self.may_edit(conn)) {
+        for conn in self.map_editor_users() {
+            let hud = match self
+                .editor_look(conn)
+                .filter(|_| self.editor_rights(conn).any)
+            {
                 Some(look) => {
                     let gun = self.tool_gun_in_hand(conn);
                     let schematic = self.tool_guns.schematic(conn);

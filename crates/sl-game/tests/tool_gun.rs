@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
-use sl_admin::permissions::perm;
 use sl_game::doors::Doors;
 use sl_game::firearms::{AUTOSYNC_MESSAGE, read_autosync, write_autosync};
 use sl_game::fpc::{SyncData, write_player_id};
@@ -15,7 +14,7 @@ use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
-use sl_game::session::{Session, SessionConfig};
+use sl_game::session::{EditorRights, Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::sss::ENTRIES_PACK;
 use sl_game::waypoints::{RelativePosition, Waypoints};
@@ -111,7 +110,7 @@ fn game() -> Option<Game> {
         0.0,
         &mut rng,
     );
-    session.set_sss_permissions(HashMap::from([(ME, perm::FACILITY_MANAGEMENT)]));
+    session.set_map_editor_rights(rights(true, true));
     Some(Game {
         session,
         players,
@@ -121,6 +120,10 @@ fn game() -> Option<Game> {
         now: 0.0,
         folder,
     })
+}
+
+fn rights(tool_gun: bool, any: bool) -> HashMap<i32, EditorRights> {
+    HashMap::from([(ME, EditorRights { tool_gun, any })])
 }
 
 impl Game {
@@ -305,13 +308,14 @@ fn the_tool_gun_edits_the_map_and_never_fires() {
     game.run();
     assert_eq!(game.toys(), before + 2);
 
-    // Without the permission the same trigger does nothing.
-    game.session.set_sss_permissions(HashMap::new());
-    game.send(serial, &shot(action));
-    game.run();
-    assert_eq!(game.toys(), before + 2);
-    game.session
-        .set_sss_permissions(HashMap::from([(ME, perm::FACILITY_MANAGEMENT)]));
+    // Without the permission the same trigger does nothing, not even with the others.
+    for rights in [HashMap::new(), rights(false, true)] {
+        game.session.set_map_editor_rights(rights);
+        game.send(serial, &shot(action));
+        game.run();
+        assert_eq!(game.toys(), before + 2);
+    }
+    game.session.set_map_editor_rights(rights(true, true));
 
     assert_eq!(game.toggle(), "You no longer have a Tool Gun!");
     let messages = game.run();

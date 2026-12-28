@@ -15,6 +15,33 @@ pub const DEFAULT_RANK: &str = "default";
 pub const RA_PREFIX: &str = "ra.";
 /// Every permission of the Remote Admin.
 pub const RA_ALL: &str = "ra.*";
+/// The map editor's permissions, each `ra.map-editor.<command>`; written alone it is all of them.
+pub const MAP_EDITOR: &str = "ra.map-editor";
+/// The commands below `mapeditor`.
+pub const MAP_EDITOR_COMMANDS: [&str; 22] = [
+    "list",
+    "load",
+    "unload",
+    "create",
+    "delete",
+    "save",
+    "merge",
+    "objimport",
+    "diff",
+    "toolgun",
+    "select",
+    "position",
+    "rotation",
+    "scale",
+    "modify",
+    "undo",
+    "redo",
+    "copy",
+    "paste",
+    "snap",
+    "align",
+    "indicators",
+];
 /// Every permission of plugins.
 pub const EVERYTHING: &str = ".*";
 const ONE_LEVEL: &str = ".*";
@@ -105,6 +132,13 @@ impl Holder<'_> {
         self.verdict(permission).is_some_and(|v| v.given)
     }
 
+    /// Whether any command of the map editor may be used.
+    pub fn has_map_editor(&self) -> bool {
+        MAP_EDITOR_COMMANDS
+            .iter()
+            .any(|command| self.has(&map_editor_permission(command)))
+    }
+
     /// Whether everything a pattern stands for is held, with nothing below it refused.
     pub fn has_all(&self, pattern: &str) -> bool {
         self.has(pattern)
@@ -154,6 +188,10 @@ fn decide(layer: &Layer, permission: &str) -> Option<Verdict> {
     best.map(|(_, verdict)| verdict)
 }
 
+pub fn map_editor_permission(command: &str) -> String {
+    format!("{MAP_EDITOR}.{command}")
+}
+
 /// Bytes named in front of the stars, then how few levels they reach.
 type Exactness = (usize, std::cmp::Reverse<usize>);
 
@@ -173,6 +211,11 @@ fn split_stars(entry: &str) -> (&str, usize) {
 fn covers(entry: &str, permission: &str) -> Option<Exactness> {
     if entry == permission {
         return Some((usize::MAX, std::cmp::Reverse(0)));
+    }
+    if entry == RA_ALL {
+        return permission
+            .starts_with(RA_PREFIX)
+            .then_some((RA_PREFIX.len(), std::cmp::Reverse(usize::MAX)));
     }
     let (named, levels) = split_stars(entry);
     if levels == 0 {
@@ -200,6 +243,9 @@ pub fn permission_name(text: &str) -> Result<String, String> {
     }
     if format!("{named}.") == RA_PREFIX && levels > 0 {
         return Ok(RA_ALL.to_owned());
+    }
+    if named == MAP_EDITOR {
+        return Ok(format!("{MAP_EDITOR}{ONE_LEVEL}"));
     }
     let wrong = named.is_empty()
         || text.len() > MAX_PERMISSION

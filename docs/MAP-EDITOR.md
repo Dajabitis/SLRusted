@@ -3,6 +3,25 @@
 This is [ProjectMER](https://github.com/Smer4k/ProjectMER/), built into the server. It reads the same
 schematic (`.json`) and map (`.yml`) files. It is not an SLForge plugin and needs no setting to enable it.
 
+## Permissions
+
+They are given with [`perm`](PERMISSIONS.md). `ra.FacilityManagement` does not give the editor.
+
+| Permission | Gives |
+|---|---|
+| `ra.map-editor` | The whole editor; the same as `ra.map-editor.*`, and part of `ra.*` |
+| `ra.map-editor.<command>` | One command by its full name, such as `ra.map-editor.load` |
+| `ra.map-editor.toolgun` | The Tool Gun and everything it does: creating, selecting and deleting |
+
+`perm permissions map-editor` lists them. One of them is enough to open the Remote Admin, without anything else in it.
+
+```
+perm group builder permission set ra.map-editor true
+perm group builder permission set ra.map-editor.delete false
+```
+
+This builder still deletes with the Tool Gun; refuse `ra.map-editor.toolgun` too.
+
 ## Files
 
 Created on start in the application folder:
@@ -41,7 +60,7 @@ set), and the `triangle_*` layout is known.
 ## Commands
 
 `mapeditor` (`mer`, `mp`) in Remote Admin and on the server console (`mp ...` or `/mp ...`).
-Requires `FacilityManagement`.
+Requires the [permission](#permissions) of the command.
 
 | Command | Effect |
 |---|---|
@@ -195,7 +214,7 @@ Server-specific → Map editor while the gun is carried; keys have no default bi
 The HUD shows the mode and its target, the controls, the selected object with its properties, and
 the room, clipboard and grid. It needs Settings → Interface → Custom DisplayKit Elements.
 
-Using the gun and its keys requires `FacilityManagement`, whoever picked it up.
+Using the gun and its keys requires `ra.map-editor.toolgun`, whoever picked it up.
 
 ## Differences from ProjectMER
 
