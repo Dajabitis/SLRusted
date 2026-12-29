@@ -2,6 +2,7 @@
 
 ## Faster physics queries and doors · unpublished, 2026-12-29
 
+- Doors are found directly by their object and remember their rooms. An empty server used about a third of the CPU after this.
 - Physics queries skip distant bodies in groups instead of testing each one, which matters with thousands of admin toys.
 
 ## 15.0 PB2 Central Server trust · unpublished

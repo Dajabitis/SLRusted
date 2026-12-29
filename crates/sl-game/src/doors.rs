@@ -4,7 +4,7 @@
 //!
 //! Permissions come from the keycard the player holds; bypass mode opens everything.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mirror_proto::{NetworkReader, NetworkWriter, RemoteCall, function_hash};
 use sl_net::server::RELIABLE;
@@ -763,7 +763,8 @@ pub struct PermissionFeedback {
 pub struct Doors {
     schema: std::sync::Arc<Schema>,
     /// By (net id, component index).
-    doors: HashMap<(u32, usize), Door>,
+    /// By net id and component, so the doors of one object are next to each other.
+    doors: BTreeMap<(u32, usize), Door>,
     colliders: HashMap<u32, Vec<Collider>>,
     templates: HashMap<u32, ObjectTemplate>,
     releases: HashMap<u32, emergency::Release>,
@@ -1071,7 +1072,7 @@ impl Doors {
     pub fn new(schema: std::sync::Arc<Schema>) -> Self {
         Self {
             schema,
-            doors: HashMap::new(),
+            doors: BTreeMap::new(),
             colliders: HashMap::new(),
             templates: HashMap::new(),
             releases: HashMap::new(),
@@ -2113,12 +2114,7 @@ impl Doors {
 
     /// `TargetState` of every door component of an object.
     pub fn target_states(&self, world: &World, net_id: u32) -> Vec<bool> {
-        let mut keys: Vec<(u32, usize)> = self
-            .doors
-            .keys()
-            .copied()
-            .filter(|(n, _)| *n == net_id)
-            .collect();
+        let mut keys: Vec<(u32, usize)> = self.keys_of(net_id).collect();
         keys.sort();
         keys.into_iter()
             .map(|k| self.target_state(world, k))
@@ -2128,12 +2124,7 @@ impl Doors {
     /// Opens or closes every door component of an object (`NetworkTargetState`), e.g. elevator
     /// floor doors moved by their chamber.
     pub fn set_open(&mut self, world: &mut World, net_id: u32, open: bool) {
-        let keys: Vec<(u32, usize)> = self
-            .doors
-            .keys()
-            .copied()
-            .filter(|(n, _)| *n == net_id)
-            .collect();
+        let keys: Vec<(u32, usize)> = self.keys_of(net_id).collect();
         for k in keys {
             self.set_target_state(world, k, open);
         }
@@ -2243,14 +2234,16 @@ impl Doors {
         }
     }
 
+    /// The door components of an object, in component order.
+    fn keys_of(&self, net_id: u32) -> impl Iterator<Item = (u32, usize)> + '_ {
+        self.doors
+            .range((net_id, 0)..=(net_id, usize::MAX))
+            .map(|(&key, _)| key)
+    }
+
     /// `ActiveLocks` of every door component of an object, in component order.
     pub fn component_locks(&self, world: &World, net_id: u32) -> Vec<u16> {
-        let mut keys: Vec<(u32, usize)> = self
-            .doors
-            .keys()
-            .copied()
-            .filter(|(n, _)| *n == net_id)
-            .collect();
+        let mut keys: Vec<(u32, usize)> = self.keys_of(net_id).collect();
         keys.sort_unstable_by_key(|k| k.1);
         keys.into_iter()
             .map(|key| self.locks_of(world, key))
@@ -2259,10 +2252,8 @@ impl Doors {
 
     /// `ActiveLocks` of an object's doors, combined.
     pub fn locks(&self, world: &World, net_id: u32) -> u16 {
-        self.doors
-            .keys()
-            .filter(|(n, _)| *n == net_id)
-            .map(|k| self.locks_of(world, *k))
+        self.keys_of(net_id)
+            .map(|key| self.locks_of(world, key))
             .fold(0, |a, b| a | b)
     }
 
@@ -2281,12 +2272,7 @@ impl Doors {
             [0.0, 1.0, 1.0],
             [0.0, 1.0, -1.0],
         ];
-        let key = self
-            .doors
-            .keys()
-            .copied()
-            .filter(|(n, _)| *n == net_id)
-            .min()?;
+        let key = self.keys_of(net_id).min()?;
         let door = &self.doors[&key];
         let mut rooms: Vec<usize> = self.rooms.get(&net_id).copied().into_iter().collect();
         for off in REGISTER_OFFSETS {
@@ -2309,12 +2295,7 @@ impl Doors {
     /// The door's required permission flags and animation state (`Scp079DoorStateChanger`
     /// costs and the lockdown's `GetExactState` check).
     pub fn scp079_door_info(&self, world: &World, net_id: u32) -> Option<(u16, f32)> {
-        let key = self
-            .doors
-            .keys()
-            .copied()
-            .filter(|(n, _)| *n == net_id)
-            .min()?;
+        let key = self.keys_of(net_id).min()?;
         let door = &self.doors[&key];
         Some((
             door.permissions,
@@ -2342,12 +2323,7 @@ impl Doors {
 
     /// The object's `transform.forward` of a door (the protection reward's local z axis).
     pub fn door_forward(&self, net_id: u32) -> Option<[f32; 3]> {
-        let key = self
-            .doors
-            .keys()
-            .copied()
-            .filter(|(n, _)| *n == net_id)
-            .min()?;
+        let key = self.keys_of(net_id).min()?;
         Some(self.doors[&key].forward)
     }
 
@@ -2355,9 +2331,8 @@ impl Doors {
     /// native handler resolves the `DoorVariant` on the identity's own GameObject; elevator
     /// doors and dummies are `NoInteraction`).
     pub fn scp079_interactable(&self, net_id: u32) -> bool {
-        self.doors
-            .iter()
-            .any(|((n, _), d)| *n == net_id && d.kind == Kind::Basic)
+        self.keys_of(net_id)
+            .any(|key| self.doors[&key].kind == Kind::Basic)
     }
 
     /// `Scp079DoorStateChanger`: `DoorVariant.ServerInteract(hub, 0)` with SCP-079's All
@@ -2436,12 +2411,7 @@ impl Doors {
 
     /// `DoorVariant.ServerChangeLock` on every door component of an object.
     pub fn change_lock(&mut self, world: &mut World, net_id: u32, reason: u16, state: bool) {
-        let keys: Vec<(u32, usize)> = self
-            .doors
-            .keys()
-            .copied()
-            .filter(|(n, _)| *n == net_id)
-            .collect();
+        let keys: Vec<(u32, usize)> = self.keys_of(net_id).collect();
         for key in keys {
             self.change_lock_of(world, key, reason, state);
         }
@@ -2457,13 +2427,7 @@ impl Doors {
         reason: u16,
         state: bool,
     ) {
-        if let Some(key) = self
-            .doors
-            .keys()
-            .copied()
-            .filter(|(n, _)| *n == net_id)
-            .min_by_key(|k| k.1)
-        {
+        if let Some(key) = self.keys_of(net_id).min_by_key(|k| k.1) {
             self.change_lock_single(world, key, reason, state);
         }
     }
@@ -2719,12 +2683,7 @@ impl Doors {
         let mut any = false;
         let mut all_destroyed = true;
         let mut pry_elapsed = None::<f32>;
-        let mut keys: Vec<(u32, usize)> = self
-            .doors
-            .keys()
-            .copied()
-            .filter(|(n, _)| *n == net_id)
-            .collect();
+        let mut keys: Vec<(u32, usize)> = self.keys_of(net_id).collect();
         keys.sort();
         for key in keys {
             let Some(door) = self.doors.get(&key) else {
@@ -2886,7 +2845,7 @@ impl Doors {
     /// Whether any door component is registered under this net id (the
     /// `TryGetComponentInParent<DoorVariant>` test of a collider's group).
     pub fn has_door(&self, net_id: u32) -> bool {
-        self.doors.keys().any(|(n, _)| *n == net_id)
+        self.keys_of(net_id).next().is_some()
     }
 
     /// Damageable door components and positions for firearm/explosion collision routing.
