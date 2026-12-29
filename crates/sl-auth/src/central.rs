@@ -75,11 +75,26 @@ fn valid_server_name(name: &str) -> bool {
 
 /// Parses `servers.php` (`;`-separated names).
 pub fn parse_server_list(body: &str) -> Vec<String> {
-    body.split(';')
+    if body.len() > MAX_SERVER_LIST_BYTES {
+        return Vec::new();
+    }
+    let mut list = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for name in body
+        .split(';')
         .map(str::trim)
-        .filter(|s| valid_server_name(s))
-        .map(str::to_owned)
-        .collect()
+        .filter(|name| !name.is_empty())
+    {
+        // A malformed directory is not partially trusted. The reserved fallback
+        // is selected by the caller, not supplied by an untrusted directory.
+        if !valid_server_name(name) || name.eq_ignore_ascii_case("api") {
+            return Vec::new();
+        }
+        if seen.insert(name.to_ascii_lowercase()) {
+            list.push(name.to_owned());
+        }
+    }
+    list
 }
 
 fn http_get(url: &str) -> Result<String, CentralError> {
@@ -289,7 +304,7 @@ mod tests {
         std::fs::write(&cache, format!("in.valid;VALID;{}", "a".repeat(64))).unwrap();
         assert_eq!(
             select_server(cached_server_list(unavailable(), &cache)),
-            "VALID"
+            "api"
         );
         std::fs::write(&cache, "a".repeat(MAX_SERVER_LIST_BYTES + 1)).unwrap();
         assert!(cached_server_list(unavailable(), &cache).is_empty());
@@ -300,9 +315,13 @@ mod tests {
     #[test]
     fn server_list() {
         assert_eq!(
-            parse_server_list("SBG1;GRA2;bad name;"),
-            vec!["SBG1", "GRA2"]
+            parse_server_list("NODE1; node1 ; NODE2;;"),
+            vec!["NODE1", "NODE2"]
         );
+        assert!(parse_server_list("NODE1;bad name;").is_empty());
+        assert!(parse_server_list("NODE1;API;").is_empty());
+        assert!(parse_server_list(" ; ; ").is_empty());
+        assert!(parse_server_list(&"a".repeat(MAX_SERVER_LIST_BYTES + 1)).is_empty());
     }
 
     #[test]
