@@ -5,8 +5,8 @@
 //! The key response contains a PEM and its signature. Verify it against an independently
 //! provisioned master public key before using it for admission.
 //!
-//! HTTP responses are verified as received. Only the native disk cache reconstructs CRLF lines
-//! before verification, as in `CentralServerKeyCache.ReadCache`.
+//! HTTP responses and cached PEM are verified as stored. For native disk caches, retry a
+//! reconstructed CRLF PEM on signature mismatch, as in `CentralServerKeyCache.ReadCache`.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -188,27 +188,23 @@ pub fn parse_public_key_response(body: &str, master: &PublicKey) -> Result<Token
             error.column()
         ))
     })?;
-    verify_key(response.key, response.signature, master)
+    verify_key(&response.key, &response.signature, master)
 }
 
-fn verify_key(
-    pem: String,
-    signature: String,
-    master: &PublicKey,
-) -> Result<TokenKey, CentralError> {
-    if !master.verify_base64(&pem, &signature) {
+fn verify_key(pem: &str, signature: &str, master: &PublicKey) -> Result<TokenKey, CentralError> {
+    if !master.verify_base64(pem, signature) {
         return Err(CentralError::BadSignature);
     }
-    let key = PublicKey::from_pem(&pem).map_err(|e| CentralError::Response(e.to_string()))?;
-    let sha256 = Sha256::digest(key_to_string(&pem).as_bytes())
+    let key = PublicKey::from_pem(pem).map_err(|e| CentralError::Response(e.to_string()))?;
+    let sha256 = Sha256::digest(key_to_string(pem).as_bytes())
         .iter()
         .map(|b| format!("{b:02X}"))
         .collect();
     Ok(TokenKey {
         key,
-        pem,
+        pem: pem.to_owned(),
         sha256,
-        signature,
+        signature: signature.to_owned(),
     })
 }
 
@@ -242,18 +238,29 @@ impl TokenKeyStore {
     pub fn load(&self) -> Result<TokenKey, CentralError> {
         let body = self.read_cache_file("KeyCache", MAX_TOKEN_KEY_CACHE_BYTES)?;
         let signature = self.read_cache_file("KeySignatureCache", MAX_SIGNATURE_BYTES)?;
-        let key = body
-            .trim_start_matches('\u{feff}')
-            .lines()
-            .collect::<Vec<_>>()
-            .join("\r\n");
         let signature = signature
             .trim_start_matches('\u{feff}')
             .lines()
             .next()
             .filter(|line| !line.trim().is_empty())
             .ok_or_else(|| CentralError::Response("empty cached token-key signature".into()))?;
-        verify_key(key.trim().to_owned(), signature.to_owned(), &self.master)
+        match verify_key(&body, signature, &self.master) {
+            Err(CentralError::BadSignature) => {
+                // Vanilla can persist PEM as lines. Reconstruct the text its
+                // reader verifies without changing the bytes used in the first check.
+                let native = body
+                    .trim_start_matches('\u{feff}')
+                    .lines()
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+                let native = native.trim();
+                if native == body {
+                    return Err(CentralError::BadSignature);
+                }
+                verify_key(native, signature, &self.master)
+            }
+            verified => verified,
+        }
     }
 
     /// Ask the selected node, cached nodes, and finally api for a current directory.
@@ -423,6 +430,35 @@ mod tests {
         let pem = key_to_string(&token_key.public_key_pem()).trim().to_owned();
         let signature = STANDARD.encode(master.sign(&pem));
         serde_json::json!({"key": pem, "signature": signature}).to_string()
+    }
+
+    #[test]
+    fn cached_key_verifies_the_original_signed_pem_bytes() {
+        let master = SigningKey::generate();
+        let token = SigningKey::generate();
+        let lf = token.public_key_pem();
+        let crlf = key_to_string(&lf);
+        let dir =
+            std::env::temp_dir().join(format!("slrusted-original-cache-{}", rand::random::<u64>()));
+        let master_file = dir.join("master.pem");
+        fs::create_dir_all(dir.join("internal")).unwrap();
+        fs::write(&master_file, master.public_key_pem()).unwrap();
+
+        for pem in [lf.trim_end(), lf.as_str(), crlf.trim_end(), crlf.as_str()] {
+            let signature = STANDARD.encode(master.sign(pem));
+            fs::write(dir.join("internal/KeyCache"), pem).unwrap();
+            fs::write(dir.join("internal/KeySignatureCache"), signature).unwrap();
+
+            let reopened = TokenKeyStore::open(&master_file, &dir).unwrap();
+            let cached = reopened.load().unwrap();
+            assert_eq!(cached.pem, pem);
+            assert!(
+                cached
+                    .key
+                    .verify("test admission", &token.sign("test admission"))
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
