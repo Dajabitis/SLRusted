@@ -2,6 +2,7 @@
 
 ## Faster physics queries and doors · unpublished, 2026-12-29
 
+- A round restart no longer waits 3.2 seconds before the new map is made. The map is made while the players load, as in the game.
 - Doors are found directly by their object and remember their rooms. An empty server used about a third of the CPU after this.
 - Physics queries skip distant bodies in groups instead of testing each one, which matters with thousands of admin toys.
 

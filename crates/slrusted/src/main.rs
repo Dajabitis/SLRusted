@@ -161,8 +161,6 @@ fn take_gameplay_delta(
 
 /// `ServerLogs.AppendLog` writes queued entries every 100 ms.
 const SERVER_LOGS_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
-/// `CustomNetworkManager.FastRestartDelay`.
-const FAST_RESTART_DELAY: f64 = 3.2;
 /// Keep transport and preauthentication responsive while idle without spinning at the game rate.
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
@@ -5154,7 +5152,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                 runtime.reset_round();
             }
             preauth.delay_connections = true;
-            restart_at = Some(now + FAST_RESTART_DELAY);
+            // `ServerRoundRestartOperation.InitOperation` loads the scene at once. The clients
+            // must hear of the restart before the build blocks this thread, to load meanwhile.
+            driver.flush()?;
+            restart_at = Some(now);
         }
 
         let tick = Instant::now();
