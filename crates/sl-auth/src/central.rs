@@ -5,15 +5,14 @@
 //! The key response contains a PEM and its signature. Verify it against an independently
 //! provisioned master public key before using it for admission.
 //!
-//! Like the game, the server first picks a central server from `https://api.<domain>/servers.php`.
-//! This matters: the signature covers the PEM with CRLF line endings, which the listed servers
-//! return, while `api` itself returns LF and does not verify as is (not even with the game's code).
+//! HTTP responses are verified as received. Only the native disk cache reconstructs CRLF lines
+//! before verification, as in `CentralServerKeyCache.ReadCache`.
 
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime},
+    time::Duration,
 };
 
 use serde::Deserialize;
@@ -22,13 +21,13 @@ use sl_crypto::PublicKey;
 
 /// How often the game refreshes the key (`Thread.Sleep(360000)`).
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(360);
+pub const DIRECTORY_REFRESH_INTERVAL: Duration = Duration::from_secs(120);
+pub const DIRECTORY_RETRY_DELAY: Duration = Duration::from_secs(10);
 const MAX_SERVER_LIST_BYTES: usize = 16 * 1024;
 /// Bound the on-disk response before parsing or allocating it.
 const MAX_TOKEN_KEY_CACHE_BYTES: u64 = 64 * 1024;
 const MAX_MASTER_KEY_BYTES: u64 = 16 * 1024;
-// The signed PB2 response has no timestamp. This local limit bounds outage tolerance
-// and is measured from the last successful fetch, including across restarts.
-const MAX_KEY_AGE: Duration = Duration::from_secs(30 * 60);
+const MAX_SIGNATURE_BYTES: u64 = 4 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct CentralConfig {
@@ -84,10 +83,8 @@ pub enum CentralError {
     MasterKey,
     #[error("could not read Central Server master public key {path}: {source}")]
     MasterKeyFile { path: PathBuf, source: io::Error },
-    #[error("could not read cached Central Server token key: {0}")]
-    CacheRead(io::Error),
-    #[error("cached Central Server token key is expired or has a future modification time")]
-    CacheExpired,
+    #[error("could not read Central Server cache file {path}: {source}")]
+    CacheRead { path: PathBuf, source: io::Error },
 }
 
 /// `CentralServer.CentralServerRegex`: server names are alphanumeric.
@@ -134,6 +131,7 @@ fn read_bounded(reader: impl Read, limit: u64) -> io::Result<String> {
 fn http_get(url: &str, limit: u64) -> Result<String, CentralError> {
     let response = ureq::AgentBuilder::new()
         .redirects(0)
+        .try_proxy_from_env(false)
         .build()
         .get(url)
         .set("User-Agent", "SCPSL") // as DotnetHttp
@@ -148,12 +146,15 @@ fn http_get(url: &str, limit: u64) -> Result<String, CentralError> {
 
 /// `RefreshServerList`: the central servers to use, from `api`.
 pub fn fetch_server_list(config: &CentralConfig) -> Result<Vec<String>, CentralError> {
-    let discovery = CentralConfig {
+    fetch_selected_server_list(&CentralConfig {
         server: "api".into(),
         ..config.clone()
-    };
+    })
+}
+
+fn fetch_selected_server_list(config: &CentralConfig) -> Result<Vec<String>, CentralError> {
     let list = parse_server_list(&http_get(
-        &format!("{}servers.php", discovery.standard_url()),
+        &format!("{}servers.php", config.standard_url()),
         MAX_SERVER_LIST_BYTES as u64,
     )?);
     if list.is_empty() {
@@ -163,15 +164,13 @@ pub fn fetch_server_list(config: &CentralConfig) -> Result<Vec<String>, CentralE
 }
 
 /// The key that signs player tokens, verified against the master key.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct TokenKey {
     pub key: PublicKey,
     pub pem: String,
     /// `Sha.HashToString(Sha.Sha256(ECDSA.KeyToString(key)))`, what the game logs to identify the key.
     pub sha256: String,
-    /// The `publickey.php` response it was read from: what a cache stores, since it carries the
-    /// master key's signature and can be verified again when loaded.
-    pub response: String,
+    signature: String,
 }
 
 #[derive(Deserialize)]
@@ -189,12 +188,17 @@ pub fn parse_public_key_response(body: &str, master: &PublicKey) -> Result<Token
             error.column()
         ))
     })?;
-    // The signed text has CRLF line endings; accept an LF copy of it too (see the module docs).
-    let crlf = response.key.replace("\r\n", "\n").replace('\n', "\r\n");
-    let pem = [response.key.clone(), crlf]
-        .into_iter()
-        .find(|text| master.verify_base64(text, &response.signature))
-        .ok_or(CentralError::BadSignature)?;
+    verify_key(response.key, response.signature, master)
+}
+
+fn verify_key(
+    pem: String,
+    signature: String,
+    master: &PublicKey,
+) -> Result<TokenKey, CentralError> {
+    if !master.verify_base64(&pem, &signature) {
+        return Err(CentralError::BadSignature);
+    }
     let key = PublicKey::from_pem(&pem).map_err(|e| CentralError::Response(e.to_string()))?;
     let sha256 = Sha256::digest(key_to_string(&pem).as_bytes())
         .iter()
@@ -204,23 +208,18 @@ pub fn parse_public_key_response(body: &str, master: &PublicKey) -> Result<Token
         key,
         pem,
         sha256,
-        response: body.to_owned(),
+        signature,
     })
 }
 
-pub struct ActiveTokenKey {
-    pub token: TokenKey,
-    pub valid_until: Instant,
-}
-
-/// Trust and cache for one server process. Only authenticated responses can refresh the lease.
+/// The native Dedicated Server token key cache, rooted in the operator's AppData.
 pub struct TokenKeyStore {
     master: PublicKey,
     cache: PathBuf,
 }
 
 impl TokenKeyStore {
-    pub fn open(master_path: &Path, data: &Path) -> Result<Self, CentralError> {
+    pub fn open(master_path: &Path, app_data: &Path) -> Result<Self, CentralError> {
         let pem = File::open(master_path)
             .and_then(|file| read_bounded(file, MAX_MASTER_KEY_BYTES))
             .map_err(|source| CentralError::MasterKeyFile {
@@ -229,49 +228,100 @@ impl TokenKeyStore {
             })?;
         Ok(Self {
             master: PublicKey::from_pem(&pem).map_err(|_| CentralError::MasterKey)?,
-            cache: data.join("cache"),
+            cache: app_data.join("internal"),
         })
     }
 
-    fn token_path(&self) -> PathBuf {
-        self.cache.join("central_token_key.json")
+    fn read_cache_file(&self, name: &str, limit: u64) -> Result<String, CentralError> {
+        let path = self.cache.join(name);
+        File::open(&path)
+            .and_then(|file| read_bounded(file, limit))
+            .map_err(|source| CentralError::CacheRead { path, source })
     }
 
-    pub fn load(&self) -> Result<ActiveTokenKey, CentralError> {
-        let file = File::open(self.token_path()).map_err(CentralError::CacheRead)?;
-        let modified = file
-            .metadata()
-            .and_then(|m| m.modified())
-            .map_err(CentralError::CacheRead)?;
-        let body =
-            read_bounded(file, MAX_TOKEN_KEY_CACHE_BYTES).map_err(CentralError::CacheRead)?;
-        let token = parse_public_key_response(&body, &self.master)?;
-        let checked_at = Instant::now();
-        let remaining = SystemTime::now()
-            .duration_since(modified)
-            .ok()
-            .and_then(|age| MAX_KEY_AGE.checked_sub(age))
-            .filter(|remaining| !remaining.is_zero())
-            .ok_or(CentralError::CacheExpired)?;
-        Ok(ActiveTokenKey {
-            token,
-            valid_until: checked_at + remaining,
-        })
+    pub fn load(&self) -> Result<TokenKey, CentralError> {
+        let body = self.read_cache_file("KeyCache", MAX_TOKEN_KEY_CACHE_BYTES)?;
+        let signature = self.read_cache_file("KeySignatureCache", MAX_SIGNATURE_BYTES)?;
+        let key = body
+            .trim_start_matches('\u{feff}')
+            .lines()
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let signature = signature
+            .trim_start_matches('\u{feff}')
+            .lines()
+            .next()
+            .filter(|line| !line.trim().is_empty())
+            .ok_or_else(|| CentralError::Response("empty cached token-key signature".into()))?;
+        verify_key(key.trim().to_owned(), signature.to_owned(), &self.master)
+    }
+
+    /// Ask the selected node, cached nodes, and finally api for a current directory.
+    pub fn refresh_directory(
+        &self,
+        config: &mut CentralConfig,
+    ) -> Result<io::Result<()>, CentralError> {
+        let path = self.cache.join("CentralServers");
+        let mut candidates = load_server_list(&path);
+        if !config.server.eq_ignore_ascii_case("api") && valid_server_name(&config.server) {
+            candidates.insert(0, config.server.clone());
+        }
+        candidates.push("api".into());
+        let mut tried = std::collections::HashSet::new();
+        let mut last_error = None;
+        for server in candidates {
+            let normalized = server.to_ascii_lowercase();
+            if tried.contains(&normalized) {
+                continue;
+            }
+            let candidate = CentralConfig {
+                server: server.clone(),
+                ..config.clone()
+            };
+            match fetch_selected_server_list(&candidate) {
+                Ok(list) => {
+                    if tried.contains(&config.server.to_ascii_lowercase())
+                        || !list
+                            .iter()
+                            .any(|name| name.eq_ignore_ascii_case(&config.server))
+                    {
+                        config.server = select_server(
+                            list.iter()
+                                .filter(|name| !tried.contains(&name.to_ascii_lowercase()))
+                                .cloned()
+                                .collect(),
+                        );
+                    }
+                    return Ok(replace_cache(&path, &list.join("\n")));
+                }
+                Err(error) => {
+                    tried.insert(normalized);
+                    last_error = Some(error);
+                }
+            }
+        }
+        config.server = "api".into();
+        Err(last_error.expect("the api fallback is always attempted"))
     }
 
     pub fn refresh(
         &self,
-        config: &mut CentralConfig,
-    ) -> Result<(ActiveTokenKey, io::Result<()>), CentralError> {
-        let list = cached_server_list(
-            fetch_server_list(config),
-            &self.cache.join("CentralServers"),
-        );
-        config.server = select_server(list);
+        config: &CentralConfig,
+    ) -> Result<(TokenKey, io::Result<()>), CentralError> {
         let token = fetch_verified_token_key(config, &self.master)?;
-        let valid_until = Instant::now() + MAX_KEY_AGE;
-        let saved = replace_cache(&self.token_path(), &token.response);
-        Ok((ActiveTokenKey { token, valid_until }, saved))
+        let saved = if self
+            .load()
+            .is_ok_and(|cached| cached.sha256 == token.sha256)
+        {
+            Ok(())
+        } else {
+            // A reader verifies the two files together. An interrupted update with
+            // mismatched files fails signature verification on the next launch.
+            replace_cache(&self.cache.join("KeyCache"), &token.pem).and_then(|()| {
+                replace_cache(&self.cache.join("KeySignatureCache"), &token.signature)
+            })
+        };
+        Ok((token, saved))
     }
 }
 
@@ -344,13 +394,7 @@ fn select_server(list: Vec<String>) -> String {
         .unwrap_or_else(|| "api".into())
 }
 
-fn cached_server_list(fresh: Result<Vec<String>, CentralError>, cache: &Path) -> Vec<String> {
-    if let Ok(list) = fresh
-        && list.join(";").len() <= MAX_SERVER_LIST_BYTES
-    {
-        let _ = replace_cache(cache, &list.join(";"));
-        return list;
-    }
+fn load_server_list(cache: &Path) -> Vec<String> {
     let mut buffer = String::new();
     if std::fs::File::open(cache).is_ok_and(|file| {
         file.take(MAX_SERVER_LIST_BYTES as u64 + 1)
@@ -358,7 +402,12 @@ fn cached_server_list(fresh: Result<Vec<String>, CentralError>, cache: &Path) ->
             .is_ok()
     }) && buffer.len() <= MAX_SERVER_LIST_BYTES
     {
-        parse_server_list(&buffer)
+        let lines: Vec<_> = buffer.trim_start_matches('\u{feff}').lines().collect();
+        if lines.iter().all(|name| valid_server_name(name)) {
+            parse_server_list(&lines.join(";"))
+        } else {
+            Vec::new()
+        }
     } else {
         Vec::new()
     }
@@ -371,7 +420,7 @@ mod tests {
     use sl_crypto::SigningKey;
 
     fn signed_key(master: &SigningKey, token_key: &SigningKey) -> String {
-        let pem = token_key.public_key_pem();
+        let pem = key_to_string(&token_key.public_key_pem()).trim().to_owned();
         let signature = STANDARD.encode(master.sign(&pem));
         serde_json::json!({"key": pem, "signature": signature}).to_string()
     }
@@ -391,30 +440,30 @@ mod tests {
         let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else {
             unreachable!();
         };
-        let (body_tx, body_rx) = mpsc::channel::<String>();
+        let (body_tx, body_rx) = mpsc::channel::<(&str, String)>();
         let server = std::thread::spawn(move || {
-            for body in body_rx {
-                for (route, response) in [
-                    ("/servers.php", "LOCAL1"),
-                    ("/v5/publickey.php?major=15", body.as_str()),
-                ] {
-                    let (mut stream, _) = listener.accept().unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(3)))
-                        .unwrap();
-                    use std::io::{BufRead, BufReader};
-                    let mut lines = BufReader::new(&stream).lines();
-                    assert_eq!(
-                        lines.next().unwrap().unwrap(),
-                        format!("GET {route} HTTP/1.1")
-                    );
-                    for line in lines {
-                        if line.unwrap().is_empty() {
-                            break;
-                        }
+            for (route, response) in body_rx {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                use std::io::{BufRead, BufReader};
+                let mut lines = BufReader::new(&stream).lines();
+                assert_eq!(
+                    lines.next().unwrap().unwrap(),
+                    format!("GET {route} HTTP/1.1")
+                );
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
                     }
-                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
                 }
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    response.len()
+                )
+                .unwrap();
             }
         });
 
@@ -437,81 +486,101 @@ mod tests {
             loopback: Some(address),
             ..CentralConfig::default()
         };
-        let path = store.token_path();
+        let path = dir.join("internal/KeyCache");
+        let signature_path = dir.join("internal/KeySignatureCache");
         assert!(
-            matches!(store.load(), Err(CentralError::CacheRead(e)) if e.kind() == io::ErrorKind::NotFound)
+            matches!(store.load(), Err(CentralError::CacheRead { source, .. }) if source.kind() == io::ErrorKind::NotFound)
         );
 
-        body_tx.send(first_response.clone()).unwrap();
-        let (active, saved) = store.refresh(&mut config).unwrap();
+        body_tx
+            .send(("/servers.php", "LOCAL1;LOCAL2".to_owned()))
+            .unwrap();
+        store.refresh_directory(&mut config).unwrap().unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("internal/CentralServers")).unwrap(),
+            "LOCAL1\nLOCAL2"
+        );
+        let selected = config.server.clone();
+        body_tx
+            .send(("/servers.php", "LOCAL2;LOCAL1".to_owned()))
+            .unwrap();
+        store.refresh_directory(&mut config).unwrap().unwrap();
+        assert_eq!(config.server, selected);
+        let route = "/v5/publickey.php?major=15";
+        body_tx.send((route, first_response.clone())).unwrap();
+        let (active, saved) = store.refresh(&config).unwrap();
         saved.unwrap();
-        assert_eq!(active.token.pem, first.public_key_pem());
-        assert_eq!(config.server, "LOCAL1");
+        assert_eq!(active.pem, key_to_string(&first.public_key_pem()).trim());
         let reopened = TokenKeyStore::open(&master_file, &dir).unwrap();
-        let cached = reopened.load().unwrap();
-        assert_eq!(cached.token.sha256, active.token.sha256);
-        assert!(cached.valid_until > Instant::now());
-
-        fs::write(&path, b"{corrupt").unwrap();
-        assert!(matches!(reopened.load(), Err(CentralError::Response(_))));
-        body_tx.send(first_response.clone()).unwrap();
-        reopened.refresh(&mut config).unwrap().1.unwrap();
+        // A Windows or Unix copy of the native cache is read as trimmed CRLF text.
+        fs::write(&path, format!("{}\n", active.pem.replace("\r\n", "\n"))).unwrap();
+        assert_eq!(reopened.load().unwrap().sha256, active.sha256);
         File::options()
             .write(true)
             .open(&path)
             .unwrap()
-            .set_modified(SystemTime::now() - MAX_KEY_AGE - Duration::from_secs(1))
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(60 * 60))
             .unwrap();
-        assert!(matches!(reopened.load(), Err(CentralError::CacheExpired)));
+        assert!(reopened.load().is_ok());
+        let cache_age = fs::metadata(&path).unwrap().modified().unwrap();
+        body_tx.send((route, first_response.clone())).unwrap();
+        reopened.refresh(&config).unwrap().1.unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), cache_age);
 
-        body_tx.send(rotated_response.clone()).unwrap();
-        let (updated, saved) = reopened.refresh(&mut config).unwrap();
+        fs::write(&path, b"{corrupt").unwrap();
+        assert!(matches!(reopened.load(), Err(CentralError::BadSignature)));
+        body_tx.send((route, first_response)).unwrap();
+        reopened.refresh(&config).unwrap().1.unwrap();
+        assert_eq!(reopened.load().unwrap().sha256, active.sha256);
+
+        body_tx.send((route, rotated_response)).unwrap();
+        let (updated, saved) = reopened.refresh(&config).unwrap();
         saved.unwrap();
-        assert_ne!(updated.token.sha256, active.token.sha256);
-        assert_eq!(reopened.load().unwrap().token.pem, rotated.public_key_pem());
+        assert_ne!(updated.sha256, active.sha256);
+        assert_eq!(
+            reopened.load().unwrap().pem,
+            key_to_string(&rotated.public_key_pem()).trim()
+        );
         let player_signature = STANDARD.encode(rotated.sign("test admission"));
         assert!(
             updated
-                .token
                 .key
                 .verify_base64("test admission", &player_signature)
         );
         assert!(
             !active
-                .token
                 .key
                 .verify_base64("test admission", &player_signature)
         );
 
         let cache_age = fs::metadata(&path).unwrap().modified().unwrap();
-        body_tx.send(forged_response.clone()).unwrap();
+        body_tx.send((route, forged_response)).unwrap();
         assert!(matches!(
-            reopened.refresh(&mut config),
+            reopened.refresh(&config),
             Err(CentralError::BadSignature)
         ));
-        assert_eq!(fs::read_to_string(&path).unwrap(), rotated_response);
+        assert_eq!(fs::read_to_string(&path).unwrap(), updated.pem);
+        assert_eq!(
+            fs::read_to_string(&signature_path).unwrap(),
+            updated.signature
+        );
         assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), cache_age);
 
         body_tx
-            .send(" ".repeat(MAX_TOKEN_KEY_CACHE_BYTES as usize + 1))
+            .send((route, " ".repeat(MAX_TOKEN_KEY_CACHE_BYTES as usize + 1)))
             .unwrap();
         assert!(matches!(
-            reopened.refresh(&mut config),
+            reopened.refresh(&config),
             Err(CentralError::Response(_))
         ));
         assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), cache_age);
-        fs::write(&path, &forged_response).unwrap();
+        fs::write(&signature_path, &active.signature).unwrap();
         assert!(matches!(reopened.load(), Err(CentralError::BadSignature)));
         fs::write(&path, vec![b' '; MAX_TOKEN_KEY_CACHE_BYTES as usize + 1]).unwrap();
-        assert!(matches!(reopened.load(), Err(CentralError::CacheRead(_))));
-        fs::write(&path, first_response).unwrap();
-        File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(SystemTime::now() + Duration::from_secs(60))
-            .unwrap();
-        assert!(matches!(reopened.load(), Err(CentralError::CacheExpired)));
+        assert!(matches!(
+            reopened.load(),
+            Err(CentralError::CacheRead { .. })
+        ));
         drop(body_tx);
         server.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
@@ -522,24 +591,13 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("slrusted-discovery-{}", rand::random::<u64>()));
         let cache = dir.join("CentralServers");
-        let unavailable = || Err(CentralError::Http("test discovery unavailable".into()));
-        assert_eq!(
-            select_server(cached_server_list(unavailable(), &cache)),
-            "api"
-        );
-        let fresh = vec!["LOCAL1".to_owned()];
-        assert_eq!(cached_server_list(Ok(fresh.clone()), &cache), fresh);
-        assert_eq!(cached_server_list(unavailable(), &cache), fresh);
-        let updated = vec!["LOCAL2".to_owned()];
-        assert_eq!(cached_server_list(Ok(updated.clone()), &cache), updated);
-        assert_eq!(cached_server_list(unavailable(), &cache), updated);
-        std::fs::write(&cache, format!("in.valid;VALID;{}", "a".repeat(64))).unwrap();
-        assert_eq!(
-            select_server(cached_server_list(unavailable(), &cache)),
-            "api"
-        );
+        assert_eq!(select_server(load_server_list(&cache)), "api");
+        replace_cache(&cache, "LOCAL1\r\nLOCAL2\r\n").unwrap();
+        assert_eq!(load_server_list(&cache), ["LOCAL1", "LOCAL2"]);
+        std::fs::write(&cache, format!("in.valid\nVALID\n{}", "a".repeat(64))).unwrap();
+        assert!(load_server_list(&cache).is_empty());
         std::fs::write(&cache, "a".repeat(MAX_SERVER_LIST_BYTES + 1)).unwrap();
-        assert!(cached_server_list(unavailable(), &cache).is_empty());
+        assert!(load_server_list(&cache).is_empty());
         std::fs::remove_file(cache).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
@@ -557,7 +615,7 @@ mod tests {
     }
 
     #[test]
-    fn lf_copies_of_the_signed_crlf_key_are_accepted() {
+    fn http_signature_must_cover_the_exact_response_pem() {
         use base64::Engine;
         let master = SigningKey::generate();
         let crlf = SigningKey::generate()
@@ -566,12 +624,10 @@ mod tests {
         let sig = base64::engine::general_purpose::STANDARD.encode(master.sign(&crlf));
         let lf = crlf.replace("\r\n", "\n");
         let body = serde_json::json!({ "key": lf, "signature": sig }).to_string();
-        assert_eq!(
-            parse_public_key_response(&body, &master.public_key())
-                .unwrap()
-                .pem,
-            crlf
-        );
+        assert!(matches!(
+            parse_public_key_response(&body, &master.public_key()),
+            Err(CentralError::BadSignature)
+        ));
     }
 
     #[test]

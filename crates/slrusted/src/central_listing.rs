@@ -4,7 +4,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     net::IpAddr,
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
     time::Instant,
 };
@@ -19,6 +19,16 @@ use sl_auth::{
 
 const TOKEN_FILE_LIMIT: u64 = 64 * 1024;
 const MAX_PENDING_PLAYERS: usize = 4096;
+/// `GameCore.Version.VersionString` in Dedicated PB2 build 27538155. The paired
+/// runtime schema stores only the numeric version, which is also used for preauth.
+const PB2_LISTING_VERSION: &str = "15.0.0-public-beta-2-78f82a89";
+
+pub fn listing_version(schema_version: Option<&str>) -> &str {
+    match schema_version {
+        Some("15.0.0") => PB2_LISTING_VERSION,
+        version => version.unwrap_or_default(),
+    }
+}
 
 enum Work {
     Report(ListingRequest),
@@ -36,6 +46,8 @@ pub struct Registration {
     next: Instant,
     iteration: u8,
     passcode: String,
+    token_path: PathBuf,
+    disk_passcode: Option<String>,
     pending: Vec<PlayerObject>,
     last_full: Option<ListingInfo>,
     inflight: bool,
@@ -68,7 +80,9 @@ impl Registration {
             ));
         }
         let token_path = config.admin.app_folder.join("verkey.txt");
-        let passcode = read_passcode(&token_path).unwrap_or_default();
+        let disk_passcode = read_passcode(&token_path);
+        let passcode = disk_passcode.clone().unwrap_or_default();
+        let worker_token_path = token_path.clone();
         let contact = contact_address(config).to_owned();
         let contact_configured = !contact.is_empty();
         let (request, work) = mpsc::sync_channel(1);
@@ -100,7 +114,7 @@ impl Registration {
                             !token.is_empty() && token.len() as u64 <= TOKEN_FILE_LIMIT
                         });
                     if let Some(token) = token
-                        && let Err(error) = cache_passcode(&token_path, token)
+                        && let Err(error) = cache_passcode(&worker_token_path, token)
                     {
                         super::log(format!(
                             "could not save the Central Server verification token: {error}"
@@ -136,6 +150,8 @@ impl Registration {
             next: Instant::now(),
             iteration: 0,
             passcode,
+            token_path,
+            disk_passcode,
             pending: Vec::new(),
             last_full: None,
             inflight: false,
@@ -204,6 +220,21 @@ impl Registration {
             return;
         }
         self.next = now + HEARTBEAT_INTERVAL;
+        // ServerConsole.RefreshToken checks the file after iteration 15, and on
+        // iterations 5 and 12 while waiting for an initial passcode.
+        if self.iteration == 15
+            || (self.passcode.is_empty() && matches!(self.iteration + 1, 5 | 12))
+        {
+            if let Some(value) = read_passcode(&self.token_path)
+                && self.disk_passcode.as_ref() != Some(&value)
+            {
+                if self.passcode != value {
+                    self.passcode.clone_from(&value);
+                    self.last_full = None;
+                }
+                self.disk_passcode = Some(value);
+            }
+        }
         self.iteration = self.iteration % 15 + 1;
         if self.last_full.is_some() && self.passcode.is_empty() && self.iteration != 15 {
             return;
@@ -457,6 +488,15 @@ mod tests {
     }
 
     #[test]
+    fn pb2_listing_uses_the_extended_dedicated_version() {
+        assert_eq!(
+            listing_version(Some("15.0.0")),
+            "15.0.0-public-beta-2-78f82a89"
+        );
+        assert_eq!(listing_version(Some("15.0.0-other")), "15.0.0-other");
+    }
+
+    #[test]
     fn registration_heartbeat_challenge_actions_and_revocations_round_trip() {
         let dir = std::env::temp_dir().join(format!("slrusted-cs-mock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -560,7 +600,10 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
 
-        // 5. Failure response
+        // 5. The native reload cadence picks up a changed credential. A
+        // subsequent HTTP failure still cannot grant verified state.
+        fs::write(dir.join("verkey.txt"), " tok-2\r\n").unwrap();
+        reg.iteration = 15;
         now = Instant::now() + HEARTBEAT_INTERVAL;
         reg.tick(now, 20, listing_info);
         let failed = poll_reply(&mut reg);
@@ -586,6 +629,8 @@ mod tests {
         );
         assert!(captured[4].1.contains("passcode=tok-1"));
         assert!(captured[5].0.starts_with("POST /v5/authenticator.php "));
+        assert!(captured[5].1.contains("passcode=tok-2"));
+        assert!(captured[5].1.contains("update=1"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -19,7 +19,10 @@ use mirror_proto::{function_hash, message_id, pack};
 use rand::Rng;
 use sl_admin::{AdminData, AdminPaths};
 use sl_auth::auth::random_string;
-use sl_auth::central::{ActiveTokenKey, CentralConfig, REFRESH_INTERVAL, TokenKeyStore};
+use sl_auth::central::{
+    CentralConfig, DIRECTORY_REFRESH_INTERVAL, DIRECTORY_RETRY_DELAY, REFRESH_INTERVAL, TokenKey,
+    TokenKeyStore,
+};
 use sl_auth::preauth::{
     BanDetails, Decision, Preauth, PreauthConfig, Preauthenticated, ServerView,
 };
@@ -1510,65 +1513,86 @@ impl NetHandler for SendFrame<'_> {
 
 fn refresh_central_key(
     store: &TokenKeyStore,
-) -> Result<ActiveTokenKey, sl_auth::central::CentralError> {
-    let mut central = CentralConfig::default();
-    let (active, saved) = store.refresh(&mut central)?;
+    central: &CentralConfig,
+) -> Result<TokenKey, sl_auth::central::CentralError> {
+    let (key, saved) = store.refresh(central)?;
     log(format!(
         "Central Server {}: token key SHA-256 {}",
-        central.server, active.token.sha256
+        central.server, key.sha256
     ));
     if let Err(error) = saved {
         log(format!(
             "could not cache the Central Server token key: {error}"
         ));
     }
-    Ok(active)
+    Ok(key)
 }
 
-/// Refreshes the token key off the game loop. Failures leave the current lease untouched.
+fn refresh_central_directory(store: &TokenKeyStore, central: &mut CentralConfig) -> Duration {
+    match store.refresh_directory(central) {
+        Ok(saved) => {
+            if let Err(error) = saved {
+                log(format!(
+                    "could not cache the Central Server directory: {error}"
+                ));
+            }
+            DIRECTORY_REFRESH_INTERVAL
+        }
+        Err(error) => {
+            log(format!(
+                "could not refresh the Central Server directory: {error}"
+            ));
+            DIRECTORY_RETRY_DELAY
+        }
+    }
+}
+
+/// Refreshes discovery and token keys off the game loop on separate PB2 schedules.
 fn spawn_key_refresh(
     store: TokenKeyStore,
-    mut delay: Duration,
+    mut central: CentralConfig,
+    key_delay: Duration,
+    directory_delay: Duration,
     shutdown: Arc<std::sync::atomic::AtomicBool>,
     refresh: mpsc::Receiver<()>,
-) -> std::io::Result<mpsc::Receiver<ActiveTokenKey>> {
+) -> std::io::Result<mpsc::Receiver<TokenKey>> {
     use std::sync::atomic::Ordering;
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("Central Server key refresh".into())
         .spawn(move || {
-            // Consecutive failures back off 30 s, 60 s, 120 s... up to REFRESH_INTERVAL.
-            let mut failures: u32 = 0;
+            let mut key_at = Instant::now() + key_delay;
+            let mut directory_at = Instant::now() + directory_delay;
+            let mut key_requested = false;
             while !shutdown.load(Ordering::Relaxed) {
-                let deadline = Instant::now() + delay;
-                while Instant::now() < deadline {
-                    if shutdown.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    match refresh.recv_timeout(Duration::from_millis(200).min(remaining)) {
-                        Ok(()) => break,
-                        Err(mpsc::RecvTimeoutError::Timeout) => (),
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                    }
+                if Instant::now() >= directory_at {
+                    let delay = refresh_central_directory(&store, &mut central);
+                    directory_at = Instant::now() + delay;
                 }
-                if shutdown.load(Ordering::Relaxed) {
-                    return;
-                }
-                match refresh_central_key(&store) {
-                    Ok(key) => {
-                        failures = 0;
-                        delay = REFRESH_INTERVAL;
-                        if tx.send(key).is_err() {
-                            return;
+                let periodic = Instant::now() >= key_at;
+                if (periodic || key_requested) && !shutdown.load(Ordering::Relaxed) {
+                    match refresh_central_key(&store, &central) {
+                        Ok(key) => {
+                            if tx.send(key).is_err() {
+                                return;
+                            }
+                        }
+                        Err(error) => {
+                            log(format!("getting the Central Server key failed: {error}"))
                         }
                     }
-                    Err(e) => {
-                        failures = failures.saturating_add(1);
-                        let backoff = Duration::from_secs(30u64 << (failures - 1).min(5));
-                        delay = backoff.min(REFRESH_INTERVAL);
-                        log(format!("getting the Central Server key failed: {e}"));
+                    if periodic {
+                        key_at = Instant::now() + REFRESH_INTERVAL;
                     }
+                    key_requested = false;
+                }
+                let remaining = key_at
+                    .min(directory_at)
+                    .saturating_duration_since(Instant::now());
+                match refresh.recv_timeout(Duration::from_millis(200).min(remaining)) {
+                    Ok(()) => key_requested = true,
+                    Err(mpsc::RecvTimeoutError::Timeout) => (),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
             }
         })?;
@@ -2571,7 +2595,6 @@ fn run() -> Result<(), Box<dyn Error>> {
     // Online startup requires a usable key before opening the game socket.
     let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut token_key = None;
-    let mut token_key_deadline = None;
     let mut key_updates = None;
     let (refresh_key, refresh_request) = mpsc::sync_channel(1);
     if config.network.online {
@@ -2586,37 +2609,44 @@ fn run() -> Result<(), Box<dyn Error>> {
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join(master);
-        let store = TokenKeyStore::open(&master, &config.world.data)?;
-        let (active, delay) = match store.load() {
-            Ok(active) => {
+        let store = TokenKeyStore::open(&master, &config.admin.app_folder)?;
+        let mut central = CentralConfig::default();
+        let (key, key_delay, directory_delay) = match store.load() {
+            Ok(key) => {
                 log(format!(
                     "cached Central Server token key SHA-256 {}",
-                    active.token.sha256
+                    key.sha256
                 ));
-                (active, Duration::ZERO)
+                (key, Duration::ZERO, Duration::ZERO)
             }
             Err(error) if config.central_server.refresh_keys => {
                 log(format!(
                     "Online Mode could not use the Central Server key cache: {error}"
                 ));
-                let active = refresh_central_key(&store).map_err(|error| {
+                let directory_delay = refresh_central_directory(&store, &mut central);
+                let key = refresh_central_key(&store, &central).map_err(|error| {
                     format!("Online Mode could not obtain a verified token key: {error}")
                 })?;
-                (active, REFRESH_INTERVAL)
+                (key, REFRESH_INTERVAL, directory_delay)
             }
             Err(error) => {
                 return Err(format!("Online Mode could not use the Central Server key cache: {error}; key refresh is disabled").into());
             }
         };
-        token_key = Some(active.token.key);
-        token_key_deadline = Some(active.valid_until);
+        token_key = Some(key.key);
         if config.central_server.refresh_keys {
             key_updates = Some(
-                spawn_key_refresh(store, delay, shutdown.clone(), refresh_request).map_err(
-                    |error| {
-                        format!("Online Mode could not start Central Server key refresh: {error}")
-                    },
-                )?,
+                spawn_key_refresh(
+                    store,
+                    central,
+                    key_delay,
+                    directory_delay,
+                    shutdown.clone(),
+                    refresh_request,
+                )
+                .map_err(|error| {
+                    format!("Online Mode could not start Central Server key refresh: {error}")
+                })?,
             );
         }
     } else {
@@ -3032,12 +3062,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         if let Some(rx) = &key_updates {
             loop {
                 match rx.try_recv() {
-                    Ok(active) => {
-                        if Instant::now() < active.valid_until {
-                            preauth.central_key = Some(active.token.key.clone());
-                            auth.token_key = Some(active.token.key);
-                            token_key_deadline = Some(active.valid_until);
-                        }
+                    Ok(key) => {
+                        preauth.central_key = Some(key.key.clone());
+                        auth.token_key = Some(key.key);
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
@@ -3051,14 +3078,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
             }
-        }
-        if token_key_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            token_key_deadline = None;
-            preauth.central_key = None;
-            auth.token_key = None;
-            log(
-                "Online Mode: Central Server token key expired; authentication unavailable until a verified refresh",
-            );
         }
         if let Some(listing) = listing.as_mut() {
             if let Some(reply) = listing.poll() {
@@ -3134,7 +3153,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                         .collect(),
                 };
                 let info = ListingInfo {
-                    game_version: schema.game_version.clone().unwrap_or_default(),
+                    game_version: central_listing::listing_version(schema.game_version.as_deref())
+                        .to_owned(),
                     title: server_info.server_name.clone(),
                     pastebin: config.central_server.pastebin.clone(),
                     private_beta: false,

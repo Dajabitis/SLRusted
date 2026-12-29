@@ -2,7 +2,7 @@
 
 ## 15.0 PB2 Central Server trust · unpublished
 
-- Require an operator-provisioned master public key and a verified, fresh token key for Online Mode. Make network refresh opt-in, bound cache age and response sizes, and stop authenticating with expired keys. Keep global ban enforcement mandatory in Online Mode. See [Operations](docs/OPERATIONS.md#pb2-online-mode).
+- Require an operator-provisioned master public key and a verified token key for Online Mode. Use the PB2 cache layout and refresh intervals, keep network refresh opt-in, and preserve global ban enforcement. See [Operations](docs/OPERATIONS.md#pb2-online-mode).
 
 ## SLForge alpha current-contract cleanup · unpublished, 2026-12-21
 
