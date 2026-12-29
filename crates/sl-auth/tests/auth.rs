@@ -4,7 +4,6 @@
 use base64::Engine;
 use chrono::{DateTime, Duration, Utc};
 use sl_auth::auth::{AuthContext, AuthError, AuthResponse, authenticate};
-use sl_auth::central::{CentralConfig, select_and_fetch_token_key};
 use sl_auth::token::{SignedToken, TokenError};
 use sl_crypto::{EcdhKeys, SigningKey};
 
@@ -451,27 +450,6 @@ fn bans_and_ip_enforcement() {
     assert!(
         s.run(|_| {}, |c| c.client_address = "2001:db8::1").is_ok(),
         "different families are not compared"
-    );
-}
-
-/// Downloads the real token key from the Central Server and checks it against the master key
-/// extracted from the game (`data/schema/schema.json`). Run with `--ignored`.
-#[test]
-#[ignore = "talks to the real Central Server"]
-fn live_central_server_token_key() {
-    let schema =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/schema/schema.json");
-    let schema: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(schema).expect("run tools/schema-extract"))
-            .unwrap();
-    let master = schema["central_master_key_pem"]
-        .as_str()
-        .expect("master key in schema");
-    let mut config = CentralConfig::default();
-    let key = select_and_fetch_token_key(&mut config, master).expect("verified token key");
-    eprintln!(
-        "central server {}, token key SHA-256: {}",
-        config.server, key.sha256
     );
 }
 

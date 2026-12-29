@@ -191,6 +191,16 @@ AppData follows shared/per-port vanilla-style stores and configuration. See `sl-
 
 Treat the optional Central listing verification file `verkey.txt` as a credential. Keep AppData and its ancestors under trusted filesystem ownership and use a local filesystem with atomic replacement. New cache files are staged exclusively with owner-only permissions on Unix before replacement. Windows inherits the configured directory ACL; the server does not set or audit Windows ACLs. Existing cache files are still read for compatibility; verify restrictions on earlier files separately instead of assuming they were hardened. Do not copy this credential into releases, fixtures or logs.
 
+### PB2 Online Mode
+
+Obtain the PB2 Central Server master public key and its provenance through a Northwood-approved channel. Set `central_server.master_key_file` to that PEM. Relative paths resolve beside the selected TOML. Protect the file, the TOML and the data cache directory from modification by untrusted users. The schema field is historical metadata, and the player-token key downloaded from Central is subordinate to the configured master key.
+
+`refresh_keys` defaults to `false`. Enable it only once Northwood confirms the supported endpoints and integration scope and the server owner authorizes access. The existing transport uses HTTPS. Public listing has its own setting and approval process. The [Northwood verification guide](https://techwiki.scpslgame.com/books/server-guides/page/4-how-do-i-verify-my-server-a-step-by-step-guide) documents public-list verification, and the [Community Server Guidelines](https://scpslgame.com/CSG.pdf) require enforcement of global bans. Online Mode requires `authentication.use_global_bans = true`.
+
+Online startup requires a verified token key before binding the game socket. With refresh enabled, an absent, invalid or expired cache triggers a fetch. Token-key responses must pass master-signature verification before replacing the disk cache. Running servers normally refresh every six minutes and retry failed requests with backoff. The PB2 response has no signed expiration, so SLRusted bounds use to 30 minutes from the last successful fetch. Across restarts this limit uses the cache file's modification time. A future timestamp is rejected. Cache-only operation also expires, and a failed refresh cannot extend the current key's lifetime. After expiry the server logs the reason and refuses new authentication until it installs a freshly verified key.
+
+The loopback lifecycle regression uses generated test keys and a test-only endpoint. Northwood still needs to confirm the PB2 trust anchor and the supported authentication and registration procedure for SLRusted. Production interoperability remains pending.
+
 ## 4. Tests and fixture policy
 
 Use actual matching local data; check fixture availability before claiming pass. Tests are grouped by crate and integration scenario. `SLRUSTED_STRICT_FIXTURES=1` enables strict guards where implemented; required fixture absence must fail, optional skips must be recorded. A successful process exit does not prove a skipped test executed.

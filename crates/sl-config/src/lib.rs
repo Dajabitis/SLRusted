@@ -486,6 +486,8 @@ impl Default for Authentication {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct CentralServer {
+    /// Path to the operator-provisioned, Northwood-approved master public key PEM.
+    pub master_key_file: Option<PathBuf>,
     /// Fetch signed public keys for online direct connections.
     pub refresh_keys: bool,
     /// Publish this server through the official Central Server.
@@ -499,7 +501,8 @@ pub struct CentralServer {
 impl Default for CentralServer {
     fn default() -> Self {
         Self {
-            refresh_keys: true,
+            master_key_file: None,
+            refresh_keys: false,
             listing: false,
             address: None,
             port: None,
@@ -1123,6 +1126,12 @@ impl Config {
             text.push_str(line);
             text.push('\n');
         }
+        text.push_str(
+            "\n# [central_server]\n\
+             # master_key_file = \"central-master-public.pem\" # Northwood-approved PEM, relative to this TOML\n\
+             # refresh_keys = false\n\
+             # listing = false\n",
+        );
         text.push_str("\n# [slforge]\n# enabled = false\n# mode = \"hybrid\" # core-only, rust-only, managed-only, hybrid\n# host = \"slforge/greenfield/SLForge.Host.Game/bin/Release/net8.0/SLForge.Host.Game.dll\"\n# nethost = \"nethost.dll\"\n# plugins = \"plugins\"\n");
         text
     }
@@ -1201,14 +1210,18 @@ mod tests {
             Config::read_startup_toml(&path, false).unwrap(),
             (template, false)
         );
-        let profile =
-            "[network]\nonline = true\n[central_server]\nlisting = false\nrefresh_keys = false\n";
+        assert!(!Config::default().central_server.refresh_keys);
+        let profile = "[network]\nonline = true\n[central_server]\nlisting = false\nrefresh_keys = false\nmaster_key_file = 'trust/pb2.pem'\n";
         std::fs::write(&path, profile).unwrap();
         let (text, created) = Config::read_startup_toml(&path, false).unwrap();
         assert!(!created);
         let config = Config::parse(&text, "required profile").unwrap();
         assert!(config.network.online);
         assert!(!config.central_server.listing && !config.central_server.refresh_keys);
+        assert_eq!(
+            config.central_server.master_key_file.as_deref(),
+            Some(Path::new("trust/pb2.pem"))
+        );
         assert!(Config::keys(&text).contains("central_server.refresh_keys"));
         std::fs::remove_file(path).unwrap();
     }

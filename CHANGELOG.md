@@ -1,5 +1,9 @@
 # Changelog
 
+## 15.0 PB2 Central Server trust · unpublished
+
+- Require an operator-provisioned master public key and a verified, fresh token key for Online Mode. Make network refresh opt-in, bound cache age and response sizes, and stop authenticating with expired keys. Keep global ban enforcement mandatory in Online Mode. See [Operations](docs/OPERATIONS.md#pb2-online-mode).
+
 ## SLForge alpha current-contract cleanup · unpublished, 2026-12-21
 
 - Make the public C# event surface typed-only: subscribe through `Events.*`, including grouped `Events.ItemUse.*` / `Events.Reload.*`. Removed virtual `On<Event>` hooks, `Legacy*` delegates/properties, `Bind*Legacy`, `PluginNotifications`, generic `Events.Subscribe<T>` and flat `ItemUse*`/`Reload*` forwarders. Both hosts dispatch typed subscribers only; staged Before* rollback and sticky-cancel rules are preserved ([breaking cleanup](docs/SLFORGE-BREAKING-CLEANUP.md)).

@@ -19,9 +19,7 @@ use mirror_proto::{function_hash, message_id, pack};
 use rand::Rng;
 use sl_admin::{AdminData, AdminPaths};
 use sl_auth::auth::random_string;
-use sl_auth::central::{
-    CentralConfig, REFRESH_INTERVAL, TokenKey, select_and_fetch_cached_token_key,
-};
+use sl_auth::central::{ActiveTokenKey, CentralConfig, REFRESH_INTERVAL, TokenKeyStore};
 use sl_auth::preauth::{
     BanDetails, Decision, Preauth, PreauthConfig, Preauthenticated, ServerView,
 };
@@ -958,6 +956,10 @@ fn apply_config_reload(
     next.network.bind = config.network.bind;
     next.network.port = config.network.port;
     next.network.online = config.network.online;
+    if next.network.online && !next.authentication.use_global_bans {
+        log("config reload: Online Mode requires use_global_bans = true");
+        next.authentication.use_global_bans = true;
+    }
     next.central_server = config.central_server.clone();
     next.world.data = config.world.data.clone();
     next.world.generation = config.world.generation;
@@ -1506,72 +1508,38 @@ impl NetHandler for SendFrame<'_> {
     }
 }
 
-/// Where the last verified `publickey.php` response is kept between runs.
-const KEY_CACHE: &str = "cache/central_token_key.json";
-const CENTRAL_SERVERS_CACHE: &str = "cache/CentralServers";
-
-/// The cached token key, verified with the master key again (a tampered cache is ignored).
-fn load_cached_key(data: &std::path::Path, master_pem: &str) -> Option<TokenKey> {
-    sl_auth::central::load_cached_token_key(&data.join(KEY_CACHE), master_pem)
+fn refresh_central_key(
+    store: &TokenKeyStore,
+) -> Result<ActiveTokenKey, sl_auth::central::CentralError> {
+    let mut central = CentralConfig::default();
+    let (active, saved) = store.refresh(&mut central)?;
+    log(format!(
+        "Central Server {}: token key SHA-256 {}",
+        central.server, active.token.sha256
+    ));
+    if let Err(error) = saved {
+        log(format!(
+            "could not cache the Central Server token key: {error}"
+        ));
+    }
+    Ok(active)
 }
 
-/// Fetches the token key off the game loop: right away, then every `REFRESH_INTERVAL` like
-/// `ServerConsole.RefreshPublicKey`. Each verified key is cached and handed to the game.
-/// A failed fetch is retried with backoff (the game sleeps 6 minutes after a bad signature;
-/// a network error retries sooner, capped at the refresh interval). The thread exits when
-/// the game loop signals shutdown.
+/// Refreshes the token key off the game loop. Failures leave the current lease untouched.
 fn spawn_key_refresh(
-    master_pem: String,
-    data: PathBuf,
+    store: TokenKeyStore,
+    mut delay: Duration,
     shutdown: Arc<std::sync::atomic::AtomicBool>,
     refresh: mpsc::Receiver<()>,
-) -> mpsc::Receiver<TokenKey> {
+) -> std::io::Result<mpsc::Receiver<ActiveTokenKey>> {
     use std::sync::atomic::Ordering;
     let (tx, rx) = mpsc::channel();
-    if let Err(e) = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("Central Server key refresh".into())
         .spawn(move || {
             // Consecutive failures back off 30 s, 60 s, 120 s... up to REFRESH_INTERVAL.
             let mut failures: u32 = 0;
-            loop {
-                let mut central = CentralConfig::default();
-                match select_and_fetch_cached_token_key(
-                    &mut central,
-                    &master_pem,
-                    &data.join(CENTRAL_SERVERS_CACHE),
-                ) {
-                    Ok(key) => {
-                        failures = 0;
-                        log(format!(
-                            "Central Server {}: token key SHA-256 {}",
-                            central.server, key.sha256
-                        ));
-                        let path = data.join(KEY_CACHE);
-                        if let Some(dir) = path.parent() {
-                            let _ = std::fs::create_dir_all(dir);
-                        }
-                        let temporary = path.with_extension("tmp");
-                        if let Err(e) = std::fs::write(&temporary, &key.response)
-                            .and_then(|()| std::fs::rename(&temporary, &path))
-                        {
-                            log(format!("could not cache the token key: {e}"));
-                        }
-                        if tx.send(key).is_err() {
-                            return;
-                        }
-                    }
-                    Err(e) => {
-                        failures = failures.saturating_add(1);
-                        log(format!("getting the Central Server key failed: {e}"));
-                    }
-                }
-                let delay = if failures == 0 {
-                    REFRESH_INTERVAL
-                } else {
-                    let backoff = Duration::from_secs(30u64 << failures.min(5));
-                    backoff.min(REFRESH_INTERVAL)
-                };
-                // Sleep in short steps so a shutdown is noticed promptly.
+            while !shutdown.load(Ordering::Relaxed) {
                 let deadline = Instant::now() + delay;
                 while Instant::now() < deadline {
                     if shutdown.load(Ordering::Relaxed) {
@@ -1584,14 +1552,27 @@ fn spawn_key_refresh(
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }
                 }
+                if shutdown.load(Ordering::Relaxed) {
+                    return;
+                }
+                match refresh_central_key(&store) {
+                    Ok(key) => {
+                        failures = 0;
+                        delay = REFRESH_INTERVAL;
+                        if tx.send(key).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        failures = failures.saturating_add(1);
+                        let backoff = Duration::from_secs(30u64 << (failures - 1).min(5));
+                        delay = backoff.min(REFRESH_INTERVAL);
+                        log(format!("getting the Central Server key failed: {e}"));
+                    }
+                }
             }
-        })
-    {
-        log(format!(
-            "could not start the Central Server key refresh thread: {e}; the cached token key will be used"
-        ));
-    }
-    rx
+        })?;
+    Ok(rx)
 }
 
 #[cfg(feature = "profiling")]
@@ -2587,34 +2568,56 @@ fn run() -> Result<(), Box<dyn Error>> {
         templates.scene.len() + templates.prefabs.len()
     ));
 
-    // The Central Server key that signs player tokens; nobody can authenticate without it. The
-    // cached one is used at once; a fresh one is fetched in the background.
+    // Online startup requires a usable key before opening the game socket.
     let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut token_key = None;
+    let mut token_key_deadline = None;
     let mut key_updates = None;
     let (refresh_key, refresh_request) = mpsc::sync_channel(1);
     if config.network.online {
-        let master = schema
-            .central_master_key_pem
-            .clone()
-            .ok_or("the schema has no Central Server master key")?;
-        match load_cached_key(&config.world.data, &master) {
-            Some(key) => {
+        if !config.authentication.use_global_bans {
+            return Err("Online Mode requires authentication.use_global_bans = true".into());
+        }
+        let master = config.central_server.master_key_file.as_ref().ok_or(
+            "Online Mode requires a Northwood-approved Central Server master public key in central_server.master_key_file",
+        )?;
+        let master = config_sources
+            .toml
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(master);
+        let store = TokenKeyStore::open(&master, &config.world.data)?;
+        let (active, delay) = match store.load() {
+            Ok(active) => {
                 log(format!(
                     "cached Central Server token key SHA-256 {}",
-                    key.sha256
+                    active.token.sha256
                 ));
-                token_key = Some(key.key);
+                (active, Duration::ZERO)
             }
-            None => log("no cached Central Server key for online authentication"),
-        }
+            Err(error) if config.central_server.refresh_keys => {
+                log(format!(
+                    "Online Mode could not use the Central Server key cache: {error}"
+                ));
+                let active = refresh_central_key(&store).map_err(|error| {
+                    format!("Online Mode could not obtain a verified token key: {error}")
+                })?;
+                (active, REFRESH_INTERVAL)
+            }
+            Err(error) => {
+                return Err(format!("Online Mode could not use the Central Server key cache: {error}; key refresh is disabled").into());
+            }
+        };
+        token_key = Some(active.token.key);
+        token_key_deadline = Some(active.valid_until);
         if config.central_server.refresh_keys {
-            key_updates = Some(spawn_key_refresh(
-                master,
-                config.world.data.clone(),
-                shutdown.clone(),
-                refresh_request,
-            ));
+            key_updates = Some(
+                spawn_key_refresh(store, delay, shutdown.clone(), refresh_request).map_err(
+                    |error| {
+                        format!("Online Mode could not start Central Server key refresh: {error}")
+                    },
+                )?,
+            );
         }
     } else {
         log("offline mode: players are not authenticated");
@@ -3029,9 +3032,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         if let Some(rx) = &key_updates {
             loop {
                 match rx.try_recv() {
-                    Ok(key) => {
-                        preauth.central_key = Some(key.key.clone());
-                        auth.token_key = Some(key.key);
+                    Ok(active) => {
+                        if Instant::now() < active.valid_until {
+                            preauth.central_key = Some(active.token.key.clone());
+                            auth.token_key = Some(active.token.key);
+                            token_key_deadline = Some(active.valid_until);
+                        }
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
@@ -3045,6 +3051,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
             }
+        }
+        if token_key_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            token_key_deadline = None;
+            preauth.central_key = None;
+            auth.token_key = None;
+            log(
+                "Online Mode: Central Server token key expired; authentication unavailable until a verified refresh",
+            );
         }
         if let Some(listing) = listing.as_mut() {
             if let Some(reply) = listing.poll() {
