@@ -6,7 +6,7 @@
 //! carry (`_commandName`, `_targetName`, the cameras' constraints, the targets' bullseye and
 //! collider) are read from the identity's `settings`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use mirror_proto::component::ListChange;
@@ -446,6 +446,8 @@ pub struct AdminToys {
     schema: Option<Arc<Schema>>,
     templates: HashMap<ToyKind, ToyTemplate>,
     toys: HashMap<u32, Toy>,
+    /// Toys that have had a parent.
+    parented: HashSet<u32>,
     /// Physics-only colliders by handle id, spawned before the physics world arrived included.
     physics_only: HashMap<u32, PhysicsOnlyCollider>,
     physics_registry: PhysicsRegistryId,
@@ -1482,6 +1484,7 @@ impl AdminToys {
         now: f64,
     ) -> Option<String> {
         let toy = self.toys.remove(&net_id)?;
+        self.parented.remove(&net_id);
         if let Some(id) = toy.waypoint {
             waypoints.remove_toy_waypoint(id);
         }
@@ -1846,6 +1849,7 @@ impl AdminToys {
             return true;
         }
         toy.parent = parent;
+        self.parented.insert(net_id);
         let component = toy.component;
         // The initial-state tail carries the parent id for late joiners.
         if let Some(object) = world.get_mut(net_id)
@@ -1895,8 +1899,9 @@ impl AdminToys {
     }
 
     fn mark_children_dirty(&mut self, parent: u32) {
-        for (&id, toy) in &self.toys {
-            if toy.parent == parent && !self.dirty_pose.contains(&id) {
+        for &id in &self.parented {
+            let child = self.toys.get(&id).is_some_and(|toy| toy.parent == parent);
+            if child && !self.dirty_pose.contains(&id) {
                 self.dirty_pose.push(id);
             }
         }

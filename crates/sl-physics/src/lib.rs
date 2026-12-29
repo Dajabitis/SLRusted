@@ -598,6 +598,8 @@ pub struct PhysicsWorld {
     /// Animated door panel groups: their colliders' closed poses and current progress.
     panels: HashMap<u32, PanelGroup>,
     bodies: Vec<Body>,
+    /// Index of the last body moved, see `body_after`.
+    last_moved: usize,
     /// One broad-phase box per body, parallel to `bodies`: the union of its current dynamic
     /// instances. Keeps queries from testing every body collider in every query.
     body_bounds: Vec<Aabb>,
@@ -629,6 +631,7 @@ impl Clone for PhysicsWorld {
             triggers: self.triggers.clone(),
             panels: self.panels.clone(),
             bodies: self.bodies.clone(),
+            last_moved: self.last_moved,
             body_bounds: self.body_bounds.clone(),
             body_groups: self.body_groups.clone(),
             dynamic: self.dynamic.clone(),
@@ -859,6 +862,7 @@ impl PhysicsWorld {
             triggers: HashSet::new(),
             panels: HashMap::new(),
             bodies: Vec::new(),
+            last_moved: 0,
             body_bounds: Vec::new(),
             body_groups: Vec::new(),
             dynamic: Vec::new(),
@@ -1382,13 +1386,23 @@ impl PhysicsWorld {
         rotation: [f32; 4],
         scale: Option<Vec3>,
     ) -> bool {
-        let Some(index) = self.bodies.iter().position(|b| b.id == id) else {
+        let Some(index) = self.body_after(self.last_moved, id) else {
             return false;
         };
+        self.last_moved = index;
         if self.move_body_at(index, position, rotation, scale) {
             Self::bump_revision(&mut self.world_id, &mut self.revision);
         }
         true
+    }
+
+    /// The index of a body. Many bodies are moved in the order they were added, so the one after
+    /// the last is tried first.
+    fn body_after(&self, last: usize, id: u32) -> Option<usize> {
+        let near = [last + 1, last];
+        near.into_iter()
+            .find(|&index| self.bodies.get(index).is_some_and(|b| b.id == id))
+            .or_else(|| self.bodies.iter().position(|b| b.id == id))
     }
 
     /// The batch path resolves all indices before mutating; do not linearly re-find each id.
