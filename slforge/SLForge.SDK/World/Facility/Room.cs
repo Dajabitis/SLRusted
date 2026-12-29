@@ -112,6 +112,21 @@ public readonly struct Room : IEquatable<Room>
             throw new GameEntityUnavailableException($"Room {Index} of world {WorldId} is unavailable");
     }
 
+    /// <summary>Gravity of the room, `Movement.DefaultGravity` unless changed.</summary>
+    public bool TryGetGravity(out Vector3 gravity) => SlForgeGame.TryRoomGravity(WorldId, Index, out gravity);
+
+    /// <summary>
+    /// Everyone in the room gets this gravity, and their own back when they leave. It lasts until
+    /// <see cref="TryResetGravity"/> or the next map. Thrown items keep the usual gravity.
+    /// </summary>
+    public bool TrySetGravity(Vector3 gravity) => SlForgeGame.SetRoomGravity(WorldId, Index, gravity);
+    public void SetGravity(Vector3 gravity)
+    {
+        if (!TrySetGravity(gravity))
+            throw new GameEntityUnavailableException($"Room {Index} of world {WorldId} is unavailable");
+    }
+    public bool TryResetGravity() => SlForgeGame.SetRoomGravity(WorldId, Index, null);
+
     /// <summary>Returns the number of affected room lights; zero is a valid result.</summary>
     public bool TryBlackout(float seconds, out uint lights) => SlForgeGame.Blackout(snapshot, seconds, out lights);
 

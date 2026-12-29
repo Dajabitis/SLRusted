@@ -671,6 +671,10 @@ pub struct Session {
     pub(crate) motor_trace_last: HashMap<ConnectionId, (Option<usize>, u32)>,
     /// `FpcGravityController.SyncedValues`: the gravity of each player it was changed for.
     pub(crate) gravities: HashMap<ConnectionId, Vec3>,
+    /// The gravity a player was given, for when no room replaces it.
+    own_gravities: HashMap<ConnectionId, Vec3>,
+    /// Rooms whose gravity a plugin changed.
+    room_gravities: HashMap<usize, Vec3>,
     /// `FpcServerPositionDistributor.PreviouslySent`: (receiver, target) → what it last got.
     sent: PositionHistory,
     /// Per-tick buffers and network cadence, owned by the runtime.
@@ -1046,6 +1050,8 @@ impl Session {
             motors: HashMap::new(),
             motor_trace_last: HashMap::new(),
             gravities: HashMap::new(),
+            own_gravities: HashMap::new(),
+            room_gravities: HashMap::new(),
             sent: HashMap::new(),
             last_update: None,
             simulation_now: 0.0,
@@ -6488,6 +6494,7 @@ impl Session {
         self.backtrack_tracers.remove(&conn);
         self.antiwallclip_offsets.remove(&conn);
         self.gravities.remove(&conn);
+        self.own_gravities.remove(&conn);
         self.sent.remove(&conn);
         self.clear_sent_position(conn);
         self.roles.remove(&conn);
@@ -7885,6 +7892,7 @@ impl Session {
         let motor_dt = simulation_dt.max(0.0) as f32;
         // `PlayerFollower.Update` uses the same scaled `Time.deltaTime` as the motor.
         self.update_dummy_followers(server, motor_dt, now);
+        self.update_room_gravities(players, server, now);
         self.update_movement_with_preparation(
             players,
             world,

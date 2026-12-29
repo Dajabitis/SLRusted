@@ -290,8 +290,8 @@ impl Motor {
         self.received = Some(position);
     }
 
-    /// `FpcJumpController.ForceJump` for a server-controlled dummy.
-    pub(super) fn force_dummy_jump(&mut self, speed: f32) {
+    /// `FpcJumpController.ForceJump`.
+    pub(super) fn force_jump(&mut self, speed: f32) {
         self.vertical.grounded = false;
         self.vertical.velocity = speed;
         self.vertical.wants_jump = false;
@@ -794,10 +794,116 @@ impl Session {
             .unwrap_or(DEFAULT_GRAVITY)
     }
 
+    /// Gives a player a gravity of their own. A room that has one comes first while they are in it.
+    pub fn set_gravity(
+        &mut self,
+        conn: ConnectionId,
+        gravity: Vec3,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.own_gravities.insert(conn, gravity);
+        let gravity = self.wanted_gravity(conn);
+        self.sync_gravity(conn, gravity, players, server, now);
+    }
+
+    /// The gravity of a room, `DefaultGravity` unless changed.
+    pub fn room_gravity(&self, room: usize) -> Vec3 {
+        self.room_gravities
+            .get(&room)
+            .copied()
+            .unwrap_or(DEFAULT_GRAVITY)
+    }
+
+    /// Changes the gravity for everyone who is in a room, or with `None` gives it back.
+    pub fn set_room_gravity(
+        &mut self,
+        room: usize,
+        gravity: Option<Vec3>,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        match gravity {
+            Some(gravity) => self.room_gravities.insert(room, gravity),
+            None => self.room_gravities.remove(&room),
+        };
+        self.sync_gravities(players, server, now);
+    }
+
+    /// Follows players into and out of the rooms with a gravity of their own.
+    pub(super) fn update_room_gravities(
+        &mut self,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if !self.room_gravities.is_empty() {
+            self.sync_gravities(players, server, now);
+        }
+    }
+
+    fn sync_gravities(&mut self, players: &Players, server: &mut MirrorServer, now: f64) {
+        for conn in players.connections() {
+            let gravity = self.wanted_gravity(conn);
+            self.sync_gravity(conn, gravity, players, server, now);
+        }
+    }
+
+    fn wanted_gravity(&self, conn: ConnectionId) -> Vec3 {
+        let of_room = (!self.room_gravities.is_empty() && self.fpc.contains_key(&conn))
+            .then(|| self.current_room(conn))
+            .flatten()
+            .and_then(|room| self.room_gravities.get(&room));
+        of_room
+            .or_else(|| self.own_gravities.get(&conn))
+            .copied()
+            .unwrap_or(DEFAULT_GRAVITY)
+    }
+
+    /// `FpcJumpController.ForceJump`: throws a player up at `speed` m/s, times the effects that
+    /// change jumps. The client gets `FpcForceJumpMessage` and does the same on its own. False
+    /// for a role that does not walk, or an effect that forbids jumping.
+    pub fn launch(
+        &mut self,
+        conn: ConnectionId,
+        speed: f32,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let multiplier = self.effects.jump_multiplier(conn, self.simulation_now);
+        if multiplier <= 0.0 {
+            return false;
+        }
+        let (Some(handle), Some(motor), Some(state)) = (
+            players.get(conn),
+            self.motors.get_mut(&conn),
+            self.fpc.get_mut(&conn),
+        ) else {
+            return false;
+        };
+        motor.force_jump(speed * multiplier);
+        state.grounded = false;
+        if server.is_ready(conn) {
+            let mut w = NetworkWriter::new();
+            crate::fpc::write_player_id(&mut w, handle.player_id);
+            w.write_f32(speed);
+            server.send_packed(
+                conn,
+                &pack(self.network.force_jump_id, w.as_bytes()),
+                RELIABLE,
+                now,
+            );
+        }
+        true
+    }
+
     /// `FpcGravityController.ServerSetGravity`: remember the value and send
     /// `SyncedGravityMessages.GravityMessage` to every ready client (the client needs the
     /// gravity of every player to predict them).
-    pub fn set_gravity(
+    fn sync_gravity(
         &mut self,
         conn: ConnectionId,
         gravity: Vec3,

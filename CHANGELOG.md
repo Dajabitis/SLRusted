@@ -1,5 +1,11 @@
 # Changelog
 
+## Launching players and gravity of rooms for plugins · unpublished, 2026-12-29
+
+- SLForge: `player.Movement.TryLaunch(speed)` throws a player up smoothly, like a jump of any strength.
+- SLForge: `room.TrySetGravity(...)` changes the gravity for everyone in a room, and `room.TryResetGravity()` gives it back. Players get their own back when they leave.
+- SLForge: `Pickups.Push(center, radius, speed)` pushes items away from a point, like an explosion without damage.
+
 ## Hits and flight of SCP-018 · unpublished, 2026-12-28
 
 - SCP-018 hurts only players whose body it touches, as in the game. It used to hit the whole movement capsule, also the empty space beside the head.

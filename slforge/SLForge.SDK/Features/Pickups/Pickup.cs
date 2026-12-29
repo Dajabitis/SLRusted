@@ -106,6 +106,27 @@ public readonly struct Pickup : IEquatable<Pickup>
 
 public static class Pickups
 {
+    /// <summary>
+    /// Pushes items away from a point, like an explosion without damage. The speed in m/s is for
+    /// an item at the center and falls to nothing at the radius. Returns how many it pushed.
+    /// </summary>
+    public static int Push(Vector3 center, float radius, float speed)
+    {
+        if (!(radius > 0 && float.IsFinite(radius))) throw new ArgumentOutOfRangeException(nameof(radius));
+        if (!float.IsFinite(speed)) throw new ArgumentOutOfRangeException(nameof(speed));
+        int pushed = 0;
+        foreach (var pickup in List)
+        {
+            var away = pickup.Position - center;
+            float distance = away.Length();
+            if (!(distance < radius) || pickup.IsLocked || !pickup.TryReadDetails(out var details)) continue;
+            // One right at the center has no direction of its own.
+            var direction = distance > 0.001f ? away / distance : Vector3.UnitY;
+            if (pickup.TrySetVelocity(details.Velocity + direction * speed * (1 - distance / radius))) pushed++;
+        }
+        return pushed;
+    }
+
     /// <summary>All pickups reported by the host at call time.</summary>
     public static IReadOnlyList<Pickup> List => SlForgeGame.ReadPickups();
 

@@ -90,12 +90,29 @@ public readonly struct Movement : IEquatable<Movement>
         if (!TrySetScale(scale))
             throw new GameEntityUnavailableException("Player is unavailable or scale was rejected");
     }
-    /// <summary>Every component must be finite with |value| &lt;= 100000.</summary>
+    /// <summary>Every component must be finite with |value| &lt;= 100000. A room with a gravity of its
+    /// own comes first while the player is in it.</summary>
     public bool TrySetGravity(Vector3 gravity) => SlForgeGame.PlayerSetGravity(Handle, gravity);
     public void SetGravity(Vector3 gravity)
     {
         if (!TrySetGravity(gravity))
             throw new GameEntityUnavailableException("Player is unavailable or gravity was rejected");
+    }
+
+    /// <summary>Gravity of the game. Only the vertical part moves players.</summary>
+    public static readonly Vector3 DefaultGravity = new(0, -19.6f, 0);
+    public const float MaxLaunchSpeed = 100;
+
+    /// <summary>
+    /// Throws the player up at this speed in m/s, smoothly, like a jump: a human jumps at 4.9.
+    /// With the usual gravity they rise speed² / 39.2 metres, and landing faster than 14.5 m/s hurts.
+    /// False for a stale handle, a role that does not walk, or an effect that forbids jumping.
+    /// </summary>
+    public bool TryLaunch(float speed) => SlForgeGame.LaunchPlayer(Handle, speed);
+    public void Launch(float speed)
+    {
+        if (!TryLaunch(speed))
+            throw new GameEntityUnavailableException("Player is unavailable or cannot jump");
     }
 
     /// <summary>Uses the authoritative Session teleport path. False for stale or unsupported role.</summary>

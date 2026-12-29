@@ -2285,3 +2285,144 @@ fn a_map_generator_is_operated_moved_and_counted() {
     assert!(!f.session.generator_handles(net_id));
     assert!(f.world.get(net_id).is_none());
 }
+
+/// The messages with this name that each player got, without their id.
+fn named_messages(f: &mut Fixture, name: &str, now: f64) -> Vec<(ConnectionId, Vec<u8>)> {
+    let id = mirror_proto::message_id(name);
+    f.server.broadcast(now, |_| vec![]);
+    let mut out = Vec::new();
+    while let Some(sent) = f.server.poll_transmit() {
+        for message in mirror_proto::unbatch(&sent.data).unwrap().1 {
+            if let Ok((found, payload)) = mirror_proto::unpack(message)
+                && found == id
+            {
+                out.push((sent.conn, payload.to_vec()));
+            }
+        }
+    }
+    out
+}
+
+/// A plugin changes the gravity of a room: everyone gets it on entering, and their own back on
+/// leaving or when the room gives it up.
+#[test]
+fn the_gravity_of_a_room_follows_the_players_in_it() {
+    const MESSAGE: &str = "PlayerRoles.FirstPersonControl.SyncedGravityMessages+GravityMessage";
+    const USUAL: [f32; 3] = [0.0, -19.6, 0.0];
+    const OWN: [f32; 3] = [0.0, -9.8, 0.0];
+    const WEAK: [f32; 3] = [0.0, -4.9, 0.0];
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
+    for conn in [1, 2] {
+        f.set_role(conn, role::SCIENTIST, 1.0);
+    }
+    let rooms = f.session.rooms_ref();
+    let centers: Vec<_> = (0..f.session.room_count())
+        .filter_map(|room| Some((room, rooms.room_position(room)?)))
+        .filter(|&(room, at)| rooms.room_at(at, f.session.physics()) == Some(room))
+        .take(2)
+        .collect();
+    let [(room, inside), (_, outside)] = centers[..] else {
+        panic!("two rooms");
+    };
+    assert!(f.session.teleport(1, inside, &mut f.server, 1.1));
+    assert!(f.session.teleport(2, outside, &mut f.server, 1.1));
+    f.session
+        .set_gravity(2, OWN, &f.players, &mut f.server, 1.1);
+    named_messages(&mut f, MESSAGE, 1.1);
+
+    f.session
+        .set_room_gravity(room, Some(WEAK), &f.players, &mut f.server, 1.2);
+    assert_eq!((f.session.gravity(1), f.session.gravity(2)), (WEAK, OWN));
+    let ready = f.ready.len();
+    assert_eq!(named_messages(&mut f, MESSAGE, 1.2).len(), ready);
+
+    assert!(f.session.teleport(1, outside, &mut f.server, 1.3));
+    assert!(f.session.teleport(2, inside, &mut f.server, 1.3));
+    f.step(1.4);
+    assert_eq!((f.session.gravity(1), f.session.gravity(2)), (USUAL, WEAK));
+    assert_eq!(named_messages(&mut f, MESSAGE, 1.4).len(), 2 * ready);
+
+    f.step(1.5);
+    assert!(
+        named_messages(&mut f, MESSAGE, 1.5).is_empty(),
+        "only changes"
+    );
+    f.session
+        .set_room_gravity(room, None, &f.players, &mut f.server, 1.6);
+    assert_eq!((f.session.gravity(1), f.session.gravity(2)), (USUAL, OWN));
+}
+
+/// `FpcJumpController.ForceJump`: the client of the player is told the speed, and the server's
+/// own copy rises as high as that speed takes it, `v^2 / 2g`.
+#[test]
+fn a_launched_player_rises_on_the_server_and_on_the_client() {
+    const MESSAGE: &str =
+        "PlayerRoles.FirstPersonControl.NetworkMessages.FpcJumpMessages+FpcForceJumpMessage";
+    const SPEED: f32 = 6.0;
+    let Some(mut f) = fixture(12345) else {
+        strict_fixture_missing!();
+        return;
+    };
+    let colliders = scp_fixtures::root().join("world/colliders.json");
+    if !colliders.exists() {
+        scp_fixtures::missing("a colliders.json is required");
+        return;
+    }
+    let mut colliders = sl_physics::data::ColliderFile::load(&colliders).unwrap();
+    let floor: sl_physics::data::ColliderFile = serde_json::from_value(serde_json::json!({
+        "layers": [], "collision_matrix": [], "meshes": [], "terrains": [],
+        "prefabs": {"room:floor": [{
+            "layer": 0, "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0], "identity": null,
+            "path": "floor", "shape": "box", "center": [0.0, -0.5, 0.0], "size": [60.0, 1.0, 60.0]
+        }]}
+    }))
+    .unwrap();
+    colliders.prefabs.extend(floor.prefabs);
+    let mut builder = sl_physics::data::WorldBuilder::new(&colliders);
+    assert!(
+        builder
+            .add_prefab("room:floor", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 1, |_| 0)
+            .unwrap()
+    );
+    f.session.set_physics(builder.build(), &f.world);
+    f.set_role(1, role::SCP_079, 1.0);
+    f.set_role(2, role::SCIENTIST, 1.0);
+    assert!(f.session.teleport(2, [0.0, 1.5, 0.0], &mut f.server, 1.0));
+    let mut now = 1.0;
+    for _ in 0..60 {
+        now += 1.0 / 60.0;
+        f.step(now);
+    }
+    named_messages(&mut f, MESSAGE, now);
+    let height = |f: &Fixture| f.session.role(2).unwrap().position[1];
+    let ground = height(&f);
+    assert!(
+        !f.session.launch(1, SPEED, &f.players, &mut f.server, now),
+        "a computer does not jump"
+    );
+    assert!(f.session.launch(2, SPEED, &f.players, &mut f.server, now));
+
+    // The next batch.
+    now += 0.1;
+    let player_id = f.players.get(2).unwrap().player_id;
+    let mut expected = NetworkWriter::new();
+    expected.write_u8(player_id as u8).write_f32(SPEED);
+    assert_eq!(
+        named_messages(&mut f, MESSAGE, now),
+        [(2, expected.into_bytes())]
+    );
+
+    let mut top = ground;
+    for _ in 0..60 {
+        now += 1.0 / 60.0;
+        f.step(now);
+        top = top.max(height(&f));
+    }
+    let rise = top - ground;
+    let ideal = SPEED * SPEED / (2.0 * 19.6);
+    assert!((rise - ideal).abs() < 0.05, "{rise} m instead of {ideal} m");
+    assert!((height(&f) - ground).abs() < 0.05, "it lands again");
+}

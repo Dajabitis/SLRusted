@@ -1081,7 +1081,7 @@ impl Session {
                     let multiplier = self.effects.jump_multiplier(dummy, self.simulation_now);
                     if multiplier > 0.0 {
                         if let Some(motor) = self.motors.get_mut(&dummy) {
-                            motor.force_dummy_jump(stats.speeds.jump * multiplier);
+                            motor.force_jump(stats.speeds.jump * multiplier);
                         }
                         if let Some(state) = self.fpc.get_mut(&dummy) {
                             state.grounded = false;

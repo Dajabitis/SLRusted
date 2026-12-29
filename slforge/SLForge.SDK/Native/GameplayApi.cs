@@ -911,6 +911,34 @@ public static unsafe partial class SlForgeGame
         return ok;
     }
 
+    internal static bool LaunchPlayer(EntityHandle h, float speed)
+    {
+        EnsureGameplayApi();
+        if (!(speed > 0 && speed <= Features.Players.Movement.MaxLaunchSpeed))
+            throw new ArgumentOutOfRangeException(nameof(speed));
+        return Accepted(gameplayApi.PlayerLaunch(Api.Ctx, h, speed));
+    }
+
+    internal static bool TryRoomGravity(ulong world, uint index, out Vector3 gravity)
+    {
+        EnsureGameplayApi();
+        float* v = stackalloc float[3];
+        bool ok = Accepted(gameplayApi.RoomGravity(Api.Ctx, world, index, v));
+        gravity = ok ? new Vector3(v[0], v[1], v[2]) : default;
+        return ok;
+    }
+
+    internal static bool SetRoomGravity(ulong world, uint index, Vector3? gravity)
+    {
+        EnsureGameplayApi();
+        if (gravity is not { } g) return Accepted(gameplayApi.RoomSetGravity(Api.Ctx, world, index, null));
+        if (!float.IsFinite(g.X) || !float.IsFinite(g.Y) || !float.IsFinite(g.Z)
+            || Math.Abs(g.X) > 100000 || Math.Abs(g.Y) > 100000 || Math.Abs(g.Z) > 100000)
+            throw new ArgumentOutOfRangeException(nameof(gravity));
+        float* v = stackalloc float[3] { g.X, g.Y, g.Z };
+        return Accepted(gameplayApi.RoomSetGravity(Api.Ctx, world, index, v));
+    }
+
     internal static bool TryDoorForward(uint netId, out Vector3 forward)
     {
         EnsureGameplayApi();

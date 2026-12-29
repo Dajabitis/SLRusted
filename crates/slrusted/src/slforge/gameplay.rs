@@ -14,6 +14,7 @@ mod decisions;
 mod facility;
 mod items;
 pub(super) mod map_reads;
+mod motion;
 mod newcomers;
 pub(crate) mod permissions;
 mod players;
@@ -33,6 +34,7 @@ use items::{
     pickup_details, tantrum_spawn, vase_spawn,
 };
 use map_reads::{doors, pickups, room_state, rooms};
+use motion::{player_launch, room_gravity, room_set_gravity};
 use newcomers::{
     connection_state, newcomer_answer, newcomer_next, newcomer_popup, newcomers_listen,
     server_players, server_slots,
@@ -1984,6 +1986,9 @@ pub(super) fn table() -> GameplayApiV1 {
         player_group,
         permission_check,
         permission_request,
+        player_launch,
+        room_gravity,
+        room_set_gravity,
     }
 }
 
@@ -1996,7 +2001,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            153 * std::mem::size_of::<usize>()
+            156 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);

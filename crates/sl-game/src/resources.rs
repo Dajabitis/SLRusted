@@ -468,6 +468,7 @@ pub struct NetworkIds {
     pub(crate) rotation_override_id: u16,
     pub(crate) spectatable_visibility_id: u16,
     pub(crate) gravity_id: u16,
+    pub(crate) force_jump_id: u16,
     pub(crate) scale_id: u16,
     pub(crate) canvas_constructed_id: u16,
     pub(crate) canvas_construct_id: u16,
@@ -488,6 +489,8 @@ const ROTATION_OVERRIDE: &str =
     "PlayerRoles.FirstPersonControl.NetworkMessages.FpcRotationOverrideMessage";
 /// `SyncedGravityMessages.GravityMessage`.
 const GRAVITY_MESSAGE: &str = "PlayerRoles.FirstPersonControl.SyncedGravityMessages+GravityMessage";
+const FORCE_JUMP_MESSAGE: &str =
+    "PlayerRoles.FirstPersonControl.NetworkMessages.FpcJumpMessages+FpcForceJumpMessage";
 const SCALE_MESSAGE: &str = "PlayerRoles.FirstPersonControl.SyncedScaleMessages+ScaleMessage";
 
 impl NetworkIds {
@@ -513,6 +516,7 @@ impl NetworkIds {
                 crate::session::spectating::SPECTATABLE_VISIBILITY_MESSAGE,
             ),
             gravity_id: message_id(GRAVITY_MESSAGE),
+            force_jump_id: message_id(FORCE_JUMP_MESSAGE),
             scale_id: message_id(SCALE_MESSAGE),
             canvas_constructed_id: message_id(crate::displaykit::CANVAS_CONSTRUCTED_MESSAGE),
             canvas_construct_id: message_id(crate::displaykit::CONSTRUCT_CANVAS_MESSAGE),

@@ -31,7 +31,7 @@ internal static unsafe partial class Program
         Check(!default(Item).Exists && !default(Item).IsCurrent && !default(Item).TryDrop(), "unassigned item needs no capability");
         Check(!default(Firearm).TryRead(out _) && !default(Firearm).TrySetAttachments(1, out var absentCode)
             && absentCode == 0, "unassigned firearm needs no capability");
-        Check(sizeof(GameplayApiNative) == 153 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 156 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
@@ -111,6 +111,7 @@ internal static unsafe partial class Program
             PlayerGroup = &GPlayerGroup,
             PermissionCheck = &GPermissionCheck,
             PermissionRequest = &GPermissionRequest,
+            PlayerLaunch = &GLaunch, RoomGravity = &GRoomGravity, RoomSetGravity = &GRoomGravitySet,
         };
 
     static void ServerSettingsTests()
@@ -134,6 +135,7 @@ internal static unsafe partial class Program
         NewcomerTests();
         CorpseTests();
         PermissionTests();
+        MotionTests();
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
         var p = Player.GetByConnectionId(ConnectionId);
         Check(p.TrySetRole(RoleTypeId.Scientist, RoleSpawnFlags.AssignInventory | RoleSpawnFlags.ShowIntroScreen)
@@ -418,9 +420,9 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GFirearmChange(IntPtr c, EntityHandle h, int serial, int what, int value) => 2;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GPickupDetails(IntPtr c, EntityHandle h, int* p, int n, int* count) => 2;
+    static int GPickupDetails(IntPtr c, EntityHandle h, int* p, int n, int* count) => ReadMovingPickup(p, n, count);
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GPickupChange(IntPtr c, EntityHandle h, int what, float* p, int n) => 2;
+    static int GPickupChange(IntPtr c, EntityHandle h, int what, float* p, int n) => MovePickup(what, p, n);
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GPickupAttachments(IntPtr c, EntityHandle h, uint code) => 2;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

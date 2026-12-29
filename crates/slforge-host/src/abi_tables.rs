@@ -166,6 +166,9 @@ game_tables! {
         pub player_group: unsafe extern "C" fn(*mut (), Handle, *mut u8, i32, *mut i32) -> i32,
         pub permission_check: unsafe extern "C" fn(*mut (), i32, Handle, *const u8, i32, *mut i32) -> i32,
         pub permission_request: unsafe extern "C" fn(*mut (), Handle, *const u8, i32, *mut u8, i32, *mut i32) -> i32,
+        pub player_launch: unsafe extern "C" fn(*mut (), Handle, f32) -> i32,
+        pub room_gravity: unsafe extern "C" fn(*mut (), u64, u32, *mut f32) -> i32,
+        pub room_set_gravity: unsafe extern "C" fn(*mut (), u64, u32, *const f32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,
