@@ -3161,7 +3161,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     game_version: central_listing::listing_version(schema.game_version.as_deref())
                         .to_owned(),
                     title: server_info.server_name.clone(),
-                    pastebin: config.central_server.pastebin.clone(),
+                    pastebin: game_settings.settings.listing_pastebin.clone(),
                     private_beta: false,
                     staff_ra: admin_data.permissions.staff_access(),
                     friendly_fire: config.gameplay.friendly_fire,
@@ -3171,9 +3171,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                         Geoblocking::Blacklist(_) => GEO_BLACKLIST,
                     },
                     modded: true,
-                    transparently_modded: false,
+                    transparently_modded: game_settings.settings.listing_transparently_modded,
                     whitelist: admin_data.whitelist.enabled,
-                    access_restriction: false,
+                    access_restriction: game_settings.settings.listing_access_restriction,
                     contact_address: central_listing::contact_address(&config).to_owned(),
                     enforce_same_ip: config.authentication.enforce_same_ip,
                 };

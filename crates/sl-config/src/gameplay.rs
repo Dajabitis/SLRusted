@@ -83,6 +83,10 @@ pub struct GameplaySettings {
     pub config: Config,
     /// `server_name` (the plain name; `player_list_title` defaults to it).
     pub server_name: String,
+    /// Full heartbeat metadata. The title and metadata can update during server config reload.
+    pub listing_pastebin: String,
+    pub listing_transparently_modded: bool,
+    pub listing_access_restriction: bool,
     /// `query_*`: everything `QueryServer` reads, in its own settings struct.
     pub query: sl_console::QuerySettings,
     /// The preauthentication keys (`preauth_challenge_*`, rate limits, proxies).
@@ -379,6 +383,10 @@ fn supported(key: &str) -> bool {
             | "server_tickrate"
             | "ipv4_bind_ip"
             | "contact_email"
+            | "serverinfo_pastebin_id"
+            | "server_list_port_override"
+            | "server_access_restriction"
+            | "transparently_modded_server"
             | "team_respawn_queue"
             | "late_join_time"
             | "allow_scp_overflow"
@@ -702,6 +710,20 @@ pub fn overlay(base: &Config, yaml: &YamlConfig, toml_keys: &HashSet<String>) ->
 
     // ServerConsole.ReloadServerName; PlayerList.Title defaults to it.
     let server_name = yaml.get_string("server_name", "My Server Name");
+    // ServerConsole.PortToReport uses the bound port when the override is zero.
+    if present("server_list_port_override") {
+        let port = yaml.get_ushort("server_list_port_override", 0);
+        set!(central_server.port, (port != 0).then_some(port));
+    }
+    let pastebin = &base.central_server.pastebin;
+    let listing_pastebin =
+        if toml_keys.contains("central_server") || toml_keys.contains("central_server.pastebin") {
+            pastebin.clone()
+        } else {
+            yaml.get_string("serverinfo_pastebin_id", pastebin)
+        };
+    let listing_transparently_modded = yaml.get_bool("transparently_modded_server", false);
+    let listing_access_restriction = yaml.get_bool("server_access_restriction", false);
     let title = yaml.get_string("player_list_title", &server_name);
     if title != "default" {
         set!(lobby.player_list_title, title);
@@ -1156,6 +1178,9 @@ pub fn overlay(base: &Config, yaml: &YamlConfig, toml_keys: &HashSet<String>) ->
     GameplaySettings {
         config: c,
         server_name,
+        listing_pastebin,
+        listing_transparently_modded,
+        listing_access_restriction,
         query,
         preauth,
         unsupported_used,
@@ -1264,6 +1289,33 @@ mod tests {
         assert_eq!(s.config.world.data, Path::new("private-data"));
         assert!(s.config.admin.enable_whitelist);
         assert_eq!(s.config.admin.app_folder, Path::new("portable"));
+    }
+
+    #[test]
+    fn pb2_listing_uses_gameplay_metadata_and_explicit_toml_overrides() {
+        let yaml = YamlConfig::from_text(
+            "serverinfo_pastebin_id: configured-server-info\nserver_list_port_override: 7781\n\
+             transparently_modded_server: true\nserver_access_restriction: true\n",
+        );
+        let from_game = overlay(&Config::default(), &yaml, &HashSet::new());
+        assert_eq!(from_game.listing_pastebin, "configured-server-info");
+        assert_eq!(from_game.config.central_server.port, Some(7781));
+        assert!(from_game.listing_transparently_modded && from_game.listing_access_restriction);
+        assert!(from_game.unsupported_used.is_empty());
+
+        let toml = "[central_server]\npastebin = 'explicit-server-info'\nport = 7779\n";
+        let base = Config::parse(toml, "test").unwrap();
+        let explicit = overlay(&base, &yaml, &Config::keys(toml));
+        assert_eq!(explicit.listing_pastebin, "explicit-server-info");
+        assert_eq!(explicit.config.central_server.port, Some(7779));
+        assert!(explicit.listing_transparently_modded && explicit.listing_access_restriction);
+
+        let vanilla_defaults = YamlConfig::from_text(
+            "server_list_port_override: 0\ntransparently_modded_server: default\nserver_access_restriction: false\n",
+        );
+        let defaults = overlay(&Config::default(), &vanilla_defaults, &HashSet::new());
+        assert_eq!(defaults.config.central_server.port, None);
+        assert!(!defaults.listing_transparently_modded && !defaults.listing_access_restriction);
     }
 
     #[test]
