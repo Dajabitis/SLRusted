@@ -3097,6 +3097,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                     preauth.verification = Some(challenge);
                 }
                 if auth.settings.verified != effects.verified {
+                    if effects.verified {
+                        log("Central Server reports this server as verified");
+                    } else {
+                        log("Central Server verification status is no longer active");
+                    }
                     auth.settings.verified = effects.verified;
                     preauth.config.verified = effects.verified;
                     admin_data.permissions.set_verified(effects.verified);

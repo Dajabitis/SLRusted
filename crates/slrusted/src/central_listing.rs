@@ -50,6 +50,7 @@ pub struct Registration {
     disk_passcode: Option<String>,
     pending: Vec<PlayerObject>,
     last_full: Option<ListingInfo>,
+    sent_initial_report: bool,
     inflight: bool,
     contact_configured: bool,
 }
@@ -95,8 +96,9 @@ impl Registration {
                         Work::Report(request) => request,
                         Work::Verify { mode, passcode } => {
                             match client.request_verification(address, port, mode, &passcode) {
-                                Ok(()) => {
-                                    super::log("Central Server received the verification request")
+                                Ok(reply) => {
+                                    let reply = verification_message(&reply, &passcode, &contact);
+                                    super::log(format!("[verify] {reply}"));
                                 }
                                 Err(error) => super::log(format!(
                                     "Central Server verification request failed: {error}"
@@ -154,6 +156,7 @@ impl Registration {
             disk_passcode,
             pending: Vec::new(),
             last_full: None,
+            sent_initial_report: false,
             inflight: false,
             contact_configured,
         }))
@@ -236,7 +239,7 @@ impl Registration {
             }
         }
         self.iteration = self.iteration % 15 + 1;
-        if self.last_full.is_some() && self.passcode.is_empty() && self.iteration != 15 {
+        if self.sent_initial_report && self.passcode.is_empty() && self.iteration != 15 {
             return;
         }
         let (players_list, info) = snapshot();
@@ -255,6 +258,7 @@ impl Registration {
         };
         match self.request.try_send(Work::Report(request)) {
             Ok(()) => {
+                self.sent_initial_report = true;
                 if full {
                     self.last_full = Some(info);
                 }
@@ -265,6 +269,27 @@ impl Registration {
             }
             Err(_) => (),
         }
+    }
+}
+
+/// Display the actual `ServerConsole.RunCentralServerCommand` reply without
+/// emitting local credentials or allowing control characters into the console.
+fn verification_message(reply: &str, passcode: &str, contact: &str) -> String {
+    let mut reply = reply.to_owned();
+    for secret in [passcode, contact] {
+        if !secret.is_empty() {
+            reply = reply.replace(secret, "[redacted]");
+        }
+    }
+    let cleaned: String = reply
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .take(4096)
+        .collect();
+    if cleaned.trim().is_empty() {
+        "Central Server returned an empty reply".to_owned()
+    } else {
+        cleaned.trim().to_owned()
     }
 }
 
@@ -494,6 +519,63 @@ mod tests {
             "15.0.0-public-beta-2-78f82a89"
         );
         assert_eq!(listing_version(Some("15.0.0-other")), "15.0.0-other");
+    }
+
+    #[test]
+    fn verification_message_reports_the_service_reply_without_local_credentials() {
+        assert_eq!(
+            verification_message(
+                "Declined: tok-1\r\nops@example.invalid",
+                "tok-1",
+                "ops@example.invalid"
+            ),
+            "Declined: [redacted]  [redacted]",
+        );
+        assert_eq!(
+            verification_message("\n", "", ""),
+            "Central Server returned an empty reply"
+        );
+    }
+
+    #[test]
+    fn update_data_preserves_the_unregistered_heartbeat_cadence() {
+        let dir = passcode_fixture_dir();
+        let config = test_config(dir.clone(), true, true);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let (route, body) = read_http_request(&mut stream);
+                assert!(route.starts_with("POST /v5/authenticator.php "));
+                assert!(body.contains("update=1"));
+                assert!(!body.contains("passcode="));
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    r#"{"success":true,"verified":false,"actions":["UpdateData"]}"#,
+                );
+            }
+        });
+        let mut reg = Registration::start_with_client(&config, ListingClient::loopback(port))
+            .unwrap()
+            .unwrap();
+        reg.tick(reg.next, 20, listing_info);
+        assert!(!poll_reply(&mut reg).unwrap().effects.verified);
+        assert!(reg.last_full.is_none());
+        for _ in 2..15 {
+            reg.tick(reg.next, 20, || {
+                panic!("sent unrelated update before iteration 15")
+            });
+        }
+        reg.tick(reg.next, 20, listing_info);
+        assert!(!poll_reply(&mut reg).unwrap().effects.verified);
+        drop(reg);
+        mock.join().unwrap();
+        fs::remove_dir(&dir).unwrap();
     }
 
     #[test]
