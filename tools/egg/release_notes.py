@@ -19,6 +19,8 @@ INSTALL = """## Install
 Import `egg-slrusted.json` in your game panel, or put `slrusted.zip` on your server and press Reinstall.
 See [the guide](https://github.com/Dajabitis/SLRusted/blob/dev/docs/EGG.md).
 
+`slrusted-windows.zip` is only the server program for Windows, without plugins; its README says what it needs.
+
 No files of the game are included."""
 
 

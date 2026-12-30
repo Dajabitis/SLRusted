@@ -66,9 +66,19 @@ def crate_texts(crate: dict) -> list[str]:
     raise SystemExit(f"{crate['name']} {crate['version']} has no license text; add it to tools/egg/licenses")
 
 
+def zig_lib() -> Path:
+    found = re.search(r'"?lib_dir"?\s*[:=]\s*"([^"]+)"', subprocess.check_output(["zig", "env"], text=True))
+    if not found:
+        raise SystemExit("zig env names no lib_dir")
+    return Path(found[1])
+
+
 def main() -> None:
     target, output = sys.argv[1], Path(sys.argv[2])
-    entries = [(name, license, [read(path)]) for name, license, path in DOTNET]
+    windows = "windows" in target
+    # The Windows package has nothing of .NET, but the C library that zig links into the program.
+    others = [("MinGW-w64 runtime", "see below", zig_lib() / "libc/mingw/COPYING")] if windows else DOTNET
+    entries = [(name, license, [read(path)]) for name, license, path in others]
     for crate in linked_crates(target):
         authors = f", by {', '.join(crate['authors'])}" if crate["authors"] else ""
         authors = re.sub(r"\s*<[^>]*>", "", authors)
@@ -82,7 +92,8 @@ def main() -> None:
         for text in texts:
             users.setdefault(apache if text == APACHE else text, []).append(name)
     line = "=" * 80
-    parts = ["Libraries in this package and their licenses. Those of .NET are in package/dotnet.\n"
+    dotnet = "" if windows else " Those of .NET are in package/dotnet."
+    parts = [f"Libraries in this package and their licenses.{dotnet}\n"
              "The server also holds the Rust standard library (MIT OR Apache-2.0) and SQLite (public domain).\n",
              "\n".join(f"{name}: {license}" for name, license, _ in entries) + "\n"]
     parts += [f"{line}\n" + "\n".join(names) + f"\n{line}\n\n{text}\n" for text, names in users.items()]

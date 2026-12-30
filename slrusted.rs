@@ -146,7 +146,13 @@ fn run() -> Result<()> {
         }
         "package" => {
             println!("{}", "SLRusted package".bold().cyan());
-            package(&root, args.jobs)
+            if args.systems.is_empty() || args.systems.contains(&System::Linux) {
+                package(&root, args.jobs)?;
+            }
+            if args.systems.contains(&System::Windows) {
+                package_windows(&root, args.jobs)?;
+            }
+            Ok(())
         }
         "clean" => {
             println!("{}", "SLRusted clean".bold().cyan());
@@ -188,8 +194,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args> {
             _ => bail!("Unknown argument {arg:?}, see {SCRIPT} help"),
         }
     }
-    if !parsed.systems.is_empty() && parsed.command != "build" {
-        bail!("Only {SCRIPT} build takes --linux and --windows");
+    if !parsed.systems.is_empty() && !matches!(parsed.command.as_str(), "build" | "package") {
+        bail!("Only build and package take --linux and --windows");
     }
     Ok(parsed)
 }
@@ -202,7 +208,7 @@ fn help() {
         ("run", "start the server that was built last time"),
         (
             "package",
-            "make slrusted.zip for a game panel, see docs/EGG.md",
+            "make slrusted.zip for a game panel, or --windows",
         ),
         ("clean", "delete the files of tests and debug builds"),
     ] {
@@ -260,30 +266,38 @@ fn build(root: &Path, profile: Profile, jobs: usize) -> Result<()> {
     Ok(())
 }
 
-/// The server for the chosen systems. Rust's library for each is downloaded once.
+/// Downloads Rust's library for a system when it is missing.
+fn add_target(root: &Path, system: System) -> Result<()> {
+    let rustup = |args: &[&str]| {
+        let mut rustup = Command::new("rustup");
+        rustup.current_dir(root).args(args);
+        rustup
+    };
+    let output = rustup(&["target", "list", "--installed"])
+        .output()
+        .context("Failed to run rustup")?;
+    let installed = String::from_utf8_lossy(&output.stdout);
+    if installed.lines().any(|line| line.trim() == system.target()) {
+        return Ok(());
+    }
+    let status = rustup(&["target", "add", system.target()])
+        .status()
+        .context("Failed to run rustup")?;
+    if !status.success() {
+        bail!("rustup could not add {}", system.target());
+    }
+    Ok(())
+}
+
+/// The server for the chosen systems.
 fn build_for(root: &Path, systems: &[System], profile: Profile, jobs: usize) -> Result<()> {
     let started = Instant::now();
     println!("{} {}", "Configuration".dimmed(), profile.name().bold());
-    let output = Command::new("rustup")
-        .current_dir(root)
-        .args(["target", "list", "--installed"])
-        .output()
-        .context("Failed to run rustup")?;
-    let installed = String::from_utf8_lossy(&output.stdout).into_owned();
     let mut built = Vec::new();
     for &system in systems {
         println!();
         step(&format!("Build for {}", system.name()));
-        if !installed.lines().any(|line| line.trim() == system.target()) {
-            let status = Command::new("rustup")
-                .current_dir(root)
-                .args(["target", "add", system.target()])
-                .status()
-                .context("Failed to run rustup")?;
-            if !status.success() {
-                bail!("rustup could not add {}", system.target());
-            }
-        }
+        add_target(root, system)?;
         let mut cargo = system.cargo();
         if profile == Profile::Release {
             cargo.arg("--release");
@@ -350,7 +364,7 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
         name.ends_with(".sh") && name != "egg-install.sh"
     })?;
     copy_files(&egg, &stage, |name| name == "LICENSE-NOTICE.txt")?;
-    write_notices(root, &stage.join("THIRD-PARTY-NOTICES.txt"))?;
+    write_notices(root, System::Linux, &stage.join("THIRD-PARTY-NOTICES.txt"))?;
     let parts = stage.join("package");
     copy_files(&egg, &parts, |name| name.ends_with(".toml"))?;
     let output = "bin/Release/net10.0";
@@ -366,18 +380,7 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
         name.ends_with(".dll") || name == "plugin.json"
     })?;
 
-    let archive = dist.join("slrusted.zip");
-    let status = Command::new("zip")
-        .current_dir(&stage)
-        // What has not changed is taken over from the last package.
-        .args(["-qr6", "-FS", "../slrusted.zip", "."])
-        .status()
-        .context("Failed to run zip")?;
-    // 12: nothing has changed at all.
-    if !status.success() && status.code() != Some(12) {
-        bail!("zip failed");
-    }
-    fs::remove_dir_all(&stage)?;
+    let archive = zip(&stage, &dist.join("slrusted.zip"))?;
     copy_files(&egg, &dist, |name| name == "egg-slrusted.json")?;
     println!(
         "\n{} Done in {:.1}s  {}",
@@ -390,6 +393,60 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
         .dimmed()
     );
     Ok(())
+}
+
+/// Only the server program: the .NET part for plugins has not been tried on Windows.
+fn package_windows(root: &Path, jobs: usize) -> Result<()> {
+    let started = Instant::now();
+    let system = System::Windows;
+    let dist = root.join("dist");
+    let stage = dist.join("windows.tmp");
+    if stage.exists() {
+        fs::remove_dir_all(&stage)?;
+    }
+
+    step("Build for windows");
+    add_target(root, system)?;
+    let mut cargo = system.cargo();
+    cargo.arg("--release");
+    compile_with(root, cargo, jobs).context("This needs zig and cargo-zigbuild")?;
+
+    step("Package");
+    copy_files(&root.join("tools/egg/windows"), &stage, |_| true)?;
+    copy_file(
+        &system.binary(root, Profile::Release),
+        &stage.join("slrusted.exe"),
+    )?;
+    write_notices(root, system, &stage.join("THIRD-PARTY-NOTICES.txt"))?;
+    let archive = zip(&stage, &dist.join("slrusted-windows.zip"))?;
+    println!(
+        "\n{} Done in {:.1}s  {}",
+        "✔".green().bold(),
+        started.elapsed().as_secs_f32(),
+        format!(
+            "dist/slrusted-windows.zip ({})",
+            human(fs::metadata(&archive)?.len())
+        )
+        .dimmed()
+    );
+    Ok(())
+}
+
+/// Packs a folder and deletes it.
+fn zip(stage: &Path, archive: &Path) -> Result<PathBuf> {
+    let status = Command::new("zip")
+        .current_dir(stage)
+        // What has not changed is taken over from the last package.
+        .args(["-qr6", "-FS"])
+        .args([archive, Path::new(".")])
+        .status()
+        .context("Failed to run zip")?;
+    // 12: nothing has changed at all.
+    if !status.success() && status.code() != Some(12) {
+        bail!("zip failed");
+    }
+    fs::remove_dir_all(stage)?;
+    Ok(archive.to_owned())
 }
 
 /// The C# projects, and the schema extractor as one program that needs no .NET.
@@ -460,10 +517,10 @@ fn copy_files(from: &Path, to: &Path, wanted: impl Fn(&str) -> bool) -> Result<(
 }
 
 /// The licenses of the libraries in the package.
-fn write_notices(root: &Path, to: &Path) -> Result<()> {
+fn write_notices(root: &Path, system: System, to: &Path) -> Result<()> {
     let output = Command::new("python3")
         .current_dir(root)
-        .args(["-I", "tools/egg/notices.py", PACKAGE_TARGET])
+        .args(["-I", "tools/egg/notices.py", system.target()])
         .arg(to)
         .output()
         .context("Failed to run python3")?;

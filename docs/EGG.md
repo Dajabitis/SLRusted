@@ -40,6 +40,10 @@ and says so; it needs a package made for that build. `VERSION` and `BUILD` in
 
 ## Releases on GitHub
 
+A release has `slrusted.zip` for game panels, `egg-slrusted.json`, and `slrusted-windows.zip` with only the server
+program for Windows: no `data` and nothing for plugins. `./slrusted.sh package --windows` makes that one. The egg
+reads `slrusted.zip.sha256` to see whether there is a newer version and whether the download is whole.
+
 - **Nightly:** after every commit on `dev` that has passed `Check`, `nightly.yml` replaces the files of the
   prerelease `nightly`. Commits that change only `.md` files make no new one.
 - **With a number:** Actions, **Release**, **Run workflow**, then a version such as `0.1.0`. It checks and packages

@@ -1,6 +1,6 @@
 name: Package
 
-# Makes slrusted.zip for game panels. Nightly and Release use it; a pull request that changes how the
+# Makes slrusted.zip for game panels and slrusted-windows.zip. Nightly and Release use it; a pull request that changes how the
 # package is made tries it without releasing anything.
 on:
   workflow_call:
@@ -25,7 +25,15 @@ env:
 
 jobs:
   package:
-    name: slrusted.zip
+    name: ${{ matrix.system }}
+    strategy:
+      matrix:
+        include:
+          - system: linux
+            files: slrusted.zip egg-slrusted.json
+          - system: windows
+            files: slrusted-windows.zip
+    # Zig links the program for Windows here too.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -34,6 +42,7 @@ jobs:
           ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
+        if: matrix.system == 'linux'
         with:
           dotnet-version: 10.0.x
       - name: Rust of rust-toolchain.toml
@@ -45,7 +54,7 @@ jobs:
             ~/.cargo/bin/rust-script
             ~/.cargo/registry
             target
-          key: package-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.github/workflows/package.yml') }}
+          key: package-${{ matrix.system }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.github/workflows/package.yml') }}
       - name: Build tools
         run: |
           command -v cargo-zigbuild || cargo install --locked cargo-zigbuild@0.24.1
@@ -54,17 +63,19 @@ jobs:
           "$RUNNER_TEMP/zig/bin/pip" install --quiet ziglang==0.17.1
           "$RUNNER_TEMP/zig/bin/python" -c 'import os, ziglang; print(os.path.dirname(ziglang.__file__))' >> "$GITHUB_PATH"
       - name: Package
+        env:
+          FILES: ${{ matrix.files }}
         run: |
-          ./slrusted.sh package --jobs "$(nproc)"
+          ./slrusted.sh package --${{ matrix.system }} --jobs "$(nproc)"
+          mkdir package
           cd dist
-          sha256sum slrusted.zip > slrusted.zip.sha256
+          mv $FILES ../package
+          cd ../package
+          for zip in *.zip; do sha256sum "$zip" > "$zip.sha256"; done
       - uses: actions/upload-artifact@v4
         with:
-          name: package
-          path: |
-            dist/slrusted.zip
-            dist/slrusted.zip.sha256
-            dist/egg-slrusted.json
+          name: package-${{ matrix.system }}
+          path: package
           # The ZIP is packed already.
           compression-level: 0
           retention-days: 1
