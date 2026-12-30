@@ -1,5 +1,11 @@
 # Changelog
 
+## Gameplay fixes · unpublished, 2026-12-30
+
+- The surface warhead panel's start button and card reader are where the game has them. The server measured the distance to a place 7 m away, because the panel moves at the start of the round and they do not.
+- Northwood staff and players with a reserved slot get into a full server, as in the game. They were let through the first check and then disconnected. `reserved_slots` in `config_gameplay.txt` works. Without it there are as many as there are players in `UserIDReservedSlots.txt`.
+- `hp` sets health past the maximum, as in the game. Healing still stops at the maximum.
+
 ## 15.0 PB2 Central Server trust · unpublished
 
 - Require an operator-provisioned master public key and a verified token key for Online Mode. Use the PB2 cache layout and refresh intervals, keep network refresh opt-in, and preserve global ban enforcement. See [Operations](docs/OPERATIONS.md#pb2-online-mode).
