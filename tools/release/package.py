@@ -211,28 +211,39 @@ def write_archive(stage: Path, archive: Path, epoch: int) -> None:
         raise SystemExit(f"refusing to overwrite existing archive: {archive}")
     runtime_modes = private_runtime.archive_file_modes(stage)
     entries = [p for p in sorted(stage.rglob("*")) if p.is_file()]
-    with archive.open("xb") as output:
-        if archive.name.endswith(".tar.gz"):
-            with gzip.GzipFile(fileobj=output, filename="", mode="wb", mtime=epoch) as gz:
-                with tarfile.open(fileobj=gz, mode="w") as tar:
+    # Write on the same filesystem under a private staging name. A completed archive
+    # becomes visible at the final name in one no-overwrite operation. A failed write
+    # leaves the final name untouched, and a competing writer cannot be overwritten.
+    with tempfile.TemporaryDirectory(prefix=".release-", dir=archive.parent) as temp:
+        staged_archive = Path(temp) / archive.name
+        with staged_archive.open("xb") as output:
+            if archive.name.endswith(".tar.gz"):
+                with gzip.GzipFile(fileobj=output, filename="", mode="wb", mtime=epoch) as gz:
+                    with tarfile.open(fileobj=gz, mode="w") as tar:
+                        for p in entries:
+                            info = tarfile.TarInfo(p.relative_to(stage.parent).as_posix())
+                            info.mtime = epoch
+                            info.mode = runtime_modes.get(p.relative_to(stage).as_posix(),
+                                                          0o755 if p.name in EXECUTABLES else 0o644)
+                            info.size = p.stat().st_size
+                            with p.open("rb") as source:
+                                tar.addfile(info, source)
+            else:
+                timestamp = (date.year, date.month, date.day, date.hour, date.minute, date.second)
+                with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
                     for p in entries:
-                        info = tarfile.TarInfo(p.relative_to(stage.parent).as_posix())
-                        info.mtime = epoch
-                        info.mode = runtime_modes.get(p.relative_to(stage).as_posix(),
-                                                      0o755 if p.name in EXECUTABLES else 0o644)
-                        info.size = p.stat().st_size
-                        with p.open("rb") as source:
-                            tar.addfile(info, source)
-            return
-        timestamp = (date.year, date.month, date.day, date.hour, date.minute, date.second)
-        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-            for p in entries:
-                info = zipfile.ZipInfo(p.relative_to(stage.parent).as_posix(), timestamp)
-                info.create_system = 3
-                mode = runtime_modes.get(p.relative_to(stage).as_posix(),
-                                         0o755 if p.name in EXECUTABLES else 0o644)
-                info.external_attr = (0o100000 | mode) << 16
-                z.writestr(info, p.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+                        info = zipfile.ZipInfo(p.relative_to(stage.parent).as_posix(), timestamp)
+                        info.create_system = 3
+                        mode = runtime_modes.get(p.relative_to(stage).as_posix(),
+                                                 0o755 if p.name in EXECUTABLES else 0o644)
+                        info.external_attr = (0o100000 | mode) << 16
+                        z.writestr(info, p.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+        try:
+            os.link(staged_archive, archive)
+        except FileExistsError as exc:
+            raise SystemExit(f"refusing to overwrite existing archive: {archive}") from exc
+        except OSError as exc:
+            raise SystemExit(f"cannot atomically publish archive {archive}: {exc}") from exc
 
 
 def copy_file(source: Path, destination: Path) -> None:
