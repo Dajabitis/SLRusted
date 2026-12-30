@@ -266,22 +266,16 @@ impl History {
         self.profiler.clear();
     }
 
-    /// Keeps only rows present in the current snapshot; bounded by `MAX_PROFILER_HISTORY`.
+    /// Keeps history for the current displayed rows in snapshot order.
     pub fn sync_profiler_rows(&mut self, names: &[String], capacity: usize) {
         const MAX_PROFILER_HISTORY: usize = 32;
+        let displayed = &names[..names.len().min(MAX_PROFILER_HISTORY)];
         self.profiler
-            .retain(|name, _| names.iter().any(|current| current == name));
-        for name in names.iter().take(MAX_PROFILER_HISTORY) {
+            .retain(|name, _| displayed.iter().any(|current| current == name));
+        for name in displayed {
             self.profiler
                 .entry(name.clone())
                 .or_insert_with(|| Series::new(capacity));
-        }
-        if self.profiler.len() > MAX_PROFILER_HISTORY {
-            while self.profiler.len() > MAX_PROFILER_HISTORY {
-                if let Some(key) = self.profiler.keys().next().cloned() {
-                    self.profiler.remove(&key);
-                }
-            }
         }
     }
 }
@@ -649,6 +643,21 @@ mod tests {
         assert_eq!(series.maximum(), Some(4.0));
         series.push(None);
         assert_eq!(series.last(), None);
+    }
+
+    #[test]
+    fn profiler_history_follows_current_display_order_and_preserves_overlap() {
+        let mut history = History::new(4);
+        let mut rows: Vec<String> = (0..32).map(|i| format!("p{i:02}")).collect();
+        history.sync_profiler_rows(&rows, 4);
+        history.profiler.get_mut("p01").unwrap().push(Some(4.0));
+        rows.insert(0, "a-new".into());
+        history.sync_profiler_rows(&rows, 4);
+        assert_eq!(history.profiler.len(), 32);
+        assert!(rows[..32].iter().all(|n| history.profiler.contains_key(n)));
+        assert!(!history.profiler.contains_key(&rows[32]));
+        assert_eq!(history.profiler["p01"].last(), Some(4.0));
+        assert_eq!(history.profiler["a-new"].last(), None);
     }
 
     #[test]
