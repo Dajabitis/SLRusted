@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and starts the server. `./slrusted help` lists what else it can do.
+# Builds and starts the server. `./slrusted.sh help` lists what else it can do.
 root=$(dirname "$(readlink -f "$0")")
 if ! command -v rust-script >/dev/null 2>&1; then
     echo "This needs Rust (https://rustup.rs) and rust-script: cargo install rust-script" >&2

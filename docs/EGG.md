@@ -5,7 +5,7 @@ The egg `tools/egg/egg-slrusted.json` is for Pterodactyl, Pelican and Calagopus 
 ## Make the package
 
 ```sh
-./slrusted package
+./slrusted.sh package
 ```
 
 writes `dist/slrusted.zip` and `dist/egg-slrusted.json`. It needs `zig`, `cargo-zigbuild`, the .NET 10
