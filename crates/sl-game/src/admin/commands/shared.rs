@@ -1973,7 +1973,11 @@ fn role_trace(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         }
         _ => {
             let lines = ctx.session.role_trace_lines(filter);
-            let text = crate::role_trace::report(&lines, 50);
+            let mut text = crate::role_trace::report(&lines, 50);
+            let discarded = ctx.session.role_trace_discarded();
+            if discarded != 0 {
+                text.push_str(&format!("role_trace: {discarded} older event(s) evicted\n"));
+            }
             (true, text)
         }
     }
