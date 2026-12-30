@@ -420,6 +420,8 @@ pub(crate) struct Grenades {
     pub(crate) scp018_flyby_scratch: Vec<ConnectionId>,
     /// Scratch reused by `Session::update_grenades_prepared` for `scp018_damaged` pruning.
     pub(crate) scp018_active_scratch: std::collections::HashSet<u32>,
+    /// The colliders each dropped SCP-018 or SCP-2176 touched in its last physics step.
+    pub(crate) dropped_touching: HashMap<u32, Vec<usize>>,
 }
 
 #[derive(Clone)]
@@ -446,6 +448,20 @@ pub(crate) struct Projectile {
     pub(crate) flyby: Option<flyby::ProjectileState>,
     /// The `_syncTargetTime` last written to the pickup (`TimeGrenade.TargetTime`).
     synced_end: f64,
+}
+
+/// A dropped SCP-018 or SCP-2176 at the start of a physics step.
+pub(crate) struct DroppedThrowable {
+    pub(crate) item: i32,
+    pub(crate) net_id: u32,
+    pub(crate) serial: u16,
+    pub(crate) weight: f32,
+    /// `PreviousOwner`; nobody for one that the map placed.
+    pub(crate) owner: Option<(ConnectionId, Attacker)>,
+    pub(crate) motion: Motion,
+    /// Goes on with the sequence of the pickup: clients ignore an older number.
+    pub(crate) motion_sync: MotionSync,
+    pub(crate) step_start: f64,
 }
 
 /// An event of an activated SCP-018, drained by `Grenades::update` for the session.
@@ -502,6 +518,119 @@ impl Grenades {
             })
             .collect();
         self.configs.len()
+    }
+
+    /// `ProcessCollision` of a dropped `Scp018Projectile` or `Scp2176Projectile`. Their pickup is
+    /// the same object as the thrown projectile, so a collision that is hard enough activates it
+    /// too. Returns whether it left the pickups.
+    pub(crate) fn activate_dropped(
+        &mut self,
+        dropped: DroppedThrowable,
+        physics: &PhysicsWorld,
+    ) -> bool {
+        let Some(config) = self.configs.get(&dropped.item) else {
+            return false;
+        };
+        let activation_velocity_sqr = match &config.blast {
+            Blast::Scp018(cfg) => cfg.activation_velocity_sqr,
+            Blast::Scp2176(_) => scp2176::ACTIVATE_VELOCITY_SQR,
+            _ => return false,
+        };
+        let Some(step) = physics.dynamics().map(|dynamics| dynamics.fixed_step()) else {
+            return false;
+        };
+        let dt = step as f32;
+        let motion = dropped.motion;
+        let p = &config.raw.projectile;
+        let mask = flight_mask(physics, p.layer);
+        let incoming = add(motion.velocity, scale(GRAVITY, dt));
+        let touching: Vec<usize> =
+            scp018::speculative_contacts(physics, mask, motion.position, incoming, p.radius, dt)
+                .into_iter()
+                .map(|(instance, ..)| instance)
+                .collect();
+        let before = self
+            .dropped_touching
+            .insert(dropped.net_id, touching.clone())
+            .unwrap_or_default();
+        // `OnCollisionEnter` comes once per collider, in the first step of the contact, and
+        // `Collision.relativeVelocity` is from before the gravity of that step.
+        if touching.iter().all(|instance| before.contains(instance))
+            || dot(motion.velocity, motion.velocity) < activation_velocity_sqr
+        {
+            return false;
+        }
+        let Some(handoff) = scp018::speculative_handoff(
+            physics,
+            mask,
+            config.template.asset_id,
+            motion.position,
+            incoming,
+            motion.angular_velocity,
+            p.radius,
+            dropped.weight.max(MIN_PHYSICS_WEIGHT),
+            p.bounciness,
+            dt,
+        ) else {
+            return false;
+        };
+        let (owner, attacker) = dropped.owner.unwrap_or_else(|| {
+            let nobody = Attacker {
+                net_id: 0,
+                player_id: 0,
+                nickname: String::new(),
+                role: crate::roles::role::NONE,
+                unit_name_id: 0,
+            };
+            (-1, nobody)
+        });
+        let mut scp018 = None;
+        let mut scp2176 = None;
+        let mut end = f64::INFINITY;
+        let position = handoff.activation.position;
+        let velocity = handoff.activation.velocity;
+        if let Blast::Scp018(cfg) = &config.blast {
+            scp018::on_bounce(
+                cfg,
+                scp018.get_or_insert_default(),
+                motion.velocity,
+                handoff.activation,
+                &mut end,
+                config.fuse,
+                dropped.step_start,
+            );
+        } else if scp2176::collide(
+            scp2176.get_or_insert_default(),
+            motion.velocity,
+            config.fuse,
+            &mut end,
+            dropped.step_start,
+        ) {
+            // It shatters in this collision, not after its fuse.
+            end = dropped.step_start;
+        }
+        self.active.push(Projectile {
+            owner,
+            attacker,
+            item: dropped.item,
+            serial: dropped.serial,
+            position,
+            net_id: dropped.net_id,
+            rotation: motion.rotation,
+            velocity,
+            angular: handoff.spin,
+            end,
+            simulated: dropped.step_start + step,
+            resting: false,
+            rapier_body: false,
+            throw_mass: Some(dropped.weight),
+            motion_sync: dropped.motion_sync,
+            scp018,
+            scp2176,
+            flyby: None,
+            synced_end: 0.0,
+        });
+        true
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -993,6 +1122,8 @@ impl Projectile {
             self.simulated += step;
             let dt = step as f32 * simulation_scale;
             let from = self.position;
+            // `Collision.relativeVelocity`, from before the gravity of this step.
+            let approach = self.velocity;
             self.velocity = scale(
                 add(self.velocity, scale(GRAVITY, dt)),
                 (1.0 - p.linear_damping * dt).max(0.0),
@@ -1001,6 +1132,43 @@ impl Projectile {
             let distance = length(travel);
             // `Collision.relativeVelocity` before the integrator's own response.
             let incoming = self.velocity;
+            if let (Blast::Scp018(cfg), Some(state)) = (&config.blast, &mut self.scp018)
+                && state.activated_at.is_none()
+                && dot(approach, approach) >= cfg.activation_velocity_sqr
+                && let Some(world) = physics
+                && let Some(mass) = self
+                    .throw_mass
+                    .filter(|mass| mass.is_finite() && *mass > 0.0)
+                && let Some(handoff) = scp018::speculative_handoff(
+                    world,
+                    mask,
+                    config.template.asset_id,
+                    from,
+                    incoming,
+                    self.angular,
+                    p.radius,
+                    mass,
+                    p.bounciness,
+                    dt,
+                )
+            {
+                self.position = handoff.activation.position;
+                self.velocity = handoff.activation.velocity;
+                self.angular = handoff.spin;
+                let [x, y, z] = scale(handoff.pose_spin, dt / 2.0);
+                self.rotation = normalize_quaternion(multiply([x, y, z, 1.0], self.rotation));
+                scp018::on_bounce(
+                    cfg,
+                    state,
+                    approach,
+                    handoff.activation,
+                    &mut self.end,
+                    config.fuse,
+                    step_start,
+                );
+                // `Scp018Physics` owns the ball now; this solver has no part in its flight.
+                break;
+            }
             let hit = physics.and_then(|world| {
                 world.sphere_cast(
                     self.position,
@@ -1193,7 +1361,7 @@ impl Projectile {
                         scp018::on_bounce(
                             cfg,
                             st,
-                            incoming,
+                            approach,
                             scp018::Activation {
                                 position: spec_pos,
                                 velocity: activation_velocity,

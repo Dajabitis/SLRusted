@@ -7,6 +7,15 @@
 - Players are disconnected at once when the server stops, as in the game. Before, their ping climbed until they timed out.
 - `hp` sets health past the maximum, as in the game. Healing still stops at the maximum.
 
+## Physics and movement fixes · unpublished, 2026-12-29
+
+- SCP-018 hurts only players whose body it touches, and starts to bounce on its own at the same moment as on the original 15.0 server.
+- SCP-018 and SCP-2176 thrown away with T activate on a hard hit. SCP-244 thrown away with T flies forward instead of falling at the feet.
+- Boxes without any thickness stop things again, among them some panes of the checkpoint between Heavy and Entrance.
+- Jumping up stairs no longer drops the server's copy of the player through them.
+- A door that shuts on a player no longer lifts them up its frame.
+- Landing after noclip no longer kills.
+
 ## 15.0 PB2 Central Server trust · unpublished
 
 - Require an operator-provisioned master public key and a verified token key for Online Mode. Use the PB2 cache layout and refresh intervals, keep network refresh opt-in, and preserve global ban enforcement. See [Operations](docs/OPERATIONS.md#pb2-online-mode).

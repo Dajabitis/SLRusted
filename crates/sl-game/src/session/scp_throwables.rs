@@ -10,7 +10,7 @@ use super::Session;
 use crate::damage::{DamageHandler, Kind, explosion_type};
 use crate::doors::{DoorOp, damage_type};
 use crate::geometry::{Vec3, length, ray_capsule, scale, sub};
-use crate::grenades::{Blast, Config, Projectile, Scp018Event, scp018, scp2176};
+use crate::grenades::{Blast, Config, DroppedThrowable, Projectile, Scp018Event, scp018, scp2176};
 use crate::inventory::item;
 use crate::players::Players;
 use crate::roles::is_scp;
@@ -30,6 +30,74 @@ const FLYBY_FILTER_PAD: f32 = 1e-3;
 const FLYBY_FILTER_MIN_PLAYERS: usize = 4;
 
 impl Session {
+    /// Dropped SCP-018 and SCP-2176 that hit something hard enough in the last dynamics update
+    /// activate: they stop being pickups and keep their network object.
+    pub(super) fn activate_dropped_throwables(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(physics) = self.physics.as_ref() else {
+            return;
+        };
+        let steps = physics
+            .dynamics()
+            .map_or(&[][..], |dynamics| dynamics.watched_steps());
+        let mut activated = Vec::new();
+        for step in steps {
+            let id = step.net_id;
+            if activated.iter().any(|&(taken, _)| taken == id) {
+                continue;
+            }
+            let (Some(item), Some(motion_sync), Some(serial), Some(weight)) = (
+                self.searches.pickup_item(id),
+                self.searches.pickup_motion_sync(id),
+                self.searches.pickup_serial(id),
+                self.searches.tracked_pickup_weight(id),
+            ) else {
+                continue;
+            };
+            let dropped = DroppedThrowable {
+                item,
+                motion_sync,
+                net_id: id,
+                serial,
+                weight,
+                owner: self.searches.previous_owner(id).cloned(),
+                motion: self.waypoints.project_pickup(step.motion).0,
+                step_start: now - step.seconds_before_update,
+            };
+            if self.grenades.activate_dropped(dropped, physics) {
+                activated.push((id, serial));
+            }
+        }
+        self.grenades.dropped_touching.retain(|&id, _| {
+            self.searches.pickup_item(id).is_some()
+                && !activated.iter().any(|&(taken, _)| taken == id)
+        });
+        for (id, serial) in activated {
+            let searching: Vec<ConnectionId> = self
+                .searches
+                .active_searches()
+                .filter(|&(_, target)| target == id)
+                .map(|(conn, _)| conn)
+                .collect();
+            for conn in searching {
+                self.searches.cancel(conn, world, server, now);
+            }
+            self.searches.set_locked(world, id, true);
+            self.searches.remove_tracked(id);
+            Self::retire_pickup_state(
+                &mut self.inventories,
+                &mut self.lockers,
+                &mut self.pocket_dimension,
+                id,
+                serial,
+            );
+        }
+    }
+
     /// One step of an activated SCP-018: a bounce damages the windows and doors it touched, a
     /// flyby sweep damages the players it passed through.
     pub(crate) fn apply_scp018_event(
@@ -59,6 +127,8 @@ impl Session {
                 damage,
                 ignore_ff,
             } => {
+                // `IgnoreFriendlyFire`: always for a ball without a `PreviousOwner`.
+                let ignore_ff = ignore_ff || event.attacker.net_id == 0;
                 self.scp018_flyby(
                     cfg, &event, from, to, velocity, damage, ignore_ff, players, world, server, now,
                 );
@@ -156,6 +226,25 @@ impl Session {
             let Some(role) = self.roles.get(&conn).filter(|role| role.is_alive()) else {
                 continue;
             };
+            if let Some(model) = self.spawnpoints.model(role.role as i32) {
+                if model
+                    .overlap_capsule(
+                        role.position,
+                        self.view_yaw(conn, role.yaw),
+                        self.scale(conn),
+                        from,
+                        to,
+                        cfg.flyby_hitreg_radius,
+                        self.hitbox_capsule_scale(conn, role.role),
+                        self.model_root_offset(conn, role.role),
+                    )
+                    .is_some()
+                {
+                    hits.push(conn);
+                }
+                continue;
+            }
+            // A role without an extracted model: its movement capsule stands in.
             let stats = self.spawnpoints.stats(role.role as i32);
             let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
             let scale = self.scale(conn);
@@ -394,6 +483,71 @@ fn flyby_may_hit(
     bounds
         .ray_padded([FLYBY_FILTER_PAD; 3], origin, inv_dir, max)
         .is_some()
+}
+
+#[cfg(test)]
+mod flyby_hitbox_tests {
+    use super::*;
+    use crate::session::grenade_actions::flash_tests::fixture;
+
+    /// `FlybyHitregMask` is the `Hitbox` layer: the movement capsule is not a target.
+    #[test]
+    #[ignore = "requires extracted 15.0 data via SLRUSTED_TEST_DATA"]
+    fn a_flyby_hits_the_body_and_not_the_empty_part_of_the_capsule() {
+        let (_, mut session, players, mut world, mut server) = fixture();
+        session.config.spawn_protect.enabled = false;
+        session.config.friendly_fire = true;
+        let Blast::Scp018(cfg) = &session.grenades.configs[&item::SCP018].blast else {
+            panic!("real SCP-018 prefab");
+        };
+        let cfg = cfg.clone();
+        let attacker = session.attacker(1, &players).unwrap();
+        let victim = session.roles[&2].position;
+        assert!(
+            session
+                .spawnpoints
+                .model(session.roles[&2].role as i32)
+                .is_some()
+        );
+        let mut sweep = |net_id: u32, side: f32, height: f32| {
+            let before = session.health(2).unwrap().health;
+            let at = |forward: f32| [victim[0] + side, victim[1] + height, victim[2] + forward];
+            let event = Scp018Event {
+                net_id,
+                item: item::SCP018,
+                owner: 1,
+                attacker: attacker.clone(),
+                event: scp018::Event::Bounce {
+                    position: victim,
+                    damage: 0.0,
+                },
+            };
+            session.scp018_flyby(
+                &cfg,
+                &event,
+                at(-0.5),
+                at(0.5),
+                [0.0, 0.0, 30.0],
+                20.0,
+                true,
+                &players,
+                &mut world,
+                &mut server,
+                1.0,
+            );
+            before - session.health(2).unwrap().health
+        };
+        // Beside the head, above the shoulders: inside the capsule, outside every hitbox.
+        assert_eq!(
+            sweep(900, 0.38, 0.75),
+            0.0,
+            "the ball passed beside the head"
+        );
+        assert!(
+            sweep(901, 0.0, 0.2) > 0.0,
+            "the ball went through the chest"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -648,6 +648,235 @@ fn scp018_despawn_stops_the_predicted_module_and_keeps_the_explosion() {
     );
 }
 
+/// Extracted colliders with a bare room of 60 x 60 m, and one with a wall close to its middle.
+fn drop_rooms() -> Option<sl_physics::data::ColliderFile> {
+    let path = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"))
+        .join("world/colliders.json");
+    if !path.exists() || Rig::new().is_none() {
+        eprintln!("skipped: extracted data missing");
+        return None;
+    }
+    let part = |center: [f32; 3], size: [f32; 3]| {
+        serde_json::json!({
+            "layer": 0, "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0], "identity": null,
+            "path": "part", "shape": "box", "center": center, "size": size
+        })
+    };
+    let floor = part([0.0, -0.5, 0.0], [60.0, 1.0, 60.0]);
+    let wall = part([0.0, 5.0, 1.0626], [60.0, 10.0, 1.0]);
+    let rooms: sl_physics::data::ColliderFile = serde_json::from_value(serde_json::json!({
+        "layers": [], "collision_matrix": [], "meshes": [], "terrains": [],
+        "prefabs": {"room:bare": [floor], "room:wall": [floor, wall]}
+    }))
+    .unwrap();
+    let mut data = sl_physics::data::ColliderFile::load(&path).unwrap();
+    data.prefabs.extend(rooms.prefabs);
+    Some(data)
+}
+
+/// A player as high above the floor as on the original server drops an item, or throws it away
+/// with T, at one second. Returns its network id.
+fn drop_in_room(
+    data: &sl_physics::data::ColliderFile,
+    room: &str,
+    item: i32,
+    prefab: &str,
+    weight: f32,
+    throw: bool,
+) -> (Rig, u32) {
+    const PLAYER_HEIGHT: f32 = 0.96;
+    const NOW: f64 = 1.0;
+    let mut rig = Rig::new().unwrap();
+    let mut builder = sl_physics::data::WorldBuilder::new(data);
+    assert!(
+        builder
+            .add_prefab(room, [0.0; 3], [0.0, 0.0, 0.0, 1.0], 1, |_| 0)
+            .unwrap()
+    );
+    rig.session
+        .set_physics(builder.build_with_dynamics().unwrap(), &rig.world);
+    let template = rig
+        .templates
+        .prefabs
+        .values()
+        .find(|template| template.object == prefab)
+        .unwrap()
+        .clone();
+    rig.session
+        .add_pickup_template(item, template, Some(weight));
+    assert!(
+        rig.session
+            .teleport(1, [0.0, PLAYER_HEIGHT, 0.0], &mut rig.server, NOW)
+    );
+    // A role spawns with a random yaw: look straight ahead, along +z.
+    const LEVEL: u16 = 32768;
+    let mut look = NetworkWriter::new();
+    sl_game::fpc::SyncData {
+        movement_state: 0,
+        position: None,
+        rotation: Some((0, LEVEL)),
+        custom: false,
+    }
+    .write(&mut look);
+    assert!(rig.session.on_fpc_from_client(1, look.as_bytes()));
+    let serial = rig.give_and_select(item, NOW);
+    rig.update(NOW);
+    rig.rpcs(NOW);
+    let mut payload = NetworkWriter::new();
+    payload.write_u16(serial).write_bool(throw);
+    assert!(rig.session.on_drop(
+        1,
+        payload.as_bytes(),
+        &rig.players,
+        &mut rig.world,
+        &mut rig.server,
+        NOW,
+    ));
+    let id = rig.projectile(prefab).unwrap();
+    (rig, id)
+}
+
+impl Rig {
+    fn is_pickup(&self, id: u32) -> bool {
+        self.session
+            .pickup_views(&self.world)
+            .iter()
+            .any(|pickup| pickup.net_id == id)
+    }
+}
+
+/// `Inventory.CmdDropItem` of SCP-018, against eight drops of each kind recorded on the original
+/// 15.0 server: thrown away (T) it hits the floor at 9 m/s after 0.52 s and starts to bounce on
+/// its own. Dropped by a standing player it reaches 3.92 m/s, below the 4 m/s it needs.
+#[test]
+fn a_dropped_scp018_activates_only_when_it_hits_hard_enough() {
+    const FUSE: f64 = 80.0;
+    let Some(data) = drop_rooms() else {
+        return;
+    };
+    for throw in [false, true] {
+        let (mut rig, id) = drop_in_room(
+            &data,
+            "room:bare",
+            item::SCP018,
+            "Scp018Projectile",
+            0.5,
+            throw,
+        );
+        let mut bounces = 0;
+        for frame in 1..=240 {
+            let now = 1.0 + f64::from(frame) / 60.0;
+            rig.update(now);
+            bounces += rig
+                .rpcs(now)
+                .iter()
+                .filter(|call| call.net_id == id && is_predicted_bounce(call))
+                .count();
+        }
+        assert!(rig.world.get(id).is_some(), "it keeps its network object");
+        let target = rig.sync_f64(id, "_syncTargetTime").unwrap();
+        if throw {
+            assert!(!rig.is_pickup(id), "an active ball cannot be picked up");
+            // On a bare floor it leaves at 5.3 m/s, so one bounce takes 1.1 s.
+            assert!(bounces >= 2, "{bounces} predicted bounces");
+            let activated = target - FUSE - 1.0;
+            assert!((activated - 0.52).abs() < 0.04, "after {activated} s");
+        } else {
+            assert!(rig.is_pickup(id), "it stays an ordinary item");
+            assert_eq!((bounces, target), (0, 0.0));
+        }
+    }
+}
+
+/// `Inventory.CmdDropItem` of SCP-2176, recorded the same way: thrown away (T) it shatters on the
+/// floor after 0.52 s at 9 m/s. On a wall right in front, at 7.5 m/s, it only starts its fuse.
+/// Dropped it stays an ordinary item.
+#[test]
+fn a_dropped_scp2176_shatters_or_activates_like_the_original() {
+    const FUSE: f64 = 10.0;
+    let Some(data) = drop_rooms() else {
+        return;
+    };
+    let drop =
+        |room, throw| drop_in_room(&data, room, item::SCP2176, "Scp2176Projectile", 0.5, throw);
+
+    let (mut rig, id) = drop("room:bare", false);
+    for frame in 1..=120 {
+        rig.update(1.0 + f64::from(frame) / 60.0);
+    }
+    assert!(rig.is_pickup(id), "it stays an ordinary item");
+    assert_eq!(rig.sync_f64(id, "_syncTargetTime"), Some(0.0));
+
+    let (mut rig, id) = drop("room:bare", true);
+    let mut shattered = None;
+    for frame in 1..=60 {
+        let now = 1.0 + f64::from(frame) / 60.0;
+        rig.update(now);
+        if rig.explosion_types(now).contains(&(item::SCP2176 as u8)) {
+            assert_eq!(shattered.replace(now - 1.0), None, "it shatters once");
+        }
+    }
+    let shattered = shattered.expect("it shatters on the floor");
+    assert!((shattered - 0.52).abs() < 0.04, "after {shattered} s");
+    assert!(rig.world.get(id).is_none() && !rig.is_pickup(id));
+
+    let (mut rig, id) = drop("room:wall", true);
+    let mut sounds = 0;
+    for frame in 1..=540 {
+        let now = 1.0 + f64::from(frame) / 60.0;
+        rig.update(now);
+        sounds += rig
+            .rpcs(now)
+            .iter()
+            .filter(|call| call.function_hash == function_hash(grenades::scp2176::RPC_MAKE_SOUND))
+            .count();
+    }
+    assert!(!rig.is_pickup(id), "an active one cannot be picked up");
+    assert_eq!(sounds, 1);
+    let activated = rig.sync_f64(id, "_syncTargetTime").unwrap() - FUSE - 1.0;
+    assert!((activated - 0.06).abs() < 0.04, "after {activated} s");
+    for frame in 541..=660 {
+        rig.update(1.0 + f64::from(frame) / 60.0);
+    }
+    assert!(rig.world.get(id).is_none(), "its fuse ends");
+}
+
+/// `Scp244Item` only overrides how its pickup is created. `Inventory.ServerDropItem` then throws
+/// it with T like any other item: from the camera, at
+/// `6 * (InverseLerp(7, 0.1, 3.9) + 0.3)` = 4.5 m/s. Without T it falls at the feet.
+#[test]
+fn a_jar_thrown_away_flies_forward_and_a_dropped_one_falls_at_the_feet() {
+    const WEIGHT: f32 = 3.9;
+    let Some(data) = drop_rooms() else {
+        return;
+    };
+    for throw in [false, true] {
+        let (mut rig, id) = drop_in_room(
+            &data,
+            "room:bare",
+            item::SCP244A,
+            "SCP244APickup Variant",
+            WEIGHT,
+            throw,
+        );
+        let mut position = [0.0; 3];
+        for frame in 1..=20 {
+            rig.update(1.0 + f64::from(frame) / 60.0);
+            position = rig.world.get(id).unwrap().position;
+        }
+        assert!(rig.is_pickup(id));
+        if throw {
+            // A third of a second in the air, less the interval of the position updates.
+            assert!((1.0..1.6).contains(&position[2]), "at {position:?}");
+        } else {
+            assert!(position[2].abs() < 0.3, "at {position:?}");
+        }
+        assert!(position[0].abs() < 0.3, "at {position:?}");
+    }
+}
+
 #[test]
 fn scp2176_shatters_on_a_full_throw_and_destroys_itself() {
     let Some(mut rig) = Rig::new() else {

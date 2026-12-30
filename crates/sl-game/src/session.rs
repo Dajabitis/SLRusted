@@ -1828,6 +1828,7 @@ impl Session {
             }
         }
         Self::sample_chambers(&self.elevators, dynamics, &mut self.waypoints);
+        self.activate_dropped_throwables(world, server, now);
         for (id, motion) in self.runtime.physics_updates.drain(..) {
             if let Some(serial) =
                 self.searches
@@ -1842,7 +1843,9 @@ impl Session {
                 );
             }
         }
-        self.searches.remove_bodies(dynamics);
+        if let Some(dynamics) = self.physics.as_mut().and_then(PhysicsWorld::dynamics_mut) {
+            self.searches.remove_bodies(dynamics);
+        }
     }
 
     /// Door panels block while their door is closed: (door net id, open).
@@ -3834,11 +3837,16 @@ impl Session {
                 conn,
                 serial,
                 false,
+                try_throw,
                 players,
                 world,
                 server,
                 now,
-                crate::inventory::item_event::DROP_VOLUNTARY,
+                if try_throw {
+                    crate::inventory::item_event::DROP_THROWN
+                } else {
+                    crate::inventory::item_event::DROP_VOLUNTARY
+                },
             );
             return true;
         }
@@ -3882,6 +3890,9 @@ impl Session {
                 },
             )
         };
+        if let Some((id, attacker)) = id.zip(self.attacker(conn, players)) {
+            self.searches.set_previous_owner(id, conn, attacker);
+        }
         if let (Some(id), Some(motion)) = (id, motion) {
             self.trace_spawn(conn, id, "drop", motion, now, &role);
         }
@@ -3927,7 +3938,7 @@ impl Session {
     ) -> Option<Motion> {
         let inv = self.inventories.as_ref()?;
         let item = inv.item_by_serial(conn, serial)?;
-        let (template, weight) = self.searches.template(item)?;
+        let (template, _) = self.searches.template(item)?;
         let prefab_rotation = self
             .physics
             .as_ref()?
@@ -3938,29 +3949,46 @@ impl Session {
             crate::geometry::euler(-camera.pitch, camera.yaw, 0.0),
             prefab_rotation,
         );
-        let mut motion = Motion::at(state.position, rotation);
+        let motion = Motion::at(state.position, rotation);
         if throw {
-            // GetVelocity reads FpcMotor.Velocity, not the last two distinct movement samples.
-            let player_velocity = self
-                .motors
-                .get(&conn)
-                .map_or([0.0; 3], movement::Motor::frame_velocity);
-            let mass = inv
-                .pickup_weight(serial, *weight)
-                .unwrap_or_default()
-                .max(crate::pickups::MIN_PHYSICS_WEIGHT);
-            let mass_factor = ((7.0 - mass) / (7.0 - 0.1)).clamp(0.0, 1.0);
-            let velocity = add(
-                scale(player_velocity, 1.0 / 3.0),
-                scale(camera.forward(), 6.0 * (mass_factor + 0.3)),
-            );
-            motion.position = camera.position;
-            motion.velocity = std::array::from_fn(|i| {
-                player_velocity[i].abs().max(velocity[i].abs())
-                    * if velocity[i] < 0.0 { -1.0 } else { 1.0 }
-            });
-            motion.angular_velocity = inv.drop_torque(item, rand::thread_rng().r#gen());
+            return self.throw_motion(conn, serial, state, motion);
         }
+        Some(motion)
+    }
+
+    /// The throw at the end of `Inventory.ServerDropItem`, the same for every item: `motion`
+    /// moves to the camera and gets the weight-dependent velocity.
+    fn throw_motion(
+        &self,
+        conn: ConnectionId,
+        serial: u16,
+        state: &PlayerRole,
+        mut motion: Motion,
+    ) -> Option<Motion> {
+        let inv = self.inventories.as_ref()?;
+        let item = inv.item_by_serial(conn, serial)?;
+        let (_, weight) = self.searches.template(item)?;
+        let camera = self.camera(conn, state);
+        // GetVelocity reads FpcMotor.Velocity, not the last two distinct movement samples.
+        let player_velocity = self
+            .motors
+            .get(&conn)
+            .map_or([0.0; 3], movement::Motor::frame_velocity);
+        let mass = inv
+            .pickup_weight(serial, *weight)
+            .unwrap_or_default()
+            .max(crate::pickups::MIN_PHYSICS_WEIGHT);
+        let mass_factor = ((7.0 - mass) / (7.0 - 0.1)).clamp(0.0, 1.0);
+        let velocity = add(
+            scale(player_velocity, 1.0 / 3.0),
+            scale(camera.forward(), 6.0 * (mass_factor + 0.3)),
+        );
+        motion.position = camera.position;
+        motion.velocity = std::array::from_fn(|i| {
+            player_velocity[i].abs().max(velocity[i].abs())
+                * if velocity[i] < 0.0 { -1.0 } else { 1.0 }
+        });
+        motion.angular_velocity = inv.drop_torque(item, rand::thread_rng().r#gen());
         Some(motion)
     }
 
@@ -5562,6 +5590,7 @@ impl Session {
                             c,
                             s,
                             true,
+                            false,
                             players,
                             world,
                             server,
@@ -9059,10 +9088,11 @@ impl Session {
                 (serial, motion)
             })
             .collect();
+        let owner = self.attacker(conn, players);
         let Some(inv) = &mut self.inventories else {
             return Vec::new();
         };
-        drops
+        let ids: Vec<u32> = drops
             .into_iter()
             .filter_map(|(serial, motion)| {
                 self.searches.drop_item_with_motion(
@@ -9079,7 +9109,13 @@ impl Session {
                     drop_reason,
                 )
             })
-            .collect()
+            .collect();
+        if let Some(owner) = owner {
+            for &id in &ids {
+                self.searches.set_previous_owner(id, conn, owner.clone());
+            }
+        }
+        ids
     }
 
     /// `SubroutineMessage.ServerApplyTrigger`: an ability command from the role's owner. An error

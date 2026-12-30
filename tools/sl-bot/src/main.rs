@@ -601,6 +601,11 @@ fn main() {
                 let bot = bots
                     .first_mut()
                     .expect("dummy-follow requires one joined bot");
+                assert!(
+                    bot.wait_until(Duration::from_secs(15), |bot| bot.server_random.is_some())
+                        .expect("poll for ServerRandom"),
+                    "ServerRandom was not synced"
+                );
                 bot.password_login("SLBotLocalFixture2026")
                     .expect("start local RA login");
                 assert!(

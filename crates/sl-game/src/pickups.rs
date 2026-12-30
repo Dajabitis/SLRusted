@@ -205,6 +205,8 @@ pub struct Searches {
     jars: HashMap<u32, scp244::Jar>,
     pending_bodies: BTreeSet<u32>,
     removed_bodies: Vec<u32>,
+    /// `ItemPickupBase.PreviousOwner` of dropped items.
+    previous_owners: HashMap<u32, (ConnectionId, crate::damage::Attacker)>,
 }
 
 impl Searches {
@@ -393,7 +395,6 @@ impl Searches {
         if let Some(pickup) = self.pickups.get_mut(&id) {
             pickup.initial_motion = motion;
             pickup.ordinary_inventory_drop = !deploy_jar
-                && item_type != item::SCP018
                 && motion.is_some_and(|motion| {
                     motion.velocity == [0.0; 3] && motion.angular_velocity == [0.0; 3]
                 });
@@ -792,6 +793,28 @@ impl Searches {
         serial
     }
 
+    pub(crate) fn pickup_motion_sync(&self, id: u32) -> Option<MotionSync> {
+        self.pickups.get(&id)?.motion_sync.clone()
+    }
+
+    pub(crate) fn set_previous_owner(
+        &mut self,
+        id: u32,
+        conn: ConnectionId,
+        attacker: crate::damage::Attacker,
+    ) {
+        if self.pickups.contains_key(&id) {
+            self.previous_owners.insert(id, (conn, attacker));
+        }
+    }
+
+    pub(crate) fn previous_owner(
+        &self,
+        id: u32,
+    ) -> Option<&(ConnectionId, crate::damage::Attacker)> {
+        self.previous_owners.get(&id)
+    }
+
     pub(crate) fn pickup_item(&self, net_id: u32) -> Option<i32> {
         self.pickups.get(&net_id).map(|p| p.item)
     }
@@ -861,6 +884,7 @@ impl Searches {
         self.candy_pickups.remove(&id);
         self.pending_bodies.remove(&id);
         self.new_pickups.remove(&id);
+        self.previous_owners.remove(&id);
         if let Some(pickup) = self.pickups.remove(&id)
             && pickup.motion_sync.is_some()
         {
@@ -1104,6 +1128,9 @@ impl Searches {
                 sim.spawn_item(id, object.asset_id, motion, mass, continuous, variant)
             };
             if spawned {
+                if matches!(pickup.item, item::SCP018 | item::SCP2176) {
+                    sim.watch(id);
+                }
                 pickup
                     .motion_sync
                     .get_or_insert_with(MotionSync::after_spawn);
