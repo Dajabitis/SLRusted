@@ -50,7 +50,7 @@ and says so; it needs a package made for that build. `VERSION` and `BUILD` in
 ## Make the package
 
 ```sh
-./slrusted package
+./slrusted.sh package
 ```
 
 writes `dist/slrusted.zip` and `dist/egg-slrusted.json`. It needs `zig`, `cargo-zigbuild`, the .NET 10

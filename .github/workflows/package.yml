@@ -55,7 +55,7 @@ jobs:
           "$RUNNER_TEMP/zig/bin/python" -c 'import os, ziglang; print(os.path.dirname(ziglang.__file__))' >> "$GITHUB_PATH"
       - name: Package
         run: |
-          ./slrusted package --jobs "$(nproc)"
+          ./slrusted.sh package --jobs "$(nproc)"
           cd dist
           sha256sum slrusted.zip > slrusted.zip.sha256
       - uses: actions/upload-artifact@v4

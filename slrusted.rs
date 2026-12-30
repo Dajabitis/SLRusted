@@ -1,5 +1,5 @@
 #!/usr/bin/env rust-script
-//! Builds and starts the server. `./slrusted` and `slrusted.bat` run it: `./slrusted help`.
+//! Builds and starts the server. `./slrusted.sh` and `slrusted.bat` run it: `./slrusted.sh help`.
 //!
 //! ```cargo
 //! [dependencies]
@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 const SCRIPT: &str = if cfg!(windows) {
     "slrusted"
 } else {
-    "./slrusted"
+    "./slrusted.sh"
 };
 
 #[derive(Clone, Copy, PartialEq)]
