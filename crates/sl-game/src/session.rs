@@ -13302,19 +13302,19 @@ mod emergency_release_reachability_tests {
         let origin = session.camera(conn, &role).position;
         let point = [origin[0] + 1.0, origin[1], origin[2]];
         let button = 17;
-        let slab = |offset: f32, owner: u32| -> Placement {
+        let slab = |offset: f32, group: u32, owner: u32| -> Placement {
             let pose = Affine([
                 [0.2, 0.0, 0.0, origin[0] + offset],
                 [0.0, 0.8, 0.0, origin[1]],
                 [0.0, 0.0, 0.8, origin[2]],
             ]);
-            (Shape::Box, pose, 0, false, 0, owner)
+            (Shape::Box, pose, u8::from(group == button), false, group, owner)
         };
         let physics = |placed: Vec<Placement>| {
             PhysicsWorld::new(
                 Layers {
-                    names: vec!["Default".into()],
-                    collision_matrix: vec![1],
+                    names: vec!["Default".into(), "Glass".into()],
+                    collision_matrix: vec![3, 3],
                 },
                 Vec::new(),
                 placed,
@@ -13322,13 +13322,18 @@ mod emergency_release_reachability_tests {
         };
 
         // A clear path and then the intended button's own collider both permit interaction.
+        // In stock room geometry owner is a room index, not the net id.
         session.set_physics(physics(Vec::new()), &world);
         assert!(session.verify_release(conn, button, point, &players, &mut world));
-        session.set_physics(physics(vec![slab(1.0, button)]), &world);
+        session.set_physics(physics(vec![slab(1.0, button, 3)]), &world);
         assert!(session.verify_release(conn, button, point, &players, &mut world));
 
-        // A different solid in front of that same button must block interaction.
-        session.set_physics(physics(vec![slab(0.5, 0), slab(1.0, button)]), &world);
+        // Another solid must block interaction even if its room owner number
+        // happens to equal the button net id.
+        session.set_physics(
+            physics(vec![slab(0.5, 0, button), slab(1.0, button, 3)]),
+            &world,
+        );
         assert!(!session.verify_release(conn, button, point, &players, &mut world));
     }
 

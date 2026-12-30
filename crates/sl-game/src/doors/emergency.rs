@@ -175,9 +175,11 @@ impl crate::session::Session {
             "Door",
             "InteractableNoPlayerCollision",
         ]));
+        // Room-prefab colliders keep their room index as owner. The release's
+        // authored Glass collider carries its net id as group.
         physics.raycast(origin, dir, distance, filter).is_none()
             || physics
                 .sphere_cast(origin, 0.025, dir, 5.0, filter)
-                .is_some_and(|hit| hit.owner == id)
+                .is_some_and(|hit| hit.group == id)
     }
 }
