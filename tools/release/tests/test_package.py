@@ -93,6 +93,40 @@ class PackageTests(unittest.TestCase):
                 package.write_archive(stage, archive, 1_700_000_000)
             self.assertEqual(archive.read_bytes(), b"existing artifact")
 
+    def test_interrupted_archive_keeps_final_name_free_and_allows_retry(self):
+        for suffix, writer, method in ((".zip", package.zipfile.ZipFile, "writestr"),
+                                       (".tar.gz", package.tarfile.TarFile, "addfile")):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                stage = root / "release"
+                stage.mkdir()
+                (stage / "notes.txt").write_text("ordinary fixture", encoding="utf-8")
+                archive = root / ("sample" + suffix)
+                with mock.patch.object(writer, method, side_effect=OSError("synthetic write failure")):
+                    with self.assertRaises(OSError):
+                        package.write_archive(stage, archive, 1_700_000_000)
+                self.assertFalse(archive.exists())
+                self.assertEqual(list(root.glob(".release-*")), [])
+                package.write_archive(stage, archive, 1_700_000_000)
+                self.assertTrue(archive.is_file())
+
+    def test_final_archive_is_not_overwritten_if_another_writer_finishes_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage = root / "release"
+            stage.mkdir()
+            (stage / "notes.txt").write_text("ordinary fixture", encoding="utf-8")
+            archive = root / "sample.zip"
+            real_link = os.link
+            def publish_after_other_writer(source, destination):
+                archive.write_bytes(b"other completed artifact")
+                return real_link(source, destination)
+            with mock.patch.object(package.os, "link", side_effect=publish_after_other_writer):
+                with self.assertRaisesRegex(SystemExit, "refusing to overwrite"):
+                    package.write_archive(stage, archive, 1_700_000_000)
+            self.assertEqual(archive.read_bytes(), b"other completed artifact")
+            self.assertEqual(list(root.glob(".release-*")), [])
+
     def test_linux_archive_has_stable_bytes_and_executable_launch_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
