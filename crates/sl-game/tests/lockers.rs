@@ -59,23 +59,29 @@ fn lockers_pedestals_and_door_spawns() {
 
 #[test]
 fn pb2_lower_drawer_actual_two_pickup_motion_after_owner_tick() {
-    observe_locker_fixture(false, |_, _, _| {}, true);
+    observe_locker_fixture(false, |_, _, _| {}, true, false);
+}
+
+#[test]
+fn pb2_scp127_container_accepts_normal_keycard_interaction() {
+    observe_locker_fixture(false, |_, _, _| {}, false, true);
 }
 
 pub fn observe_locker_route(
     paired: bool,
     hook: impl FnMut(&mut MirrorServer, &str, Option<sl_plugin_api::LockerToggled>),
 ) {
-    observe_locker_fixture(paired, hook, false);
+    observe_locker_fixture(paired, hook, false, false);
 }
 
 fn observe_locker_fixture(
     paired: bool,
     mut hook: impl FnMut(&mut MirrorServer, &str, Option<sl_plugin_api::LockerToggled>),
     lower_drawer: bool,
+    scp127_only: bool,
 ) {
     let pinned = std::env::var_os("SLRUSTED_FACILITY_ROUTE_TEST_DATA");
-    if lower_drawer {
+    if lower_drawer || scp127_only {
         assert!(
             pinned.as_ref().is_some_and(|p| !p.is_empty()),
             "explicit PB2 data required"
@@ -180,7 +186,7 @@ fn observe_locker_fixture(
     let mut dist_rng = DotNetRandom::new(7);
     let mut structures =
         sl_mapgen::distribute_structures(&mapgen, &facility, &mut dist_rng).unwrap();
-    let ewl_fixture = if lower_drawer {
+    let ewl_fixture = if lower_drawer || scp127_only {
         None
     } else {
         let (template, ewl) = mapgen
@@ -345,7 +351,7 @@ fn observe_locker_fixture(
         "{:?}",
         distribution.warnings
     );
-    if !lower_drawer {
+    if !lower_drawer && !scp127_only {
         assert!(in_rooms.lockers > 0, "lockers built into rooms");
         assert!(placed.structures > 10 && placed.lockers > 5, "{placed:?}");
         assert!(placed.pickups > 50 && placed.waiting > 0, "{placed:?}");
@@ -398,6 +404,67 @@ fn observe_locker_fixture(
         0.0,
         &mut rng,
     );
+
+    if scp127_only {
+        use sl_game::geometry::{add, length, normalized, sub};
+        let reference = facility.rooms.iter().enumerate().find_map(|(room, placed)| {
+            mapgen.room(&placed.room).lockers.iter().enumerate().find_map(|(locker, entry)| {
+                (entry.active && entry.path.ends_with("/SCP_127_Container"))
+                    .then_some(LockerRef::Room { room, locker })
+            })
+        }).expect("stock SCP-127 room container");
+        let id = session.lockers().net_id(reference).expect("registered SCP-127 locker");
+        let chambers = session.lockers().chambers(id);
+        assert_eq!(chambers.len(), 1);
+        assert_eq!(chambers[0].0, 64, "native SCP-127 card requirement");
+        assert!(chambers[0].1);
+        assert_eq!(session.lockers().opened(&world, id), Some(0));
+        let group = session.lockers().panel_group(id, 0).expect("animated lid");
+        let point = session.lockers().chamber_point(id, 0).expect("lid collider");
+        let camera_height = RoleSpawnpoints::new(&roles, &facility, &mut rng)
+            .stats(role::CLASS_D as i32).expect("Class-D role geometry").camera_height();
+        let physics = session.physics().expect("stock PB2 collision world");
+        let closed: Vec<_> = physics.group_panel_positions(group).into_iter().map(|(i, p, _)| (i, p)).collect();
+        assert!(!closed.is_empty(), "the real lid's collider must be posed");
+        let filter = sl_physics::Filter::solid(physics.layers().mask(&[
+            "Default", "Glass", "Door", "InteractableNoPlayerCollision",
+        ]));
+        // Select a normal viewpoint a short way outside the container, looking at
+        // the real lid. The line must hit this identity, not an unrelated room mesh.
+        let mut candidate = None;
+        for height in [0.35, 0.6, 0.9, 1.2] {
+            for i in 0..16 {
+                let yaw = i as f32 * std::f32::consts::TAU / 16.0;
+                let camera = add(point, [yaw.cos() * 0.9, height, yaw.sin() * 0.9]);
+                let delta = sub(point, camera);
+                let ray = physics.raycast(camera, normalized(delta), length(delta), filter);
+                if ray.is_some_and(|hit| (hit.group == group || hit.group == id) && hit.owner != id) {
+                    candidate = Some(sub(camera, [0.0, camera_height, 0.0]));
+                    break;
+                }
+            }
+            if candidate.is_some() { break; }
+        }
+        let near = candidate.expect("visible stock lid self-hit at ordinary interaction distance");
+        session.teleport(1, near, &mut server, 1.0);
+        select(&mut session, 0, &players, &mut world);
+        assert!(session.verify_locker(1, id, point, &players, &mut world));
+        assert_eq!(session.locker_interact(1, id, 0, &players, &mut world, &mut server, 1.0), LockerInteraction::Denied);
+        assert_eq!(session.lockers().opened(&world, id), Some(0));
+        let serial = session.inventories_mut().unwrap()
+            .give(1, item::KEYCARD_O5, 1, &players, &mut world, &mut server, 2.0).unwrap();
+        select(&mut session, serial, &players, &mut world);
+        let opened = session.locker_interact(1, id, 0, &players, &mut world, &mut server, 3.0);
+        assert!(matches!(opened, LockerInteraction::Toggled { chamber: 0, open: true, .. }), "{opened:?}");
+        assert_eq!(session.lockers().opened(&world, id), Some(1));
+        session.lockers_mut().update(1.0 / 120.0);
+        session.lockers_mut().update(2.0);
+        session.sync_locker_physics();
+        let moved = session.physics().unwrap().group_panel_positions(group);
+        assert!(closed.iter().zip(&moved).any(|(a, b)| a.0 == b.0 && length(sub(a.1, b.1)) > 1e-3),
+            "the actual SCP-127 lid must move");
+        return;
+    }
 
     if let Some((index, expected, group, delta)) = drawer {
         let id = session
