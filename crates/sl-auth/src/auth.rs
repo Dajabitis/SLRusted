@@ -26,7 +26,7 @@ pub fn random_string(length: usize) -> String {
 }
 
 /// `AuthenticationResponse`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AuthResponse {
     pub signed_auth_token: Option<SignedToken>,
     pub signed_badge_token: Option<SignedToken>,
@@ -37,6 +37,15 @@ pub struct AuthResponse {
     pub ecdh_public_key_signature: Option<Vec<u8>>,
     pub do_not_track: bool,
     pub hide_badge: bool,
+}
+
+impl std::fmt::Debug for AuthResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthResponse")
+            .field("has_auth_token", &self.signed_auth_token.is_some())
+            .field("has_badge_token", &self.signed_badge_token.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl AuthResponse {
@@ -154,7 +163,6 @@ pub struct AuthContext<'a> {
 }
 
 /// A successful authentication.
-#[derive(Debug)]
 pub struct Authenticated {
     pub token: AuthenticationToken,
     /// The user id with its salt removed.
@@ -165,6 +173,14 @@ pub struct Authenticated {
     pub encryption_key: Option<[u8; 32]>,
     /// `GlobalBan` of "M1" / "M2": globally muted (voice / intercom).
     pub global_mute: Option<String>,
+}
+
+impl std::fmt::Debug for Authenticated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Authenticated")
+            .field("has_encryption_key", &self.encryption_key.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why authentication failed; the text is what the game sends to the client.

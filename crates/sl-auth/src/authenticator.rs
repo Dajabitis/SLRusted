@@ -251,12 +251,12 @@ impl std::fmt::Debug for AuthenticatorResponse {
         f.debug_struct("AuthenticatorResponse")
             .field("success", &self.success)
             .field("verified", &self.verified)
-            .field("error", &self.error)
+            .field("has_error", &self.error.is_some())
             .field("token", &self.token.as_ref().map(|_| "[redacted]"))
-            .field("messages", &self.messages)
-            .field("actions", &self.actions)
-            .field("auth_accepted", &self.auth_accepted)
-            .field("auth_rejected", &self.auth_rejected)
+            .field("message_count", &self.messages.as_ref().map(Vec::len))
+            .field("action_count", &self.actions.as_ref().map(Vec::len))
+            .field("accepted_count", &self.auth_accepted.as_ref().map(Vec::len))
+            .field("rejected_count", &self.auth_rejected.as_ref().map(Vec::len))
             .field(
                 "verification_challenge",
                 &self.verification_challenge.as_ref().map(|_| "[redacted]"),
@@ -280,7 +280,7 @@ pub struct AuthReject {
 }
 
 /// `AuthenticatorPlayerObject`: one newly authenticated player reported with the heartbeat.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct PlayerObject {
     #[serde(rename = "Id")]
     pub id: String,
@@ -294,6 +294,12 @@ pub struct PlayerObject {
     pub auth_serial: String,
     #[serde(rename = "VacSession")]
     pub vac_session: Option<String>,
+}
+
+impl std::fmt::Debug for PlayerObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlayerObject").finish_non_exhaustive()
+    }
 }
 
 /// `AuthenticatorPlayerObjects`: the `newPlayers` payload.
@@ -341,11 +347,11 @@ impl std::fmt::Debug for ResponseEffects {
                 &self.verification.as_ref().map(|_| "[redacted]"),
             )
             .field("new_token", &self.new_token)
-            .field("error", &self.error)
-            .field("messages", &self.messages)
-            .field("actions", &self.actions)
-            .field("auth_accepted", &self.auth_accepted)
-            .field("auth_rejected", &self.auth_rejected)
+            .field("has_error", &self.error.is_some())
+            .field("message_count", &self.messages.len())
+            .field("action_count", &self.actions.len())
+            .field("accepted_count", &self.auth_accepted.len())
+            .field("rejected_count", &self.auth_rejected.len())
             .finish()
     }
 }

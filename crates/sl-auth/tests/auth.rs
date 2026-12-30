@@ -528,3 +528,25 @@ fn authentication_response_matches_the_game() {
         );
     }
 }
+
+#[test]
+fn authentication_debug_omits_sensitive_fields() {
+    let s = Setup::new();
+    let signed = sign_token(&s.central, &token_json(&s.client, s.now, |_| {}));
+    let reply = response(&s.client, signed.clone());
+    let auth = s.run(|_| {}, |_| {}).unwrap();
+    let text = format!("{signed:?} {reply:?} {auth:?} {:?}", auth.token);
+    for secret in [
+        &signed.token,
+        &signed.signature,
+        &auth.token.request_ip,
+        &auth.token.user_id,
+    ] {
+        assert!(!text.contains(secret));
+    }
+    let auth = sl_auth::auth::Authenticated {
+        encryption_key: Some([93; 32]),
+        ..auth
+    };
+    assert!(!format!("{auth:?}").contains("[93, 93"));
+}
