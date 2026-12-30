@@ -32,6 +32,13 @@ public static class Physics
         TryRaycast(origin, direction, maxDistance, out var hit, mask) ? hit : null;
 
     /// <summary>
+    /// As <see cref="TryRaycast"/>, but pickups and grenades are in the way too, and it tells what was met.
+    /// Players are never met.
+    /// </summary>
+    public static bool TryAim(Vector3 origin, Vector3 direction, float maxDistance, out AimHit hit, uint mask = uint.MaxValue) =>
+        SlForgeGame.TryAim(origin, direction, maxDistance, mask, out hit);
+
+    /// <summary>
     /// Nearest player hitbox along the ray, using the same model/pose path as
     /// shooting hitreg and capped by world geometry. Direction need not be normalized.
     /// </summary>

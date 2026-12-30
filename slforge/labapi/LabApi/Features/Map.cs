@@ -1,11 +1,12 @@
 extern alias sdk;
 using Respawning;
 using Respawning.Waves;
+using Interactables.Interobjects;
 using Interactables.Interobjects.DoorUtils;
 using InventorySystem.Items;
 using InventorySystem.Items.Usables.Scp330;
 using MapGeneration;
-using MapGeneration.Distributors;
+using GeneratorBase = MapGeneration.Distributors.GeneratorBase;
 using PlayerRoles;
 using UnityEngine;
 using SdkDecisions = sdk::SLForge.SDK.World.Decisions;
@@ -54,7 +55,30 @@ public class Camera
     public Room? Room { get; }
 }
 
-public class Elevator { internal Elevator() { } }
+public class Elevator
+{
+    /// <summary>One that events do not tell more about.</summary>
+    internal Elevator() : this(new UsedElevator()) { }
+    private Elevator(ElevatorChamber chamber) => Base = chamber;
+
+    public static Elevator? Get(ElevatorChamber? elevatorChamber) => elevatorChamber is null ? null : new Elevator(elevatorChamber);
+
+    public ElevatorChamber Base { get; }
+    public ElevatorGroup Group => Base.AssignedGroup;
+    public bool IsReady => Base.IsReady;
+    public ElevatorChamber.ElevatorSequence CurrentSequence => Base.CurSequence;
+    public int CurrentDestinationLevel => Base.DestinationLevel;
+    public int NextDestinationLevel => Base.NextLevel;
+    public DoorLockReason AnyDoorLockedReason => Base.ActiveLocksAnyDoors;
+    public DoorLockReason AllDoorsLockedReason => Base.ActiveLocksAllDoors;
+
+    /// <param name="force">Also when it is busy. It goes there afterwards then, not at once.</param>
+    public void SetDestination(int targetLevel, bool force = false) => Base.ServerSetDestination(targetLevel, force);
+    public void SendToNextFloor() => SetDestination(NextDestinationLevel);
+
+    public override bool Equals(object? obj) => obj is Elevator other && ReferenceEquals(other.Base, Base);
+    public override int GetHashCode() => Base.GetHashCode();
+}
 
 public abstract class RespawnWave
 {
@@ -113,19 +137,6 @@ public static class RespawnWaves
 
     public static RespawnWave? Get(SpawnableWaveBase? baseWave) => baseWave is null ? null
         : new RespawnWave[] { PrimaryMtfWave, PrimaryChaosWave, MiniMtfWave, MiniChaosWave }.FirstOrDefault(wave => wave.Base == baseWave);
-}
-
-public class Locker { internal Locker() { } }
-
-/// <summary>One of the pedestals that hold SCP items.</summary>
-public class PedestalLocker : Locker { internal PedestalLocker() { } }
-
-public class LockerChamber
-{
-    internal LockerChamber(MapGeneration.Distributors.LockerChamber chamber, byte id) => (Base, Id) = (chamber, id);
-    public MapGeneration.Distributors.LockerChamber Base { get; }
-    public byte Id { get; }
-    public bool IsOpen => Base.IsOpen;
 }
 
 public class Room

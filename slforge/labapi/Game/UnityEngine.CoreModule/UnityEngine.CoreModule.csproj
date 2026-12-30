@@ -3,6 +3,7 @@
     <InternalsVisibleTo Include="Northwood.SCPSL" />
     <InternalsVisibleTo Include="DigitalDust" />
     <InternalsVisibleTo Include="Mirror" />
+    <InternalsVisibleTo Include="UnityEngine.AudioModule" />
     <InternalsVisibleTo Include="UnityEngine.PhysicsModule" />
     <InternalsVisibleTo Include="SLForge.LabApi" />
     <InternalsVisibleTo Include="LabApi" />

@@ -77,25 +77,78 @@ impl Session {
                 && !activated.iter().any(|&(taken, _)| taken == id)
         });
         for (id, serial) in activated {
-            let searching: Vec<ConnectionId> = self
-                .searches
-                .active_searches()
-                .filter(|&(_, target)| target == id)
-                .map(|(conn, _)| conn)
-                .collect();
-            for conn in searching {
-                self.searches.cancel(conn, world, server, now);
-            }
-            self.searches.set_locked(world, id, true);
-            self.searches.remove_tracked(id);
-            Self::retire_pickup_state(
-                &mut self.inventories,
-                &mut self.lockers,
-                &mut self.pocket_dimension,
-                id,
-                serial,
-            );
+            self.stop_being_pickup(id, serial, world, server, now);
         }
+    }
+
+    /// For a pickup whose object goes on as a projectile.
+    fn stop_being_pickup(
+        &mut self,
+        id: u32,
+        serial: u16,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let searching: Vec<ConnectionId> = self
+            .searches
+            .active_searches()
+            .filter(|&(_, target)| target == id)
+            .map(|(conn, _)| conn)
+            .collect();
+        for conn in searching {
+            self.searches.cancel(conn, world, server, now);
+        }
+        self.searches.set_locked(world, id, true);
+        self.searches.remove_tracked(id);
+        Self::retire_pickup_state(
+            &mut self.inventories,
+            &mut self.lockers,
+            &mut self.pocket_dimension,
+            id,
+            serial,
+        );
+    }
+
+    /// `TimeGrenade.ServerActivate` of a dropped SCP-018 or SCP-2176, or of one that flies
+    /// already: it goes off after `fuse` seconds.
+    pub(crate) fn start_fuse(
+        &mut self,
+        id: u32,
+        fuse: f64,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if let Some(projectile) = self.grenades.active.iter_mut().find(|p| p.net_id == id) {
+            projectile.end = now + fuse;
+            return true;
+        }
+        let dynamics = self.physics.as_ref().and_then(|physics| physics.dynamics());
+        let (Some(item), Some(motion_sync), Some(serial), Some(weight), Some(motion)) = (
+            self.searches.pickup_item(id),
+            self.searches.pickup_motion_sync(id),
+            self.searches.pickup_serial(id),
+            self.searches.tracked_pickup_weight(id),
+            self.searches.pickup_motion(id, dynamics),
+        ) else {
+            return false;
+        };
+        let dropped = DroppedThrowable {
+            item,
+            motion_sync,
+            net_id: id,
+            serial,
+            weight,
+            owner: self.searches.previous_owner(id).cloned(),
+            motion,
+            step_start: now,
+        };
+        if !self.grenades.start_dropped(dropped, now + fuse) {
+            return false;
+        }
+        self.stop_being_pickup(id, serial, world, server, now);
+        true
     }
 
     /// One step of an activated SCP-018: a bounce damages the windows and doors it touched, a

@@ -1826,6 +1826,34 @@ impl Dynamics {
         }
     }
 
+    /// The closest item along the unit `direction` within `max`, by its net id, with the distance
+    /// and the normal of the surface. The result follows the last fixed step.
+    pub fn raycast_items(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max: f32,
+        mask: u32,
+    ) -> Option<(u32, f32, Vec3)> {
+        let item_of = |collider: &r::Collider| {
+            let body = collider.parent()?;
+            let net_id = self.world.bodies.get(body)?.user_data as u32;
+            (self.items.get(&net_id) == Some(&body)).then_some(net_id)
+        };
+        let filter = |_: r::ColliderHandle, collider: &r::Collider| {
+            collider.collision_groups().memberships.bits() & mask != 0
+                && item_of(collider).is_some()
+        };
+        let (handle, hit) = self.world.cast_ray_and_get_normal(
+            &r::Ray::new(origin.into(), direction.into()),
+            max,
+            true,
+            r::QueryFilter::default().predicate(&filter),
+        )?;
+        let net_id = item_of(self.world.colliders.get(handle)?)?;
+        Some((net_id, hit.time_of_impact, hit.normal.to_array()))
+    }
+
     /// Advances fixed steps from the simulation clock. The caller owns and reuses the output
     /// buffer. It receives awake bodies and their final transition to sleep, without a walk over
     /// the sleeping population.

@@ -28,7 +28,7 @@ it reaches one of these.
 ## What works
 
 - Settings, properties and translations, priorities, commands with parent commands, permissions, log.
-- `Player`: identity, role, health, position, zone, faction, spectators, console messages, hints. `SetRole`.
+- `Player`: identity, role, health, position, zone, faction, spectators, console messages, hints, hitmarkers. `SetRole`.
 - `Player`: room, Do Not Track, Remote Admin access. Read only.
 - `Player`: adding, removing and dropping items, ammo, disarming, scale, god mode, damage with a reason.
 - `Player`: effects and stamina. An effect's remaining time can be set and extended but not read.
@@ -43,10 +43,15 @@ it reaches one of these.
 - `Ragdoll`: the list, role, name, place and damage, spawning and destroying. One cannot be moved, frozen or changed.
   `SpawnedRagdoll` comes on the next frame; `SpawningRagdoll` is missing. The damage handler of a ragdoll can be given to a new one.
 - Candies of an SCP-330 bag and the energy of a Micro-HID. Both can only be set.
-- Doors: position, opening, `AdminCommand` locks, and finding them by name tag, room or the `DoorName`
-  of a gate or escape door. Not every map has every name.
+- Doors: position, opening, `AdminCommand` and `Isolation` locks, and finding them by name tag, room or the `DoorName`
+  of a gate or escape door. Not every map has every name. `Base` is a `BreakableDoor`, `PryableDoor`, `CheckpointDoor` or `ElevatorDoor`.
+- Lockers, elevators and the warhead: state, opening, sending, starting and stopping. A locker is known once a ray has met it
+  or a player has used it.
 - `Map.TurnOffLights`, new pickups, live frag and flash grenades, SCP-173's puddle, an open SCP-244,
-  explosions and raycasts against the map.
+  explosions. `Physics.Raycast` meets the map, pickups and grenades, never players. `RaycastHit.transform` has the object
+  that was met and what it belongs to (door, locker, elevator panel, warhead panel), without the objects in between.
+- `Object.Instantiate` of `ThrowableItem.Projectile` for frag and flash grenades: set `PreviousOwner`, then `NetworkServer.Spawn`
+  and `ServerActivate`. The grenade is there from `ServerActivate` on.
 - Events of players: joined, left, changed role, spawned, hurting, hurt, dying, death, updating an effect, using
   and used an item, picking up, changing and changed item, flipping a coin, escaping, escaped, using a door, a locker, a generator's lock or
   the warhead button.

@@ -23,6 +23,7 @@ use crate::door_curves::Playback;
 use crate::doors::{Interactor, MAX_DISTANCE, PermissionFeedback, check_permissions};
 use crate::geometry::{add, multiply, rotate};
 use crate::locker_curves::ChamberCurves;
+use crate::session::plugins::aim::{Fit, Met};
 
 const RPC_DENIED: &str = "System.Void MapGeneration.Distributors.Locker::RpcPlayDenied(System.Byte,Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
 /// `Locker.DeniedCooldownDuration`.
@@ -132,7 +133,31 @@ struct LockerCollider {
     path: String,
 }
 
+/// The class of a locker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum LockerKind {
+    Other,
+    Pedestal,
+    ExperimentalWeapon,
+    /// LabAPI knows it by `StructureType`.
+    RifleRack,
+}
+
+/// What plugins read of a chamber.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChamberFacts {
+    pub permissions: u16,
+    pub open: bool,
+    /// `LockerChamber.CanInteract`.
+    pub can_interact: bool,
+}
+
 struct Locker {
+    kind: LockerKind,
+    /// The name of its object and where it stands.
+    object: String,
+    position: [f32; 3],
     /// The `Locker` component (the one with `OpenedChambers`).
     component: usize,
     opened_index: usize,
@@ -232,6 +257,16 @@ impl Lockers {
         self.lockers.insert(
             net_id,
             Locker {
+                kind: match data.script.as_str() {
+                    "MapGeneration.Distributors.PedestalScpLocker" => LockerKind::Pedestal,
+                    "MapGeneration.Distributors.ExperimentalWeaponLocker" => {
+                        LockerKind::ExperimentalWeapon
+                    }
+                    _ if t.object.starts_with("RifleRackStructure") => LockerKind::RifleRack,
+                    _ => LockerKind::Other,
+                },
+                object: t.object.clone(),
+                position: world_position,
                 component,
                 opened_index,
                 toggleable: !data.is_micro_hid_pedestal(),
@@ -444,19 +479,77 @@ impl Lockers {
         if !allowed {
             if now >= l.denied_until {
                 l.denied_until = now + DENIED_COOLDOWN;
-                let mut w = NetworkWriter::new();
-                w.write_u8(collider_id).write_u16(player.permissions);
-                let call = RemoteCall {
-                    net_id,
-                    component_index: l.component as u8,
-                    function_hash: function_hash(RPC_DENIED),
-                    payload: w.into_bytes(),
-                };
-                world.send_rpc(server, call, true, RELIABLE, now);
+                self.play_denied(world, server, net_id, collider_id, player.permissions, now);
             }
             return LockerInteraction::Denied;
         }
         self.toggle(world, net_id, index, now)
+    }
+
+    /// `Locker.RpcPlayDenied`.
+    pub(crate) fn play_denied(
+        &self,
+        world: &World,
+        server: &mut MirrorServer,
+        net_id: u32,
+        chamber: u8,
+        permissions: u16,
+        now: f64,
+    ) -> bool {
+        let Some(locker) = self
+            .lockers
+            .get(&net_id)
+            .filter(|l| usize::from(chamber) < l.chambers.len())
+        else {
+            return false;
+        };
+        let mut w = NetworkWriter::new();
+        w.write_u8(chamber).write_u16(permissions);
+        let call = RemoteCall {
+            net_id,
+            component_index: locker.component as u8,
+            function_hash: function_hash(RPC_DENIED),
+            payload: w.into_bytes(),
+        };
+        world.send_rpc(server, call, true, RELIABLE, now);
+        true
+    }
+
+    /// What plugins read of a locker.
+    pub fn facts(&self, net_id: u32, now: f64) -> Option<(LockerKind, Vec<ChamberFacts>)> {
+        let locker = self.lockers.get(&net_id)?;
+        let chambers = locker.chambers.iter().map(|c| ChamberFacts {
+            permissions: c.permissions,
+            open: c.open,
+            can_interact: c.has_door && now >= c.busy_until,
+        });
+        Some((locker.kind, chambers.collect()))
+    }
+
+    /// The locker that the collider at a hierarchy path belongs to, and the chamber when the
+    /// collider is one that opens it.
+    pub(crate) fn interactable_at(&self, met: &Met) -> Option<(Fit, u32, Option<u8>)> {
+        let mut best: Option<(Fit, u32, Option<u8>)> = None;
+        for (&net_id, locker) in &self.lockers {
+            let whole = met.fit(&locker.object, locker.position);
+            let parts = locker
+                .colliders
+                .iter()
+                .filter_map(|c| Some((met.fit(&c.path, c.point)?, net_id, Some(c.chamber))));
+            for found in whole
+                .map(|fit| (fit, net_id, None))
+                .into_iter()
+                .chain(parts)
+            {
+                if best
+                    .as_ref()
+                    .is_none_or(|(known, ..)| found.0.is_better(known))
+                {
+                    best = Some(found);
+                }
+            }
+        }
+        best
     }
 
     /// `LockerChamber.SetDoor` with the opposite of what the chamber's door is.
@@ -670,6 +763,9 @@ impl Lockers {
         self.lockers.insert(
             net_id,
             Locker {
+                kind: LockerKind::Other,
+                object: String::new(),
+                position: [0.0; 3],
                 component: 0,
                 opened_index: 0,
                 toggleable: true,
@@ -1442,6 +1538,9 @@ mod tests {
         lockers.lockers.insert(
             1,
             Locker {
+                kind: LockerKind::Other,
+                object: String::new(),
+                position: [0.0; 3],
                 component: 0,
                 opened_index: 0,
                 toggleable: true,
@@ -1631,6 +1730,9 @@ mod tests {
         lockers.lockers.insert(
             1,
             Locker {
+                kind: LockerKind::Other,
+                object: String::new(),
+                position: [0.0; 3],
                 component: 0,
                 opened_index: 0,
                 toggleable: true,

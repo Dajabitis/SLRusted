@@ -9,6 +9,7 @@
     <ProjectReference Include="../Mirror/Mirror.csproj" />
     <ProjectReference Include="../Northwood.Versioning/Northwood.Versioning.csproj" />
     <ProjectReference Include="../Unity.TextMeshPro/Unity.TextMeshPro.csproj" />
+    <ProjectReference Include="../UnityEngine.AudioModule/UnityEngine.AudioModule.csproj" />
     <ProjectReference Include="../UnityEngine.CoreModule/UnityEngine.CoreModule.csproj" />
     <ProjectReference Include="../UnityEngine.PhysicsModule/UnityEngine.PhysicsModule.csproj" />
     <ProjectReference Include="../UnityEngine.TextRenderingModule/UnityEngine.TextRenderingModule.csproj" />

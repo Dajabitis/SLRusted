@@ -9,6 +9,9 @@ public readonly record struct WarheadSnapshot(bool IsEnabled, bool IsInProgress,
 public static class Warhead
 {
     public static bool TryRead(out WarheadSnapshot snapshot) => SlForgeGame.TryWarhead(out snapshot);
+    /// <param name="cooldown">Seconds until it can be started again after a stop.</param>
+    /// <param name="isUnlocked">Whether a card has opened the cover of the button on the surface.</param>
+    public static bool TryReadPanel(out float cooldown, out bool isUnlocked) => SlForgeGame.TryWarheadPanel(out cooldown, out isUnlocked);
     /// <summary>Starts the detonation countdown manually (panel/admin semantics). False when locked, on cooldown, or already running.</summary>
     public static bool TryStart() => SlForgeGame.WarheadStart();
     /// <summary>Cancels a running countdown. False when locked, inside the inevitable window, or not running.</summary>

@@ -13,6 +13,16 @@ public readonly record struct DoorSnapshot(EntityHandle Handle, uint ComponentIn
         raw.Damageable != 0, new(raw.PositionX, raw.PositionY, raw.PositionZ));
 }
 
+public enum DoorKind { Other, Basic, Breakable, Pryable, Checkpoint, Elevator }
+
+/// <param name="Permissions">0 when anybody may use it.</param>
+/// <param name="RequiresAll">Whether one of the permissions is not enough.</param>
+/// <param name="AnimationCooldown">Seconds until it can be used again.</param>
+/// <param name="OpenLoopTime">How long a checkpoint stays open before its warning.</param>
+/// <param name="WarningTime">How long a checkpoint warns before it closes.</param>
+public readonly record struct DoorDetails(DoorKind Kind, ushort Permissions, bool RequiresAll, bool IsMoving,
+    float AnimationCooldown, float OpenLoopTime, float WarningTime);
+
 /// <summary>
 /// One door component: network handle plus component index. Identity equality uses
 /// only that pair; the captured fields come from <see cref="Snapshot"/> and go stale
@@ -89,7 +99,7 @@ public readonly struct Door : IEquatable<Door>
             throw new GameEntityUnavailableException($"Door component {ComponentIndex} of object {Handle} is unavailable");
     }
 
-    /// <summary>Sets or clears one lock bit. Only bits the host accepts as plugin-writable apply.</summary>
+    /// <summary>Sets or clears one lock bit. The host accepts <see cref="DoorLockReason.AdminCommand"/> and <see cref="DoorLockReason.Isolation"/> only.</summary>
     public bool TrySetLock(DoorLockReason reason, bool enabled) => SlForgeGame.SetDoorLock(snapshot, reason, enabled);
 
     public void SetLock(DoorLockReason reason, bool enabled)
@@ -110,6 +120,10 @@ public readonly struct Door : IEquatable<Door>
     /// <summary>The direction the door faces.</summary>
     public bool TryGetForward(out Vector3 forward) => SlForgeGame.TryDoorForward(NetId, out forward);
     public bool TryGetName(out string name) => SlForgeGame.TryDoorTag(NetId, ComponentIndex, out name);
+    public bool TryReadDetails(out DoorDetails details) => SlForgeGame.TryDoorDetails(NetId, ComponentIndex, out details);
+    /// <summary>The sound and the lights of a card that does not fit.</summary>
+    /// <param name="permissions">Those that the player has.</param>
+    public bool TryPlayDenied(ushort permissions = 0) => SlForgeGame.DenyDoor(NetId, ComponentIndex, permissions);
     public bool TryRepair() => SlForgeGame.RepairDoor(snapshot);
 
     public void Repair()

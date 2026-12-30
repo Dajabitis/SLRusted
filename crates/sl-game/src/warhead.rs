@@ -10,6 +10,7 @@ use sl_proto::{ObjectTemplate, Schema};
 
 use crate::decontamination::subtitle;
 use crate::objects::set_sync_var;
+use crate::session::plugins::aim::{Fit, Met};
 use crate::session::plugins::decisions::{Asker, Subject, listen};
 
 pub const COMPONENT: &str = "AlphaWarheadController";
@@ -98,6 +99,9 @@ struct Panel {
     template: ObjectTemplate,
     script: &'static str,
     colliders: Vec<(u8, [f32; 3])>,
+    /// The hierarchy paths of `colliders`, in the same order.
+    paths: Vec<String>,
+    position: [f32; 3],
     enabled: bool,
     unlocked: bool,
     scanner: u8,
@@ -183,23 +187,24 @@ impl Panels {
         } else {
             (0, 0, 0.0)
         };
-        let colliders = template
+        let (colliders, paths) = template
             .colliders
             .iter()
             .filter(|c| c.target.as_ref().is_some_and(|t| t.script == script))
             .map(|c| {
-                (
-                    c.collider_id,
-                    crate::geometry::add(position, crate::geometry::rotate(rotation, c.point)),
-                )
+                let point =
+                    crate::geometry::add(position, crate::geometry::rotate(rotation, c.point));
+                ((c.collider_id, point), c.path.clone())
             })
-            .collect();
+            .unzip();
         self.entries.insert(
             id,
             Panel {
                 template: template.clone(),
                 script,
                 colliders,
+                paths,
+                position,
                 enabled: read_bool("enabled"),
                 unlocked: read_bool("_unlocked"),
                 scanner,
@@ -210,6 +215,40 @@ impl Panels {
             },
         );
         true
+    }
+
+    /// The panel that the collider at a hierarchy path belongs to, whether it is the one at the
+    /// silo, and the id of the button.
+    pub(crate) fn interactable_at(&self, met: &Met) -> Option<(Fit, u32, bool, Option<u8>)> {
+        let mut best: Option<(Fit, u32, bool, Option<u8>)> = None;
+        for (&net_id, panel) in &self.entries {
+            let is_silo = panel.script == INTERNAL_PANEL;
+            let whole = met.fit(&panel.template.object, panel.position);
+            let parts = panel.colliders.iter().zip(&panel.paths);
+            let parts = parts.filter_map(|(&(id, point), path)| {
+                Some((met.fit(path, point)?, net_id, is_silo, Some(id)))
+            });
+            for found in whole
+                .map(|fit| (fit, net_id, is_silo, None))
+                .into_iter()
+                .chain(parts)
+            {
+                if best
+                    .as_ref()
+                    .is_none_or(|(known, ..)| found.0.is_better(known))
+                {
+                    best = Some(found);
+                }
+            }
+        }
+        best
+    }
+
+    /// `AlphaWarheadActivationPanel.IsUnlocked`.
+    pub fn is_unlocked(&self) -> bool {
+        self.entries
+            .values()
+            .any(|panel| panel.script == ACTIVATION_PANEL && panel.unlocked)
     }
 
     pub fn handles(&self, net_id: u32) -> bool {
@@ -611,6 +650,11 @@ impl Warhead {
         self.started = 0.0;
         self.cooldown_end = 0.0;
         self.sync(schema, world);
+    }
+
+    /// `CooldownEndTime`.
+    pub fn cooldown_end(&self) -> f64 {
+        self.cooldown_end
     }
 
     /// `CooldownEndTime > NetworkTime.time`: the warhead is restarting after a cancel.

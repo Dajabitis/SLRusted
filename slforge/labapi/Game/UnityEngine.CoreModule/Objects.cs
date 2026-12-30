@@ -170,8 +170,10 @@ public sealed class GameObject : Object
     public T[] GetComponents<T>() => [.. _components.OfType<T>()];
     public Component[] GetComponents(Type type) => [.. _components.Where(type.IsInstanceOfType)];
 
-    public T? GetComponentInParent<T>(bool includeInactive = false) => GetComponentsInParent<T>(includeInactive).FirstOrDefault();
-    public T[] GetComponentsInParent<T>(bool includeInactive = false)
+    public T? GetComponentInParent<T>() => GetComponentInParent<T>(false);
+    public T? GetComponentInParent<T>(bool includeInactive) => GetComponentsInParent<T>(includeInactive).FirstOrDefault();
+    public T[] GetComponentsInParent<T>() => GetComponentsInParent<T>(false);
+    public T[] GetComponentsInParent<T>(bool includeInactive)
     {
         List<T> found = [];
         for (Transform? at = transform; at is not null; at = at.parent)
@@ -180,8 +182,10 @@ public sealed class GameObject : Object
         return [.. found];
     }
 
-    public T? GetComponentInChildren<T>(bool includeInactive = false) => GetComponentsInChildren<T>(includeInactive).FirstOrDefault();
-    public T[] GetComponentsInChildren<T>(bool includeInactive = false) => !includeInactive && !activeInHierarchy ? [] :
+    public T? GetComponentInChildren<T>() => GetComponentInChildren<T>(false);
+    public T? GetComponentInChildren<T>(bool includeInactive) => GetComponentsInChildren<T>(includeInactive).FirstOrDefault();
+    public T[] GetComponentsInChildren<T>() => GetComponentsInChildren<T>(false);
+    public T[] GetComponentsInChildren<T>(bool includeInactive) => !includeInactive && !activeInHierarchy ? [] :
         [.. GetComponents<T>(), .. transform.Children.SelectMany(child => child.gameObject.GetComponentsInChildren<T>(includeInactive))];
 }
 
@@ -205,10 +209,14 @@ public class Component : Object
     public bool TryGetComponent(Type type, [NotNullWhen(true)] out Component? component) => gameObject.TryGetComponent(type, out component);
     public T[] GetComponents<T>() => gameObject.GetComponents<T>();
     public Component[] GetComponents(Type type) => gameObject.GetComponents(type);
-    public T? GetComponentInParent<T>(bool includeInactive = false) => gameObject.GetComponentInParent<T>(includeInactive);
-    public T[] GetComponentsInParent<T>(bool includeInactive = false) => gameObject.GetComponentsInParent<T>(includeInactive);
-    public T? GetComponentInChildren<T>(bool includeInactive = false) => gameObject.GetComponentInChildren<T>(includeInactive);
-    public T[] GetComponentsInChildren<T>(bool includeInactive = false) => gameObject.GetComponentsInChildren<T>(includeInactive);
+    public T? GetComponentInParent<T>() => GetComponentInParent<T>(false);
+    public T? GetComponentInParent<T>(bool includeInactive) => gameObject.GetComponentInParent<T>(includeInactive);
+    public T[] GetComponentsInParent<T>() => GetComponentsInParent<T>(false);
+    public T[] GetComponentsInParent<T>(bool includeInactive) => gameObject.GetComponentsInParent<T>(includeInactive);
+    public T? GetComponentInChildren<T>() => GetComponentInChildren<T>(false);
+    public T? GetComponentInChildren<T>(bool includeInactive) => gameObject.GetComponentInChildren<T>(includeInactive);
+    public T[] GetComponentsInChildren<T>() => GetComponentsInChildren<T>(false);
+    public T[] GetComponentsInChildren<T>(bool includeInactive) => gameObject.GetComponentsInChildren<T>(includeInactive);
 }
 
 [AttributeUsage(AttributeTargets.Class)]

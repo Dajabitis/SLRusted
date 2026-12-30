@@ -9,6 +9,7 @@ use slforge_host::game::{
     WarheadStateV1, WaveStateV1,
 };
 
+mod aim;
 mod corpses;
 mod decisions;
 mod facility;
@@ -20,6 +21,10 @@ pub(crate) mod permissions;
 mod players;
 mod screens;
 mod settings;
+use aim::{
+    door_deny, door_facts, elevator_facts, grenade_throw, locker_change, locker_facts,
+    player_camera, ray_aim, throwable_change, warhead_panel,
+};
 use corpses::{
     autosync_send, corpse_destroy, impact_module, pocket_do, pocket_next, ragdoll_details,
     ragdoll_spawn, ragdolls, relative_position, sinkhole_spawn,
@@ -42,9 +47,9 @@ use newcomers::{
 use permissions::{permission_check, permission_request};
 use players::{
     dummies, effect_assign, effect_end, effect_extend, player_address, player_console,
-    player_explode, player_facts, player_flags, player_ghost, player_group, player_kill_reason,
-    player_set_fake_role, player_set_ghost, player_set_seen_role, player_set_stamina,
-    player_spectated, player_stamina,
+    player_explode, player_facts, player_flags, player_ghost, player_group, player_hitmarker,
+    player_kill_reason, player_set_fake_role, player_set_ghost, player_set_seen_role,
+    player_set_stamina, player_spectated, player_stamina,
 };
 use screens::{
     player_change_text, player_hide_text, player_hint, player_show_text, screen_add, screen_close,
@@ -1989,6 +1994,17 @@ pub(super) fn table() -> GameplayApiV1 {
         player_launch,
         room_gravity,
         room_set_gravity,
+        player_hitmarker,
+        ray_aim,
+        door_facts,
+        door_deny,
+        locker_facts,
+        locker_change,
+        elevator_facts,
+        warhead_panel,
+        throwable_change,
+        grenade_throw,
+        player_camera,
     }
 }
 
@@ -2001,7 +2017,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            156 * std::mem::size_of::<usize>()
+            167 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);

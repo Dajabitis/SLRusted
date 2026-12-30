@@ -8,8 +8,17 @@ public class NetworkBehaviour : MonoBehaviour
 {
     public uint netId { get; protected internal set; }
 
+    /// <summary>The place among the behaviours of its object, which only the server knows: always the first here.</summary>
+    public byte ComponentIndex => 0;
+
     /// <summary>Shows it to the players, for what plugins can make.</summary>
     internal virtual void ServerSpawn() => throw new NotSupportedException($"Plugins cannot spawn a {GetType().Name} yet");
+}
+
+public static class NetworkTime
+{
+    /// <summary>The clock of the plugins, not the one that players see.</summary>
+    public static double time => Time.timeAsDouble;
 }
 
 public interface NetworkMessage;

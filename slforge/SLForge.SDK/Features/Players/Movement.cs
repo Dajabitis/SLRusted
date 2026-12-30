@@ -32,6 +32,8 @@ public readonly struct Movement : IEquatable<Movement>
         return ok;
     }
 
+    public bool TryGetView(out PlayerView view) => SlForgeGame.TryPlayerView(Handle, out view);
+
     public bool TryGetStoredYaw(out float yaw)
     {
         bool ok = SlForgeGame.TryReadPlayerState(Handle, out var state);

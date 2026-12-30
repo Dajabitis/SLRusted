@@ -939,3 +939,86 @@ fn pb2_scp018_inspect_never_primes_or_throws() {
     rig.throw(serial, 2, 1.3);
     assert!(rig.projectile("Scp018Projectile").is_none());
 }
+
+/// What a plugin finds with a ray straight down onto the middle of the room.
+fn aim_down(rig: &Rig, at: [f32; 3]) -> sl_game::session::plugins::aim::Aim {
+    let doors = sl_game::doors::Doors::new(Arc::new(
+        Schema::load(&data_root().join("schema/schema.json")).unwrap(),
+    ));
+    rig.session
+        .plugin_aim(
+            [at[0], at[1] + 1.0, at[2]],
+            [0.0, -2.0, 0.0],
+            5.0,
+            u32::MAX,
+            &doors,
+            &rig.world,
+        )
+        .expect("the floor at least")
+}
+
+fn data_root() -> std::path::PathBuf {
+    std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"))
+}
+
+#[test]
+fn plugins_find_dropped_throwables_and_change_them() {
+    use sl_game::session::plugins::{aim::AimKind, items::ThrowableChange};
+    const REST: f64 = 3.0;
+    let Some(data) = drop_rooms() else {
+        return;
+    };
+    let lying = |item, prefab, weight| {
+        let (mut rig, id) = drop_in_room(&data, "room:bare", item, prefab, weight, false);
+        for frame in 1..=120 {
+            rig.update(1.0 + f64::from(frame) / 60.0);
+        }
+        rig.rpcs(REST);
+        let at = rig.world.get(id).unwrap().position;
+        let aim = aim_down(&rig, at);
+        assert_eq!((aim.kind, aim.net_id), (AimKind::Pickup, id));
+        assert_eq!((aim.part, aim.name.as_str()), (item, prefab));
+        assert!(aim.distance < 1.0 && aim.normal[1] > 0.5, "{aim:?}");
+        (rig, id, at)
+    };
+    let change = |rig: &mut Rig, id, change| {
+        rig.session.plugin_change_throwable(
+            id,
+            change,
+            &rig.players,
+            &mut rig.world,
+            &mut rig.server,
+            REST,
+        )
+    };
+
+    // A fuse starts the ball, which then goes off when the plugin wants.
+    let (mut rig, id, at) = lying(item::SCP018, "Scp018Projectile", 0.5);
+    assert!(change(&mut rig, id, ThrowableChange::Fuse(2.0)));
+    assert!(!rig.is_pickup(id), "an active ball cannot be picked up");
+    rig.update(REST + 0.02);
+    assert_eq!(rig.sync_f64(id, "_syncTargetTime"), Some(REST + 2.0));
+    let missed = aim_down(&rig, [at[0] + 3.0, at[1], at[2]]);
+    assert_eq!((missed.kind, missed.net_id), (AimKind::Map, 0));
+    rig.update(REST + 2.05);
+    assert!(rig.world.get(id).is_none(), "its fuse ends");
+
+    let (mut rig, id, _) = lying(item::SCP2176, "Scp2176Projectile", 0.5);
+    assert!(change(&mut rig, id, ThrowableChange::Shatter));
+    rig.update(REST + 0.02);
+    assert!(
+        rig.explosion_types(REST + 0.02)
+            .contains(&(item::SCP2176 as u8))
+    );
+    assert!(rig.world.get(id).is_none());
+    assert!(
+        !change(&mut rig, id, ThrowableChange::Shatter),
+        "it is gone"
+    );
+
+    let (mut rig, id, _) = lying(item::SCP244A, "SCP244APickup Variant", 3.9);
+    assert!(change(&mut rig, id, ThrowableChange::Shatter));
+    assert!(!rig.is_pickup(id), "a broken jar cannot be picked up");
+}

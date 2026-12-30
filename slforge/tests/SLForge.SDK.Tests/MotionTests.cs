@@ -11,6 +11,7 @@ internal static unsafe partial class Program
     static float launchSpeed;
     static Vector3? roomGravity;
     static bool canPickupMove;
+    static (float Size, int Audio, int Kind) hitmarker;
     static Vector3 pickupVelocity;
 
     static void MotionTests()
@@ -20,6 +21,12 @@ internal static unsafe partial class Program
         foreach (float speed in new[] { 0, -1, float.NaN, Movement.MaxLaunchSpeed + 1 })
             Expect<ArgumentOutOfRangeException>(() => p.Movement.TryLaunch(speed));
         Check(!default(Movement).TryLaunch(8), "nobody is not launched");
+
+        Check(p.TryShowHitmarker() && hitmarker == (1, 1, 1), "usual hitmarker");
+        Check(p.TryShowHitmarker(2, HitmarkerType.Blocked, playSound: false) && hitmarker == (2, 0, 2), "silent blocked hitmarker");
+        Expect<ArgumentOutOfRangeException>(() => p.TryShowHitmarker(float.NaN));
+        Expect<ArgumentOutOfRangeException>(() => p.TryShowHitmarker(1, (HitmarkerType)3));
+        Check(!default(Player).TryShowHitmarker(), "nobody gets no hitmarker");
 
         var room = Facility.Rooms[0];
         Check(room.TryGetGravity(out var gravity) && gravity == Movement.DefaultGravity, "usual gravity of a room");
@@ -57,6 +64,8 @@ internal static unsafe partial class Program
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GLaunch(IntPtr c, EntityHandle h, float speed) { int s = GPlayer(h); if (s == 0) launchSpeed = speed; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GHitmarker(IntPtr c, EntityHandle h, float size, int audio, int kind) { int s = GPlayer(h); if (s == 0) hitmarker = (size, audio, kind); return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GRoomGravity(IntPtr c, ulong world, uint index, float* gravity)
     {

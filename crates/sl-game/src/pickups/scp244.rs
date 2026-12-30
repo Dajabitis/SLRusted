@@ -224,21 +224,33 @@ impl Searches {
                 destroyed.push(id);
             }
         }
-        let mut destroyed_serials = Vec::new();
-        for id in destroyed {
-            if let Some(serial) = self.pickup_serial(id) {
-                destroyed_serials.push(serial);
-            }
-            let searchers: Vec<_> = self
-                .active
-                .iter()
-                .filter_map(|(&conn, search)| (search.target == id).then_some(conn))
-                .collect();
-            for conn in searchers {
-                self.cancel(conn, world, server, now);
-            }
-            self.hide_jar(id, State::Destroyed, world);
+        destroyed
+            .into_iter()
+            .filter_map(|id| self.break_jar(id, world, server, now))
+            .collect()
+    }
+
+    /// `Scp244DeployablePickup.State = Destroyed`. Returns the serial of the jar.
+    pub(crate) fn break_jar(
+        &mut self,
+        id: u32,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u16> {
+        if self.scp244_state(id)?.model_destroyed() {
+            return None;
         }
-        destroyed_serials
+        let serial = self.pickup_serial(id);
+        let searchers: Vec<_> = self
+            .active
+            .iter()
+            .filter_map(|(&conn, search)| (search.target == id).then_some(conn))
+            .collect();
+        for conn in searchers {
+            self.cancel(conn, world, server, now);
+        }
+        self.hide_jar(id, State::Destroyed, world);
+        serial
     }
 }

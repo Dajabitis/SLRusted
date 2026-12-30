@@ -68,7 +68,6 @@ internal static class PatchedMethods
     }
 
     private static readonly NetworkReader Nothing = new();
-    private static readonly AlphaWarheadNukesitePanel Lever = new();
     private static readonly CheaterReport Reports = new();
     private static readonly Scp914Controller Scp914 = new();
     private static readonly Scp330Interobject Bowl = new();
@@ -147,7 +146,7 @@ internal static class PatchedMethods
             AlphaWarheadActivationPanel.Instance.ServerInteract(a.Hub, (byte)a.Detail)),
         Of<AlphaWarheadActivationPanel>(DecisionKinds.WarheadButton, nameof(AlphaWarheadActivationPanel.ServerInteractKeycard), a =>
             AlphaWarheadActivationPanel.Instance.ServerInteractKeycard(a.Hub)),
-        Of<AlphaWarheadNukesitePanel>(DecisionActions.WarheadLever, nameof(AlphaWarheadNukesitePanel.ServerInteract), a => Lever.ServerInteract(a.Hub, 0)),
+        Of<AlphaWarheadNukesitePanel>(DecisionActions.WarheadLever, nameof(AlphaWarheadNukesitePanel.ServerInteract), a => AlphaWarheadNukesitePanel.One.ServerInteract(a.Hub, 0)),
         Of<AlphaWarheadController>(DecisionKinds.WarheadStart, nameof(AlphaWarheadController.StartDetonation), a =>
             AlphaWarheadController.Singleton.StartDetonation(a.IsSet, false, a.Player?.ReferenceHub)),
         Of<AlphaWarheadController>(DecisionKinds.WarheadStop, nameof(AlphaWarheadController.CancelDetonation), a =>

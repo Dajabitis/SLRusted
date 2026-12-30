@@ -158,33 +158,6 @@ namespace InventorySystem.Items.Radio
     }
 }
 
-namespace InventorySystem.Items.Pickups
-{
-    /// <summary>It only tells plugins what kind of pickup it is.</summary>
-    public class ItemPickupBase : Mirror.NetworkBehaviour
-    {
-        internal ItemPickupBase() { }
-        public void DestroySelf() => Mirror.NetworkServer.Destroy(gameObject);
-    }
-}
-
-namespace InventorySystem.Items.ThrowableProjectiles
-{
-    public class ThrownProjectile : Pickups.ItemPickupBase { internal ThrownProjectile() { } }
-    public class TimeGrenade : ThrownProjectile
-    {
-        internal TimeGrenade() { }
-        [ServerCalls, MethodImpl(ServerCall.Kept)]
-        public virtual bool ServerFuseEnd() => ServerCall.Is();
-    }
-
-    public class EffectGrenade : TimeGrenade { internal EffectGrenade() { } }
-    public class ExplosionGrenade : EffectGrenade { internal ExplosionGrenade() { } }
-    public class FlashbangGrenade : EffectGrenade { internal FlashbangGrenade() { } }
-    public class Scp2176Projectile : EffectGrenade { internal Scp2176Projectile() { } }
-    public class Scp018Projectile : TimeGrenade { internal Scp018Projectile() { } }
-}
-
 namespace InventorySystem.Items.Keycards
 {
     /// <summary>Any item that opens doors.</summary>

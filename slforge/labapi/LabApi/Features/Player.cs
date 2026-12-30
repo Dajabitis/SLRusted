@@ -291,6 +291,20 @@ public class Player
     private bool Has(AdminFlag flag) => CanAsk && _player.TryGetAdminFlags(out AdminFlag flags) && flags.HasFlag(flag);
     private void Set(AdminFlag flag, bool isOn) => ServerTurn.Do(() => _player.TrySetAdminFlag(flag, isOn));
 
+    /// <summary>Where they look from and to. It cannot be moved.</summary>
+    public Transform Camera
+    {
+        get
+        {
+            if (field is null)
+            {
+                field = new GameObject("PlayerCamera").transform;
+                field.Real = new CameraPlace(this);
+            }
+            return field;
+        }
+    }
+
     /// <summary>Which way the body faces.</summary>
     public Quaternion Rotation =>
         CanAsk && _player.Movement.TryGetStoredYaw(out float yaw) ? Quaternion.Euler(0, yaw, 0) : Quaternion.identity;
@@ -429,6 +443,9 @@ public class Player
         if (!IsDestroyed && IsPlayer)
             ServerTurn.Do(() => _player.TrySendHint(text ?? string.Empty, duration));
     }
+
+    /// <summary>The mark of a hit, also for those who spectate the player.</summary>
+    public void SendHitMarker(float size = 1f) => Hitmarker.SendHitmarkerDirectly(ReferenceHub, size);
 
     public void SendConsoleMessage(string message, string color = "green")
     {

@@ -3,7 +3,6 @@ using Interactables.Interobjects.DoorUtils;
 using UnityEngine;
 using SdkDoor = sdk::SLForge.SDK.World.Door;
 using SdkDoors = sdk::SLForge.SDK.World.Doors;
-using SdkLockReason = sdk::SLForge.SDK.World.DoorLockReason;
 
 namespace LabApi.Features.Enums
 {
@@ -23,22 +22,29 @@ namespace LabApi.Features.Wrappers
 
     public class Door
     {
-        private readonly SdkDoor? _door;
+        private SdkDoor? _door => Base.Sdk;
 
-        /// <summary>A door that a player uses. <see cref="Base"/> knows it as it was then.</summary>
         internal Door(DoorVariant door)
         {
-            (Base, _door) = (door, SdkDoors.List.Where(known => known.NetId == door.netId).Select(known => (SdkDoor?)known).FirstOrDefault());
-            Place();
+            Base = door;
+            Base.Real ??= new FixedPlace(door.netId, "Door", Position, Rotation, () => IsThere(door.netId));
         }
 
-        internal Door(SdkDoor door)
+        internal Door(SdkDoor door) : this(DoorVariant.Of(door)) { }
+
+        /// <summary>Asked about every door that has an object, in every frame.</summary>
+        private static bool IsThere(uint netId)
         {
-            (Base, _door) = (new DoorVariant(door.NetId, default, door.TargetOpen), door);
-            Place();
+            const int Frames = 50;
+            if (ServerTurn.IsOpen && (_there is null || ServerTurn.Frame - _thereAt is >= Frames or < 0))
+                (_there, _thereAt) = ([.. SdkDoors.List.Select(door => door.NetId)], ServerTurn.Frame);
+            return _there?.Contains(netId) != false;
         }
 
-        private void Place() => Base.Real = new FixedPlace(Base.netId, "Door", Position, Rotation, () => !IsDestroyed);
+        private static HashSet<uint>? _there;
+        private static int _thereAt;
+
+        public static Door? Get(DoorVariant? doorVariant) => doorVariant is null ? null : new Door(doorVariant);
 
         public Quaternion Rotation => _door is { } door && door.TryGetForward(out var ahead)
             ? Quaternion.LookRotation(new(ahead.X, ahead.Y, ahead.Z)) : Quaternion.identity;
@@ -78,13 +84,8 @@ namespace LabApi.Features.Wrappers
             set => _door?.TrySetOpen(value);
         }
 
-        /// <summary>Only <see cref="DoorLockReason.AdminCommand"/>: the other locks are the server's own.</summary>
-        public void Lock(DoorLockReason reason, bool enabled)
-        {
-            if (reason != DoorLockReason.AdminCommand)
-                throw new NotSupportedException($"A plugin cannot lock doors as {reason}, only as {DoorLockReason.AdminCommand}");
-            _door?.TrySetLock((SdkLockReason)reason, enabled);
-        }
+        /// <summary>Only <see cref="DoorLockReason.AdminCommand"/> and <see cref="DoorLockReason.Isolation"/>: the other locks are the server's own.</summary>
+        public void Lock(DoorLockReason reason, bool enabled) => Base.ServerChangeLock(reason, enabled);
 
         private SdkDoor? Now => _door is { } door && door.TryRefresh(out SdkDoor now) ? now : null;
 

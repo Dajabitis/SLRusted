@@ -84,8 +84,14 @@ unsafe extern "C" fn door_lock(
     enabled: i32,
 ) -> i32 {
     with_player_api(ctx, true, |api| unsafe {
-        // Plugins may only use ADMIN_COMMAND. Never clear decontamination, warhead or SCP locks.
-        if reason != u32::from(sl_game::doors::lock::ADMIN_COMMAND) || !(0..=1).contains(&enabled) {
+        // `Isolation` is what plugins of LabAPI lock with; the server only sets it itself where
+        // the config isolates the checkpoints. Never clear decontamination, warhead or SCP locks.
+        use sl_game::doors::lock;
+        if ![lock::ADMIN_COMMAND, lock::ISOLATION]
+            .map(u32::from)
+            .contains(&reason)
+            || !(0..=1).contains(&enabled)
+        {
             return 3;
         }
         if api.doors.is_null() {

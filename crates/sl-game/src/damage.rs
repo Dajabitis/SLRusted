@@ -52,7 +52,7 @@ const KILLED_BY_PLAYER: u8 = 1;
 /// `SpectatorSpawnReason.Other`.
 const SPAWN_REASON_OTHER: u8 = 2;
 /// `HitmarkerType.Regular`.
-const HITMARKER_REGULAR: i32 = 1;
+pub(crate) const HITMARKER_REGULAR: i32 = 1;
 /// `StandardDamageHandler.KillValue`.
 pub const KILL: f32 = -1.0;
 
@@ -1486,10 +1486,16 @@ pub(crate) fn apply_damage_scoped(
 
 /// `Hitmarker.HitmarkerMessage` for `SendHitmarkerDirectly(hub, size)`.
 pub fn write_hitmarker(w: &mut NetworkWriter, size: f32) {
+    write_hitmarker_kind(w, size, true, HITMARKER_REGULAR);
+}
+
+/// `Hitmarker.HitmarkerMessage` with all that `SendHitmarkerDirectly` takes. `kind` is a
+/// `HitmarkerType`.
+pub(crate) fn write_hitmarker_kind(w: &mut NetworkWriter, size: f32, audio: bool, kind: i32) {
     let size = size.clamp(0.0, 2.55);
     w.write_u8((size / 2.55 * 255.0).round_ties_even() as u8)
-        .write_bool(true)
-        .write_i32(HITMARKER_REGULAR);
+        .write_bool(audio)
+        .write_i32(kind);
 }
 
 /// The player a ragdoll is made of, as it was when it died.

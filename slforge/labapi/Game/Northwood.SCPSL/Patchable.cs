@@ -1,3 +1,4 @@
+extern alias sdk;
 using System.Runtime.CompilerServices;
 using InventorySystem.Items;
 using InventorySystem.Items.Firearms.Attachments.Components;
@@ -6,6 +7,7 @@ using Mirror;
 using PlayerRoles;
 using PlayerRoles.Subroutines;
 using UnityEngine;
+using SdkWarhead = sdk::SLForge.SDK.World.Warhead;
 
 // The methods in which the game asks LabAPI's plugins, for plugins that patch them instead. They are empty: the server
 // calls one before it does what the method stands for, and does not do it when a patch keeps the method from running.
@@ -14,7 +16,20 @@ using UnityEngine;
 public class AlphaWarheadController : NetworkBehaviour
 {
     internal AlphaWarheadController() { }
-    public static AlphaWarheadController Singleton { get; } = new();
+    private static readonly AlphaWarheadController One = new();
+
+    /// <summary>When it can be started again after a stop, on the clock of <c>NetworkTime.time</c>. Up to date in <see cref="Singleton"/>.</summary>
+    public double CooldownEndTime;
+
+    public static AlphaWarheadController Singleton
+    {
+        get
+        {
+            if (ServerTurn.IsOpen && SdkWarhead.TryReadPanel(out float cooldown, out _))
+                One.CooldownEndTime = cooldown > 0 ? NetworkTime.time + cooldown : 0;
+            return One;
+        }
+    }
 
     [ServerCalls, MethodImpl(ServerCall.Kept)]
     public void StartDetonation(bool isAutomatic = false, bool suppressSubtitles = false, ReferenceHub? trigger = null) =>
@@ -27,6 +42,7 @@ public class AlphaWarheadController : NetworkBehaviour
 public class AlphaWarheadNukesitePanel : NetworkBehaviour
 {
     internal AlphaWarheadNukesitePanel() { }
+    internal static AlphaWarheadNukesitePanel One { get; } = new();
     [ServerCalls, MethodImpl(ServerCall.Kept)]
     public void ServerInteract(ReferenceHub ply, byte colliderId) => ServerCall.Here();
 }
@@ -379,39 +395,13 @@ namespace Scp914
     }
 }
 
-namespace MapGeneration.Distributors
-{
-    public class Locker : NetworkBehaviour
-    {
-        internal Locker() { }
-        [ServerCalls, MethodImpl(ServerCall.Kept)]
-        public virtual void ServerInteract(ReferenceHub ply, byte colliderId) => ServerCall.Here();
-    }
-}
-
 namespace Interactables.Interobjects
 {
-    public abstract class ElevatorChamber : NetworkBehaviour
-    {
-        private protected ElevatorChamber() { }
-        [ServerCalls, MethodImpl(ServerCall.Kept)]
-        public void ServerInteract(ReferenceHub ply, byte colliderId) => ServerCall.Here();
-    }
-
-    internal sealed class UsedElevator : ElevatorChamber;
-
     public class Scp330Interobject : NetworkBehaviour
     {
         internal Scp330Interobject() { }
         [ServerCalls, MethodImpl(ServerCall.Kept)]
         public void ServerInteract(ReferenceHub ply, byte colliderId) => ServerCall.Here();
-    }
-
-    public class PryableDoor : DoorUtils.DoorVariant
-    {
-        internal PryableDoor(uint id) : base(id, default, false) { }
-        [ServerCalls, MethodImpl(ServerCall.Kept)]
-        public bool TryPryGate(ReferenceHub player) => ServerCall.Is();
     }
 }
 
@@ -515,16 +505,6 @@ namespace InventorySystem.Items.Coin
         internal Coin() { }
         [ServerCalls, MethodImpl(ServerCall.Kept)]
         public void ServerProcessCmd(NetworkReader reader) => ServerCall.Here();
-    }
-}
-
-namespace InventorySystem.Items.ThrowableProjectiles
-{
-    public class ThrowableItem : ItemBase
-    {
-        internal ThrowableItem() { }
-        [ServerCalls, MethodImpl(ServerCall.Kept)]
-        public void ServerProcessThrowConfirmation(bool fullForce, Vector3 startPos, Quaternion startRot, Vector3 startVel) => ServerCall.Here();
     }
 }
 

@@ -41,6 +41,16 @@ public class Pickup
     {
         (_serial, Base) = (serial, pickup);
         Base.Real = new PickupPlace(this);
+        Base.Info = new(type, 0, serial);
+        Base.PhysicsModule ??= new PickupStandardPhysics(Base, Rigidbody!);
+        Base.InfoChanged = info =>
+        {
+            if (info.ItemId != Type)
+                throw new NotSupportedException("A pickup cannot become another item");
+            IsLocked = info.Locked;
+            if (info.WeightKg > 0)
+                Weight = info.WeightKg;
+        };
     }
 
     internal static Pickup Of(ItemType type, ushort serial, uint netId, Vector3 position, int charges)
@@ -51,8 +61,11 @@ public class Pickup
                 jailbird.TotalCharges = charges;
             return known;
         }
-        Pickup pickup = Make(type, serial, position,
-            type == ItemType.Jailbird ? new BaseJailbirdPickup { netId = netId, TotalCharges = charges } : new ItemPickupBase { netId = netId });
+        ItemPickupBase whole = BaseOf(type);
+        whole.netId = netId;
+        if (whole is BaseJailbirdPickup used)
+            used.TotalCharges = charges;
+        Pickup pickup = Make(type, serial, position, whole);
         if (netId != 0)
             Known[netId] = pickup;
         return pickup;
@@ -62,6 +75,26 @@ public class Pickup
     {
         Pickup found = Of((ItemType)pickup.Type, pickup.Serial, pickup.NetId, From(pickup.Position), 0);
         found.Take(pickup);
+        return found;
+    }
+
+    private static ItemPickupBase BaseOf(ItemType type) => type switch
+    {
+        ItemType.Jailbird => new BaseJailbirdPickup(),
+        ItemType.GrenadeHE or ItemType.GrenadeFlash => new TimedGrenadePickup(),
+        ItemType.SCP018 => new Scp018Projectile(),
+        ItemType.SCP2176 => new Scp2176Projectile(),
+        ItemType.SCP244a or ItemType.SCP244b => new Scp244DeployablePickup(),
+        _ => new ItemPickupBase(),
+    };
+
+    /// <summary>With everything that <see cref="Base"/> tells. Null when there is no such pickup.</summary>
+    internal static Pickup? At(uint netId)
+    {
+        if (!SdkPickups.List.Where(pickup => pickup.NetId == netId).Select(pickup => (SdkPickup?)pickup).FirstOrDefault().HasValue)
+            return null;
+        Pickup found = List.First(pickup => pickup.Base.netId == netId);
+        found.Base.Info = new(found.Type, found.Weight, found.Serial, found.IsLocked) { InUse = found.IsInUse };
         return found;
     }
 
@@ -266,7 +299,7 @@ public class Pickup
     {
         if (type == ItemType.None)
             return null;
-        Pickup pickup = Make(type, 0, position, type == ItemType.Jailbird ? new BaseJailbirdPickup() : new ItemPickupBase());
+        Pickup pickup = Make(type, 0, position, BaseOf(type));
         (pickup._rotation, pickup._scale) = (rotation, scale);
         if (networkSpawn)
             pickup.Spawn();
@@ -408,14 +441,7 @@ public class Projectile : Pickup
 
 public class TimedGrenadeProjectile : Projectile
 {
-    private TimedGrenadeProjectile(ItemType type, ushort serial, Vector3 position, uint netId) : base(type, serial, position, type switch
-    {
-        ItemType.GrenadeHE => new ExplosionGrenade { netId = netId },
-        ItemType.GrenadeFlash => new FlashbangGrenade { netId = netId },
-        ItemType.SCP2176 => new Scp2176Projectile { netId = netId },
-        ItemType.SCP018 => new Scp018Projectile { netId = netId },
-        _ => new TimeGrenade { netId = netId },
-    }) { }
+    private TimedGrenadeProjectile(ItemType type, ushort serial, Vector3 position, uint netId) : base(type, serial, position, ThrownProjectile.New(type, netId)) { }
 
     internal static TimedGrenadeProjectile Of(ItemType type, ushort serial, Vector3 position, uint netId) => new(type, serial, position, netId);
 

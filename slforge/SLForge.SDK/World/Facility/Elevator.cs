@@ -25,9 +25,19 @@ public enum ElevatorGroup
     Scp953 = 19,
 }
 
+public enum ElevatorSequence { StartingSequence, DoorClosing, MovingAway, Arriving, DoorOpening, Ready }
+
+/// <param name="LocksOfAny">What any of its doors is locked by.</param>
+/// <param name="LocksOfAll">What all of its doors are locked by.</param>
+/// <param name="Doors">Their network ids, from the lowest level.</param>
+public readonly record struct ElevatorSnapshot(ElevatorGroup Group, ElevatorSequence Sequence, int DestinationLevel, int NextLevel,
+    DoorLockReason LocksOfAny, DoorLockReason LocksOfAll, float TravelTime, float DoorOpenTime, float DoorCloseTime, IReadOnlyList<uint> Doors);
+
 /// <summary>Administrative elevator operations.</summary>
 public static class Elevator
 {
+    public static bool TryRead(ElevatorGroup group, out ElevatorSnapshot elevator) => SlForgeGame.TryElevator((int)group, out elevator);
+
     /// <summary>Sends a group to a 0-based destination level (admin ElevatorSend semantics, queueing when busy). Administrative sends do not raise ElevatorUsed (that event is for player interactions).</summary>
     public static bool TrySend(ElevatorGroup group, uint level) => SlForgeGame.ElevatorSend((int)group, level);
 

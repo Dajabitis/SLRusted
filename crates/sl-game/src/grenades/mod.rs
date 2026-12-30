@@ -458,6 +458,12 @@ pub(crate) struct Projectile {
     synced_end: f64,
 }
 
+impl Projectile {
+    pub(crate) fn weight(&self) -> Option<f32> {
+        self.throw_mass
+    }
+}
+
 /// A dropped SCP-018 or SCP-2176 at the start of a physics step.
 pub(crate) struct DroppedThrowable {
     pub(crate) item: i32,
@@ -488,6 +494,18 @@ pub(crate) struct FlybyEvent {
     pub(crate) owner: ConnectionId,
     pub(crate) attacker: Attacker,
     pub(crate) event: flyby::Event,
+}
+
+/// Whose a projectile is that nobody has thrown.
+fn nobody() -> (ConnectionId, Attacker) {
+    let nobody = Attacker {
+        net_id: 0,
+        player_id: 0,
+        nickname: String::new(),
+        role: crate::roles::role::NONE,
+        unit_name_id: 0,
+    };
+    (-1, nobody)
 }
 
 /// Older asset exports only support the grenade-layer fallback.
@@ -582,16 +600,7 @@ impl Grenades {
         ) else {
             return false;
         };
-        let (owner, attacker) = dropped.owner.unwrap_or_else(|| {
-            let nobody = Attacker {
-                net_id: 0,
-                player_id: 0,
-                nickname: String::new(),
-                role: crate::roles::role::NONE,
-                unit_name_id: 0,
-            };
-            (-1, nobody)
-        });
+        let (owner, attacker) = dropped.owner.unwrap_or_else(nobody);
         let mut scp018 = None;
         let mut scp2176 = None;
         let mut end = f64::INFINITY;
@@ -639,6 +648,64 @@ impl Grenades {
             synced_end: 0.0,
         });
         true
+    }
+
+    /// A dropped `Scp018Projectile` or `Scp2176Projectile` that starts to count down where it is.
+    pub(crate) fn start_dropped(&mut self, dropped: DroppedThrowable, end: f64) -> bool {
+        let (scp018, scp2176) = match self.configs.get(&dropped.item).map(|c| &c.blast) {
+            Some(Blast::Scp018(_)) => (Some(scp018::ProjectileState::default()), None),
+            Some(Blast::Scp2176(_)) => (None, Some(scp2176::ProjectileState::default())),
+            _ => return false,
+        };
+        let (owner, attacker) = dropped.owner.unwrap_or_else(nobody);
+        self.active.push(Projectile {
+            owner,
+            attacker,
+            item: dropped.item,
+            serial: dropped.serial,
+            position: dropped.motion.position,
+            net_id: dropped.net_id,
+            rotation: dropped.motion.rotation,
+            velocity: dropped.motion.velocity,
+            angular: dropped.motion.angular_velocity,
+            end,
+            simulated: dropped.step_start,
+            resting: false,
+            rapier_body: false,
+            throw_mass: Some(dropped.weight),
+            motion_sync: dropped.motion_sync,
+            scp018,
+            scp2176,
+            flyby: None,
+            synced_end: 0.0,
+        });
+        true
+    }
+
+    /// The closest projectile along the unit `direction` that moves without a rigid body.
+    pub(crate) fn raycast(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max: f32,
+        mask: u32,
+    ) -> Option<(u32, f32, Vec3)> {
+        self.active
+            .iter()
+            .filter(|p| !p.rapier_body)
+            .filter_map(|p| {
+                let raw = &self.configs.get(&p.item)?.raw.projectile;
+                let is_on_layer = raw.layer.is_none_or(|layer| mask >> layer & 1 != 0);
+                let to_center = crate::geometry::sub(p.position, origin);
+                let along = dot(to_center, direction);
+                let depth = raw.radius * raw.radius - (dot(to_center, to_center) - along * along);
+                let distance = along - depth.max(0.0).sqrt();
+                let at = add(origin, scale(direction, distance));
+                let normal = crate::geometry::normalized(crate::geometry::sub(at, p.position));
+                (is_on_layer && depth >= 0.0 && (0.0..=max).contains(&distance))
+                    .then_some((p.net_id, distance, normal))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     #[allow(clippy::too_many_arguments)]

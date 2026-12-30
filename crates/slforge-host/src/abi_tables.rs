@@ -169,6 +169,17 @@ game_tables! {
         pub player_launch: unsafe extern "C" fn(*mut (), Handle, f32) -> i32,
         pub room_gravity: unsafe extern "C" fn(*mut (), u64, u32, *mut f32) -> i32,
         pub room_set_gravity: unsafe extern "C" fn(*mut (), u64, u32, *const f32) -> i32,
+        pub player_hitmarker: unsafe extern "C" fn(*mut (), Handle, f32, i32, i32) -> i32,
+        pub ray_aim: unsafe extern "C" fn(*mut (), *const f32, u32, *mut i32, *mut f32, *mut u8, i32, *mut i32) -> i32,
+        pub door_facts: unsafe extern "C" fn(*mut (), u32, u32, *mut i32, *mut f32) -> i32,
+        pub door_deny: unsafe extern "C" fn(*mut (), u32, u32, i32) -> i32,
+        pub locker_facts: unsafe extern "C" fn(*mut (), u32, *mut i32, i32, *mut i32) -> i32,
+        pub locker_change: unsafe extern "C" fn(*mut (), u32, i32, i32, i32) -> i32,
+        pub elevator_facts: unsafe extern "C" fn(*mut (), i32, *mut i32, i32, *mut i32, *mut f32) -> i32,
+        pub warhead_panel: unsafe extern "C" fn(*mut (), *mut f32, *mut i32) -> i32,
+        pub throwable_change: unsafe extern "C" fn(*mut (), u32, i32, Handle, *const f32) -> i32,
+        pub grenade_throw: unsafe extern "C" fn(*mut (), Handle, i32, *const f32, *mut u32) -> i32,
+        pub player_camera: unsafe extern "C" fn(*mut (), Handle, *mut f32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

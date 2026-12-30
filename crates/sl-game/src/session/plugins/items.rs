@@ -4,9 +4,11 @@
 use sl_net::ConnectionId;
 use sl_net::MirrorServer;
 use sl_net::world::World;
+use sl_physics::dynamics::Motion;
 
 use crate::firearms::{Change, Details};
 use crate::inventory::item;
+use crate::pickups::MIN_PHYSICS_WEIGHT;
 use crate::players::Players;
 use crate::scp330::{Candy, MAX_CANDIES};
 use crate::session::{PickupSpawnState, Session};
@@ -22,6 +24,20 @@ pub enum PickupChange {
     /// It changes how long picking up takes, not how the pickup falls.
     Weight(f32),
     Ammo(u16),
+}
+
+/// What plugins do to SCP-018, SCP-2176 and SCP-244 in the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ThrowableChange {
+    Owner(ConnectionId),
+    /// Added to the speed.
+    Push([f32; 3]),
+    /// `Rigidbody.AddForce` for one step, in newtons.
+    Force([f32; 3]),
+    /// Goes off after so many seconds.
+    Fuse(f64),
+    /// SCP-2176 goes off, SCP-244 breaks.
+    Shatter,
 }
 
 /// What plugins read of a pickup besides where it is.
@@ -260,29 +276,28 @@ impl Session {
         true
     }
 
-    /// A thrown projectile that is active already. `fuse` replaces its own time.
+    /// A thrown projectile that is active already. `fuse` replaces its own time. The motion is
+    /// where it starts and how fast. Its net id, or none for what cannot be thrown so.
     #[allow(clippy::too_many_arguments)]
     pub fn plugin_spawn_grenade(
         &mut self,
         owner: ConnectionId,
         item_type: i32,
-        position: [f32; 3],
+        motion: Motion,
         fuse: Option<f64>,
         players: &Players,
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
-    ) -> bool {
+    ) -> Option<u32> {
         // SCP-018, SCP-2176 and the fly-by grenades start with a throw.
         if !matches!(item_type, item::GRENADE_HE | item::GRENADE_FLASH) {
-            return false;
+            return None;
         }
         let weight = self.searches.template(item_type).and_then(|(_, w)| *w);
-        let Some((attacker, inventories)) =
-            self.attacker(owner, players).zip(self.inventories.as_mut())
-        else {
-            return false;
-        };
+        let (attacker, inventories) = self
+            .attacker(owner, players)
+            .zip(self.inventories.as_mut())?;
         let serial = inventories.next_serial();
         let is_spawned = self.grenades.spawn(
             owner,
@@ -290,10 +305,10 @@ impl Session {
             item_type,
             serial,
             weight,
-            position,
-            NO_ROTATION,
-            [0.0; 3],
-            [0.0; 3],
+            motion.position,
+            motion.rotation,
+            motion.velocity,
+            motion.angular_velocity,
             &self.schema,
             &self.waypoints,
             world,
@@ -302,12 +317,102 @@ impl Session {
             false,
             self.physics.as_mut(),
         );
-        if let Some((fuse, projectile)) = fuse.zip(self.grenades.active.last_mut())
-            && is_spawned
-        {
+        let projectile = self.grenades.active.last_mut().filter(|_| is_spawned)?;
+        if let Some(fuse) = fuse {
             projectile.end = now + fuse;
         }
-        is_spawned
+        Some(projectile.net_id)
+    }
+
+    /// SCP-018 or SCP-2176, dropped or thrown, or a dropped SCP-244.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_change_throwable(
+        &mut self,
+        id: u32,
+        change: ThrowableChange,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let flying = self.grenades.active.iter().position(|p| p.net_id == id);
+        let item_type = match flying {
+            Some(index) => self.grenades.active[index].item,
+            None => match self.searches.pickup_item(id) {
+                Some(item_type) => item_type,
+                None => return false,
+            },
+        };
+        let change = match change {
+            ThrowableChange::Force(force) => {
+                let weight = match flying {
+                    Some(index) => self.grenades.active[index].weight(),
+                    None => self.searches.tracked_pickup_weight(id),
+                };
+                let step = self.physics.as_ref().and_then(|p| p.dynamics());
+                let Some(step) = step.map(|dynamics| dynamics.fixed_step() as f32) else {
+                    return false;
+                };
+                let mass = weight.unwrap_or_default().max(MIN_PHYSICS_WEIGHT);
+                ThrowableChange::Push(crate::geometry::scale(force, step / mass))
+            }
+            change => change,
+        };
+        match change {
+            ThrowableChange::Owner(conn) => {
+                let Some(attacker) = self.attacker(conn, players) else {
+                    return false;
+                };
+                match flying {
+                    Some(index) => {
+                        let projectile = &mut self.grenades.active[index];
+                        (projectile.owner, projectile.attacker) = (conn, attacker);
+                    }
+                    None => self.searches.set_previous_owner(id, conn, attacker),
+                }
+                true
+            }
+            ThrowableChange::Push(push) => match flying {
+                Some(index) => {
+                    let projectile = &mut self.grenades.active[index];
+                    // `Scp018Physics` moves an activated ball, and its rigid body is kinematic.
+                    if projectile
+                        .scp018
+                        .as_ref()
+                        .is_some_and(|s| s.activated_at.is_some())
+                    {
+                        return false;
+                    }
+                    projectile.velocity = crate::geometry::add(projectile.velocity, push);
+                    projectile.resting = false;
+                    true
+                }
+                None => {
+                    let dynamics = self.physics.as_mut().and_then(|p| p.dynamics_mut());
+                    self.searches
+                        .change_motion(id, world, &self.waypoints, dynamics, |motion| {
+                            motion.velocity = crate::geometry::add(motion.velocity, push);
+                        })
+                }
+            },
+            ThrowableChange::Fuse(fuse) => {
+                matches!(item_type, item::SCP018 | item::SCP2176)
+                    && self.start_fuse(id, fuse, world, server, now)
+            }
+            ThrowableChange::Shatter if item_type == item::SCP2176 => {
+                self.start_fuse(id, 0.0, world, server, now)
+            }
+            ThrowableChange::Shatter if crate::scp244::is_jar(item_type) => {
+                let Some(serial) = self.searches.break_jar(id, world, server, now) else {
+                    return false;
+                };
+                if let Some(inventories) = &mut self.inventories {
+                    inventories.destroy_item_state(serial);
+                }
+                true
+            }
+            ThrowableChange::Shatter | ThrowableChange::Force(_) => false,
+        }
     }
 
     /// The puddle of SCP-173.

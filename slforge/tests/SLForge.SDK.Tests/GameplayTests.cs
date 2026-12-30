@@ -31,7 +31,7 @@ internal static unsafe partial class Program
         Check(!default(Item).Exists && !default(Item).IsCurrent && !default(Item).TryDrop(), "unassigned item needs no capability");
         Check(!default(Firearm).TryRead(out _) && !default(Firearm).TrySetAttachments(1, out var absentCode)
             && absentCode == 0, "unassigned firearm needs no capability");
-        Check(sizeof(GameplayApiNative) == 156 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 167 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
@@ -112,6 +112,10 @@ internal static unsafe partial class Program
             PermissionCheck = &GPermissionCheck,
             PermissionRequest = &GPermissionRequest,
             PlayerLaunch = &GLaunch, RoomGravity = &GRoomGravity, RoomSetGravity = &GRoomGravitySet,
+            PlayerHitmarker = &GHitmarker,
+            RayAim = &GAim, DoorFacts = &GDoorFacts, DoorDeny = &GDoorDeny, LockerFacts = &GLockerFacts, LockerChange = &GLockerChange,
+            ElevatorFacts = &GElevatorFacts, WarheadPanel = &GWarheadPanel, ThrowableChange = &GThrowableChange, GrenadeThrow = &GGrenadeThrow,
+            PlayerCamera = &GCamera,
         };
 
     static void ServerSettingsTests()
@@ -293,6 +297,7 @@ internal static unsafe partial class Program
         Expect<ArgumentOutOfRangeException>(() => p.TryDamage(float.NaN, out _));
         Check(Physics.TryRaycast(new(0, 10, 0), new(0, -2, 0), 20f, out var rayHit) && rayHit.Distance == 20f && rayHit.Point.Y == -10f && rayHit.Normal.Y == 1f && rayHit.Layer == 3, "raycast hit fields");
         Check(!Physics.TryRaycast(new(0, 10, 0), new(0, -1, 0), 0.5f, out _), "raycast miss beyond max distance");
+        AimTests(p);
         Check(p.TryGetHitboxes(out var hitboxes) && hitboxes.Boxes.Count == 2 && hitboxes.Boxes[0].Type == HitboxType.Headshot && hitboxes.Boxes[0].Index == 5 && hitboxes.CenterOfMass.Y == 0.95f && hitboxes.YawDegrees == 90, "player hitboxes and center of mass");
         raycastPlayersHit = true;
         Check(Physics.TryRaycastPlayers(new(0, 1.6f, 0), new(0, 0, 1), 50f, out var playerHit) && playerHit.Hitbox == HitboxType.Headshot && playerHit.Distance == 3f && playerHit.TryGetPlayer(out var struck) && struck == p, "raycast players hits headshot");

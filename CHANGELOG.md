@@ -1,5 +1,20 @@
 # Changelog
 
+## Shooting at buttons, lockers and grenades with plugins · unpublished, 2026-12-30
+
+- The LabAPI bridge has everything that ShootingInteractions (its build for 15.0) uses: a ray finds buttons of doors, gates and checkpoints, elevator panels, lockers, the warhead's panels, pickups and grenades, and plugins can use them.
+- LabAPI plugins: `Player.Camera`, `Warhead`, `Elevator`, lockers and their chambers, and door locks as `Isolation` besides `AdminCommand`. Doors and dropped grenades have the class they have in the game.
+- LabAPI plugins: grenades can be copied, thrown and pushed, SCP-018 started, SCP-2176 and SCP-244 broken.
+- SLForge: `Physics.TryAim` tells what a ray has met. New are `Lockers`, `Throwables`, `Elevator.TryRead`, `Warhead.TryReadPanel`, `door.TryReadDetails`, `door.TryPlayDenied` and `player.Movement.TryGetView`.
+- The surface warhead panel's start button and card reader are where the game has them. The server measured the distance to a place 7 m away, because the panel moves at the start of the round and they do not.
+- A `NullReferenceException` in a plugin no longer ends the server on Linux. .NET now gets a signal stack of its own.
+
+## Hitmarkers for plugins · unpublished, 2026-12-30
+
+- SLForge: `player.TryShowHitmarker(size, type, playSound)` shows the mark of a hit to a player and whoever spectates them, usual or blocked.
+- LabAPI plugins: `player.SendHitMarker(size)` and the game's `Hitmarker.SendHitmarkerDirectly(...)` do the same.
+- LabAPI plugins that read `LabApiProperties.CompiledVersion` while they run no longer fail to load for it.
+
 ## Launching players and gravity of rooms for plugins · unpublished, 2026-12-29
 
 - SLForge: `player.Movement.TryLaunch(speed)` throws a player up smoothly, like a jump of any strength.

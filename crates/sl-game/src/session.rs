@@ -11407,20 +11407,8 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
-        let mut w = mirror_proto::NetworkWriter::new();
-        crate::damage::write_hitmarker(&mut w, 1.0);
-        let packed = mirror_proto::pack(self.network.hitmarker_id, w.as_bytes());
-        server.send_packed(owner, &packed, sl_net::server::RELIABLE, now);
-        if let Some(target) = players.get(owner) {
-            for &spec in &self.order {
-                if spec != owner
-                    && spec != HOST_CONNECTION
-                    && self.spectating.is_spectating(spec, target.net_id)
-                {
-                    server.send_packed(spec, &packed, sl_net::server::RELIABLE, now);
-                }
-            }
-        }
+        let regular = crate::damage::HITMARKER_REGULAR;
+        self.show_hitmarker(owner, 1.0, true, regular, players, server, now);
     }
 
     /// `SyncedStatMessages.OnRoleChanged`: a new remote spectator receives the current and max

@@ -919,6 +919,13 @@ public static unsafe partial class SlForgeGame
         return Accepted(gameplayApi.PlayerLaunch(Api.Ctx, h, speed));
     }
 
+    internal static bool ShowHitmarker(EntityHandle h, float size, bool audio, int kind)
+    {
+        EnsureGameplayApi();
+        if (!float.IsFinite(size)) throw new ArgumentOutOfRangeException(nameof(size));
+        return Accepted(gameplayApi.PlayerHitmarker(Api.Ctx, h, size, audio ? 1 : 0, kind));
+    }
+
     internal static bool TryRoomGravity(ulong world, uint index, out Vector3 gravity)
     {
         EnsureGameplayApi();

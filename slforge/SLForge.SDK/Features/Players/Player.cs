@@ -259,6 +259,15 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     }
     /// <summary>The game's own hint, in the lower middle of the screen. The next hint replaces it.</summary>
     public bool TrySendHint(string text, float seconds = 3) => SlForgeGame.PlayerHint(Handle, text, seconds);
+    /// <summary>
+    /// Shows the mark of a hit in the middle of the screen, with its sound. Whoever spectates the
+    /// player gets it too. A usual hit has the size 1; less than 0 or more than 2.55 is cut off.
+    /// </summary>
+    public bool TryShowHitmarker(float size = 1, HitmarkerType type = HitmarkerType.Regular, bool playSound = true)
+    {
+        if (type is < HitmarkerType.None or > HitmarkerType.Blocked) throw new ArgumentOutOfRangeException(nameof(type));
+        return SlForgeGame.ShowHitmarker(Handle, size, playSound, (int)type);
+    }
     public Inventory Inventory => new(this);
 
     /// <summary>Reads state and inventory during this owner command; false for an unavailable or inconsistent player.</summary>

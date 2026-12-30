@@ -56,6 +56,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         PathManager.Use(Path.Combine(root.FullName, "LabAPI"));
 
         Player.RoleSet = OnRoleSet;
+        Aims.Follow();
         Timing.Failed = error =>
         {
             Logger.Write("LabAPI", "ERROR", $"A coroutine failed: {error}");
@@ -127,6 +128,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         AllEvents.Clear();
         _respawned.Clear();
         Room.ForgetAll();
+        Aims.ForgetAll();
         Player.RoleSet = null;
         Player.Entering = null;
         Player.ForgetAll();
@@ -143,6 +145,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         Events.Server.RoundRestarted(_ => TryPostToOwner(() =>
         {
             Hazards.SinkholeEnvironmentalHazard.ForgetMade();
+            Aims.ForgetAll();
             ServerEvents.RoundRestarted.Invoke();
         }));
         Events.Server.RoundEnded(ended => TryPostToOwner(() =>

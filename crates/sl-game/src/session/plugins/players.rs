@@ -496,4 +496,31 @@ impl Session {
             self.display_canvases.destroy(canvas);
         }
     }
+    /// `Hitmarker.SendHitmarkerDirectly`: the player and whoever spectates them see and hear a
+    /// hit. False for someone who is not in the game.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_hitmarker(
+        &self,
+        conn: ConnectionId,
+        size: f32,
+        audio: bool,
+        kind: i32,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(target) = players.get(conn) else {
+            return false;
+        };
+        let mut w = NetworkWriter::new();
+        crate::damage::write_hitmarker_kind(&mut w, size, audio, kind);
+        let packed = pack(self.network.hitmarker_id, w.as_bytes());
+        for &to in &self.order {
+            let sees = to == conn || self.spectating.is_spectating(to, target.net_id);
+            if sees && to != HOST_CONNECTION {
+                server.send_packed(to, &packed, RELIABLE, now);
+            }
+        }
+        true
+    }
 }

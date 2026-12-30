@@ -83,10 +83,15 @@ internal sealed class HappenedEvents(IPluginEvents events, Action<Action> post)
     private void Facility()
     {
         events.Facility.DoorInteracted(use => Tell(use.NetId, player =>
-            PlayerEvents.InteractedDoor.Invoke(new(player, new Door(new DoorVariant(use.DoorNetId, default, use.Opened)), true))));
+            PlayerEvents.InteractedDoor.Invoke(new(player, new Door(DoorVariant.Of(use.DoorNetId, isOpen: use.Opened)), true))));
         events.Facility.ElevatorUsed(use => Tell(use.NetId, player => PlayerEvents.InteractedElevator.Invoke(new(player, new Elevator()))));
-        events.Facility.LockerToggled(use => Tell(use.NetId, player => PlayerEvents.InteractedLocker.Invoke(new(
-            player, new Locker(), new LockerChamber(new(default, use.Opened), (byte)use.Chamber), true))));
+        events.Facility.LockerToggled(use => Tell(use.NetId, player =>
+        {
+            Locker locker = Locker.Of(use.LockerNetId);
+            LockerChamber chamber = use.Chamber < locker.Chambers.Count ? locker.Chambers[(int)use.Chamber]
+                : new(new(default, use.Opened), (byte)use.Chamber);
+            PlayerEvents.InteractedLocker.Invoke(new(player, locker, chamber, true));
+        }));
         events.Facility.GeneratorDoorToggled(use => Tell(use.NetId, player =>
         {
             if (use.Opened)

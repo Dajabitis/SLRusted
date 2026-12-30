@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use mirror_proto::{NetworkReader, message_id, unbatch, unpack};
-use sl_game::damage::{DamageHandler, Outcome, translation};
+use sl_game::damage::{DamageHandler, HITMARKER, Outcome, translation};
 use sl_game::fpc::{FPC_POSITION, read_player_id};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
@@ -422,4 +422,45 @@ fn a_plugin_says_whom_its_sinkhole_slows() {
     );
     game.update();
     assert!(!is_slowed(&mut game), "gone");
+}
+
+/// `Hitmarker.SendHitmarkerDirectly`: size, sound and kind go to the player and their spectators.
+#[test]
+fn a_hitmarker_is_shown_to_the_player_and_whoever_spectates_them() {
+    let Some(mut game) = Game::new() else { return };
+    let show = |game: &mut Game, conn, size, audio, kind| {
+        let (players, server) = (&game.players, &mut game.server);
+        let shown = game
+            .session
+            .show_hitmarker(conn, size, audio, kind, players, server, game.now);
+        let mut sent = game.messages(HITMARKER);
+        sent.sort();
+        (shown, sent)
+    };
+    let regular = vec![100, 1, 1, 0, 0, 0];
+    assert_eq!(
+        show(&mut game, 1, 1.0, true, 1),
+        (true, vec![(1, regular.clone())])
+    );
+
+    let target = game.players.get(1).unwrap().net_id.to_le_bytes();
+    assert!(game.session.on_spectated_net_id(
+        3,
+        &target,
+        &game.players,
+        &mut game.server,
+        game.now
+    ));
+    assert_eq!(
+        show(&mut game, 1, 1.0, true, 1).1,
+        [(1, regular.clone()), (3, regular)]
+    );
+    let blocked = vec![255, 0, 2, 0, 0, 0];
+    assert_eq!(
+        show(&mut game, 1, 9.0, false, 2).1,
+        [(1, blocked.clone()), (3, blocked.clone())],
+        "the size has a limit"
+    );
+    assert_eq!(show(&mut game, 2, 9.0, false, 2).1, [(2, blocked)]);
+    assert_eq!(show(&mut game, 9, 1.0, true, 1), (false, vec![]));
 }

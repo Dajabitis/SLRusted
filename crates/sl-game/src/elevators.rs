@@ -20,6 +20,7 @@ use crate::collision::DoorPanelMap;
 use crate::doors::Doors;
 use crate::geometry::{Vec3, add, rotate};
 use crate::objects::{instantiate, set_sync_var};
+use crate::session::plugins::aim::{Fit, Met};
 use crate::waypoints::Waypoints;
 
 pub(crate) mod gate_b_animation;
@@ -271,6 +272,22 @@ pub enum Sequence {
     Arriving,
     DoorOpening,
     Ready,
+}
+
+/// What plugins read of an elevator.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ElevatorFacts {
+    pub sequence: Sequence,
+    pub destination: usize,
+    pub next_level: usize,
+    pub travel_time: f32,
+    pub door_open_time: f32,
+    pub door_close_time: f32,
+    /// `ActiveLocksAnyDoors` and `ActiveLocksAllDoors`.
+    pub locks_of_any: u16,
+    pub locks_of_all: u16,
+    /// The floor doors, by level.
+    pub doors: Vec<u32>,
 }
 
 /// Expected stock-client material, derived from the chamber phase and the target door's locks.
@@ -792,6 +809,52 @@ impl Elevators {
             c.destination,
             doors.locks(world, door),
         ))
+    }
+
+    /// The moving chamber that has the panel at a hierarchy path.
+    pub(crate) fn inner_panel_at(&self, met: &Met) -> Option<(Fit, u32)> {
+        let mut best: Option<(Fit, u32)> = None;
+        for chamber in &self.chambers {
+            for panel in chamber
+                .template
+                .colliders
+                .iter()
+                .filter(|c| c.elevator_panel.as_ref().is_some_and(|p| p.internal))
+            {
+                let scale = chamber.template.local_scale;
+                let local = std::array::from_fn(|axis| panel.point[axis] * scale[axis]);
+                let point = add(chamber.position, rotate(chamber.rotation, local));
+                if let Some(fit) = met.fit(&panel.path, point)
+                    && best.as_ref().is_none_or(|(known, _)| fit.is_better(known))
+                {
+                    best = Some((fit, chamber.net_id));
+                }
+            }
+        }
+        best
+    }
+
+    /// The group of a floor door or a chamber.
+    pub fn group_of(&self, net_id: u32) -> Option<i32> {
+        self.chamber_for(net_id)
+            .map(|(index, _)| self.chambers[index].group)
+    }
+
+    /// What plugins read of a group's chamber.
+    pub fn facts(&self, world: &World, doors: &Doors, group: i32) -> Option<ElevatorFacts> {
+        let chamber = self.chambers.iter().find(|c| c.group == group)?;
+        let locks = |d: &FloorDoor| doors.locks(world, d.net_id);
+        Some(ElevatorFacts {
+            sequence: chamber.sequence,
+            destination: chamber.destination,
+            next_level: chamber.next_level(),
+            travel_time: chamber.data.travel_time,
+            door_open_time: chamber.data.door_open_time,
+            door_close_time: chamber.data.door_close_time,
+            locks_of_any: chamber.doors.iter().map(locks).fold(0, |a, b| a | b),
+            locks_of_all: chamber.doors.iter().map(locks).reduce(|a, b| a & b)?,
+            doors: chamber.doors.iter().map(|d| d.net_id).collect(),
+        })
     }
 
     /// Whether a door interaction is about an elevator.

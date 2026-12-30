@@ -375,16 +375,20 @@ pub(super) unsafe extern "C" fn grenade_spawn(
         let Some(conn) = resolve_player_v1(api, owner) else {
             return 2;
         };
-        accepted((&mut *api.session).plugin_spawn_grenade(
-            conn,
-            item,
-            [x, y, z],
-            (fuse >= 0.0).then_some(f64::from(fuse)),
-            &*api.players,
-            &mut *api.world,
-            &mut *api.server,
-            api.now,
-        ))
+        accepted(
+            (&mut *api.session)
+                .plugin_spawn_grenade(
+                    conn,
+                    item,
+                    sl_physics::dynamics::Motion::at([x, y, z], [0.0, 0.0, 0.0, 1.0]),
+                    (fuse >= 0.0).then_some(f64::from(fuse)),
+                    &*api.players,
+                    &mut *api.world,
+                    &mut *api.server,
+                    api.now,
+                )
+                .is_some(),
+        )
     })
 }
 

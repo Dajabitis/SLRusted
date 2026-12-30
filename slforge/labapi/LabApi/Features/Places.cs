@@ -1,3 +1,4 @@
+extern alias sdk;
 using UnityEngine;
 
 namespace LabApi.Features.Wrappers;
@@ -13,6 +14,31 @@ internal sealed class PlayerPlace(Player player) : IPlace
     /// <summary>Players turn themselves.</summary>
     public Quaternion Rotation { get => player.Rotation; set { } }
     public Vector3 Scale { get => player.Scale; set => player.Scale = value; }
+}
+
+/// <summary>The eyes of a player.</summary>
+internal sealed class CameraPlace(Player player) : IPlace
+{
+    private sdk::SLForge.SDK.Features.Players.PlayerView _known;
+
+    private sdk::SLForge.SDK.Features.Players.PlayerView Now
+    {
+        get
+        {
+            if (!player.IsDestroyed && ServerTurn.IsOpen && player.Sdk.Movement.TryGetView(out var view))
+                _known = view;
+            return _known;
+        }
+    }
+
+    public uint Id => 0;
+    public string Name => "PlayerCamera";
+    public bool Exists => !player.IsDestroyed;
+    public Vector3 Position { get => Now.Position is var at ? new(at.X, at.Y, at.Z) : default; set => throw Follows(); }
+    public Quaternion Rotation { get => Now is var view ? Quaternion.Euler(-view.Pitch, view.Yaw, 0) : default; set => throw Follows(); }
+    public Vector3 Scale { get => Vector3.one; set => throw Follows(); }
+
+    private static NotSupportedException Follows() => new("The camera follows the player");
 }
 
 internal sealed class PickupPlace(Pickup pickup) : IPlace

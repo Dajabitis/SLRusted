@@ -35,6 +35,33 @@ pub(super) unsafe extern "C" fn effect_assign(
     })
 }
 
+/// `Hitmarker.SendHitmarkerDirectly`. `kind` is a `HitmarkerType`: 0 none, 1 regular, 2 blocked.
+pub(super) unsafe extern "C" fn player_hitmarker(
+    ctx: *mut (),
+    handle: Handle,
+    size: f32,
+    audio: i32,
+    kind: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if !size.is_finite() || !(0..=2).contains(&kind) {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&*api.session).show_hitmarker(
+            conn,
+            size,
+            audio != 0,
+            kind,
+            &*api.players,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
 /// `StatusEffectBase.DisableEffect`.
 pub(super) unsafe extern "C" fn effect_end(
     ctx: *mut (),

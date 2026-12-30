@@ -345,10 +345,10 @@ internal static class ActionEvents
             case DecisionActions.Scp079Lockdown:
                 return Ask(Scp079Events.LockingDownRoom, new(player, room), Scp079Events.LockedDownRoom, () => new(player, room));
             case DecisionActions.Scp079LockDoor:
-                Door locked = new(new DoorVariant(subject.NetId, default, false));
+                Door locked = new(DoorVariant.Of(subject.NetId));
                 return Ask(Scp079Events.LockingDoor, new(player, locked), Scp079Events.LockedDoor, () => new(player, locked));
             case DecisionActions.Scp079UnlockDoor:
-                Door unlocked = new(new DoorVariant(subject.NetId, default, false));
+                Door unlocked = new(DoorVariant.Of(subject.NetId));
                 return Ask(Scp079Events.UnlockingDoor, new(player, unlocked), Scp079Events.UnlockedDoor, () => new(player, unlocked));
             case DecisionActions.Scp079Tesla:
                 Tesla tesla = new(at);
@@ -356,7 +356,7 @@ internal static class ActionEvents
             case DecisionActions.Scp096Charge:
                 return Ask(Scp096Events.Charging, new(player), Scp096Events.Charged, () => new(player));
             case DecisionActions.Scp096PryGate:
-                Gate gate = new(new DoorVariant(subject.NetId, default, false));
+                Gate gate = new(DoorVariant.Of(subject.NetId));
                 return Ask(Scp096Events.PryingGate, new(player, gate), Scp096Events.PriedGate, () => new(player, gate));
             case DecisionActions.Scp096TryNotToCry:
                 return Ask(Scp096Events.TryingNotToCry, new(player), Scp096Events.TriedNotToCry, () => new(player));

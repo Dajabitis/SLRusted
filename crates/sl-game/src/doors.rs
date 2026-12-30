@@ -14,6 +14,7 @@ use sl_physics::math::Affine;
 use sl_proto::{ObjectTemplate, Schema};
 
 use crate::geometry::Vec3;
+use crate::session::plugins::aim::{Fit, Met};
 
 // The roller evaluator is not yet connected to live collision ownership.
 mod emergency;
@@ -572,6 +573,36 @@ struct InteractCollider {
     script: String,
     object: String,
     point: [f32; 3],
+    /// Below the root of the identity that it was extracted with.
+    path: String,
+}
+
+/// What plugins read of a door besides its state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DoorFacts {
+    pub kind: DoorKind,
+    /// `DoorPermissionsPolicy`.
+    pub permissions: u16,
+    pub require_all: bool,
+    /// `BasicDoor._remainingAnimCooldown`.
+    pub animation_cooldown: f32,
+    /// `DoorVariant.IsMoving`.
+    pub is_moving: bool,
+    /// `CheckpointSequenceController`; 0 for other doors.
+    pub open_loop_time: f32,
+    pub warning_time: f32,
+}
+
+/// The class of a door.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum DoorKind {
+    Other,
+    Basic,
+    Breakable,
+    Pryable,
+    Checkpoint,
+    Elevator,
 }
 
 /// An interactable collider in the world.
@@ -1276,6 +1307,7 @@ impl Doors {
                     script: target.script.clone(),
                     object: target.object.clone(),
                     point: world_point(c.point),
+                    path: c.path.clone(),
                 })
             })
             .collect();
@@ -1804,6 +1836,100 @@ impl Doors {
                     .find(|c| c.id == collider_id)
                     .map(|c| c.point)
             })
+    }
+
+    /// The door component that the interactable collider at a hierarchy path belongs to, as
+    /// `GetComponentInParent` finds it from what a ray has met.
+    pub(crate) fn interactable_at(&self, met: &Met) -> Option<(Fit, (u32, usize))> {
+        let mut best: Option<(Fit, u32, &InteractCollider)> = None;
+        for (&net_id, colliders) in &self.interact_colliders {
+            for collider in colliders {
+                if let Some(fit) = met.fit(&collider.path, collider.point)
+                    && best.as_ref().is_none_or(|(known, ..)| fit.is_better(known))
+                {
+                    best = Some((fit, net_id, collider));
+                }
+            }
+        }
+        let (fit, net_id, collider) = best?;
+        let component = self
+            .templates
+            .get(&net_id)?
+            .behaviours
+            .iter()
+            .position(|b| {
+                b.door.is_some()
+                    && b.script == collider.script
+                    && b.path.rsplit('/').next() == Some(collider.object.as_str())
+            })?;
+        let own = (net_id, component);
+        // A nested door is the object of its own that clients name.
+        let key = self.mirrors.get(&own).copied().filter(|_| {
+            self.templates[&net_id].behaviours[component]
+                .path
+                .contains('/')
+        });
+        Some((fit, key.unwrap_or(own)))
+    }
+
+    pub fn facts(&self, world: &World, key: (u32, usize)) -> Option<DoorFacts> {
+        let door = self.doors.get(&key)?;
+        let script = &self.templates.get(&key.0)?.behaviours.get(key.1)?.script;
+        let is_moving = |key: (u32, usize)| {
+            let (_, exact, _) = self.animation_state(world, key)?;
+            Some(if self.target_state(world, key) {
+                exact < 1.0
+            } else {
+                exact > 0.0
+            })
+        };
+        let checkpoint = self.checkpoints.get(&key);
+        Some(DoorFacts {
+            kind: match script.rsplit('.').next().unwrap_or_default() {
+                "BasicDoor" => DoorKind::Basic,
+                "BreakableDoor" => DoorKind::Breakable,
+                "PryableDoor" => DoorKind::Pryable,
+                "CheckpointDoor" => DoorKind::Checkpoint,
+                "ElevatorDoor" | "DiagonalCargoElevatorDoor" => DoorKind::Elevator,
+                _ => DoorKind::Other,
+            },
+            permissions: door.permissions,
+            require_all: door.require_all,
+            animation_cooldown: door.anim_cooldown,
+            is_moving: match checkpoint {
+                Some(checkpoint) => checkpoint
+                    .sub_doors
+                    .iter()
+                    .any(|&leaf| is_moving((key.0, leaf)) == Some(true)),
+                None => is_moving(key)?,
+            },
+            open_loop_time: checkpoint.map_or(0.0, |c| c.open_loop_time),
+            warning_time: checkpoint.map_or(0.0, |c| c.warning_time),
+        })
+    }
+
+    /// `DoorVariant.PermissionsDenied`: the beep, then the buttons show the player's permissions.
+    pub fn permissions_denied(
+        &self,
+        world: &World,
+        server: &mut MirrorServer,
+        key: (u32, usize),
+        held: u16,
+        now: f64,
+    ) -> bool {
+        let Some(door) = self.doors.get(&key) else {
+            return false;
+        };
+        let (beep, anims) = if door.kind == Kind::Checkpoint {
+            (CHECKPOINT_BEEP, CHECKPOINT_DENIED_ANIMS)
+        } else {
+            (BEEP, DENIED_ANIMS)
+        };
+        self.rpc(world, server, key, beep, Vec::new(), now);
+        let mut w = NetworkWriter::new();
+        w.write_u16(held);
+        self.rpc(world, server, key, anims, w.into_bytes(), now);
+        true
     }
 
     pub(crate) fn nearest_interaction_id(&self, net_id: u32, player: [f32; 3]) -> Option<u8> {
@@ -3429,10 +3555,10 @@ impl Doors {
         let kind = door.kind;
         // RequiredPermissions.CheckPermissions with the held keycard.
         let can_open = check_permissions(door.permissions, door.require_all, held);
-        let (beep, anims) = if kind == Kind::Checkpoint {
-            (CHECKPOINT_BEEP, CHECKPOINT_DENIED_ANIMS)
+        let beep = if kind == Kind::Checkpoint {
+            CHECKPOINT_BEEP
         } else {
-            (BEEP, DENIED_ANIMS)
+            BEEP
         };
 
         if locks > 0 && !bypass && !lock_allows(locks, open) {
@@ -3522,18 +3648,7 @@ impl Doors {
         let door = self.doors.get_mut(&(net_id, component)).unwrap();
         if door.denied_cooldown <= 0.0 {
             door.denied_cooldown = DENIED_COOLDOWN;
-            // PermissionsDenied: the beep, then the buttons show the player's permissions.
-            self.rpc(world, server, (net_id, component), beep, Vec::new(), now);
-            let mut w = NetworkWriter::new();
-            w.write_u16(held);
-            self.rpc(
-                world,
-                server,
-                (net_id, component),
-                anims,
-                w.into_bytes(),
-                now,
-            );
+            self.permissions_denied(world, server, (net_id, component), held, now);
         }
         Interaction::Denied(net_id)
     }

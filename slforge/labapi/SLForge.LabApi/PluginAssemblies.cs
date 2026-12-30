@@ -17,7 +17,8 @@ internal sealed class PluginAssemblies : AssemblyLoadContext
     /// <summary>The game's assemblies as the bridge has them, by one type of each.</summary>
     private static readonly Dictionary<string, Assembly> Game = new Type[]
     {
-        typeof(UnityEngine.Object), typeof(UnityEngine.UIElements.Length), typeof(UnityEngine.TextAnchor), typeof(UnityEngine.Physics), typeof(MEC.Timing),
+        typeof(UnityEngine.Object), typeof(UnityEngine.UIElements.Length), typeof(UnityEngine.TextAnchor), typeof(UnityEngine.AudioClip),
+        typeof(UnityEngine.Physics), typeof(MEC.Timing),
         typeof(TMPro.TMP_InputField),
         typeof(Mirror.NetworkBehaviour), typeof(CommandSystem.ICommand), typeof(ReferenceHub), typeof(Logger),
         typeof(MapGeneration.Holidays.HolidayType), typeof(YamlDotNet.Serialization.ISerializer), typeof(NorthwoodLib.Pools.StringBuilderPool),
