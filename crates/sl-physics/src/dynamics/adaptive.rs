@@ -705,11 +705,13 @@ impl PhysicsRateGate {
         max_pending: Duration,
         mut dispatch: impl FnMut(Duration),
     ) {
+        let mut emitted = 0;
         if self.transition_flush {
             if !self.pending.is_zero() {
                 dispatch(self.pending);
                 self.pending = Duration::ZERO;
                 self.dispatches += 1;
+                emitted += 1;
             }
             self.transition_flush = false;
         }
@@ -726,14 +728,14 @@ impl PhysicsRateGate {
             .saturating_add(game_dt.saturating_sub(accepted));
         self.pending = self.pending.saturating_add(accepted);
 
-        let mut emitted = 0;
         while self.pending >= interval {
-            if emitted == MAX_DISPATCHES_PER_UPDATE {
-                // Flush the remainder rather than leave an unbounded queue behind. A delayed
-                // frame can already be clamped by `max_pending`, so this slice stays bounded.
+            if emitted + 1 == MAX_DISPATCHES_PER_UPDATE {
+                // Reserve the final dispatch for all remaining accepted time, including
+                // a fractional remainder and any earlier rate-transition flush in this frame.
                 dispatch(self.pending);
                 self.pending = Duration::ZERO;
                 self.dispatches += 1;
+                emitted += 1;
                 break;
             }
             self.pending -= interval;
@@ -805,6 +807,31 @@ mod tests {
         assert!(slices.iter().all(|&slice| slice == HZ_128));
         gate.flush(|slice| slices.push(slice));
         assert_eq!(slices.into_iter().sum::<Duration>(), dt * 60);
+    }
+
+    #[test]
+    fn opt_in_dispatch_budget_includes_the_remainder_and_transition_flush() {
+        let elapsed = Duration::from_millis(160);
+        let mut gate = PhysicsRateGate::new(PhysicsRate::Hz128);
+        let mut slices = Vec::new();
+        gate.dispatch(elapsed, elapsed, |slice| slices.push(slice));
+        assert_eq!(slices.len(), MAX_DISPATCHES_PER_UPDATE);
+        assert_eq!(slices.iter().copied().sum::<Duration>(), elapsed);
+        assert_eq!(gate.pending(), Duration::ZERO);
+        assert_eq!(gate.dropped_time(), Duration::ZERO);
+
+        let mut gate = PhysicsRateGate::new(PhysicsRate::Hz30);
+        let held = Duration::from_millis(10);
+        let mut slices = Vec::new();
+        gate.dispatch(held, elapsed, |slice| slices.push(slice));
+        assert!(slices.is_empty());
+        gate.set_rate(PhysicsRate::Hz128);
+        gate.dispatch(elapsed, elapsed, |slice| slices.push(slice));
+        assert_eq!(slices.len(), MAX_DISPATCHES_PER_UPDATE);
+        assert_eq!(slices[0], held);
+        assert_eq!(slices.iter().copied().sum::<Duration>(), held + elapsed);
+        assert_eq!(gate.pending(), Duration::ZERO);
+        assert_eq!(gate.dropped_time(), Duration::ZERO);
     }
 
     #[test]
