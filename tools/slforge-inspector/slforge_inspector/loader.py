@@ -65,7 +65,7 @@ def load_text_file(path):
     path = Path(path)
     try:
         return path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise InputError("cannot read input %s: %s" % (path, exc)) from exc
 
 
