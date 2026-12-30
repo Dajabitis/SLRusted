@@ -1,5 +1,22 @@
 # SLRusted — актуальное состояние
 
+## PB2 gameplay PR 1 review
+
+- Local review of PR 1 at 17764575 on beta a222c86f. The tested source
+  includes the noclip permission fix at db15ee17. After revocation the
+  motor settles from the last authorized pose and resumes normal
+  validation of movement.
+- Windows release test binaries for sl-game and sl-physics built with
+  the shared Cargo target and `--locked --offline --jobs 2`. Strict
+  extracted PB2 data was used for 36 passing checks across projectiles,
+  hitboxes, thin colliders, doors and player movement. The total includes
+  the noclip revocation regression and the SCP-244 throw/drop test.
+- Native SCP-018 and motor trace replay were outside the run because
+  the local reference traces were unavailable. Original-client QA
+  and the sl-bot dummy-follow scenario remain unverified. No Central
+  Server requests were made. PR 1 remains open.
+
+
 ## PB2 gameplay PR 3 review
 
 - Local review of PR 3 at f1ef04cc on beta f4ba8af8. Windows release builds
