@@ -16,7 +16,13 @@
   the test map. The archive was extracted and its file checksums verified.
 - Archive SHA-256:
   08f82fa7b89b4447038f2aedc1eab68e1f7de4988c67a78f13c913f9f063b1e5.
-  Stock-client acceptance and real Central connectivity remain HOLD.
+- Real Central token-key smoke PASS on glibc 2.30 for the unchanged archive.
+  A cold start with empty AppData obtained and cached the signed key from SBG1.
+  OpenSSL independently verified the signature over the exact cached PEM.
+  An isolated-network restart with refresh disabled loaded the same SHA-256
+  fingerprint and left both cache files unchanged. Both runs bound loopback,
+  reached the lobby, and shut down normally. Listing stayed disabled.
+- Stock-client authentication and live registration/listing remain HOLD.
 
 ## 15.0 PB2 defensive authentication audit - local PASS, online HOLD
 
