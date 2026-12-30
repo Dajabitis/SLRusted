@@ -1,5 +1,5 @@
 #!/usr/bin/env rust-script
-//! Builds and starts the server: `./slrusted.rs help`.
+//! Builds and starts the server. `./slrusted` and `slrusted.bat` run it: `./slrusted help`.
 //!
 //! ```cargo
 //! [dependencies]
@@ -17,6 +17,13 @@ use std::io::{BufReader, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+/// What the user types to run this.
+const SCRIPT: &str = if cfg!(windows) {
+    "slrusted"
+} else {
+    "./slrusted"
+};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Profile {
@@ -38,8 +45,52 @@ impl Profile {
     }
 }
 
+/// A system to build for, whatever this computer has.
+#[derive(Clone, Copy, PartialEq)]
+enum System {
+    Linux,
+    Windows,
+}
+
+impl System {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Linux => "linux",
+            Self::Windows => "windows",
+        }
+    }
+
+    fn target(self) -> &'static str {
+        match self {
+            Self::Linux => PACKAGE_TARGET,
+            Self::Windows => "x86_64-pc-windows-gnu",
+        }
+    }
+
+    fn binary(self, root: &Path, profile: Profile) -> PathBuf {
+        let folder = root.join("target").join(self.target()).join(profile.name());
+        folder.join(match self {
+            Self::Windows => "slrusted.exe",
+            Self::Linux => "slrusted",
+        })
+    }
+
+    /// Zig links for every system. Linux gets the oldest glibc the server runs with.
+    fn cargo(self) -> Command {
+        let mut cargo = Command::new("cargo");
+        cargo.args(["zigbuild", "--target"]);
+        cargo.arg(match self {
+            Self::Windows => self.target().to_owned(),
+            Self::Linux => format!("{}.{PACKAGE_GLIBC}", self.target()),
+        });
+        cargo
+    }
+}
+
 struct Args {
     command: String,
+    /// Empty: the system of this computer.
+    systems: Vec<System>,
     profile: Option<Profile>,
     jobs: usize,
     /// What follows `--`, for the server.
@@ -71,7 +122,11 @@ fn run() -> Result<()> {
     match args.command.as_str() {
         "build" => {
             println!("{}", "SLRusted build".bold().cyan());
-            build(&root, args.profile.unwrap_or(Profile::Release), args.jobs)
+            let profile = args.profile.unwrap_or(Profile::Release);
+            if args.systems.is_empty() {
+                return build(&root, profile, args.jobs);
+            }
+            build_for(&root, &args.systems, profile, args.jobs)
         }
         "build-run" => {
             println!("{}", "SLRusted build and run".bold().cyan());
@@ -107,6 +162,7 @@ fn run() -> Result<()> {
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut parsed = Args {
         command: String::new(),
+        systems: Vec::new(),
         profile: None,
         // The other half keeps the computer usable.
         jobs: (std::thread::available_parallelism().map_or(4, usize::from) / 2).max(2),
@@ -117,6 +173,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args> {
             "--" => parsed.server = args.by_ref().collect(),
             "--release" | "-r" | "release" => parsed.profile = Some(Profile::Release),
             "--debug" | "-d" | "debug" => parsed.profile = Some(Profile::Debug),
+            "--linux" => parsed.systems.push(System::Linux),
+            "--windows" => parsed.systems.push(System::Windows),
             "--jobs" | "-j" => {
                 let jobs = args.next().and_then(|jobs| jobs.parse().ok());
                 parsed.jobs = jobs
@@ -127,8 +185,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args> {
             "build" | "build-run" | "run" | "package" | "clean" if parsed.command.is_empty() => {
                 parsed.command = arg;
             }
-            _ => bail!("Unknown argument {arg:?}, see ./slrusted.rs help"),
+            _ => bail!("Unknown argument {arg:?}, see {SCRIPT} help"),
         }
+    }
+    if !parsed.systems.is_empty() && parsed.command != "build" {
+        bail!("Only {SCRIPT} build takes --linux and --windows");
     }
     Ok(parsed)
 }
@@ -137,7 +198,7 @@ fn help() {
     println!("{}", "SLRusted".bold().cyan());
     for (command, text) in [
         ("build", "build the server"),
-        ("build-run", "build the server, then start it"),
+        ("build-run", "build the server, then start it (default)"),
         ("run", "start the server that was built last time"),
         (
             "package",
@@ -145,11 +206,7 @@ fn help() {
         ),
         ("clean", "delete the files of tests and debug builds"),
     ] {
-        println!(
-            "  {} {}",
-            format!("./slrusted.rs {command:<10}").green(),
-            text
-        );
+        println!("  {} {}", format!("{SCRIPT} {command:<10}").green(), text);
     }
     println!(
         "\n  {}  fast server, slower build (default)",
@@ -158,6 +215,10 @@ fn help() {
     println!(
         "  {}    slow server, for looking for bugs",
         "--debug, -d".bold()
+    );
+    println!(
+        "  {}  build for that system, or give both",
+        "--linux, --windows".bold()
     );
     println!(
         "  {}   threads for building, half of the computer's by default",
@@ -196,6 +257,52 @@ fn build(root: &Path, profile: Profile, jobs: usize) -> Result<()> {
         started.elapsed().as_secs_f32(),
         format!("{} ({})", path.display(), human(size.len())).dimmed()
     );
+    Ok(())
+}
+
+/// The server for the chosen systems. Rust's library for each is downloaded once.
+fn build_for(root: &Path, systems: &[System], profile: Profile, jobs: usize) -> Result<()> {
+    let started = Instant::now();
+    println!("{} {}", "Configuration".dimmed(), profile.name().bold());
+    let output = Command::new("rustup")
+        .current_dir(root)
+        .args(["target", "list", "--installed"])
+        .output()
+        .context("Failed to run rustup")?;
+    let installed = String::from_utf8_lossy(&output.stdout).into_owned();
+    let mut built = Vec::new();
+    for &system in systems {
+        println!();
+        step(&format!("Build for {}", system.name()));
+        if !installed.lines().any(|line| line.trim() == system.target()) {
+            let status = Command::new("rustup")
+                .current_dir(root)
+                .args(["target", "add", system.target()])
+                .status()
+                .context("Failed to run rustup")?;
+            if !status.success() {
+                bail!("rustup could not add {}", system.target());
+            }
+        }
+        let mut cargo = system.cargo();
+        if profile == Profile::Release {
+            cargo.arg("--release");
+        }
+        compile_with(root, cargo, jobs).context("This needs zig and cargo-zigbuild")?;
+        let binary = system.binary(root, profile);
+        let size =
+            fs::metadata(&binary).with_context(|| format!("Missing {}", binary.display()))?;
+        let path = binary.strip_prefix(root).unwrap_or(&binary).display();
+        built.push(format!("{path} ({})", human(size.len())));
+    }
+    println!(
+        "\n{} Done in {:.1}s",
+        "✔".green().bold(),
+        started.elapsed().as_secs_f32()
+    );
+    for line in built {
+        println!("  {}", line.dimmed());
+    }
     Ok(())
 }
 
@@ -541,7 +648,7 @@ fn start(root: &Path, profile: Profile, options: &[String]) -> Result<()> {
     let binary = profile.binary(root);
     if !binary.is_file() {
         bail!(
-            "There is no {name} build yet, run ./slrusted.rs build-run --{name}",
+            "There is no {name} build yet, run {SCRIPT} build-run --{name}",
             name = profile.name()
         );
     }

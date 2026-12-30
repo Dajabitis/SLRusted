@@ -20,7 +20,7 @@
 worktree и не требует ручного переноса артефактов.
 
 Параллельные ветки для разработки самой системы сборки:
-`feature/unified-build` (этот документ, `build.ps1`, `build.sh`) и отдельные
+`feature/unified-build` (этот документ, `tools/build/pipeline.py`) и отдельные
 ветки компонентов. Принятые изменения сливаются в
 `integration/morning-15.0-pb2` после ревью и проверки.
 
@@ -63,19 +63,14 @@ worktree и не требует ручного переноса артефакт
 Пользовательские команды (одинаковый набор фаз на Windows и Linux):
 
 ```
-./build.ps1 -Tests               # Windows: сборка runtime + тесты + 4 комплекта + verify
-./build.ps1                      # без тестов (быстрая пересборка ради упаковки)
-./build.ps1 -StrictFixtures      # строгий fixture-gate для упаковки (нужны PB2 data)
-./build.ps1 -Smoke -Data <dir> -SmokeProfile <file>   # smoke-запуск сервера из свежего архива на данных
-./build.ps1 -E2E                 # plugin create/build/install/run через SDK kit
-./build.ps1 -E2E -E2EData <dir>  # то же с явным каталогом world data
-./build.ps1 -SkipSdk             # только серверный комплект
-./build.ps1 -SkipServer          # только SDK и Developer Tools
-
-./build.sh --tests               # Linux: то же самое (bash)
-./build.sh --strict-fixtures
-./build.sh --smoke --data <dir> --smoke-profile <file>
-./build.sh --e2e
+python -I tools/build/pipeline.py --tests            # сборка runtime + тесты + 4 комплекта + verify
+python -I tools/build/pipeline.py                    # без тестов (быстрая пересборка ради упаковки)
+python -I tools/build/pipeline.py --strict-fixtures  # строгий fixture-gate для упаковки (нужны PB2 data)
+python -I tools/build/pipeline.py --smoke-data <dir> --smoke-profile <file>   # smoke-запуск сервера из свежего архива на данных
+python -I tools/build/pipeline.py --e2e              # plugin create/build/install/run через SDK kit
+python -I tools/build/pipeline.py --e2e --e2e-data <dir>  # то же с явным каталогом world data
+python -I tools/build/pipeline.py --skip-sdk         # только серверный комплект
+python -I tools/build/pipeline.py --skip-server      # только SDK и Developer Tools
 ```
 
 Фазы (общий `tools/build/pipeline.py`):

@@ -9,7 +9,7 @@ platform and writes the four release kits into dist/:
     SLForge-SDK-v<version>.zip
     SLForge-DeveloperTools-v<version>.zip
 
-Use build.ps1 (Windows) or build.sh (Linux) from the repository root.  The
+Run it from the repository root: python -I tools/build/pipeline.py --help.  The
 pipeline refuses a dirty worktree and never publishes or uploads anything.
 """
 

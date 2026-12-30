@@ -1,3 +1,5 @@
+slrusted text eol=lf
+slrusted.bat text eol=crlf
 tools/release/assets/*.sh text eol=lf
 tools/release/assets/*.service text eol=lf
 tools/release/assets/*.cmd text eol=crlf
