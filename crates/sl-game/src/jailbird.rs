@@ -496,7 +496,10 @@ impl Jailbirds {
             inst.charging
         };
         out.push(Self::rpc(serial, msg::ATTACK_PERFORMED, |w| {
-            w.write_bool(hit_player);
+            // PB2 JailbirdServerAttack sends anyDamaged followed by _playAudio.
+            // Use the same accepted player-hit gate as the session's current hitmarker,
+            // without altering damage, wear, explosion or attack validation.
+            w.write_bool(hit_player).write_bool(hit_player);
         }));
         self.recheck_usage(serial, out);
         if was_charging && let Some(inst) = self.instances.get_mut(&serial) {
@@ -526,5 +529,23 @@ impl Jailbirds {
         }
         self.recheck_usage(serial, &mut out);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attack_performed_rpc_contains_pb2_hit_and_audio_flags() {
+        let mut jailbirds = Jailbirds::new(None);
+        let serial = 177;
+        jailbirds.on_added(serial, AddReason::AdminCommand);
+        for hit in [true, false] {
+            let mut out = Vec::new();
+            jailbirds.finish_attack(serial, false, 0.0, hit, &mut out);
+            let expected = vec![msg::ATTACK_PERFORMED, u8::from(hit), u8::from(hit)];
+            assert!(out.iter().any(|e| matches!(e, Effect::SerialRpc { serial: s, payload, .. } if *s == serial && *payload == expected)));
+        }
     }
 }
