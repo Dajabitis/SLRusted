@@ -780,7 +780,7 @@ impl Lockers {
             && self.lockers.get(&net_id).is_some_and(|locker| {
                 group == net_id
                     || locker.chambers.iter().any(|chamber| {
-                        chamber.anim.as_ref().is_some_and(|anim| anim.group == group)
+                        chamber.anim.as_ref().is_some_and(|anim| anim.group == group || anim.panels.iter().any(|panel| panel.static_group == group))
                     })
             })
     }
@@ -981,6 +981,9 @@ pub struct LockerPanel {
     pub placement: usize,
     pub path: String,
     pub group: u32,
+    /// Exact locker identity in this prefab; static collider group does not animate.
+    pub identity_path: String,
+    pub static_group: u32,
     pub motion: PanelMotion,
     /// `BoxCollider.m_Center` shift of a collider at this path, in its own space.
     pub center: [f32; 3],
@@ -1120,6 +1123,9 @@ impl LockerPanelSet {
         let Some(found) = animations.chambers(object, key, locker_path) else {
             return;
         };
+        // Allocate an independent group for static colliders of this locker identity.
+        let static_group = *next_group;
+        *next_group += 1;
         // The prefab-relative prefix the collision world's collider paths start with.
         let root = match locker_path.rsplit_once('/') {
             Some((parent, _)) => format!("{parent}/{object}/"),
@@ -1151,6 +1157,8 @@ impl LockerPanelSet {
                     placement,
                     path: format!("{root}{}", panel.path),
                     group: 0,
+                    identity_path: locker_path.to_owned(),
+                    static_group,
                     motion,
                     center: panel.center.unwrap_or([0.0; 3]),
                 });
@@ -1392,11 +1400,21 @@ mod tests {
     fn animated_locker_collision_groups_are_scoped_to_the_registered_locker() {
         let (mut lockers, _, net_id) = pedestal_lockers();
         let group = LOCKER_GROUP_BASE + 12;
+        let static_group = LOCKER_GROUP_BASE + 11;
         lockers.lockers.get_mut(&net_id).unwrap().chambers[0].anim = Some(ChamberAnim {
             open_time: 1.0,
             close_time: 1.0,
             group,
-            panels: Vec::new(),
+            panels: vec![LockerPanel {
+                key: "structure:TestPedestal".into(),
+                placement: STRUCTURE_PLACEMENT_BASE,
+                path: "TestPedestal/Door".into(),
+                group,
+                identity_path: "TestPedestal".into(),
+                static_group,
+                motion: PanelMotion { delta: [0.0; 3], base: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], pivot: [0.0; 3] },
+                center: [0.0; 3],
+            }],
             progress: 0.0,
             target: 0.0,
             native: None,
@@ -1404,6 +1422,8 @@ mod tests {
             playback: None,
         });
         assert!(lockers.owns_collision_group(net_id, group));
+        assert!(lockers.owns_collision_group(net_id, static_group));
+        assert!(!lockers.owns_collision_group(net_id + 1, static_group));
         assert!(lockers.owns_collision_group(net_id, net_id));
         assert!(!lockers.owns_collision_group(net_id, 0));
         assert!(!lockers.owns_collision_group(net_id, group + 1));

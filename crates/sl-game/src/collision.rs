@@ -248,6 +248,18 @@ pub fn build_collisions_with_executor(
             if let Some((panel, ..)) = matching_motions(&lockers, &c.path) {
                 return panel.group;
             }
+            // Fixed handles, keypads and the pedestal body belong to the same
+            // exact locker identity as its moving panels, but never animate with them.
+            if let Some(identity) = c.identity.as_deref() {
+                let mut groups = lockers.iter()
+                    .filter(|panel| panel.identity_path == identity)
+                    .map(|panel| panel.static_group);
+                if let Some(group) = groups.next()
+                    && groups.all(|other| other == group)
+                {
+                    return group;
+                }
+            }
             // Wallable connector wall panels: their own group, enabled by wall detection.
             if let Some(panel) = &c.wall_panel {
                 let net_id = owner_of(c);
