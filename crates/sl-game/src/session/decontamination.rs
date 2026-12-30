@@ -43,6 +43,7 @@ impl Session {
     /// The facility's rooms, for zone checks.
     pub fn set_rooms(&mut self, rooms: Rooms) {
         self.rooms = rooms;
+        self.scp079_door_rooms.clear();
     }
 
     pub fn decontamination(&self) -> Option<&Decontamination> {

@@ -1,5 +1,12 @@
 # SLRusted — актуальное состояние
 
+## PB2 performance PR 2 review
+
+- Reviewed PR 2 at 46ae5ed7 on beta 8941fff9. Preserved all four PR commits, resolved the changelog conflict, invalidated door-room raycast cache when physics identity/revision changes, kept only currently parented toys, and released pending replication changes on scene reload.
+- Windows release, shared Cargo target, locked/offline/jobs 2. Physics 133 passing, network 61 passing (2 ignored). PB2 fixtures: 6 door, 12 actual door-physics, 17 elevator, 19 SCP-079, 10 toy editing, 7 toy physics, 13 throwable, 14 motor timing, and 1 loopback smoke test (three round reloads on the same connection). Total 293 actual passing checks; two door-physics tests returned early because optional private Oracle/curve files are absent and are excluded from this total.
+- Two strict door-physics tests cannot find their EZ and Surface GateDoor fixture in the generated PB2 facility. The exact same missing-fixture failures reproduce on the PR 1 baseline. Other ignored tests and missing native trace replays were not credited. Initial fixture-link failures were rerun with the same local dataset as PR 1.
+- Original-client gameplay and performance benchmarking remain unverified; the PR author's CPU improvement is not independently measured here. No external Central Server calls were made.
+
 ## PB2 gameplay PR 1 review
 
 - Local review of PR 1 at 17764575 on beta a222c86f. The tested source

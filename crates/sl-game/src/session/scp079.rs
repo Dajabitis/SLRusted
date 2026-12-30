@@ -20,6 +20,9 @@ use crate::subroutines::SubroutineMessage;
 use crate::voice::Channel;
 use crate::zones::{coords, zone};
 
+/// Points at which doors look for rooms: a map has about a thousand.
+const MAX_DOOR_ROOMS: usize = 16 * 1024;
+
 impl Session {
     /// The camera's room: map cameras carry theirs; toys resolve through `Rooms`.
     pub(crate) fn scp079_camera_room(&self, camera: u16) -> Option<usize> {
@@ -737,7 +740,26 @@ impl Session {
             self.scp079_door_interactable.clear();
             let rooms = &self.rooms;
             let physics = self.physics.as_ref();
-            for (door, view, exact) in doors.scp079_doors(world, |p| rooms.room_at(p, physics)) {
+            // A grid hit is stable, but the fallback raycast may hit a moving elevator.
+            let revision = physics.map(|p| (p.world_id(), p.revision()));
+            if self.scp079_door_room_revision != revision {
+                self.scp079_door_rooms.clear();
+                self.scp079_door_room_revision = revision;
+            }
+            let known = &std::cell::RefCell::new(&mut self.scp079_door_rooms);
+            if known.borrow().len() > MAX_DOOR_ROOMS {
+                known.borrow_mut().clear();
+            }
+            let room_at = |p: [f32; 3]| {
+                if let Some(index) = rooms.grid_room(coords(p)) {
+                    return Some(index);
+                }
+                *known
+                    .borrow_mut()
+                    .entry(p.map(f32::to_bits))
+                    .or_insert_with(|| rooms.room_at(p, physics))
+            };
+            for (door, view, exact) in doors.scp079_doors(world, room_at) {
                 self.scp079_door_snapshot.insert(door, view);
                 let permissions = doors
                     .scp079_door_info(world, door)

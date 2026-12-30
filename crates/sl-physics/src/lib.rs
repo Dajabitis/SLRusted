@@ -578,6 +578,9 @@ fn next_world_id() -> u64 {
     id
 }
 
+/// How many boxes share a box one level up in `PhysicsWorld::body_groups`.
+const BODY_GROUP: usize = 8;
+
 /// The collision world: static colliders in a hierarchy, and moving bodies.
 #[derive(Debug)]
 pub struct PhysicsWorld {
@@ -595,9 +598,14 @@ pub struct PhysicsWorld {
     /// Animated door panel groups: their colliders' closed poses and current progress.
     panels: HashMap<u32, PanelGroup>,
     bodies: Vec<Body>,
+    /// Index of the last body moved, see `body_after`.
+    last_moved: usize,
     /// One broad-phase box per body, parallel to `bodies`: the union of its current dynamic
     /// instances. Keeps queries from testing every body collider in every query.
     body_bounds: Vec<Aabb>,
+    /// Boxes over runs of `BODY_GROUP` boxes of the level below, the first level over
+    /// `body_bounds`: a map can have thousands of toys, and most queries are near none of them.
+    body_groups: Vec<Vec<Aabb>>,
     /// The colliders of every body where it is now; hit indices continue after `instances`.
     dynamic: Vec<Instance>,
     dynamic_rebuilds: u64,
@@ -623,7 +631,9 @@ impl Clone for PhysicsWorld {
             triggers: self.triggers.clone(),
             panels: self.panels.clone(),
             bodies: self.bodies.clone(),
+            last_moved: self.last_moved,
             body_bounds: self.body_bounds.clone(),
+            body_groups: self.body_groups.clone(),
             dynamic: self.dynamic.clone(),
             dynamic_rebuilds: 0,
             shared_data_meshes: self.shared_data_meshes.clone(),
@@ -852,7 +862,9 @@ impl PhysicsWorld {
             triggers: HashSet::new(),
             panels: HashMap::new(),
             bodies: Vec::new(),
+            last_moved: 0,
             body_bounds: Vec::new(),
+            body_groups: Vec::new(),
             dynamic: Vec::new(),
             dynamic_rebuilds: 0,
             shared_data_meshes: HashMap::new(),
@@ -1097,32 +1109,91 @@ impl PhysicsWorld {
             bounds = bounds.union(&inst.bounds);
         }
         self.body_bounds[index] = bounds;
+        let mut group = index;
+        for level in 0..self.body_groups.len() {
+            group /= BODY_GROUP;
+            self.body_groups[level][group] = self.group_bounds(level, group);
+        }
     }
 
-    /// Visits the colliders of the bodies whose broad-phase box passes `intersects`. `visit`
-    /// returns false to stop early. This replaces a linear walk over every dynamic collider.
+    /// The boxes a level of `body_groups` is made of.
+    fn below_group(&self, level: usize) -> &[Aabb] {
+        match level.checked_sub(1) {
+            None => &self.body_bounds,
+            Some(below) => &self.body_groups[below],
+        }
+    }
+
+    fn group_bounds(&self, level: usize, group: usize) -> Aabb {
+        let below = self.below_group(level);
+        let first = group * BODY_GROUP;
+        below[first..below.len().min(first + BODY_GROUP)]
+            .iter()
+            .fold(Aabb::EMPTY, |all, bounds| all.union(bounds))
+    }
+
+    fn rebuild_body_groups(&mut self) {
+        self.body_groups.clear();
+        loop {
+            let level = self.body_groups.len();
+            let below = self.below_group(level).len();
+            if below <= BODY_GROUP {
+                return;
+            }
+            let groups = (0..below.div_ceil(BODY_GROUP))
+                .map(|group| self.group_bounds(level, group))
+                .collect();
+            self.body_groups.push(groups);
+        }
+    }
+
+    /// Visits the colliders of the bodies whose broad-phase box passes `intersects`, in the
+    /// bodies' order. `visit` returns false to stop early. Groups that fail are skipped whole.
     fn walk_dynamic(
         &self,
         limit: f32,
         intersects: impl Fn(&Aabb, f32) -> bool,
         mut visit: impl FnMut(usize, &Instance) -> bool,
     ) {
-        let base = self.instances.len();
-        for (index, bounds) in self.body_bounds.iter().enumerate() {
-            if !intersects(bounds, limit) {
+        let top = self.body_groups.len();
+        let all = 0..self.below_group(top).len();
+        self.walk_group(top, all, limit, &intersects, &mut visit);
+    }
+
+    /// Visits what is under the boxes `range` that make up `level`; false once stopped.
+    fn walk_group(
+        &self,
+        level: usize,
+        range: std::ops::Range<usize>,
+        limit: f32,
+        intersects: &impl Fn(&Aabb, f32) -> bool,
+        visit: &mut impl FnMut(usize, &Instance) -> bool,
+    ) -> bool {
+        let boxes = self.below_group(level);
+        for index in range {
+            if !intersects(&boxes[index], limit) {
                 continue;
             }
-            let body = &self.bodies[index];
-            let end = self
-                .bodies
-                .get(index + 1)
-                .map_or(self.dynamic.len(), |next| next.first);
-            for k in body.first..end {
-                if !visit(base + k, &self.dynamic[k]) {
-                    return;
+            let go_on = match level.checked_sub(1) {
+                Some(below) => {
+                    let first = index * BODY_GROUP;
+                    let end = self.below_group(below).len().min(first + BODY_GROUP);
+                    self.walk_group(below, first..end, limit, intersects, visit)
                 }
+                None => {
+                    let end = self
+                        .bodies
+                        .get(index + 1)
+                        .map_or(self.dynamic.len(), |next| next.first);
+                    (self.bodies[index].first..end)
+                        .all(|k| visit(self.instances.len() + k, &self.dynamic[k]))
+                }
+            };
+            if !go_on {
+                return false;
             }
         }
+        true
     }
 
     /// Adds a body (replacing one with the same id): colliders in its own space, at the origin
@@ -1278,11 +1349,13 @@ impl PhysicsWorld {
                 }
             }
         }
+        self.body_groups.clear();
         self.body_bounds.clear();
         for index in 0..self.bodies.len() {
             self.body_bounds.push(Aabb::EMPTY);
             self.update_body_bounds(index);
         }
+        self.rebuild_body_groups();
     }
 
     /// Current pose of a body, for animators that own no physics state of their own.
@@ -1313,13 +1386,23 @@ impl PhysicsWorld {
         rotation: [f32; 4],
         scale: Option<Vec3>,
     ) -> bool {
-        let Some(index) = self.bodies.iter().position(|b| b.id == id) else {
+        let Some(index) = self.body_after(self.last_moved, id) else {
             return false;
         };
+        self.last_moved = index;
         if self.move_body_at(index, position, rotation, scale) {
             Self::bump_revision(&mut self.world_id, &mut self.revision);
         }
         true
+    }
+
+    /// The index of a body. Many bodies are moved in the order they were added, so the one after
+    /// the last is tried first.
+    fn body_after(&self, last: usize, id: u32) -> Option<usize> {
+        let near = [last + 1, last];
+        near.into_iter()
+            .find(|&index| self.bodies.get(index).is_some_and(|b| b.id == id))
+            .or_else(|| self.bodies.iter().position(|b| b.id == id))
     }
 
     /// The batch path resolves all indices before mutating; do not linearly re-find each id.
@@ -3575,6 +3658,51 @@ mod tests {
                 .owner,
             9
         );
+    }
+
+    /// Many bodies are found through several levels of groups, also after they moved, and a
+    /// query far from them only tests the topmost boxes.
+    #[test]
+    fn many_bodies_are_found_through_their_groups() {
+        let mut w = world();
+        let all = u32::MAX;
+        let count = 700;
+        let at = |i: u32| [100.0 + (i % 30) as f32 * 3.0, 50.0, (i / 30) as f32 * 3.0];
+        let rotation = [0.0, 0.0, 0.0, 1.0];
+        for i in 0..count {
+            let id = 1000 + i;
+            w.add_body(id, vec![(Shape::Box, Affine::IDENTITY, 0, false, id, id)]);
+            assert!(w.set_body_pose(id, at(i), rotation));
+        }
+        assert_eq!(
+            w.body_groups.iter().map(Vec::len).collect::<Vec<_>>(),
+            [88, 11, 2]
+        );
+        let owner_below = |w: &PhysicsWorld, [x, y, z]: Vec3| {
+            w.raycast([x, y + 3.0, z], [0.0, -1.0, 0.0], 5.0, all)
+                .map(|hit| hit.owner)
+        };
+        for i in 0..count {
+            assert_eq!(owner_below(&w, at(i)), Some(1000 + i));
+        }
+        let away = [-300.0, 50.0, 7.0];
+        assert!(w.set_body_pose(1699, away, rotation));
+        assert_eq!(owner_below(&w, away), Some(1699));
+        assert_eq!(owner_below(&w, at(699)), None);
+        assert!(w.remove_body(1000));
+        assert_eq!(owner_below(&w, at(0)), None);
+        assert_eq!(owner_below(&w, at(1)), Some(1001));
+
+        let tested = std::cell::Cell::new(0);
+        w.walk_dynamic(
+            0.0,
+            |_, _| {
+                tested.set(tested.get() + 1);
+                false
+            },
+            |_, _| true,
+        );
+        assert_eq!(tested.get(), 2);
     }
 
     /// A chamber leaf's broad-phase box starts as its whole closed-to-open sweep and shrinks to
