@@ -5611,3 +5611,19 @@ fn pb2_late_spectator_default_round_dummies(dummy_count: usize) {
         );
     }
 }
+
+/// `SetHealthCommand` sets `HealthStat.CurValue`, which the maximum does not limit; healing it does.
+#[test]
+fn health_can_be_set_past_the_maximum() {
+    let Some(mut f) = fixture() else { return };
+    let id = f.players.get(1).unwrap().player_id;
+    let max = f.session.health(1).unwrap().max_health;
+    f.console(&format!("/hp {id} 1111"));
+    let health = f.session.health(1).unwrap();
+    assert_eq!((health.health, health.max_health), (1111.0, max));
+    f.console(&format!("/heal {id} 5"));
+    assert_eq!(f.session.health(1).unwrap().health, max);
+    f.console(&format!("/hp {id} 1111"));
+    f.console(&format!("/hp {id} 0"));
+    assert_eq!(f.session.health(1).unwrap().health, max);
+}

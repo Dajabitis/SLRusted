@@ -445,12 +445,10 @@ impl Player {
             return Err(Error::Rejected);
         }
         if amount > 0.0
-            && game
-                .session
-                .max_health(self.conn)
-                .is_some_and(|max| hp < max)
+            && let Some(max) = game.session.max_health(self.conn)
+            && hp < max
         {
-            self.set_health(game, hp + amount)?;
+            self.set_health(game, (hp + amount).min(max))?;
         }
         Ok(())
     }

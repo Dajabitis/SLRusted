@@ -428,7 +428,8 @@ impl Session {
                 && h.health > 0.0
                 && h.health < h.max_health
             {
-                self.set_health(conn, h.health + amount, players, server, now);
+                let value = (h.health + amount).min(h.max_health);
+                self.set_health(conn, value, players, server, now);
             }
             if let Some(mut event) = event {
                 server.plugin_events().dispatch(&mut event);

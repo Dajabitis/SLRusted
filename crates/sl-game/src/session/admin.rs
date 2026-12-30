@@ -1186,8 +1186,8 @@ impl Session {
         self.mute_flags(conn) & (mute_flag::LOCAL_REGULAR | mute_flag::GLOBAL_REGULAR) != 0
     }
 
-    /// `HealthStat.CurValue = value`, clamped to the stat's range, then synced. False without
-    /// a health stat (spectators).
+    /// `HealthStat.CurValue = value`, then synced. As in the game it may exceed the maximum, which
+    /// only limits healing. False without a health stat (spectators).
     pub fn set_health(
         &mut self,
         conn: ConnectionId,
@@ -1200,7 +1200,7 @@ impl Session {
             return false;
         };
         let before = h.health;
-        h.health = value.clamp(0.0, h.max_health);
+        h.health = value.max(0.0);
         let after = h.health;
         self.send_health(conn, players, server, now);
         self.dispatch_player_healed(conn, before, after, players, server);
