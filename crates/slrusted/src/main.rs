@@ -95,9 +95,13 @@ fn data_unity_version(manifest: &Path) -> Option<String> {
 /// then send every client a Disconnect packet, so a stopping server does not leave players
 /// waiting for the transport timeout.
 fn disconnect_players(driver: &mut NetDriver) {
-    let _ = driver.flush();
+    if let Err(error) = driver.flush() {
+        log(format!("network shutdown: queued-message flush failed ({:?})", error.kind()));
+    }
     driver.mirror.disconnect_all();
-    let _ = driver.flush();
+    if let Err(error) = driver.flush() {
+        log(format!("network shutdown: final disconnect flush failed ({:?})", error.kind()));
+    }
 }
 
 /// Players told to come back leave by themselves (`ClientRoundRestartOperation.InitOperation`).
@@ -112,7 +116,12 @@ fn let_players_leave(driver: &mut NetDriver) {
     }
     let deadline = Instant::now() + QUIT_DELAY;
     while driver.mirror.connections().next().is_some() && Instant::now() < deadline {
-        if driver.flush().is_err() || driver.poll_receive(&mut Leaving).is_err() {
+        if let Err(error) = driver.flush() {
+            log(format!("network shutdown: reconnect wait flush failed ({:?})", error.kind()));
+            break;
+        }
+        if let Err(error) = driver.poll_receive(&mut Leaving) {
+            log(format!("network shutdown: reconnect wait receive failed ({:?})", error.kind()));
             break;
         }
         #[cfg(not(feature = "network-thread-experiment"))]
