@@ -1,5 +1,23 @@
 # SLRusted — актуальное состояние
 
+## PB2 gameplay PR 3 review
+
+- Local review of PR 3 at f1ef04cc on beta f4ba8af8. Windows release builds
+  used locked/offline Cargo with two jobs and strict PB2 fixtures.
+- Nine targeted checks passed. The surface warhead panel test compared
+  the two interaction points with the extracted room colliders. The
+  Remote Admin test confirmed over-max HP assignment and capped healing.
+  Config, signed preauth and Mirror tests covered reserved-seat settings
+  and admission. No real Central requests were made.
+- The shutdown regression now requires a remote transport Disconnect
+  rather than any disconnection. The prior 4427b955 release binary failed
+  this assertion with Timeout. The f1ef04cc candidate passed quit and
+  soft restart over the loopback transport.
+- The test and notes are in the local review branch. Original-client
+  Surface interaction and deployment under a hosting provider's player
+  cap remain outside this run.
+
+
 ## 15.0 PB2 beta.1 — acceptance complete
 
 - The operator confirmed in the client that SCP-953 Fox Hunt works with

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 mod local_schema_version;
 use local_schema_version::schema_version;
 
-use litenet::{Config, DataReader, DataWriter, DeliveryMethod, Event, UdpHost};
+use litenet::{Config, DataReader, DataWriter, DeliveryMethod, DisconnectReason, Event, UdpHost};
 use mirror_proto::{Batcher, Message, NetworkReader, message_id, unbatch, unpack};
 use sl_console::query::{QueryMessage, encrypt_packet, password_key};
 
@@ -888,7 +888,13 @@ fn a_stopping_server_disconnects_its_players() {
                         }
                         None
                     }
-                    Event::Disconnected { .. } => Some(told.map(|at| at.elapsed())),
+                    Event::Disconnected {
+                        reason: DisconnectReason::RemoteConnectionClose,
+                        ..
+                    } => Some(told.map(|at| at.elapsed())),
+                    Event::Disconnected { reason, .. } => {
+                        panic!("expected server Disconnect on {command}, got {reason:?}")
+                    }
                     _ => None,
                 },
             )
