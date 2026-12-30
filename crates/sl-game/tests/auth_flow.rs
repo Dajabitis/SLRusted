@@ -49,6 +49,12 @@ fn game() -> Option<Game> {
         root.join("world/identities.json"),
     );
     if !schema.exists() || !identities.exists() {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "auth_flow needs schema and identities under {}",
+            root.display()
+        );
         eprintln!("skipped: extracted data missing");
         return None;
     }
@@ -460,6 +466,92 @@ fn player_authenticates_and_gets_an_encrypted_greeting() {
         again[0].1,
         "yellow#Authentication token has already been sent."
     );
+}
+
+#[test]
+fn invalid_online_auth_has_no_identity_key_or_badge_and_counts_once() {
+    let metrics = Arc::new(sl_metrics::Metrics::default());
+    for failure in [
+        "signature",
+        "expired",
+        "global ban",
+        "empty name",
+        "no token",
+    ] {
+        let Some(mut g) = game() else { return };
+        g.auth.metrics = Some(metrics.clone());
+        let (challenge, _) = g.request();
+        let mut response = g.answer(&challenge, &SigningKey::generate(), &EcdhKeys::generate());
+        let auth_token = response.signed_auth_token.as_mut().unwrap();
+        match failure {
+            "signature" => auth_token.signature.clear(),
+            "no token" => response.signed_auth_token = None,
+            other => {
+                let mut value: serde_json::Value =
+                    serde_json::from_slice(&B64.decode(&auth_token.token).unwrap()).unwrap();
+                match other {
+                    "expired" => {
+                        value["ExpirationTime"] =
+                            (Utc::now() - Duration::minutes(1)).to_rfc3339().into()
+                    }
+                    "global ban" => value["GlobalBan"] = "Fixture ban".into(),
+                    "empty name" => value["Nickname"] = "".into(),
+                    _ => unreachable!(),
+                }
+                auth_token.token = B64.encode(value.to_string());
+                auth_token.signature = B64.encode(g.central.sign(&auth_token.token));
+            }
+        }
+        assert!(g.respond(&response).is_none(), "{failure}");
+        assert!(g.respond(&response).is_none(), "{failure}");
+        assert!(g.auth.user_id(1).is_none(), "{failure}");
+        assert!(g.auth.auth_token(1).is_none(), "{failure}");
+        assert!(!g.auth.has_encryption_key(1), "{failure}");
+        assert_eq!(g.refresh_badge(true), (String::new(), String::new(), 0));
+    }
+    assert_eq!(metrics.auth_ok.get(), 0);
+    assert_eq!(metrics.auth_failed.get(), 5);
+    let Some(mut g) = game() else { return };
+    g.auth.metrics = Some(metrics.clone());
+    let (challenge, _) = g.request();
+    let answer = g.answer(&challenge, &SigningKey::generate(), &EcdhKeys::generate());
+    assert!(g.respond(&answer).is_some());
+    assert_eq!(metrics.auth_ok.get(), 1);
+    assert_eq!(metrics.auth_failed.get(), 5);
+}
+
+#[test]
+fn do_not_track_hashes_public_identity_from_either_flag() {
+    for signed_flag in [false, true] {
+        let Some(mut g) = game() else { return };
+        let (challenge, _) = g.request();
+        let mut response = g.answer(&challenge, &SigningKey::generate(), &EcdhKeys::generate());
+        if signed_flag {
+            let auth = response.signed_auth_token.as_mut().unwrap();
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&B64.decode(&auth.token).unwrap()).unwrap();
+            value["DoNotTrack"] = true.into();
+            auth.token = B64.encode(value.to_string());
+            auth.signature = B64.encode(g.central.sign(&auth.token));
+        } else {
+            response.do_not_track = true;
+        }
+        assert!(g.respond(&response).is_some());
+        assert!(g.auth.do_not_track(1));
+        let expected: String = Sha512::digest(USER.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect();
+        let object = g.world.get(g.players.get(1).unwrap().net_id).unwrap();
+        assert_eq!(
+            g.players.factory.get(
+                object,
+                "CentralAuth.PlayerAuthenticationManager",
+                "SyncedUserId"
+            ),
+            Some(encoded_string(&expected).as_slice())
+        );
+    }
 }
 
 #[test]

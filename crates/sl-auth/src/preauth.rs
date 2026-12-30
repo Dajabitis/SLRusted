@@ -187,7 +187,7 @@ pub trait ServerView {
         &self,
         user_id: Option<&str>,
         ip: &str,
-    ) -> (Option<BanDetails>, Option<BanDetails>);
+    ) -> std::io::Result<(Option<BanDetails>, Option<BanDetails>)>;
     /// `WhiteList.IsWhitelisted`: true when the whitelist is disabled.
     fn is_whitelisted(&self, user_id: &str) -> bool;
     /// `WhiteList.IsOnWhitelist`: explicit membership.
@@ -543,7 +543,9 @@ impl Preauth {
         }
         let has = |f: u8| flags & f != 0;
         if !has(flags::IGNORE_BANS) || !self.config.verified {
-            let (user_ban, ip_ban) = server.query_ban(Some(&user_id), &ip);
+            let (user_ban, ip_ban) = server
+                .query_ban(Some(&user_id), &ip)
+                .map_err(|_| Malformed)?;
             if let Some(ban) = user_ban.or(ip_ban) {
                 self.count_rejection();
                 let mut w = DataWriter::new();
@@ -741,7 +743,11 @@ impl Preauth {
     /// Offline mode: no tokens, only ip bans and slots.
     fn offline(&mut self, from: SocketAddr, position: usize, server: &impl ServerView) -> Decision {
         let ip = from.ip().to_string();
-        if let (_, Some(ban)) = server.query_ban(None, &ip) {
+        let Ok((_, ban)) = server.query_ban(None, &ip) else {
+            self.count_rejection();
+            return Decision::reject(RejectionReason::Error, true);
+        };
+        if let Some(ban) = ban {
             let mut w = DataWriter::new();
             w.put_u8(RejectionReason::Banned as u8)
                 .put_i64(ban.expires)

@@ -121,6 +121,7 @@ struct PlayerAuth {
     password_attempts: u32,
     /// `_passwordCooldown`, seconds.
     password_cooldown: f32,
+    closing: bool,
     disconnect_in: Option<u32>,
     /// Kick reason delivered with the transport disconnect (15.0 `KickedResponse`).
     disconnect_message: Option<String>,
@@ -327,7 +328,7 @@ impl Authentication {
                     }
                 }
             }
-            if p.user_id.is_some() || !self.settings.online_mode || p.timer < 0.0 {
+            if p.closing || p.user_id.is_some() || !self.settings.online_mode || p.timer < 0.0 {
                 continue;
             }
             if !p.requested && server.is_ready(conn) {
@@ -392,6 +393,9 @@ impl Authentication {
         utc: DateTime<Utc>,
         is_user_banned: &dyn Fn(&str) -> bool,
     ) -> Option<Joined> {
+        if self.players.get(&conn).is_some_and(|p| p.closing) {
+            return None;
+        }
         if id == self.encrypted_id {
             // Encrypted messages from the client (game console commands, Remote Admin) are
             // unpacked here; their handlers come later.
@@ -414,6 +418,16 @@ impl Authentication {
         }
         // A response that does not deserialize disconnects the client in Mirror.
         let Ok(response) = AuthResponse::decode(&mut NetworkReader::new(payload)) else {
+            if self.settings.online_mode
+                && let Some(p) = self.players.get_mut(&conn)
+            {
+                p.closing = true;
+                if p.user_id.is_none()
+                    && let Some(m) = &self.metrics
+                {
+                    m.auth_failed.inc();
+                }
+            }
             server.disconnect(conn);
             return None;
         };
@@ -498,16 +512,7 @@ impl Authentication {
             is_user_banned,
         };
         let result = authenticate(&response, &ctx);
-        // The challenge is used up once it matched.
-        if !matches!(
-            result,
-            Err(AuthError::NoToken
-                | AuthError::NoEcdh
-                | AuthError::Token(_)
-                | AuthError::Challenge)
-        ) {
-            p.challenge = None;
-        }
+        p.challenge = None;
         let auth = match result {
             Ok(auth) => auth,
             Err(e) => {
@@ -515,6 +520,9 @@ impl Authentication {
                     // Kicks with their own message rather than an authentication failure.
                     AuthError::Banned | AuthError::GloballyBanned(_) | AuthError::IpMismatch => {
                         let text = e.to_string();
+                        if let Some(m) = &self.metrics {
+                            m.auth_failed.inc();
+                        }
                         self.console(server, conn, &text, "red", now);
                         self.kick(players, world, server, conn, &text, now);
                     }
@@ -524,6 +532,20 @@ impl Authentication {
             }
         };
         let nickname = update_nickname(Some(&auth.nickname));
+        if nickname == Nickname::Empty {
+            if let Some(m) = &self.metrics {
+                m.auth_failed.inc();
+            }
+            self.kick(
+                players,
+                world,
+                server,
+                conn,
+                "You may not have an empty name.",
+                now,
+            );
+            return None;
+        }
         let (badge, badge_error) = match response.signed_badge_token.as_ref().map(|signed| {
             let claims = verify_badge_token(signed, token_key, utc, self.settings.test_server)
                 .map_err(|error| (false, error.to_string()))?;
@@ -544,7 +566,8 @@ impl Authentication {
             Some(Err((false, reason))) => (None, Some(reason)),
             None => (None, None),
         };
-        let p = self.players.get_mut(&conn).unwrap();
+        let object = world.get_mut(handle.net_id)?;
+        let p = self.players.get_mut(&conn)?;
         if let Some(key) = auth.encryption_key {
             p.channel.set_key(key);
         }
@@ -567,25 +590,11 @@ impl Authentication {
                 .map(|b| format!("{b:02X}"))
                 .collect()
         };
-        let object = world.get_mut(handle.net_id)?;
         let factory = &players.factory;
         // The setters only fail on a malformed template, which PlayerFactory::new rules out.
         let _ = factory.set(object, AUTH_MANAGER, "SyncedUserId", json!(synced));
-        if let Some(p) = self.players.get_mut(&conn) {
-            p.synced_user_id = Some(synced);
-        }
+        p.synced_user_id = Some(synced);
         let _ = factory.set(object, NICKNAME, "_myNickSync", json!(nickname.synced()));
-        if nickname == Nickname::Empty {
-            self.kick(
-                players,
-                world,
-                server,
-                conn,
-                "You may not have an empty name.",
-                now,
-            );
-            return None;
-        }
         let nick = nickname.synced();
         self.console(
             server,
@@ -689,10 +698,13 @@ impl Authentication {
         message: &str,
         _now: f64,
     ) {
-        if let Some(p) = self.players.get_mut(&conn) {
-            p.disconnect_in.get_or_insert(DISCONNECT_DELAY_FRAMES);
-            p.disconnect_message
-                .get_or_insert_with(|| message.to_owned());
+        if let Some(p) = self.players.get_mut(&conn)
+            && !p.closing
+        {
+            p.closing = true;
+            p.challenge = None;
+            p.disconnect_in = Some(DISCONNECT_DELAY_FRAMES);
+            p.disconnect_message = Some(message.to_owned());
         }
     }
 
@@ -819,6 +831,9 @@ impl Authentication {
         let signature = r.read_bytes_and_size().ok()?.map(<[u8]>::to_vec);
         let ecdh_public_key = r.read_string().ok()?;
         let p = self.players.get_mut(&conn)?;
+        if p.closing {
+            return Some(PasswordOutcome::Refused);
+        }
         let refused = if p.password_attempts > MAX_PASSWORD_ATTEMPTS {
             Some("Limit of RA password auth attempts exceeded.")
         } else if p.password_cooldown > 0.0 {

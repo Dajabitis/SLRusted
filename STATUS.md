@@ -1,4 +1,28 @@
 # SLRusted — актуальное состояние
+
+## 15.0 PB2 defensive authentication audit - local PASS, online HOLD
+
+- Baseline is 01e793b407800287ed9a8bf1a8c92d9feed47f10. A rejected
+  authentication is terminal during delayed disconnect. Identity, encryption
+  state and badge are published only after the required checks pass.
+  Unavailable local ban storage causes a refusal, and recovery resumes
+  normal admission with rate limits in effect.
+- Online global bans, verified-role permissions and public listing opt-in
+  still use the existing policy. Default authentication logs omit addresses
+  and account identifiers. Authentication Debug output omits private payloads
+  and session keys. DNT hashes the peer-visible identity; authorized
+  moderation and the opt-in Central security reports keep their existing scope.
+- One locked offline Windows release-profile test build with two jobs.
+  40 local tests passed: auth (9), preauth (11), auth_flow (12),
+  challenge_cap (1) and Central listing loopback (7). The prior 19 sl-auth
+  unit results were supplied for the baseline. This run used synthetic
+  credentials and did not connect to Northwood.
+- HOLD for the four vanilla wire-vector tests (local mirror_vectors.json and
+  game_auth_vectors.json were unavailable), stock-client acceptance and online
+  Central verification. The local run exercised simulated ban storage errors;
+  Windows ACL and disk-failure behavior in a running dedicated server were not
+  independently exercised.
+
 ## SLForge SDK v10 · Greenfield cutover checkpoint
 
 Source checkpoint `c063a25add7a73a2658b28452aa7e6ba83fe42e1` on

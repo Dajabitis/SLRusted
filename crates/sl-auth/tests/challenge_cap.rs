@@ -16,11 +16,11 @@ impl ServerView for Server {
         &self,
         _user_id: Option<&str>,
         _ip: &str,
-    ) -> (
+    ) -> std::io::Result<(
         Option<sl_auth::preauth::BanDetails>,
         Option<sl_auth::preauth::BanDetails>,
-    ) {
-        (None, None)
+    )> {
+        Ok((None, None))
     }
     fn is_whitelisted(&self, _user_id: &str) -> bool {
         false

@@ -1374,19 +1374,14 @@ impl ServerView for View<'_> {
         &self,
         user_id: Option<&str>,
         ip: &str,
-    ) -> (Option<BanDetails>, Option<BanDetails>) {
-        match self
+    ) -> std::io::Result<(Option<BanDetails>, Option<BanDetails>)> {
+        self
             .data
             .borrow_mut()
             .bans
             .query_ban(user_id, Some(ip), Utc::now())
-        {
-            Ok((user, ip)) => (user.map(ban_for_client), ip.map(ban_for_client)),
-            Err(e) => {
-                log(format!("reading the ban lists failed: {e}"));
-                (None, None)
-            }
-        }
+            .map(|(user, ip)| (user.map(ban_for_client), ip.map(ban_for_client)))
+            .inspect_err(|_| log("reading the ban lists failed"))
     }
     fn is_whitelisted(&self, user_id: &str) -> bool {
         self.data.borrow().whitelist.is_whitelisted(user_id)
@@ -1442,12 +1437,6 @@ impl NetHandler for Frame<'_> {
             .process(addr, data, pending, Utc::now().timestamp(), &self.view)
         {
             Decision::Accept(p) => {
-                let who = if p.user_id.is_empty() {
-                    "(offline)".to_owned()
-                } else {
-                    p.user_id.clone()
-                };
-                log(format!("preauthenticated {who} from {addr}"));
                 // Entries whose connection never completed would otherwise accumulate
                 // forever (one per source address). Token expiration alone is not a
                 // bound (online tokens are unexpired by construction), so sweep by
@@ -1467,7 +1456,7 @@ impl NetHandler for Frame<'_> {
             }
             Decision::Reject { data, force } => {
                 log(format!(
-                    "rejected connection from {addr} (reason {})",
+                    "rejected connection (reason {})",
                     data.first().copied().unwrap_or(0)
                 ));
                 RequestAnswer::Reject { data, force }
@@ -3112,8 +3101,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                         admin::roles::refresh_permissions(&mut ctx, conn, false);
                     }
                 }
-                for message in effects.messages {
-                    log(format!("Central Server: {message}"));
+                if !effects.messages.is_empty() {
+                    log(format!(
+                        "Central Server returned {} notification(s)",
+                        effects.messages.len()
+                    ));
                 }
                 let now = driver.now();
                 for conn in players.connections() {
@@ -3918,7 +3910,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                     let is_user_banned = |user_id: &str| {
                         bans.borrow_mut()
                             .query_ban(Some(user_id), None, Utc::now())
-                            .is_ok_and(|(ban, _)| ban.is_some())
+                            .inspect_err(|_| log("reading the ban lists failed"))
+                            .map_or(true, |(ban, _)| ban.is_some())
                     };
                     let joined = auth.on_message(
                         &mut players,
@@ -3940,10 +3933,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                         {
                             listing.add_player(player);
                         }
-                        log(format!(
-                            "{} authenticated as {:?} (connection {})",
-                            j.user_id, j.nickname, j.conn
-                        ));
+                        log(format!("connection {} authenticated", j.conn));
                         session.set_nickname(j.conn, j.nickname.clone());
                         // The `Footprint` of a later explosion detector keeps these.
                         session.set_player_identity(
@@ -4435,11 +4425,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                     // The "logged once" set must not accumulate entries for gone connections
                     // across a long session with many reconnects.
                     seen.retain(|(c, _)| *c != conn);
-                    let addr = addresses.remove(&conn);
-                    log(format!(
-                        "connection {conn} ({}) disconnected",
-                        addr.map_or("?".into(), |a| a.to_string())
-                    ));
+                    addresses.remove(&conn);
+                    log(format!("connection {conn} disconnected"));
                     let idle_now = Instant::now();
                     if had_player
                         && join_order.len() + players.dummies().len() <= 1

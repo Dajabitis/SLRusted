@@ -24,6 +24,7 @@ struct Server {
     slots: usize,
     reserved_slots: usize,
     ban_team_bypass_geo: bool,
+    ban_lookup_failed: bool,
 }
 
 impl ServerView for Server {
@@ -31,17 +32,20 @@ impl ServerView for Server {
         &self,
         user_id: Option<&str>,
         ip: &str,
-    ) -> (Option<BanDetails>, Option<BanDetails>) {
+    ) -> std::io::Result<(Option<BanDetails>, Option<BanDetails>)> {
+        if self.ban_lookup_failed {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
         let ban = |r: &str| BanDetails {
             expires: 638_000_000_000_000_000,
             reason: r.into(),
         };
-        (
+        Ok((
             user_id
                 .filter(|u| self.user_bans.contains(*u))
                 .map(|_| ban("cheating")),
             self.ip_bans.contains(ip).then(|| ban("ip ban")),
-        )
+        ))
     }
     fn is_whitelisted(&self, user_id: &str) -> bool {
         self.whitelist.as_ref().is_none_or(|w| w.contains(user_id))
@@ -74,6 +78,37 @@ fn server() -> Server {
         slots: 20,
         ..Default::default()
     }
+}
+
+#[test]
+fn unavailable_ban_store_refuses_admission_and_recovers() {
+    let key = SigningKey::generate();
+    let metrics = std::sync::Arc::new(sl_metrics::Metrics::default());
+    let mut server = server();
+    server.ban_lookup_failed = true;
+    for online_mode in [true, false] {
+        let mut p = preauth(&key, |config| {
+            config.online_mode = online_mode;
+            config.use_challenge = false;
+        });
+        p.metrics = Some(metrics.clone());
+        let token = Token::new("100@steam");
+        let request = request(None, online_mode.then_some((&token, &key)));
+        assert_eq!(
+            p.process(addr(1), &request, 0, NOW, &server).reason(),
+            Some(R::Error as u8)
+        );
+        server.ban_lookup_failed = false;
+        p.tick(Duration::from_secs(5), Instant::now());
+        assert!(matches!(
+            p.process(addr(2), &request, 0, NOW, &server),
+            Decision::Accept(_)
+        ));
+        server.ban_lookup_failed = true;
+    }
+    assert_eq!(metrics.preauth_rejected.get(), 2);
+    assert_eq!(metrics.connections.get(), 2);
+    assert_eq!(metrics.preauth_challenges.get(), 0);
 }
 
 fn addr(n: u8) -> SocketAddr {

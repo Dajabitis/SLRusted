@@ -453,6 +453,25 @@ fn bans_and_ip_enforcement() {
     );
 }
 
+#[test]
+fn mandatory_identity_and_ip_claims_are_checked() {
+    let s = Setup::new();
+    assert_eq!(
+        s.run(|t| t["UserId"] = "".into(), |c| c.fast_reload = true)
+            .unwrap_err(),
+        AuthError::PreauthMismatch
+    );
+    assert_eq!(
+        s.run(|t| t["RequestIp"] = "invalid".into(), |_| {})
+            .unwrap_err(),
+        AuthError::IpMismatch
+    );
+    assert!(
+        s.run(|_| {}, |c| c.client_address = "::ffff:203.0.113.5")
+            .is_ok()
+    );
+}
+
 /// `AuthenticationResponse` encodings from the game's own serializer
 /// (`tools/litenet-harness mirror-vectors`).
 #[test]

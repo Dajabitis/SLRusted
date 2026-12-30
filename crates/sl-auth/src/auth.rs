@@ -275,7 +275,7 @@ pub fn authenticate(
             });
         }
     }
-    if ctx.preauth_user_id != Some(unsalted.as_str()) && !ctx.fast_reload {
+    if unsalted.is_empty() || (ctx.preauth_user_id != Some(unsalted.as_str()) && !ctx.fast_reload) {
         return Err(AuthError::PreauthMismatch);
     }
     let client_key =
@@ -317,11 +317,17 @@ fn check_bans(
     };
     if !token.skip_ip_check && token.request_ip != "N/A" && ctx.enforce_same_ip {
         let address = ctx.client_address;
-        let same_family = (address.contains('.') && token.request_ip.contains('.'))
-            || (address.contains(':') && token.request_ip.contains(':'));
+        let client_ip: std::net::IpAddr = address.parse().map_err(|_| AuthError::IpMismatch)?;
+        let token_ip: std::net::IpAddr = token
+            .request_ip
+            .parse()
+            .map_err(|_| AuthError::IpMismatch)?;
+        let client_ip = client_ip.to_canonical();
+        let token_ip = token_ip.to_canonical();
+        let same_family = client_ip.is_ipv4() == token_ip.is_ipv4();
         if same_family {
-            let local = ctx.skip_enforcement_for_local && is_local(address);
-            if !local && address != token.request_ip {
+            let local = ctx.skip_enforcement_for_local && is_local(&client_ip.to_string());
+            if !local && client_ip != token_ip {
                 return Err(AuthError::IpMismatch);
             }
         }
