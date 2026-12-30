@@ -1,11 +1,24 @@
 # SLRusted — актуальное состояние
 
+## 15.0 PB2 beta.1 — acceptance complete
+
+- The operator confirmed in the client that SCP-953 Fox Hunt works with
+  C + right mouse button and that SCP-3114 has no duplicate footsteps
+  immediately after spawning. Both client checks are PASS.
+- The [published beta.1 prerelease](https://github.com/klo344343/SLRusted/releases/tag/v0.1.0-beta.1-pb2.1)
+  ships Windows x64 and Linux x86-64 binaries from 4427b955. The Linux build
+  was checked on glibc 2.30. The earlier Linux handoff binary b241e07d
+  verified live Central token-key acquisition, restart with the signed cache,
+  registration using an existing verified credential, and public listing.
+- Initial verification for a new server, sustained load testing, and full
+  vanilla PB2 parity remain outside this beta acceptance.
+
 ## 15.0 PB2 gameplay regression check after beta.1
 
 - On the 4427b955 release base, the Fox Hunt held-Sneak and pounce cases
   passed, as did the SCP-3114 spawn, CI movement stream, disguise cooldown
   and corpse indicators. The checks use PB2 data and inspect server state
-  and messages. Client-side animation and audio still need a client check.
+  and messages. The operator separately confirmed the client results above.
 - The previous disguised grenade test intermittently assumed a nonempty
   starting loadout and depended on the random map spawn inside a small
   fixture waypoint set. The test now exercises all three stock starting
