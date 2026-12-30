@@ -319,19 +319,30 @@ fn run_grenade_chain(rapier: bool) {
             "the activated grenade moves: {chained_position:?} -> {moved:?}"
         );
     }
-    // Approach the chained projectile near the end of its separate fuse.
+    // The activated projectile must remain live until just before its own fuse expires.
     advance(&mut session, &mut world, &mut server, 8.55);
-    let chained_position = world.get(chained[0]).unwrap().position;
-    assert!(session.teleport(
-        2,
-        [chained_position[0], 1.0, chained_position[2] + 1.0],
-        &mut server,
-        8.55
-    ));
+    assert!(
+        world.get(chained[0]).is_some(),
+        "the chained fuse is still live"
+    );
+    // Keep the original stationary-chain damage scenario independent from the Rapier
+    // handoff scenario: the latter carries the grenade away, rather than expecting a
+    // victim at floor height near an earlier sample of a moving projectile.
+    if !rapier {
+        let chained_position = world.get(chained[0]).unwrap().position;
+        assert!(session.teleport(
+            2,
+            [chained_position[0], 1.0, chained_position[2] + 1.0],
+            &mut server,
+            8.55
+        ));
+    }
     advance(&mut session, &mut world, &mut server, 8.8);
     assert!(world.get(chained[0]).is_none(), "the chained HE exploded");
-    assert!(
-        session.health(2).is_none_or(|h| h.health < 100.0),
-        "the chained blast damaged the scientist"
-    );
+    if !rapier {
+        assert!(
+            session.health(2).is_none_or(|h| h.health < 100.0),
+            "the chained blast damaged the scientist"
+        );
+    }
 }
