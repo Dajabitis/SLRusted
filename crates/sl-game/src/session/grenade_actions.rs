@@ -557,7 +557,26 @@ impl Session {
         }
         for trigger in triggers {
             let weight = self.searches.template(trigger.item).and_then(|(_, w)| *w);
+            // ExplodeRigidbody has already applied this blast to the pickup. The
+            // activated projectile inherits the pickup's post-blast pose and motion,
+            // as TimedGrenadePickup.Update copies the Rigidbody into its replacement.
+            let motion = self
+                .physics
+                .as_ref()
+                .and_then(sl_physics::PhysicsWorld::dynamics)
+                .and_then(|dynamics| dynamics.motion(trigger.net_id))
+                .map(|motion| self.waypoints.project_physics(motion).0)
+                .unwrap_or_else(|| {
+                    sl_physics::dynamics::Motion::at(trigger.position, trigger.rotation)
+                });
             self.searches.remove_tracked(trigger.net_id);
+            if let Some(dynamics) = self
+                .physics
+                .as_mut()
+                .and_then(sl_physics::PhysicsWorld::dynamics_mut)
+            {
+                self.searches.remove_bodies(dynamics);
+            }
             world.destroy(server, trigger.net_id, now);
             // The pickup instance ends here (consumed into the projectile):
             // clear per-serial item state like every other destroy funnel.
@@ -571,10 +590,10 @@ impl Session {
                 trigger.item,
                 trigger.serial,
                 weight,
-                trigger.position,
-                trigger.rotation,
-                [0.0; 3],
-                [0.0; 3],
+                motion.position,
+                motion.rotation,
+                motion.velocity,
+                motion.angular_velocity,
                 &self.schema,
                 &self.waypoints,
                 world,
