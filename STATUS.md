@@ -22,7 +22,13 @@
   An isolated-network restart with refresh disabled loaded the same SHA-256
   fingerprint and left both cache files unchanged. Both runs bound loopback,
   reached the lobby, and shut down normally. Listing stayed disabled.
-- Stock-client authentication and live registration/listing remain HOLD.
+- Live registration and public in-game listing PASS for the existing verified
+  endpoint. Central reported verified=true, the official same-IP API reported
+  PB2, and the operator captured the listing in the client's Internet tab.
+- The operator reported joining; no authentication trace was retained for
+  independent confirmation. Fresh registration remains HOLD. The temporary
+  remote installation was removed and 7779/UDP was left free as requested.
+  See [the Linux Online Mode handoff](docs/PB2-ONLINE-LINUX-HANDOFF.md).
 
 ## 15.0 PB2 defensive authentication audit - local PASS, online HOLD
 
