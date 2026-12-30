@@ -145,6 +145,8 @@ pub(crate) struct Motor {
     lock_was_active: bool,
     /// Most recent server update with the player's authorized Noclip flag enabled.
     last_noclip_at: Option<f64>,
+    /// Most recent pose processed while noclip was authorized.
+    noclip_exit_anchor: Option<Vec3>,
     /// Local receive ordinal for opt-in diagnostics; this is not a wire sequence number.
     trace_packet_ordinal: u64,
     pub(super) footstep_phase: f64,
@@ -192,6 +194,7 @@ impl Motor {
             lock_free_since: now,
             lock_was_active: false,
             last_noclip_at: None,
+            noclip_exit_anchor: None,
             trace_packet_ordinal: 0,
             footstep_phase: 0.0,
             flamingo_relocation: None,
@@ -201,6 +204,7 @@ impl Motor {
     /// The server moved the player: what the client sent before no longer applies.
     pub(super) fn on_server_moved(&mut self) {
         self.received = None;
+        self.noclip_exit_anchor = None;
         self.position_epoch = self.position_epoch.wrapping_add(1);
         self.vertical.reset();
         self.frame_velocity = [0.0; 3];
@@ -239,8 +243,7 @@ impl Motor {
         self.footstep_phase = 0.0;
     }
 
-    /// `FpcNoclip.RecentlyActive`: also after the permission was taken away, which turns noclip
-    /// off in mid-air.
+    /// Time window for transitioning from noclip back to the normal motor.
     fn recently_noclipped(&self, now: f64) -> bool {
         self.last_noclip_at.is_some_and(|last| {
             let elapsed = now - last;
@@ -1440,6 +1443,7 @@ impl Session {
             player_mask
         };
         let noclip = self.has_admin_flag(conn, super::admin::admin_flag::NOCLIP);
+        let noclip_permitted = self.noclip_permitted(conn);
         // `FpcMotor.Position` (`MainModule.Position`) is the server's own continuous pose; the
         // synced `FpcState.position` is a 1/256 m fixed-point copy for the wire. Reading the wire
         // copy back every frame quantizes the server's pose a few millimetres at a time, and a
@@ -1621,6 +1625,12 @@ impl Session {
             // position, with no collision and no gravity.
             if let Some(received) = motor.received {
                 let target = self.waypoints.world(&received);
+                if noclip_permitted
+                    && self.waypoints.has(received.waypoint)
+                    && target.iter().all(|coordinate| coordinate.is_finite())
+                {
+                    motor.noclip_exit_anchor = Some(target);
+                }
                 let delta = [
                     target[0] - position[0],
                     target[1] - position[1],
@@ -1648,14 +1658,21 @@ impl Session {
             let received_target = motor
                 .received
                 .map(|received| self.waypoints.world(&received));
-            // `FpcMotor.DesiredMove`: after Noclip, rebase to the received position for the
-            // original 2.5 s window, then still run gravity and collision below. Unknown
-            // waypoints never enter it.
-            let recent_target = motor.received.and_then(|received| {
-                (motor.recently_noclipped(now) && self.waypoints.has(received.waypoint))
-                    .then(|| self.waypoints.world(&received))
-                    .filter(|target| target.iter().all(|coordinate| coordinate.is_finite()))
-            });
+            // Finish settling at the last authorized pose when noclip permission is revoked.
+            // New movement packets then go through the normal motor.
+            let last_authorized = motor.noclip_exit_anchor.take();
+            let recent_target = if !motor.recently_noclipped(now) {
+                None
+            } else if noclip_permitted {
+                motor.received.and_then(|received| {
+                    self.waypoints
+                        .has(received.waypoint)
+                        .then(|| self.waypoints.world(&received))
+                        .filter(|target| target.iter().all(|coordinate| coordinate.is_finite()))
+                })
+            } else {
+                last_authorized
+            };
             let solve_start = recent_target.unwrap_or(start);
             let target = if recent_target.is_some() {
                 None
