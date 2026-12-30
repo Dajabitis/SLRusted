@@ -884,6 +884,16 @@ impl MirrorServer {
         self.disconnect_inner(conn, None);
     }
 
+    /// `LiteNetLib4MirrorTransport.ServerStop` -> `LiteNetManager.Stop(sendDisconnectMessages:
+    /// true)`: every peer gets a Disconnect packet, so clients see the server leave at once
+    /// instead of waiting for their own timeout.
+    pub fn disconnect_all(&mut self) {
+        let conns: Vec<ConnectionId> = self.connections.keys().copied().collect();
+        for conn in conns {
+            self.disconnect_inner(conn, None);
+        }
+    }
+
     /// Disconnects with payload bytes in the transport Disconnect packet
     /// (15.0 `DisconnectClient` with a typed disconnect response).
     pub fn disconnect_with_data(&mut self, conn: ConnectionId, data: Vec<u8>) {
@@ -1628,6 +1638,22 @@ mod tests {
         bad.add_message(&mirror_proto::pack(0x4321, &[]), 0.0);
         s.on_data(1, &bad.take_batch().unwrap(), 0.0);
         assert_eq!(s.poll_disconnect(), Some((1, None)));
+    }
+
+    #[test]
+    fn disconnect_all_closes_every_connection_once() {
+        let mut s = MirrorServer::new(ServerConfig::default());
+        s.on_connected(1, 0.0);
+        s.on_connected(2, 0.0);
+        s.disconnect_all();
+        s.disconnect_all();
+        let mut closed = Vec::new();
+        while let Some((conn, data)) = s.poll_disconnect() {
+            assert_eq!(data, None);
+            closed.push(conn);
+        }
+        closed.sort_unstable();
+        assert_eq!(closed, vec![1, 2]);
     }
 
     #[test]

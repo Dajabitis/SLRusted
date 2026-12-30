@@ -4,6 +4,7 @@
 
 - The surface warhead panel's start button and card reader are where the game has them. The server measured the distance to a place 7 m away, because the panel moves at the start of the round and they do not.
 - Northwood staff and players with a reserved slot get into a full server, as in the game. They were let through the first check and then disconnected. `reserved_slots` in `config_gameplay.txt` works. Without it there are as many as there are players in `UserIDReservedSlots.txt`.
+- Players are disconnected at once when the server stops, as in the game. Before, their ping climbed until they timed out.
 - `hp` sets health past the maximum, as in the game. Healing still stops at the maximum.
 
 ## 15.0 PB2 Central Server trust · unpublished

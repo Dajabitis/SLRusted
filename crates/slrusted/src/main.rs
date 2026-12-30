@@ -83,6 +83,41 @@ const REDIRECT_RESTART: u8 = 2;
 /// `full_restart_rejoin_time`: seconds clients wait before rejoining a restarted server
 /// (`RoundRestart` sends `_bootupTime ?? 25f` with the reboot restart message).
 const FULL_RESTART_REJOIN_TIME: f32 = 25.0;
+/// `Shutdown.InternalShutdown`: the game quits after six waits of 100 ms.
+const QUIT_DELAY: Duration = Duration::from_millis(600);
+
+/// `LiteNetLib4MirrorTransport.ServerStop`: deliver what is queued (the `RoundRestart` message),
+/// then send every client a Disconnect packet, so a stopping server does not leave players
+/// waiting for the transport timeout.
+fn disconnect_players(driver: &mut NetDriver) {
+    let _ = driver.flush();
+    driver.mirror.disconnect_all();
+    let _ = driver.flush();
+}
+
+/// Players told to come back leave by themselves (`ClientRoundRestartOperation.InitOperation`).
+/// A disconnect that overtakes that would end their reconnecting, so only those still here
+/// after [`QUIT_DELAY`] are disconnected.
+fn let_players_leave(driver: &mut NetDriver) {
+    struct Leaving;
+    impl NetHandler for Leaving {
+        fn connection_request(&mut self, _: SocketAddr, _: &[u8], _: usize) -> RequestAnswer {
+            RequestAnswer::Ignore
+        }
+    }
+    let deadline = Instant::now() + QUIT_DELAY;
+    while driver.mirror.connections().next().is_some() && Instant::now() < deadline {
+        if driver.flush().is_err() || driver.poll_receive(&mut Leaving).is_err() {
+            break;
+        }
+        #[cfg(not(feature = "network-thread-experiment"))]
+        while driver.poll_owner_event().is_some() {}
+        #[cfg(feature = "network-thread-experiment")]
+        while driver.mirror.poll_owner_event().is_some() {}
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    disconnect_players(driver);
+}
 
 /// `RoundRestartMessage.WriteSelf`: reconnect delay as one ceiling byte in [0, 255].
 fn restart_delay_byte(delay: f32) -> u8 {
@@ -5048,7 +5083,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 driver.mirror.send_packed(conn, &msg, RELIABLE, now);
             }
             #[cfg(not(feature = "network-thread-experiment"))]
-            let _ = driver.flush();
+            disconnect_players(&mut driver);
             #[cfg(feature = "network-thread-experiment")]
             match driver.shutdown(Duration::from_secs(2)) {
                 Ok(report) => log(format!(
@@ -5142,7 +5177,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                 for conn in connections {
                     driver.mirror.send_packed(conn, &msg, RELIABLE, now);
                 }
-                let _ = driver.flush();
+                if restart || port != 0 {
+                    let_players_leave(&mut driver);
+                } else {
+                    disconnect_players(&mut driver);
+                }
                 if let Ok(lines) = admin_data.logs.flush() {
                     forward_query_logs(query_server.as_ref(), &lines);
                 }

@@ -856,3 +856,53 @@ fn query_permissions_are_enforced() {
     let _ = std::fs::remove_dir_all(&app);
     let _ = std::fs::remove_file(&config);
 }
+
+/// A stopping server disconnects its players at once. Those who are told to come back get time
+/// to leave by themselves first.
+#[test]
+fn a_stopping_server_disconnects_its_players() {
+    let _serial = server_ops_guard();
+    let Some(data) = data_present() else {
+        eprintln!("skipped: extracted data missing");
+        return;
+    };
+    for command in ["quit", "sr"] {
+        let offline = "[central_server]\nrefresh_keys = false\n";
+        let (mut server, config, app, port) = start(&data, offline, None);
+        let (mut client, _, _) = join(SocketAddr::from(([127, 0, 0, 1], port)), &data);
+        writeln!(server.0.stdin.as_mut().unwrap(), "{command}").unwrap();
+        let restart = message_id("RoundRestarting.RoundRestartMessage");
+        let mut told = None;
+        let time_to_leave = client
+            .run_until(
+                Duration::from_secs(10),
+                Duration::from_millis(5),
+                |_, event| match event {
+                    Event::Receive { data, .. } => {
+                        for message in unbatch(&data).unwrap().1 {
+                            let (id, payload) = unpack(message).unwrap();
+                            // `RoundRestartType.ServerRebootRestart`.
+                            if id == restart && payload[0] == 1 {
+                                told = Some(Instant::now());
+                            }
+                        }
+                        None
+                    }
+                    Event::Disconnected { .. } => Some(told.map(|at| at.elapsed())),
+                    _ => None,
+                },
+            )
+            .unwrap()
+            .expect("those who stay are disconnected");
+        if command == "sr" {
+            let time_to_leave = time_to_leave.expect("told before the disconnect");
+            assert!(
+                time_to_leave > Duration::from_millis(400),
+                "{time_to_leave:?}"
+            );
+        }
+        assert!(server.0.wait().unwrap().success(), "{command}");
+        let _ = std::fs::remove_dir_all(app);
+        let _ = std::fs::remove_file(config);
+    }
+}
