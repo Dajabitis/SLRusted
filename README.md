@@ -6,7 +6,7 @@ This is an unofficial project, not affiliated with Northwood Studios. It contain
 
 What I add is fully vibe-coded: the code is written by AI. It gets checked, but there can still be bugs.
 
-The server fixes come over from the [`beta`](https://github.com/klo344343/SLRusted/tree/beta) branch of the original, not from its `main`. The last ones were taken on 30 December 2026, up to `94bf91b6`.
+The server fixes come over from the [`beta`](https://github.com/klo344343/SLRusted/tree/beta) branch of the original, not from its `main`. The last ones were taken on 30 December 2026, up to [`94bf91b6`](https://github.com/klo344343/SLRusted/commit/94bf91b6ba5b3a0e1028049dd938e76a0d41f595).
 
 ## What is different from the original
 
