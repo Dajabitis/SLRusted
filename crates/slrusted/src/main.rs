@@ -2539,14 +2539,6 @@ fn run() -> Result<(), Box<dyn Error>> {
     if let Some(path) = &server_args.app_data_path {
         config.admin.app_folder = PathBuf::from(path);
     }
-    // This public source preview is restricted to local gameplay.
-    if config.network.online
-        || !config.network.bind.is_loopback()
-        || config.central_server.listing
-        || config.central_server.refresh_keys
-    {
-        return Err("Beta preview requires offline loopback with Central Server and listing disabled".into());
-    }
     game_settings.settings.config = config.clone();
     let effective_gameplay = effective_gameplay_values(
         &game_settings.settings,
