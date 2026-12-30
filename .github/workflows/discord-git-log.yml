@@ -52,6 +52,27 @@ jobs:
           DISCORD_GIT_LOG_WEBHOOK: ${{ secrets.DISCORD_GIT_LOG_WEBHOOK }}
         run: python3 -B tools/discord_git_log/notice.py push-notice
 
+  public-beta-notice:
+    if: ${{ github.event_name == 'push' && github.repository == 'klo344343/SLRusted' && github.event.repository.private == false && github.ref == 'refs/heads/beta' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 && github.actor_id == format('{0}', github.event.repository.owner.id) && vars.DISCORD_GIT_LOG_ENABLED == 'true' && vars.DISCORD_GIT_LOG_TEST_ENABLED != 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: discord-git-log-push-${{ github.ref }}-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_GIT_LOG_ENABLED: ${{ vars.DISCORD_GIT_LOG_ENABLED }}
+          DISCORD_GIT_LOG_TEST_ENABLED: ${{ vars.DISCORD_GIT_LOG_TEST_ENABLED }}
+          DISCORD_GIT_LOG_WEBHOOK_ID: ${{ vars.DISCORD_GIT_LOG_WEBHOOK_ID }}
+          DISCORD_GIT_LOG_WEBHOOK: ${{ secrets.DISCORD_GIT_LOG_WEBHOOK }}
+        run: python3 -B tools/discord_git_log/notice.py public-beta-notice
+
   manual-live-test:
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.mode == 'live-test' && github.event.repository.private == true && github.event.repository.owner.type == 'User' && github.actor_id == format('{0}', github.event.repository.owner.id) && vars.DISCORD_GIT_LOG_TEST_ENABLED == 'true' && vars.DISCORD_GIT_LOG_ENABLED != 'true' }}
     runs-on: ubuntu-latest

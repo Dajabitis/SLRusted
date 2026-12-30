@@ -134,6 +134,79 @@ class NoticeTests(unittest.TestCase):
             env, event = inputs(); event.update(changes)
             self.assertIsNone(notice.push_request(env, event, TODAY))
 
+    def public_beta_inputs(self):
+        env, event = inputs()
+        env.update(GITHUB_REPOSITORY=notice.PUBLIC_BETA_REPO,
+                   GITHUB_REF=notice.PUBLIC_BETA_REF,
+                   GITHUB_ACTOR_ID=str(notice.PUBLIC_BETA_OWNER_ID))
+        event["repository"].update(id=notice.PUBLIC_BETA_REPO_ID,
+                                   full_name=notice.PUBLIC_BETA_REPO, private=False,
+                                   owner={"id": notice.PUBLIC_BETA_OWNER_ID, "type": "User"})
+        event["ref"] = notice.PUBLIC_BETA_REF
+        return env, event
+
+    def test_public_beta_summary_contains_only_fixed_public_metadata(self):
+        env, event = self.public_beta_inputs()
+        event["commits"][0]["message"] = "@everyone private history https://example.invalid"
+        env["DISCORD_GIT_LOG_TITLE"] = "Private style text"
+        request = notice.public_beta_request(env, event, TODAY)
+        self.assertIsNotNone(request)
+        self.assertIsNone(notice.push_request(env, event, TODAY))
+        payload = request["payload"]
+        self.assertEqual(payload["allowed_mentions"], {"parse": []})
+        embed = payload["embeds"][0]
+        self.assertEqual(embed["description"], "Public beta source update. " + notice.PUBLIC_BETA_LINK)
+        self.assertEqual(embed["title"], notice.TITLE)
+        self.assertEqual(embed["fields"][0]["value"], "beta")
+        self.assertEqual(embed["fields"][1]["value"], "2")
+        encoded = json.dumps(payload)
+        for forbidden in ("@everyone", "private history", "example.invalid", "Private Author",
+                          "Private style text", BEFORE, HEAD):
+            self.assertNotIn(forbidden, encoded)
+
+    def test_public_beta_rejects_other_repos_nonowner_and_ambiguous_events(self):
+        for key, value in (("GITHUB_REPOSITORY", "other/repo"), ("GITHUB_REF", "refs/heads/main"),
+                           ("GITHUB_ACTOR_ID", "123"), ("GITHUB_RUN_ATTEMPT", "2"),
+                           ("DISCORD_GIT_LOG_ENABLED", "false"), ("DISCORD_GIT_LOG_TEST_ENABLED", "true")):
+            env, event = self.public_beta_inputs(); env[key] = value
+            self.assertIsNone(notice.public_beta_request(env, event, TODAY))
+        for key, value in (("created", True), ("deleted", True), ("forced", True),
+                           ("before", "0" * 40), ("size", 3), ("head_commit", None),
+                           ("ref", "refs/heads/main"), ("commits", [{"id": HEAD}, {"id": HEAD}])):
+            env, event = self.public_beta_inputs(); event[key] = value
+            self.assertIsNone(notice.public_beta_request(env, event, TODAY))
+        for key, value in (("id", 123), ("full_name", "other/repo"), ("private", True)):
+            env, event = self.public_beta_inputs(); event["repository"][key] = value
+            self.assertIsNone(notice.public_beta_request(env, event, TODAY))
+
+    def test_public_beta_history_rechecks_public_repo_and_rejects_duplicate(self):
+        env, event = self.public_beta_inputs()
+        request = notice.public_beta_request(env, event, TODAY)
+        get, rows, current = history_mock("push", "beta")
+        current["repository"] = {"id": notice.PUBLIC_BETA_REPO_ID,
+                                 "full_name": notice.PUBLIC_BETA_REPO, "private": False}
+        current["actor"]["id"] = notice.PUBLIC_BETA_OWNER_ID
+        self.assertTrue(notice.public_beta_history_admits(env, event, request, get))
+        current["repository"]["private"] = True
+        self.assertFalse(notice.public_beta_history_admits(env, event, request, get))
+        current["repository"]["private"] = False
+        rows.append({**current, "id": 1004})
+        self.assertFalse(notice.public_beta_history_admits(env, event, request, get))
+
+    def test_public_beta_main_never_contacts_webhook_for_bad_event(self):
+        env, event = self.public_beta_inputs()
+        env["GITHUB_EVENT_PATH"] = "synthetic-event.json"
+        event["forced"] = True
+        with patch.dict(notice.os.environ, env, clear=True), \
+                patch("sys.argv", ["notice.py", "public-beta-notice"]), \
+                patch("builtins.open", mock_open(read_data=json.dumps(event))), \
+                patch.object(notice, "public_beta_history_admits") as history, \
+                patch.object(notice, "target_matches") as target, \
+                patch.object(notice, "deliver") as delivery, redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(notice.main(), 1)
+            history.assert_not_called(); target.assert_not_called(); delivery.assert_not_called()
+            self.assertEqual(out.getvalue(), "Notice not admitted.\n")
+
     def test_public_repository_never_delivers_notice(self):
         for created in (False, True):
             env, event = inputs()

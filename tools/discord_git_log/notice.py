@@ -288,6 +288,59 @@ def push_request(env, event, today):
         return None
 
 
+# Explicitly approved public beta summary, separate from private publication.
+PUBLIC_BETA_REPO = "klo344343/SLRusted"
+PUBLIC_BETA_REPO_ID = 1475296748
+PUBLIC_BETA_OWNER_ID = 149226857
+PUBLIC_BETA_REF = "refs/heads/beta"
+PUBLIC_BETA_LINK = "https://github.com/klo344343/SLRusted/tree/beta"
+
+
+def _public_beta_repo(repo):
+    return (repo.get("id") == PUBLIC_BETA_REPO_ID
+            and repo.get("full_name") == PUBLIC_BETA_REPO
+            and repo.get("private") is False)
+
+
+def public_beta_request(env, event, today):
+    """Owner-authorized public beta updates only; never render commit text."""
+    try:
+        repo, owner = event["repository"], event["repository"]["owner"]
+        webhook_id = env.get("DISCORD_GIT_LOG_WEBHOOK_ID", "")
+        if (env.get("DISCORD_GIT_LOG_ENABLED") != "true"
+                or env.get("DISCORD_GIT_LOG_TEST_ENABLED", "").casefold() == "true"
+                or env.get("GITHUB_REPOSITORY") != PUBLIC_BETA_REPO
+                or not _public_beta_repo(repo) or repo.get("default_branch") != "main"
+                or owner.get("type") != "User" or owner.get("id") != PUBLIC_BETA_OWNER_ID
+                or env.get("GITHUB_ACTOR_ID") != str(PUBLIC_BETA_OWNER_ID)
+                or env.get("GITHUB_EVENT_NAME") != "push" or env.get("GITHUB_RUN_ATTEMPT") != "1"
+                or not _number(env.get("GITHUB_RUN_ID"))
+                or env.get("GITHUB_REF") != PUBLIC_BETA_REF or event.get("ref") != PUBLIC_BETA_REF
+                or not SNOWFLAKE.fullmatch(webhook_id)):
+            return None
+        before, head = event["before"], event["after"]
+        if (not SHA.fullmatch(before) or not SHA.fullmatch(head)
+                or before == head or before == "0" * 40 or head == "0" * 40
+                or head != env.get("GITHUB_SHA") or event.get("created") is not False
+                or event.get("deleted") is not False or event.get("forced") is not False):
+            return None
+        commits, tip = event["commits"], event["head_commit"]
+        if (not isinstance(commits, list) or not 1 <= len(commits) < 2048
+                or ("size" in event and (type(event["size"]) is not int or event["size"] != len(commits)))
+                or not all(isinstance(row, dict) and isinstance(row.get("id"), str)
+                           and SHA.fullmatch(row["id"]) for row in commits)
+                or len({row["id"] for row in commits}) != len(commits)
+                or head not in {row["id"] for row in commits}
+                or not isinstance(tip, dict) or tip.get("id") != head):
+            return None
+        payload = _payload("Public beta source update. " + PUBLIC_BETA_LINK, len(commits), today,
+                           (TITLE, 0xC77B42, FOOTER), "beta")
+        return {"mode": "push", "branch": "beta", "webhook_id": webhook_id,
+                "channel_id": CHANNEL_ID, "payload": payload}
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
 def manual_request(env, event, today):
     try:
         owner = event["repository"]["owner"]
@@ -380,6 +433,22 @@ def history_admits(env, event, request, get=github_get):
                 or by_id[current["id"]]["run_attempt"] != 1):
             return False
         return not any(row["id"] != current["id"] and row["display_title"] == key for row in all_runs)
+    except Exception:
+        return False
+
+
+def public_beta_history_admits(env, event, request, get=github_get):
+    """Reconfirm that the actual first workflow run belongs to the public repo."""
+    try:
+        if env.get("GITHUB_REPOSITORY") != PUBLIC_BETA_REPO or not _public_beta_repo(event["repository"]):
+            return False
+        current_key = "runs/" + env["GITHUB_RUN_ID"]
+        current = get(env, current_key)
+        if not _public_beta_repo(current["repository"]):
+            return False
+        def checked_get(env, key):
+            return current if key == current_key else get(env, key)
+        return history_admits(env, event, request, get=checked_get)
     except Exception:
         return False
 
@@ -520,7 +589,7 @@ def synthetic():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("push-notice", "manual-test", "dry-run"))
+    parser.add_argument("mode", choices=("push-notice", "public-beta-notice", "manual-test", "dry-run"))
     args = parser.parse_args()
     if args.mode == "dry-run":
         print(json.dumps(synthetic(), ensure_ascii=True))
@@ -532,9 +601,14 @@ def main():
             print("Notice skipped: new branch history range is unverified.")
             return 0
         today = dt.datetime.now(dt.timezone.utc).date()
-        request = (push_request(os.environ, event, today) if args.mode == "push-notice"
-                   else manual_request(os.environ, event, today))
-        if not request or not history_admits(os.environ, event, request):
+        if args.mode == "public-beta-notice":
+            request = public_beta_request(os.environ, event, today)
+            admits = public_beta_history_admits
+        else:
+            request = (push_request(os.environ, event, today) if args.mode == "push-notice"
+                       else manual_request(os.environ, event, today))
+            admits = history_admits
+        if not request or not admits(os.environ, event, request):
             print("Notice not admitted.")
             return 1
         secret = os.environ.get("DISCORD_GIT_LOG_WEBHOOK", "")
