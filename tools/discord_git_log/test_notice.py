@@ -134,6 +134,26 @@ class NoticeTests(unittest.TestCase):
             env, event = inputs(); event.update(changes)
             self.assertIsNone(notice.push_request(env, event, TODAY))
 
+    def test_public_repository_never_delivers_notice(self):
+        for created in (False, True):
+            env, event = inputs()
+            event["repository"]["private"] = False
+            env["GITHUB_REF"] = event["ref"] = "refs/heads/beta"
+            env["GITHUB_EVENT_PATH"] = "synthetic-event.json"
+            if created:
+                event.update(created=True, before="0" * 40)
+            with self.subTest(created=created), patch.dict(notice.os.environ, env, clear=True), \
+                    patch("sys.argv", ["notice.py", "push-notice"]), \
+                    patch("builtins.open", mock_open(read_data=json.dumps(event))), \
+                    patch.object(notice, "history_admits") as history, \
+                    patch.object(notice, "target_matches") as target, \
+                    patch.object(notice, "deliver") as delivery, redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(notice.main(), 1)
+                self.assertEqual(out.getvalue(), "Notice not admitted.\n")
+                history.assert_not_called()
+                target.assert_not_called()
+                delivery.assert_not_called()
+
     def test_safe_nonmain_branch_and_exact_branch_history(self):
         env, event = inputs()
         branch = "feature/physics-fix"
