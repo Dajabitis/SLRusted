@@ -17,11 +17,16 @@
   challenge_cap (1) and Central listing loopback (7). The prior 19 sl-auth
   unit results were supplied for the baseline. This run used synthetic
   credentials and did not connect to Northwood.
-- HOLD for the four vanilla wire-vector tests (local mirror_vectors.json and
-  game_auth_vectors.json were unavailable), stock-client acceptance and online
-  Central verification. The local run exercised simulated ban storage errors;
-  Windows ACL and disk-failure behavior in a running dedicated server were not
-  independently exercised.
+- PASS for the four vanilla wire-vector tests on ea08591e, reusing the existing
+  Windows test binaries. The local .NET harness generated mirror_vectors.json
+  and game_auth_vectors.json with fresh test keys from Steam PB2 build 27538155.
+  The four DLLs used for the protocol and signature checks matched the pinned
+  PB2 copy by SHA-256. All four tests ran without skips: authentication response
+  encoding, preauth encoding, and signature verification in both directions.
+  The generated vectors remain in ignored fixture paths.
+- HOLD for stock-client acceptance and online Central verification. The local
+  run exercised simulated ban storage errors; Windows ACL and disk-failure
+  behavior in a running dedicated server were not independently exercised.
 
 ## SLForge SDK v10 · Greenfield cutover checkpoint
 
