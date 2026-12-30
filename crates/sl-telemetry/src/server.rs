@@ -67,13 +67,7 @@ impl TelemetryServer {
     /// Replaces the published snapshot. The previous snapshot is dropped after the lock is
     /// released; the game thread only clones an `Arc`.
     pub fn publish(&self, snapshot: Snapshot) {
-        let snapshot = Arc::new(snapshot);
-        match self.state.write() {
-            Ok(mut guard) => *guard = snapshot,
-            // A poisoned lock means a reader panicked; the endpoint is still safe to use, so
-            // recover the data instead of losing telemetry.
-            Err(poisoned) => *poisoned.into_inner() = snapshot,
-        }
+        publish_arc(&self.state, Arc::new(snapshot));
     }
 
     /// The currently published snapshot, for tests and local diagnostics.
@@ -83,6 +77,16 @@ impl TelemetryServer {
             Err(poisoned) => poisoned.into_inner().clone(),
         }
     }
+}
+
+/// Swap only the Arc while holding the write guard; release the prior value afterwards.
+fn publish_arc<T>(state: &RwLock<Arc<T>>, snapshot: Arc<T>) {
+    let previous = match state.write() {
+        Ok(mut guard) => std::mem::replace(&mut *guard, snapshot),
+        // Recover the data instead of losing telemetry if the lock is poisoned.
+        Err(poisoned) => std::mem::replace(&mut *poisoned.into_inner(), snapshot),
+    };
+    drop(previous);
 }
 
 impl Drop for TelemetryServer {
@@ -262,6 +266,42 @@ mod tests {
             .err()
             .expect("non-loopback bind must fail");
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn previous_snapshot_is_destroyed_without_the_write_lock() {
+        struct Probe {
+            state: std::sync::Weak<RwLock<Arc<Probe>>>,
+            observed: Arc<AtomicBool>,
+            check: bool,
+        }
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                if self.check
+                    && let Some(state) = self.state.upgrade()
+                {
+                    self.observed
+                        .store(state.try_read().is_ok(), Ordering::Release);
+                }
+            }
+        }
+        let observed = Arc::new(AtomicBool::new(false));
+        let state = Arc::new_cyclic(|weak| {
+            RwLock::new(Arc::new(Probe {
+                state: weak.clone(),
+                observed: observed.clone(),
+                check: true,
+            }))
+        });
+        publish_arc(
+            &state,
+            Arc::new(Probe {
+                state: Arc::downgrade(&state),
+                observed: observed.clone(),
+                check: false,
+            }),
+        );
+        assert!(observed.load(Ordering::Acquire));
     }
 
     #[test]
