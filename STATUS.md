@@ -1,5 +1,22 @@
 # SLRusted — актуальное состояние
 
+## 15.0 PB2 gameplay regression check after beta.1
+
+- On the 4427b955 release base, the Fox Hunt held-Sneak and pounce cases
+  passed, as did the SCP-3114 spawn, CI movement stream, disguise cooldown
+  and corpse indicators. The checks use PB2 data and inspect server state
+  and messages. Client-side animation and audio still need a client check.
+- The previous disguised grenade test intermittently assumed a nonempty
+  starting loadout and depended on the random map spawn inside a small
+  fixture waypoint set. The test now exercises all three stock starting
+  disguises with explicit items and a fixed in-bounds origin. It checks
+  both selections through the normal server handler and verifies that the
+  thrown serial is removed. Gameplay code was unchanged.
+- Windows release, locked/offline, two jobs, strict PB2 fixtures: 10 selected
+  tests passed. The rewritten throw test then passed 12 consecutive runs
+  covering 36 disguise scenarios.
+
+
 ## 15.0 PB2 Online Mode beta integration
 
 - The six audit and Linux handoff changes were ported onto the published
