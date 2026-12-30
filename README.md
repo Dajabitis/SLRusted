@@ -1,19 +1,35 @@
 # SLRusted
 
-This is a fork of [klo344343/SLRusted](https://github.com/klo344343/SLRusted). I add the things I want here.
+A dedicated server for SCP: Secret Laboratory, written in Rust. Players join with the normal game.
 
-This is an unofficial project, not affiliated with Northwood Studios. It contains no game files.
+This is a fork of [klo344343/SLRusted](https://github.com/klo344343/SLRusted) with the things I want in it.
+It is unofficial, not affiliated with Northwood Studios, and contains no game files.
 
-What I add is fully vibe-coded: the code is written by AI. It gets checked, but there can still be bugs.
+**Game version:** `15.0.0-public-beta-2-78f82a89`
 
-The server fixes come over from the [`beta`](https://github.com/klo344343/SLRusted/tree/beta) branch of the original, not from its `main`. The last ones were taken on 30 December 2026, up to [`94bf91b6`](https://github.com/klo344343/SLRusted/commit/94bf91b6ba5b3a0e1028049dd938e76a0d41f595).
+## What this fork adds
 
-## What is different from the original
+> [!WARNING]
+> My additions in this fork are vibe-coded: AI writes the code. It gets checked, but there can be bugs.
 
 - **LabAPI plugins:** simple ones run, with Harmony patches too. Bigger ones may still miss something. [What works](slforge/labapi/README.md)
 - **SLForge:** more events and functions for plugins, plugins from ZIP files, permissions shared with LabAPI. [Guide](slforge/README.md)
 - **Map editor:** built into the server and compatible with ProjectMER, with a Tool Gun and OBJ import. [Guide](docs/MAP-EDITOR.md)
 - **Ranks and permissions:** the `perm` command, like [LuckPerms](https://luckperms.net/). It replaces the ranks from `config_remoteadmin.txt`. [Commands](docs/PERMISSIONS.md)
-- **Building and hosting:** `./slrusted` (`slrusted.bat` on Windows) builds and starts the server, `./slrusted help` shows the rest. There is an egg for Pterodactyl and Calagopus. [Egg](docs/EGG.md)
-- **Round restart:** the new round is made without the 3 second wait.
+- **Game panels:** an egg for Pterodactyl, Pelican and Calagopus. [Guide](docs/EGG.md)
 - **Fixes:** bugs found while playing and testing. [Changes](CHANGELOG.md)
+
+## Start
+
+You need [Rust](https://rustup.rs), `cargo install rust-script` and a `data` folder made from your own copy of
+the game. [How to make it](docs/OPERATIONS.md)
+
+- Linux: `./slrusted.sh`
+- Windows: `slrusted.bat`
+
+This builds the server and starts it. `./slrusted.sh help` shows the rest.
+
+## Fixes from the original
+
+They come from its [`beta`](https://github.com/klo344343/SLRusted/tree/beta) branch, not from `main`. The last ones
+were taken on 30 December 2026, up to [`94bf91b6`](https://github.com/klo344343/SLRusted/commit/94bf91b6ba5b3a0e1028049dd938e76a0d41f595).
