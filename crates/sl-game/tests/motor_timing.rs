@@ -947,10 +947,9 @@ fn idle_scaled_time_keeps_the_motor_in_sync() {
     );
 }
 
-/// A teleport or a speed hack must still be rejected: timing tolerance is `speed + 0.5` m,
-/// never a free pass for an impossible jump.
+/// Ending noclip after permission revocation settles at the last authorized pose.
 #[test]
-fn recent_noclip_rebases_for_its_window_even_when_the_permission_is_revoked() {
+fn recent_noclip_uses_the_last_authorized_pose_after_permission_is_revoked() {
     let Some(data) = load() else {
         return;
     };
@@ -993,11 +992,21 @@ fn recent_noclip_rebases_for_its_window_even_when_the_permission_is_revoked() {
     h.tick();
     let next_drop = h.waypoints.world(&h.waypoints.relative(next))[1] - h.position()[1];
     assert!((0.0..0.02).contains(&next_drop), "second drop: {next_drop}");
-    // `noclip` in Remote Admin takes the permission together with the flag. `RecentlyActive` does
-    // not look at it: the player lands where they are, not where the server's copy lags behind.
-    h.session.set_noclip_permitted(1, false);
-    let landing = h.start;
+    let flag = sl_game::session::admin::admin_flag::NOCLIP;
+    h.session
+        .set_admin_flag(1, flag, true, &h.players, &mut h.server, h.now);
+    h.send(state::WALKING, h.start);
+    h.tick();
+    let landing = [h.start[0] + 0.5, h.start[1], h.start[2]];
     h.send(state::WALKING, landing);
+    h.tick();
+    let lagging_pose = h.position();
+    assert!(horizontal(lagging_pose, landing) > 0.1);
+
+    h.session.set_noclip_permitted(1, false);
+    h.session
+        .set_admin_flag(1, flag, false, &h.players, &mut h.server, h.now);
+    h.send(state::WALKING, lagging_pose);
     assert_eq!(h.tick(), 0);
     assert!(horizontal(h.position(), landing) < 0.02);
 

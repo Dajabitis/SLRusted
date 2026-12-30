@@ -150,6 +150,14 @@ impl RoomData {
             .map(move |t| {
                 let name = if t.checkpoint {
                     checkpoint.unwrap_or(&t.nametag)
+                } else if self.prefab == "HCZ_953"
+                    && t.nametag == "096"
+                    && t.path == "HCZ_953/Cullable Bottom Subsection/DOG HALLWAY/PROPS/Keycard BreakableDoor"
+                {
+                    // PB2's SCP-953 containment door retains SCP-096's copied nametag.
+                    // Keep the correction scoped to that prefab and door path, so the
+                    // genuine 096 tag remains unambiguous for RA and item deferral.
+                    "953"
                 } else {
                     &t.nametag
                 };

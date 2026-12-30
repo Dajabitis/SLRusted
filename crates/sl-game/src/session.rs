@@ -13920,3 +13920,46 @@ mod scp953_late_join_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod emergency_release_tests {
+    use super::*;
+    use sl_physics::{Layers, PhysicsWorld, Placement, Shape, math::Affine};
+
+    /// A map collider has the index of its room as owner and the net id of its object as group.
+    #[test]
+    fn a_release_is_known_by_the_group_of_its_glass() {
+        let mut session = super::view_yaw_tests::test_session();
+        let world = World::new();
+        let conn = 1;
+        session.on_player_added(conn);
+        session.roles.get_mut(&conn).unwrap().role = role::CLASS_D;
+        session.fpc.insert(conn, FpcState::default());
+        let role = session.role(conn).unwrap();
+        let origin = session.camera(conn, &role).position;
+        let point = [origin[0] + 1.0, origin[1], origin[2]];
+        let button = 17;
+        let slab = |offset: f32, group: u32, owner: u32| -> Placement {
+            let pose = Affine([
+                [0.2, 0.0, 0.0, origin[0] + offset],
+                [0.0, 0.8, 0.0, origin[1]],
+                [0.0, 0.0, 0.8, origin[2]],
+            ]);
+            (Shape::Box, pose, 0, false, group, owner)
+        };
+        let mut verify = |placed: Vec<Placement>| {
+            let layers = Layers {
+                names: vec!["Default".into()],
+                collision_matrix: vec![1],
+            };
+            session.set_physics(PhysicsWorld::new(layers, Vec::new(), placed), &world);
+            session.verify_release(conn, button, point)
+        };
+        assert!(verify(Vec::new()), "a clear path");
+        assert!(verify(vec![slab(1.0, button, 3)]), "its own glass");
+        assert!(
+            !verify(vec![slab(0.5, 0, button), slab(1.0, button, 3)]),
+            "a wall in front, whose room has the number of the button"
+        );
+    }
+}

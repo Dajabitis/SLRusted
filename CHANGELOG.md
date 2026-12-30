@@ -1,5 +1,13 @@
 # Changelog
 
+## More fixes taken from the original's beta · unpublished, 2026-12-30
+
+- A grenade that another explosion sets off keeps the motion the blast gave it. It stopped in the air before.
+- The hit of a Jailbird is heard. The game expects two values in that message and got one.
+- An emergency door release under its glass can be used, and a wall in front of it blocks it. The room was compared instead of the button.
+- The door of the SCP-953 chamber is called `953`. It had the name `096` of another door.
+- When noclip is taken away in the air, the player stays at the last place noclip allowed, and not at the one sent after that.
+
 ## Fixes taken from the original's beta · unpublished, 2026-12-30
 
 - Players no longer time out right after the server stood still for a moment. The pause counted as their silence.

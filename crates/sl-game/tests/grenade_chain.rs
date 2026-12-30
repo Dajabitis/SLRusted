@@ -33,7 +33,18 @@ fn request(serial: u16, action: u8, pose: RelativePosition) -> Vec<u8> {
 
 #[test]
 fn a_dropped_grenade_explodes_after_a_nearby_blast() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    run_grenade_chain(false);
+}
+
+#[test]
+fn a_chained_grenade_inherits_the_pickups_blast_motion() {
+    run_grenade_chain(true);
+}
+
+fn run_grenade_chain(rapier: bool) {
+    let root = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     let paths = [
         "schema/schema.json",
         "world/identities.json",
@@ -43,6 +54,11 @@ fn a_dropped_grenade_explodes_after_a_nearby_blast() {
     ]
     .map(|p| root.join(p));
     if paths.iter().any(|p| !p.exists()) {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing extracted grenade data"
+        );
         eprintln!("skipped: extracted data missing");
         return;
     }
@@ -86,10 +102,51 @@ fn a_dropped_grenade_explodes_after_a_nearby_blast() {
         [0.0, 1.0, 0.0, -0.5],
         [0.0, 0.0, 100.0, 0.0],
     ]);
-    session.set_physics(
-        PhysicsWorld::new(layers, vec![], vec![(Shape::Box, floor, 0, false, 0, 0)]),
-        &World::new(),
-    );
+    if rapier {
+        use sl_physics::data::{ColliderFile, WorldBuilder};
+        let path = root.join("world/colliders.json");
+        if !path.exists() {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "missing extracted collider data"
+            );
+            eprintln!("skipped: extracted collider data missing");
+            return;
+        }
+        let mut data = ColliderFile::load(&path).unwrap();
+        assert!(data.dynamics.is_some(), "regenerate colliders.json");
+        let layer = data
+            .layers
+            .iter()
+            .position(|name| name == "Default")
+            .unwrap();
+        let floor = serde_json::from_value(serde_json::json!({
+            "layer": layer, "matrix": floor.0.as_flattened(), "shape": "box",
+            "center": [0,0,0], "size": [1,1,1], "identity": null, "path": "fixture"
+        }))
+        .unwrap();
+        data.prefabs
+            .insert("test:grenade-chain".into(), vec![floor]);
+        let mut builder = WorldBuilder::new(&data);
+        assert!(
+            builder
+                .add_prefab(
+                    "test:grenade-chain",
+                    [0.0; 3],
+                    [0.0, 0.0, 0.0, 1.0],
+                    0,
+                    |_| 0
+                )
+                .unwrap()
+        );
+        session.set_physics(builder.build_with_dynamics().unwrap(), &World::new());
+    } else {
+        session.set_physics(
+            PhysicsWorld::new(layers, vec![], vec![(Shape::Box, floor, 0, false, 0, 0)]),
+            &World::new(),
+        );
+    }
     let mut server = MirrorServer::new(ServerConfig::default());
     let mut world = World::new();
     let mut players = Players::new(
@@ -186,7 +243,7 @@ fn a_dropped_grenade_explodes_after_a_nearby_blast() {
         first
     );
     assert_eq!(first.len(), 1, "the thrown HE is live");
-    // The fuse is 3.5 s: it detonates at 3.9. Drop a second HE next to where it comes to rest.
+    // The fuse is 3.5 s: it detonates at 5.1. Drop a second HE next to where it comes to rest.
     advance(&mut session, &mut world, &mut server, 5.05);
     let landing = world.get(first[0]).unwrap().position;
     let dropped = session
@@ -222,6 +279,17 @@ fn a_dropped_grenade_explodes_after_a_nearby_blast() {
             5.05,
         )
         .unwrap();
+    // Ensure the nearby pickup has a dynamic body before the triggering blast.
+    advance(&mut session, &mut world, &mut server, 5.075);
+    let pickup_motion = rapier.then(|| {
+        session
+            .physics()
+            .unwrap()
+            .dynamics()
+            .unwrap()
+            .motion(dropped)
+            .expect("pickup body before blast")
+    });
     advance(&mut session, &mut world, &mut server, 5.2);
     assert!(world.get(first[0]).is_none(), "the thrown HE exploded");
     assert!(
@@ -231,21 +299,50 @@ fn a_dropped_grenade_explodes_after_a_nearby_blast() {
     assert!(world.get(far).is_some(), "the far pickup is not triggered");
     let chained = projectiles(&world);
     assert_eq!(chained.len(), 1, "the dropped HE became a live projectile");
+    if let Some(before) = pickup_motion {
+        let dynamics = session.physics().unwrap().dynamics().unwrap();
+        assert!(dynamics.motion(dropped).is_none(), "replaced body retired");
+        let launched = dynamics.motion(chained[0]).expect("activated dynamic body");
+        assert!(
+            launched.velocity[0] > before.velocity[0] + 0.1,
+            "the blast's outward movement survives the handoff: {before:?} -> {launched:?}"
+        );
+    }
     let chained_position = world.get(chained[0]).unwrap().position;
     // Its own 3.5 s fuse has not run out yet.
     advance(&mut session, &mut world, &mut server, 6.5);
     assert!(world.get(chained[0]).is_some());
-    // The victim walks up and the chained blast hits them.
-    assert!(session.teleport(
-        2,
-        [chained_position[0], 1.0, chained_position[2] + 1.0],
-        &mut server,
-        6.5
-    ));
+    if rapier {
+        let moved = world.get(chained[0]).unwrap().position;
+        assert!(
+            moved[0] > chained_position[0] + 0.1,
+            "the activated grenade moves: {chained_position:?} -> {moved:?}"
+        );
+    }
+    // The activated projectile must remain live until just before its own fuse expires.
+    advance(&mut session, &mut world, &mut server, 8.55);
+    assert!(
+        world.get(chained[0]).is_some(),
+        "the chained fuse is still live"
+    );
+    // Keep the original stationary-chain damage scenario independent from the Rapier
+    // handoff scenario: the latter carries the grenade away, rather than expecting a
+    // victim at floor height near an earlier sample of a moving projectile.
+    if !rapier {
+        let chained_position = world.get(chained[0]).unwrap().position;
+        assert!(session.teleport(
+            2,
+            [chained_position[0], 1.0, chained_position[2] + 1.0],
+            &mut server,
+            8.55
+        ));
+    }
     advance(&mut session, &mut world, &mut server, 8.8);
     assert!(world.get(chained[0]).is_none(), "the chained HE exploded");
-    assert!(
-        session.health(2).is_none_or(|h| h.health < 100.0),
-        "the chained blast damaged the scientist"
-    );
+    if !rapier {
+        assert!(
+            session.health(2).is_none_or(|h| h.health < 100.0),
+            "the chained blast damaged the scientist"
+        );
+    }
 }
