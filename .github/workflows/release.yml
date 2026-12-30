@@ -1,0 +1,86 @@
+name: Release
+
+# The button: Actions, Release, Run workflow. Checks and packages the newest commit of dev, and only
+# when all of it went well makes the tag and the release.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, such as 0.1.0
+        required: true
+        type: string
+      note:
+        description: Text above the list of changes (needed for the first release)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      VERSION: ${{ inputs.version }}
+      NOTE: ${{ inputs.note }}
+    steps:
+      - name: Only dev is released
+        run: '[ "$GITHUB_REF" = refs/heads/dev ] || { echo "::error::Choose the branch dev"; exit 1; }'
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Says now what is wrong with the version or the changelog, and not after the build.
+      - run: python3 -I tools/egg/release_notes.py release "$VERSION" "$NOTE"
+
+  check:
+    needs: version
+    uses: ./.github/workflows/check.yml
+
+  package:
+    needs: version
+    uses: ./.github/workflows/package.yml
+    with:
+      commit: ${{ github.sha }}
+
+  publish:
+    name: Release
+    needs: [check, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+      NOTE: ${{ inputs.note }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: package
+      - name: Release
+        run: |
+          python3 -I tools/egg/release_notes.py release "$VERSION" "$NOTE" > notes.md
+          # A draft until it has its files, so nobody finds it half done.
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "v$VERSION" --notes-file notes.md package/*
+          gh release edit "v$VERSION" --draft=false --latest
+      - name: Write the version into the changelog
+        run: |
+          # On top of what came to dev in the meantime.
+          git fetch --quiet origin dev
+          git switch --quiet -C dev origin/dev
+          python3 -I tools/egg/release_notes.py mark "$VERSION" "$GITHUB_SHA"
+          if git diff --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet -m "Mark the changes of v$VERSION in the changelog" CHANGELOG.md
+          git push origin dev

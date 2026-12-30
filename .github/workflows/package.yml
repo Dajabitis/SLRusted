@@ -1,0 +1,71 @@
+name: Package
+
+# Makes slrusted.zip for game panels. Nightly and Release use it; a pull request that changes how the
+# package is made tries it without releasing anything.
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: The commit to build
+        required: true
+        type: string
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/package.yml
+      - slrusted.rs
+      - tools/egg/**
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  package:
+    name: slrusted.zip
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Rust of rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-zigbuild
+            ~/.cargo/bin/rust-script
+            ~/.cargo/registry
+            target
+          key: package-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.github/workflows/package.yml') }}
+      - name: Build tools
+        run: |
+          command -v cargo-zigbuild || cargo install --locked cargo-zigbuild@0.24.1
+          command -v rust-script || cargo install --locked rust-script@0.36.0
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet ziglang==0.17.1
+          "$RUNNER_TEMP/zig/bin/python" -c 'import os, ziglang; print(os.path.dirname(ziglang.__file__))' >> "$GITHUB_PATH"
+      - name: Package
+        run: |
+          ./slrusted package --jobs "$(nproc)"
+          cd dist
+          sha256sum slrusted.zip > slrusted.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: |
+            dist/slrusted.zip
+            dist/slrusted.zip.sha256
+            dist/egg-slrusted.json
+          # The ZIP is packed already.
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error

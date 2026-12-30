@@ -1,5 +1,12 @@
 # Changelog
 
+## Releases on GitHub and an egg that updates itself · unpublished, 2026-12-31
+
+- GitHub builds the package for game panels: `nightly` after every commit on `dev`, and versions with a number at the press of a button.
+- The egg downloads SLRusted by itself. `CHANNEL` chooses between `release` and `nightly`.
+- `AUTO_UPDATE` gets the newest version at every start. It goes back to the version before when the new one does not start.
+- `USER_UPLOAD` installs a package that you upload, as before.
+
 ## More fixes taken from the original's beta · unpublished, 2026-12-30
 
 - A grenade that another explosion sets off keeps the motion the blast gave it. It stopped in the air before.

@@ -10,13 +10,15 @@ on:
     branches: [dev]
     paths-ignore: ["**.md"]
   workflow_dispatch:
+  # Release checks its commit once more.
+  workflow_call:
 
 permissions:
   contents: read
 
 # A newer push makes the check of the one before it useless.
 concurrency:
-  group: check-${{ github.ref }}
+  group: check-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -63,6 +65,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+      - name: Egg and texts of the releases
+        run: |
+          python3 -I tools/egg/test_egg.py
+          python3 -I tools/egg/test_release_notes.py
       - name: Plugin host and SDK
         run: dotnet build slforge/greenfield/SLForge.Host.Game -c Release --nologo
       - name: LabAPI bridge

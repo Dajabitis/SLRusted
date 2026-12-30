@@ -5,6 +5,8 @@ set -euo pipefail
 
 root=$PWD
 work=$root/.install
+
+. ./lib.sh
 branch=${STEAM_BRANCH:-public-beta}
 say() { printf '\n== %s\n' "$*"; }
 
@@ -25,8 +27,7 @@ if [ -d AppData ]; then
     fi
 fi
 
-# The data depends only on these files, which also name the supported build of the game.
-made_from=$(cat extract/*.py extract/requirements.txt extract/schema-extract | sha256sum)
+made_from=$(data_version .)
 stamp=data/world/.made-from
 
 make_data() {

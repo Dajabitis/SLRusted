@@ -17,11 +17,11 @@ egg = {
     "exported_at": "2026-12-25T00:00:00+00:00",
     "name": "SLRusted",
     "author": "slrusted@example.com",
-    "description": "SCP: Secret Laboratory server written in Rust. Upload slrusted.zip, then press Reinstall.",
+    "description": "SCP: Secret Laboratory server written in Rust. Reinstall gets the newest version.",
     "features": [],
     "docker_images": {".NET 10": "ghcr.io/parkervcp/yolks:dotnet_10"},
     "file_denylist": [],
-    "startup": "if [ -f .ready ]; then bash start.sh; else cat install.log; fi",
+    "startup": "if [ -f .ready ] || [ -f .update/trial ]; then bash start.sh; else cat install.log; fi",
     "config": {
         "files": "{}",
         "startup": json.dumps({"done": "Server started in"}),
@@ -29,11 +29,20 @@ egg = {
         "stop": "quit",
     },
     "scripts": {"installation": {
-        "script": (HERE / "egg-install.sh").read_text(encoding="utf-8"),
+        "script": "#!/bin/bash\n" + "".join(
+            (HERE / name).read_text(encoding="utf-8") for name in ("lib.sh", "egg-install.sh")),
         "container": "ghcr.io/parkervcp/installers:debian",
         "entrypoint": "bash",
     }},
     "variables": [
+        variable("Channel", "CHANNEL", "release",
+                 "release: the newest version with a number. nightly: the newest build of every commit, which can "
+                 "have bugs. Press Reinstall after a change.", "required|string|in:release,nightly"),
+        variable("Auto update", "AUTO_UPDATE", "0",
+                 "On: gets the newest version of the channel at every start and restart.", "required|boolean"),
+        variable("User upload", "USER_UPLOAD", "0",
+                 "On: nothing comes from GitHub. Upload your own slrusted.zip to the main folder and press Reinstall.",
+                 "required|boolean"),
         variable("Steam branch", "STEAM_BRANCH", "public-beta",
                  "Branch of the SCP:SL dedicated server the game data comes from.", "required|string|max:40"),
     ],

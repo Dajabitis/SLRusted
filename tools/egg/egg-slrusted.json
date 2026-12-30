@@ -7,13 +7,13 @@
     "exported_at": "2026-12-25T00:00:00+00:00",
     "name": "SLRusted",
     "author": "slrusted@example.com",
-    "description": "SCP: Secret Laboratory server written in Rust. Upload slrusted.zip, then press Reinstall.",
+    "description": "SCP: Secret Laboratory server written in Rust. Reinstall gets the newest version.",
     "features": [],
     "docker_images": {
         ".NET 10": "ghcr.io/parkervcp/yolks:dotnet_10"
     },
     "file_denylist": [],
-    "startup": "if [ -f .ready ]; then bash start.sh; else cat install.log; fi",
+    "startup": "if [ -f .ready ] || [ -f .update/trial ]; then bash start.sh; else cat install.log; fi",
     "config": {
         "files": "{}",
         "startup": "{\"done\": \"Server started in\"}",
@@ -22,12 +22,42 @@
     },
     "scripts": {
         "installation": {
-            "script": "#!/bin/bash\n# Unpacks an uploaded slrusted.zip and runs its installer. It always ends well, because a panel\n# locks the files of a server whose installation failed; what went wrong is in install.log.\ncd /mnt/server || exit 1\n{\n    if [ -f slrusted.zip ]; then\n        rm -f .ready\n        rm -rf extract package\n        unzip -qo slrusted.zip && rm slrusted.zip || echo \"slrusted.zip is damaged, upload it again.\"\n    fi\n    if [ -f slrusted.zip ]; then\n        :\n    elif [ -f install.sh ]; then\n        bash install.sh || printf '\\n== The installation FAILED, the reason is above\\n'\n    else\n        echo \"Upload slrusted.zip to the server's main folder, then press Reinstall.\"\n    fi\n} 2>&1 | tee install.log\nexit 0\n",
+            "script": "#!/bin/bash\n# Shared by the egg, which has this file inside, install.sh and update.sh.\n\nreleases=https://github.com/Dajabitis/SLRusted/releases\nchannel=${CHANNEL:-release}\ncase $channel in\n    nightly) from=$releases/download/nightly ;;\n    # GitHub never takes a prerelease for the latest.\n    *) from=$releases/latest/download ;;\nesac\n# What update.sh has to remember between two starts.\nstate=.update\n\n# The checksum of the newest package, which also tells it from the others.\nnewest() {\n    local sum\n    sum=$(curl -fsSL --connect-timeout 10 --max-time 30 \"$from/slrusted.zip.sha256\") || return 1\n    sum=${sum%% *}\n    [[ $sum =~ ^[0-9a-f]{64}$ ]] && echo \"$sum\"\n}\n\n# download <file> <checksum> <seconds>\ndownload() {\n    curl -fsSL --connect-timeout 10 --max-time \"$3\" -o \"$1\" \"$from/slrusted.zip\" \\\n        && echo \"$2  $1\" | sha256sum -c --status && return 0\n    rm -f \"$1\"\n    return 1\n}\n\n# data_version <folder of a package>: the data depends only on these files, which also name the\n# supported build of the game.\ndata_version() {\n    (cd \"$1\" && cat extract/*.py extract/requirements.txt extract/schema-extract | sha256sum)\n}\n\n# Gets slrusted.zip, unpacks it and runs its installer. It always ends well, because a panel\n# locks the files of a server whose installation failed; what went wrong is in install.log.\ncd /mnt/server || exit 1\n\n{\n    zip=\n    if [ \"${USER_UPLOAD:-0}\" = 1 ]; then\n        if [ -f slrusted.zip ]; then\n            zip=slrusted.zip\n            channel=upload\n            sum=$(sha256sum \"$zip\" | cut -d' ' -f1)\n        fi\n    else\n        [ ! -f slrusted.zip ] || echo \"The uploaded slrusted.zip is not used, because User upload is off.\"\n        echo \"Downloading SLRusted from GitHub ($channel)\"\n        # Nightly is replaced after every commit, so its two files can differ for a moment.\n        for try in 1 2 3; do\n            [ \"$try\" = 1 ] || sleep 10\n            if sum=$(newest) && download .download.zip \"$sum\" 1200; then\n                zip=.download.zip\n                break\n            fi\n        done\n        if [ -z \"$zip\" ]; then\n            echo \"GitHub did not give it. Try Reinstall later, choose the channel nightly if there is no release\"\n            echo \"yet, or turn on User upload and upload slrusted.zip.\"\n        fi\n    fi\n\n    if [ -n \"$zip\" ] && ! unzip -tq \"$zip\" >/dev/null 2>&1; then\n        echo \"$zip is damaged, upload it again.\"\n    elif [ -n \"$zip\" ]; then\n        rm -rf .ready extract package \"$state\"\n        if unzip -qo \"$zip\" && rm \"$zip\" && mkdir \"$state\" && echo \"$sum\" >\"$state/installed\" \\\n            && echo \"$channel\" >\"$state/channel\" && bash install.sh; then\n            :\n        else\n            printf '\\n== The installation FAILED, the reason is above\\n'\n        fi\n    elif [ -f install.sh ]; then\n        echo \"Installing the version that is already here again.\"\n        bash install.sh || printf '\\n== The installation FAILED, the reason is above\\n'\n    elif [ \"${USER_UPLOAD:-0}\" = 1 ]; then\n        echo \"Upload slrusted.zip to the server's main folder, then press Reinstall.\"\n    fi\n} 2>&1 | tee install.log\nexit 0\n",
             "container": "ghcr.io/parkervcp/installers:debian",
             "entrypoint": "bash"
         }
     },
     "variables": [
+        {
+            "name": "Channel",
+            "description": "release: the newest version with a number. nightly: the newest build of every commit, which can have bugs. Press Reinstall after a change.",
+            "env_variable": "CHANNEL",
+            "default_value": "release",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|in:release,nightly",
+            "field_type": "text"
+        },
+        {
+            "name": "Auto update",
+            "description": "On: gets the newest version of the channel at every start and restart.",
+            "env_variable": "AUTO_UPDATE",
+            "default_value": "0",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
+            "field_type": "text"
+        },
+        {
+            "name": "User upload",
+            "description": "On: nothing comes from GitHub. Upload your own slrusted.zip to the main folder and press Reinstall.",
+            "env_variable": "USER_UPLOAD",
+            "default_value": "0",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
+            "field_type": "text"
+        },
         {
             "name": "Steam branch",
             "description": "Branch of the SCP:SL dedicated server the game data comes from.",

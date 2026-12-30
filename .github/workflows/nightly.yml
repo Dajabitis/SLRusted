@@ -1,0 +1,57 @@
+name: Nightly
+
+# After every commit on dev that has passed Check, its package takes the place of the one before in
+# the prerelease "nightly".
+on:
+  workflow_run:
+    workflows: [Check]
+    types: [completed]
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    # A pull request from a branch called dev must not get into the release.
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'
+    # A newer commit makes this package useless.
+    concurrency:
+      group: nightly-package
+      cancel-in-progress: true
+    uses: ./.github/workflows/package.yml
+    with:
+      commit: ${{ github.event.workflow_run.head_sha }}
+
+  publish:
+    name: Replace the nightly release
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    # Never stopped halfway: the release would be left without its files.
+    concurrency:
+      group: nightly-publish
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: package
+      - name: Release
+        run: |
+          python3 -I tools/egg/release_notes.py nightly > notes.md
+          if gh release view nightly > /dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$COMMIT" -F force=true > /dev/null
+          else
+            gh release create nightly --prerelease --target "$COMMIT" --title Nightly --notes-file notes.md
+          fi
+          gh release upload nightly --clobber package/*
+          gh release edit nightly --prerelease --title "Nightly ${COMMIT:0:8}" --notes-file notes.md

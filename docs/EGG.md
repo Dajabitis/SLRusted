@@ -2,6 +2,51 @@
 
 The egg `tools/egg/egg-slrusted.json` is for Pterodactyl, Pelican and Calagopus (PTDL_v2, x86-64).
 
+## Install
+
+1. Download `egg-slrusted.json` from the [releases](https://github.com/Dajabitis/SLRusted/releases) and import it
+   in the panel's admin area.
+2. Create a server with it. Give it at least 2 GB of memory and 4 GB of disk. The installation gets SLRusted from
+   GitHub and the SCP:SL dedicated server from Steam (about 650 MB, without an account), makes `data` from it and
+   deletes it again. This takes a few minutes.
+3. Press **Start**.
+
+If the installation failed, Start prints `install.log` with the reason.
+
+## Settings in the panel
+
+| Variable | Default | What it does |
+|---|---|---|
+| `CHANNEL` | `release` | `release` is the newest version with a number, `nightly` the build of the newest commit, which can have bugs. |
+| `AUTO_UPDATE` | off | Gets the newest version of the channel at every start and restart. |
+| `USER_UPLOAD` | off | Nothing comes from GitHub: upload your own `slrusted.zip` to the main folder and press **Reinstall**. The two above do nothing then. |
+| `STEAM_BRANCH` | `public-beta` | The branch of the dedicated server that `data` is made from. |
+
+## Update
+
+Press **Reinstall**, or turn on `AUTO_UPDATE` and restart. `slrusted.toml`, `slforge.toml`, configs, plugins
+and maps stay. The game is downloaded again only when the package makes `data` in another way or from
+another build. To have it made anew, delete the `data` folder before the Reinstall.
+
+`AUTO_UPDATE` never keeps the server from starting:
+
+- When GitHub cannot be reached, the installed version starts.
+- When a new version ends before "Server started", the next start goes back to the one before and waits for a newer one.
+- A version that needs new `data` is not installed; the console says to press **Reinstall**.
+
+A package supports one build of the game. When Steam already gives a newer one, the installation stops
+and says so; it needs a package made for that build. `VERSION` and `BUILD` in
+`tools/asset-extract/make_data.py` name it.
+
+## Releases on GitHub
+
+- **Nightly:** after every commit on `dev` that has passed `Check`, `nightly.yml` replaces the files of the
+  prerelease `nightly`. Commits that change only `.md` files make no new one.
+- **With a number:** Actions, **Release**, **Run workflow**, then a version such as `0.1.0`. It checks and packages
+  the newest commit of `dev`, and only then makes the tag and the release. Its text is what is new in
+  `CHANGELOG.md` since the last release, below the text you can add; the first release needs one. Afterwards the
+  headings in `CHANGELOG.md` get the version in a commit on `dev`, so pull it.
+
 ## Make the package
 
 ```sh
@@ -15,27 +60,6 @@ SDK, Python and `zip`. The packaged server runs with glibc 2.36 or later. Nothin
 The package brings its own .NET 10, Microsoft's portable one, so the server also runs in an image without
 .NET. `dotnet_root` in `.config/SLForge/slforge.toml` selects it; an update adds the line to older files.
 With `# ` before it, the image's own .NET is used.
-
-## Install
-
-1. Import `egg-slrusted.json` in the panel's admin area and create a server with it. Give it at least
-   2 GB of memory and 4 GB of disk. The first installation only says that the package is missing.
-2. Upload `slrusted.zip` to the main folder of the server.
-3. Press **Reinstall**. It downloads the SCP:SL dedicated server from Steam (about 650 MB, without an
-   account), makes `data` from it and deletes it again. This takes a few minutes.
-4. Press **Start**.
-
-If the installation failed, Start prints `install.log` with the reason.
-
-## Update
-
-Upload the new `slrusted.zip` and press **Reinstall**. `slrusted.toml`, `slforge.toml`, configs, plugins
-and maps stay. The game is downloaded again only when the package makes `data` in another way or from
-another build. To have it made anew, delete the `data` folder before the Reinstall.
-
-A package supports one build of the game. When Steam already gives a newer one, the installation stops
-and says so; it needs a package made for that build. `VERSION` and `BUILD` in
-`tools/asset-extract/make_data.py` name it.
 
 ## Files
 
