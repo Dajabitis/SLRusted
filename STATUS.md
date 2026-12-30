@@ -1,5 +1,22 @@
 # SLRusted — актуальное состояние
 
+## 15.0 PB2 Online Mode beta integration
+
+- The six audit and Linux handoff changes were ported onto the published
+  beta base 08dc228a along with the required PB2 Central trust, cache,
+  registration and listing-metadata changes. The test binary source is
+  4e897b20. This integration preserves the existing beta history.
+- PASS on Windows release using Cargo locked, offline and two jobs. The
+  sl-auth library passed 24 tests. The selected integration and server
+  harnesses passed 44 tests: auth (10), preauth (14), auth_flow (12),
+  challenge_cap (1) and Central listing loopback (7). The run includes
+  all four vanilla PB2 wire-vector checks. Central-facing tests used
+  loopback and generated test credentials.
+- The previous live qualification applies to the Linux handoff binary
+  b241e07d. See [the handoff](docs/PB2-ONLINE-LINUX-HANDOFF.md).
+  The rebased beta candidate was validated locally.
+
+
 ## 15.0 PB2 Linux Online Mode package - glibc 2.30
 
 - Native x86-64 release binary built from b241e07d using Rust 1.99.1 and
