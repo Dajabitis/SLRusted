@@ -3996,6 +3996,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                             conn,
                             target,
                             call.payload[4],
+                            &players,
                             &mut world,
                             &mut driver.mirror,
                             now,
@@ -4015,6 +4016,12 @@ fn run() -> Result<(), Box<dyn Error>> {
                                     format!(", {} items spawned", spawn.len())
                                 }
                             )),
+                            LockerInteraction::DrawerToggled { open } => {
+                                log(format!(
+                                    "connection {conn}: pedestal {target} drawer {}",
+                                    if open { "opened" } else { "closed" }
+                                ))
+                            }
                             LockerInteraction::Denied => {
                                 log(format!("connection {conn}: locker {target} denied"))
                             }
@@ -4150,7 +4157,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                             continue;
                         }
                         if let Some(point) = doors.release_point(target, call.payload[4]) {
-                            if session.verify_release(conn, target, point) {
+                            if session.verify_release(conn, target, point, &players, &mut world) {
                                 let result = doors.press_release(
                                     target,
                                     &mut world,
@@ -4176,11 +4183,12 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 sl_game::session::admin::admin_flag::BYPASS_MODE,
                             ),
                         };
-                        let (result, feedback) = doors.interact_with_feedback(
+                        let (result, feedback) = doors.interact_with_feedback_for_team(
                             &mut world,
                             &mut driver.mirror,
                             &call.payload,
                             player,
+                            session.team_of(conn),
                             now,
                         );
                         if let Some(feedback) = &feedback {
