@@ -1533,19 +1533,13 @@ impl ServerView for View<'_> {
         &self,
         user_id: Option<&str>,
         ip: &str,
-    ) -> (Option<BanDetails>, Option<BanDetails>) {
-        match self
-            .data
+    ) -> std::io::Result<(Option<BanDetails>, Option<BanDetails>)> {
+        self.data
             .borrow_mut()
             .bans
             .query_ban(user_id, Some(ip), Utc::now())
-        {
-            Ok((user, ip)) => (user.map(ban_for_client), ip.map(ban_for_client)),
-            Err(e) => {
-                log(format!("reading the ban lists failed: {e}"));
-                (None, None)
-            }
-        }
+            .map(|(user, ip)| (user.map(ban_for_client), ip.map(ban_for_client)))
+            .inspect_err(|e| log(format!("reading the ban lists failed: {e}")))
     }
     fn is_whitelisted(&self, user_id: &str) -> bool {
         self.data.borrow().whitelist.is_whitelisted(user_id)
@@ -3364,9 +3358,10 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                         .collect(),
                 };
                 let info = ListingInfo {
-                    game_version: schema.game_version.clone().unwrap_or_default(),
+                    game_version: central_listing::listing_version(schema.game_version.as_deref())
+                        .to_owned(),
                     title: server_info.server_name.clone(),
-                    pastebin: config.central_server.pastebin.clone(),
+                    pastebin: server_info.pastebin.clone(),
                     private_beta: false,
                     staff_ra: admin_data.permissions.staff_access(),
                     friendly_fire: config.gameplay.friendly_fire,
@@ -3376,9 +3371,9 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                         Geoblocking::Blacklist(_) => GEO_BLACKLIST,
                     },
                     modded: true,
-                    transparently_modded: false,
+                    transparently_modded: game_settings.settings.listing_transparently_modded,
                     whitelist: admin_data.whitelist.enabled,
-                    access_restriction: false,
+                    access_restriction: game_settings.settings.listing_access_restriction,
                     contact_address: central_listing::contact_address(&config).to_owned(),
                     enforce_same_ip: config.authentication.enforce_same_ip,
                 };
@@ -4187,7 +4182,8 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     let is_user_banned = |user_id: &str| {
                         bans.borrow_mut()
                             .query_ban(Some(user_id), None, Utc::now())
-                            .is_ok_and(|(ban, _)| ban.is_some())
+                            .inspect_err(|e| log(format!("reading the ban lists failed: {e}")))
+                            .map_or(true, |(ban, _)| ban.is_some())
                     };
                     let joined = auth.on_message(
                         &mut players,
@@ -4339,6 +4335,10 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                                 } else {
                                     format!(", {} items spawned", spawn.len())
                                 }
+                            )),
+                            LockerInteraction::DrawerToggled { open } => log(format!(
+                                "connection {conn}: pedestal {target} drawer {}",
+                                if open { "opened" } else { "closed" }
                             )),
                             LockerInteraction::Denied => {
                                 log(format!("connection {conn}: locker {target} denied"))

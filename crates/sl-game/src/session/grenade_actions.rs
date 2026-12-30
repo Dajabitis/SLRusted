@@ -36,9 +36,16 @@ impl Session {
         let Some((serial, request)) = Request::read(payload) else {
             return false;
         };
-        let Some(state) = self.roles.get(&conn).filter(|r| is_human(r.role)).copied() else {
+        let Some(state) = self.roles.get(&conn).copied() else {
             return true;
         };
+        // ThrowableNetworkHandler authenticates the equipped serial, rather than
+        // excluding SCP-953's inventory-enabled human disguise by its real role.
+        if !is_human(state.role)
+            && (state.role != crate::roles::role::SCP_953 || self.scp953_inventory_blocked(conn))
+        {
+            return true;
+        }
         if !server.is_ready(conn) || self.has_severed_hands(conn) {
             return true;
         }

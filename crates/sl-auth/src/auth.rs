@@ -26,7 +26,7 @@ pub fn random_string(length: usize) -> String {
 }
 
 /// `AuthenticationResponse`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AuthResponse {
     pub signed_auth_token: Option<SignedToken>,
     pub signed_badge_token: Option<SignedToken>,
@@ -37,6 +37,15 @@ pub struct AuthResponse {
     pub ecdh_public_key_signature: Option<Vec<u8>>,
     pub do_not_track: bool,
     pub hide_badge: bool,
+}
+
+impl std::fmt::Debug for AuthResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthResponse")
+            .field("has_auth_token", &self.signed_auth_token.is_some())
+            .field("has_badge_token", &self.signed_badge_token.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl AuthResponse {
@@ -154,7 +163,6 @@ pub struct AuthContext<'a> {
 }
 
 /// A successful authentication.
-#[derive(Debug)]
 pub struct Authenticated {
     pub token: AuthenticationToken,
     /// The user id with its salt removed.
@@ -165,6 +173,14 @@ pub struct Authenticated {
     pub encryption_key: Option<[u8; 32]>,
     /// `GlobalBan` of "M1" / "M2": globally muted (voice / intercom).
     pub global_mute: Option<String>,
+}
+
+impl std::fmt::Debug for Authenticated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Authenticated")
+            .field("has_encryption_key", &self.encryption_key.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why authentication failed; the text is what the game sends to the client.
@@ -259,7 +275,7 @@ pub fn authenticate(
             });
         }
     }
-    if ctx.preauth_user_id != Some(unsalted.as_str()) && !ctx.fast_reload {
+    if unsalted.is_empty() || (ctx.preauth_user_id != Some(unsalted.as_str()) && !ctx.fast_reload) {
         return Err(AuthError::PreauthMismatch);
     }
     let client_key =
@@ -301,11 +317,17 @@ fn check_bans(
     };
     if !token.skip_ip_check && token.request_ip != "N/A" && ctx.enforce_same_ip {
         let address = ctx.client_address;
-        let same_family = (address.contains('.') && token.request_ip.contains('.'))
-            || (address.contains(':') && token.request_ip.contains(':'));
+        let client_ip: std::net::IpAddr = address.parse().map_err(|_| AuthError::IpMismatch)?;
+        let token_ip: std::net::IpAddr = token
+            .request_ip
+            .parse()
+            .map_err(|_| AuthError::IpMismatch)?;
+        let client_ip = client_ip.to_canonical();
+        let token_ip = token_ip.to_canonical();
+        let same_family = client_ip.is_ipv4() == token_ip.is_ipv4();
         if same_family {
-            let local = ctx.skip_enforcement_for_local && is_local(address);
-            if !local && address != token.request_ip {
+            let local = ctx.skip_enforcement_for_local && is_local(&client_ip.to_string());
+            if !local && client_ip != token_ip {
                 return Err(AuthError::IpMismatch);
             }
         }

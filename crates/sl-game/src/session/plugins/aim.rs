@@ -224,7 +224,11 @@ impl Session {
         }
         let result = self.lockers.toggle(world, net_id, index, now);
         self.locker_toggled(net_id, &result, world, server, now);
-        matches!(result, crate::lockers::LockerInteraction::Toggled { .. })
+        use crate::lockers::LockerInteraction;
+        matches!(
+            result,
+            LockerInteraction::Toggled { .. } | LockerInteraction::DrawerToggled { .. }
+        )
     }
 
     /// `Locker.RpcPlayDenied`.

@@ -370,6 +370,70 @@ fn rejections_carry_their_data() {
 }
 
 #[test]
+fn regular_receive_before_a_delayed_poll_uses_its_own_idle_epoch() {
+    let mut net = Net::new(0, 5);
+    let client = net.connect(b"accept");
+    net.run(1000);
+    let server = net
+        .server_events
+        .iter()
+        .find_map(|event| match event {
+            Event::Connected { peer, .. } => Some(*peer),
+            _ => None,
+        })
+        .expect("normal connected peer");
+
+    // Model a delayed local poll with a normal peer sending a usual message.
+    // The production poll drains receives before advancing its timers.
+    net.now_ms += 1000;
+    let received_at = net.now();
+    net.client
+        .send(
+            client,
+            0,
+            DeliveryMethod::Unreliable,
+            b"local liveness check",
+        )
+        .unwrap();
+    net.client.update(received_at);
+    while let Some((to, data)) = net.client.poll_transmit() {
+        assert_eq!(to, net.server_addr);
+        net.server.receive(net.client_addr, &data, received_at);
+    }
+    let mut saw_message = false;
+    while let Some(event) = net.server.poll_event() {
+        if let Event::Receive { peer, data, .. } = event {
+            saw_message |= peer == server && data == b"local liveness check";
+        }
+    }
+    assert!(saw_message, "the connected peer delivered ordinary data");
+    net.server.update(received_at);
+    let timeout = u64::from(net.server.config().disconnect_timeout_ms);
+
+    // Time before that successful receive is not time spent idle afterwards.
+    net.server
+        .update(received_at + Duration::from_millis(timeout - 1));
+    assert_eq!(
+        net.server.peer_state(server),
+        Some(ConnectionState::Connected),
+        "a regular live peer must retain the configured inactivity interval"
+    );
+    assert!(net.server.poll_event().is_none());
+
+    // Continuous silence must still expire at the original deadline.
+    net.server
+        .update(received_at + Duration::from_millis(timeout + 1));
+    assert!(matches!(net.server.poll_event(), Some(Event::Disconnected {
+        peer, reason: DisconnectReason::Timeout, .. }) if peer == server));
+    net.server
+        .update(received_at + Duration::from_millis(timeout + 2));
+    assert!(
+        net.server.poll_event().is_none(),
+        "one disconnect event per peer"
+    );
+}
+
+#[test]
 fn silent_peer_times_out() {
     let mut net = Net::new(0, 5);
     let peer = net.connect(b"accept");

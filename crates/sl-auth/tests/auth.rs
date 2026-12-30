@@ -475,6 +475,25 @@ fn live_central_server_token_key() {
     );
 }
 
+#[test]
+fn mandatory_identity_and_ip_claims_are_checked() {
+    let s = Setup::new();
+    assert_eq!(
+        s.run(|t| t["UserId"] = "".into(), |c| c.fast_reload = true)
+            .unwrap_err(),
+        AuthError::PreauthMismatch
+    );
+    assert_eq!(
+        s.run(|t| t["RequestIp"] = "invalid".into(), |_| {})
+            .unwrap_err(),
+        AuthError::IpMismatch
+    );
+    assert!(
+        s.run(|_| {}, |c| c.client_address = "::ffff:203.0.113.5")
+            .is_ok()
+    );
+}
+
 /// `AuthenticationResponse` encodings from the game's own serializer
 /// (`tools/litenet-harness mirror-vectors`).
 #[test]
@@ -527,4 +546,26 @@ fn authentication_response_matches_the_game() {
             ours
         );
     }
+}
+
+#[test]
+fn authentication_debug_omits_sensitive_fields() {
+    let s = Setup::new();
+    let signed = sign_token(&s.central, &token_json(&s.client, s.now, |_| {}));
+    let reply = response(&s.client, signed.clone());
+    let auth = s.run(|_| {}, |_| {}).unwrap();
+    let text = format!("{signed:?} {reply:?} {auth:?} {:?}", auth.token);
+    for secret in [
+        &signed.token,
+        &signed.signature,
+        &auth.token.request_ip,
+        &auth.token.user_id,
+    ] {
+        assert!(!text.contains(secret));
+    }
+    let auth = sl_auth::auth::Authenticated {
+        encryption_key: Some([93; 32]),
+        ..auth
+    };
+    assert!(!format!("{auth:?}").contains("[93, 93"));
 }

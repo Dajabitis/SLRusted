@@ -78,15 +78,19 @@ impl ListingClient {
         let mut fields = vec![
             ("ip", request.address.to_string()),
             ("players", format!("{}/{}", request.players, request.slots)),
+        ];
+        if request.full.is_some() {
+            fields.push(("playersList", json_payload(&request.players_list)?));
+        }
+        fields.extend([
             ("newPlayers", json_payload(&request.new_players)?),
             ("port", request.port.to_string()),
-            ("version", "2".to_owned()),
-        ];
+        ]);
         if let Some(full) = &request.full {
             fields.extend([
-                ("playersList", json_payload(&request.players_list)?),
                 ("pastebin", full.pastebin.clone()),
                 ("gameVersion", full.game_version.clone()),
+                ("version", "2".to_owned()),
                 ("update", "1".to_owned()),
                 ("info", STANDARD.encode(&full.title).replace('+', "-")),
                 ("privateBeta", wire_bool(full.private_beta)),
@@ -100,6 +104,8 @@ impl ListingClient {
                 ("emailSet", wire_bool(!full.contact_address.is_empty())),
                 ("enforceSameIp", wire_bool(full.enforce_same_ip)),
             ]);
+        } else {
+            fields.push(("version", "2".to_owned()));
         }
         if !request.passcode.is_empty() {
             fields.push(("passcode", request.passcode.clone()));
@@ -234,7 +240,12 @@ impl ListingClient {
             .set("User-Agent", "SCPSL")
             .set("Content-Type", "application/x-www-form-urlencoded")
             .send_string(&form)
-            .map_err(|_| CentralError::Http(format!("POST {path} failed")))?;
+            .map_err(|error| {
+                CentralError::Http(match error {
+                    ureq::Error::Status(status, _) => format!("POST {path} returned HTTP {status}"),
+                    ureq::Error::Transport(_) => format!("POST {path} failed"),
+                })
+            })?;
         if answer.status() != 200 {
             return Err(CentralError::Http(format!(
                 "POST {path} did not return 200"
@@ -291,12 +302,12 @@ impl std::fmt::Debug for AuthenticatorResponse {
         f.debug_struct("AuthenticatorResponse")
             .field("success", &self.success)
             .field("verified", &self.verified)
-            .field("error", &self.error)
+            .field("has_error", &self.error.is_some())
             .field("token", &self.token.as_ref().map(|_| "[redacted]"))
-            .field("messages", &self.messages)
-            .field("actions", &self.actions)
-            .field("auth_accepted", &self.auth_accepted)
-            .field("auth_rejected", &self.auth_rejected)
+            .field("message_count", &self.messages.as_ref().map(Vec::len))
+            .field("action_count", &self.actions.as_ref().map(Vec::len))
+            .field("accepted_count", &self.auth_accepted.as_ref().map(Vec::len))
+            .field("rejected_count", &self.auth_rejected.as_ref().map(Vec::len))
             .field(
                 "verification_challenge",
                 &self.verification_challenge.as_ref().map(|_| "[redacted]"),
@@ -320,7 +331,7 @@ pub struct AuthReject {
 }
 
 /// `AuthenticatorPlayerObject`: one newly authenticated player reported with the heartbeat.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct PlayerObject {
     #[serde(rename = "Id")]
     pub id: String,
@@ -334,6 +345,12 @@ pub struct PlayerObject {
     pub auth_serial: String,
     #[serde(rename = "VacSession")]
     pub vac_session: Option<String>,
+}
+
+impl std::fmt::Debug for PlayerObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlayerObject").finish_non_exhaustive()
+    }
 }
 
 /// `AuthenticatorPlayerObjects`: the `newPlayers` payload.
@@ -381,11 +398,11 @@ impl std::fmt::Debug for ResponseEffects {
                 &self.verification.as_ref().map(|_| "[redacted]"),
             )
             .field("new_token", &self.new_token)
-            .field("error", &self.error)
-            .field("messages", &self.messages)
-            .field("actions", &self.actions)
-            .field("auth_accepted", &self.auth_accepted)
-            .field("auth_rejected", &self.auth_rejected)
+            .field("has_error", &self.error.is_some())
+            .field("message_count", &self.messages.len())
+            .field("action_count", &self.actions.len())
+            .field("accepted_count", &self.auth_accepted.len())
+            .field("rejected_count", &self.auth_rejected.len())
             .finish()
     }
 }
@@ -505,6 +522,7 @@ mod tests {
             "",
             r#"{"success":false,"verified":true,"token":"ignored","actions":["Restart"],"authRejected":[{"Id":"test@steam"}],"verificationChallenge":"second","verificationResponse":"two"}"#,
             r#"{"success":true,"verified":false,"actions":["RoundRestart","RefreshKey"],"authRejected":[{"Id":"test@steam","Reason":"local revocation"}]}"#,
+            "Verification declined: server is not reachable.",
         ];
         let mock = std::thread::spawn(move || {
             let mut requests = Vec::new();
@@ -609,8 +627,24 @@ mod tests {
             Some("local revocation")
         );
         assert_eq!(revoked.effects.actions, ["RoundRestart", "RefreshKey"]);
+        let response = client
+            .run_command(
+                request.address,
+                request.port,
+                "verify",
+                "static",
+                &request.passcode,
+            )
+            .unwrap();
+        assert_eq!(response, "Verification declined: server is not reachable.");
         let requests = mock.join().unwrap();
         assert!(requests[0].0.starts_with("POST /v5/authenticator.php "));
+        assert!(requests[0].1.starts_with(
+            "ip=127.0.0.1&players=1/20&playersList={\"objects\":[\"test@steam\"]}&newPlayers="
+        ));
+        assert!(requests[0].1.contains(
+            "&port=47984&pastebin=fixture[AMP]info&gameVersion=15.0.0&version=2&update=1&"
+        ));
         assert!(requests[0].1.contains("pastebin=fixture[AMP]info"));
         assert!(requests[0].1.contains("&info=VGVzdCBzZXJ2ZXI=&"));
         assert!(
@@ -628,6 +662,15 @@ mod tests {
         );
         assert!(requests[2].1.ends_with("&passcode=local-key"));
         assert!(!requests[2].1.contains("playersList") && !requests[2].1.contains("update=1"));
+        assert!(
+            requests[4]
+                .0
+                .starts_with("POST /centralcommands/verify.php ")
+        );
+        assert_eq!(
+            requests[4].1,
+            "ip=127.0.0.1&port=47984&cmd=dmVyaWZ5&args=c3RhdGlj&passcode=local-key"
+        );
     }
 
     #[test]

@@ -344,7 +344,9 @@ struct Peer {
     avg_rtt: i32,
     rtt_reset_timer: f32,
     resend_delay: f32,
-    time_since_last_packet: f32,
+    /// Monotonic activity epoch. A receive can occur long after the previous
+    /// poll, so the host-wide timer delta cannot represent this peer's idle age.
+    last_packet_at: Option<Instant>,
     connect_timer: f32,
     connect_attempts: u32,
     graceful_close: Option<GracefulClose>,
@@ -388,7 +390,7 @@ impl Peer {
             avg_rtt: 0,
             rtt_reset_timer: 0.0,
             resend_delay: 27.0,
-            time_since_last_packet: 0.0,
+            last_packet_at: None,
             connect_timer: 0.0,
             connect_attempts: 0,
             graceful_close: None,
@@ -401,6 +403,10 @@ impl Peer {
             reorder_usage: ReorderUsage::default(),
             was_connected: false,
         }
+    }
+
+    fn note_activity(&mut self, now: Instant) {
+        self.last_packet_at = Some(self.last_packet_at.map_or(now, |last| last.max(now)));
     }
 
     fn generation(&self) -> ReceiveGeneration {
@@ -716,6 +722,9 @@ impl Host {
     }
 
     fn add_peer(&mut self, mut peer: Peer) {
+        // Directly added peers start idle accounting at their local creation.
+        // Accept can already provide the newer real request/owner observation.
+        peer.last_packet_at.get_or_insert(self.close_clock);
         self.next_receive_ordinal = self
             .next_receive_ordinal
             .checked_add(1)
@@ -1072,12 +1081,13 @@ impl Host {
 
     /// Accepts a pending request from `addr` (`ConnectionRequest.Accept`).
     pub fn accept(&mut self, addr: SocketAddr) -> Option<PeerId> {
-        let (time, number, remote_id, _) = self.requests.remove(&addr)?;
+        let (time, number, remote_id, arrived) = self.requests.remove(&addr)?;
         if let Some(&id) = self.by_addr.get(&addr) {
             return Some(id);
         }
         let id = self.next_peer_id();
         let mut peer = Peer::new(id, addr, ConnectionState::Connected, self.config.channels);
+        peer.note_activity(self.close_clock.max(arrived));
         peer.connect_time = time;
         peer.connection_number = number;
         peer.remote_id = remote_id;
@@ -1330,7 +1340,7 @@ impl Host {
             peer.state = ConnectionState::Disconnected;
             return true;
         }
-        peer.time_since_last_packet = 0.0;
+        peer.note_activity(close_now);
         let mut p = Packet::new(Property::Disconnect, data.len());
         p.set_connection_number(peer.connection_number);
         write_i64(&mut p.0, 1, peer.connect_time);
@@ -1459,7 +1469,7 @@ impl Host {
                 }
                 peer.connection_number = packet.0[9];
                 peer.remote_id = read_i32(data, 11);
-                peer.time_since_last_packet = 0.0;
+                peer.note_activity(now);
                 peer.state = ConnectionState::Connected;
                 peer.was_connected = true;
                 let addr = peer.addr;
@@ -1689,7 +1699,7 @@ impl Host {
                 // never by resolving a queued raw PeerId later.
                 let key = peer.generation();
                 peer.receive_mode = PeerReceiveMode::Owner;
-                peer.time_since_last_packet = 0.0;
+                peer.note_activity(now);
                 self.with_wire_owner(|host, ingress| {
                     host.relay_owner_data(key, &packet, now, ingress);
                 });
@@ -1701,7 +1711,7 @@ impl Host {
             }
             peer.receive_mode = PeerReceiveMode::Legacy;
         }
-        peer.time_since_last_packet = 0.0;
+        peer.note_activity(now);
         let generation = peer.generation();
         match property {
             Property::Merged => {
@@ -1959,7 +1969,7 @@ impl Host {
         };
         let delta = if elapsed <= 0.0 { 0.001 } else { elapsed };
         let ticks = self.ticks(now);
-        let timeout = self.config.disconnect_timeout_ms as f32;
+        let timeout = close_grace;
         // Resource guards: drop stale fragment assemblies and unanswered connection requests.
         let fragment_timeout = Duration::from_millis(self.config.limits.fragment_timeout_ms.into());
         let request_timeout =
@@ -2016,15 +2026,17 @@ impl Host {
                 }
                 continue;
             }
-            if peer.state == ConnectionState::Disconnected && peer.time_since_last_packet > timeout
-            {
+            let idle = close_now.saturating_duration_since(
+                peer.last_packet_at
+                    .expect("inserted peer has a local activity epoch"),
+            );
+            if peer.state == ConnectionState::Disconnected && idle > timeout {
                 remove.push(peer.id);
                 continue;
             }
-            peer.time_since_last_packet += delta;
             match peer.state {
                 ConnectionState::Connected => {
-                    if peer.time_since_last_packet > timeout {
+                    if idle > timeout {
                         force_disconnect.push((peer.id, DisconnectReason::Timeout));
                         continue;
                     }
@@ -2583,7 +2595,10 @@ mod graceful_close_clock_tests {
         assert_eq!(host.close_clock, started + SHUTDOWN_RESEND);
         assert_eq!(host.transmit_queue().0, 2);
 
-        host.peers[0].as_mut().unwrap().time_since_last_packet = 0.0;
+        host.peers[0]
+            .as_mut()
+            .unwrap()
+            .note_activity(started + Duration::from_millis(400));
         close(&mut host, started + Duration::from_millis(400));
         assert_eq!(
             host.peer_ref(0)

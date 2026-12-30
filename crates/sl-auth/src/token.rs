@@ -10,10 +10,16 @@ use sl_crypto::PublicKey;
 /// `TryGetToken` only accepts this version.
 pub const TOKEN_VERSION: i32 = 2;
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct SignedToken {
     pub token: String,
     pub signature: String,
+}
+
+impl std::fmt::Debug for SignedToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignedToken").finish_non_exhaustive()
+    }
 }
 
 /// Fields every token has (`Token`).
@@ -27,7 +33,7 @@ pub trait Token {
 }
 
 /// `AuthenticationToken` (JSON field names as in the game).
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct AuthenticationToken {
     pub request_ip: String,
@@ -57,6 +63,14 @@ pub struct AuthenticationToken {
     pub serial: String,
     pub test_signature: bool,
     pub token_version: i32,
+}
+
+impl std::fmt::Debug for AuthenticationToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthenticationToken")
+            .field("token_version", &self.token_version)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for AuthenticationToken {

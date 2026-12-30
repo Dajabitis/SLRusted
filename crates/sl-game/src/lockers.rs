@@ -43,6 +43,10 @@ pub enum LockerInteraction {
         unlock: Vec<u32>,
         spawn: Vec<SpawnedPickup>,
     },
+    /// `PedestalScpLocker`'s drawer handle (collider 1) toggled its `_drawerOpen` SyncVar.
+    DrawerToggled {
+        open: bool,
+    },
 }
 
 struct Chamber {
@@ -161,6 +165,11 @@ struct Locker {
     /// The `Locker` component (the one with `OpenedChambers`).
     component: usize,
     opened_index: usize,
+    /// `PedestalScpLocker._drawerOpen` SyncVar (same behaviour), if the prefab has one.
+    drawer_index: Option<usize>,
+    /// `PedestalScpLocker._lastDrawerInteractionTime` + `_drawerInteractionCooldown` (1 s).
+    drawer_open: bool,
+    drawer_busy_until: f64,
     /// `CheckTogglePerms` is always false: the Micro-HID pedestal never opens.
     toggleable: bool,
     /// `PedestalScpLocker`.
@@ -206,6 +215,7 @@ impl Lockers {
         else {
             return false;
         };
+        let drawer_index = t.behaviours[component].sync_var_index("_drawerOpen");
         let script = &t.behaviours[component].script;
         let colliders = t
             .colliders
@@ -269,6 +279,9 @@ impl Lockers {
                 position: world_position,
                 component,
                 opened_index,
+                drawer_index,
+                drawer_open: false,
+                drawer_busy_until: 0.0,
                 toggleable: !data.is_micro_hid_pedestal(),
                 is_pedestal: data.script == "MapGeneration.Distributors.PedestalScpLocker",
                 chambers,
@@ -464,6 +477,25 @@ impl Lockers {
             .sqrt();
         if !player.alive || distance > MAX_DISTANCE {
             return LockerInteraction::Ignored;
+        }
+        // `PedestalScpLocker.ServerInteract`: collider 1 is the drawer handle, not a chamber.
+        // It toggles `_drawerOpen` under its own 1 s cooldown, with no permissions chamber check.
+        if collider_id == 1
+            && let Some(drawer_index) = l.drawer_index
+        {
+            if now < l.drawer_busy_until {
+                return LockerInteraction::Ignored;
+            }
+            l.drawer_busy_until = now + 1.0;
+            l.drawer_open = !l.drawer_open;
+            let open = l.drawer_open;
+            if let Some(o) = world.get_mut(net_id) {
+                o.components[l.component]
+                    .state_mut()
+                    .sync_vars
+                    .set(drawer_index, vec![open as u8]);
+            }
+            return LockerInteraction::DrawerToggled { open };
         }
         let index = collider_id as usize;
         // Chambers.TryGet + CanInteract.
@@ -768,6 +800,9 @@ impl Lockers {
                 position: [0.0; 3],
                 component: 0,
                 opened_index: 0,
+                drawer_index: None,
+                drawer_open: false,
+                drawer_busy_until: 0.0,
                 toggleable: true,
                 is_pedestal: false,
                 chambers: vec![Chamber {
@@ -1450,7 +1485,177 @@ pub(crate) fn matching_motions<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sl_mapgen::{DotNetRandom, MapGenerator};
+    use mirror_proto::component::{ComponentState, SyncVars};
+    use sl_mapgen::DotNetRandom;
+    use sl_mapgen::MapGenerator;
+    use sl_mapgen::data::{ChamberData, LockerData};
+    use sl_mapgen::pickups::LockerRef;
+    use sl_proto::ObjectTemplate;
+    use sl_proto::templates::{BehaviourTemplate, ColliderData, ColliderTarget};
+
+    /// Synthetic `PedestalScpLocker` (PB2 `ColliderId::{Door=0, Drawer=1}`): door chamber 0
+    /// plus a drawer handle collider 1, with the `_drawerOpen` SyncVar next to
+    /// `OpenedChambers` on the same behaviour.
+    fn pedestal_lockers() -> (Lockers, World, u32) {
+        let template = ObjectTemplate {
+            scene_id: 0,
+            asset_id: 901,
+            server_only: false,
+            object: "TestPedestal".into(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: vec![
+                ColliderData {
+                    collider_id: 0,
+                    target: Some(ColliderTarget {
+                        script: "MapGeneration.Distributors.PedestalScpLocker".into(),
+                        object: "TestPedestal".into(),
+                    }),
+                    point: [1.0, 0.0, 0.0],
+                    path: "TestPedestal/Door".into(),
+                    elevator_panel: None,
+                },
+                ColliderData {
+                    collider_id: 1,
+                    target: Some(ColliderTarget {
+                        script: "MapGeneration.Distributors.PedestalScpLocker".into(),
+                        object: "TestPedestal".into(),
+                    }),
+                    point: [1.0, 0.5, 0.0],
+                    path: "TestPedestal/Drawer".into(),
+                    elevator_panel: None,
+                },
+            ],
+            behaviours: vec![BehaviourTemplate {
+                script: "MapGeneration.Distributors.PedestalScpLocker".into(),
+                path: "TestPedestal".into(),
+                enabled: true,
+                state: ComponentState::new(SyncVars::new(vec![1, 1], vec![vec![0, 0], vec![0]]), 1),
+                custom_serialize: None,
+                unset: Vec::new(),
+                sync_vars: vec![
+                    ("OpenedChambers".into(), "System.UInt16".into()),
+                    ("_drawerOpen".into(), "System.Boolean".into()),
+                ],
+                effects: Vec::new(),
+                settings: Default::default(),
+                door: None,
+                blast: None,
+                elevator: None,
+                airlock: None,
+                decontamination: Vec::new(),
+            }],
+        };
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let net_id = world.spawn(
+            &mut server,
+            crate::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        let data = LockerData {
+            script: "MapGeneration.Distributors.PedestalScpLocker".into(),
+            loot: Vec::new(),
+            personnel_loot: Vec::new(),
+            min_chambers_to_fill: 0,
+            max_chambers_to_fill: 0,
+            global_limits: Vec::new(),
+            chambers: vec![
+                ChamberData {
+                    script: "MapGeneration.Distributors.LockerChamber".into(),
+                    path: "TestPedestal/Door".into(),
+                    acceptable_items: Vec::new(),
+                    required_permissions: 0,
+                    spawn_on_first_opening: false,
+                    has_animator: true,
+                    use_multiple_spawnpoints: false,
+                    animation_time: 0.0,
+                    spawnpoint: None,
+                    spawnpoints: Vec::new(),
+                    spawnpoint_overrides: Vec::new(),
+                },
+                ChamberData {
+                    script: "MapGeneration.Distributors.LockerChamber".into(),
+                    path: "TestPedestal/Drawer".into(),
+                    acceptable_items: Vec::new(),
+                    required_permissions: 0,
+                    spawn_on_first_opening: false,
+                    has_animator: true,
+                    use_multiple_spawnpoints: false,
+                    animation_time: 0.0,
+                    spawnpoint: None,
+                    spawnpoints: Vec::new(),
+                    spawnpoint_overrides: Vec::new(),
+                },
+            ],
+            hid_door: None,
+        };
+        let mut lockers = Lockers::default();
+        assert!(lockers.add(
+            net_id,
+            LockerRef::Room { room: 0, locker: 0 },
+            &data,
+            &template,
+            [0.0; 3],
+            [0.0, 0.0, 0.0, 1.0],
+            "test-pedestal",
+        ));
+        (lockers, world, net_id)
+    }
+
+    /// `PedestalScpLocker.ServerInteract` collider 1 toggles `_drawerOpen` under its own
+    /// 1 s cooldown — it does not toggle chamber 1 or touch `OpenedChambers`.
+    #[test]
+    fn pedestal_drawer_toggles_syncvar_on_its_own_cooldown() {
+        let (mut lockers, mut world, net_id) = pedestal_lockers();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let player = Interactor {
+            position: [1.0, 0.4, 0.0],
+            alive: true,
+            permissions: 0,
+            bypass: false,
+        };
+        assert_eq!(
+            lockers.interact(&mut world, &mut server, net_id, 1, player, 0.0),
+            LockerInteraction::DrawerToggled { open: true }
+        );
+        assert_eq!(
+            lockers.interact(&mut world, &mut server, net_id, 1, player, 0.5),
+            LockerInteraction::Ignored
+        );
+        assert_eq!(
+            lockers.interact(&mut world, &mut server, net_id, 1, player, 1.5),
+            LockerInteraction::DrawerToggled { open: false }
+        );
+        let object = world.get(net_id).unwrap();
+        assert_eq!(object.components[0].state().sync_vars.get(0), vec![0, 0]);
+        assert_eq!(object.components[0].state().sync_vars.get(1), vec![0]);
+    }
+
+    /// Door collider 0 keeps using the chamber path on the same pedestal.
+    #[test]
+    fn pedestal_door_collider_still_toggles_chamber() {
+        let (mut lockers, mut world, net_id) = pedestal_lockers();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let player = Interactor {
+            position: [1.0, 0.0, 0.0],
+            alive: true,
+            permissions: 0,
+            bypass: false,
+        };
+        assert_eq!(
+            lockers.interact(&mut world, &mut server, net_id, 0, player, 0.0),
+            LockerInteraction::Toggled {
+                chamber: 0,
+                open: true,
+                unlock: vec![],
+                spawn: vec![],
+            }
+        );
+    }
 
     #[test]
     fn split_locker_animation_uses_exact_owner_path_and_keeps_unambiguous_names() {
@@ -1543,6 +1748,9 @@ mod tests {
                 position: [0.0; 3],
                 component: 0,
                 opened_index: 0,
+                drawer_index: None,
+                drawer_open: false,
+                drawer_busy_until: 0.0,
                 toggleable: true,
                 is_pedestal: false,
                 chambers: vec![Chamber {
@@ -1735,6 +1943,9 @@ mod tests {
                 position: [0.0; 3],
                 component: 0,
                 opened_index: 0,
+                drawer_index: None,
+                drawer_open: false,
+                drawer_busy_until: 0.0,
                 toggleable: true,
                 is_pedestal: false,
                 chambers: vec![Chamber {

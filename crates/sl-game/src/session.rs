@@ -11687,6 +11687,109 @@ mod view_yaw_tests {
     }
 
     #[test]
+    fn white_candy_positive_plugin_duration_uses_owner_simulation_clock() {
+        // Both normal and SDK/RA paths must expire on the clock consumed by
+        // the owner effects update, even after scaled time diverges from wall time.
+        let mut session = test_session();
+        let (ordinary, plugin) = (1, 2);
+        let mut players = Players::test_roster(&[(ordinary, 10), (plugin, 20)]);
+        players.factory = crate::player::PlayerFactory::test_stub_for_white_candy_clock();
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        session.on_player_added(ordinary);
+        session.on_player_added(plugin);
+        session.simulation_now = 10.0;
+        session.effects.advance(10.0, &players, &mut world);
+
+        assert!(session.enable_effect(ordinary, "WhiteCandy", 25.0, &players, &mut world));
+        assert!(session.plugin_set_effect(
+            plugin,
+            "WhiteCandy",
+            1,
+            25.0,
+            &players,
+            &mut world,
+            &mut server,
+            100.0,
+        ));
+        assert!(session.plugin_set_effect(
+            plugin,
+            "MovementBoost",
+            1,
+            10.0,
+            &players,
+            &mut world,
+            &mut server,
+            100.0,
+        ));
+        assert_eq!(
+            session
+                .effects
+                .time_left(plugin, Status::MovementBoost, 100.0),
+            Some(10.0)
+        );
+        assert_eq!(
+            session
+                .effects
+                .time_left(ordinary, Status::WhiteCandy, 10.0),
+            Some(25.0)
+        );
+        assert_eq!(
+            session.effects.time_left(plugin, Status::WhiteCandy, 10.0),
+            Some(25.0),
+            "positive WhiteCandy plugin duration must start on owner simulation clock"
+        );
+        for conn in [ordinary, plugin] {
+            assert_eq!(session.effects.intensity(conn, Status::WhiteCandy), 1);
+            assert_eq!(session.effects.intensity(conn, Status::TemporaryBypass), 0);
+        }
+
+        session.simulation_now = 34.5;
+        session.effects.advance(34.5, &players, &mut world);
+        for conn in [ordinary, plugin] {
+            assert_eq!(session.effects.intensity(conn, Status::WhiteCandy), 1);
+            assert_eq!(session.effects.intensity(conn, Status::TemporaryBypass), 0);
+        }
+
+        session.simulation_now = 35.0;
+        session.effects.advance(35.0, &players, &mut world);
+        for conn in [ordinary, plugin] {
+            assert_eq!(session.effects.intensity(conn, Status::WhiteCandy), 0);
+            assert_eq!(session.effects.intensity(conn, Status::TemporaryBypass), 2);
+            assert_eq!(
+                session
+                    .effects
+                    .time_left(conn, Status::TemporaryBypass, 35.0),
+                Some(3.0)
+            );
+        }
+
+        session.simulation_now = 37.5;
+        session.effects.advance(37.5, &players, &mut world);
+        for conn in [ordinary, plugin] {
+            assert_eq!(session.effects.intensity(conn, Status::TemporaryBypass), 2);
+        }
+        session.simulation_now = 38.0;
+        session.effects.advance(38.0, &players, &mut world);
+        for conn in [ordinary, plugin] {
+            assert_eq!(session.effects.intensity(conn, Status::TemporaryBypass), 0);
+            assert_eq!(
+                session
+                    .effects
+                    .time_left(conn, Status::TemporaryBypass, 38.0),
+                None
+            );
+        }
+        // No change to existing unrelated external effect timing.
+        assert_eq!(
+            session
+                .effects
+                .time_left(plugin, Status::MovementBoost, 100.0),
+            Some(10.0)
+        );
+    }
+
+    #[test]
     fn white_candy_explicit_disable_uses_owner_simulation_clock() {
         // Exercise the real plugin/admin shared effect path without any player
         // prefab, room, network delivery or claim about the PB2 client.

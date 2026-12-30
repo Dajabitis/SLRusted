@@ -164,6 +164,7 @@ fn fixture_inner(assign_roles: bool, with_params: bool) -> Option<Fixture> {
     session.set_ragdolls(Ragdolls::new(&roles, &templates));
     let items_json = std::fs::read_to_string(&paths[5]).unwrap();
     session.set_inventories(Inventories::new(ItemData::parse(&items_json).unwrap()));
+    session.set_grenade_templates(&templates);
     for conn in [1, 2] {
         server.on_connected(conn, 0.0);
         players
@@ -1741,4 +1742,116 @@ fn ready_includes_the_active_and_the_abandoned_grapple_once() {
         ready(&mut f).is_empty(),
         "repeated Ready is not PlayerAdded"
     );
+}
+
+#[test]
+fn disguised_scp953_throw_retires_the_grenade_and_can_equip_another_item() {
+    for disguise in [role::CLASS_D, role::SCIENTIST, role::FACILITY_GUARD] {
+        check_disguised_grenade_throw(disguise);
+    }
+}
+
+fn check_disguised_grenade_throw(disguise_role: i8) {
+    let Some(mut f) = require(fixture_bare(true)) else {
+        return;
+    };
+    // Pin each stock default so an empty Class-D loadout is a covered case.
+    for disguise in &mut f.params.disguises {
+        disguise.is_default_option &= disguise.target_role == i32::from(disguise_role);
+    }
+    assert_eq!(f.params.default_disguises().len(), 1);
+    f.session.set_scp953(f.params.clone());
+    f.world.on_ready(&mut f.server, 1, 0.1);
+    f.session.set_role(
+        1,
+        role::SCP_953,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.5,
+        &mut f.rng,
+    );
+    // Move inside the fixture's waypoint bounds independently of the disguise spawn.
+    assert!(f.session.teleport(1, [0.0, 1.5, 0.0], &mut f.server, 1.0));
+    let grenade = item::GRENADE_HE;
+    let inv = f.session.inventories_mut().unwrap();
+    let other = inv
+        .give(
+            1,
+            item::MEDKIT,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.0,
+        )
+        .expect("an item to equip after the throw");
+    let serial = inv
+        .give(1, grenade, 1, &f.players, &mut f.world, &mut f.server, 2.0)
+        .expect("grenade in the human disguise inventory");
+    assert_eq!(
+        f.session.on_select_item(
+            1,
+            &serial.to_le_bytes(),
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.0,
+        ),
+        Some((serial, grenade)),
+        "grenade selection for disguise role {disguise_role}"
+    );
+
+    let mut begin = NetworkWriter::new();
+    begin.write_u16(serial).write_u8(0);
+    assert!(f.session.on_throwable(
+        1,
+        begin.as_bytes(),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.0,
+    ));
+    let mut confirm = NetworkWriter::new();
+    confirm
+        .write_u16(serial)
+        .write_u8(2)
+        .write_bytes(&[0, 0, 0, 127]);
+    f.session
+        .waypoints_relative([0.0, 1.5, 0.0])
+        .write(&mut confirm);
+    for _ in 0..3 {
+        confirm.write_f32(0.0);
+    }
+    let before = f.world.objects().count();
+    assert!(f.session.on_throwable(
+        1,
+        confirm.as_bytes(),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        4.0,
+    ));
+    assert_eq!(
+        f.world.objects().count(),
+        before + 1,
+        "throw must spawn a projectile for disguise role {disguise_role}"
+    );
+    f.update(5.0);
+    let remaining = f.session.inventory_items(1);
+    assert!(remaining.iter().all(|&(other, _)| other != serial));
+    assert!(remaining.contains(&(other, item::MEDKIT)));
+    assert_eq!(
+        f.session.on_select_item(
+            1,
+            &other.to_le_bytes(),
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            5.0,
+        ),
+        Some((other, item::MEDKIT)),
+        "throw must release the equipped-item lock for disguise role {disguise_role}"
+    );
+    assert_eq!(f.session.inventory_current(1), other);
 }

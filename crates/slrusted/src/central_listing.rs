@@ -81,6 +81,15 @@ enum Work {
     },
 }
 
+/// `GameCore.Version.VersionString`. The schema has only the number, which preauthentication uses.
+pub fn listing_version(schema_version: Option<&str>) -> &str {
+    let version = schema_version.unwrap_or_default();
+    match sl_admin::config_file::GAME_VERSION.split_once('-') {
+        Some((number, _)) if number == version => sl_admin::config_file::GAME_VERSION,
+        _ => version,
+    }
+}
+
 pub struct Registration {
     request: SyncSender<Work>,
     reply: Receiver<Result<ListingReply, CentralError>>,
@@ -91,6 +100,7 @@ pub struct Registration {
     passcode: String,
     pending: Vec<PlayerObject>,
     last_full: Option<ListingInfo>,
+    sent_initial_report: bool,
     inflight: bool,
     contact_configured: bool,
     token_path: PathBuf,
@@ -194,6 +204,7 @@ impl Registration {
             passcode,
             pending: Vec::new(),
             last_full: None,
+            sent_initial_report: false,
             inflight: false,
             contact_configured,
             token_path,
@@ -304,7 +315,7 @@ impl Registration {
         if self.iteration == 15 || self.passcode.is_empty() && matches!(self.iteration, 5 | 12) {
             self.refresh_token();
         }
-        if self.last_full.is_some() && self.passcode.is_empty() && self.iteration != 15 {
+        if self.sent_initial_report && self.passcode.is_empty() && self.iteration != 15 {
             return;
         }
         let (players_list, info) = snapshot();
@@ -323,6 +334,7 @@ impl Registration {
         };
         match self.request.try_send(Work::Report(request)) {
             Ok(()) => {
+                self.sent_initial_report = true;
                 if full {
                     self.last_full = Some(info);
                 }
@@ -562,6 +574,59 @@ mod tests {
                 .is_none()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_list_gets_the_full_version_of_the_game() {
+        assert_eq!(
+            listing_version(Some("15.0.0")),
+            "15.0.0-public-beta-2-78f82a89"
+        );
+        assert_eq!(listing_version(Some("15.0.1")), "15.0.1");
+        assert_eq!(listing_version(None), "");
+    }
+
+    #[test]
+    fn update_data_preserves_the_unregistered_heartbeat_cadence() {
+        let dir = passcode_fixture_dir();
+        let config = test_config(dir.clone(), true, true);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let (route, body) = read_http_request(&mut stream);
+                assert!(route.starts_with("POST /v5/authenticator.php "));
+                assert!(body.contains("update=1"));
+                assert!(!body.contains("passcode="));
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    r#"{"success":true,"verified":false,"actions":["UpdateData"]}"#,
+                );
+            }
+        });
+        let address = find_address(&config).unwrap();
+        let mut reg =
+            Registration::start_with_client(&config, &address, ListingClient::loopback(port))
+                .unwrap()
+                .unwrap();
+        reg.tick(reg.next, 20, listing_info);
+        assert!(!poll_reply(&mut reg).unwrap().effects.verified);
+        assert!(reg.last_full.is_none());
+        for _ in 2..15 {
+            reg.tick(reg.next, 20, || {
+                panic!("sent unrelated update before iteration 15")
+            });
+        }
+        reg.tick(reg.next, 20, listing_info);
+        assert!(!poll_reply(&mut reg).unwrap().effects.verified);
+        drop(reg);
+        mock.join().unwrap();
+        fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

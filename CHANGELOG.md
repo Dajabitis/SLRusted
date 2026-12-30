@@ -1,5 +1,15 @@
 # Changelog
 
+## Fixes taken from the original's beta · unpublished, 2026-12-30
+
+- Players no longer time out right after the server stood still for a moment. The pause counted as their silence.
+- The drawer under the glass case of an SCP item opens and closes. It has its own button and needs no card.
+- SCP-953 disguised as a human can throw grenades.
+- White candy given by a plugin or Remote Admin lasts as long as asked. Its time ran on another clock.
+- The wave menu of Remote Admin counts in whole seconds.
+- The server list gets the full version of the game, and `server_list_port_override`, `transparently_modded_server` and `server_access_restriction` of `config_gameplay.txt` work. An unregistered server reports as often as the original.
+- A player is refused when the ban list cannot be read, instead of let in. After a refused login nothing more is accepted from that connection. IPv4 addresses written as IPv6 are compared as the same address.
+
 ## Shooting at buttons, lockers and grenades with plugins · unpublished, 2026-12-30
 
 - The LabAPI bridge has everything that ShootingInteractions (its build for 15.0) uses: a ray finds buttons of doors, gates and checkpoints, elevator panels, lockers, the warhead's panels, pickups and grenades, and plugins can use them.
