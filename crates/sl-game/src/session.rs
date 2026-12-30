@@ -5875,6 +5875,11 @@ impl Session {
         self.role_trace.lines(filter)
     }
 
+    /// Number of older diagnostic events discarded by the retention limit.
+    pub fn role_trace_discarded(&self) -> u64 {
+        self.role_trace.discarded()
+    }
+
     /// Attaches a diagnostic note to the next recorded role change. Consumed by that change.
     pub fn note_next_role_change(&mut self, note: &'static str) {
         self.trace_note = note;

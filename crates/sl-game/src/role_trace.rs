@@ -5,6 +5,7 @@
 //! phase, spawn flags and whether the player is eligible for a respawn at the moment of the
 //! change. It does not record Steam ids, tokens, IP addresses or any secret.
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use sl_net::ConnectionId;
@@ -113,14 +114,39 @@ impl Event {
     }
 }
 
+/// Maximum retained diagnostic events. Older entries are evicted in chronological order.
+const ROLE_TRACE_CAPACITY: usize = 4096;
+
 /// The trace buffer. `on` is false by default; recording is a no-op until a console enables it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct RoleTrace {
     on: bool,
-    events: Vec<Event>,
+    events: VecDeque<Event>,
+    capacity: usize,
+    discarded: u64,
+}
+
+impl Default for RoleTrace {
+    fn default() -> Self {
+        Self::with_capacity(ROLE_TRACE_CAPACITY)
+    }
 }
 
 impl RoleTrace {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            on: false,
+            events: VecDeque::new(),
+            capacity: capacity.max(1),
+            discarded: 0,
+        }
+    }
+
+    /// Count of oldest events evicted since the last clear/disable.
+    pub fn discarded(&self) -> u64 {
+        self.discarded
+    }
+
     pub fn enabled(&self) -> bool {
         self.on
     }
@@ -128,13 +154,17 @@ impl RoleTrace {
     pub fn set_enabled(&mut self, on: bool) {
         self.on = on;
         if !on {
-            self.events.clear();
+            self.clear();
         }
     }
 
     pub fn record(&mut self, event: Event) {
         if self.on {
-            self.events.push(event);
+            if self.events.len() == self.capacity {
+                let _ = self.events.pop_front();
+                self.discarded = self.discarded.saturating_add(1);
+            }
+            self.events.push_back(event);
         }
     }
 
@@ -150,6 +180,7 @@ impl RoleTrace {
     /// Clears the buffered events without changing the on/off state.
     pub fn clear(&mut self) {
         self.events.clear();
+        self.discarded = 0;
     }
 }
 
@@ -212,6 +243,33 @@ mod tests {
         assert!(!lines[0].contains("steam"));
         trace.set_enabled(false);
         assert!(trace.lines("").is_empty());
+    }
+
+    #[test]
+    fn diagnostic_retention_keeps_recent_events_and_reports_evictions() {
+        let mut trace = RoleTrace::with_capacity(2);
+        trace.set_enabled(true);
+        for (i, new_role) in [role::CLASS_D, role::TUTORIAL, role::CHAOS_CONSCRIPT]
+            .into_iter()
+            .enumerate()
+        {
+            let mut item = event(role::SPECTATOR, new_role);
+            item.at = i as f64;
+            trace.record(item);
+        }
+        assert_eq!(trace.events.len(), 2);
+        assert_eq!(trace.events[0].new_role, role::TUTORIAL);
+        assert_eq!(trace.events[1].new_role, role::CHAOS_CONSCRIPT);
+        assert_eq!(trace.discarded(), 1);
+        assert_eq!(trace.lines("tutorial").len(), 1);
+        trace.clear();
+        assert!(trace.enabled());
+        assert_eq!(trace.discarded(), 0);
+        assert!(trace.events.is_empty());
+        trace.record(event(role::SPECTATOR, role::CLASS_D));
+        trace.set_enabled(false);
+        assert!(trace.events.is_empty());
+        assert_eq!(trace.discarded(), 0);
     }
 
     #[test]
