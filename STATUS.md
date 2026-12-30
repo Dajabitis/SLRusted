@@ -1,5 +1,23 @@
 # SLRusted — актуальное состояние
 
+## 15.0 PB2 Linux Online Mode package - glibc 2.30
+
+- Native x86-64 release binary built from b241e07d using Rust 1.99.1 and
+  Zig 0.17.1, with the GNU target pinned to glibc 2.30, Cargo locked/offline
+  with two jobs, and rapier-parallel. The packaging branch restores ordinary
+  startup; the audit and local-only gameplay branches retain their guard.
+- The private operator package includes the PB2 27538155 runtime data,
+  public master key from the local PB2 reference, SLForge and .NET 8.0.34.
+  Online Mode and global bans are enabled and public listing is disabled.
+- All 17 embedded ELF objects passed the symbol ceiling check. On glibc 2.30
+  in an isolated network namespace, an invalid cache signature prevented
+  binding UDP, and a valid synthetic cache allowed two starts and orderly
+  shutdowns. Both starts loaded the managed host with 82 routes and generated
+  the test map. The archive was extracted and its file checksums verified.
+- Archive SHA-256:
+  08f82fa7b89b4447038f2aedc1eab68e1f7de4988c67a78f13c913f9f063b1e5.
+  Stock-client acceptance and real Central connectivity remain HOLD.
+
 ## 15.0 PB2 defensive authentication audit - local PASS, online HOLD
 
 - Baseline is 01e793b407800287ed9a8bf1a8c92d9feed47f10. A rejected
