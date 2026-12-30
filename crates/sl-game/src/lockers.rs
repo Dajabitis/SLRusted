@@ -773,6 +773,18 @@ impl Lockers {
             .map(|anim| anim.group)
     }
 
+    /// A locker can own several animated chamber groups. `Hit::owner` is the
+    /// containing room for map colliders, never the chamber's network identity.
+    pub(crate) fn owns_collision_group(&self, net_id: u32, group: u32) -> bool {
+        group != 0
+            && self.lockers.get(&net_id).is_some_and(|locker| {
+                group == net_id
+                    || locker.chambers.iter().any(|chamber| {
+                        chamber.anim.as_ref().is_some_and(|anim| anim.group == group)
+                    })
+            })
+    }
+
     /// Installs the map's animated chambers (built before the collision world).
     pub fn set_panels(&mut self, panels: LockerPanelSet) {
         self.panels = panels;
@@ -1374,6 +1386,28 @@ mod tests {
             "test-pedestal",
         ));
         (lockers, world, net_id)
+    }
+
+    #[test]
+    fn animated_locker_collision_groups_are_scoped_to_the_registered_locker() {
+        let (mut lockers, _, net_id) = pedestal_lockers();
+        let group = LOCKER_GROUP_BASE + 12;
+        lockers.lockers.get_mut(&net_id).unwrap().chambers[0].anim = Some(ChamberAnim {
+            open_time: 1.0,
+            close_time: 1.0,
+            group,
+            panels: Vec::new(),
+            progress: 0.0,
+            target: 0.0,
+            native: None,
+            pickup_waypoint: None,
+            playback: None,
+        });
+        assert!(lockers.owns_collision_group(net_id, group));
+        assert!(lockers.owns_collision_group(net_id, net_id));
+        assert!(!lockers.owns_collision_group(net_id, 0));
+        assert!(!lockers.owns_collision_group(net_id, group + 1));
+        assert!(!lockers.owns_collision_group(net_id + 1, group));
     }
 
     /// `PedestalScpLocker.ServerInteract` collider 1 toggles `_drawerOpen` under its own

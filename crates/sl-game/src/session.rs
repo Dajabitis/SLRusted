@@ -3599,10 +3599,13 @@ impl Session {
             "Door",
             "InteractableNoPlayerCollision",
         ]));
-        physics.raycast(origin, dir, distance, filter).is_none()
+        // Map colliders use the containing room for Hit::owner. Only the exact
+        // locker identity or one of its chamber groups is a valid target hit.
+        let owns_hit = |hit: sl_physics::Hit| self.lockers.owns_collision_group(id, hit.group);
+        physics.raycast(origin, dir, distance, filter).is_none_or(owns_hit)
             || physics
-                .sphere_cast(origin, 0.025, dir, 5.0, filter)
-                .is_some_and(|hit| hit.owner == id)
+                .sphere_cast(origin, 0.025, dir, distance.min(5.0), filter)
+                .is_some_and(owns_hit)
     }
 
     /// A player uses a locker chamber; its first opening unlocks the items inside and spawns
@@ -13599,6 +13602,31 @@ mod locker_verification_tests {
             session.locker_interact(conn, net_id, 0, &players, &mut world, &mut server, 0.0),
             LockerInteraction::Ignored
         );
+    }
+
+    #[test]
+    fn locker_click_accepts_exact_group_not_the_room_owner() {
+        let conn = 1;
+        let (mut session, mut world, net_id, point) = locker_session(physics_with(&[]));
+        let players = Players::test_roster(&[(conn, 10)]);
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let slab = |offset, group, owner| {
+            (Shape::Box, Affine([
+                [0.2, 0.0, 0.0, offset],
+                [0.0, 0.8, 0.0, 0.628],
+                [0.0, 0.0, 0.8, 0.0],
+            ]), 0, false, group, owner)
+        };
+        let physics = |placed| PhysicsWorld::new(Layers {
+            names: vec!["Default".into()], collision_matrix: vec![1],
+        }, Vec::new(), placed);
+        // A wall owned by the map room with the same number is unrelated.
+        session.set_physics(physics(vec![slab(0.5, 0, net_id), slab(1.0, net_id, 77)]), &world);
+        assert!(!session.verify_locker(conn, net_id, point, &players, &mut world));
+        session.set_physics(physics(vec![slab(1.0, net_id, 77)]), &world);
+        assert!(session.verify_locker(conn, net_id, point, &players, &mut world));
+        assert!(matches!(session.locker_interact(conn, net_id, 0, &players, &mut world, &mut server, 0.0),
+            crate::lockers::LockerInteraction::Toggled { open: true, .. }));
     }
 
     /// `StandardDistanceVerification` (via `RaycastDistanceVerification`) disables SCP-268
