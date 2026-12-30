@@ -40,6 +40,22 @@ pub struct MapObject {
     pub template: ObjectTemplate,
 }
 
+/// `AlphaWarheadOutsitePanel.Start`: the `localPosition` the panel gives itself.
+const OUTSITE_PANEL_START: [f32; 3] = [0.0, 0.0, 9.0];
+
+/// The start button and the card reader are siblings of the panel, so they stay where the prefab
+/// has them when the panel moves away. Their points are relative to the panel in the prefab,
+/// without the scale of the parent. Afterwards they are relative to where it has moved.
+fn leave_buttons_behind(panel: &mut ObjectTemplate, world_scale: [f32; 3]) {
+    let moved = crate::geometry::sub(panel.local_position, OUTSITE_PANEL_START);
+    let moved = crate::geometry::rotate(crate::geometry::conjugate(panel.local_rotation), moved);
+    let parent_scale: [f32; 3] = std::array::from_fn(|i| world_scale[i] / panel.local_scale[i]);
+    for button in &mut panel.colliders {
+        let point = crate::geometry::add(button.point, moved);
+        button.point = std::array::from_fn(|i| point[i] * parent_scale[i]);
+    }
+}
+
 /// Room objects first (rooms in generation order), then connectors, like the server spawns them.
 /// Objects without a template are reported in the second list.
 pub fn map_objects(facility: &Facility, templates: &Templates) -> (Vec<MapObject>, Vec<String>) {
@@ -295,6 +311,14 @@ pub fn apply_spawn_state(
             );
         }
     }
+    for o in objects.iter_mut() {
+        if o.template
+            .behaviour_index("AlphaWarheadOutsitePanel")
+            .is_some()
+        {
+            leave_buttons_behind(&mut o.template, o.world_scale);
+        }
+    }
     let mut door_ids: HashMap<(Owner, String), u8> = HashMap::new();
     for (o, owners) in objects.iter_mut().zip(owners) {
         let template = &o.template;
@@ -305,7 +329,7 @@ pub fn apply_spawn_state(
                 match script {
                     "AlphaWarheadOutsitePanel" => {
                         // AlphaWarheadOutsitePanel.Start changes the spawn-local pose only.
-                        o.object.position = [0.0, 0.0, 9.0];
+                        o.object.position = OUTSITE_PANEL_START;
                     }
                     "MapGeneration.Distributors.EmergencyGenerator" => {
                         // GeneratorBase.ServerUpdate publishes the floored time remaining.
