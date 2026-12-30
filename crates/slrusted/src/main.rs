@@ -784,6 +784,7 @@ fn preauth_config(
         delay_time: overrides.delay_time,
         geoblock_ignore_whitelisted: overrides.geoblock_ignore_whitelisted,
         use_reserved_slots: overrides.use_reserved_slots,
+        reserved_slots: overrides.reserved_slots,
         trusted_proxies: (!trusted_proxies.is_empty()).then_some(trusted_proxies),
         ..Default::default()
     }
@@ -1019,7 +1020,15 @@ fn apply_config_reload(
         tickrate: next.idle.idle_mode_tickrate,
     });
     idle.set_normal_tickrate(next.network.tickrate);
-    server.set_live_config(next.network.tickrate, next.network.slots as usize);
+    let reserved_wanted = candidate.settings.preauth().reserved_slots;
+    preauth.config.reserved_slots = reserved_wanted;
+    server.set_live_config(
+        next.network.tickrate,
+        ServerConfig::connections_for(
+            next.network.slots as usize,
+            reserved_slots(admin_data, reserved_wanted),
+        ),
+    );
     // Authentication settings (not the online mode or the key: those need a restart).
     auth.settings.timeout = next.authentication.timeout;
     auth.settings.use_global_bans = next.authentication.use_global_bans;
@@ -1356,9 +1365,18 @@ fn log_idle_transition(transition: IdleTransition) {
 struct View<'a> {
     peers: usize,
     slots: usize,
+    reserved_slots: usize,
     /// `BanHandler.QueryBan` drops expired bans as it reads, hence the cell.
     data: RefCell<&'a mut AdminData>,
     online: bool,
+}
+
+/// `CustomNetworkManager.reservedSlots`.
+fn reserved_slots(admin_data: &AdminData, wanted: Option<u32>) -> usize {
+    wanted.map_or_else(
+        || admin_data.reserved_slots.users().count(),
+        |slots| slots as usize,
+    )
 }
 
 /// `BanDetails` as preauthentication reports it to the client.
@@ -1408,8 +1426,7 @@ impl ServerView for View<'_> {
         self.slots
     }
     fn reserved_slots(&self) -> usize {
-        // CustomNetworkManager.ReservedMaxPlayers: no slots beyond max_players are configured.
-        0
+        self.reserved_slots
     }
 }
 
@@ -1452,6 +1469,8 @@ impl NetHandler for Frame<'_> {
                 if self.preauthenticated.len() < 8192 {
                     self.preauthenticated.insert(addr, (p, Instant::now()));
                 }
+                // Several may ask at once, before any of them is a connection.
+                self.view.peers += 1;
                 RequestAnswer::Accept
             }
             Decision::Reject { data, force } => {
@@ -2640,7 +2659,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let bind = config.bind_address();
     let server_config = ServerConfig {
         send_rate: config.network.tickrate,
-        max_connections: config.network.slots as usize,
+        max_connections: ServerConfig::connections_for(config.network.slots as usize, 0),
         ..Default::default()
     };
     #[cfg(not(feature = "network-thread-experiment"))]
@@ -2942,6 +2961,13 @@ fn run() -> Result<(), Box<dyn Error>> {
         token_key,
     );
     preauth.metrics = Some(metrics.clone());
+    driver.mirror.set_live_config(
+        config.network.tickrate,
+        ServerConfig::connections_for(
+            config.network.slots as usize,
+            reserved_slots(&admin_data, preauth.config.reserved_slots),
+        ),
+    );
     // CharacterClassManager.Start on the host stops delaying connections.
     preauth.delay_connections = false;
 
@@ -3472,6 +3498,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             let view = View {
                 peers: addresses.len(),
                 slots: config.network.slots as usize,
+                reserved_slots: reserved_slots(&admin_data, preauth.config.reserved_slots),
                 data: RefCell::new(&mut admin_data),
                 online: config.network.online,
             };

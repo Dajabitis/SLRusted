@@ -59,6 +59,8 @@ pub struct ServerConfig {
     pub scene_name: String,
     /// The peer MTU (fixed in SCP:SL's LiteNetLib).
     pub mtu: usize,
+    /// `NetworkManager.maxConnections`: more are refused here, whoever they are. Preauthentication
+    /// refuses at the slots, but lets some exceed them.
     pub max_connections: usize,
     /// `disconnectInactiveConnections` / `disconnectInactiveTimeout`.
     pub inactive_timeout: Option<f64>,
@@ -83,6 +85,11 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
+    /// `CustomNetworkManager.MaxPlayers` for so many slots and reserved ones.
+    pub fn connections_for(slots: usize, reserved: usize) -> usize {
+        ((slots + reserved) * 2 + 50).min(usize::from(u16::MAX))
+    }
+
     /// Validate the Mirror threshold against the fixed LiteNetLib transport MTU.
     pub fn validate(&self) -> Result<(), &'static str> {
         if !(MIN_SERVER_MTU..=litenet::packet::MTU).contains(&self.mtu) {
@@ -1707,6 +1714,25 @@ mod tests {
         server.set_ready(1);
         assert!(!server.is_ready(1));
         assert!(server.is_ready(2));
+    }
+
+    #[test]
+    fn more_than_the_slots_may_connect_when_preauthentication_lets_them() {
+        assert_eq!(ServerConfig::connections_for(20, 0), 90);
+        assert_eq!(ServerConfig::connections_for(20, 5), 100);
+        assert_eq!(
+            ServerConfig::connections_for(usize::from(u16::MAX), 1),
+            usize::from(u16::MAX)
+        );
+        let mut server = MirrorServer::new(ServerConfig {
+            max_connections: ServerConfig::connections_for(1, 0),
+            ..ServerConfig::default()
+        });
+        for conn in 1..=3 {
+            server.on_connected(conn, 0.0);
+        }
+        assert_eq!(server.connections().count(), 3);
+        assert_eq!(server.poll_disconnect(), None);
     }
 
     #[test]
