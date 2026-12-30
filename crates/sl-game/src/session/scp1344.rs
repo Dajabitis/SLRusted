@@ -187,6 +187,7 @@ impl Session {
             if let Some(inv) = self.inventories.as_mut() {
                 inv.use_lock(serial, Some(false));
             }
+            self.dispatch_item_use_started(conn, serial, item::SCP1344);
             self.broadcast_use(serial, true, server, now);
         }
         true
@@ -343,6 +344,11 @@ impl Session {
                 Phase::Stabbing if elapsed >= STAB_TIME => {
                     visor.saved_blindness = ACTIVATION_BLINDNESS;
                     self.activate_visor(conn, visor, players, world);
+                    if players.factory.effect_available(Effect::Scp1344.script())
+                        && self.effects.active(conn, Effect::Scp1344, self.simulation_now)
+                    {
+                        self.dispatch_item_use_activated(conn, visor.serial, item::SCP1344);
+                    }
                     Phase::Worn
                 }
                 Phase::Worn => {
@@ -492,6 +498,244 @@ impl Session {
                 server,
                 now,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::{Inventories, ItemData, category};
+    use crate::roles::role;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn visor_use_started_matches_first_accepted_use() {
+        for use_time in [None, Some(4.0)] {
+            let mut session = super::super::view_yaw_tests::test_session();
+            let players = Players::test_roster(&[(1, 10)]);
+            let mut world = World::new();
+            let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+            session.on_player_added(1);
+            session.roles.get_mut(&1).unwrap().role = role::CLASS_D;
+            let incarnation = session.plugin_player_incarnation(1);
+            assert_ne!(incarnation, 0);
+            // Controller-only timing; no stock prefab, identity or PB2 data claim.
+            let mut data = ItemData::default();
+            data.categories.insert(item::SCP1344, category::SCP_ITEM);
+            data.scp1344_use_time = use_time;
+            session.set_inventories(Inventories::new(data));
+            let serial = session
+                .inventories_mut()
+                .unwrap()
+                .give(1, item::SCP1344, 1, &players, &mut world, &mut server, 0.0)
+                .unwrap();
+            assert_ne!(serial, 0);
+            assert_eq!(
+                session.on_select_item(
+                    1,
+                    &serial.to_le_bytes(),
+                    &players,
+                    &mut world,
+                    &mut server,
+                    0.0
+                ),
+                Some((serial, item::SCP1344))
+            );
+            let facts = Arc::new(Mutex::new(Vec::new()));
+            let observed = facts.clone();
+            let _subscription = server
+                .plugin_events()
+                .subscribe::<sl_plugin_api::ItemUseStarted>(move |row| {
+                    assert_eq!(
+                        (
+                            row.connection_id,
+                            row.net_id,
+                            row.player_id,
+                            row.player_incarnation,
+                            row.serial,
+                            row.item_type
+                        ),
+                        (1, 10, 1, incarnation, u32::from(serial), item::SCP1344)
+                    );
+                    observed.lock().unwrap().push(17u8);
+                })
+                .unwrap();
+            let expect =
+                |phases: &[u8]| assert_eq!(std::mem::take(&mut *facts.lock().unwrap()), phases);
+            let [lo, hi] = serial.to_le_bytes();
+            assert!(!session.on_usable(1, &[2, lo, hi], &mut server, 1.0));
+            assert!(!session.on_usable(1, &[0, lo], &mut server, 1.0));
+            assert!(session.on_usable(1, &[0, 0, 0], &mut server, 1.0));
+            assert!(session.on_usable(1, &[1, lo, hi], &mut server, 1.0));
+            assert!(!session.scp1344.active.contains_key(&1));
+            assert!(session.inventories().unwrap().allow_holster(serial));
+            session.drain_item_events(&mut server, &players);
+            expect(&[]);
+
+            assert!(session.on_usable(1, &[0, lo, hi], &mut server, 2.0));
+            if use_time.is_none() {
+                // No usable timing means the real owner rejects the action.
+                assert!(!session.scp1344.active.contains_key(&1));
+                assert!(session.inventories().unwrap().allow_holster(serial));
+                session.drain_item_events(&mut server, &players);
+                expect(&[]);
+                continue;
+            }
+            let active = session.scp1344.active.get(&1).unwrap();
+            assert_eq!(
+                (active.serial, active.phase, active.since),
+                (serial, Phase::Using, 2.0)
+            );
+            assert!(!session.inventories().unwrap().allow_holster(serial));
+            session.drain_item_events(&mut server, &players);
+            expect(&[17]);
+
+            // Duplicate start, ignored cancel and a wrong serial cannot restart
+            // the committed use (including its original start time).
+            assert!(session.on_usable(1, &[0, lo, hi], &mut server, 3.0));
+            assert!(session.on_usable(1, &[1, lo, hi], &mut server, 3.0));
+            assert!(session.on_usable(1, &[0, 0, 0], &mut server, 3.0));
+            let active = session.scp1344.active.get(&1).unwrap();
+            assert_eq!(
+                (active.serial, active.phase, active.since),
+                (serial, Phase::Using, 2.0)
+            );
+            assert!(!session.inventories().unwrap().allow_holster(serial));
+            session.drain_item_events(&mut server, &players);
+            expect(&[]);
+        }
+    }
+
+    #[test]
+    fn visor_activation_emits_once_after_effect_commit() {
+        for with_effect in [true, false] {
+            let mut session = super::super::view_yaw_tests::test_session();
+            let mut players = Players::test_roster(&[(1, 10)]);
+            if with_effect {
+                players.factory = crate::player::PlayerFactory::test_stub_with_scp1344_effect();
+            }
+            let mut world = World::new();
+            let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+            session.on_player_added(1);
+            session.roles.get_mut(&1).unwrap().role = role::CLASS_D;
+            let incarnation = session.plugin_player_incarnation(1);
+            assert_ne!(incarnation, 0);
+            // Controller-only timing; no stock prefab, identity or PB2 data claim.
+            let mut data = ItemData::default();
+            data.categories.insert(item::SCP1344, category::SCP_ITEM);
+            data.scp1344_use_time = Some(4.0);
+            session.set_inventories(Inventories::new(data));
+            let serial = session
+                .inventories_mut()
+                .unwrap()
+                .give(1, item::SCP1344, 1, &players, &mut world, &mut server, 0.0)
+                .unwrap();
+            assert_ne!(serial, 0);
+            assert_eq!(
+                session.on_select_item(
+                    1,
+                    &serial.to_le_bytes(),
+                    &players,
+                    &mut world,
+                    &mut server,
+                    0.0
+                ),
+                Some((serial, item::SCP1344))
+            );
+            let facts = Arc::new(Mutex::new(Vec::new()));
+            macro_rules! watch {
+                ($event:ident, $phase:literal) => {{
+                    let facts = facts.clone();
+                    server
+                        .plugin_events()
+                        .subscribe::<sl_plugin_api::$event>(move |row| {
+                            assert_eq!(
+                                (
+                                    row.connection_id,
+                                    row.net_id,
+                                    row.player_id,
+                                    row.player_incarnation,
+                                    row.serial,
+                                    row.item_type
+                                ),
+                                (1, 10, 1, incarnation, u32::from(serial), item::SCP1344)
+                            );
+                            facts.lock().unwrap().push($phase);
+                        })
+                        .unwrap()
+                }};
+            }
+            let _subscriptions = [
+                watch!(ItemUseStarted, 17),
+                watch!(ItemUseActivated, 18),
+            ];
+            let expect =
+                |phases: &[u8]| assert_eq!(std::mem::take(&mut *facts.lock().unwrap()), phases);
+            let [lo, hi] = serial.to_le_bytes();
+            assert!(session.on_usable(1, &[0, lo, hi], &mut server, 2.0));
+            session.drain_item_events(&mut server, &players);
+            expect(&[17]);
+            macro_rules! tick {
+                ($now:expr, $phase:expr) => {{
+                    session.simulation_now = $now;
+                    session.update_visor(&players, &mut world, &mut server, $now);
+                    assert_eq!(session.scp1344.active[&1].phase, $phase);
+                    session.drain_item_events(&mut server, &players);
+                }};
+            }
+            for (now, phase) in [
+                (2.1, Phase::Using),
+                (6.1, Phase::Equipping),
+                (7.5, Phase::Activating),
+                (12.6, Phase::Stabbing),
+            ] {
+                tick!(now, phase);
+                assert_eq!(session.effects.intensity(1, Effect::Scp1344), 0);
+                expect(&[]);
+            }
+            // First actual activation: the effect must be active before #18.
+            tick!(12.7, Phase::Worn);
+            assert_eq!(
+                session.effects.intensity(1, Effect::Scp1344),
+                u8::from(with_effect)
+            );
+            assert_eq!(
+                session.effects.active(1, Effect::Scp1344, session.simulation_now),
+                with_effect
+            );
+            // RED: with available effect, baseline emits [] instead of [18].
+            expect(if with_effect { &[18] } else { &[] });
+            tick!(12.8, Phase::Worn);
+            expect(&[]);
+            tick!(13.6, Phase::Worn);
+            expect(&[]);
+            assert_eq!(session.inventories().unwrap().current(1), None);
+
+            if with_effect {
+                // A genuine removal request and cancellation targets the same
+                // worn visor. Returning to Worn is not a second use activation.
+                assert!(session.start_visor_drop(
+                    1, serial, &players, &mut world, &mut server, 14.0
+                ));
+                assert_eq!(session.scp1344.active[&1].phase, Phase::Removing);
+                assert_eq!(
+                    session.inventories().unwrap().current(1),
+                    Some((serial, item::SCP1344))
+                );
+                session.drain_item_events(&mut server, &players);
+                expect(&[]);
+                assert!(session.on_usable(1, &[0, lo, hi], &mut server, 14.1));
+                assert_eq!(session.scp1344.active[&1].phase, Phase::Canceling);
+                session.drain_item_events(&mut server, &players);
+                expect(&[]);
+                tick!(14.7, Phase::Worn);
+                assert!(session.effects.active(1, Effect::Scp1344, 14.7));
+                assert_eq!(session.inventories().unwrap().current(1), None);
+                expect(&[]);
+                tick!(14.8, Phase::Worn);
+                expect(&[]);
+            }
         }
     }
 }

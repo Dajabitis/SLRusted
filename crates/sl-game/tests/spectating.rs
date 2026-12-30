@@ -856,3 +856,439 @@ fn filmmaker_has_no_body_health_or_spectatable_module() {
     // `FilmmakerRole` implements neither `IFpcRole`, `ISpectatableRole` nor `IVoiceRole`
     // (`is_spectatable` and `VoiceRole::for_role` cover the last two in their own tests).
 }
+
+#[test]
+#[ignore = "requires the local stock PB2 schema, identity, map and role fixtures"]
+fn pb2_late_spectator_initializes_known_targets_before_local_role_once() {
+    use mirror_proto::Message;
+    use sl_game::roles::{ROLE_SYNC_INFO_PACK, is_fpc};
+    use sl_game::waypoints::RelativePosition;
+
+    let data = std::path::PathBuf::from(
+        std::env::var_os("SLRUSTED_TEST_DATA").expect("explicit PB2 data root"),
+    );
+    let schema = Arc::new(sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap());
+    let templates =
+        sl_proto::Templates::load(&schema, &data.join("world/identities.json")).unwrap();
+    let facility = MapGenerator::new(&MapGenData::load(&data.join("world/mapgen.json")).unwrap())
+        .unwrap()
+        .generate(1337);
+    let known_roles: Vec<HumanRoleData> =
+        serde_json::from_slice(&std::fs::read(data.join("world/roles.json")).unwrap()).unwrap();
+
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let factory =
+        PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
+    let mut players = Players::new(factory, "late-spectator".into());
+    let host = players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+    // The real RoundSummary is required on the stock client for RoundInProgress.
+    let summary = templates
+        .scene
+        .iter()
+        .find(|t| t.behaviour_index(sl_game::round_end::COMPONENT).is_some())
+        .expect("PB2 RoundSummary scene identity")
+        .clone();
+    let summary_id = world.spawn(
+        &mut server,
+        sl_game::objects::instantiate(&summary),
+        None,
+        0.0,
+    );
+
+    let mut rng = rand::thread_rng();
+    let mut session = Session::new(
+        SessionConfig {
+            online_mode: false,
+            late_join_time: 0.0,
+            ..Default::default()
+        },
+        schema,
+        RoleSpawnpoints::new(&known_roles, &facility, &mut rng),
+        Waypoints::from_net_ids(vec![(100, [0.0; 3])]),
+        None,
+        20,
+    );
+    session.set_round_summary(summary_id, summary, 0.0);
+    let notices = std::cell::RefCell::new(Vec::new());
+    let round_notice = |p: &[u8]| {
+        matches!(Message::decode(p).unwrap(), Some(Message::Rpc(call))
+            if call.function_hash == mirror_proto::function_hash("System.Void CharacterClassManager::RpcRoundStarted()"))
+    };
+    let packets = |server: &mut MirrorServer, now, observer| {
+        server.flush(now);
+        let mut out = Vec::new();
+        while let Some(t) = server.poll_transmit() {
+            for p in unbatch(&t.data).unwrap().1 {
+                if round_notice(p) {
+                    let Some(Message::Rpc(call)) = Message::decode(p).unwrap() else {
+                        unreachable!()
+                    };
+                    assert_eq!(call.net_id, host.net_id);
+                    assert!(call.payload.is_empty());
+                    notices.borrow_mut().push(t.conn);
+                }
+                if observer == t.conn {
+                    out.push(p.to_vec());
+                }
+            }
+        }
+        out
+    };
+    let mut ready = vec![];
+    for (conn, role) in [(1, role::CLASS_D), (2, role::SCIENTIST)] {
+        server.on_connected(conn, 0.0);
+        players
+            .on_add_player(&mut world, &mut server, conn, 0.0)
+            .unwrap()
+            .unwrap();
+        session.on_player_added(conn);
+        ready.push((conn, format!("local_{conn}")));
+        session.set_role(conn, role, &players, &mut world, &mut server, 0.0, &mut rng);
+    }
+    let (dummy_conn, dummy) = players
+        .spawn_dummy(&mut world, &mut server, "Dummy", 0.0)
+        .unwrap();
+    session.on_player_added(dummy_conn);
+    session.set_role(
+        dummy_conn,
+        role::CLASS_D,
+        &players,
+        &mut world,
+        &mut server,
+        0.0,
+        &mut rng,
+    );
+    // An ordinary observed hub exists before the round starts, but its game
+    // ready/role decision happens later. It receives the genuine start first.
+    let already_notified = 4;
+    server.on_connected(already_notified, 0.0);
+    let preexisting = players
+        .on_add_player(&mut world, &mut server, already_notified, 0.0)
+        .unwrap()
+        .unwrap();
+    session.on_player_added(already_notified);
+    session.update(&players, &mut world, &mut server, &ready, 0.0);
+    assert!(session.force_start(&mut world, 0.0));
+    session.update(&players, &mut world, &mut server, &ready, 1.0);
+    assert!(session.round_started());
+    for (peer, position) in [
+        (1, [1.0, 0.9, 2.0]),
+        (2, [10.0, 0.9, 3.0]),
+        (dummy_conn, [20.0, 0.9, 4.0]),
+    ] {
+        assert!(session.teleport(peer, position, &mut server, 1.0));
+    }
+    let first = players.get(1).unwrap().net_id;
+    let second = players.get(2).unwrap().net_id;
+    let _ = packets(&mut server, 1.0, 3);
+    assert_eq!(
+        std::mem::take(&mut *notices.borrow_mut()),
+        vec![1, 2, already_notified],
+        "real round start remains exactly once per existing client"
+    );
+    assert_eq!(session.role(already_notified).unwrap().role, role::NONE);
+    session.on_ready_client(already_notified, &players, &mut world, &mut server, 1.05);
+    assert_eq!(
+        session.role(already_notified).unwrap().role,
+        role::SPECTATOR
+    );
+    let _ = packets(&mut server, 1.05, already_notified);
+    assert!(
+        notices.borrow().is_empty(),
+        "a hub that saw the actual round start must not receive the compatibility notice"
+    );
+    session.on_disconnected(already_notified, Some(preexisting.net_id));
+    players.on_disconnected(&mut world, &mut server, already_notified, 1.06);
+    server.on_disconnected(already_notified);
+    let _ = packets(&mut server, 1.06, already_notified);
+
+    session.set_spectatable_hidden(dummy_conn, true, &players, &mut server, 1.1);
+    // A client leaving between roster and the staged role must never leave
+    // an outstanding transition for a reused connection id.
+    let late = 3;
+    server.on_connected(late, 1.5);
+    let departed = players
+        .on_add_player(&mut world, &mut server, late, 1.5)
+        .unwrap()
+        .unwrap();
+    session.on_player_added(late);
+    session.on_ready_client(late, &players, &mut world, &mut server, 1.5);
+    assert_eq!(session.role(late).unwrap().role, role::NONE);
+    let _ = packets(&mut server, 1.5, late);
+    session.on_disconnected(late, Some(departed.net_id));
+    players.on_disconnected(&mut world, &mut server, late, 1.6);
+    server.on_disconnected(late);
+    let _ = packets(&mut server, 1.6, late);
+    assert!(
+        notices.borrow().is_empty(),
+        "cancellation before role must not notify"
+    );
+
+    let mut previous_incarnation = Some(departed.net_id);
+    for now in [2.0, 5.0] {
+        let late = 3;
+        server.on_connected(late, now);
+        assert!(
+            session
+                .ready_effective_player_view_position(late, &players, &world, &server)
+                .is_none()
+        );
+        let observer = players
+            .on_add_player(&mut world, &mut server, late, now)
+            .unwrap()
+            .unwrap();
+        assert_ne!(previous_incarnation, Some(observer.net_id));
+        previous_incarnation = Some(observer.net_id);
+        session.on_player_added(late);
+        ready.push((late, format!("local_{late}")));
+
+        session.on_ready_client(late, &players, &mut world, &mut server, now);
+        assert_eq!(session.role(late).unwrap().role, role::NONE);
+        // Repeated Ready before the staged transition must not duplicate it.
+        session.on_ready_client(late, &players, &mut world, &mut server, now);
+        let mut received = packets(&mut server, now, late);
+        assert!(
+            notices.borrow().is_empty(),
+            "must not notify before applying own role"
+        );
+        assert!(received.iter().all(|p| {
+            let (id, body) = unpack(p).unwrap();
+            id != message_id(ROLE_SYNC_INFO)
+                || NetworkReader::new(body).read_u32().unwrap() != observer.net_id
+        }));
+        session.update(&players, &mut world, &mut server, &ready, now + 0.01);
+        assert_eq!(session.role(late).unwrap().role, role::SPECTATOR);
+        received.extend(packets(&mut server, now + 0.01, late));
+        assert_eq!(
+            std::mem::take(&mut *notices.borrow_mut()),
+            vec![late],
+            "only the new late spectator is notified"
+        );
+        let mut spawned = std::collections::HashSet::new();
+        let mut packed_roles = std::collections::HashMap::new();
+        let mut pack_count = 0;
+        let mut self_spectator_count = 0;
+        let mut round_notice_count = 0;
+        let mut dummy_hidden = false;
+        let required = [
+            host.net_id,
+            summary_id,
+            first,
+            second,
+            dummy.net_id,
+            observer.net_id,
+        ];
+        for packet in received {
+            if round_notice(&packet) {
+                assert_eq!(
+                    self_spectator_count, 1,
+                    "local spectator role precedes notification"
+                );
+                round_notice_count += 1;
+            }
+            match Message::decode(&packet).unwrap() {
+                Some(Message::Spawn(spawn)) => {
+                    spawned.insert(spawn.net_id);
+                }
+                _ => {}
+            }
+            let (id, body) = unpack(&packet).unwrap();
+            let mut reader = NetworkReader::new(body);
+            if id == message_id(ROLE_SYNC_INFO_PACK) {
+                pack_count += 1;
+                assert_eq!(pack_count, 1, "initial roster must be sent once");
+                assert!(
+                    required.iter().all(|id| spawned.contains(id)),
+                    "all identities before packed roles"
+                );
+                let count = reader.read_u16().unwrap();
+                for _ in 0..count {
+                    let net_id = reader.read_u32().unwrap();
+                    let role = reader.read_i8().unwrap();
+                    assert!(packed_roles.insert(net_id, role).is_none());
+                    if net_id == observer.net_id {
+                        reader.read_u8().unwrap(); // owner-only role spawn flags
+                        assert_eq!(
+                            role,
+                            role::NONE,
+                            "roster precedes real spectator initialization"
+                        );
+                    }
+                    if is_fpc(role) {
+                        if sl_game::roles::uses_unit_names(role) {
+                            reader.read_u8().unwrap();
+                        }
+                        let position = RelativePosition::read(&mut reader).unwrap();
+                        if net_id == first || net_id == second {
+                            assert_ne!(position.waypoint, 0, "valid initial camera anchor");
+                        }
+                        reader.read_u16().unwrap();
+                    }
+                }
+                assert_eq!(reader.remaining(), 0);
+                assert_eq!(packed_roles.get(&first), Some(&role::CLASS_D));
+                assert_eq!(packed_roles.get(&second), Some(&role::SCIENTIST));
+            } else if id == message_id(ROLE_SYNC_INFO) {
+                let net_id = reader.read_u32().unwrap();
+                let role = reader.read_i8().unwrap();
+                if net_id == observer.net_id && role == role::SPECTATOR {
+                    self_spectator_count += 1;
+                    assert_eq!(
+                        pack_count, 1,
+                        "late local Spectator must come after known target roles"
+                    );
+                    assert_eq!(packed_roles.get(&first), Some(&role::CLASS_D));
+                    assert_eq!(packed_roles.get(&second), Some(&role::SCIENTIST));
+                    reader.read_u8().unwrap(); // owner flags
+                    assert_eq!(reader.read_u8().unwrap(), 0); // no death screen on late join
+                    assert_eq!(reader.remaining(), 0);
+                }
+            } else if id == message_id(SPECTATABLE_VISIBILITY_MESSAGE) {
+                dummy_hidden |= sl_game::fpc::read_player_id(&mut reader).unwrap()
+                    == dummy.player_id
+                    && reader.read_bool().unwrap();
+            }
+        }
+        assert_eq!((pack_count, self_spectator_count), (1, 1));
+        assert_eq!(round_notice_count, 1);
+        assert!(dummy_hidden);
+
+        session.on_ready_client(late, &players, &mut world, &mut server, now + 0.02);
+        let repeated = packets(&mut server, now + 0.02, late);
+        assert!(
+            notices.borrow().is_empty(),
+            "repeated ready must not notify again"
+        );
+        assert!(
+            repeated.iter().all(|p| {
+                let (id, body) = unpack(p).unwrap();
+                if id == message_id(ROLE_SYNC_INFO) {
+                    NetworkReader::new(body).read_u32().unwrap() != observer.net_id
+                } else {
+                    id != message_id(ROLE_SYNC_INFO_PACK)
+                }
+            }),
+            "repeated Ready must not reset the local Spectator tracker"
+        );
+
+        // Model the stock client's target selections only after the roster/role
+        // packet order has completed. A hidden target remains unavailable.
+        for (target_conn, id) in [(1, first), (2, second)] {
+            assert!(session.on_spectated_net_id(
+                late,
+                &target_payload(id),
+                &players,
+                &mut server,
+                now + 0.1
+            ));
+            assert_eq!(
+                session.ready_effective_player_view_position(late, &players, &world, &server),
+                Some(session.role(target_conn).unwrap().position)
+            );
+        }
+        assert!(session.on_spectated_net_id(
+            late,
+            &target_payload(dummy.net_id),
+            &players,
+            &mut server,
+            now + 0.2
+        ));
+        assert_eq!(
+            session.ready_effective_player_view_position(late, &players, &world, &server),
+            Some(session.role(2).unwrap().position)
+        );
+        assert!(session.on_spectated_net_id(
+            1,
+            &target_payload(second),
+            &players,
+            &mut server,
+            now + 0.2
+        ));
+        assert_eq!(
+            session.ready_effective_player_view_position(1, &players, &world, &server),
+            Some(session.role(1).unwrap().position)
+        );
+        session.on_disconnected(late, Some(observer.net_id));
+        players.on_disconnected(&mut world, &mut server, late, now + 0.3);
+        server.on_disconnected(late);
+        ready.retain(|(c, _)| *c != late);
+        let _ = packets(&mut server, now + 0.3, late);
+    }
+
+    // An operator's ordinary role assignment during the pending stage wins.
+    // Later death in this initialized scene uses the ordinary immediate path.
+    server.on_connected(late, 6.0);
+    let assigned = players
+        .on_add_player(&mut world, &mut server, late, 6.0)
+        .unwrap()
+        .unwrap();
+    session.on_player_added(late);
+    ready.push((late, format!("local_{late}")));
+    session.on_ready_client(late, &players, &mut world, &mut server, 6.0);
+    assert_eq!(session.role(late).unwrap().role, role::NONE);
+    let _ = packets(&mut server, 6.0, late);
+    assert!(notices.borrow().is_empty());
+    session.set_role(
+        late,
+        role::SCIENTIST,
+        &players,
+        &mut world,
+        &mut server,
+        6.01,
+        &mut rng,
+    );
+    session.update(&players, &mut world, &mut server, &ready, 6.02);
+    assert_eq!(session.role(late).unwrap().role, role::SCIENTIST);
+    let role_messages = read_role_syncs_after_flush(&mut server, 6.02, late, assigned.net_id);
+    assert_eq!(role_messages, vec![role::SCIENTIST]);
+
+    // The local client already has its established role and scene now, so the
+    // ordinary death path does not enter the special first-join lifecycle.
+    session.deal_damage(
+        late,
+        DamageHandler::universal(10_000.0, translation::DECONTAMINATION),
+        None,
+        &players,
+        &mut world,
+        &mut server,
+        6.1,
+    );
+    assert_eq!(session.role(late).unwrap().role, role::SPECTATOR);
+    let role_messages = read_role_syncs_after_flush(&mut server, 6.1, late, assigned.net_id);
+    assert_eq!(role_messages, vec![role::SPECTATOR]);
+    assert!(
+        session.on_spectated_net_id(late, &target_payload(first), &players, &mut server, 6.11,)
+    );
+    assert_eq!(
+        session.ready_effective_player_view_position(late, &players, &world, &server),
+        Some(session.role(1).unwrap().position)
+    );
+}
+
+fn read_role_syncs_after_flush(
+    server: &mut MirrorServer,
+    now: f64,
+    conn: i32,
+    net_id: u32,
+) -> Vec<i8> {
+    server.flush(now);
+    let mut roles = Vec::new();
+    while let Some(t) = server.poll_transmit() {
+        for p in unbatch(&t.data).unwrap().1 {
+            assert!(
+                !matches!(mirror_proto::Message::decode(p).unwrap(), Some(mirror_proto::Message::Rpc(call))
+                if call.function_hash == mirror_proto::function_hash("System.Void CharacterClassManager::RpcRoundStarted()")),
+                "ordinary operator role or death must not repeat round-start notification"
+            );
+            let (id, body) = unpack(p).unwrap();
+            if t.conn == conn && id == message_id(ROLE_SYNC_INFO) {
+                let mut reader = NetworkReader::new(body);
+                if reader.read_u32().unwrap() == net_id {
+                    roles.push(reader.read_i8().unwrap());
+                }
+            }
+        }
+    }
+    roles
+}

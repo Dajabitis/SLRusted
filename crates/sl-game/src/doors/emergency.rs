@@ -96,10 +96,7 @@ impl Doors {
             return Interaction::Ignored;
         }
         let locks = self.locks_of(world, key);
-        if !bypass
-            && !lock_allows(locks, false)
-            && !(scp && locks & FULL_LOCK == 0 && locks & SCP_OVERRIDE != 0)
-        {
+        if !bypass && !lock_allows_for_interactor(locks, false, scp) {
             return Interaction::Locked(key.0);
         }
         if !self.allows_activation(world, key) {
@@ -140,16 +137,31 @@ impl Doors {
 }
 
 impl crate::session::Session {
-    pub fn verify_release(&self, conn: sl_net::ConnectionId, id: u32, point: Vec3) -> bool {
-        let (Some(role), Some(physics)) = (self.role(conn), self.physics()) else {
+    pub fn verify_release(
+        &mut self,
+        conn: sl_net::ConnectionId,
+        id: u32,
+        point: Vec3,
+        players: &crate::players::Players,
+        world: &mut World,
+    ) -> bool {
+        let Some(role) = self.role(conn) else {
             return false;
         };
-        if !self.can_interact(conn)
+        if self.physics().is_none()
+            || !self.can_interact(conn)
             || self.interactions_blocked(conn)
             || length(sub(role.position, point)) > MAX_DISTANCE
         {
             return false;
         }
+        // `StandardDistanceVerification._cancel268`: the effect is disabled after the
+        // early gates and reach check, before `RaycastDistanceVerification`'s linecast.
+        self.effects
+            .disable(conn, crate::effects::Effect::Invisible, players, world);
+        let Some(physics) = self.physics() else {
+            return false;
+        };
         let origin = self.camera(conn, &role).position;
         let delta = sub(point, origin);
         let distance = length(delta);

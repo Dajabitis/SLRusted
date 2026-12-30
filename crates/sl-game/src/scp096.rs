@@ -424,6 +424,14 @@ impl Scp096 {
         self.ability == ability_state::TRYING_NOT_TO_CRY
     }
 
+    /// The original waypoint-relative wall pose, revalidated while the ability
+    /// is active with the same owner backtracker used for its initial command.
+    pub(crate) fn active_cry_claim(&self) -> Option<RelativePosition> {
+        self.cry_pose
+            .filter(|_| self.is_trying_not_to_cry())
+            .map(|(point, _)| point)
+    }
+
     /// The gate whose kill sphere runs each frame while prying (`Scp096PrygateAbility._syncDoor`).
     pub fn pry_gate(&self) -> Option<Gate> {
         if self.ability == ability_state::PRYING_GATE {
@@ -895,12 +903,22 @@ impl Scp096 {
         self.hit_result
     }
 
+    /// Same stock eligibility is used by the command and its opt-in trace.
+    pub(crate) fn charge_refusal(&self, now: f64) -> Option<&'static str> {
+        if self.rage != rage_state::ENRAGED {
+            Some("not-enraged")
+        } else if self.ability != ability_state::NONE {
+            Some("ability-in-progress")
+        } else if !self.charge_cooldown.is_ready(now) {
+            Some("cooldown")
+        } else {
+            None
+        }
+    }
+
     /// `Scp096ChargeAbility.ServerProcessCmd`.
     fn on_charge(&mut self, p: &Scp096Params, ctx: &Context, out: &mut Vec<Action>) {
-        if self.rage != rage_state::ENRAGED
-            || self.ability != ability_state::NONE
-            || !self.charge_cooldown.is_ready(ctx.now)
-        {
+        if self.charge_refusal(ctx.now).is_some() {
             return;
         }
         self.charge_hit.clear();

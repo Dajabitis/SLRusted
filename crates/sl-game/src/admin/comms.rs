@@ -553,21 +553,50 @@ fn server_status(ctx: &mut Ctx, sender: &Sender) {
 fn team_status(ctx: &mut Ctx, sender: &Sender) {
     let mut data = String::new();
     for w in ctx.session.wave_status() {
-        data.push_str(&format!(
-            "{},{},{},{},{};",
-            w.tokens,
-            format_float(w.influence),
-            format_float(w.threshold),
-            format_float(w.time_left),
-            u8::from(w.paused)
-        ));
+        data.push_str(&team_status_row(w));
     }
     client_data(ctx, sender, id::TEAM_STATUS, &data);
+}
+
+fn team_status_row(w: crate::session::admin::WaveStatus) -> String {
+    format!(
+        "{},{},{},{},{};",
+        w.tokens,
+        format_float(w.influence),
+        format_float(w.threshold),
+        // Whole seconds for the PB2 Wave Menu, independent of client culture.
+        // Keep the actual respawn timer fractional; round only its displayed value.
+        w.time_left.max(0.0).ceil() as i32,
+        u8::from(w.paused)
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wave_menu_countdown_uses_whole_seconds() {
+        use crate::session::admin::WaveStatus;
+        for (time_left, expected) in [
+            (301.91678, 302),
+            (300.71692, 301),
+            (299.46667, 300),
+            (0.25, 1),
+            (0.0, 0),
+            (-0.25, 0),
+            (60.0, 60),
+        ] {
+            let row = team_status_row(WaveStatus {
+                tokens: 2,
+                influence: 3.5,
+                threshold: 10.0,
+                time_left,
+                paused: true,
+            });
+            assert_eq!(row, format!("2,3.5,10,{expected},1;"));
+        }
+    }
 
     #[test]
     fn rounding_keeps_two_decimals() {

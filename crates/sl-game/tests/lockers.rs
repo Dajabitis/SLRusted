@@ -90,6 +90,7 @@ fn observe_locker_fixture(
         "world/identities.json",
         "world/mapgen.json",
         "world/locker_anim.json",
+        "world/colliders.json",
         "world/roles.json",
         "world/items.json",
     ];
@@ -129,16 +130,14 @@ fn observe_locker_fixture(
         let (t, p, r) = (o.template.clone(), o.world_position, o.world_rotation);
         let net_id = world.spawn(&mut server, o.object, None, 0.0);
         doors.add(net_id, &t, p, r);
-        if lower_drawer {
-            if let Some(source) = o.source_key {
-                source_owners.insert((o.instance, source), net_id);
-            }
-            duplicate_owners
-                .entry(key.clone())
-                .or_default()
-                .push((net_id, p));
-            doors.set_object_path(net_id, o.path.clone());
+        if let Some(source) = o.source_key {
+            source_owners.insert((o.instance, source), net_id);
         }
+        duplicate_owners
+            .entry(key.clone())
+            .or_default()
+            .push((net_id, p));
+        doors.set_object_path(net_id, o.path.clone());
         owners.insert(key, net_id);
         if let Some(p) = anchor {
             anchors.push((net_id, p));
@@ -283,36 +282,38 @@ fn observe_locker_fixture(
             "PB2 drawer placement: seed={seed} structure_index={index} position={:?} rotation={:?} group={group} stock_item_types={:?}",
             structures[index].position, structures[index].rotation, pickup.each_ref().map(|p| p.item_type)
         );
-        let data = ColliderFile::load(&root.join("world/colliders.json")).unwrap();
+        (index, pickup, group, delta)
+    });
+    // Both fixture routes must exercise the same strict interaction verifier as production.
+    let data = ColliderFile::load(&root.join("world/colliders.json")).unwrap();
+    if lower_drawer {
         assert!(data.dynamics.is_some(), "exact PB2 dynamics required");
-        doors.initialize_airlocks(&mut world, &owners);
-        let door_panels = doors.panel_motions();
-        let (physics, missing) = build_collisions(
-            &data,
-            &facility,
-            &owners,
-            Extras {
-                structures: &structures,
-                door_panels: Some(&door_panels),
-                source_owners: Some(&source_owners),
-                duplicate_owners: Some(&duplicate_owners),
-                locker_panels: Some(locker_panels.panels()),
-                ..Extras::default()
-            },
-        )
-        .unwrap();
-        assert!(missing.is_empty(), "{missing:?}");
+    }
+    doors.initialize_airlocks(&mut world, &owners);
+    let door_panels = doors.panel_motions();
+    let (physics, missing) = build_collisions(
+        &data,
+        &facility,
+        &owners,
+        Extras {
+            structures: &structures,
+            door_panels: Some(&door_panels),
+            source_owners: Some(&source_owners),
+            duplicate_owners: Some(&duplicate_owners),
+            locker_panels: Some(locker_panels.panels()),
+            ..Extras::default()
+        },
+    )
+    .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    if lower_drawer {
         assert!(
             physics.dynamics().is_some(),
             "ordinary rigid world required"
         );
-        (index, pickup, group, delta, physics)
-    });
+    }
     session.set_locker_panels(locker_panels);
-    let drawer = drawer.map(|(index, pickup, group, delta, physics)| {
-        session.set_physics(physics, &world);
-        (index, pickup, group, delta)
-    });
+    session.set_physics(physics, &world);
     let names = door_names(&mapgen, &facility, &owners);
     assert!(
         names.values().any(|n| n.starts_with("CHECKPOINT")),
@@ -467,7 +468,7 @@ fn observe_locker_fixture(
             session.teleport(1, near, server, now);
         };
         place_actor(&mut session, &mut server, 1.0);
-        let result = session.locker_interact(1, id, 9, &mut world, &mut server, 1.0);
+        let result = session.locker_interact(1, id, 9, &players, &mut world, &mut server, 1.0);
         let LockerInteraction::Toggled {
             chamber: 9,
             open: true,
@@ -623,7 +624,7 @@ fn observe_locker_fixture(
         log_panels(&session, "open_settled", &settled, None);
         log_items("open_settled", &observe(&session, &world), settled.0[0].1);
         place_actor(&mut session, &mut server, 3.6);
-        let result = session.locker_interact(1, id, 9, &mut world, &mut server, 3.6);
+        let result = session.locker_interact(1, id, 9, &players, &mut world, &mut server, 3.6);
         assert!(
             matches!(
                 result,
@@ -665,7 +666,7 @@ fn observe_locker_fixture(
     session.teleport(1, at, &mut server, 1.0);
     // Too far, then without a keycard.
     session.teleport(1, [at[0] + 10.0, at[1], at[2]], &mut server, 1.0);
-    let far = session.locker_interact(1, pedestal, 0, &mut world, &mut server, 1.0);
+    let far = session.locker_interact(1, pedestal, 0, &players, &mut world, &mut server, 1.0);
     assert_eq!(far, LockerInteraction::Ignored);
     session.teleport(1, at, &mut server, 1.0);
     let here = session.role(1).unwrap().position;
@@ -673,7 +674,7 @@ fn observe_locker_fixture(
         (0..3).all(|k| (here[k] - at[k]).abs() < 0.1),
         "{here:?} {at:?}"
     );
-    let denied = session.locker_interact(1, pedestal, 0, &mut world, &mut server, 1.0);
+    let denied = session.locker_interact(1, pedestal, 0, &players, &mut world, &mut server, 1.0);
     assert_eq!(denied, LockerInteraction::Denied);
     assert!(locked(&world, &templates, item));
     // A scientist keycard lacks ContainmentLevelTwo; the O5 card has everything.
@@ -689,7 +690,7 @@ fn observe_locker_fixture(
         }
         select(&mut session, serial, &players, &mut world);
         session.inventories_mut().unwrap().take_outbox();
-        let result = session.locker_interact(1, pedestal, 0, &mut world, &mut server, 3.0);
+        let result = session.locker_interact(1, pedestal, 0, &players, &mut world, &mut server, 3.0);
         assert_eq!(
             matches!(result, LockerInteraction::Toggled { open: true, .. }),
             opens,
@@ -780,9 +781,9 @@ fn observe_locker_fixture(
     }
     assert_eq!(session.lockers().opened(&world, pedestal), Some(1));
     // The door is still moving; then it closes, and the item stays unlocked.
-    let busy = session.locker_interact(1, pedestal, 0, &mut world, &mut server, 3.2);
+    let busy = session.locker_interact(1, pedestal, 0, &players, &mut world, &mut server, 3.2);
     assert_eq!(busy, LockerInteraction::Ignored);
-    let closed = session.locker_interact(1, pedestal, 0, &mut world, &mut server, 10.0);
+    let closed = session.locker_interact(1, pedestal, 0, &players, &mut world, &mut server, 10.0);
     assert!(matches!(
         closed,
         LockerInteraction::Toggled { open: false, .. }
@@ -820,12 +821,12 @@ fn observe_locker_fixture(
         select(&mut session, 0, &players, &mut world);
         session.teleport(1, at, &mut server, start);
         assert_eq!(
-            session.locker_interact(1, id, 0, &mut world, &mut server, start),
+            session.locker_interact(1, id, 0, &players, &mut world, &mut server, start),
             LockerInteraction::Denied
         );
         select(&mut session, o5_serial, &players, &mut world);
         assert!(session.lockers().chambers(id)[0].2.is_empty());
-        let first = session.locker_interact(1, id, 0, &mut world, &mut server, start + 0.1);
+        let first = session.locker_interact(1, id, 0, &players, &mut world, &mut server, start + 0.1);
         let LockerInteraction::Toggled {
             open: true, spawn, ..
         } = first
@@ -942,7 +943,7 @@ fn observe_locker_fixture(
             ordinary.position
         );
         assert_eq!(
-            session.locker_interact(1, id, 0, &mut world, &mut server, start + 0.6),
+            session.locker_interact(1, id, 0, &players, &mut world, &mut server, start + 0.6),
             LockerInteraction::Ignored
         );
         advance(&mut session, &mut world, &mut server, 151, 394, start + 0.1);
@@ -953,7 +954,7 @@ fn observe_locker_fixture(
             let now = start + offset;
             let point = session.lockers().chamber_point(id, 0).unwrap();
             session.teleport(1, point, &mut server, now);
-            let toggled = session.locker_interact(1, id, 0, &mut world, &mut server, now);
+            let toggled = session.locker_interact(1, id, 0, &players, &mut world, &mut server, now);
             assert!(
                 matches!(toggled, LockerInteraction::Toggled { open: state, unlock, spawn, .. } if state == open && unlock.is_empty() && spawn.is_empty())
             );
@@ -998,10 +999,10 @@ fn observe_locker_fixture(
         .unwrap();
     // Reject a collider that does not exist on this stock locker.
     assert!(matches!(
-        session.locker_interact(1, medkit, u8::MAX, &mut world, &mut server, 31.0),
+        session.locker_interact(1, medkit, u8::MAX, &players, &mut world, &mut server, 31.0),
         LockerInteraction::Ignored
     ));
-    let opened = session.locker_interact(1, medkit, chamber, &mut world, &mut server, 31.0);
+    let opened = session.locker_interact(1, medkit, chamber, &players, &mut world, &mut server, 31.0);
     assert!(
         observed.lock().unwrap().is_empty(),
         "before the first owner drain"

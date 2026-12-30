@@ -7,7 +7,7 @@ use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer};
 
 use super::{Log, Session};
-use crate::damage::{DamageHandler, Outcome, SpawnRagdoll};
+use crate::damage::{DamageHandler, Outcome, RagdollInfo, SpawnRagdoll};
 use crate::effects::Effect as Status;
 use crate::geometry::{Vec3, add, euler, multiply, rotate};
 use crate::players::Players;
@@ -84,7 +84,11 @@ impl Session {
     /// (`Scp3114MovementModule.OnStatusChanged`).
     pub(crate) fn scp3114_speeds(&self, conn: ConnectionId) -> Option<crate::motor::Speeds> {
         let stolen = self.scp3114_stolen_role(conn)?;
-        self.spawnpoints.stats(stolen as i32).map(|s| s.speeds)
+        let stolen = self.spawnpoints.stats(i32::from(stolen))?.speeds;
+        let mut speeds = self.spawnpoints.stats(i32::from(role::SCP_3114))?.speeds;
+        speeds.walk = stolen.walk;
+        speeds.sprint = stolen.sprint;
+        Some(speeds)
     }
 
     /// `Scp3114MovementModule`: stamina drains for the skeleton at 1.8x.
@@ -160,19 +164,23 @@ impl Session {
         })
     }
 
+    fn scp3114_ragdoll_view(world: &World, net_id: u32, info: &RagdollInfo) -> Option<RagdollView> {
+        world.get(net_id)?;
+        Some(RagdollView {
+            net_id,
+            component: 0,
+            role: info.role,
+            skin_stolen: info.handler.is_skin_steal(),
+            position: info.position,
+            unit_name_id: info.unit_name_id,
+        })
+    }
+
     /// Every spawned ragdoll as the disguise sees it.
     fn scp3114_ragdoll_views(&self, world: &World) -> Vec<RagdollView> {
         self.ragdolls
             .infos()
-            .filter(|(id, _)| world.get(*id).is_some())
-            .map(|(net_id, info)| RagdollView {
-                net_id,
-                component: 0,
-                role: info.role,
-                skin_stolen: info.handler.is_skin_steal(),
-                position: info.position,
-                unit_name_id: info.unit_name_id,
-            })
+            .filter_map(|(id, info)| Self::scp3114_ragdoll_view(world, id, info))
             .collect()
     }
 
@@ -219,6 +227,14 @@ impl Session {
         Ok(logs)
     }
 
+    fn scp3114_has_live_hold(&self, victim: ConnectionId, player_id: i32) -> bool {
+        self.scp3114.values().any(|state| {
+            state.target.is_some_and(|target| {
+                target.victim == victim && target.victim_player_id == player_id
+            })
+        })
+    }
+
     /// Release only a surviving target's current incarnation, and only after
     /// its last live owner has retired. No new role RPC/cooldown is synthesized.
     fn scp3114_release_retired_target(
@@ -232,11 +248,7 @@ impl Session {
         if players
             .get(victim)
             .is_some_and(|h| h.player_id == player_id && h.net_id == net_id)
-            && !self.scp3114.values().any(|state| {
-                state.target.is_some_and(|target| {
-                    target.victim == victim && target.victim_player_id == player_id
-                })
-            })
+            && !self.scp3114_has_live_hold(victim, player_id)
         {
             self.effects
                 .disable(victim, Status::Strangled, players, world);
@@ -305,6 +317,33 @@ impl Session {
         let Some(p) = self.scp3114_params.clone() else {
             return Vec::new();
         };
+        if self.scp3114.is_empty() {
+            return Vec::new();
+        }
+        let spectators: Vec<_> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&conn| {
+                server.is_ready(conn)
+                    && !self.pending_pack.contains(&conn)
+                    && self
+                        .roles
+                        .get(&conn)
+                        .is_some_and(|r| r.role == role::SPECTATOR)
+            })
+            .collect();
+        let mut eligible_corpses: Vec<_> = self
+            .ragdolls
+            .infos()
+            .filter(|(id, info)| {
+                crate::roles::is_human(info.role)
+                    && !info.handler.is_skin_steal()
+                    && world.get(*id).is_some()
+            })
+            .map(|(id, info)| (id, info.creation_time))
+            .collect();
+        eligible_corpses.sort_unstable_by_key(|(id, _)| *id);
         let mut logs = Vec::new();
         let owners: Vec<ConnectionId> = self.scp3114.keys().copied().collect();
         for conn in owners {
@@ -330,7 +369,33 @@ impl Session {
             }
             let mut rng = rand::thread_rng();
             let before = state.status;
-            let actions = state.update(&p, &self.context(now), &me, &viewers, dt, &mut rng);
+            let mut actions = Vec::new();
+            // Corpse cleanup is queued until later in the owner frame. A corpse
+            // can also be destroyed directly or converted by another owner.
+            // Resolve the original reference against live World/Ragdolls before
+            // progress completion can apply a disguise or drop inventory.
+            if let Some((id, component)) = state.pending_disguise_ref()
+                && !self
+                    .ragdolls
+                    .info(id)
+                    .and_then(|info| Self::scp3114_ragdoll_view(world, id, info))
+                    .is_some_and(|view| {
+                        view.component == component
+                            && crate::roles::is_human(view.role)
+                            && !view.skin_stolen
+                    })
+            {
+                state.cancel_disguise(&p, now, &mut actions);
+            }
+            actions.extend(state.update_gameplay(
+                &p,
+                &self.context(now),
+                &me,
+                &viewers,
+                dt,
+                &mut rng,
+            ));
+            actions.extend(state.update_indicators(&p, conn, &spectators, &eligible_corpses, now));
             // `Scp3114History.OnStatusChanged`: record the ragdoll that became the identity,
             // or "No disguise" when it ends.
             if state.status != before {
@@ -348,6 +413,15 @@ impl Session {
             }
             self.scp3114.insert(conn, state);
             for action in actions {
+                logs.extend(self.run_scp3114_action(conn, action, players, world, server, now));
+            }
+            // Lethal damage changes the victim's role and clears the hold. Publish
+            // choke audio from the resulting state, after gameplay actions commit.
+            if let Some(action) = self
+                .scp3114
+                .get_mut(&conn)
+                .and_then(|state| state.update_audio(&p, now))
+            {
                 logs.extend(self.run_scp3114_action(conn, action, players, world, server, now));
             }
         }
@@ -449,7 +523,12 @@ impl Session {
                         players,
                         world,
                     );
-                } else {
+                } else if players
+                    .get(victim)
+                    .is_none_or(|handle| !self.scp3114_has_live_hold(victim, handle.player_id))
+                {
+                    // The emitting owner's target has already been cleared. Any
+                    // remaining live owner must retain the victim's shared effect.
                     self.effects
                         .disable(victim, Status::Strangled, players, world);
                 }

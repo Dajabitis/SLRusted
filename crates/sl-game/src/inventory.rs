@@ -1054,6 +1054,9 @@ pub struct Inventories {
     /// retain every template for gameplay, independent of the console roster.
     item_list_catalog: Option<Vec<i32>>,
     serial: u16,
+    /// Serials held by live pickups on the ground. The allocator must skip these across wrap
+    /// just like carried items and custom instances.
+    pickup_serials: HashSet<u16>,
     players: HashMap<ConnectionId, PlayerInventory>,
     pub firearms: Firearms,
     pub microhids: MicroHids,
@@ -1166,6 +1169,7 @@ impl Inventories {
             data,
             item_list_catalog: None,
             serial: 0,
+            pickup_serials: HashSet::new(),
             players: HashMap::new(),
             firearms,
             microhids,
@@ -1756,6 +1760,17 @@ impl Inventories {
             .values()
             .any(|p| p.items.iter().any(|(s, _)| *s == serial))
     }
+    /// Reserves a serial for a pickup currently on the ground. Returns false for serial 0 or
+    /// an already-reserved serial.
+    pub(crate) fn reserve_pickup_serial(&mut self, serial: u16) -> bool {
+        serial != 0 && self.pickup_serials.insert(serial)
+    }
+    /// Releases a ground pickup serial reservation. Idempotent; 0 is never reserved.
+    pub(crate) fn release_pickup_serial(&mut self, serial: u16) {
+        if serial != 0 {
+            self.pickup_serials.remove(&serial);
+        }
+    }
     pub fn reserve_ammo(&self, conn: ConnectionId, item_type: i32) -> u16 {
         self.players.get(&conn).map_or(0, |p| p.ammo(item_type))
     }
@@ -2171,6 +2186,8 @@ impl Inventories {
         if let Some(p) = self.players.get_mut(&conn) {
             p.insert_item(serial, item_type);
         }
+        // The pickup is no longer on the ground; the carried item now keeps the serial live.
+        self.release_pickup_serial(serial);
         if self.is_armor(item_type) {
             self.dirty_capacity.insert(conn);
         }
@@ -2933,6 +2950,7 @@ impl Inventories {
     }
 
     pub(crate) fn destroy_item_state(&mut self, serial: u16) {
+        self.release_pickup_serial(serial);
         self.custom_items.on_item_destroyed(serial);
         self.card_inspections.remove(&serial);
         self.single_use.remove(&serial);
@@ -2980,6 +2998,9 @@ impl Inventories {
             return None;
         }
         let serial = self.next_serial();
+        if serial == 0 {
+            return None;
+        }
         let owner = self.card_owners.get(&conn).cloned();
         let role = self
             .card_roles
@@ -3339,18 +3360,21 @@ impl Inventories {
 
     /// `ItemSerialGenerator.GenerateNext`.
     pub fn next_serial(&mut self) -> u16 {
-        // Skip serials still owned by live custom instances: after wrap, a
-        // reused serial must never alias a live custom handle.
+        // After wrap, skip serials still owned by carried items, live custom instances or
+        // pickups on the ground so a new allocation cannot alias any of them.
         for _ in 0..66000 {
             if self.serial > 65000 {
                 self.serial = 0;
             }
             self.serial += 1;
-            if self.custom_items.type_id_of(self.serial).is_none() {
+            if self.custom_items.type_id_of(self.serial).is_none()
+                && !self.contains_serial(self.serial)
+                && !self.pickup_serials.contains(&self.serial)
+            {
                 return self.serial;
             }
         }
-        self.serial
+        0
     }
 
     /// `ServerAddItem(itemType, ItemAddReason.Scp2536, 0)` for a gift, plus its reserve ammo
@@ -3577,10 +3601,16 @@ impl Inventories {
             }
             return card.permissions;
         }
-        self.card_states
-            .get(&serial)
-            .map(|(p, _)| *p)
-            .unwrap_or_else(|| self.data.keycard_permissions.get(&t).copied().unwrap_or(0))
+        // Only CustomPermsDetail uses serial-scoped permissions. A predefined card uses
+        // its own template even if this serial still has a cached keycard display payload.
+        if self
+            .keycard_details(t)
+            .is_some_and(|details| details.iter().any(|d| d.ends_with("CustomPermsDetail")))
+            && let Some((permissions, _)) = self.card_states.get(&serial)
+        {
+            return *permissions;
+        }
+        self.data.keycard_permissions.get(&t).copied().unwrap_or(0)
     }
 
     /// `SingleUseKeycardItem.AlwaysUpdate`: count down a consumed pass and remove it when the
@@ -4121,6 +4151,140 @@ impl Inventories {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serial_wrap_skips_live_ordinary_carried_item() {
+        let mut inv = Inventories::new(ItemData::default());
+        inv.players.insert(1, PlayerInventory::default());
+        inv.players.insert(2, PlayerInventory::default());
+        let first = inv.add_item(1, item::COIN, AddReason::StartingItem).unwrap();
+        assert_eq!(first, 1);
+
+        // A carried item survives the ordinary bounded allocator's wrap.
+        inv.serial = 65001;
+        let second = inv
+            .add_item(2, item::MEDKIT, AddReason::StartingItem)
+            .unwrap();
+        assert_eq!(second, 2);
+        assert_ne!(second, 0);
+        assert_eq!(inv.items(1), vec![(first, item::COIN)]);
+        assert_eq!(inv.items(2), vec![(second, item::MEDKIT)]);
+        assert_eq!(inv.owner_of(first), Some(1));
+        assert_eq!(inv.owner_of(second), Some(2));
+
+        // Once the first item is removed, its serial may be reused at wrap.
+        assert!(inv.players.get_mut(&1).unwrap().remove_item(first));
+        inv.serial = 65001;
+        let reused = inv.add_item(1, item::COIN, AddReason::StartingItem).unwrap();
+        assert_eq!(reused, first);
+        assert_eq!(inv.owner_of(reused), Some(1));
+    }
+
+    #[test]
+    fn serial_reuse_does_not_transfer_keycard_permissions() {
+        use crate::doors::permission;
+
+        let mut data = ItemData::default();
+        data.keycard_details
+            .insert(item::KEYCARD_O5, vec!["PredefinedPermsDetail".into()]);
+        data.keycard_permissions
+            .insert(item::KEYCARD_O5, permission::CONTAINMENT_LEVEL_THREE);
+        data.keycard_permissions
+            .insert(item::KEYCARD_SCIENTIST, permission::CONTAINMENT_LEVEL_ONE);
+        let mut inv = Inventories::new(data);
+        inv.players.insert(1, PlayerInventory::default());
+        let players = Players::test_roster(&[(1, 10)]);
+        let mut world = World::new();
+
+        let serial = inv
+            .add_item(1, item::KEYCARD_O5, AddReason::StartingItem)
+            .unwrap();
+        inv.players.get_mut(&1).unwrap().current = serial;
+        assert_eq!(inv.held_permissions(1), permission::CONTAINMENT_LEVEL_THREE);
+        assert!(inv.remove_item(1, item::KEYCARD_O5, &players, &mut world));
+
+        inv.serial = 65001;
+        let scientist = inv
+            .add_item(1, item::KEYCARD_SCIENTIST, AddReason::StartingItem)
+            .unwrap();
+        assert_eq!(scientist, serial);
+        inv.players.get_mut(&1).unwrap().current = scientist;
+        assert_eq!(inv.held_permissions(1), permission::CONTAINMENT_LEVEL_ONE);
+        assert!(inv.remove_item(1, item::KEYCARD_SCIENTIST, &players, &mut world));
+
+        inv.serial = 65001;
+        let coin = inv
+            .add_item(1, item::COIN, AddReason::StartingItem)
+            .unwrap();
+        assert_eq!(coin, serial);
+        inv.players.get_mut(&1).unwrap().current = coin;
+        assert_eq!(inv.held_permissions(1), 0);
+    }
+
+    #[test]
+    fn pickup_serial_reservation_rejects_zero_and_duplicate_and_releases_idempotently() {
+        let mut inv = Inventories::new(ItemData::default());
+        assert!(!inv.reserve_pickup_serial(0));
+        assert!(inv.pickup_serials.is_empty());
+
+        assert!(inv.reserve_pickup_serial(42));
+        assert!(!inv.reserve_pickup_serial(42));
+
+        // The allocator skips the reserved serial.
+        inv.serial = 41;
+        assert_eq!(inv.next_serial(), 43);
+
+        inv.release_pickup_serial(42);
+        // Release is idempotent, and 0 is never reserved.
+        inv.release_pickup_serial(42);
+        inv.release_pickup_serial(0);
+
+        inv.serial = 41;
+        assert_eq!(inv.next_serial(), 42);
+    }
+
+    #[test]
+    fn serial_space_exhaustion_returns_zero_and_add_item_fails_closed() {
+        let mut inv = Inventories::new(ItemData::default());
+        inv.players.insert(1, PlayerInventory::default());
+        for serial in 1..=65001 {
+            assert!(inv.reserve_pickup_serial(serial));
+        }
+        assert_eq!(inv.next_serial(), 0);
+        assert_eq!(inv.add_item(1, item::COIN, AddReason::StartingItem), None);
+
+        // Releasing one serial makes exactly that serial allocatable again.
+        inv.release_pickup_serial(65001);
+        inv.serial = 65001;
+        assert_eq!(inv.next_serial(), 65001);
+    }
+
+    #[test]
+    fn collect_pickup_releases_floor_reservation() {
+        let mut data = ItemData::default();
+        data.categories.insert(item::MEDKIT, category::MEDICAL);
+        let mut inv = Inventories::new(data);
+        inv.players.insert(1, PlayerInventory::default());
+        let players = Players::test_roster(&[(1, 10)]);
+        let world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+
+        assert!(inv.reserve_pickup_serial(9));
+        assert!(inv.collect_tracked(
+            1,
+            9,
+            item::MEDKIT,
+            false,
+            &players,
+            &world,
+            &mut server,
+            0.0,
+            77,
+            0,
+        ));
+        assert!(!inv.pickup_serials.contains(&9));
+        assert_eq!(inv.items(1), vec![(9, item::MEDKIT)]);
+    }
 
     #[test]
     fn tape_primary_action_block_matches_pb2() {

@@ -52,6 +52,12 @@ mod audio_rpc {
     pub const KILL: u8 = 1;
 }
 
+#[cfg(test)]
+pub(crate) const TEST_CHOKE_SYNC: u8 = audio_rpc::CHOKE_SYNC;
+
+#[cfg(test)]
+pub(crate) const TEST_CHOKE_KILL: u8 = audio_rpc::KILL;
+
 /// `AttackResult` flags.
 pub mod attack_result {
     pub const NONE: u8 = 0;
@@ -124,6 +130,8 @@ pub mod voice_line {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scp3114Params {
     pub identity: u8,
+    /// `RagdollIndicatorsBase` subroutine index and serialized show delay.
+    pub indicators: Option<(u8, f32)>,
     pub disguise: u8,
     pub slap: u8,
     pub strangle_index: u8,
@@ -177,6 +185,8 @@ impl Scp3114Params {
         }
         Some(Self {
             identity: index(".Scp3114Identity")?,
+            indicators: index(".Scp3114Indicators")
+                .zip(fields(".Scp3114Indicators").and_then(|fields| float(&fields["_showDelay"]))),
             disguise: index(".Scp3114Disguise")?,
             slap: index(".Scp3114Slap")?,
             strangle_index: index(".Scp3114Strangle")?,
@@ -310,6 +320,8 @@ pub struct Scp3114 {
     pub ragdoll: Option<(u32, u8)>,
     pub unit_name_id: u8,
     pub remaining_duration: AbilityCooldown,
+    indicated_corpses: std::collections::BTreeSet<u32>,
+    indicator_spectators: Vec<ConnectionId>,
     // Disguise progress.
     disguise_cooldown: AbilityCooldown,
     progress: Option<Progress>,
@@ -341,6 +353,75 @@ pub struct Scp3114 {
 }
 
 impl Scp3114 {
+    /// `RagdollIndicatorsBase.Update` and `OnRoleChanged`: send at most one corpse delta
+    /// per frame to the owner and spectators, with a full list for a new spectator.
+    pub(crate) fn update_indicators(
+        &mut self,
+        p: &Scp3114Params,
+        owner: ConnectionId,
+        spectators: &[ConnectionId],
+        eligible_corpses: &[(u32, f64)],
+        now: f64,
+    ) -> Vec<Action> {
+        let Some((index, delay)) = p.indicators else {
+            return Vec::new();
+        };
+        let mut actions = Vec::new();
+        let added_spectators: Vec<_> = spectators
+            .iter()
+            .copied()
+            .filter(|conn| !self.indicator_spectators.contains(conn))
+            .collect();
+        if !added_spectators.is_empty() {
+            let mut writer = NetworkWriter::new();
+            writer.write_u8(0); // FullResync
+            for &id in &self.indicated_corpses {
+                writer.write_u32(id);
+            }
+            actions.push(Action::Rpc {
+                index,
+                payload: writer.into_bytes(),
+                to: Recipients::Only(added_spectators),
+            });
+        }
+        self.indicator_spectators.clear();
+        self.indicator_spectators.extend_from_slice(spectators);
+
+        let mut recipients = spectators.to_vec();
+        recipients.push(owner);
+        let corpses = if self.disguised() {
+            &[]
+        } else {
+            eligible_corpses
+        };
+        let next = if let Some((id, _)) = corpses.iter().find(|(id, created)| {
+            now - created > f64::from(delay) && !self.indicated_corpses.contains(id)
+        }) {
+            self.indicated_corpses.insert(*id);
+            Some((1, *id)) // Add
+        } else if let Some(id) = self
+            .indicated_corpses
+            .iter()
+            .copied()
+            .find(|id| !corpses.iter().any(|(corpse_id, _)| corpse_id == id))
+        {
+            self.indicated_corpses.remove(&id);
+            Some((2, id)) // Remove
+        } else {
+            None
+        };
+        if let Some((kind, id)) = next {
+            let mut writer = NetworkWriter::new();
+            writer.write_u8(kind).write_u32(id);
+            actions.push(Action::Rpc {
+                index,
+                payload: writer.into_bytes(),
+                to: Recipients::Only(recipients),
+            });
+        }
+        actions
+    }
+
     /// `SpawnObject` / `ResetObject`.
     pub fn spawn(p: &Scp3114Params, now: f64) -> Self {
         Self {
@@ -348,6 +429,8 @@ impl Scp3114 {
             ragdoll: None,
             unit_name_id: 0,
             remaining_duration: AbilityCooldown::default(),
+            indicated_corpses: Default::default(),
+            indicator_spectators: Vec::new(),
             disguise_cooldown: AbilityCooldown::default(),
             progress: None,
             error_code: 0,
@@ -501,9 +584,20 @@ impl Scp3114 {
                 enabled: false,
             });
         }
-        self.audio_choking = false;
+        // TARGET_KILLED is deferred by Session. Keep the existing terminal RPC
+        // first and carry its published audio stop in the same deferred action
+        // batch; the preceding owner update must not emit an early duplicate.
+        let stop_deferred_audio = rpc_type == strangle_rpc::TARGET_KILLED && self.audio_choking;
+        if rpc_type == strangle_rpc::TARGET_KILLED {
+            self.audio_choking = false;
+        }
         self.trigger_strangle_cooldown(rpc_type, now);
         out.push(self.strangle_rpc(p, rpc_type, waypoints));
+        if stop_deferred_audio {
+            let mut w = NetworkWriter::new();
+            w.write_u8(audio_rpc::CHOKE_SYNC).write_f64(0.0);
+            out.push(self.rpc(p.strangle_audio, w.into_bytes()));
+        }
     }
 
     /// `Scp3114VoiceLines.ServerPlayConditionally`.
@@ -567,6 +661,21 @@ impl Scp3114 {
         Ok(out)
     }
 
+    pub(crate) fn pending_disguise_ref(&self) -> Option<(u32, u8)> {
+        self.progress
+            .map(|progress| (progress.net_id, progress.component))
+    }
+
+    /// `Scp3114Disguise.OnProgressSet` triggers the equip duration as a cooldown
+    /// when progress stops while equipping. Replicate it with the stop confirmation.
+    pub(crate) fn cancel_disguise(&mut self, p: &Scp3114Params, now: f64, out: &mut Vec<Action>) {
+        if let Some(progress) = self.progress.take() {
+            self.error_code = 0;
+            self.disguise_cooldown.trigger(DISGUISE_DURATION, now);
+            out.push(self.disguise_rpc(p, 0.0, Some((progress.net_id, progress.component))));
+        }
+    }
+
     /// `Scp3114Disguise.ServerProcessCmd` (RagdollAbilityBase).
     #[allow(clippy::too_many_arguments)]
     fn on_disguise(
@@ -588,16 +697,18 @@ impl Scp3114 {
         let now = ctx.now;
         let Some(component) = component else {
             // Cancel.
-            if let Some(progress) = self.progress.take() {
-                self.error_code = 0;
-                out.push(self.disguise_rpc(p, 0.0, Some((progress.net_id, progress.component))));
-            }
+            self.cancel_disguise(p, now, out);
             return Ok(());
         };
-        if self.progress.is_some() {
+        if self.progress.is_some() || !self.disguise_cooldown.is_ready(now) {
             return Ok(());
         }
-        let Some(view) = ragdolls.iter().find(|v| v.net_id == net_id) else {
+        // A NetworkBehaviour reference selects a specific component of a live
+        // object, not just its net ID; reject a slot that is not the ragdoll.
+        let Some(view) = ragdolls
+            .iter()
+            .find(|v| v.net_id == net_id && v.component == component)
+        else {
             return Ok(());
         };
         if sqr_distance(me.position, view.position) > DISGUISE_RANGE_SQR {
@@ -895,6 +1006,20 @@ impl Scp3114 {
         dt: f32,
         rng: &mut impl Rng,
     ) -> Vec<Action> {
+        let mut actions = self.update_gameplay(p, ctx, me, viewers, dt, rng);
+        actions.extend(self.update_audio(p, ctx.now));
+        actions
+    }
+
+    pub(crate) fn update_gameplay(
+        &mut self,
+        p: &Scp3114Params,
+        ctx: &Context,
+        me: &Me,
+        viewers: &[Viewer],
+        dt: f32,
+        rng: &mut impl Rng,
+    ) -> Vec<Action> {
         let now = ctx.now;
         let waypoints = ctx.waypoints;
         let mut out = Vec::new();
@@ -907,8 +1032,7 @@ impl Scp3114 {
         // Disguise progress.
         if let Some(progress) = self.progress {
             if sqr_distance(me.position, progress.position) > DISGUISE_RANGE_SQR {
-                self.progress = None;
-                out.push(self.disguise_rpc(p, 0.0, Some((progress.net_id, progress.component))));
+                self.cancel_disguise(p, now, &mut out);
             } else if now >= progress.completion {
                 self.progress = None;
                 if self.disguise_cooldown.is_ready(now) {
@@ -967,9 +1091,6 @@ impl Scp3114 {
             }
         }
 
-        // Strangle audio.
-        self.update_audio(p, me, waypoints, now, &mut out);
-
         // Dance: stop when the player moves too far from the start.
         if self.dancing
             && sqr_distance(me.position, self.dance_start) >= DANCE_MAX_POSITION_DIFF_SQR
@@ -992,25 +1113,18 @@ impl Scp3114 {
     }
 
     /// `Scp3114StrangleAudio.UpdateServer`.
-    fn update_audio(
-        &mut self,
-        p: &Scp3114Params,
-        me: &Me,
-        waypoints: &Waypoints,
-        now: f64,
-        out: &mut Vec<Action>,
-    ) {
+    pub(crate) fn update_audio(&mut self, p: &Scp3114Params, now: f64) -> Option<Action> {
         if self.target.is_none() {
             if self.audio_choking {
                 self.audio_choking = false;
                 let mut w = NetworkWriter::new();
                 w.write_u8(audio_rpc::CHOKE_SYNC).write_f64(0.0);
-                out.push(self.rpc(p.strangle_audio, w.into_bytes()));
+                return Some(self.rpc(p.strangle_audio, w.into_bytes()));
             }
-            return;
+            return None;
         }
         if !self.audio_sync_cooldown.is_ready(now) {
-            return;
+            return None;
         }
         self.audio_choking = true;
         // EstimatedTimeToKill is computed by the session from the victim's health; here we
@@ -1018,9 +1132,9 @@ impl Scp3114 {
         let mut w = NetworkWriter::new();
         w.write_u8(audio_rpc::CHOKE_SYNC)
             .write_f64(self.audio_kill_time);
-        out.push(self.rpc(p.strangle_audio, w.into_bytes()));
         self.audio_sync_cooldown.trigger(AUDIO_SYNC_COOLDOWN, now);
-        let _ = (me, waypoints, AUDIO_KILL_EVENT_TIME);
+        let _ = AUDIO_KILL_EVENT_TIME;
+        Some(self.rpc(p.strangle_audio, w.into_bytes()))
     }
 
     /// The session sets the estimated kill time for the choke audio (`EstimatedTimeToKill`).
@@ -1093,6 +1207,12 @@ impl Scp3114 {
         rng: &mut impl Rng,
         out: &mut Vec<Action>,
     ) {
+        if self
+            .pending_disguise_ref()
+            .is_some_and(|(id, _)| id == net_id)
+        {
+            self.cancel_disguise(p, now, out);
+        }
         if self.ragdoll.is_some_and(|(id, _)| id == net_id) && self.disguised() {
             self.set_status(p, DisguiseStatus::None, now, rng, out);
         }
@@ -1194,7 +1314,7 @@ pub(crate) mod tests {
                 {"script": "PlayerRoles.PlayableScps.Scp3114.Scp3114StrangleAudio", "fields": {}},
                 {"script": "PlayerRoles.PlayableScps.Scp3114.Scp3114Reveal", "fields": {}},
                 {"script": "PlayerRoles.PlayableScps.Scp3114.Scp3114History", "fields": {}},
-                {"script": "PlayerRoles.PlayableScps.Scp3114.Scp3114Indicators", "fields": {}},
+                {"script": "PlayerRoles.PlayableScps.Scp3114.Scp3114Indicators", "fields": {"_showDelay": 0.16}},
                 {"script": "PlayerRoles.PlayableScps.Scp3114.Scp3114RagdollToBonesConverter", "fields": {}},
                 {"script": "PlayerRoles.PlayableScps.Scp3114.Scp3114Dance",
                  "fields": {"_danceVariants": 7}},
@@ -1217,6 +1337,7 @@ pub(crate) mod tests {
         assert_eq!(p.strangle_index, 7);
         assert_eq!(p.strangle_audio, 8);
         assert_eq!(p.reveal, 9);
+        assert_eq!(p.indicators, Some((11, 0.16)));
         assert_eq!(p.ragdoll_converter, 12);
         assert_eq!(p.dance, 13);
         assert_eq!(p.voice_lines, 14);
@@ -1233,6 +1354,152 @@ pub(crate) mod tests {
         let mut w = NetworkWriter::new();
         write_network_behaviour(&mut w, Some((300, 1)));
         assert_eq!(w.as_bytes(), &[44, 1, 0, 0, 1]);
+    }
+
+    #[test]
+    fn disguise_requires_the_live_ragdoll_component_reference() {
+        let p = params();
+        let mut rng = rand::thread_rng();
+        let waypoints = Waypoints::from_net_ids(Vec::new());
+        let ctx = Context {
+            waypoints: &waypoints,
+            collisions: None,
+            now: 1.0,
+        };
+        let me = Me {
+            conn: 1,
+            player_id: 1,
+            net_id: 1,
+            nickname: "owner".into(),
+            position: [0.0; 3],
+            camera: Camera {
+                position: [0.0; 3],
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            recent: crate::geometry::Bounds::point([0.0; 3]),
+        };
+        for component in [0, 4] {
+            let mut state = Scp3114::spawn(&p, 0.0);
+            let ragdolls = [RagdollView {
+                net_id: 42,
+                component,
+                role: crate::roles::role::CLASS_D,
+                skin_stolen: false,
+                position: [0.0; 3],
+                unit_name_id: 1,
+            }];
+            let mut request = NetworkWriter::new();
+            request.write_u32(42).write_u8(component + 1);
+            let rejected = state
+                .on_command(
+                    &p,
+                    &ctx,
+                    p.disguise,
+                    request.as_bytes(),
+                    &me,
+                    &[],
+                    &ragdolls,
+                    &mut rng,
+                )
+                .unwrap();
+            assert!(state.progress.is_none());
+            assert!(rejected.is_empty());
+
+            let mut request = NetworkWriter::new();
+            request.write_u32(42).write_u8(component);
+            let accepted = state
+                .on_command(
+                    &p,
+                    &ctx,
+                    p.disguise,
+                    request.as_bytes(),
+                    &me,
+                    &[],
+                    &ragdolls,
+                    &mut rng,
+                )
+                .unwrap();
+            let progress = state.progress.as_ref().expect("valid corpse reference");
+            assert_eq!((progress.net_id, progress.component), (42, component));
+            assert!(accepted.iter().any(|action| matches!(
+                action,
+                Action::Rpc { index, .. } if *index == p.disguise
+            )));
+        }
+    }
+
+    #[test]
+    fn pending_disguise_removal_cancels_once_only_for_its_corpse() {
+        let p = params();
+        let mut state = Scp3114::spawn(&p, 0.0);
+        let mut rng = rand::thread_rng();
+        let waypoints = Waypoints::from_net_ids(Vec::new());
+        let ctx = Context {
+            waypoints: &waypoints,
+            collisions: None,
+            now: 1.0,
+        };
+        let me = Me {
+            conn: 1,
+            player_id: 1,
+            net_id: 1,
+            nickname: "owner".into(),
+            position: [0.0; 3],
+            camera: Camera {
+                position: [0.0; 3],
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            recent: crate::geometry::Bounds::point([0.0; 3]),
+        };
+        let ragdolls = [RagdollView {
+            net_id: 42,
+            component: 0,
+            role: crate::roles::role::CLASS_D,
+            skin_stolen: false,
+            position: [0.0; 3],
+            unit_name_id: 1,
+        }];
+        let mut request = NetworkWriter::new();
+        request.write_u32(42).write_u8(0);
+        state
+            .on_command(
+                &p,
+                &ctx,
+                p.disguise,
+                request.as_bytes(),
+                &me,
+                &[],
+                &ragdolls,
+                &mut rng,
+            )
+            .unwrap();
+        assert_eq!(state.pending_disguise_ref(), Some((42, 0)));
+        let mut out = Vec::new();
+        state.on_ragdoll_removed(&p, 43, 2.0, &mut rng, &mut out);
+        assert_eq!(state.pending_disguise_ref(), Some((42, 0)));
+        assert!(out.is_empty());
+
+        state.on_ragdoll_removed(&p, 42, 2.0, &mut rng, &mut out);
+        assert!(state.pending_disguise_ref().is_none());
+        assert!(state.skeleton_idle());
+        assert!(state.ragdoll.is_none());
+        assert!(state.strangle_timer.is_ready(2.0));
+        let [Action::Rpc { index, payload, .. }] = out.as_slice() else {
+            panic!("one ordinary disguise cancellation RPC expected");
+        };
+        assert_eq!(*index, p.disguise);
+        let mut reader = NetworkReader::new(payload);
+        assert_eq!(reader.read_u32().unwrap(), 42);
+        assert_eq!(reader.read_u8().unwrap(), 0);
+        assert_eq!(reader.read_f64().unwrap(), 0.0);
+        assert_eq!(reader.read_u8().unwrap(), 0);
+        assert_eq!(reader.read_f64().unwrap(), 7.0);
+        assert_eq!(reader.read_f64().unwrap(), 2.0);
+        state.on_ragdoll_removed(&p, 42, 2.1, &mut rng, &mut out);
+        assert_eq!(out.len(), 1);
+        assert!(state.pending_disguise_ref().is_none());
     }
 
     #[test]
@@ -1542,6 +1809,233 @@ pub(crate) mod tests {
         )));
         assert!(state.target.is_none());
         assert_eq!(state.strangle_cooldown, interrupted_cooldown);
+    }
+
+    #[derive(Clone, Copy)]
+    enum ChokeTerminal {
+        Manual,
+        OwnerDamage,
+        Range,
+    }
+
+    /// The audio latch must survive hold termination until the existing owner
+    /// update publishes its one zero-time CHOKE_SYNC. Manual release already
+    /// follows that lifecycle; immediate interruption/range paths must do too.
+    fn choke_audio_terminal(terminal: ChokeTerminal) {
+        use rand::{SeedableRng, rngs::StdRng};
+
+        let p = params();
+        let mut state = Scp3114::spawn(&p, 0.0);
+        let mut rng = StdRng::seed_from_u64(3114);
+        let waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        let context = |now| Context {
+            waypoints: &waypoints,
+            collisions: None,
+            now,
+        };
+        let me = Me {
+            conn: 1,
+            player_id: 1,
+            net_id: 1,
+            nickname: "owner".into(),
+            position: [0.0; 3],
+            camera: Camera {
+                position: [0.0; 3],
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            recent: crate::geometry::Bounds::point([0.0; 3]),
+        };
+        let victim_position = [0.0, 0.0, 1.0];
+        let viewers = [Viewer {
+            conn: 2,
+            player_id: 2,
+            team: i32::from(crate::roles::team::CLASS_D),
+            fpc: true,
+            position: victim_position,
+            camera: Camera {
+                position: victim_position,
+                yaw: 180.0,
+                pitch: 0.0,
+            },
+            x_screen_edge: 1.0,
+            recent: crate::geometry::Bounds::point(victim_position),
+            radius: 0.36,
+            height: 1.8,
+        }];
+        let choke_syncs = |actions: &[Action]| -> Vec<f64> {
+            actions
+                .iter()
+                .filter_map(|action| match action {
+                    Action::Rpc {
+                        index,
+                        payload,
+                        to: Recipients::All,
+                    } if *index == p.strangle_audio
+                        && payload.first() == Some(&audio_rpc::CHOKE_SYNC) =>
+                    {
+                        let mut reader = NetworkReader::new(payload);
+                        assert_eq!(reader.read_u8().unwrap(), audio_rpc::CHOKE_SYNC);
+                        let kill_time = reader.read_f64().unwrap();
+                        assert_eq!(reader.remaining(), 0);
+                        Some(kill_time)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut request = NetworkWriter::new();
+        write_player_id(&mut request, viewers[0].player_id);
+        crate::waypoints::RelativePosition::NONE.write(&mut request);
+        crate::waypoints::RelativePosition::NONE.write(&mut request);
+        let mut actions = Vec::new();
+        state.set_status(&p, DisguiseStatus::Active, 2.0, &mut rng, &mut actions);
+        state
+            .on_command(
+                &p,
+                &context(4.0),
+                p.reveal,
+                &[],
+                &me,
+                &viewers,
+                &[],
+                &mut rng,
+            )
+            .unwrap();
+        let attack = state
+            .on_command(
+                &p,
+                &context(4.0),
+                p.strangle_index,
+                request.as_bytes(),
+                &me,
+                &viewers,
+                &[],
+                &mut rng,
+            )
+            .unwrap();
+        assert!(attack.iter().any(|a| matches!(
+            a,
+            Action::Strangled {
+                victim: 2,
+                enabled: true
+            }
+        )));
+        assert_eq!(state.target.unwrap().victim, 2);
+        assert!(choke_syncs(&attack).is_empty());
+
+        // Ordinary Session supplies an estimated kill time before the owner
+        // update. Use an explicit positive fixture value, not stock data.
+        state.set_audio_kill_time(8.0);
+        let held = state.update(&p, &context(4.125), &me, &viewers, 0.125, &mut rng);
+        assert!(held.iter().any(|a| matches!(
+            a, Action::Damage { victim: 2, handler } if handler.damage > 0.0
+        )));
+        assert_eq!(choke_syncs(&held), vec![8.0]);
+        assert!(state.audio_choking);
+
+        let (terminal_at, terminal_rpc) = match terminal {
+            ChokeTerminal::Manual => (4.25, strangle_rpc::ATTACK_CANCELLED),
+            ChokeTerminal::OwnerDamage => (4.75, strangle_rpc::ATTACK_INTERRUPTED),
+            ChokeTerminal::Range => (4.25, strangle_rpc::OUT_OF_RANGE),
+        };
+        actions.clear();
+        match terminal {
+            ChokeTerminal::Manual => {
+                actions = state
+                    .on_command(
+                        &p,
+                        &context(terminal_at),
+                        p.strangle_index,
+                        &[],
+                        &me,
+                        &viewers,
+                        &[],
+                        &mut rng,
+                    )
+                    .unwrap();
+            }
+            ChokeTerminal::OwnerDamage => {
+                state.on_owner_damaged(&p, &context(4.25), 4.25, &mut actions);
+                assert!(actions.is_empty());
+                assert_eq!(state.target.unwrap().victim, 2);
+                state.on_owner_damaged(&p, &context(terminal_at), terminal_at, &mut actions);
+            }
+            ChokeTerminal::Range => {
+                let mut far = viewers[0].clone();
+                far.position = [0.0, 0.0, 4.0];
+                far.camera.position = far.position;
+                far.recent = crate::geometry::Bounds::point(far.position);
+                actions = state.update(&p, &context(terminal_at), &me, &[far], 0.125, &mut rng);
+            }
+        }
+        assert!(state.target.is_none());
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|action| matches!(
+                    action,
+                    Action::Strangled {
+                        victim: 2,
+                        enabled: false
+                    }
+                ))
+                .count(),
+            1
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc { index, payload, to: Recipients::All }
+                if *index == p.strangle_index && payload.first() == Some(&terminal_rpc)
+        )));
+        if !matches!(terminal, ChokeTerminal::Range) {
+            assert!(choke_syncs(&actions).is_empty());
+            actions.extend(state.update(&p, &context(terminal_at), &me, &viewers, 0.125, &mut rng));
+        }
+        assert_eq!(choke_syncs(&actions), vec![0.0]);
+        assert!(!state.audio_choking);
+        let after = state.update(
+            &p,
+            &context(terminal_at + 0.125),
+            &me,
+            &viewers,
+            0.125,
+            &mut rng,
+        );
+        assert!(choke_syncs(&after).is_empty());
+        assert!(after.iter().all(|a| !matches!(
+            a,
+            Action::Damage { victim: 2, .. }
+                | Action::Holster(2)
+                | Action::Strangled { victim: 2, .. }
+        )));
+        // A replaced owner starts a fresh module, not a lingering audio latch.
+        let mut replacement = Scp3114::spawn(&p, terminal_at);
+        let fresh = replacement.update(
+            &p,
+            &context(terminal_at + 0.125),
+            &me,
+            &viewers,
+            0.125,
+            &mut rng,
+        );
+        assert!(!replacement.audio_choking);
+        assert!(choke_syncs(&fresh).is_empty());
+    }
+
+    #[test]
+    fn strangle_audio_manual_release_stops_once() {
+        choke_audio_terminal(ChokeTerminal::Manual);
+    }
+
+    #[test]
+    fn strangle_audio_owner_damage_stops_once() {
+        choke_audio_terminal(ChokeTerminal::OwnerDamage);
+    }
+
+    #[test]
+    fn strangle_audio_out_of_range_stops_once() {
+        choke_audio_terminal(ChokeTerminal::Range);
     }
 
     #[test]

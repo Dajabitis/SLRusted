@@ -10,7 +10,10 @@
 
 use std::collections::HashMap;
 
+pub mod pb2_attachment;
+pub mod pb2_pose;
 pub mod physics;
+pub(crate) mod voice;
 
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 use rand::seq::SliceRandom;
@@ -92,6 +95,9 @@ const ZOMBIE_DAMAGE: f32 = 40.0;
 const ZOMBIE_COOLDOWN: f64 = 1.3;
 /// `Scp953GrappleHandler` constants.
 const GRAPPLE_REGULAR_HIT_DAMAGE: f32 = 60.0;
+/// Stock PB2 FpcBacktracker target window and Scp953Motor owner velocity forecast.
+pub(crate) const PB2_GRAPPLE_TARGET_HISTORY: f64 = 0.4;
+const PB2_POUNCE_FORECAST: f32 = 0.15;
 const TIME_TO_DECIDE: f32 = 6.0;
 const SERVER_DECIDE_FALLBACK: f32 = 6.5;
 const KILL_ANIMATION_TIME: f32 = 1.5;
@@ -145,6 +151,21 @@ impl DisguiseData {
     pub fn is_reveal(&self) -> bool {
         self.script.ends_with("Scp953RevealForm")
     }
+
+    /// Asset classes derived from `Scp953RoleDisguise`.
+    pub(crate) fn is_role_disguise(&self) -> bool {
+        [
+            "Scp953RoleDisguise",
+            "Scp953MilitaryDisguise",
+            "StandardScpDisguise",
+            "Scp096Disguise",
+            "Scp106Disguise",
+            "ZombieDisguise",
+            "Scp953RevealForm",
+        ]
+        .iter()
+        .any(|name| self.script.ends_with(name))
+    }
 }
 
 /// `Scp953MovementOverride` as serialized on SCP disguise assets.
@@ -195,6 +216,13 @@ pub struct Target953 {
     pub armed: bool,
 }
 
+/// Separates the proximity rewind from the reported impact's ray origin.
+struct PounceContact {
+    near_origin: Vec3,
+    impact_origin: Vec3,
+    target: Vec3,
+}
+
 /// The identity a disguise steals (nickname/unit) for the disguise RPC.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Identity {
@@ -212,6 +240,7 @@ pub struct Scp953Params {
     pub bewitch: u8,
     pub pounce: u8,
     pub grapple: u8,
+    pub(crate) voice_index: Option<u8>,
     pub polymorphic: u8,
     pub disguise_controller: u8,
     pub essence_controller: u8,
@@ -331,6 +360,7 @@ impl Scp953Params {
             bewitch: index(".Scp953BewitchAbility")?,
             pounce: index(".Scp953PounceAbility")?,
             grapple: index(".Scp953GrappleHandler")?,
+            voice_index: index(".VoiceLineManagerSubroutine"),
             polymorphic: index(".Scp953PolymorphicAbility")?,
             disguise_controller: index(".Scp953DisguiseController")?,
             essence_controller: index(".Scp953EssenceController")?,
@@ -438,23 +468,10 @@ impl Scp953Params {
     /// (`GetRandomDisguiseRole(respectUnlocks: false)` pool): the plain, military,
     /// standard-SCP, 096, 106, zombie and reveal assets in the registry.
     pub fn role_disguises(&self) -> Vec<usize> {
-        fn is_role_disguise(script: &str) -> bool {
-            [
-                "Scp953RoleDisguise",
-                "Scp953MilitaryDisguise",
-                "StandardScpDisguise",
-                "Scp096Disguise",
-                "Scp106Disguise",
-                "ZombieDisguise",
-                "Scp953RevealForm",
-            ]
-            .iter()
-            .any(|name| script.ends_with(name))
-        }
         self.disguises
             .iter()
             .enumerate()
-            .filter(|(_, d)| is_role_disguise(&d.script))
+            .filter(|(_, d)| d.is_role_disguise())
             .map(|(i, _)| i)
             .collect()
     }
@@ -514,6 +531,8 @@ pub enum Action {
         index: usize,
         request_type: u8,
         identity: Option<Identity>,
+        /// Tracked pickups of the matching completed victim-disguise decision.
+        grapple_pickups: Vec<u32>,
         /// From the spawnpoint handler (first disguise): grant the target loadout.
         first: bool,
     },
@@ -536,6 +555,17 @@ pub struct GrappleState {
     pub fate_sent: u8,
     /// Set from the actual AutoHumanRagdoll spawned for this grapple, never a prior life.
     pub ragdoll_serial: u16,
+}
+
+/// One internally queued victim disguise, qualified by its exact terminal grapple.
+#[derive(Clone, Debug)]
+struct PendingGrappleDisguise {
+    index: usize,
+    serial: u16,
+    victim: ConnectionId,
+    identity: Identity,
+    /// None until matching DISGUISED fate consumes the live grapple.
+    terminal_pickups: Option<Vec<u32>>,
 }
 
 /// The server-side state of one SCP-953.
@@ -566,6 +596,8 @@ pub struct Scp953 {
     hunt_target: bool,
     hunt_progress: f32,
     hunt_cooldown: AbilityCooldown,
+    hunt_sneak_held: bool,
+    hunt_toggle_consumed: bool,
     // Pounce (`Scp953PounceAbility`).
     pub pounce_state: u8,
     pounce_held: bool,
@@ -588,10 +620,11 @@ pub struct Scp953 {
     pub grapple: Option<GrappleState>,
     pub next_serial: Option<u16>,
     boost_until: f64,
+    pub(crate) voice: voice::State,
     // Kill assist (`Scp953KillAssistTracker`): victim -> last slash damage time.
     slash_marks: HashMap<ConnectionId, f64>,
-    /// Identity to steal when the queued disguise applies (grapple victim).
-    pending_identity: Option<Identity>,
+    /// Victim identity and pickup handoff to the queued disguise after fate.
+    pending_grapple_disguise: Option<PendingGrappleDisguise>,
     // Disguise expiration (`Scp953DisguiseExpirationModule`): last role damaged/dealt.
     pub last_damaged_role: Option<i32>,
     // Unlockable (military) disguises, by disguise index.
@@ -623,6 +656,8 @@ impl Scp953 {
             hunt_target: false,
             hunt_progress: 0.0,
             hunt_cooldown: AbilityCooldown::default(),
+            hunt_sneak_held: false,
+            hunt_toggle_consumed: false,
             pounce_state: pounce_state::NONE,
             pounce_held: false,
             pounce_held_time: 0.0,
@@ -640,8 +675,9 @@ impl Scp953 {
             grapple: None,
             next_serial: None,
             boost_until: 0.0,
+            voice: voice::State::default(),
             slash_marks: HashMap::new(),
-            pending_identity: None,
+            pending_grapple_disguise: None,
             last_damaged_role: None,
             unlocked: Vec::new(),
             cur_slowdown: 0.0,
@@ -864,7 +900,40 @@ impl Scp953 {
     }
 
     fn queue_disguise(&mut self, index: usize, request_type: u8) {
+        // Any newer request replaces the old victim-specific handoff.
+        self.pending_grapple_disguise = None;
         self.queued = Some((index, request_type));
+    }
+
+    /// Consume only the matching terminal grapple, retaining a decided victim's
+    /// tracked pickups until its queued disguise can actually apply.
+    pub(crate) fn take_terminal_grapple(
+        &mut self,
+        serial: u16,
+        victim: ConnectionId,
+        terminal_fate: u8,
+    ) -> Option<GrappleState> {
+        let mut grapple = self
+            .grapple
+            .take_if(|g| g.serial == serial && g.victim == victim)?;
+        if let Some(pending) = self.pending_grapple_disguise.as_mut()
+            && pending.serial == serial
+            && pending.victim == victim
+        {
+            let matching_request = self.queued == Some((pending.index, disguise_request::NORMAL));
+            if terminal_fate == fate::DISGUISED
+                && grapple.decision == grapple_decision::DISGUISE
+                && matching_request
+            {
+                pending.terminal_pickups = Some(std::mem::take(&mut grapple.dropped));
+            } else {
+                self.pending_grapple_disguise = None;
+                if matching_request {
+                    self.queued = None;
+                }
+            }
+        }
+        Some(grapple)
     }
 
     /// The disguise RPC payload for a late joiner (`ServerWriteRpc` shape).
@@ -1070,8 +1139,23 @@ impl Scp953 {
         Ok(())
     }
 
+    /// Fox Hunt uses the same key as Sneak. Read its raw input before the motor
+    /// normalizes unsupported movement states to Walking.
+    pub(crate) fn on_movement_input(&mut self, movement_state: u8) {
+        let sneaking = movement_state == crate::motor::state::SNEAKING;
+        if self.hunt_sneak_held && !sneaking {
+            self.hunt_toggle_consumed = false;
+        }
+        self.hunt_sneak_held = sneaking;
+    }
+
     /// `Scp953FoxHuntAbility.ServerProcessCmd` (empty key payload: toggle).
     fn on_fox_hunt(&mut self, p: &Scp953Params, now: f64, out: &mut Vec<Action>) {
+        // KeySubroutine can emit another key-down once the transition becomes
+        // pressable again, even if the player is still holding the same key.
+        if self.hunt_sneak_held && self.hunt_toggle_consumed {
+            return;
+        }
         if self.fully_revealed(p, now)
             && self.hunt_cooldown.is_ready(now)
             && matches!(
@@ -1080,6 +1164,7 @@ impl Scp953 {
             )
             && !self.hunting_in_progress(p)
         {
+            self.hunt_toggle_consumed = true;
             let target = !self.hunt_target;
             if !target {
                 self.hunt_cooldown.trigger(HUNT_MANUAL_EXIT_COOLDOWN, now);
@@ -1153,9 +1238,7 @@ impl Scp953 {
         curve_eval(&p.pounce_jump_over_pitch, self.pounce_pitch)
     }
 
-    /// `Scp953GrappleHandler.ClientSendHit` validated server-side (also driven by the
-    /// motor overlap): returns whether the hit landed as a grapple.
-    #[allow(clippy::too_many_arguments)]
+    /// Server-owned motor overlap, and the original legacy command path.
     #[allow(clippy::too_many_arguments)]
     pub fn process_pounce_hit(
         &mut self,
@@ -1167,12 +1250,97 @@ impl Scp953 {
         next_serial: u16,
         out: &mut Vec<Action>,
     ) -> bool {
+        self.process_pounce_contact(
+            p,
+            ctx,
+            me,
+            victim,
+            PounceContact {
+                near_origin: me.recent.closest_point(me.position),
+                impact_origin: me.recent.closest_point(me.position),
+                target: victim.recent.closest_point(victim.position),
+            },
+            wants_grapple,
+            next_serial,
+            out,
+        )
+    }
+
+    /// Stock PB2 `ServerProcessHit`: the victim's command pose is capped by
+    /// authoritative history. The owner is separately backtracked toward that
+    /// victim for the range check, and toward the command pose for the ray.
+    fn pb2_pounce_contact(
+        &self,
+        p: &Scp953Params,
+        ctx: &Context,
+        me: &Me,
+        victim: &Target953,
+        owner_claim: RelativePosition,
+        victim_claim: RelativePosition,
+    ) -> Option<PounceContact> {
+        if !ctx.waypoints.has(owner_claim.waypoint) || !ctx.waypoints.has(victim_claim.waypoint) {
+            return None;
+        }
+        let owner_claim = ctx.waypoints.world(&owner_claim);
+        let victim_claim = ctx.waypoints.world(&victim_claim);
+        if !owner_claim
+            .into_iter()
+            .chain(victim_claim)
+            .all(f32::is_finite)
+        {
+            return None;
+        }
+        let target = victim.recent.closest_point(victim_claim);
+        let forecast = add(
+            me.position,
+            scale(
+                me.camera.body_forward(),
+                self.pounce_forward_speed(p) * PB2_POUNCE_FORECAST,
+            ),
+        );
+        let owner_nearest = |claim: Vec3| {
+            let Some(c) = ctx.collisions else {
+                // Before the collision world is loaded, never forecast unverified motion.
+                return me.recent.closest_point(claim);
+            };
+            let vision = c.world.layers().mask(&["Door", "Default"]);
+            let mut bounds = me.recent;
+            if forecast.into_iter().all(f32::is_finite)
+                && !c.world.linecast(me.camera.position, claim, vision)
+            {
+                bounds.encapsulate(forecast);
+            }
+            let point = bounds.closest_point(claim);
+            // No rewind or forecast may put the attack origin through a solid collider.
+            if c.world.linecast(me.position, point, c.attack) {
+                me.position
+            } else {
+                point
+            }
+        };
+        Some(PounceContact {
+            near_origin: owner_nearest(target),
+            impact_origin: owner_nearest(owner_claim),
+            target,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn process_pounce_contact(
+        &mut self,
+        p: &Scp953Params,
+        ctx: &Context,
+        me: &Me,
+        victim: &Target953,
+        contact: PounceContact,
+        wants_grapple: bool,
+        next_serial: u16,
+        out: &mut Vec<Action>,
+    ) -> bool {
         if self.pounce_state != pounce_state::TRIGGERED {
             return false;
         }
-        let owner_pos = me.recent.closest_point(me.position);
-        let victim_center = victim.recent.closest_point(victim.position);
-        let v = sub(victim_center, owner_pos);
+        let v = sub(contact.target, contact.near_origin);
         let flat2 = v[0] * v[0] + v[2] * v[2];
         if flat2 > p.grapple_overall_tolerance * p.grapple_overall_tolerance {
             return false;
@@ -1180,12 +1348,16 @@ impl Scp953 {
         if v[1] > p.grapple_overall_tolerance || v[1] < -p.grapple_bottom_tolerance {
             return false;
         }
-        let blocked = ctx
-            .collisions
-            .is_some_and(|c| c.world.linecast(owner_pos, victim_center, c.attack));
+        let blocked = ctx.collisions.is_some_and(|c| {
+            c.world
+                .linecast(contact.impact_origin, contact.target, c.attack)
+        });
         if blocked {
             return false;
         }
+        // The advertised reservation belongs to this pounce until a hit is accepted.
+        // A rejected overlap must not spend it, and an accepted hit must not reuse it.
+        self.next_serial = None;
         let grapple_ok = wants_grapple && victim.hexed && victim.alive && victim.fpc;
         if grapple_ok {
             self.grapple = Some(GrappleState {
@@ -1218,7 +1390,7 @@ impl Scp953 {
                 target: victim.conn,
                 damage: GRAPPLE_REGULAR_HIT_DAMAGE,
                 damage_type: scp953_damage::POUNCE,
-                hit_position: ctx.waypoints.relative(owner_pos),
+                hit_position: ctx.waypoints.relative(contact.impact_origin),
                 zombie: false,
             });
             out.push(Action::Hitmarker(1.0));
@@ -1271,12 +1443,18 @@ impl Scp953 {
                     pool.choose(&mut rand::thread_rng()).copied()
                 });
                 if let Some(index) = index {
-                    self.pending_identity = Some(Identity {
-                        role: victim_role,
-                        nickname: g.victim_nickname.clone(),
-                        unit: g.victim_unit,
-                    });
                     self.queue_disguise(index, disguise_request::NORMAL);
+                    self.pending_grapple_disguise = Some(PendingGrappleDisguise {
+                        index,
+                        serial: g.serial,
+                        victim: g.victim,
+                        identity: Identity {
+                            role: victim_role,
+                            nickname: g.victim_nickname.clone(),
+                            unit: g.victim_unit,
+                        },
+                        terminal_pickups: None,
+                    });
                 }
             }
             grapple_decision::KILL => {
@@ -1302,6 +1480,28 @@ impl Scp953 {
         out.push(self.fox_rpc(p));
     }
 
+    /// A remote PB2 owner reports a predicted contact, rather than an
+    /// authoritative server motor hit. Use the PB2 rewind for this action only.
+    pub(crate) fn on_pb2_grapple_command(
+        &mut self,
+        p: &Scp953Params,
+        ctx: &Context,
+        payload: &[u8],
+        me: &Me,
+        targets: &[Target953],
+        out: &mut Vec<Action>,
+    ) -> Result<(), ReadError> {
+        self.on_grapple_cmd(
+            p,
+            ctx,
+            &mut NetworkReader::new(payload),
+            me,
+            targets,
+            true,
+            out,
+        )
+    }
+
     /// `Scp953GrappleHandler.ServerProcessCmd`.
     #[allow(clippy::too_many_arguments)]
     fn on_grapple_cmd(
@@ -1311,15 +1511,16 @@ impl Scp953 {
         r: &mut NetworkReader,
         me: &Me,
         targets: &[Target953],
+        pb2_remote: bool,
         out: &mut Vec<Action>,
     ) -> Result<(), ReadError> {
         let now = ctx.now;
         match r.read_u8()? {
             grapple_request::HIT_REGULAR => {
-                self.on_grapple_hit_cmd(p, ctx, r, me, targets, false, out)?;
+                self.on_grapple_hit_cmd(p, ctx, r, me, targets, false, pb2_remote, out)?;
             }
             grapple_request::HIT_GRAPPLE => {
-                let ok = self.on_grapple_hit_cmd(p, ctx, r, me, targets, true, out)?;
+                let ok = self.on_grapple_hit_cmd(p, ctx, r, me, targets, true, pb2_remote, out)?;
                 if !ok {
                     let mut w = NetworkWriter::new();
                     w.write_u8(grapple_request::GRAPPLE_FAIL);
@@ -1360,26 +1561,50 @@ impl Scp953 {
         me: &Me,
         targets: &[Target953],
         wants_grapple: bool,
+        pb2_remote: bool,
         out: &mut Vec<Action>,
     ) -> Result<bool, ReadError> {
-        if self.pounce_state != pounce_state::TRIGGERED {
-            // Still consume the claim fields so the reader stays aligned.
-            let _ = RelativePosition::read(r)?;
-            let _ = read_player_id(r)?;
-            let _ = RelativePosition::read(r)?;
-            return Ok(false);
-        }
-        let _claimed_owner = RelativePosition::read(r)?;
+        let claimed_owner = RelativePosition::read(r)?;
         let victim_id = read_player_id(r)?;
-        let _claimed_victim = RelativePosition::read(r)?;
+        let claimed_victim = RelativePosition::read(r)?;
         let Some(victim) = targets.iter().find(|t| t.player_id == victim_id) else {
             return Ok(false);
         };
+        if self.pounce_state != pounce_state::TRIGGERED {
+            // A same-victim retry cannot create a new hit. Do not send a false
+            // GrappleFail either: the owner would destroy the matching simulator.
+            return Ok(wants_grapple
+                && self.pounce_state == pounce_state::LAND_GRAPPLE
+                && self.grapple_victim() == Some(victim.conn));
+        }
         if victim.team == 0 || !victim.fpc {
             return Ok(false);
         }
         let serial = self.next_serial.unwrap_or(0);
-        Ok(self.process_pounce_hit(p, ctx, me, victim, wants_grapple, serial, out))
+        if pb2_remote {
+            if !victim.alive || (wants_grapple && serial == 0) {
+                return Ok(false);
+            }
+            let Some(contact) =
+                self.pb2_pounce_contact(p, ctx, me, victim, claimed_owner, claimed_victim)
+            else {
+                return Ok(false);
+            };
+            Ok(
+                self.process_pounce_contact(
+                    p,
+                    ctx,
+                    me,
+                    victim,
+                    contact,
+                    wants_grapple,
+                    serial,
+                    out,
+                ),
+            )
+        } else {
+            Ok(self.process_pounce_hit(p, ctx, me, victim, wants_grapple, serial, out))
+        }
     }
 
     /// `Scp953PolymorphicAbility.ServerProcessCmd`: `[disguise i32, request byte]`.
@@ -1436,7 +1661,7 @@ impl Scp953 {
         } else if index == p.pounce {
             self.on_pounce_cmd(p, &mut r, now, out)?;
         } else if index == p.grapple {
-            self.on_grapple_cmd(p, ctx, &mut r, me, targets, out)?;
+            self.on_grapple_cmd(p, ctx, &mut r, me, targets, false, out)?;
         } else if index == p.polymorphic {
             self.on_polymorphic(p, &mut r, now, out)?;
         }
@@ -1583,13 +1808,31 @@ impl Scp953 {
         // Disguise queue: hand the change to the session (it resolves the stolen
         // identity and runs the inventory effects, then calls `apply_disguise_resolved`).
         if let Some((index, request_type)) = self.queued
+            && self
+                .pending_grapple_disguise
+                .as_ref()
+                .is_none_or(|pending| {
+                    pending.index == index
+                        && request_type == disguise_request::NORMAL
+                        && pending.terminal_pickups.is_some()
+                })
             && self.validate_disguise_change(p, true, now, out)
         {
             self.queued = None;
+            let (identity, grapple_pickups) = self.pending_grapple_disguise.take().map_or_else(
+                || (None, Vec::new()),
+                |pending| {
+                    (
+                        Some(pending.identity),
+                        pending.terminal_pickups.unwrap_or_default(),
+                    )
+                },
+            );
             out.push(Action::ApplyDisguise {
                 index,
                 request_type,
-                identity: self.pending_identity.take(),
+                identity,
+                grapple_pickups,
                 first: false,
             });
         }
@@ -1805,6 +2048,7 @@ impl Scp953 {
             now + f64::from(duration)
         };
         self.queued = None;
+        self.pending_grapple_disguise = None;
         if index == p.reveal_index {
             self.override_time_check = true;
             self.stolen_nickname = None;
@@ -2025,6 +2269,7 @@ mod tests {
             bewitch: 3,
             pounce: 4,
             grapple: 5,
+            voice_index: None,
             polymorphic: 7,
             disguise_controller: 10,
             essence_controller: 9,
@@ -2605,6 +2850,87 @@ mod tests {
                 ..
             } if *duration == 12.0
         )));
+    }
+
+    #[test]
+    fn accepted_pounce_consumes_reserved_serial_but_rejected_hit_does_not() {
+        let p = params();
+        let owner = me();
+        let mut victim = Target953 {
+            conn: 2,
+            player_id: 2,
+            team: 4,
+            fpc: true,
+            alive: true,
+            position: owner.position,
+            yaw: 0.0,
+            radius: 0.36,
+            height: 1.8,
+            hitbox_hit: true,
+            recent: crate::geometry::Bounds::point(owner.position),
+            hexed: true,
+            armed: false,
+        };
+        let valid = victim.clone();
+        victim.position[0] += p.grapple_overall_tolerance + 1.0;
+        victim.recent = crate::geometry::Bounds::point(victim.position);
+        for wants_grapple in [true, false] {
+            let mut s = Scp953::spawn(0.0, p.reveal_index);
+            s.pounce_state = pounce_state::TRIGGERED;
+            s.next_serial = Some(7);
+            let mut out = Vec::new();
+            // Rejection in the shared path used by server-side overlap detection.
+            assert!(!s.process_pounce_hit(
+                &p,
+                &ctx(0.0),
+                &owner,
+                &victim,
+                wants_grapple,
+                7,
+                &mut out
+            ));
+            assert!(out.is_empty());
+            assert_eq!(s.pounce_state, pounce_state::TRIGGERED);
+            assert_eq!(s.next_serial, Some(7));
+            // Exercise the existing command handler and codec for the accepted hit.
+            let mut claim = NetworkWriter::new();
+            RelativePosition::NONE.write(&mut claim);
+            crate::fpc::write_player_id(&mut claim, valid.player_id);
+            RelativePosition::NONE.write(&mut claim);
+            let data = claim.into_bytes();
+            let mut reader = NetworkReader::new(&data);
+            assert_eq!(
+                s.on_grapple_hit_cmd(
+                    &p,
+                    &ctx(0.1),
+                    &mut reader,
+                    &owner,
+                    std::slice::from_ref(&valid),
+                    wants_grapple,
+                    false,
+                    &mut out
+                )
+                .unwrap(),
+                wants_grapple
+            );
+            assert_eq!(reader.remaining(), 0);
+            assert_eq!(s.next_serial, None);
+            if wants_grapple {
+                assert_eq!(s.pounce_state, pounce_state::LAND_GRAPPLE);
+                assert_eq!(s.grapple.as_ref().map(|g| g.serial), Some(7));
+                assert!(
+                    out.iter()
+                        .any(|a| matches!(a, Action::GrappleInit { victim: 2 }))
+                );
+            } else {
+                assert_eq!(s.pounce_state, pounce_state::LAND_HIT_REGULAR);
+                assert!(s.grapple.is_none());
+                assert!(
+                    out.iter()
+                        .any(|a| matches!(a, Action::Damage { target: 2, .. }))
+                );
+            }
+        }
     }
 
     #[test]

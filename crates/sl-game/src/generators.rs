@@ -1,6 +1,6 @@
-//! `Scp079Generator`: server-side interaction state and activation timing.
+//! Generator interaction state and activation timing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mirror_proto::{NetworkWriter, RemoteCall, function_hash};
 use sl_net::server::RELIABLE;
@@ -15,6 +15,7 @@ use crate::{
 };
 
 const SCRIPT: &str = "MapGeneration.Distributors.Scp079Generator";
+pub(crate) const EMERGENCY_SCRIPT: &str = "MapGeneration.Distributors.EmergencyGenerator";
 const FLAGS: &str = "_flags";
 const SYNC_TIME: &str = "_syncTime";
 const TOTAL_ACTIVATION: &str = "_totalActivationTime";
@@ -52,6 +53,7 @@ struct Collider {
 }
 
 struct Generator {
+    emergency: Option<EmergencyCountdown>,
     component: usize,
     flags_index: usize,
     sync_time_index: usize,
@@ -72,6 +74,35 @@ struct Generator {
     last_update: f64,
     activation_started: Option<f64>,
     activator: Option<(ConnectionId, HubFootprint)>,
+}
+
+struct EmergencyCountdown {
+    delay: f32,
+    elapsed: Option<f32>,
+    detonated: bool,
+    forced: bool,
+}
+
+impl EmergencyCountdown {
+    fn advance(&mut self, dt: f32) -> bool {
+        let Some(elapsed) = self.elapsed.as_mut() else {
+            return false;
+        };
+        *elapsed += dt;
+        if *elapsed < self.delay {
+            return false;
+        }
+        self.elapsed = None;
+        self.forced = true;
+        true
+    }
+
+    fn can_switch(&self, flags: u8, role_is_scp: bool) -> bool {
+        self.detonated
+            && !self.forced
+            && flags & ENGAGED == 0
+            && role_is_scp == (flags & ACTIVATING != 0)
+    }
 }
 
 impl Generator {
@@ -105,7 +136,7 @@ fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 impl Generators {
     /// Whether any generator is registered.
     pub fn has_any(&self) -> bool {
-        !self.entries.is_empty()
+        self.entries.values().any(|g| g.emergency.is_none())
     }
 
     /// One-lookup (open, unlocked, activating) snapshot for transition diffs.
@@ -146,6 +177,26 @@ impl Generators {
         self.entries.contains_key(&net_id)
     }
 
+    pub(crate) fn is_emergency(&self, net_id: u32) -> bool {
+        self.entries
+            .get(&net_id)
+            .is_some_and(|g| g.emergency.is_some())
+    }
+
+    /// The stock event always unlocks the hatch. Only an SCP-079 present at that event
+    /// schedules the one-shot post-warhead countdown.
+    pub(crate) fn on_warhead_detonated(&mut self, scp079_present: bool, world: &mut World) {
+        for (&id, g) in &mut self.entries {
+            let Some(emergency) = g.emergency.as_mut().filter(|e| !e.detonated) else {
+                continue;
+            };
+            emergency.detonated = true;
+            emergency.elapsed = scp079_present.then_some(0.0);
+            g.flags |= UNLOCKED;
+            Self::sync(g, world, id);
+        }
+    }
+
     /// Registers generator state from the extracted prefab and world pose.
     pub fn add(
         &mut self,
@@ -159,7 +210,7 @@ impl Generators {
             .behaviours
             .iter()
             .enumerate()
-            .find(|(_, b)| b.script == SCRIPT)
+            .find(|(_, b)| b.script == SCRIPT || b.script == EMERGENCY_SCRIPT)
         else {
             return false;
         };
@@ -230,22 +281,73 @@ impl Generators {
         {
             return false;
         }
-        let colliders = template
-            .colliders
-            .iter()
-            .filter(|c| {
-                c.target
-                    .as_ref()
-                    .is_some_and(|target| target.script == SCRIPT)
+        let emergency = if behavior.script == EMERGENCY_SCRIPT {
+            let Some(delay) = setting_f32(behavior, "_postWarheadActivationTimeSeconds") else {
+                return false;
+            };
+            if !behavior.enabled
+                || behavior.path != template.object
+                || total_activation > f32::from(i16::MAX)
+                || self.entries.contains_key(&net_id)
+                || template
+                    .behaviours
+                    .iter()
+                    .filter(|b| b.script == EMERGENCY_SCRIPT || b.script == SCRIPT)
+                    .count()
+                    != 1
+            {
+                return false;
+            }
+            Some(EmergencyCountdown {
+                delay,
+                elapsed: None,
+                detonated: false,
+                forced: false,
             })
-            .map(|c| Collider {
+        } else {
+            if template.behaviour_index(EMERGENCY_SCRIPT).is_some() {
+                return false;
+            }
+            None
+        };
+        let root_prefix = emergency.as_ref().map(|_| format!("{}/", template.object));
+        let mut paths = HashSet::new();
+        let mut switch_count = 0;
+        let mut colliders = Vec::new();
+        for c in &template.colliders {
+            let Some(target) = c
+                .target
+                .as_ref()
+                .filter(|target| target.script == behavior.script)
+            else {
+                continue;
+            };
+            if let Some(prefix) = &root_prefix {
+                if !target.same_identity_root
+                    || target.object != template.object
+                    || !c.path.starts_with(prefix)
+                    || !c.point.iter().all(|v| v.is_finite())
+                    || !paths.insert(c.path.as_str())
+                    || !matches!(c.collider_id, collider::DOOR | collider::SWITCH)
+                {
+                    return false;
+                }
+                switch_count += usize::from(c.collider_id == collider::SWITCH);
+            }
+            colliders.push(Collider {
                 id: c.collider_id,
                 point: geometry::add(position, rotate(rotation, c.point)),
-            })
-            .collect();
+            });
+        }
+        if emergency.is_some()
+            && (switch_count != 1 || !colliders.iter().any(|c| c.id == collider::DOOR))
+        {
+            return false;
+        }
         self.entries.insert(
             net_id,
             Generator {
+                emergency,
                 component,
                 flags_index,
                 sync_time_index,
@@ -275,7 +377,7 @@ impl Generators {
         true
     }
 
-    /// `Scp079Generator.ServerInteract` collider ids.
+    /// Generator interaction and optional permission feedback.
     #[allow(clippy::too_many_arguments)]
     pub fn interact_with_feedback(
         &mut self,
@@ -291,6 +393,7 @@ impl Generators {
     ) -> (Interaction, Option<PermissionFeedback>) {
         let required = self.entries.get(&net_id).and_then(|generator| {
             (collider_id == collider::DOOR
+                && generator.emergency.is_none()
                 && generator.flags & UNLOCKED == 0
                 && !player.bypass
                 && generator.required_permission != 0)
@@ -339,13 +442,20 @@ impl Generators {
         let Some(g) = self.entries.get_mut(&net_id) else {
             return Interaction::Ignored;
         };
-        let Some(collider) = g.colliders.iter().find(|c| c.id == collider_id) else {
-            return Interaction::Ignored;
+        let is_near = |c: &Collider| {
+            geometry::sqr_distance(player.position, c.point)
+                <= crate::doors::MAX_DISTANCE * crate::doors::MAX_DISTANCE
+        };
+        let mut matching = g.colliders.iter().filter(|c| c.id == collider_id);
+        // The Surface hatch has three authored controls with id 0, on the same target.
+        let in_reach = if g.emergency.is_some() {
+            matching.any(is_near)
+        } else {
+            matching.next().is_some_and(is_near)
         };
         if !player.alive
             || !player.position.iter().all(|v| v.is_finite())
-            || geometry::sqr_distance(player.position, collider.point)
-                > crate::doors::MAX_DISTANCE * crate::doors::MAX_DISTANCE
+            || !in_reach
             || now < g.next_interaction
             || (collider_id != collider::DOOR && g.flags & OPEN == 0)
         {
@@ -357,6 +467,7 @@ impl Generators {
                 g.target_cooldown = g.door_cooldown;
                 g.next_interaction = now + g.target_cooldown as f64;
             }
+            collider::DOOR if g.emergency.is_some() => return Interaction::Ignored,
             collider::DOOR
                 if !player.bypass
                     && !crate::doors::check_permissions(
@@ -391,7 +502,10 @@ impl Generators {
                 g.next_interaction = now + g.target_cooldown as f64;
             }
             collider::SWITCH
-                if (role_is_scp && g.flags & ACTIVATING == 0) || g.flags & ENGAGED != 0 =>
+                if !g.emergency.as_ref().map_or_else(
+                    || !(role_is_scp && g.flags & ACTIVATING == 0 || g.flags & ENGAGED != 0),
+                    |emergency| emergency.can_switch(g.flags, role_is_scp),
+                ) =>
             {
                 return Interaction::Ignored;
             }
@@ -469,19 +583,20 @@ impl Generators {
                     events.push(Activated { net_id, actor });
                 }
             }
+            let previous_update = g.last_update;
+            let dt = simulation_dt.unwrap_or((now - previous_update).max(0.0) as f32);
+            g.last_update = now;
+            let force = g.emergency.as_mut().is_some_and(|e| e.advance(dt));
             if !external_change
+                && !force
                 && g.flags & ACTIVATING == 0
                 && g.activation_started.is_none()
                 && g.progress <= 0.0
                 && g.sync_time == g.total_activation as i16
             {
-                g.last_update = now;
                 continue;
             }
             self.update_steps += 1;
-            let previous_update = g.last_update;
-            let dt = simulation_dt.unwrap_or((now - previous_update).max(0.0) as f32);
-            g.last_update = now;
             let previous_flags = g.flags;
             let previous_sync_time = g.sync_time;
             let was_full = g.progress >= g.total_activation;
@@ -511,8 +626,14 @@ impl Generators {
                     });
                     g.progress = (g.progress + active_dt).min(g.total_activation);
                 }
-            } else if !was_full && g.progress > 0.0 {
+            } else if g.emergency.is_none() && !was_full && g.progress > 0.0 {
                 g.progress = (g.progress - g.total_activation / g.total_deactivation * dt).max(0.0);
+            }
+            // EmergencyGenerator.Update runs this after GeneratorBase.Update. It restarts
+            // the lever even during a manual run and preserves its progress and activator.
+            if force {
+                g.flags |= ACTIVATING;
+                g.activation_started = Some(now);
             }
             if g.flags != previous_flags || g.sync_time != previous_sync_time {
                 Self::sync(g, world, net_id);
@@ -530,19 +651,23 @@ impl Generators {
     /// `Scp079Generator.Engaged` of every generator, and the total count
     /// (`Scp079Recontainer.AllGenerators`).
     pub fn engaged_count(&self) -> (usize, usize) {
-        let engaged = self
-            .entries
+        self.entries
             .values()
-            .filter(|g| g.flags & ENGAGED != 0)
-            .count();
-        (engaged, self.entries.len())
+            .filter(|g| g.emergency.is_none())
+            .fold((0, 0), |(engaged, total), g| {
+                (engaged + usize::from(g.flags & ENGAGED != 0), total + 1)
+            })
     }
 
     /// `Scp079Recontainer.OnServerRoleChanged`: force every generator's `Engaged` flag.
     /// Returns the ids that newly transitioned to engaged (already-engaged generators are
     /// not reported again), for the session's GeneratorEngaged notifications.
     pub fn engage_all(&mut self, world: &mut World) -> Vec<u32> {
-        let ids: Vec<u32> = self.entries.keys().copied().collect();
+        let ids: Vec<u32> = self
+            .entries
+            .iter()
+            .filter_map(|(&id, g)| g.emergency.is_none().then_some(id))
+            .collect();
         let mut newly_engaged = Vec::new();
         for id in ids {
             if let Some(g) = self.entries.get_mut(&id) {
@@ -593,6 +718,10 @@ impl Generators {
 }
 
 #[cfg(test)]
+#[path = "generators/emergency_tests.rs"]
+pub(crate) mod emergency_tests;
+
+#[cfg(test)]
 mod tests {
     use mirror_proto::component::{ComponentState, SyncVars};
     use sl_net::{MirrorServer, ServerConfig, world::NetObject};
@@ -601,6 +730,7 @@ mod tests {
 
     fn generator(flags: u8, progress: f32) -> Generator {
         Generator {
+            emergency: None,
             component: 0,
             flags_index: 0,
             sync_time_index: 1,

@@ -87,14 +87,25 @@ public sealed record PlayerEvent(int ConnectionId, uint NetId, int PlayerId, ulo
 /// assignment path when handled — including round-start assignment. The
 /// death-to-Spectator transition never fires it.
 /// </summary>
+/// <remarks>
+/// Use the copied actor identity, <see cref="PreviousRole"/>, and <see cref="ChangeReason"/>
+/// to decide. The callback does not grant live player access.
+/// <see cref="NewRole"/>, <see cref="SpawnFlags"/>, and <see cref="Cancel"/> stage
+/// changes only for the current assignment. If a handler throws or proposes values
+/// outside the accepted role or flag representation, all of that handler's changes
+/// are discarded. A previously accepted veto stays set. The host checks whether a
+/// proposed role is supported before committing.
+/// </remarks>
 public sealed class BeforeRoleChangeEvent : ICancellableEvent
 {
     public int ConnectionId { get; }
     public uint NetId { get; }
     public int PlayerId { get; }
-    /// <summary>Incarnation before this assignment's touch: deferred rechecks against
-    /// it will (correctly) fail after the change commits — resolve the player here
-    /// or re-resolve from the completed event instead of storing this value.</summary>
+    /// <summary>
+    /// Incarnation captured before the assignment. After a successful change, use the
+    /// identity from <see cref="RoleChangedEvent"/> for later live work in a supported
+    /// owner-command context. The old identity is not a live player reference.
+    /// </summary>
     public ulong PlayerIncarnation { get; }
     public RoleTypeId PreviousRole { get; }
     public RoleTypeId NewRole { get; set; }
@@ -120,13 +131,23 @@ public sealed class BeforeRoleChangeEvent : ICancellableEvent
         IsCancelled = cancelled;
     }
 
-    /// <summary>This incarnation as a resolvable identity value (pre-touch; resolve during dispatch).</summary>
+    /// <summary>Copied identity as of this decision, not a live player reference.</summary>
     public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
 
-    /// <summary>Resolves the player as of this dispatch, requiring owner-command context.</summary>
+    /// <summary>Attempts to resolve the player in a supported owner-command context.
+    /// Do not call this from the synchronous role decision; read the copied event data instead.</summary>
+    /// <returns>False if the player is missing or its captured identity no longer matches
+    /// or cannot be verified. This does not indicate a context refusal.</returns>
+    /// <exception cref="GameApiUnavailableException">Live resolution is unavailable
+    /// in this context or the host rejects reentry.</exception>
     public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
 
-    /// <summary>Resolves the player as of this dispatch; throws when gone or reused.</summary>
+    /// <summary>Resolves the player in a supported owner-command context.
+    /// The synchronous role decision does not provide that context.</summary>
+    /// <exception cref="GameApiUnavailableException">Live resolution is unavailable
+    /// in this context or the host rejects reentry.</exception>
+    /// <exception cref="GameEntityUnavailableException">The captured player is missing,
+    /// its identity no longer matches, or its captured identity cannot be verified.</exception>
     public Player GetPlayer() => IncarnationIdentity.Resolve();
 
     public void Cancel() => IsCancelled = true;

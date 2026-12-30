@@ -231,6 +231,11 @@ pub struct GrapplePrefab {
     pause_drag: u8,
 }
 
+struct LivePose {
+    root: super::pb2_pose::Pose,
+    dragger: super::pb2_pose::Dragger,
+}
+
 struct Live {
     articulation: Articulation,
     previous: Option<Vec3>,
@@ -242,6 +247,7 @@ struct Live {
 #[derive(Default)]
 pub struct Simulator {
     live: Option<Live>,
+    pb2: Option<LivePose>,
     pub(crate) owner: Option<ConnectionId>,
     pub(crate) terminal_fate: Option<u8>,
     frame: Option<Box<[BodyState; 11]>>,
@@ -250,6 +256,38 @@ pub struct Simulator {
 }
 
 impl Simulator {
+    /// PB2 instantiates the authored Animator root; it has no rigid body island.
+    pub(crate) fn spawn_pb2(prefab: &super::pb2_attachment::Prefab, owner: ConnectionId) -> Self {
+        Self {
+            owner: Some(owner),
+            pb2: Some(LivePose {
+                root: prefab.initial(),
+                dragger: Default::default(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn simulate_pb2(
+        &mut self,
+        prefab: &super::pb2_attachment::Prefab,
+        attachment: Option<super::pb2_pose::Pose>,
+        elapsed: f64,
+    ) {
+        let Some(live) = &mut self.pb2 else {
+            return;
+        };
+        if prefab.pause_drag || self.terminal_fate.is_some() {
+            return;
+        }
+        let Some(attachment) = attachment else {
+            live.dragger.reset();
+            return;
+        };
+        if let Some(pose) = live.dragger.update(live.root, attachment, elapsed as f32) {
+            live.root = pose;
+        }
+    }
     pub fn spawn(
         prefab: &GrapplePrefab,
         map: &sl_physics::PhysicsWorld,
@@ -295,6 +333,12 @@ impl Simulator {
     pub(crate) fn finish_drag(&mut self, fate: u8) {
         self.terminal_fate = Some(fate);
         self.owner = None;
+        if self.pb2.is_some() {
+            // PB2 stops dragging on either terminal fate. Keep the final
+            // Animator transform; no legacy rigidbody simulation follows it.
+            self.freeze();
+            return;
+        }
         // Scp953GrappleReceiverDeathAnimation destroys physics immediately on disguise.
         // On a headless server the default Abandoned freeze time is int.MaxValue.
         if fate == super::fate::DISGUISED {
@@ -368,7 +412,8 @@ impl Simulator {
 
     /// Accept only complete, strictly ordered solver frames. No network input.
     pub fn advance(&mut self, time: f64, bodies: [BodyState; 11]) -> bool {
-        if self.frozen.is_some()
+        if self.pb2.is_some()
+            || self.frozen.is_some()
             || !time.is_finite()
             || self.fixed_time.is_some_and(|last| time <= last)
             || bodies.iter().any(|b| {
@@ -395,16 +440,22 @@ impl Simulator {
 
     pub fn root(&self) -> Option<(Vec3, [f32; 4])> {
         self.frozen
+            .or_else(|| {
+                self.pb2
+                    .as_ref()
+                    .map(|p| (p.root.position, p.root.rotation))
+            })
             .or_else(|| self.frame.as_ref().map(|f| (f[0].position, f[0].rotation)))
     }
 
     /// `DestroyPhysics` releases bodies but retains the last world transform.
     pub fn freeze(&mut self) -> bool {
-        if self.terminal_fate.is_none() || self.frame.is_none() {
+        if self.terminal_fate.is_none() || self.root().is_none() || self.frozen.is_some() {
             return false;
         }
         self.frozen = self.root();
         self.live = None;
+        self.pb2 = None;
         self.frame = None;
         true
     }

@@ -5256,3 +5256,358 @@ fn dummy_item_group_order_follows_dictionary_slot_reuse_after_drop_and_give() {
         "the new medkit reuses the coin's slot: {panel}"
     );
 }
+
+#[test]
+#[ignore = "requires stock PB2 gameplay fixtures"]
+fn pb2_late_spectator_receives_seven_default_round_dummies() {
+    pb2_late_spectator_default_round_dummies(7);
+}
+
+#[test]
+#[ignore = "requires stock PB2 gameplay fixtures"]
+fn pb2_late_spectator_receives_six_default_round_dummies() {
+    pb2_late_spectator_default_round_dummies(6);
+}
+
+fn pb2_late_spectator_default_round_dummies(dummy_count: usize) {
+    use mirror_proto::{NetworkWriter, message_id};
+    use sl_game::roles::{ROLE_SYNC_INFO, ROLE_SYNC_INFO_PACK, is_fpc, is_spectatable};
+    use sl_game::waypoints::RelativePosition;
+    let mut f = fixture().expect("required PB2 fixtures");
+    // Match the local RA report: one real player and six or seven ordinary default
+    // dummies added before the forced round starts. No artificial role changes
+    // on the dummies, and no spectator-hidden flags.
+    let other = f.players.get(2).unwrap();
+    f.session.on_disconnected(2, Some(other.net_id));
+    f.players
+        .on_disconnected(&mut f.world, &mut f.server, 2, 0.6);
+    f.server.on_disconnected(2);
+    f.join_order.retain(|&conn| conn != 2);
+    f.set_role(1, role::NONE);
+    f.session.config.online_mode = false;
+    f.session.config.late_join_time = 0.0;
+
+    let data = scp_fixtures::root();
+    let facility = MapGenerator::new(&MapGenData::load(&data.join("world/mapgen.json")).unwrap())
+        .unwrap()
+        .generate(12345);
+    f.session.waypoints = Waypoints::from_net_ids(
+        facility
+            .rooms
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (100 + i as u32, r.position))
+            .collect(),
+    );
+    let templates =
+        sl_proto::Templates::load(&f.schema, &data.join("world/identities.json")).unwrap();
+    let summary = templates
+        .scene
+        .iter()
+        .find(|t| t.behaviour_index(sl_game::round_end::COMPONENT).is_some())
+        .expect("PB2 RoundSummary")
+        .clone();
+    let summary_id = f.world.spawn(
+        &mut f.server,
+        sl_game::objects::instantiate(&summary),
+        None,
+        0.7,
+    );
+    f.session.set_round_summary(summary_id, summary, 0.7);
+    assert!(f.session.set_round_locked(true));
+
+    let disguises: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(data.join("world/disguises.json")).unwrap()).unwrap();
+    let p = sl_game::scp953::Scp953Params::from_roles(
+        &f.roles_data,
+        serde_json::from_value(disguises["disguises"].clone()).unwrap(),
+    )
+    .unwrap();
+    f.session.set_scp953(p);
+
+    for n in 0..dummy_count {
+        assert_eq!(
+            f.run(&Sender::Console, "dummy spawn", 1.0 + n as f64 * 0.1)
+                .unwrap(),
+            "A dummy has been spawned."
+        );
+    }
+    let dummies = f.players.dummies().to_vec();
+    assert_eq!(dummies.len(), dummy_count);
+    let mut ready = vec![(1, "local_player".to_owned())];
+    ready.extend(
+        dummies
+            .iter()
+            .map(|&c| (c, sl_game::auth::DUMMY_USER_ID.to_owned())),
+    );
+    f.players.update(&mut f.world, 1.8).unwrap();
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 1.8);
+    assert!(f.session.force_start(&mut f.world, 1.8));
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 3.0);
+    assert!(f.session.round_started());
+    let expected: HashMap<u32, (ConnectionId, i8, i32)> = dummies
+        .iter()
+        .map(|&conn| {
+            let handle = f.players.get(conn).unwrap();
+            let state = f.session.role(conn).unwrap();
+            assert!(
+                is_spectatable(state.role),
+                "default dummy {conn} received non-spectatable role {}",
+                state.role
+            );
+            (handle.net_id, (conn, state.role, handle.player_id))
+        })
+        .collect();
+    assert_eq!(expected.len(), dummy_count);
+
+    let original = f.players.get(1).unwrap();
+    f.session.on_disconnected(1, Some(original.net_id));
+    f.players
+        .on_disconnected(&mut f.world, &mut f.server, 1, 4.0);
+    f.server.on_disconnected(1);
+    ready.retain(|(c, _)| *c != 1);
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 4.0);
+    f.server.flush(4.0);
+    while f.server.poll_transmit().is_some() {}
+
+    let host = f.players.host().unwrap();
+    assert_eq!(
+        f.players.factory.get(
+            f.world.get(host.net_id).unwrap(),
+            "CharacterClassManager",
+            "RoundStarted"
+        ),
+        Some(&[1][..])
+    );
+
+    f.server.on_connected(1, 5.0);
+    let late = f
+        .players
+        .on_add_player(&mut f.world, &mut f.server, 1, 5.0)
+        .unwrap()
+        .unwrap();
+    assert_ne!(late.net_id, original.net_id);
+    f.session.on_player_added(1);
+    ready.push((1, "local_player".to_owned()));
+    f.session
+        .on_ready_client(1, &f.players, &mut f.world, &mut f.server, 5.0);
+    // A gameplay update before a due Mirror send tick cannot advance the
+    // pending transition. Then follow the production owner send/update order.
+    f.players.update(&mut f.world, 5.001).unwrap();
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 5.001);
+    assert_eq!(f.session.role(1).unwrap().role, role::NONE);
+    f.server.flush(5.002);
+    f.players.update(&mut f.world, 5.01).unwrap();
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 5.01);
+    f.server.flush(5.01);
+
+    let mut spawned = std::collections::HashSet::new();
+    let mut roles = HashMap::new();
+    let mut fpc_positions = std::collections::HashSet::new();
+    let mut self_spectator = 0;
+    let mut round_notice_count = 0;
+    let mut host_round_started_on_wire = false;
+    let mut initial_spawn_finished = false;
+    let mut snapshot_batch = None;
+    let mut local_role_batch = None;
+    let mut batch = 0;
+    while let Some(tx) = f.server.poll_transmit() {
+        if tx.conn != 1 {
+            continue;
+        }
+        batch += 1;
+        for packet in unbatch(&tx.data).unwrap().1 {
+            if let Some(Message::Rpc(call)) = Message::decode(packet).unwrap()
+                && call.function_hash
+                    == mirror_proto::function_hash(
+                        "System.Void CharacterClassManager::RpcRoundStarted()",
+                    )
+            {
+                assert_eq!(call.net_id, host.net_id);
+                assert_eq!(
+                    call.component_index,
+                    f.players
+                        .factory
+                        .component_index("CharacterClassManager")
+                        .unwrap()
+                );
+                assert!(call.payload.is_empty());
+                assert_eq!(
+                    self_spectator, 1,
+                    "round-state notice follows the local Spectator role"
+                );
+                round_notice_count += 1;
+            }
+            if matches!(
+                Message::decode(packet).unwrap(),
+                Some(Message::ObjectSpawnFinished)
+            ) {
+                initial_spawn_finished = true;
+            }
+            if let Some(Message::Spawn(spawn)) = Message::decode(packet).unwrap() {
+                spawned.insert(spawn.net_id);
+                if spawn.net_id == host.net_id {
+                    // CharacterClassManager.SerializeSyncVars(initialState=true):
+                    // pastebin string, max players ushort, RoundStarted bool.
+                    // Decode the actual observer payload, not the server's field.
+                    let index = usize::from(
+                        f.players
+                            .factory
+                            .component_index("CharacterClassManager")
+                            .unwrap(),
+                    );
+                    let mut payload = NetworkReader::new(spawn.payload.as_deref().unwrap());
+                    let mask = payload.read_var_u64().unwrap();
+                    assert_ne!(mask & (1u64 << index), 0);
+                    for (i, component) in f
+                        .world
+                        .get(host.net_id)
+                        .unwrap()
+                        .components
+                        .iter()
+                        .enumerate()
+                        .take(index)
+                    {
+                        if mask & (1u64 << i) == 0 {
+                            continue;
+                        }
+                        // Mirror's safety byte is modulo 256, not a length prefix.
+                        // Component size is used only to locate the game field.
+                        let mut frame = NetworkWriter::new();
+                        mirror_proto::component::serialize_component(
+                            &**component,
+                            &mut frame,
+                            true,
+                        );
+                        let size = frame.as_bytes().len();
+                        assert_eq!(payload.read_u8().unwrap(), (size - 1) as u8);
+                        payload.read_bytes(size - 1).unwrap();
+                    }
+                    let len = usize::from(payload.read_u8().unwrap());
+                    let mut class = NetworkReader::new(payload.read_bytes(len).unwrap());
+                    class.read_string().unwrap();
+                    class.read_u16().unwrap();
+                    host_round_started_on_wire = class.read_bool().unwrap();
+                    assert!(host_round_started_on_wire);
+                    assert_eq!(class.remaining(), 0);
+                }
+                if expected.contains_key(&spawn.net_id) {
+                    assert!(!spawn.is_owner && !spawn.is_local_player);
+                }
+            }
+            let (id, body) = unpack(packet).unwrap();
+            let mut reader = NetworkReader::new(body);
+            if id == message_id(ROLE_SYNC_INFO_PACK) {
+                snapshot_batch = Some(batch);
+                assert!(initial_spawn_finished && host_round_started_on_wire);
+                assert!(roles.is_empty(), "single initial rolepack");
+                assert!(
+                    spawned.contains(&host.net_id)
+                        && spawned.contains(&summary_id)
+                        && spawned.contains(&late.net_id)
+                );
+                for _ in 0..reader.read_u16().unwrap() {
+                    let net_id = reader.read_u32().unwrap();
+                    let role = reader.read_i8().unwrap();
+                    assert!(roles.insert(net_id, role).is_none());
+                    if net_id == late.net_id {
+                        assert_eq!(role, role::NONE);
+                        reader.read_u8().unwrap();
+                    }
+                    if is_fpc(role) {
+                        if sl_game::roles::uses_unit_names(role) {
+                            reader.read_u8().unwrap();
+                        }
+                        if role == role::SCP_049_2 {
+                            reader.read_u16().unwrap();
+                            reader.read_bool().unwrap();
+                        }
+                        let position = RelativePosition::read(&mut reader).unwrap();
+                        reader.read_u16().unwrap();
+                        if expected.contains_key(&net_id) {
+                            assert_ne!(
+                                position.waypoint, 0,
+                                "valid initial camera anchor for role {role}"
+                            );
+                        }
+                    }
+                }
+                assert_eq!(reader.remaining(), 0, "entire native rolepack parsed");
+            } else if id == message_id(ROLE_SYNC_INFO) {
+                let owner = reader.read_u32().unwrap();
+                let role = reader.read_i8().unwrap();
+                if owner == late.net_id && role == role::SPECTATOR {
+                    local_role_batch = Some(batch);
+                    assert!(initial_spawn_finished && host_round_started_on_wire);
+                    assert_eq!(reader.read_u8().unwrap(), sl_game::roles::spawn_flags::ALL);
+                    assert_eq!(reader.read_u8().unwrap(), 0, "SpectatorSpawnReason.None");
+                    assert_eq!(reader.remaining(), 0);
+                    self_spectator += 1;
+                    assert!(expected.keys().all(|id| roles.contains_key(id)));
+                }
+            } else if id == message_id(sl_game::fpc::FPC_POSITION) {
+                for _ in 0..reader.read_u16().unwrap() {
+                    let player_id = sl_game::fpc::read_player_id(&mut reader).unwrap();
+                    let sync = sl_game::fpc::SyncData::read(&mut reader).unwrap();
+                    if sync.position.is_some() {
+                        fpc_positions.insert(player_id);
+                    }
+                }
+            } else if id == message_id(sl_game::session::spectating::SPECTATABLE_VISIBILITY_MESSAGE)
+            {
+                let player_id = sl_game::fpc::read_player_id(&mut reader).unwrap();
+                let hidden = reader.read_bool().unwrap();
+                assert!(
+                    !hidden || !expected.values().any(|(_, _, id)| *id == player_id),
+                    "ordinary dummy must not be hidden"
+                );
+            }
+        }
+    }
+    assert_eq!(self_spectator, 1);
+    assert_eq!(
+        round_notice_count, 1,
+        "new late Spectator receives exactly one local round-state notice"
+    );
+    assert_eq!(f.session.role(1).unwrap().role, role::SPECTATOR);
+    assert!(host_round_started_on_wire);
+    assert!(snapshot_batch.is_some() && local_role_batch.is_some());
+    assert!(
+        snapshot_batch < local_role_batch,
+        "the initial roster must leave in the earlier owner send stage; a same-batch late Spectator can precede RoundSummary.Start"
+    );
+    eprintln!(
+        "PB2 late spectator: roster batch {snapshot_batch:?}; local role batch {local_role_batch:?}"
+    );
+    assert_eq!(roles.len(), dummy_count + 2);
+    for (&net_id, &(conn, role, player_id)) in &expected {
+        assert!(spawned.contains(&net_id));
+        assert_eq!(roles.get(&net_id), Some(&role));
+        if is_fpc(role) {
+            assert!(
+                fpc_positions.contains(&player_id),
+                "dummy role {role} has an initial FPC update"
+            );
+        }
+        let mut writer = NetworkWriter::new();
+        writer.write_u32(net_id);
+        assert!(f.session.on_spectated_net_id(
+            1,
+            writer.as_bytes(),
+            &f.players,
+            &mut f.server,
+            5.1
+        ));
+        assert_eq!(
+            f.session
+                .ready_effective_player_view_position(1, &f.players, &f.world, &f.server),
+            Some(f.session.role(conn).unwrap().position),
+            "target can be selected without a respawn"
+        );
+    }
+}

@@ -487,6 +487,11 @@ impl Warhead {
         (self.started + self.scenario().total() - now).max(0.0)
     }
 
+    /// The SCP-953 reaction waits until the scenario's additional time has elapsed.
+    pub(crate) fn at_voice_countdown(&self, now: f64) -> bool {
+        self.in_progress() && !self.detonated && self.remaining(now) <= f64::from(self.scenario().time)
+    }
+
     pub fn detonated(&self) -> bool {
         self.detonated
     }

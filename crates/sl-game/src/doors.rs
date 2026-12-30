@@ -156,6 +156,78 @@ pub struct DoorAnim {
     /// closed -> open delta to reach the closed pose.
     pub rest_is_open: bool,
     native: Option<NativeDoorAnimation>,
+    pry: Option<NativePryAnimation>,
+    pry_moveable: String,
+}
+
+#[derive(Clone, Debug)]
+struct NativePryAnimation {
+    root: Affine,
+    close: sl_proto::templates::DoorCompiledClip,
+    data: sl_proto::templates::DoorPryAnimation,
+}
+
+impl NativePryAnimation {
+    fn pry_rate(&self) -> f32 {
+        self.data.clip.speed / self.data.clip.clip_duration
+    }
+
+    fn close_rate(&self) -> f32 {
+        self.close.speed / self.close.clip_duration
+    }
+
+    fn duration(&self) -> f32 {
+        self.data.exit_time / self.pry_rate()
+            + self
+                .data
+                .exit_duration
+                .max((1.0 - self.data.close_offset) / self.close_rate())
+    }
+
+    /// The stock ordinary Gate has only translation bindings in both clips.
+    /// Convert that local translation to an authored-relative world motion.
+    fn delta(&self, elapsed: f32, path: &str) -> Option<Vec3> {
+        use crate::door_curves::{blend, position};
+
+        let close = &self.close;
+        let pry = &self.data.clip;
+        let binding = close
+            .bindings
+            .iter()
+            .find(|b| b.path == path && b.attribute == 1)?;
+        let p = binding.parent_matrix;
+        let parent = Affine([p[0], p[1], p[2]]);
+        let rest = position(close, path, 1.0)?;
+        if elapsed >= self.duration() {
+            return Some([0.0; 3]);
+        }
+        let pry_time = elapsed * self.pry_rate();
+        let pried = position(pry, path, pry_time)?;
+        let exit = self.data.exit_time / self.pry_rate();
+        let pose = if elapsed >= exit {
+            let since_exit = elapsed - exit;
+            let closed = position(
+                close,
+                path,
+                self.data.close_offset + self.close_rate() * since_exit,
+            )?;
+            let weight = if self.data.exit_duration > 0.0 {
+                (since_exit / self.data.exit_duration).min(1.0)
+            } else {
+                1.0
+            };
+            blend(pried, closed, weight)?
+        } else {
+            let weight = if pry.transition_duration > 0.0 {
+                (elapsed / pry.transition_duration).min(1.0)
+            } else {
+                1.0
+            };
+            blend(rest, pried, weight)?
+        };
+        let delta = std::array::from_fn(|i| pose[i] - rest[i]);
+        Some(self.root.then(&parent).vector(delta))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -221,6 +293,8 @@ struct Door {
     pry_cooldown: f32,
     /// `PryableDoor._isBeingPried`.
     is_being_pried: bool,
+    /// Separate Animator time: a pry can move the panels without changing TargetState.
+    pry_elapsed: Option<f32>,
     /// Seconds since the door was last told to open, while it stays open.
     open_for: Option<f32>,
     /// Has a `DoorEventOpenerExtension`.
@@ -268,6 +342,44 @@ struct Door {
     /// `BasicDoor._animationNeedsRefreshing`: the target changed but the interrupt threshold
     /// has not been reached yet; `Update` retries applying the animation.
     anim_pending: bool,
+    /// Normalized state timing for a Roller with no usable Animator model.
+    roller_timing: Option<RollerTiming>,
+}
+
+struct RollerTiming {
+    open: f32,
+    close: f32,
+}
+
+impl RollerTiming {
+    fn from_behaviour(behaviour: &sl_proto::templates::BehaviourTemplate) -> Option<Self> {
+        if behaviour.script != "Interactables.Interobjects.PryableDoor" {
+            return None;
+        }
+        let timing = behaviour.settings.get("roller_transition_seconds")?;
+        let seconds = |key| {
+            let value = timing.get(key)?.as_f64()? as f32;
+            (value.is_finite() && value > 0.0).then_some(value)
+        };
+        Some(Self {
+            open: seconds("open")?,
+            close: seconds("close")?,
+        })
+    }
+
+    fn advance(&self, progress: f32, target: bool, dt: f32) -> f32 {
+        if !dt.is_finite() || dt <= 0.0 {
+            return progress;
+        }
+        let duration = if target { self.open } else { self.close };
+        let step = dt / duration;
+        // Continue from the current normalized state on an accepted reversal.
+        if target {
+            (progress + step).min(1.0)
+        } else {
+            (progress - step).max(0.0)
+        }
+    }
 }
 
 impl Door {
@@ -281,17 +393,20 @@ impl Door {
         if destroyed {
             return false;
         }
-        if let Some(a) = &self.anim
+        let interrupt = self
+            .anim
+            .as_ref()
+            .map(|animation| animation.interrupt)
+            .or_else(|| self.roller_timing.as_ref().map(|_| INTERRUPT_PRYABLE));
+        if let Some(interrupt) = interrupt
             && self.anim_target.is_some()
         {
-            let exact = self
-                .native_exact_state(a)
-                .unwrap_or_else(|| a.exact_state(self.progress));
+            let exact = self.exact_state(false);
             if target {
-                if exact > 1.0 - a.interrupt {
+                if exact > 1.0 - interrupt {
                     return false;
                 }
-            } else if exact < a.interrupt {
+            } else if exact < interrupt {
                 return false;
             }
         }
@@ -310,6 +425,18 @@ impl Door {
         if destroyed {
             return 1.0;
         }
+        if self.roller_timing.is_some() {
+            return self.progress;
+        }
+        if let Some((a, pry, elapsed)) = self.pry_pose()
+            && a.max_dis > a.min_dis
+            && let Some(delta) = pry.delta(elapsed, &a.pry_moveable)
+        {
+            let distance = (0..3)
+                .map(|i| (a.moveable_rest[i] + delta[i] - a.stator_rest[i]).abs())
+                .sum::<f32>();
+            return ((distance - a.min_dis) / (a.max_dis - a.min_dis)).clamp(0.0, 1.0);
+        }
         match &self.anim {
             Some(a) => self
                 .native_exact_state(a)
@@ -323,6 +450,11 @@ impl Door {
                 }
             }
         }
+    }
+
+    fn pry_pose(&self) -> Option<(&DoorAnim, &NativePryAnimation, f32)> {
+        let animation = self.anim.as_ref()?;
+        Some((animation, animation.pry.as_ref()?, self.pry_elapsed?))
     }
 
     fn native_exact_state(&self, animation: &DoorAnim) -> Option<f32> {
@@ -384,6 +516,16 @@ impl Door {
     /// progress toward the target pose and maintain the closing trigger phase
     /// (`DoorVariant.Update`'s `_collidersActivationPending`).
     fn step_animation(&mut self, dt: f32, pending_target: Option<bool>, destroyed: bool) {
+        if let Some((_, pry, elapsed)) = self.pry_pose() {
+            let end = pry.duration();
+            if elapsed < end {
+                // Commit the closed sample before dropping the transient: standstill progress
+                // would otherwise leave the last animated affine in the physics cache.
+                self.pry_elapsed = Some((elapsed + dt.max(0.0)).min(end));
+                return;
+            }
+            self.pry_elapsed = None;
+        }
         if self.anim_pending
             && let Some(target) = pending_target
             && self.try_apply_animation(target, destroyed)
@@ -412,6 +554,8 @@ impl Door {
                     self.progress = (self.progress - step).max(goal);
                 }
             }
+        } else if let Some(roller) = &self.roller_timing {
+            self.progress = roller.advance(self.progress, target, dt);
         } else {
             self.progress = if target { 1.0 } else { 0.0 };
         }
@@ -441,6 +585,7 @@ impl Door {
             || self.denied_cooldown > 0.0
             || self.pry_cooldown > 0.0
             || self.is_being_pried
+            || self.pry_elapsed.is_some()
             || self.anim_pending
             || self.closing_trigger
             || self.anim_target != Some(self.target)
@@ -685,6 +830,8 @@ pub struct DoorPhysics {
     /// SCP-096's `CheckDoorHit` skips breakable doors whose exact state is 1 even
     /// while the animation progress is still below 1.
     pub exact: f32,
+    // Invalidates the panel pose cache even when exact state and target progress are unchanged.
+    pub(crate) pry_elapsed: Option<f32>,
 }
 
 /// Deferred door operation queued during `Session` gameplay updates (when `Doors` is owned by the
@@ -840,6 +987,49 @@ fn build_anim(
         max_dis: state.max_dis,
         interrupt: interrupt_of(schema, script),
         rest_is_open: spawn_open,
+        pry_moveable: state.moveable.clone(),
+        pry: if !spawn_open && !d.open_on_prying {
+            let root = Affine::from_pose(world_position, world_rotation)
+                .then(&Affine::scaling(world_scale));
+            a.pry.as_ref().and_then(|pry| {
+                let close = &a.compiled_curves.as_ref()?.close;
+                let usable_clip = |clip: &sl_proto::templates::DoorCompiledClip| {
+                    clip.clip_duration.is_finite()
+                        && clip.clip_duration > 0.0
+                        && clip.speed.is_finite()
+                        && clip.speed > 0.0
+                        && clip.bindings.iter().all(|b| b.attribute == 1)
+                };
+                if !usable_clip(close)
+                    || !usable_clip(&pry.clip)
+                    || !pry.clip.transition_duration.is_finite()
+                    || pry.clip.transition_duration < 0.0
+                    || !pry.exit_time.is_finite()
+                    || !(0.0..=1.0).contains(&pry.exit_time)
+                    || !pry.exit_duration.is_finite()
+                    || pry.exit_duration < 0.0
+                    || !pry.close_offset.is_finite()
+                    || !(0.0..=1.0).contains(&pry.close_offset)
+                    || a.panels.is_empty()
+                {
+                    return None;
+                }
+                let motion = NativePryAnimation {
+                    root,
+                    close: close.clone(),
+                    data: pry.clone(),
+                };
+                let end = motion.duration();
+                (end.is_finite()
+                    && end > 0.0
+                    && a.panels
+                        .iter()
+                        .all(|panel| motion.delta(0.0, &panel.path).is_some()))
+                .then_some(motion)
+            })
+        } else {
+            None
+        },
         native: if native_lcz && !spawn_open {
             a.compiled_curves.as_ref().and_then(|curves| {
                 let path = &state.moveable;
@@ -1102,6 +1292,12 @@ impl Doors {
                 initial_open,
                 t.object == "LCZ BreakableDoor",
             );
+            // Never drop existing animation or collider motion for the timing fallback.
+            let roller_timing = if anim.is_none() {
+                RollerTiming::from_behaviour(b)
+            } else {
+                None
+            };
             let playback = anim
                 .as_ref()
                 .and_then(|a| a.native.as_ref())
@@ -1122,6 +1318,7 @@ impl Doors {
                     pry_positions: d.pry_positions,
                     pry_cooldown: 0.0,
                     is_being_pried: false,
+                    pry_elapsed: None,
                     open_for: initial_open.then_some(f32::INFINITY),
                     event_opener: d.event_opener,
                     bypass_2176: d.bypass_2176,
@@ -1150,6 +1347,7 @@ impl Doors {
                     destroyed: initial_destroyed,
                     closing_trigger: false,
                     anim_pending: false,
+                    roller_timing,
                 },
             );
             if !d.sub_doors.is_empty() {
@@ -1835,6 +2033,11 @@ impl Doors {
         door.is_being_pried = duration > 0.0;
         if open {
             self.set_target_state(world, key, true);
+        } else if !door.destroyed
+            && !door.target
+            && door.anim.as_ref().is_some_and(|a| a.pry.is_some())
+        {
+            door.pry_elapsed = Some(0.0);
         }
         true
     }
@@ -2183,6 +2386,7 @@ impl Doors {
             (net_id, component),
             permission::ALL,
             false,
+            true,
             now,
         )
     }
@@ -2446,26 +2650,12 @@ impl Doors {
         out
     }
 
-    /// Evaluated LCZ panel motions, when complete locally extracted native curves are available.
+    /// Evaluated panel motions, when complete locally extracted native curves are available.
     pub fn native_panel_affines(&self, net_id: u32) -> Option<Vec<(String, Affine)>> {
-        let (&key, door) = self
-            .doors
-            .iter()
-            .find(|((id, _), door)| *id == net_id && door.playback.is_some())?;
+        let (&key, door) = self.doors.iter().find(|((id, _), door)| {
+            *id == net_id && (door.pry_elapsed.is_some() || door.playback.is_some())
+        })?;
         let anim = door.anim.as_ref()?;
-        let native = anim.native.as_ref()?;
-        let (source_open, source_time, target_open, target_time, weight) =
-            door.playback.as_ref()?.state(&native.curves);
-        let source = if source_open {
-            &native.curves.open
-        } else {
-            &native.curves.close
-        };
-        let target = if target_open {
-            &native.curves.open
-        } else {
-            &native.curves.close
-        };
         let template = self.templates.get(&net_id)?;
         let behaviour_path = &template.behaviours[key.1].path;
         let prefix = match self
@@ -2479,16 +2669,30 @@ impl Doors {
         anim.panels
             .iter()
             .map(|panel| {
-                let motion = crate::door_curves::leaf_motion(
-                    native.root,
-                    &native.curves.close,
-                    source,
-                    source_time,
-                    target,
-                    target_time,
-                    weight,
-                    &panel.path,
-                )?;
+                let motion = if let Some((_, pry, elapsed)) = door.pry_pose() {
+                    Affine::translation(pry.delta(elapsed, &panel.path)?)
+                } else {
+                    let native = anim.native.as_ref()?;
+                    let (source_open, source_time, target_open, target_time, weight) =
+                        door.playback.as_ref()?.state(&native.curves);
+                    let clip = |open| {
+                        if open {
+                            &native.curves.open
+                        } else {
+                            &native.curves.close
+                        }
+                    };
+                    crate::door_curves::leaf_motion(
+                        native.root,
+                        &native.curves.close,
+                        clip(source_open),
+                        source_time,
+                        clip(target_open),
+                        target_time,
+                        weight,
+                        &panel.path,
+                    )?
+                };
                 Some((format!("{prefix}/{}", panel.path), motion))
             })
             .collect()
@@ -2506,6 +2710,7 @@ impl Doors {
                 trigger: false,
                 progress: blast.progress,
                 exact: blast.progress,
+                pry_elapsed: None,
             };
         }
         let mut progress: f32 = 0.0;
@@ -2513,6 +2718,7 @@ impl Doors {
         let mut trigger = false;
         let mut any = false;
         let mut all_destroyed = true;
+        let mut pry_elapsed = None::<f32>;
         let mut keys: Vec<(u32, usize)> = self
             .doors
             .keys()
@@ -2539,12 +2745,16 @@ impl Doors {
             progress = progress.max(door.progress);
             exact = exact.max(door.exact_state(destroyed));
             trigger |= door.colliders_trigger(destroyed);
+            if let Some(elapsed) = door.pry_elapsed {
+                pry_elapsed = Some(pry_elapsed.map_or(elapsed, |current| current.max(elapsed)));
+            }
         }
         DoorPhysics {
             enabled: !any || !all_destroyed,
             trigger,
             progress,
             exact,
+            pry_elapsed,
         }
     }
 
@@ -2826,6 +3036,7 @@ impl Doors {
                 d.destroyed = destroyed;
                 woke = true;
                 if destroyed {
+                    d.pry_elapsed = None;
                     // BreakableDoor.TargetStateChanged ignores changes while destroyed.
                     d.progress = d.anim.as_ref().map_or(1.0, |a| a.pose(true));
                     d.closing_trigger = false;
@@ -3140,6 +3351,26 @@ impl Doors {
         player: Interactor,
         now: f64,
     ) -> (Interaction, Option<PermissionFeedback>) {
+        self.interact_with_feedback_for_team(
+            world,
+            server,
+            payload,
+            player,
+            i32::from(crate::roles::team::DEAD),
+            now,
+        )
+    }
+
+    /// A physical player's door interaction with their team for `DoorLockMode.ScpOverride`.
+    pub fn interact_with_feedback_for_team(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        payload: &[u8],
+        player: Interactor,
+        team: i32,
+        now: f64,
+    ) -> (Interaction, Option<PermissionFeedback>) {
         let metadata = if payload.len() == 5 && !player.bypass {
             let net_id = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
             self.templates.get(&net_id).and_then(|template| {
@@ -3158,7 +3389,8 @@ impl Doors {
         } else {
             None
         };
-        let result = self.interact(world, server, payload, player, now);
+        let scp = team == i32::from(crate::roles::team::SCPS);
+        let result = self.interact_as(world, server, payload, player, scp, now);
         let feedback = metadata.and_then(|(required, denial_ready, requester)| {
             if required == 0 {
                 return None;
@@ -3184,6 +3416,18 @@ impl Doors {
         server: &mut MirrorServer,
         payload: &[u8],
         player: Interactor,
+        now: f64,
+    ) -> Interaction {
+        self.interact_as(world, server, payload, player, false, now)
+    }
+
+    fn interact_as(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        payload: &[u8],
+        player: Interactor,
+        scp: bool,
         now: f64,
     ) -> Interaction {
         let Interactor {
@@ -3269,7 +3513,15 @@ impl Doors {
             }
             return Interaction::Ignored;
         }
-        self.server_interact(world, server, (net_id, component), permissions, bypass, now)
+        self.server_interact(
+            world,
+            server,
+            (net_id, component),
+            permissions,
+            bypass,
+            scp,
+            now,
+        )
     }
 
     pub fn trigger_airlock_lockdown(
@@ -3312,6 +3564,7 @@ impl Doors {
         (net_id, component): (u32, usize),
         held: u16,
         bypass: bool,
+        scp: bool,
         now: f64,
     ) -> Interaction {
         let locks = self
@@ -3333,7 +3586,7 @@ impl Doors {
             (BEEP, DENIED_ANIMS)
         };
 
-        if locks > 0 && !bypass && !lock_allows(locks, open) {
+        if locks > 0 && !bypass && !lock_allows_for_interactor(locks, open, scp) {
             let door = self.doors.get_mut(&(net_id, component)).unwrap();
             if door.denied_cooldown <= 0.0 {
                 door.denied_cooldown = DENIED_COOLDOWN;
@@ -3447,7 +3700,12 @@ pub(crate) fn check_permissions(required: u16, require_all: bool, held: u16) -> 
     ok || required == 0
 }
 
-/// `TryResolveLock` without bypass mode or plugins: what the lock mode still allows.
+/// `DoorVariant.TryResolveLock`: the SCP team can also use doors in `ScpOverride` mode.
+fn lock_allows_for_interactor(locks: u16, open: bool, scp: bool) -> bool {
+    lock_allows(locks, open) || (scp && locks & FULL_LOCK == 0 && locks & SCP_OVERRIDE != 0)
+}
+
+/// What the lock mode allows without an actor-specific override.
 fn lock_allows(locks: u16, open: bool) -> bool {
     let (can_open, can_close) = if locks & FULL_LOCK != 0 || locks & SCP_OVERRIDE != 0 {
         (false, false)
@@ -3484,6 +3742,176 @@ mod tests {
             central_master_key_pem: None,
             enums: Vec::new(),
         })
+    }
+
+    fn roller_template(initial_open: bool) -> ObjectTemplate {
+        let mut template = test_template();
+        let behaviour = &mut template.behaviours[0];
+        behaviour.script = "Interactables.Interobjects.PryableDoor".into();
+        behaviour.settings.insert(
+            "roller_transition_seconds".into(),
+            serde_json::json!({ "open": 5.0, "close": 5.0 }),
+        );
+        behaviour.state = ComponentState::new(
+            SyncVars::new(vec![3], vec![vec![u8::from(initial_open)], vec![0, 0], vec![0]]),
+            0,
+        );
+        template
+    }
+
+    fn assert_roller_progress(door: &Door, expected: f32) {
+        let exact = door.exact_state(false);
+        assert!((exact - expected).abs() < 1e-5, "{exact} != {expected}");
+        assert!((door.progress - expected).abs() < 1e-5);
+    }
+
+    #[test]
+    fn pb2_roller_reports_normalized_target_transition() {
+        let mut doors = Doors::new(test_schema());
+        doors.add(1, &roller_template(false), [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        let door = doors.doors.get_mut(&(1, 0)).unwrap();
+
+        assert!(door.try_apply_animation(true, false));
+        assert_roller_progress(door, 0.0);
+        door.step_animation(1.0, None, false);
+        assert_roller_progress(door, 0.2);
+        assert!(!door.considered_open(false));
+        assert!(!door.try_apply_animation(false, false));
+        door.step_animation(4.0, None, false);
+        assert_roller_progress(door, 1.0);
+
+        assert!(door.try_apply_animation(false, false));
+        door.step_animation(1.0, None, false);
+        assert_roller_progress(door, 0.8);
+        assert!(door.passage_approved(false));
+        door.step_animation(4.0, None, false);
+        assert_roller_progress(door, 0.0);
+        assert!(!door.passage_approved(false));
+    }
+
+    #[test]
+    fn pb2_roller_pending_reversal_preserves_progress() {
+        let mut doors = Doors::new(test_schema());
+        doors.add(1, &roller_template(false), [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        let door = doors.doors.get_mut(&(1, 0)).unwrap();
+
+        assert!(door.try_apply_animation(true, false));
+        door.step_animation(4.0, None, false);
+        assert_roller_progress(door, 0.8);
+        assert!(!door.try_apply_animation(false, false));
+        door.anim_pending = true;
+        door.step_animation(0.95, Some(false), false);
+        assert!(door.anim_pending);
+        assert_roller_progress(door, 0.99);
+        door.step_animation(0.0, Some(false), false);
+        assert!(!door.anim_pending);
+        assert_eq!(door.anim_target, Some(false));
+        assert_roller_progress(door, 0.99);
+
+        door.step_animation(4.9, None, false);
+        assert_roller_progress(door, 0.01);
+        assert!(door.try_apply_animation(true, false));
+        assert_roller_progress(door, 0.01);
+        door.step_animation(1.0, None, false);
+        assert_roller_progress(door, 0.21);
+    }
+
+    #[test]
+    fn pb2_roller_spawn_and_same_target_are_settled_or_continuous() {
+        let mut doors = Doors::new(test_schema());
+        doors.add(1, &roller_template(true), [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        let door = doors.doors.get_mut(&(1, 0)).unwrap();
+        assert_roller_progress(door, 1.0);
+        assert!(!door.needs_update());
+        assert!(door.try_apply_animation(true, false));
+        assert_roller_progress(door, 1.0);
+        assert!(!door.needs_update());
+
+        assert!(door.try_apply_animation(false, false));
+        door.step_animation(1.0, None, false);
+        assert_roller_progress(door, 0.8);
+        assert!(door.try_apply_animation(false, false));
+        assert_roller_progress(door, 0.8);
+        door.step_animation(1.0, None, false);
+        assert_roller_progress(door, 0.6);
+        door.step_animation(10.0, None, false);
+        assert_roller_progress(door, 0.0);
+    }
+
+    #[test]
+    fn pb2_roller_timing_does_not_replace_existing_animation() {
+        use sl_proto::templates::{DoorAnimation, DoorPanel, DoorStateTransforms};
+
+        let mut template = roller_template(false);
+        template.behaviours[0].door.as_mut().unwrap().animation = Some(DoorAnimation {
+            open_time: 2.0,
+            close_time: 4.0,
+            open_reverse: false,
+            close_reverse: false,
+            panels: vec![DoorPanel {
+                path: "Panel".into(),
+                delta: [2.0, 0.0, 0.0],
+            }],
+            compiled_curves: None,
+            pry: None,
+            state: Some(DoorStateTransforms {
+                moveable: "Panel".into(),
+                stator: "Frame".into(),
+                moveable_rest: [0.0; 3],
+                stator_rest: [0.0; 3],
+                min_dis: 0.0,
+                max_dis: 2.0,
+                drive_delta: [2.0, 0.0, 0.0],
+            }),
+        });
+
+        let mut control_template = template.clone();
+        control_template.behaviours[0].settings.remove("roller_transition_seconds");
+        let mut doors = Doors::new(test_schema());
+        doors.add(1, &template, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        doors.add(2, &control_template, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        let motions = doors.panel_motions();
+        assert_eq!(motions[&1], motions[&2]);
+        assert_eq!(motions[&1][0].1, [2.0, 0.0, 0.0]);
+        for id in [1, 2] {
+            let door = doors.doors.get_mut(&(id, 0)).unwrap();
+            assert!(door.anim.is_some());
+            assert!(door.try_apply_animation(true, false));
+            door.step_animation(1.0, None, false);
+            assert_roller_progress(door, 0.5);
+            door.step_animation(1.0, None, false);
+            assert_roller_progress(door, 1.0);
+            assert!(door.try_apply_animation(false, false));
+            door.step_animation(1.0, None, false);
+            assert_roller_progress(door, 0.75);
+        }
+    }
+
+    #[test]
+    fn pb2_roller_invalid_or_unrelated_timing_keeps_no_clip_default() {
+        for timing in [
+            serde_json::json!({ "open": 0.0, "close": 5.0 }),
+            serde_json::json!({ "open": 5.0, "close": -1.0 }),
+            serde_json::json!({ "open": "5", "close": 5.0 }),
+            serde_json::json!({ "open": 5.0 }),
+            serde_json::json!({ "open": 1e100, "close": 5.0 }),
+        ] {
+            let mut template = roller_template(false);
+            template.behaviours[0].settings.insert("roller_transition_seconds".into(), timing);
+            let mut doors = Doors::new(test_schema());
+            doors.add(1, &template, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+            let door = doors.doors.get_mut(&(1, 0)).unwrap();
+            assert!(door.try_apply_animation(true, false));
+            assert_eq!(door.exact_state(false), 1.0);
+        }
+
+        let mut template = roller_template(false);
+        template.behaviours[0].script = "TestDoor".into();
+        let mut doors = Doors::new(test_schema());
+        doors.add(1, &template, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        let door = doors.doors.get_mut(&(1, 0)).unwrap();
+        assert!(door.try_apply_animation(true, false));
+        assert_eq!(door.exact_state(false), 1.0);
     }
 
     /// A synthetic `BasicDoor` with no extracted animation: one step reaches the target pose.
@@ -3697,6 +4125,125 @@ mod tests {
             Interaction::Ignored
         );
         assert!(doors.target_state(&world, key));
+    }
+
+    #[test]
+    fn scp079_can_open_another_scp079s_locked_door() {
+        let (mut doors, mut world, id, key) = fixture();
+        doors.doors.get_mut(&key).unwrap().kind = Kind::Basic;
+        let mut server = MirrorServer::new(ServerConfig::default());
+
+        doors.change_lock_of(&mut world, key, lock::REGULAR_079, true);
+        assert_eq!(
+            doors.scp079_interact(&mut world, &mut server, id, 1.0),
+            Interaction::Opened(id)
+        );
+        assert!(doors.target_state(&world, key));
+
+        doors.change_lock_of(&mut world, key, lock::ADMIN_COMMAND, true);
+        assert_eq!(
+            doors.scp079_interact(&mut world, &mut server, id, 2.0),
+            Interaction::Locked(id)
+        );
+        assert!(doors.target_state(&world, key));
+    }
+
+    #[test]
+    fn player_door_scp_override_preserves_full_locks_and_keycard_checks() {
+        use crate::roles::team;
+
+        for (actor_team, locks, open, required, held, expected) in [
+            (
+                team::SCPS,
+                lock::REGULAR_079,
+                false,
+                0,
+                0,
+                Interaction::Opened(0),
+            ),
+            (
+                team::SCPS,
+                lock::LOCKDOWN_079,
+                true,
+                0,
+                0,
+                Interaction::Closed(0),
+            ),
+            (
+                team::SCIENTISTS,
+                lock::LOCKDOWN_079,
+                false,
+                0,
+                permission::ALL,
+                Interaction::Locked(0),
+            ),
+            (
+                team::SCPS,
+                lock::ADMIN_COMMAND | lock::REGULAR_079,
+                false,
+                0,
+                0,
+                Interaction::Locked(0),
+            ),
+            (
+                team::SCPS,
+                lock::REGULAR_079,
+                false,
+                permission::CHECKPOINTS,
+                0,
+                Interaction::Denied(0),
+            ),
+        ] {
+            let (mut doors, mut world, id, key) = fixture();
+            let door = doors.doors.get_mut(&key).unwrap();
+            door.kind = Kind::Basic;
+            door.permissions = required;
+            replace_sync_vars(&mut world, id, u8::from(open), 0);
+            doors.change_lock_of(&mut world, key, locks, true);
+            doors.colliders.insert(
+                id,
+                vec![Collider {
+                    id: 1,
+                    component: 0,
+                    point: [0.0; 3],
+                }],
+            );
+
+            let mut server = MirrorServer::new(ServerConfig::default());
+            let mut payload = NetworkWriter::new();
+            payload.write_u32(id).write_u8(1);
+            let player = Interactor {
+                position: [0.0; 3],
+                alive: true,
+                permissions: held,
+                bypass: false,
+            };
+            let (result, _) = doors.interact_with_feedback_for_team(
+                &mut world,
+                &mut server,
+                payload.as_bytes(),
+                player,
+                i32::from(actor_team),
+                1.0,
+            );
+            let expected = match expected {
+                Interaction::Opened(_) => Interaction::Opened(id),
+                Interaction::Closed(_) => Interaction::Closed(id),
+                Interaction::Locked(_) => Interaction::Locked(id),
+                Interaction::Denied(_) => Interaction::Denied(id),
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                result, expected,
+                "team={actor_team}, locks={locks}, open={open}"
+            );
+            let target = match expected {
+                Interaction::Opened(_) => true,
+                Interaction::Closed(_) => false,
+                _ => open,
+            };
+            assert_eq!(doors.target_state(&world, key), target);
+        }
     }
 
     #[test]

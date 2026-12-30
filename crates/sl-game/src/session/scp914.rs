@@ -532,17 +532,19 @@ impl Session {
             ammo = Some(remaining);
         } else if inv.can_collect(conn, target) {
             let serial = inv.next_serial();
-            inv.initialize_pickup(serial, target, AddReason::Scp914);
-            if inv.collect_scp914_result(conn, serial, target, players, world, server, now) {
-                if let Some(outputs) = observed.as_mut() {
-                    outputs.push(Scp914ItemOutput::InventoryItem {
-                        item_type: target,
-                        serial,
-                    });
+            if serial != 0 {
+                inv.initialize_pickup(serial, target, AddReason::Scp914);
+                if inv.collect_scp914_result(conn, serial, target, players, world, server, now) {
+                    if let Some(outputs) = observed.as_mut() {
+                        outputs.push(Scp914ItemOutput::InventoryItem {
+                            item_type: target,
+                            serial,
+                        });
+                    }
+                    return;
                 }
-                return;
+                inv.destroy_item_state(serial);
             }
-            inv.destroy_item_state(serial);
         }
         match self.scp914_spawn_result(
             target,
@@ -722,8 +724,15 @@ impl Session {
             }
             Some(crate::scp914::SpecialAction::SetScp244Destroyed) => {
                 let consumed = if self.searches.scp244_state(id).is_some() {
-                    self.searches
-                        .hide_jar(id, crate::scp244::State::Destroyed, world)
+                    let consumed = self
+                        .searches
+                        .hide_jar(id, crate::scp244::State::Destroyed, world);
+                    if consumed
+                        && let Some(inv) = self.inventories.as_mut()
+                    {
+                        inv.destroy_item_state(serial);
+                    }
+                    consumed
                 } else {
                     self.scp914_destroy_pickup(id, serial, world, server, now);
                     true
@@ -927,6 +936,11 @@ impl Session {
             let consumed = self
                 .searches
                 .hide_jar(id, crate::scp244::State::PickedUp, world);
+            if consumed
+                && let Some(inv) = self.inventories.as_mut()
+            {
+                inv.destroy_item_state(serial);
+            }
             return (observe && consumed).then_some(spawned);
         }
         if outputs.contains(&item_type) && !outputs.contains(&NONE) {

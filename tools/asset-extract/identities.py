@@ -148,6 +148,9 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                     "MapGeneration.Distributors.Scp079Generator": (
                         "_requiredPermission", "_deniedCooldownTime", "_doorToggleCooldownTime",
                         "_unlockCooldownTime", "_leverDelay"),
+                    "MapGeneration.Distributors.EmergencyGenerator": (
+                        "_requiredPermission", "_deniedCooldownTime", "_doorToggleCooldownTime",
+                        "_unlockCooldownTime", "_leverDelay", "_postWarheadActivationTimeSeconds"),
                     "AlphaWarheadActivationPanel": (
                         "_keycardColliderId", "_activatorColliderId", "_deniedCooldownDuration"),
                     "TeslaGate": ("sizeOfTrigger", "distanceToIdle", "windupTime", "cooldownTime", "InactiveTime", "sizeOfKiller"),
@@ -520,6 +523,13 @@ def _colliders(ex, root_go) -> list[dict]:
                     t_reader = ex.pptr(reader, ref).deref()
                     t_go = t_reader.read().m_GameObject.read()
                     target = {"script": ex.script_name(t_reader), "object": t_go.m_Name}
+                    if target["script"] == "MapGeneration.Distributors.EmergencyGenerator":
+                        target_go_reader = t_go.object_reader
+                        root_reader = root_go.object_reader
+                        target["same_identity_root"] = (
+                            target_go_reader.assets_file is root_reader.assets_file
+                            and target_go_reader.path_id == root_reader.path_id
+                        )
                 except Exception:  # noqa: BLE001 - targets outside the file are reported as missing
                     target = None
             off = tree.get("VerificationOffset") or {"x": 0, "y": 0, "z": 0}

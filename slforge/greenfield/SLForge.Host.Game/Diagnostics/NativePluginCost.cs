@@ -38,7 +38,7 @@ internal sealed unsafe class NativePluginCost
         Span<byte> id = stackalloc byte[MaxNameBytes];
         Span<byte> name = stackalloc byte[MaxNameBytes];
         if (!Encoding.UTF8.TryGetBytes(plugin, id, out int idLength) ||
-            !Encoding.UTF8.TryGetBytes(operation, name, out int nameLength))
+            !TryEncodeOperation(operation, name, out int nameLength))
         {
             // Let the same native registry count the rejection, rather than losing it in managed code.
             callback(token, null, 0, null, 0, elapsedNs);
@@ -47,5 +47,21 @@ internal sealed unsafe class NativePluginCost
 
         fixed (byte* idBytes = id, nameBytes = name)
             callback(token, idBytes, idLength, nameBytes, nameLength, elapsedNs);
+    }
+
+    private static bool TryEncodeOperation(string operation, Span<byte> destination, out int bytesWritten)
+    {
+        if (!ReferenceEquals(operation, "firearm_ads_changed"))
+            return Encoding.UTF8.TryGetBytes(operation, destination, out bytesWritten);
+
+        ReadOnlySpan<byte> label = "firearm_ads_changed"u8;
+        if (!label.TryCopyTo(destination))
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
+        bytesWritten = label.Length;
+        return true;
     }
 }

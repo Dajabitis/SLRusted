@@ -1059,16 +1059,6 @@ impl Session {
             }
             return false;
         };
-        // `GetTypeFromCode` throws outside the type table.
-        if response.type_code > 7 {
-            if sss_trace() {
-                eprintln!(
-                    "SSS response from conn {conn}: type code {} out of range -> disconnect",
-                    response.type_code
-                );
-            }
-            return false;
-        }
         // `ServerPrevalidateClientResponse`: a defined setting of the same id and type.
         let Some(setting) = self
             .sss
@@ -1088,7 +1078,7 @@ impl Session {
         if setting.response_mode() == ResponseMode::None {
             return true;
         }
-        let mut reader = NetworkReader::new(&response.payload);
+        let mut reader = NetworkReader::new(response.payload);
         let Some(value) = setting.read_value(&mut reader) else {
             if sss_trace() {
                 eprintln!(

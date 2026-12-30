@@ -966,3 +966,211 @@ fn extracted_scp096_params_match_the_15_prefab() {
     assert!((p.height - 1.95).abs() < 1e-6);
     assert!((p.jump_speed_rage - 7.7).abs() < 1e-6);
 }
+
+fn zoom_test_096() -> Fixture {
+    let mut f = fixture().expect("requires the local 15.0 PB2 schema, identities and roles");
+    assert_eq!((f.params.charge, f.params.try_not_to_cry), (5, 9));
+    f.session.set_tickrate(20);
+    f
+}
+
+fn start_zoom_rage(f: &mut Fixture, now: f64) {
+    assert!(f.session.scp096_try_enable_input(
+        1,
+        10.0,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        now,
+    ));
+    f.command(1, f.params.rage_cycle, &[], now);
+    assert_eq!(f.session.scp096_state(1), Some(("Distressed", "None")));
+}
+
+/// PB2 NewInput binds Zoom to Mouse1. Charge and TryNotToCry share Zoom;
+/// the rage cycle is a separate Reload input. Test the actual charge command and
+/// its cooldown wire payload at a faster owner cadence than FPC publication.
+#[test]
+fn zoom_charge_uses_owner_frame_rage_and_rejects_early_presses() {
+    let mut f = zoom_test_096();
+    let mut now = 0.5;
+    f.update(now);
+    f.command(1, f.params.charge, &[], now);
+    assert_eq!(f.session.scp096_state(1), Some(("Docile", "None")));
+    assert!(f.rpcs(1, f.params.charge, now).is_empty());
+
+    start_zoom_rage(&mut f, now);
+    let frame = 1.0 / 120.0;
+    for _ in 0..720 {
+        now += frame;
+        f.update(now);
+    }
+    assert_eq!(f.session.scp096_state(1), Some(("Distressed", "None")));
+    f.command(1, f.params.charge, &[], now);
+    assert!(f.rpcs(1, f.params.charge, now).is_empty());
+    for _ in 0..15 {
+        now += frame;
+        f.update(now);
+    }
+    assert_eq!(
+        f.session.scp096_state(1),
+        Some(("Enraged", "None")),
+        "the stock 6.1 s wind-up must not depend on position publication",
+    );
+
+    let start = now;
+    f.command(1, f.params.charge, &[], start);
+    assert_eq!(f.session.scp096_state(1), Some(("Enraged", "Charging")));
+    let active = f.rpcs(1, f.params.charge, start);
+    assert_eq!(active.len(), 1);
+    let mut reader = NetworkReader::new(&active[0]);
+    assert_eq!(reader.read_f64().unwrap(), 0.0);
+    assert_eq!(reader.read_f64().unwrap(), 0.0);
+    assert_eq!(reader.read_f64().unwrap(), start + 1.0);
+    assert_eq!(reader.read_f64().unwrap(), start);
+    assert_eq!(reader.remaining(), 0);
+
+    f.command(1, f.params.charge, &[], start + frame);
+    assert!(f.rpcs(1, f.params.charge, start + frame).is_empty());
+    while now < start + 1.0 {
+        now += frame;
+        f.update(now);
+    }
+    assert_eq!(f.session.scp096_state(1), Some(("Enraged", "None")));
+    let cooled = f.rpcs(1, f.params.charge, now);
+    assert_eq!(cooled.len(), 1);
+    let mut reader = NetworkReader::new(&cooled[0]);
+    let ready_at = reader.read_f64().unwrap();
+    let ended = reader.read_f64().unwrap();
+    assert_eq!(ready_at, ended + 5.0);
+    f.command(1, f.params.charge, &[], ready_at - 0.01);
+    assert!(f.rpcs(1, f.params.charge, ready_at - 0.01).is_empty());
+    f.command(1, f.params.charge, &[], ready_at);
+    assert_eq!(f.session.scp096_state(1), Some(("Enraged", "Charging")));
+    assert_eq!(f.rpcs(1, f.params.charge, ready_at).len(), 1);
+}
+
+#[test]
+fn zoom_charge_hits_a_contact_between_fpc_publications_once() {
+    let mut f = zoom_test_096();
+    let mut now = 0.5;
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 5.0, 0);
+    f.update(now);
+    start_zoom_rage(&mut f, now);
+    let frame = 1.0 / 120.0;
+    let position_id = message_id(sl_game::fpc::FPC_POSITION);
+    // Wait for Enraged and a confirmed FPC send, even on the pre-fix server.
+    // The following owner frame has no position publication by design.
+    loop {
+        now += frame;
+        f.update(now);
+        let sent_position = received(&mut f.server, now)
+            .iter()
+            .any(|(_, msg)| unpack(msg).unwrap().0 == position_id);
+        if sent_position && f.session.scp096_state(1) == Some(("Enraged", "None")) {
+            break;
+        }
+        assert!(now < 45.0, "SCP-096 must eventually enrage");
+    }
+    let before = f.session.health(2).unwrap().health;
+    f.command(1, f.params.charge, &[], now);
+    assert_eq!(f.session.scp096_state(1), Some(("Enraged", "Charging")));
+
+    place(&mut f.session, 2, 1.0, 0);
+    now += frame;
+    f.update(now);
+    assert!(
+        received(&mut f.server, now)
+            .iter()
+            .all(|(_, msg)| unpack(msg).unwrap().0 != position_id),
+        "the only contact frame must precede the next publication",
+    );
+    let after_first = f.session.health(2).unwrap().health;
+    assert_eq!(after_first, before - 35.0, "non-target charge damage");
+    now += frame;
+    f.update(now);
+    assert_eq!(
+        f.session.health(2).unwrap().health,
+        after_first,
+        "no repeat hit"
+    );
+    place(&mut f.session, 2, 5.0, 0);
+    for _ in 0..10 {
+        now += frame;
+        f.update(now);
+    }
+    assert_eq!(f.session.health(2).unwrap().health, after_first);
+}
+
+#[test]
+fn docile_zoom_checks_the_wall_and_cancels_without_charging() {
+    use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
+
+    let mut f = zoom_test_096();
+    let layers = Layers {
+        names: vec!["Default".into(), "Player".into()],
+        collision_matrix: vec![3, 3],
+    };
+    let floor = Affine([
+        [12.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, -0.5],
+        [0.0, 0.0, 12.0, 0.0],
+    ]);
+    let wall = Affine([
+        [12.0, 0.0, 0.0, 0.0],
+        [0.0, 5.0, 0.0, 2.5],
+        [0.0, 0.0, 1.0, 1.0],
+    ]);
+    f.session.set_physics(
+        PhysicsWorld::new(
+            layers,
+            vec![],
+            vec![
+                (Shape::Box, floor, 0, false, 0, 0),
+                (Shape::Box, wall, 0, false, 0, 0),
+            ],
+        ),
+        &f.world,
+    );
+    assert!(f.session.teleport(1, [0.0, 1.1, 0.0], &mut f.server, 0.5));
+    assert!(f.session.teleport(2, [0.0, 1.1, -3.0], &mut f.server, 0.5));
+    for i in 1..=90 {
+        f.update(0.5 + f64::from(i) / 120.0);
+    }
+    let now = 1.25;
+    let state = f.session.fpc_state(1).unwrap();
+    assert!(state.grounded, "096 has settled on the level fixture floor");
+    let payload = |rotation: [f32; 4]| {
+        let mut writer = NetworkWriter::new();
+        state.position.write(&mut writer);
+        for coord in rotation {
+            writer.write_f32(coord);
+        }
+        writer.into_bytes()
+    };
+    // That same key also issues the no-argument Charge request. It cannot
+    // enter Charging while docile, even when the wall pose is valid.
+    f.command(1, f.params.charge, &[], now);
+    f.command(
+        1,
+        f.params.try_not_to_cry,
+        &payload([0.0, 1.0, 0.0, 0.0]),
+        now,
+    );
+    assert_eq!(f.session.scp096_state(1), Some(("Docile", "None")));
+    f.command(
+        1,
+        f.params.try_not_to_cry,
+        &payload([0.0, 0.0, 0.0, 1.0]),
+        now,
+    );
+    assert_eq!(
+        f.session.scp096_state(1),
+        Some(("Docile", "TryingNotToCry"))
+    );
+    assert!(f.rpcs(1, f.params.charge, now).is_empty());
+
+    f.command(1, f.params.try_not_to_cry, &[], now + 0.1);
+    assert_eq!(f.session.scp096_state(1), Some(("Docile", "None")));
+}

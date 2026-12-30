@@ -364,7 +364,19 @@ impl Searches {
             )
             .ok()?;
         }
-        inventories.release_item(conn, serial, players, world, server, now, drop_reason)?;
+        // The dropped item is about to become a live floor pickup; keep its serial reserved
+        // across allocator wrap until it is collected or destroyed. Reserve before releasing
+        // from the inventory so a failed reservation leaves the item carried.
+        if !inventories.reserve_pickup_serial(serial) {
+            return None;
+        }
+        if inventories
+            .release_item(conn, serial, players, world, server, now, drop_reason)
+            .is_none()
+        {
+            inventories.release_pickup_serial(serial);
+            return None;
+        }
         let id = world.spawn(server, object, None, now);
         inventories.patch_drop_net_id(conn, serial, id);
         // `Inventory.CmdDropItem` performs the throw after spawning the pickup at the owner's
@@ -515,13 +527,25 @@ impl Searches {
         let script = component.script.clone();
         let mut remaining = to_drop;
         let mut objects = Vec::new();
+        let mut reserved_serials = Vec::new();
+        fn release_reserved(inventories: &mut Inventories, serials: &mut Vec<u16>) {
+            for serial in serials.drain(..) {
+                inventories.release_pickup_serial(serial);
+            }
+        }
         while remaining > 0 {
             let chunk = remaining.min(max_ammo);
             // `ServerDropAmmo` passes serial 0 to `PickupSyncInfo`; its constructor replaces
             // that with `ItemSerialGenerator.GenerateNext()` for each spawned stack.
             let serial = inventories.next_serial();
+            if serial == 0 || !inventories.reserve_pickup_serial(serial) {
+                release_reserved(inventories, &mut reserved_serials);
+                return Vec::new();
+            }
+            reserved_serials.push(serial);
             let Ok(mut object) = instantiate_pickup(&schema, &template, &pickup, serial, waypoints)
             else {
+                release_reserved(inventories, &mut reserved_serials);
                 return Vec::new();
             };
             if set_sync_var(
@@ -534,12 +558,14 @@ impl Searches {
             )
             .is_err()
             {
+                release_reserved(inventories, &mut reserved_serials);
                 return Vec::new();
             }
             objects.push(object);
             remaining -= chunk;
         }
         if !inventories.remove_ammo(conn, item_type, to_drop, players, world, server, now) {
+            release_reserved(inventories, &mut reserved_serials);
             return Vec::new();
         }
         objects
@@ -701,9 +727,10 @@ impl Searches {
         else {
             return false;
         };
+        let serial = pickup.serial;
         if !inventories.collect_candies(
             conn,
-            pickup.serial,
+            serial,
             candies,
             players,
             world,
@@ -717,6 +744,7 @@ impl Searches {
         if candies.is_empty() {
             self.remove_tracked(net_id);
             self.collected_pickups.push(net_id);
+            inventories.release_pickup_serial(serial);
             world.destroy(server, net_id, now);
         } else {
             self.busy(world, net_id, false);
@@ -1538,6 +1566,7 @@ impl Searches {
             if let Some(index) = p.ammo_index {
                 let component = p.component;
                 let item = p.item;
+                let serial = p.serial;
                 let Some(object) = world.get(s.target) else {
                     self.cancel(conn, world, server, now);
                     continue;
@@ -1551,6 +1580,7 @@ impl Searches {
                     // it transfers no rounds.
                     self.active.remove(&conn);
                     self.remove_tracked(s.target);
+                    inventories.release_pickup_serial(serial);
                     world.destroy(server, s.target, now);
                     continue;
                 }
@@ -1563,6 +1593,7 @@ impl Searches {
                 self.active.remove(&conn);
                 if take == amount {
                     self.remove_tracked(s.target);
+                    inventories.release_pickup_serial(serial);
                     world.destroy(server, s.target, now);
                 } else if let Some(object) = world.get_mut(s.target) {
                     object.components[component]

@@ -255,12 +255,19 @@ internal sealed class EventChannel<T>(Action? onChanged = null, string? name = n
 
     private sealed class Subscription(EventChannel<T> channel, Entry subscribed) : IDisposable
     {
+        // A retained disposed token must not root the channel's plugin-generation callbacks.
+        private EventChannel<T>? owner = channel;
         Entry? entry = subscribed;
 
         public void Dispose()
         {
             var current = Interlocked.Exchange(ref entry, null);
-            if (current is not null) channel.Remove(current);
+            if (current is null) return;
+
+            // Only the thread which takes the entry owns removal. Its local reference
+            // preserves the channel through retirement/draining while the token releases it.
+            var currentOwner = Interlocked.Exchange(ref owner, null)!;
+            currentOwner.Remove(current);
         }
     }
 }

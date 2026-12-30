@@ -1346,9 +1346,9 @@ impl Session {
         } else if effect == crate::effects::Effect::Hypothermia {
             self.force_cold(conn, intensity, duration);
         } else {
-            // WhiteCandy's disable hook starts a timed gameplay effect. External
-            // commands carry network time, but that deadline follows simulation time.
-            let effect_now = if effect == crate::effects::Effect::WhiteCandy && intensity == 0 {
+            // WhiteCandy and its disable hook both start timed gameplay effects.
+            // External commands carry network time, but both deadlines follow simulation time.
+            let effect_now = if effect == crate::effects::Effect::WhiteCandy {
                 self.simulation_now
             } else {
                 now

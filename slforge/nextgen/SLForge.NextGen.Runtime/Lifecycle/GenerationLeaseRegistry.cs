@@ -23,8 +23,8 @@ namespace SLForge.NextGen.Runtime.Lifecycle;
 public sealed class GenerationLeaseRegistry : IDisposable
 {
     private readonly object _gate = new();
-    private readonly HashSet<GenerationLease> _live = new();
-    private readonly List<GenerationLease> _order = new();
+    private readonly Dictionary<GenerationLease, LinkedListNode<GenerationLease>> _live = new();
+    private readonly LinkedList<GenerationLease> _order = new();
     private State _state;
     private Exception? _lastRevokeError;
 
@@ -125,9 +125,9 @@ public sealed class GenerationLeaseRegistry : IDisposable
 
             _state = State.Revoking;
             snapshot = new List<GenerationLease>(_order.Count);
-            for (var i = _order.Count - 1; i >= 0; i--)
+            for (var node = _order.Last; node is not null; node = node.Previous)
             {
-                snapshot.Add(_order[i]);
+                snapshot.Add(node.Value);
             }
 
             _order.Clear();
@@ -167,12 +167,12 @@ public sealed class GenerationLeaseRegistry : IDisposable
                 return false;
             }
 
-            if (!_live.Add(lease))
+            if (_live.ContainsKey(lease))
             {
                 return true;
             }
 
-            _order.Add(lease);
+            _live.Add(lease, _order.AddLast(lease));
             return true;
         }
     }
@@ -181,9 +181,9 @@ public sealed class GenerationLeaseRegistry : IDisposable
     {
         lock (_gate)
         {
-            if (!_live.Remove(lease))
+            if (_live.Remove(lease, out var node))
             {
-                return;
+                _order.Remove(node);
             }
         }
     }

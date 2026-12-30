@@ -35,6 +35,14 @@ impl Session {
         self.add_phone(id, template, position, rotation);
         self.add_workstation(id, template, position, rotation);
         self.register_candy_bowl(id, template, position, rotation);
+        if template
+            .behaviour_index(crate::generators::EMERGENCY_SCRIPT)
+            .is_some()
+            && !self.add_generator(id, template, position, rotation, self.simulation_now)
+        {
+            eprintln!("Surface emergency generator {id}: missing usable template settings");
+        }
+        self.metal_gates.register(id, template, &self.schema);
         if template.behaviour_index("TeslaGate").is_some()
             && let Err(error) = self.add_tesla(id, template, position, rotation)
         {
@@ -327,18 +335,21 @@ impl Session {
                     let Some(server) = server.as_deref_mut() else {
                         continue;
                     };
+                    let target_before = doors.target_state(world, door);
                     if doors.try_pry_gate(world, server, door, now, role)
                         && let Some(conn) = conn
                     {
                         let opened = doors.target_state(world, door);
-                        self.pending_world_events.push(
-                            crate::session::admin::PendingWorldEvent::DoorInteracted {
-                                conn,
-                                door_net_id: door.0,
-                                collider_id: -1,
-                                opened,
-                            },
-                        );
+                        if target_before != opened {
+                            self.pending_world_events.push(
+                                crate::session::admin::PendingWorldEvent::DoorInteracted {
+                                    conn,
+                                    door_net_id: door.0,
+                                    collider_id: -1,
+                                    opened,
+                                },
+                            );
+                        }
                     }
                 }
                 crate::doors::DoorOp::Scp079Interact { owner, door } => {

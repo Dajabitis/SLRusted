@@ -2244,12 +2244,16 @@ fn build_round(
     match sl_game::scp953::Scp953Params::from_roles(&roles, scp953_disguises) {
         Some(p) => {
             session.set_scp953(p);
-            if let Err(e) =
-                session.load_scp953_rig(&config.world.data.join("world/grapple-rig-v2.json"))
-            {
-                log(format!(
-                    "SCP-953 terminal physics unavailable: {e}. Run tools/asset-extract/grapple_rig.py"
-                ));
+            match session.load_scp953_voice(&config.world.data.join("world")) {
+                Ok(true) => log("SCP-953 voice events: loaded PB2 client registry metadata"),
+                Ok(false) => {}
+                Err(e) => log(format!("SCP-953 voice events unavailable: {e}. Re-run tools/asset-extract (scp953-voice)")),
+            }
+            match session.load_scp953_data(&config.world.data.join("world")) {
+                Ok(model) => log(format!("SCP-953 terminal pose: loaded {model}")),
+                Err(e) => log(format!(
+                    "SCP-953 terminal physics unavailable: {e}. Regenerate the version-matched grapple data in tools/asset-extract"
+                )),
             }
         }
         None => log("roles.json/disguises.json have no SCP-953 data: re-run tools/asset-extract"),
@@ -2540,6 +2544,14 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     if let Some(path) = &server_args.app_data_path {
         config.admin.app_folder = PathBuf::from(path);
+    }
+    // This public source preview is restricted to local gameplay.
+    if config.network.online
+        || !config.network.bind.is_loopback()
+        || config.central_server.listing
+        || config.central_server.refresh_keys
+    {
+        return Err("Beta preview requires offline loopback with Central Server and listing disabled".into());
     }
     game_settings.settings.config = config.clone();
     let effective_gameplay = effective_gameplay_values(

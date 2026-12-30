@@ -176,7 +176,15 @@ impl Session {
             }
         }
         if punish {
+            let interrupted = self.candy.eating.get(&conn).copied().filter(|eating| {
+                self.plugin_player_incarnation(conn) != 0
+                    && self.inventories.as_ref().and_then(|inv| inv.current(conn))
+                        == Some((eating.serial, item::SCP330))
+            });
             self.cancel_candy_use(conn);
+            if let Some(eating) = interrupted {
+                self.dispatch_item_use_cancelled(conn, eating.serial, item::SCP330);
+            }
             self.effects.enable_until_disabled(
                 conn,
                 Effect::SeveredHands,
@@ -379,6 +387,7 @@ impl Session {
             {
                 continue;
             }
+            self.dispatch_item_use_completed(conn, eating.serial, item::SCP330);
             self.apply_candy(
                 conn,
                 eating.serial,
@@ -712,7 +721,6 @@ impl Session {
         now: f64,
         doors: Option<&crate::doors::Doors>,
     ) {
-        self.dispatch_item_use_completed(conn, serial, item::SCP330);
         let simulation_now = self.simulation_now;
         let halloween = self.config.active_holiday == crate::seasonal::holiday::HALLOWEEN;
         if halloween
@@ -1521,5 +1529,341 @@ impl Session {
                 false,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::damage::Health;
+    use crate::inventory::{Inventories, ItemData};
+    use crate::roles::role;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn candy_use_completes_once_at_consumption_not_internal_grant() {
+        let mut session = super::super::view_yaw_tests::test_session();
+        let players = Players::test_roster(&[(1, 10)]);
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        session.on_player_added(1);
+        session.roles.get_mut(&1).unwrap().role = role::CLASS_D;
+        let incarnation = session.plugin_player_incarnation(1);
+        assert_ne!(incarnation, 0);
+        session.health.insert(
+            1,
+            Health {
+                health: 100.0,
+                max_health: 100.0,
+                ..Health::default()
+            },
+        );
+        // Controller-only synthetic duration; no prefab, scene or PB2 fixture claim.
+        let mut data = ItemData::default();
+        data.categories.insert(item::SCP330, 6);
+        data.categories.insert(item::MEDKIT, 6);
+        data.scp330_use_time = Some(4.0);
+        session.set_inventories(Inventories::new(data));
+        // Create the owner inventory without the RNG used by give(SCP330).
+        session
+            .inventories_mut()
+            .unwrap()
+            .give(1, item::MEDKIT, 1, &players, &mut world, &mut server, 0.0)
+            .unwrap();
+        let serial = session
+            .inventories_mut()
+            .unwrap()
+            .grant_candy(1, Candy::Blue, &players, &world, &mut server, 0.0)
+            .unwrap();
+        assert_ne!(serial, 0);
+        assert_eq!(
+            session.on_select_item(
+                1,
+                &serial.to_le_bytes(),
+                &players,
+                &mut world,
+                &mut server,
+                0.0
+            ),
+            Some((serial, item::SCP330))
+        );
+        let facts = Arc::new(Mutex::new(Vec::new()));
+        macro_rules! watch {
+            ($event:ident, $phase:literal) => {{
+                let facts = facts.clone();
+                server
+                    .plugin_events()
+                    .subscribe::<sl_plugin_api::$event>(move |row| {
+                        assert_eq!(
+                            (
+                                row.connection_id,
+                                row.net_id,
+                                row.player_id,
+                                row.player_incarnation,
+                                row.serial,
+                                row.item_type
+                            ),
+                            (1, 10, 1, incarnation, u32::from(serial), item::SCP330)
+                        );
+                        facts.lock().unwrap().push($phase);
+                    })
+                    .unwrap()
+            }};
+        }
+        let _subscriptions = [watch!(ItemUseStarted, 17), watch!(ItemUseCompleted, 19)];
+        let expect =
+            |phases: &[u8]| assert_eq!(std::mem::take(&mut *facts.lock().unwrap()), phases);
+
+        // The real helper used recursively by Black Candy's random grant branch.
+        // Exercise one eligible ordinary effect without replacing or forcing RNG.
+        // This is an effect grant, not selection, consumption or a use completion.
+        session.apply_candy(
+            1,
+            serial,
+            Candy::Blue,
+            &players,
+            &mut world,
+            &mut server,
+            0.0,
+            None,
+        );
+        assert_eq!(session.health.get(&1).unwrap().ahp.value(), 30.0);
+        assert_eq!(
+            session.inventories().unwrap().candies(1, serial),
+            Some(&[Candy::Blue][..])
+        );
+        session.drain_item_events(&mut server, &players);
+        expect(&[]);
+
+        let [lo, hi] = serial.to_le_bytes();
+        assert!(session.on_candy_selection(
+            1,
+            &[lo, hi, 1],
+            &players,
+            &mut world,
+            &mut server,
+            1.0
+        ));
+        session.drain_item_events(&mut server, &players);
+        expect(&[17]);
+        session.simulation_now = 4.0;
+        session.update_candy(&players, &mut world, &mut server, 4.0, None);
+        session.drain_item_events(&mut server, &players);
+        expect(&[]);
+        assert_eq!(session.health.get(&1).unwrap().ahp.value(), 30.0);
+        session.simulation_now = 5.0;
+        session.update_candy(&players, &mut world, &mut server, 5.0, None);
+        assert_eq!(session.health.get(&1).unwrap().ahp.value(), 60.0);
+        assert_eq!(session.inventories().unwrap().candies(1, serial), None);
+        session.drain_item_events(&mut server, &players);
+        expect(&[19]);
+        session.update_candy(&players, &mut world, &mut server, 6.0, None);
+        session.drain_item_events(&mut server, &players);
+        expect(&[]);
+    }
+
+    #[test]
+    fn candy_bowl_punishment_interrupts_active_use_once() {
+        let mut session = super::super::view_yaw_tests::test_session();
+        let players = Players::test_roster(&[(1, 10)]);
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        session.on_player_added(1);
+        session.roles.get_mut(&1).unwrap().role = role::CLASS_D;
+        session.roles.get_mut(&1).unwrap().position = [0.0; 3];
+        session.fpc.insert(1, Default::default());
+        let incarnation = session.plugin_player_incarnation(1);
+        assert_ne!(incarnation, 0);
+        session.health.insert(
+            1,
+            Health {
+                health: 100.0,
+                max_health: 100.0,
+                ..Health::default()
+            },
+        );
+        // Controller-only synthetic duration, not a PB2 timing or fixture claim.
+        let mut data = ItemData::default();
+        data.categories
+            .insert(item::SCP330, crate::inventory::category::SCP_ITEM);
+        data.categories
+            .insert(item::MEDKIT, crate::inventory::category::MEDICAL);
+        data.scp330_use_time = Some(4.0);
+        session.set_inventories(Inventories::new(data));
+        let medkit = session
+            .inventories_mut()
+            .unwrap()
+            .give(1, item::MEDKIT, 1, &players, &mut world, &mut server, 0.0)
+            .unwrap();
+        let serial = session
+            .inventories_mut()
+            .unwrap()
+            .grant_candy(1, Candy::Blue, &players, &world, &mut server, 0.0)
+            .unwrap();
+        assert_eq!(
+            session.inventories_mut().unwrap().grant_candy(
+                1,
+                Candy::Blue,
+                &players,
+                &world,
+                &mut server,
+                0.0
+            ),
+            Some(serial)
+        );
+        assert_ne!(serial, 0);
+        assert_ne!(serial, medkit);
+        assert_eq!(
+            session.on_select_item(
+                1,
+                &serial.to_le_bytes(),
+                &players,
+                &mut world,
+                &mut server,
+                0.0
+            ),
+            Some((serial, item::SCP330))
+        );
+        let facts = Arc::new(Mutex::new(Vec::new()));
+        macro_rules! watch {
+            ($event:ident, $phase:literal) => {{
+                let facts = facts.clone();
+                server
+                    .plugin_events()
+                    .subscribe::<sl_plugin_api::$event>(move |row| {
+                        assert_eq!(
+                            (
+                                row.connection_id,
+                                row.net_id,
+                                row.player_id,
+                                row.player_incarnation,
+                                row.serial,
+                                row.item_type
+                            ),
+                            (1, 10, 1, incarnation, u32::from(serial), item::SCP330)
+                        );
+                        facts.lock().unwrap().push($phase);
+                    })
+                    .unwrap()
+            }};
+        }
+        let _subscriptions = [
+            watch!(ItemUseStarted, 17),
+            watch!(ItemUseCompleted, 19),
+            watch!(ItemUseCancelled, 20),
+        ];
+        let expect =
+            |phases: &[u8]| assert_eq!(std::mem::take(&mut *facts.lock().unwrap()), phases);
+        let [lo, hi] = serial.to_le_bytes();
+        // Negative control first: real ordinary use finishes, not cancelled.
+        assert!(session.on_candy_selection(
+            1,
+            &[lo, hi, 1],
+            &players,
+            &mut world,
+            &mut server,
+            0.0
+        ));
+        session.drain_item_events(&mut server, &players);
+        expect(&[17]);
+        session.simulation_now = 4.0;
+        session.update_candy(&players, &mut world, &mut server, 4.0, None);
+        assert_eq!(session.health.get(&1).unwrap().ahp.value(), 30.0);
+        assert_eq!(
+            session.inventories().unwrap().candies(1, serial),
+            Some(&[Candy::Blue][..])
+        );
+        session.drain_item_events(&mut server, &players);
+        expect(&[19]);
+        assert!(!session.candy.eating.contains_key(&1));
+
+        // Synthetic local bowl/collider geometry; no original prefab, scene or
+        // wire identity claim. Real ordinary handler performs each take, using
+        // its natural RNG without forcing an outcome. Only the original Blue
+        // candy and the bag size/order are significant to this regression.
+        let bowl_id = 321;
+        session.candy.bowls.insert(
+            bowl_id,
+            Bowl {
+                component: 0,
+                colliders: vec![(1, [0.0; 3])],
+                uses: HashMap::new(),
+            },
+        );
+        for now in [4.2, 4.4] {
+            session.simulation_now = now;
+            session.interact_candy_bowl(1, bowl_id, 1, &players, &mut world, &mut server, now);
+        }
+        assert_eq!(session.candy.bowls[&bowl_id].uses[&1].0, SAFE_TAKES);
+        let before = session
+            .inventories()
+            .unwrap()
+            .candies(1, serial)
+            .unwrap()
+            .to_vec();
+        assert_eq!(before.len(), 3);
+        assert_eq!(before[0], Candy::Blue);
+        session.drain_item_events(&mut server, &players);
+        expect(&[]);
+
+        session.simulation_now = 4.5;
+        assert_eq!(
+            session.on_select_item(
+                1,
+                &serial.to_le_bytes(),
+                &players,
+                &mut world,
+                &mut server,
+                4.5
+            ),
+            Some((serial, item::SCP330))
+        );
+        assert!(session.on_candy_selection(
+            1,
+            &[lo, hi, 1],
+            &players,
+            &mut world,
+            &mut server,
+            4.5
+        ));
+        session.drain_item_events(&mut server, &players);
+        expect(&[17]);
+        assert!(session.candy.eating.contains_key(&1));
+        // Ordinary manual holster remains blocked during eating.
+        assert_eq!(
+            session.on_select_item(
+                1,
+                &medkit.to_le_bytes(),
+                &players,
+                &mut world,
+                &mut server,
+                4.6
+            ),
+            None
+        );
+        assert_eq!(
+            session.inventories().unwrap().current(1),
+            Some((serial, item::SCP330))
+        );
+        session.drain_item_events(&mut server, &players);
+        expect(&[]);
+
+        // Third permitted take actually enters the stock punishment branch.
+        // This fixture has no SeveredHands effect registration, so the test
+        // credits the existing cancellation/lock transition only, not visuals.
+        session.simulation_now = 4.7;
+        session.interact_candy_bowl(1, bowl_id, 1, &players, &mut world, &mut server, 4.7);
+        assert!(!session.candy.bowls[&bowl_id].uses.contains_key(&1));
+        assert!(!session.candy.eating.contains_key(&1));
+        assert_eq!(session.health.get(&1).unwrap().ahp.value(), 30.0);
+        let after = session.inventories().unwrap().candies(1, serial).unwrap();
+        assert_eq!(after.len(), before.len() + 1);
+        assert_eq!(&after[..before.len()], before.as_slice());
+        assert!(session.inventories().unwrap().allow_holster(serial));
+        session.drain_item_events(&mut server, &players);
+        expect(&[20]);
+        session.update_candy(&players, &mut world, &mut server, 5.0, None);
+        session.drain_item_events(&mut server, &players);
+        expect(&[]);
     }
 }

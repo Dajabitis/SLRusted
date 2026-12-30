@@ -36,19 +36,8 @@ public readonly struct Pickup : IEquatable<Pickup>
 
     public bool Exists => TryRefresh(out _);
 
-    public bool TryRefresh(out Pickup fresh)
-    {
-        foreach (var candidate in Pickups.List)
-        {
-            if (candidate.Handle == Handle)
-            {
-                fresh = candidate;
-                return true;
-            }
-        }
-        fresh = default;
-        return false;
-    }
+    /// <summary>False for an unassigned handle; assigned handles require a live gameplay observation.</summary>
+    public bool TryRefresh(out Pickup fresh) => Pickups.TryGet(Handle, out fresh);
 
     public Pickup Refresh() => TryRefresh(out var fresh) ? fresh
         : throw new GameEntityUnavailableException($"Pickup object {Handle} is unavailable");
@@ -78,8 +67,14 @@ public static class Pickups
         TryGet(handle, out var pickup) ? pickup
         : throw new GameEntityUnavailableException($"Pickup object {handle} is unavailable");
 
+    /// <summary>False for an unassigned or unavailable handle; assigned lookups preserve host capability and context errors.</summary>
     public static bool TryGet(EntityHandle handle, out Pickup pickup)
     {
+        if (!handle.IsAssigned)
+        {
+            pickup = default;
+            return false;
+        }
         foreach (var candidate in List)
         {
             if (candidate.Handle == handle)

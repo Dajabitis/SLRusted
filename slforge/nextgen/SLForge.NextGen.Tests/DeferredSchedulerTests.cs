@@ -97,6 +97,60 @@ public sealed class DeferredSchedulerTests
         Assert.Equal(0, calls, "the callback never ran, even after its due tick");
     }
 
+    [Test("Scheduler_CancelledAndUnloadedFutureTombstonesReleaseCallbackTargets")]
+    public void Scheduler_CancelledAndUnloadedFutureTombstonesReleaseCallbackTargets()
+    {
+        var (clock, _, scheduler, generation) = Create();
+        const long due = 1_000_000;
+        var (cancelledHandle, cancelledTarget) = ScheduleTrackedTarget(scheduler, generation, due);
+        var (unloadedHandle, unloadedTarget) = ScheduleTrackedTarget(scheduler, generation, due);
+
+        CollectCallbackTargets();
+        Assert.True(cancelledTarget.IsAlive && unloadedTarget.IsAlive,
+            "pending work must retain its callback target before cancellation");
+        Assert.True(cancelledHandle.Cancel(), "the first pending callback was explicitly cancelled");
+        generation.Unload();
+        Assert.Equal(0, scheduler.PendingCount, "unload closes the second pending callback");
+        Assert.Equal(DeferredCloseReason.Cancelled, cancelledHandle.CloseReason!.Value, "explicit cancellation reason unchanged");
+        Assert.Equal(DeferredCloseReason.GenerationUnloaded, unloadedHandle.CloseReason!.Value, "generation unload reason unchanged");
+
+        // The queue still contains future tombstones. Keep the scheduler and handles
+        // alive while proving they no longer root the retired plugin callback targets.
+        CollectCallbackTargets();
+        Assert.False(cancelledTarget.IsAlive, "cancelled future work must release its callback target before due tick");
+        Assert.False(unloadedTarget.IsAlive, "unloaded future work must release its callback target before due tick");
+        GC.KeepAlive(cancelledHandle);
+        GC.KeepAlive(unloadedHandle);
+
+        clock.Advance(due);
+        var result = scheduler.RunDue();
+        Assert.Equal(0, result.Executed, "neither retired callback may execute");
+        Assert.Equal(1, result.Cancelled, "explicit cancellation tombstone still contributes telemetry");
+        Assert.Equal(1, result.StaleGeneration, "generation unload tombstone still contributes telemetry");
+        Assert.Equal(0, result.Faults.Count, "no retired callback was invoked");
+        GC.KeepAlive(scheduler);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static (DeferredHandle Handle, WeakReference Target) ScheduleTrackedTarget(
+        DeferredScheduler scheduler, PluginGeneration generation, long due)
+    {
+        var target = new CallbackTarget();
+        return (scheduler.ScheduleAt(generation, due, target.Invoke), new WeakReference(target));
+    }
+
+    private static void CollectCallbackTargets()
+    {
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+    }
+
+    private sealed class CallbackTarget
+    {
+        public void Invoke() => throw new InvalidOperationException("retired callback must not execute");
+    }
+
     [Test("AC-POST-05 Scheduler_EndRound_InvalidatesRoundScopedWork_GlobalWorkSurvives")]
     public void Scheduler_EndRound_InvalidatesRoundScopedWork_GlobalWorkSurvives()
     {
@@ -191,6 +245,58 @@ public sealed class DeferredSchedulerTests
         Assert.Equal(DeferredCloseReason.Completed, healthy.CloseReason!.Value, "healthy work closed as Completed");
         Assert.Equal(0, scheduler.PendingCount, "the pass drained all due work despite the fault");
         Assert.False(faulty.IsPending, "the faulting one-shot is closed");
+    }
+
+    [Test("Scheduler_TokenValidatorCancellationDoesNotInvokeOrRearmRepeater")]
+    public void Scheduler_TokenValidatorCancellationDoesNotInvokeOrRearmRepeater()
+    {
+        var (clock, _, scheduler, generation) = Create();
+        var token = DeferredToken.ForPlayer(1);
+        var calls = 0;
+        var cancelledInValidator = 0;
+        var handle = scheduler.ScheduleRepeating(generation, 5, () => calls++, token: token);
+        scheduler.TokenValidator = new DelegatedTokenValidator(_ =>
+        {
+            cancelledInValidator = scheduler.CancelByToken(token);
+            return true;
+        });
+
+        var result = scheduler.RunDue();
+        Assert.Equal(1, cancelledInValidator, "the callback is still pending during its token validation");
+        Assert.Equal(1, result.Cancelled, "the current due entry counts as cancelled once");
+        Assert.Equal(0, result.Executed, "validation-time cancellation must prevent execution");
+        Assert.Equal(0, calls, "the repeating callback has not run");
+        Assert.True(handle.IsCancelled, "the repeating handle is closed");
+        Assert.Equal(0, scheduler.PendingCount, "no closed repeating callback was rearmed");
+        Assert.Equal(0, generation.Leases.Count, "the generation lease was released");
+        clock.Advance(10);
+        var later = scheduler.RunDue();
+        Assert.Equal(0, later.Executed, "there is no future occurrence");
+        Assert.Equal(0, later.Cancelled, "no extra tombstone was published after cancellation");
+    }
+
+    [Test("Scheduler_TokenValidatorDisposalCountsCurrentCancellation")]
+    public void Scheduler_TokenValidatorDisposalCountsCurrentCancellation()
+    {
+        var (_, _, scheduler, generation) = Create();
+        var calls = 0;
+        var handle = scheduler.ScheduleRepeating(generation, 5, () => calls++, token: DeferredToken.ForPlayer(1));
+        var future = scheduler.Schedule(generation, 100, () => calls++);
+        scheduler.TokenValidator = new DelegatedTokenValidator(_ =>
+        {
+            scheduler.Dispose();
+            return true;
+        });
+
+        var result = scheduler.RunDue();
+        Assert.Equal(0, calls, "disposal during validation prevents admission of the current callback");
+        Assert.Equal(0, result.Executed, "no disposed callback ran");
+        Assert.Equal(1, result.Cancelled, "only the dequeued current entry counts as cancelled");
+        Assert.Equal(DeferredCloseReason.SchedulerDisposed, handle.CloseReason!.Value, "current close reason remains disposal");
+        Assert.Equal(DeferredCloseReason.SchedulerDisposed, future.CloseReason!.Value, "future entry was disposed without being dequeued");
+        Assert.Equal(0, scheduler.PendingCount, "no disposed callback remains pending");
+        Assert.Equal(0, generation.Leases.Count, "all leases were released");
+        Assert.Equal(DeferredRunResult.Empty, scheduler.RunDue(), "disposed scheduler has no future pass");
     }
 
     [Test("Scheduler_ThrowingTokenValidator_IsIsolated_AsInvalidTokenFault_AndLeaseIsReleased")]

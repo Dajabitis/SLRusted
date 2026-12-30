@@ -3004,6 +3004,12 @@ fn parse_room_name(schema: &sl_proto::Schema, text: &str) -> Option<i32> {
         .enum_value("MapGeneration.RoomName", text)
         .and_then(|value| i32::try_from(value).ok())
         .or_else(|| {
+            // PB2 uses its current RoomName enum, not the incomplete PB1 aliases.
+            if schema.enum_value("MapGeneration.RoomName", "SzGateA") == Some(46)
+                && schema.enum_value("MapGeneration.RoomName", "SzGarage") == Some(49)
+            {
+                return None;
+            }
             ROOM_NAMES
                 .iter()
                 .position(|name| name.eq_ignore_ascii_case(text))
@@ -3301,6 +3307,35 @@ mod tests {
             assert_eq!(parse_room_name(&schema, &id.to_string()), Some(id));
         }
         assert_eq!(parse_room_name(&schema, "other"), None);
+    }
+
+    #[test]
+    fn pb2_roomtp_rejects_legacy_alias_but_pb1_keeps_it() {
+        // Enum-only unit fixture, not a startup/admission schema.
+        let schema = |values| {
+            serde_json::from_value(serde_json::json!({
+                "messages": [],
+                "behaviours": [],
+                "writers": {},
+                "generated_writers": {},
+                "enums": [{"name": "MapGeneration.RoomName", "values": values}]
+            }))
+            .unwrap()
+        };
+        let pb2 = schema(serde_json::json!([
+            {"name":"SzExterior","value":35},
+            {"name":"SzGateA","value":46},
+            {"name":"SzGarage","value":49}
+        ]));
+        let pb1 = schema(serde_json::json!([
+            {"name":"SzExterior","value":35},
+            {"name":"SzGateB","value":46}
+        ]));
+        assert_eq!(parse_room_name(&pb2, "Outside"), None);
+        assert_eq!(parse_room_name(&pb2, "outside"), None);
+        assert_eq!(parse_room_name(&pb2, "SzExterior"), Some(35));
+        assert_eq!(parse_room_name(&pb2, "46"), Some(46));
+        assert_eq!(parse_room_name(&pb1, "Outside"), Some(35));
     }
 
     #[test]

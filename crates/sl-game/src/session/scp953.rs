@@ -49,12 +49,34 @@ impl Session {
         self.scp953_simulators.get(&serial)?.root()
     }
 
-    pub(super) fn simulate_scp953(&mut self, elapsed: f64) {
+    pub(super) fn simulate_scp953(&mut self, now: f64, elapsed: f64) {
         if self.scp953_simulators.is_empty() {
             return;
         }
         let mut simulators = std::mem::take(&mut self.scp953_simulators);
-        if let Some(prefab) = &self.scp953_prefab
+        if let Some(prefab) = &self.scp953_pb2_prefab {
+            for (&serial, sim) in &mut simulators {
+                let attachment = sim.owner.and_then(|owner| {
+                    let scp = self.scp953.get(&owner)?;
+                    if scp.grapple.as_ref()?.serial != serial
+                        || !scp.fully_revealed(self.scp953_params.as_ref()?, now)
+                        || self.roles.get(&owner)?.role != role::SCP_953
+                    {
+                        return None;
+                    }
+                    let state = self.role_with_live_yaw(owner);
+                    prefab.attachment(
+                        scp953::pb2_pose::Pose {
+                            position: state.position,
+                            rotation: crate::geometry::yaw_rotation(state.yaw),
+                        },
+                        self.scale(owner),
+                        self.model_root_offset(owner, role::SCP_953),
+                    )
+                });
+                sim.simulate_pb2(prefab, attachment, elapsed);
+            }
+        } else if let Some(prefab) = &self.scp953_prefab
             && let Some(map) = self.physics.as_ref().and_then(|p| p.dynamics())
         {
             for (&serial, sim) in &mut simulators {
@@ -251,7 +273,19 @@ impl Session {
         } else {
             None
         };
-        let targets = self.scp953_targets(conn, players, now, sphere);
+        let mut targets = self.scp953_targets(conn, players, now, sphere);
+        let pb2_remote_grapple =
+            msg.index == p.grapple && self.scp953_pb2_prefab.is_some() && !players.is_dummy(conn);
+        if pb2_remote_grapple {
+            for target in &mut targets {
+                target.recent = self.recent_bounds(
+                    target.conn,
+                    target.position,
+                    scp953::PB2_GRAPPLE_TARGET_HISTORY,
+                    now,
+                );
+            }
+        }
         let destructibles = sphere.map_or_else(Vec::new, |(c, r)| self.scp953_destructibles(c, r));
         // Allocate the next grapple simulator serial while charging (native:
         // `Scp953GrappleHandler.Update` in the Charging state).
@@ -270,16 +304,39 @@ impl Session {
             });
         }
         let mut out = Vec::new();
-        let result = s.on_command(
-            &p,
-            &self.scp953_context(now),
-            msg.index,
-            &msg.payload,
-            &me,
-            &targets,
-            &destructibles,
-            &mut out,
-        );
+        let context = self.scp953_context(now);
+        let result = if pb2_remote_grapple {
+            s.on_pb2_grapple_command(&p, &context, &msg.payload, &me, &targets, &mut out)
+        } else {
+            s.on_command(
+                &p,
+                &context,
+                msg.index,
+                &msg.payload,
+                &me,
+                &targets,
+                &destructibles,
+                &mut out,
+            )
+        };
+        if pb2_remote_grapple
+            && super::scp_trace()
+            && matches!(
+                msg.payload.first(),
+                Some(&scp953::grapple_request::HIT_REGULAR | &scp953::grapple_request::HIT_GRAPPLE)
+            )
+        {
+            let reply = out.iter().find_map(|action| match action {
+                Action::Rpc { index, payload, .. } if *index == p.grapple => payload.first(),
+                _ => None,
+            });
+            eprintln!(
+                "SCP-953 PB2 contact conn={conn} request={:?} pounce={} grapple={} reply={reply:?}",
+                msg.payload.first(),
+                s.pounce_state,
+                s.grapple_victim().is_some(),
+            );
+        }
         self.scp953.insert(conn, s);
         let mut logs = Vec::new();
         for a in pre_actions {
@@ -309,10 +366,13 @@ impl Session {
         let owners: Vec<ConnectionId> = self.scp953.keys().copied().collect();
         for conn in owners {
             let me = self.scp953_me(conn, players, now);
-            // Pounce overlap detection runs against the frame's travel capsule:
-            // build targets with the midpoint sphere while pouncing.
             let pouncing = self.scp953.get(&conn).is_some_and(|s| s.is_pouncing());
-            let sphere = if pouncing {
+            // PB2 Scp953Motor.IsControllable: a remote owner's client predicts
+            // the player hit; only a server dummy selects it on this tick.
+            // Keep the legacy overlap policy for the older rigidbody profile.
+            let detect_player_hit =
+                pouncing && (self.scp953_pb2_prefab.is_none() || players.is_dummy(conn));
+            let sphere = if detect_player_hit {
                 let prev = self.scp953[&conn].pounce_prev_pos;
                 Some((
                     scale(add(prev, me.position), 0.5),
@@ -340,8 +400,8 @@ impl Session {
                     to: Recipients::Only(vec![conn]),
                 });
             }
-            // Pounce hit detection along this frame's travel.
-            if s.is_pouncing() {
+            // The server still handles breakable glass during any pounce.
+            if pouncing {
                 let midpoint = scale(add(s.pounce_prev_pos, me.position), 0.5);
                 let destructibles =
                     self.scp953_destructibles(midpoint, scp953::POUNCE_OVERLAP_RADIUS + 0.5);
@@ -354,6 +414,9 @@ impl Session {
                         });
                     }
                 }
+            }
+            let mut newly_grappled = false;
+            if detect_player_hit {
                 let mut hit: Option<Target953> = None;
                 let mut best = f32::MAX;
                 for t in &targets {
@@ -371,12 +434,13 @@ impl Session {
                     }
                 }
                 if let Some(victim) = hit {
-                    let serial = s.next_serial.take().unwrap_or_else(|| {
+                    let serial = s.next_serial.unwrap_or_else(|| {
                         self.scp953_serial_clock = self.scp953_serial_clock.wrapping_add(1).max(1);
                         self.scp953_serial_clock
                     });
                     let ctx = self.scp953_context(now);
-                    s.process_pounce_hit(&p, &ctx, &me, &victim, true, serial, &mut pre);
+                    newly_grappled =
+                        s.process_pounce_hit(&p, &ctx, &me, &victim, true, serial, &mut pre);
                 }
             }
             s.pounce_prev_pos = me.position;
@@ -401,10 +465,18 @@ impl Session {
                 let stat = crate::stats::essence_stat(cur, scp953::ESSENCE_MAX);
                 self.send_current_stat(conn, net_id, &stat, server, now);
             }
-            // Grapple drag: the victim's position follows the attacker.
-            self.scp953_drag_victims(conn, players, world, server, now);
+            // Existing grapples track as before. A newly accepted motor-overlap
+            // grapple must initialize at the victim's position before drag
+            // overwrites it: GrappleInit drops their inventory and spawns the
+            // simulator there, just as on the command path.
+            if !newly_grappled {
+                self.scp953_drag_victims(conn, players, world, server, now);
+            }
             for a in pre {
                 logs.extend(self.run_scp953_action(conn, a, players, world, server, now));
+            }
+            if newly_grappled {
+                self.scp953_drag_victims(conn, players, world, server, now);
             }
             for a in out {
                 logs.extend(self.run_scp953_action(conn, a, players, world, server, now));
@@ -626,10 +698,11 @@ impl Session {
                 fate,
                 victim,
             } => {
-                if let Some(g) = self.scp953.get_mut(&owner).and_then(|s| {
-                    s.grapple
-                        .take_if(|g| g.serial == serial && g.victim == victim)
-                }) {
+                if let Some(g) = self
+                    .scp953
+                    .get_mut(&owner)
+                    .and_then(|s| s.take_terminal_grapple(serial, victim, fate))
+                {
                     self.scp953_send_fate(serial, fate, g.ragdoll_serial, server, now);
                     // Terminal damage may be vetoed, leaving the victim alive. Release the
                     // indefinite interaction marker only when the consumed grapple no longer
@@ -672,12 +745,14 @@ impl Session {
             }
             Action::GrappleInit { victim } => {
                 self.scp953_grapple_init(owner, victim, players, world, server, now);
+                self.scp953_voice_grapple(owner, players, server, now);
                 Vec::new()
             }
             Action::ApplyDisguise {
                 index,
                 request_type,
                 identity,
+                grapple_pickups,
                 first,
             } => {
                 let identity = identity.or_else(|| {
@@ -695,20 +770,21 @@ impl Session {
                         now,
                         &mut out,
                     );
+                    let applied = out.iter().any(|a| matches!(a, Action::DisguiseRpc { .. }));
                     self.scp953.insert(owner, s);
                     let mut logs = Vec::new();
                     for a in out {
                         logs.extend(self.run_scp953_action(owner, a, players, world, server, now));
                     }
-                    // `Scp953GrappleHandler.OnDisguiseChanged`: instantly pick up the
-                    // grappled victim's valid dropped items.
-                    let dropped = self
-                        .scp953
-                        .get_mut(&owner)
-                        .and_then(|s| s.grapple.as_mut())
-                        .map(|g| std::mem::take(&mut g.dropped))
-                        .unwrap_or_default();
-                    for net_id in dropped {
+                    // The matching completed victim-disguise handoff survives
+                    // terminal fate. Only a real disguise application may collect it.
+                    if !applied {
+                        return logs;
+                    }
+                    for net_id in grapple_pickups {
+                        if world.get(net_id).is_none() {
+                            continue;
+                        }
                         let Some(item) = self.searches.pickup_item(net_id) else {
                             continue;
                         };
@@ -784,9 +860,12 @@ impl Session {
         };
         let attacker_net = players.get(owner).map_or(0, |h| h.net_id);
         let victim_net = players.get(victim).map_or(0, |h| h.net_id);
-        // SpawnNew starts at the living victim, facing the attacker's body forward.
+        // The legacy rig starts at the victim; PB2 instantiates the authored Animator root.
         self.scp953_simulators.remove(&serial);
-        if let Some(prefab) = &self.scp953_prefab
+        if let Some(prefab) = &self.scp953_pb2_prefab {
+            self.scp953_simulators
+                .insert(serial, scp953::physics::Simulator::spawn_pb2(prefab, owner));
+        } else if let Some(prefab) = &self.scp953_prefab
             && let Some(map) = self.physics.as_ref()
             && let Some(sim) = scp953::physics::Simulator::spawn(
                 prefab,
@@ -1187,27 +1266,22 @@ impl Session {
         }
     }
 
-    /// The movement speeds a disguised SCP-953 moves at (`Scp953MovementOverride`):
-    /// the disguise package, else the target role's module speeds.
+    /// `Scp953MovementModule.Update` changes the sneak, walk and sprint speeds.
+    /// The prefab's crouch and ordinary jump speeds remain attached to SCP-953.
     pub(super) fn scp953_speeds(&self, conn: ConnectionId) -> Option<Speeds> {
         let (p, s) = (self.scp953_params.as_ref()?, self.scp953.get(&conn)?);
         let disguise = p.disguise(s.disguise)?;
+        let mut speeds = self.spawnpoints.stats(i32::from(role::SCP_953))?.speeds;
         if let Some(pkg) = &disguise.movement_package {
-            return Some(Speeds {
-                crouch: pkg.sneak_speed,
-                sneak: pkg.sneak_speed,
-                walk: pkg.walk_speed,
-                sprint: pkg.sprint_speed,
-                jump: pkg.jump_speed,
-            });
+            speeds.sneak = pkg.sneak_speed;
+            speeds.walk = pkg.walk_speed;
+            speeds.sprint = pkg.sprint_speed;
+        } else if let Some(st) = self.spawnpoints.stats(disguise.target_role) {
+            speeds.sneak = st.speeds.sneak;
+            speeds.walk = st.speeds.walk;
+            speeds.sprint = st.speeds.sprint;
         }
-        if disguise.target_role >= 0 {
-            return self
-                .spawnpoints
-                .stats(disguise.target_role)
-                .map(|st| st.speeds);
-        }
-        None
+        Some(speeds)
     }
 
     /// `Scp953MovementOverride.StaminaUsageOverride / DefaultUseRate` for the

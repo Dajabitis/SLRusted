@@ -28,7 +28,7 @@ keyed like mapgen.json's rooms; `extract.py ... colliders` runs only these two s
 writes chopper.json: the OH-58D's root-motion curves and its `Colliders` activation (chopper.py),
 so the server can move and disable the helicopter colliders with the client's animation.
 
-Usage: python extract.py <SCPSL_Data dir> <output dir> [identities|colliders|chopper|items|server_roles|roles|seasonal|cassie]
+Usage: python extract.py <SCPSL_Data dir> <output dir> [identities|colliders|chopper|items|server_roles|roles|seasonal|cassie|emergency-generator|scp953-voice]
 
 Also writes server_roles.json: `ServerRoles` of the player prefab, with its badge colours
 (server_roles.py); `extract.py ... server_roles` runs only this step.
@@ -390,6 +390,24 @@ def write_server_roles(ex, out_dir: Path, prefab_files: list[str]) -> None:
 
 
 def main() -> int:
+    if len(sys.argv) == 4 and sys.argv[3] == "grapple-attachment-pb2":
+        from grapple_attachment_pb2 import OUTPUT, write_attachment
+
+        data_dir, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
+        if out_dir.exists():
+            raise ValueError("PB2 grapple attachment needs a fresh private output directory")
+        out_dir.mkdir(parents=True)
+        write_attachment(data_dir, out_dir / OUTPUT)
+        return 0
+    if len(sys.argv) == 4 and sys.argv[3] == "grapple-pose-pb2":
+        from grapple_pose_pb2 import write_pose
+
+        data_dir, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
+        if out_dir.exists():
+            raise ValueError("PB2 grapple pose needs a fresh private output directory")
+        out_dir.mkdir(parents=True)
+        write_pose(data_dir, out_dir / "grapple-pose-pb2-v1.json")
+        return 0
     if len(sys.argv) == 9 and sys.argv[3] == "local-identities-barbed-wire":
         import hashlib
         from identities import local_barbed_wire
@@ -530,13 +548,25 @@ def main() -> int:
         print(f"missing fields: {len(result['missing_fields'])}, typetree failures: {result['typetree_failures']}")
         return 1 if (result["missing_fields"] or result["typetree_failures"]
                      or ((local_supplement or local_next or local_residual) and result["excluded"])) else 0
-    targets = ([], ["identities"], ["colliders"], ["chopper"], ["items"], ["server_roles"], ["roles"], ["seasonal"], ["cassie"], ["lockers"], ["disguises"])
+    targets = ([], ["identities"], ["colliders"], ["chopper"], ["items"], ["server_roles"], ["roles"], ["seasonal"], ["cassie"], ["lockers"], ["disguises"], ["emergency-generator"], ["scp953-voice"])
     if len(sys.argv) not in (3, 4) or sys.argv[3:] not in targets:
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
     data_dir, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
     out_dir.mkdir(parents=True, exist_ok=True)
     ex = Extractor(data_dir)
+    if sys.argv[3:] == ["scp953-voice"]:
+        from scp953_voice import extract_scp953_voice
+
+        result = extract_scp953_voice(ex)
+        out = out_dir / "scp953-voice-v1.json"
+        tmp = out.with_suffix(".json.tmp")
+        with tmp.open("w", encoding="utf-8") as file:
+            json.dump(result, file, indent=1, allow_nan=False)
+            file.write("\n")
+        tmp.replace(out)
+        print(f"{out.name}: extracted 6 trigger slots and {len(result['lines'])} voice registry slots")
+        return 0
     if sys.argv[3:] == ["items"]:
         (out_dir / "items.json").write_text(json.dumps(extract_items(ex), indent=1), encoding="utf-8")
         print(f"written item templates to {out_dir}")
@@ -556,6 +586,17 @@ def main() -> int:
         if animations["conflicts"]:
             print(f"conflicts          {animations['conflicts']}", file=sys.stderr)
             return 1
+        return 0
+    if sys.argv[3:] == ["emergency-generator"]:
+        from emergency_generator import extract_emergency_generator_settings
+
+        # Exact ordinary class projection across authored asset/level containers.
+        levels = sorted(p.name for p in data_dir.glob("level*")
+                        if p.is_file() and p.name[5:].isdigit())
+        result = extract_emergency_generator_settings(ex, identity_files + levels)
+        with (out_dir / "emergency_generator_settings.json").open("x", encoding="utf-8") as file:
+            json.dump(result, file, indent=1, allow_nan=False)
+        print(f"emergency_generator_settings.json  {len(result['generators'])} authored components")
         return 0
     if sys.argv[3:] == ["server_roles"]:
         write_server_roles(ex, out_dir, identity_files)

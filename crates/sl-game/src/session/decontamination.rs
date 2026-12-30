@@ -413,6 +413,88 @@ mod tests {
     }
 
     #[test]
+    fn pb2_observed_decon_schedule_preserves_internal_phase_progression() {
+        let schema: Schema = serde_json::from_value(serde_json::json!({
+            "game_version": "15.0.0", "messages": [], "behaviours": [],
+            "writers": {}, "generated_writers": {}
+        }))
+        .unwrap();
+        let mut scene = identity("Decontamination", &[crate::decontamination::COMPONENT]);
+        // Own historical test input (minutes), not an admitted PB2 authored fixture.
+        scene.behaviours[0].decontamination = [0.7, 4.0, 7.3, 10.6, 11.1, 11.25, 11.75]
+            .into_iter()
+            .enumerate()
+            .map(|(index, time_trigger)| DecontaminationPhase {
+                time_trigger,
+                function: match index {
+                    5 => 2,
+                    6 => 3,
+                    _ => 0,
+                },
+                announcement: index != 5,
+            })
+            .collect();
+        let mut controller = Decontamination::new(42, &scene).unwrap();
+        let mut world = World::new();
+        controller.start(&schema, &mut world, 10.0);
+
+        // PB2 build 27538155, isolated operator diagnostic, independent evidence
+        // 73efa3e3d21495dc567c796072f36360e9810adfcb03b9886ebc1f7e04351a12:
+        // historical minute->second schedule corroborated by public Round.Duration
+        // and Announced(1..6), Starting, Started ordering. Observed frame residuals
+        // are evidence, not tolerances. The strict '>' boundary and zero-based
+        // internal cursor below are Rust contracts, not claimed stock API indices.
+        let mut previous = 0.0;
+        for (index, seconds) in [42.0, 240.0, 438.0, 636.0, 666.0, 675.0, 705.0_f32]
+            .into_iter()
+            .enumerate()
+        {
+            let at = 10.0 + f64::from(seconds);
+            let events = controller.update_with_delta(&schema, &mut world, at, seconds - previous);
+            assert!(events.is_empty(), "internal equality boundary {index}");
+
+            let elapsed = seconds + 0.125;
+            let after = 10.0 + f64::from(elapsed);
+            let events = controller.update_with_delta(&schema, &mut world, after, 0.125);
+            let phases: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::PhaseAdvanced { index, elapsed } => Some((*index, *elapsed)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(phases, [(index, elapsed)]);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| **event == Event::Evacuate)
+                    .count(),
+                usize::from(index == 5)
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| **event == Event::Finish)
+                    .count(),
+                usize::from(index == 6)
+            );
+            assert_eq!(controller.killing(), index == 6);
+            assert!(
+                controller
+                    .update_with_delta(&schema, &mut world, after, 0.0)
+                    .is_empty()
+            );
+            previous = elapsed;
+        }
+        assert_eq!(controller.status(), Status::Forced);
+        assert!(
+            controller
+                .update_with_delta(&schema, &mut world, 1000.0, 1.0)
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn pb1_decon_routes_all_six_checkpoint_elevators_to_level_one() {
         use mirror_proto::component::{ComponentState, SyncVars};
         use rand::rngs::mock::StepRng;

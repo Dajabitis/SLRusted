@@ -89,6 +89,10 @@ internal static unsafe partial class Program
     static void WorldSpawnCapabilityTests()
     {
         Check(!SlForgeGame.HasWorldApiV1 && !SlForgeGame.HasGameplayApiV1, "world spawn capabilities start absent");
+        int beforeUnassigned = nativeCalls;
+        Check(!default(Pickup).Exists && !default(Pickup).TryRefresh(out var unset) && !unset.IsAssigned &&
+            !Pickups.TryGet(new EntityHandle(70, 0), out var invalid) && !invalid.IsAssigned && nativeCalls == beforeUnassigned,
+            "unassigned pickup identity cannot query gameplay capability or native state");
         var table = WorldTable();
         table.PickupSpawn = &WPickupSpawnCapability;
         table.PrimitiveSpawn = &WPrimitiveSpawnCapability;
@@ -113,6 +117,14 @@ internal static unsafe partial class Program
             Check(!Pickups.TrySpawn(ItemTypeId.Medkit, position, rotation, out var rejected) &&
                 !rejected.IsAssigned && pickupCapabilitySpawnCalls == 2, "world-only native rejection stays false");
             pickupCapabilitySpawnResult = 0;
+            before = nativeCalls;
+            Check(!rejected.Exists && !rejected.TryRefresh(out var rejectedRefresh) && !rejectedRefresh.IsAssigned &&
+                !Pickups.TryGet(rejected.Handle, out var rejectedLookup) && !rejectedLookup.IsAssigned && nativeCalls == before,
+                "rejected world-only spawn returns an unassigned pickup that needs no gameplay observation");
+            Expect<NotSupportedException>(() => _ = partial.Exists);
+            Expect<NotSupportedException>(() => partial.TryRefresh(out _));
+            Expect<NotSupportedException>(() => Pickups.TryGet(partial.Handle, out _));
+            Check(nativeCalls == before, "assigned world-only pickup still requires gameplay capability");
 
             before = nativeCalls;
             Check(AdminToys.TrySpawnPrimitive(settings, out var partialToy) && partialToy.Handle == primitiveCapabilityHandle &&
@@ -129,11 +141,18 @@ internal static unsafe partial class Program
                 observed.Handle == pickupCapabilityHandle && observed.Serial == 1 &&
                 observed.Position == Vector3.Zero && pickupCapabilitySpawnCalls == 3,
                 "both capabilities retain the fresh listed pickup observation");
+            Check(observed.Exists && observed.TryRefresh(out var refreshed) && refreshed == observed && refreshed.Serial == 1 &&
+                Pickups.TryGet(observed.Handle, out var found) && found == observed && found.Serial == 1,
+                "assigned listed pickup lookup and refresh preserve live generational observations");
+            Check(!Pickups.TryGet(new EntityHandle(observed.Handle.Id, observed.Handle.Generation + 1), out var stale) && !stale.IsAssigned,
+                "stale pickup generation cannot resolve to a different live pickup");
             pickupCapabilityHandle = new EntityHandle(71, 8);
             Check(Pickups.TrySpawn(ItemTypeId.Medkit, position, rotation, out var pending) &&
                 pending.Handle == pickupCapabilityHandle && pending.Serial == 0 &&
                 pending.Position == position && pickupCapabilitySpawnCalls == 4,
                 "both capabilities retain the fallback when the new handle is not listed");
+            Check(!pending.Exists && !pending.TryRefresh(out var pendingRefresh) && !pendingRefresh.IsAssigned,
+                "assigned but absent pickup stays unavailable rather than becoming the requested fallback");
 
             Check(AdminToys.TrySpawnPrimitive(settings, out var observedToy) && observedToy.Handle == primitiveCapabilityHandle &&
                 observedToy.Position == Vector3.Zero && observedToy.Scale.X == 2 && primitiveCapabilitySpawnCalls == 3,
@@ -144,6 +163,11 @@ internal static unsafe partial class Program
                 primitiveCapabilitySpawnCalls == 4, "both capabilities retain the primitive pose fallback when not listed");
 
             contextReady = false;
+            before = nativeCalls;
+            Check(!default(Pickup).Exists && nativeCalls == before, "unassigned pickup cannot probe a rejected context");
+            ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = observed.Exists);
+            ExpectReason(GameApiUnavailableReason.ContextRejected, () => Pickups.TryGet(observed.Handle, out _));
+            Check(nativeCalls == before + 2, "each assigned lookup observes the native context rejection once");
             ExpectReason(GameApiUnavailableReason.ContextRejected, () =>
                 Pickups.TrySpawn(ItemTypeId.Medkit, position, rotation, out _));
             Check(pickupCapabilitySpawnCalls == 4, "rejected context cannot commit another pickup spawn");

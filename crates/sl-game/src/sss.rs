@@ -311,27 +311,30 @@ pub fn write_entries_pack(w: &mut NetworkWriter, settings: &[Setting], version: 
     }
 }
 
-/// `SSSClientResponse`: the type code, the setting id, and the value payload.
-pub struct ClientResponse {
+/// `SSSClientResponse`: the type code, the setting id, and the borrowed value payload.
+/// Validate the complete envelope without allocating a copy of untrusted data.
+pub struct ClientResponse<'a> {
     pub type_code: u8,
     pub id: i32,
-    pub payload: Vec<u8>,
+    pub payload: &'a [u8],
 }
 
-impl ClientResponse {
-    pub fn read(payload: &[u8]) -> Option<Self> {
+impl<'a> ClientResponse<'a> {
+    pub fn read(payload: &'a [u8]) -> Option<Self> {
         let mut r = NetworkReader::new(payload);
         let type_code = r.read_u8().ok()?;
-        let id = r.read_i32().ok()?;
-        let len = r.read_i32().ok()?;
-        if len < 0 {
+        if type_code > 7 {
             return None;
         }
-        let payload = r.read_bytes(len as usize).ok()?.to_vec();
-        (r.remaining() == 0).then_some(Self {
+        let id = r.read_i32().ok()?;
+        let len = usize::try_from(r.read_i32().ok()?).ok()?;
+        if len != r.remaining() {
+            return None;
+        }
+        Some(Self {
             type_code,
             id,
-            payload,
+            payload: r.read_bytes(len).ok()?,
         })
     }
 }
@@ -446,6 +449,40 @@ mod tests {
         assert_eq!(response.type_code, 4);
         assert_eq!(response.id, 9);
         assert_eq!(response.payload, [1, 2, 3, 4, 5]);
+        // The value is a view into the original packet, not an allocated copy.
+        assert_eq!(response.payload.as_ptr(), w.as_bytes()[9..].as_ptr());
+    }
+
+    #[test]
+    fn client_response_requires_a_consistent_envelope() {
+        let mut empty = NetworkWriter::new();
+        empty.write_u8(6).write_i32(9).write_i32(0);
+        assert!(
+            ClientResponse::read(empty.as_bytes())
+                .unwrap()
+                .payload
+                .is_empty()
+        );
+
+        let mut trailing = NetworkWriter::new();
+        trailing
+            .write_u8(1)
+            .write_i32(9)
+            .write_i32(0)
+            .write_bool(false);
+        assert!(ClientResponse::read(trailing.as_bytes()).is_none());
+
+        let mut short = NetworkWriter::new();
+        short.write_u8(1).write_i32(9).write_i32(1);
+        assert!(ClientResponse::read(short.as_bytes()).is_none());
+
+        let mut negative = NetworkWriter::new();
+        negative.write_u8(1).write_i32(9).write_i32(-1);
+        assert!(ClientResponse::read(negative.as_bytes()).is_none());
+
+        let mut unknown_type = NetworkWriter::new();
+        unknown_type.write_u8(8).write_i32(9).write_i32(0);
+        assert!(ClientResponse::read(unknown_type.as_bytes()).is_none());
     }
 
     #[test]

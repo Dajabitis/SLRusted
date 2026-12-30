@@ -99,13 +99,26 @@ pub enum LoadError {
     Io(String, std::io::Error),
     #[error("parsing {0}: {1}")]
     Json(String, serde_json::Error),
+    #[error("cyclic behaviour hierarchy in {0}: {1}")]
+    BehaviourCycle(String, String),
 }
 
 impl Schema {
     pub fn load(path: &Path) -> Result<Self, LoadError> {
         let name = path.display().to_string();
         let text = std::fs::read_to_string(path).map_err(|e| LoadError::Io(name.clone(), e))?;
-        serde_json::from_str(&text).map_err(|e| LoadError::Json(name, e))
+        Self::parse(&text, name)
+    }
+
+    fn parse(text: &str, name: String) -> Result<Self, LoadError> {
+        let schema: Self =
+            serde_json::from_str(text).map_err(|e| LoadError::Json(name.clone(), e))?;
+        for behaviour in &schema.behaviours {
+            if schema.checked_hierarchy(&behaviour.name).is_none() {
+                return Err(LoadError::BehaviourCycle(name, behaviour.name.clone()));
+            }
+        }
+        Ok(schema)
     }
 
     /// Ids of the game's own network messages (everything but Mirror's). Registering them all
@@ -165,17 +178,98 @@ impl Schema {
     }
 
     /// The class chain of a behaviour, base first, up to (excluding) `Mirror.NetworkBehaviour`.
+    /// An invalid cycle in a directly constructed schema yields no usable hierarchy.
     pub fn hierarchy(&self, name: &str) -> Vec<&Behaviour> {
-        let mut chain = Vec::new();
+        self.checked_hierarchy(name).unwrap_or_default()
+    }
+
+    fn checked_hierarchy(&self, name: &str) -> Option<Vec<&Behaviour>> {
+        let mut chain: Vec<&Behaviour> = Vec::new();
         let mut current = self.behaviour(name);
         while let Some(b) = current {
             if b.name == "Mirror.NetworkBehaviour" {
                 break;
             }
+            if chain.iter().any(|previous| std::ptr::eq(*previous, b)) {
+                return None;
+            }
             chain.push(b);
             current = b.base.as_deref().and_then(|n| self.behaviour(n));
         }
         chain.reverse();
-        chain
+        Some(chain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cyclic_behaviour_hierarchy_is_rejected_without_changing_valid_chains() {
+        fn schema_text(rows: &[(&str, Option<&str>)]) -> String {
+            let behaviours: Vec<_> = rows
+                .iter()
+                .map(|(name, base)| {
+                    serde_json::json!({
+                        "name": name,
+                        "base": base,
+                        "is_abstract": false,
+                        "overrides_on_serialize": false,
+                        "sync_vars": [],
+                        "sync_objects": [],
+                        "remote_calls": [],
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "messages": [],
+                "behaviours": behaviours,
+                "writers": {},
+                "generated_writers": {},
+            })
+            .to_string()
+        }
+
+        for rows in [
+            vec![("SelfCycle", Some("SelfCycle"))],
+            vec![("A", Some("B")), ("B", Some("A")), ("Leaf", Some("A"))],
+        ] {
+            let text = schema_text(&rows);
+            assert!(matches!(
+                Schema::parse(&text, "test schema".to_owned()),
+                Err(LoadError::BehaviourCycle(_, _))
+            ));
+            let direct: Schema = serde_json::from_str(&text).unwrap();
+            for (name, _) in rows {
+                assert!(direct.hierarchy(name).is_empty());
+            }
+        }
+
+        let text = schema_text(&[
+            ("Leaf", Some("Base")),
+            ("Sibling", Some("Base")),
+            ("Base", Some("ExternalParent")),
+            ("TerminalChild", Some("Mirror.NetworkBehaviour")),
+            // Mirror.NetworkBehaviour is the intentional traversal boundary.
+            ("Mirror.NetworkBehaviour", Some("TerminalChild")),
+            // Existing first-name lookup semantics are unchanged.
+            ("Base", Some("Sibling")),
+        ]);
+        let schema = Schema::parse(&text, "test schema".to_owned()).unwrap();
+        for (name, expected) in [("Leaf", ["Base", "Leaf"]), ("Sibling", ["Base", "Sibling"])] {
+            assert_eq!(
+                schema
+                    .hierarchy(name)
+                    .iter()
+                    .map(|b| b.name.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+        assert_eq!(schema.hierarchy("TerminalChild")[0].name, "TerminalChild");
+        assert_eq!(schema.hierarchy("TerminalChild").len(), 1);
+        assert!(schema.hierarchy("Mirror.NetworkBehaviour").is_empty());
+        assert!(schema.hierarchy("Unknown").is_empty());
     }
 }

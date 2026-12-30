@@ -327,6 +327,40 @@ mod tests {
         (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4)
     }
 
+    /// Public Unity pose primitive, lifecycle step 4, raw float bits from the retained
+    /// PB2 authored-transform measurement; no claim about the full grapple simulation.
+    #[test]
+    fn measured_attachment_jump_pose_composition() {
+        let previous_position = [0xbdcf_7d98, 0xbf89_a4be, 0xbe4d_d08c].map(f32::from_bits);
+        let previous_rotation = [0x8000_0000, 0x3e05_a8a9, 0x8000_0000, 0x3f7d_cf55]
+            .map(f32::from_bits);
+        let attachment_position = [0x4079_768c, 0xbf88_5d10, 0xbe2f_1968].map(f32::from_bits);
+        let attachment_rotation = [0x8000_0000, 0x3e31_d0d5, 0x8000_0000, 0x3f7c_1c5d]
+            .map(f32::from_bits);
+        let root_position = [0xbe07_c4f6, 0xbf89_a4be, 0xbe4e_51e3].map(f32::from_bits);
+        let root_rotation = [0x8000_0000, 0xbe14_545c, 0x8000_0000, 0x3f7d_4cce]
+            .map(f32::from_bits);
+        let measured_position = [0x4077_7768, 0xbf88_5d10, 0xbe2c_cfbd].map(f32::from_bits);
+        let measured_rotation = [0x8000_0000, 0xbdcf_fc81, 0x8000_0000, 0x3f7e_ad2b]
+            .map(f32::from_bits);
+
+        let attachment_delta = multiply(attachment_rotation, conjugate(previous_rotation));
+        let mut position = add(
+            attachment_position,
+            rotate(attachment_delta, sub(root_position, previous_position)),
+        );
+        position[1] = attachment_position[1];
+        let rotation = normalize_quaternion(multiply(attachment_delta, root_rotation));
+        assert!(close(position, measured_position));
+        // Orientation is invariant to quaternion sign and the Transform readback normalizes.
+        for axis in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+            assert!(close(
+                rotate(rotation, axis),
+                rotate(normalize_quaternion(measured_rotation), axis),
+            ));
+        }
+    }
+
     #[test]
     fn camera_axes() {
         let cam = Camera {

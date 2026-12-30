@@ -764,7 +764,7 @@ def door_animation(
             if "center" in p:
                 p["center"] = [-v for v in p["center"]]
     state = _state_panels(ex, owner, tree, root_go, panels)
-    return {
+    result = {
         "open_time": open_time,
         "close_time": close_time,
         "open_reverse": opened["reverse"],
@@ -781,4 +781,58 @@ def door_animation(
         },
         "panels": panels,
         "state": state,
+    }
+    # AnimatorDoorDriver.SetPryingTrigger: a temporary, distinct Animator state.
+    # A non-opening pry must not use the normal open clip or change TargetState.
+    if "_pryAnimDuration" in tree and not tree.get("_openOnPrying", False):
+        pry = _pry_animation(states, closed_index, clip_of, anim_go, root_go)
+        if pry is not None:
+            result["pry"] = pry
+    return result
+
+
+def _pry_animation(states, closed_index, clip_of, anim_go, root_go) -> dict | None:
+    def transitions(state):
+        return [t["data"] for t in state["data"].get("m_TransitionConstantArray", [])]
+
+    pry_condition = {"m_EventID": _crc("PryGate"), "m_ConditionMode": 1}
+
+    def is_pry(transition):
+        conditions = [c["data"] for c in transition["m_ConditionConstantArray"]]
+        return len(conditions) == 1 and all(
+            conditions[0].get(key) == value for key, value in pry_condition.items()
+        )
+
+    entry = [t for t in transitions(states[closed_index]) if is_pry(t)]
+    if len(entry) != 1:
+        return None
+    entry = entry[0]
+    pry_index = entry["m_DestinationState"]
+    if not (0 <= pry_index < len(states) and pry_index != closed_index):
+        return None
+    exits = transitions(states[pry_index])
+    if len(exits) != 1:
+        return None
+    exit = exits[0]
+    if (exit["m_DestinationState"] != closed_index or exit["m_ConditionConstantArray"]
+            or entry["m_HasExitTime"] or not exit["m_HasExitTime"]
+            or not entry["m_HasFixedDuration"] or not exit["m_HasFixedDuration"]
+            or entry["m_TransitionOffset"] != 0.0):
+        return None
+
+    clip = clip_of(states[pry_index])
+    if clip is None or clip["speed"] <= 0.0 or clip["duration"] <= 0.0:
+        return None
+    timings = (entry["m_TransitionDuration"], exit["m_ExitTime"],
+               exit["m_TransitionDuration"], exit["m_TransitionOffset"])
+    if (any(not math.isfinite(t) or t < 0.0 for t in timings)
+            or not 0.0 < timings[1] <= 1.0 or timings[3] > 1.0):
+        return None
+    return {
+        "clip": {"clip_duration": clip["clip_duration"], "speed": clip["speed"],
+                 "transition_duration": timings[0],
+                 "bindings": _compiled_transform_curves(clip["reader"], anim_go, root_go)},
+        "exit_time": timings[1],
+        "exit_duration": timings[2],
+        "close_offset": timings[3],
     }

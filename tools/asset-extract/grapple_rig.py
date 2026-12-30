@@ -52,6 +52,14 @@ def extract(data):
         raise ValueError(f"simulator={len(items[SIM])}, pounce={len(items[POUNCE])}")
     sim = items[SIM][0]
     tree = ex.typetree(sim, SIM)
+    if tree is None:
+        raise ValueError("SCP-953 simulator metadata unavailable")
+    if "<RootRigidbody>k__BackingField" not in tree:
+        raise ValueError(
+            "This simulator does not have the legacy rigid-body rig. "
+            "For 15.0 PB2 use grapple_pose_pb2.py to export the authored pose; "
+            "it is a separate format, not a grapple-rig-v2.json substitute."
+        )
     go = ex.game_object(sim)
     rigroot = next(ref.read() for ref in go.m_Components if ref.deref().type.name == "Transform")
     out = {"format": "sl-scp953-rig-v2", "unity": ex.unity_version,

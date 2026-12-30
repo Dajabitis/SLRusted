@@ -284,6 +284,11 @@ impl Scp1576 {
         })
     }
 
+    /// Drop the cached receiver membership when a connection leaves.
+    pub(crate) fn forget_receiver(&mut self, conn: ConnectionId) {
+        self.receivers.remove(&conn);
+    }
+
     /// `Scp1576Item.RevalidateReceivers`, run every frame by `StaticUnityMethods.OnUpdate`.
     pub fn revalidate(&mut self, hubs: &[Hub]) {
         self.receivers.clear();

@@ -11,7 +11,7 @@ namespace SLForge.NextGen.Runtime.Scheduling;
 /// (already not pending), or rejected for exactly one staleness reason.
 /// </summary>
 /// <param name="Executed">Callbacks invoked (including callbacks that threw).</param>
-/// <param name="Cancelled">Queued entries whose handle was already cancelled when dequeued.</param>
+/// <param name="Cancelled">Dequeued entries cancelled before callback admission, including disposal during validation.</param>
 /// <param name="StaleGeneration">Queued entries rejected because their generation was no longer active (or was unloaded before the entry ran).</param>
 /// <param name="StaleEpoch">Queued entries rejected because their round epoch was no longer current.</param>
 /// <param name="InvalidToken">Queued entries rejected by the token validator.</param>
@@ -95,7 +95,9 @@ public sealed class DeferredScheduler : IDisposable
     private readonly IGameClock _clock;
     private readonly RoundEpochSource _epochs;
     private readonly PriorityQueue<Entry, (long DueTick, long Sequence)> _queue = new();
-    private readonly HashSet<DeferredHandle> _open = new();
+    // Only pending work owns callback delegates. Queue tombstones preserve
+    // timing and telemetry after cancellation without retaining plugin targets.
+    private readonly Dictionary<DeferredHandle, Action> _open = new();
     private IDeferredTokenValidator? _tokenValidator;
     private long _nextId;
     private long _nextSequence;
@@ -393,6 +395,7 @@ public sealed class DeferredScheduler : IDisposable
             while (true)
             {
                 Entry? entry;
+                Action? callback = null;
                 var stop = false;
                 lock (_gate)
                 {
@@ -422,14 +425,14 @@ public sealed class DeferredScheduler : IDisposable
                         _queue.Dequeue();
                         _workedThisTick++;
                         var handle = entry.Handle;
-                        if (!handle.IsPending || !_open.Remove(handle))
+                        if (!handle.IsPending || !_open.TryGetValue(handle, out callback))
                         {
                             // Closed after being queued (for example unloaded by a
                             // callback that ran earlier in this pass): its pending
                             // count was adjusted when it closed. Report the rejected
                             // entry in the bucket that matches its close reason.
                             var reason = handle.CloseReason;
-                            if (reason == DeferredCloseReason.Cancelled)
+                            if (reason is DeferredCloseReason.Cancelled or DeferredCloseReason.SchedulerDisposed)
                             {
                                 cancelled++;
                             }
@@ -442,13 +445,13 @@ public sealed class DeferredScheduler : IDisposable
                         }
                         else if (entry.Generation is { IsActive: false })
                         {
-                            CloseLocked(handle, DeferredCloseReason.StaleGeneration, removeFromOpen: false);
+                            CloseLocked(handle, DeferredCloseReason.StaleGeneration, removeFromOpen: true);
                             staleGeneration++;
                             entry = null;
                         }
                         else if (entry.Scope == DeferredScope.Generation && entry.Epoch != _epochs.Current)
                         {
-                            CloseLocked(handle, DeferredCloseReason.StaleEpoch, removeFromOpen: false);
+                            CloseLocked(handle, DeferredCloseReason.StaleEpoch, removeFromOpen: true);
                             staleEpoch++;
                             entry = null;
                         }
@@ -481,9 +484,25 @@ public sealed class DeferredScheduler : IDisposable
                                 faults.Add(new DeferredFault(handle.Id, handle.Label, validationFailure));
                             }
 
-                            if (tokenRejected)
+                            // A validator can re-enter cancellation/unload while this
+                            // handle is still pending. Never invoke or re-arm closed work.
+                            if (!handle.IsPending)
                             {
-                                CloseLocked(handle, DeferredCloseReason.InvalidToken, removeFromOpen: false);
+                                var reason = handle.CloseReason;
+                                if (reason is DeferredCloseReason.Cancelled or DeferredCloseReason.SchedulerDisposed)
+                                {
+                                    cancelled++;
+                                }
+                                else if (reason == DeferredCloseReason.GenerationUnloaded)
+                                {
+                                    staleGeneration++;
+                                }
+
+                                entry = null;
+                            }
+                            else if (tokenRejected)
+                            {
+                                CloseLocked(handle, DeferredCloseReason.InvalidToken, removeFromOpen: true);
                                 invalidToken++;
                                 entry = null;
                             }
@@ -495,11 +514,11 @@ public sealed class DeferredScheduler : IDisposable
                                 var rearmedDue = checked(_clock.Tick + entry.PeriodTicks);
                                 entry.DueTick = rearmedDue;
                                 handle.AdvanceDueTick(rearmedDue);
-                                _open.Add(handle);
                                 _queue.Enqueue(entry, (rearmedDue, entry.Sequence));
                             }
                             else
                             {
+                                _open.Remove(handle);
                                 handle.MarkCompleted();
                                 handle.ReleaseLease();
                             }
@@ -521,7 +540,8 @@ public sealed class DeferredScheduler : IDisposable
 
                 try
                 {
-                    entry.Callback();
+                    // The live delegate was captured under _gate before admission.
+                    callback!();
                     executed++;
                 }
                 catch (Exception ex)
@@ -587,7 +607,7 @@ public sealed class DeferredScheduler : IDisposable
         List<DeferredHandle>? doomed = null;
         lock (_gate)
         {
-            foreach (var handle in _open)
+            foreach (var handle in _open.Keys)
             {
                 if (handle.Token.Matches(filter))
                 {
@@ -619,7 +639,7 @@ public sealed class DeferredScheduler : IDisposable
         List<DeferredHandle>? doomed = null;
         lock (_gate)
         {
-            foreach (var handle in _open)
+            foreach (var handle in _open.Keys)
             {
                 if (handle.Owner is not null && handle.Owner.Id == generation)
                 {
@@ -651,7 +671,7 @@ public sealed class DeferredScheduler : IDisposable
         lock (_gate)
         {
             var cancelled = 0;
-            foreach (var handle in new List<DeferredHandle>(_open))
+            foreach (var handle in new List<DeferredHandle>(_open.Keys))
             {
                 if (CloseLocked(handle, DeferredCloseReason.Cancelled, removeFromOpen: true))
                 {
@@ -688,7 +708,7 @@ public sealed class DeferredScheduler : IDisposable
             }
 
             _disposed = true;
-            foreach (var handle in new List<DeferredHandle>(_open))
+            foreach (var handle in new List<DeferredHandle>(_open.Keys))
             {
                 CloseLocked(handle, DeferredCloseReason.SchedulerDisposed, removeFromOpen: true);
             }
@@ -761,9 +781,9 @@ public sealed class DeferredScheduler : IDisposable
             {
                 var sequence = Interlocked.Increment(ref _nextSequence);
                 handle.Sequence = sequence;
-                _open.Add(handle);
+                _open.Add(handle, callback);
                 _queue.Enqueue(
-                    new Entry(handle, dueTick, sequence, callback, periodTicks, generation, epoch, scope, label),
+                    new Entry(handle, dueTick, sequence, periodTicks, generation, epoch, scope, label),
                     (dueTick, sequence));
             }
         }
@@ -810,7 +830,7 @@ public sealed class DeferredScheduler : IDisposable
     private long NextDueLocked()
     {
         long next = -1;
-        foreach (var handle in _open)
+        foreach (var handle in _open.Keys)
         {
             var due = handle.DueTick;
             if (next < 0 || due < next)
@@ -845,7 +865,6 @@ public sealed class DeferredScheduler : IDisposable
             DeferredHandle handle,
             long dueTick,
             long sequence,
-            Action callback,
             long periodTicks,
             PluginGeneration? generation,
             RoundEpoch epoch,
@@ -855,7 +874,6 @@ public sealed class DeferredScheduler : IDisposable
             Handle = handle;
             DueTick = dueTick;
             Sequence = sequence;
-            Callback = callback;
             PeriodTicks = periodTicks;
             Generation = generation;
             Epoch = epoch;
@@ -868,8 +886,6 @@ public sealed class DeferredScheduler : IDisposable
         public long DueTick { get; set; }
 
         public long Sequence { get; }
-
-        public Action Callback { get; }
 
         public long PeriodTicks { get; }
 

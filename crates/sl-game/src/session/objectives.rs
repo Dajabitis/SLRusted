@@ -95,11 +95,17 @@ impl Session {
         let (was_open, was_unlocked, was_any_activating) = self.generators.state_flags(net_id);
         let was_activating =
             collider_id == crate::generators::collider::SWITCH && was_any_activating;
+        let emergency = self.generators.is_emergency(net_id);
+        let role_is_scp = if emergency {
+            self.team_of(conn) == i32::from(crate::roles::team::SCPS)
+        } else {
+            crate::roles::is_scp(role.role)
+        };
         let (result, feedback) = self.generators.interact_with_feedback(
             net_id,
             collider_id,
             interactor,
-            crate::roles::is_scp(role.role),
+            role_is_scp,
             conn,
             actor,
             now,
@@ -108,6 +114,9 @@ impl Session {
         );
         if let Some(feedback) = &feedback {
             self.on_keycard_permission_used(conn, feedback);
+        }
+        if emergency {
+            return result;
         }
         if collider_id == crate::generators::collider::SWITCH
             && matches!(result, GeneratorInteraction::Changed(_))
@@ -165,9 +174,11 @@ impl Session {
         now: f64,
         simulation_dt: f32,
     ) {
-        let events = self
+        let mut events = self
             .generators
             .update_with_simulation(world, now, simulation_dt);
+        // Surface completion stays out of the existing HCZ notification and objective route.
+        events.retain(|event| !self.generators.is_emergency(event.net_id));
         for event in &events {
             if world.get(event.net_id).is_some() {
                 self.pending_world_events.push(

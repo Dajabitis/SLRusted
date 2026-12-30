@@ -601,12 +601,17 @@ impl Session {
         )
     }
 
+    /// Validate movement with the same active speed table the motor uses.
+    fn role_movement_speeds(&self, conn: ConnectionId, base: crate::motor::Speeds) -> crate::motor::Speeds {
+        self.scp3114_speeds(conn).or_else(|| self.scp953_speeds(conn)).unwrap_or(base)
+    }
+
     /// Reconstruct the entire query at commit time; earlier players can change gameplay state.
     fn crouch_probe_input(&self, conn: ConnectionId, players: &Players) -> Option<CrouchProbe> {
         let role = self.roles.get(&conn)?.role;
         let stats = self.spawnpoints.stats(role as i32)?;
         let motor = self.motors.get(&conn)?;
-        let requested = stats.speeds.validate(motor.requested);
+        let requested = self.role_movement_speeds(conn, stats.speeds).validate(motor.requested);
         if motor.crouch.percent <= 0.0 && requested != movement::CROUCHING {
             return None;
         }
@@ -826,6 +831,26 @@ impl Session {
         );
     }
 
+    pub(super) fn player_hazard_capsule(
+        &self,
+        conn: ConnectionId,
+        role: &crate::roles::PlayerRole,
+    ) -> Option<(Vec3, f32, f32)> {
+        let motor = self.motors.get(&conn)?;
+        let stats = self.spawnpoints.stats(i32::from(role.role))?;
+        let scale = self.scale(conn);
+        let (height, center) = motor
+            .crouch
+            .capsule(stats.height, stats.height * stats.crouch_height_ratio);
+        let mut position = role.position;
+        position[1] -= center * scale[1];
+        Some((
+            position,
+            stats.radius * scale[0].max(scale[2]),
+            height * scale[1],
+        ))
+    }
+
     /// `BarbedWireHazard.OnTriggerStay`: renew, even for a stationary player, from the
     /// authoritative capsule. Called before expiry/ticks, just like the physics stays which
     /// precede effect Update on Dedicated; after leaving the 50 ms refresh naturally expires.
@@ -844,21 +869,11 @@ impl Session {
             let Some(role) = self.roles.get(&conn).filter(|role| role.is_alive()) else {
                 continue;
             };
-            let (Some(motor), Some(stats)) = (
-                self.motors.get(&conn),
-                self.spawnpoints.stats(i32::from(role.role)),
-            ) else {
+            let Some((position, radius, height)) = self.player_hazard_capsule(conn, role) else {
                 continue;
             };
-            let scale = self.scale(conn);
-            let radius = stats.radius * scale[0].max(scale[2]);
-            let (height, center) = motor
-                .crouch
-                .capsule(stats.height, stats.height * stats.crouch_height_ratio);
-            let mut position = role.position;
-            position[1] -= center * scale[1];
             let touches_wire = self.barbed_wire_triggers.iter().any(|&index| {
-                physics.capsule_touches_trigger(index, position, radius, height * scale[1], layers)
+                physics.capsule_touches_trigger(index, position, radius, height, layers)
             });
             if !touches_wire {
                 continue;
@@ -968,8 +983,9 @@ impl Session {
                     let motor = self.motors.get(&conn)?;
                     let fpc = self.fpc.get(&conn)?;
                     let owner = players.get(conn)?;
+                    let speeds = self.role_movement_speeds(conn, stats.speeds);
                     if motor.crouch.percent != 0.0
-                        || stats.speeds.validate(motor.requested) == movement::CROUCHING
+                        || speeds.validate(motor.requested) == movement::CROUCHING
                     {
                         return None;
                     }
@@ -987,7 +1003,7 @@ impl Session {
                         skin_width: stats.skin_width,
                     };
                     let (max_speed, jump_speed) =
-                        role_speed(role.role, &stats.speeds, fpc.movement_state, None, 0.0);
+                        role_speed(role.role, &speeds, fpc.movement_state, None, 0.0);
                     let mut mask = physics
                         .layers()
                         .index("Player")
@@ -1212,14 +1228,16 @@ impl Session {
             .map(|s| (s.is_observed(), s.breakneck_active()));
         // Scp3114MovementModule: the disguised speeds are the stolen human role's, and the
         // skeleton drains stamina (at 1.8x) like a human.
-        let scp3114_speeds = self.scp3114_speeds(conn);
+        let mut speeds = self.role_movement_speeds(conn, stats.speeds);
         let scp3114_stamina = self.scp3114_stamina_multiplier(conn);
-        let scp953_speeds = self.scp953_speeds(conn);
         let scp953_stamina = self.scp953_stamina_multiplier(conn);
         let scp1507_boost = self.scp1507_speed_boost(conn);
         // FpcMotor movement locks: the strangle attacker and its victim cannot move.
-        let strangle_locked = self.scp3114_state(conn).is_some_and(|s| s.target.is_some())
-            || self.scp3114_strangle_victim(conn);
+        let scp3114 = self.scp3114_state(conn);
+        let strangle_locked =
+            scp3114.is_some_and(|s| s.target.is_some()) || self.scp3114_strangle_victim(conn);
+        // RagdollAbilityBase.LockMovement also applies while SCP-3114 equips a skin.
+        let disguise_locked = scp3114.is_some_and(|s| s.pending_disguise_ref().is_some());
         // `Scp049MovementModule`: the sprint speed while a sense target is held.
         let scp049_sense = self.scp049.get(&conn).is_some_and(|s| s.sense_active());
         // `ZombieMovementModule`: the bloodlust-adjusted speed.
@@ -1340,7 +1358,8 @@ impl Session {
                 .is_some_and(|s| s.consume_in_progress())
             || scp096_locked
             || scp106_locked
-            || strangle_locked;
+            || strangle_locked
+            || disguise_locked;
         // `FpcMotor`'s override grace restarts only when the last grace period is
         // more than a second behind: a lock episode starting within 1 s of the
         // previous unlock applies immediately.
@@ -1404,7 +1423,7 @@ impl Session {
         // `FpcStateProcessor.GetMaxHeight`: how tall the capsule can be before it hits a
         // ceiling. Only needed while crouching or standing up.
         let crouch_probe = self.motors.get(&conn).and_then(|motor| {
-            let requested = stats.speeds.validate(motor.requested);
+            let requested = speeds.validate(motor.requested);
             let needed = motor.crouch.percent > 0.0 || requested == movement::CROUCHING;
             let physics = self.physics.as_ref()?;
             let mask = player_mask_full?;
@@ -1456,7 +1475,7 @@ impl Session {
         let (Some(motor), Some(fpc)) = (self.motors.get_mut(&conn), self.fpc.get_mut(&conn)) else {
             return;
         };
-        let requested = stats.speeds.validate(motor.requested);
+        let requested = speeds.validate(motor.requested);
         let stamina_sprinting_disabled = item_mobility.sprinting_disabled
             || status_mobility.sprinting_disabled
             || strangle_locked;
@@ -1480,7 +1499,7 @@ impl Session {
         let crouch_height = stats.height * stats.crouch_height_ratio;
         motor.crouch.update(
             requested == movement::CROUCHING,
-            stats.speeds.crouch,
+            speeds.crouch,
             stats.height,
             crouch_height,
             dt,
@@ -1494,7 +1513,6 @@ impl Session {
             motor.free_at = now;
         }
         // `VelocityForState` applies the sprint modifier before blending into crouch speed.
-        let mut speeds = scp3114_speeds.or(scp953_speeds).unwrap_or(stats.speeds);
         // Scp1507MovementModule: the swarm boost raises walk/sprint/crouch together.
         if scp1507_boost > 0.0 {
             speeds.walk += scp1507_boost;
@@ -2068,6 +2086,122 @@ fn write_fall_damage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scp3114_disguise_holds_movement_until_cancel() {
+        use crate::roles::{PlayerRole, role};
+        use crate::scp3114::{Me, RagdollView, Scp3114};
+
+        let mut session = super::super::view_yaw_tests::test_session();
+        let conn = 1;
+        let roles = serde_json::from_value::<Vec<crate::spawnpoints::HumanRoleData>>(
+            serde_json::json!([{
+                "role": role::SCP_3114, "team": 0, "object": "Scp3114", "active": true,
+                "movement": { "script": "Scp3114MovementModule", "walk_speed": 4.0, "sprint_speed": 5.0 }
+            }]),
+        )
+        .unwrap();
+        let mut rng = rand::thread_rng();
+        session.spawnpoints =
+            crate::spawnpoints::RoleSpawnpoints::new(&roles, &Default::default(), &mut rng);
+        session.waypoints = crate::waypoints::Waypoints::from_net_ids(vec![(5, [0.0; 3])]);
+        session.roles.insert(
+            conn,
+            PlayerRole {
+                role: role::SCP_3114,
+                ..Default::default()
+            },
+        );
+        session.fpc.insert(conn, Default::default());
+        session
+            .motors
+            .insert(conn, Motor::new(role::SCP_3114, &Default::default(), 0.0));
+
+        let params = crate::scp3114::tests::params();
+        let mut state = Scp3114::spawn(&params, 0.0);
+        let me = Me {
+            conn,
+            player_id: 1,
+            net_id: 1,
+            nickname: "owner".into(),
+            position: [0.0; 3],
+            camera: crate::geometry::Camera {
+                position: [0.0; 3],
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            recent: crate::geometry::Bounds::point([0.0; 3]),
+        };
+        let corpses = [RagdollView {
+            net_id: 42,
+            component: 0,
+            role: role::CLASS_D,
+            skin_stolen: false,
+            position: [0.0; 3],
+            unit_name_id: 0,
+        }];
+        let mut request = NetworkWriter::new();
+        request.write_u32(42).write_u8(0);
+        state
+            .on_command(
+                &params,
+                &session.context(2.0),
+                params.disguise,
+                request.as_bytes(),
+                &me,
+                &[],
+                &corpses,
+                &mut rng,
+            )
+            .unwrap();
+        assert_eq!(state.pending_disguise_ref(), Some((42, 0)));
+        session.scp3114.insert(conn, state);
+
+        let players = Players::test_roster(&[(conn, 1)]);
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let mut frame = |session: &mut Session, now| {
+            session.update_motor(
+                conn,
+                &players,
+                &mut world,
+                &mut server,
+                0.02,
+                now,
+                false,
+                None,
+                None,
+                &mut 0,
+                None,
+            );
+        };
+
+        // Let the normal FpcMotor lock grace elapse before sending a new position.
+        frame(&mut session, 2.0);
+        let requested = session.waypoints.relative([1.0, 0.0, 0.0]);
+        session.motors.get_mut(&conn).unwrap().received = Some(requested);
+        frame(&mut session, 2.2);
+        assert_eq!(session.roles[&conn].position, [0.0; 3]);
+
+        let mut state = session.scp3114.remove(&conn).unwrap();
+        state
+            .on_command(
+                &params,
+                &session.context(2.3),
+                params.disguise,
+                &[0; 4],
+                &me,
+                &[],
+                &corpses,
+                &mut rng,
+            )
+            .unwrap();
+        assert!(state.pending_disguise_ref().is_none());
+        session.scp3114.insert(conn, state);
+        session.motors.get_mut(&conn).unwrap().received = Some(requested);
+        frame(&mut session, 2.4);
+        assert_eq!(session.roles[&conn].position, [1.0, 0.0, 0.0]);
+    }
 
     #[test]
     fn a_walkable_ramp_does_not_hide_a_low_wall() {

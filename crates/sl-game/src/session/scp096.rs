@@ -367,6 +367,13 @@ impl Session {
             None
         };
         let previous_rage = s.rage();
+        let trace_zoom =
+            super::scp_trace() && (msg.index == p.charge || msg.index == p.try_not_to_cry);
+        let charge_refusal = if trace_zoom && msg.index == p.charge {
+            s.charge_refusal(now)
+        } else {
+            None
+        };
         let result = s.on_command(
             &p,
             &self.scp096_context(now),
@@ -377,6 +384,31 @@ impl Session {
             &targets,
             &destructibles,
         );
+        if trace_zoom {
+            let path = if msg.index == p.charge {
+                "charge"
+            } else {
+                "try-not-to-cry"
+            };
+            let decision = if result.is_err() {
+                "decode-error"
+            } else if msg.index == p.charge {
+                charge_refusal.unwrap_or("accepted")
+            } else if msg.payload.is_empty() {
+                "released"
+            } else if s.is_trying_not_to_cry() {
+                "accepted"
+            } else if s.rage() != scp096::rage_state::DOCILE {
+                "not-docile"
+            } else {
+                "invalid-cry-pose"
+            };
+            eprintln!(
+                "SCP-096 Zoom conn={conn} now={now:.3} path={path} result={decision} rage={} ability={}",
+                s.rage_name(),
+                s.ability_name(),
+            );
+        }
         let rage_changed =
             (previous_rage != s.rage()).then(|| self.plugin_player_incarnation(conn));
         self.scp096.insert(conn, s);
@@ -419,7 +451,18 @@ impl Session {
         let mut logs = Vec::new();
         let owners: Vec<ConnectionId> = self.scp096.keys().copied().collect();
         for conn in owners {
-            let me = self.scp096_me(conn, now);
+            let mut me = self.scp096_me(conn, now);
+            // Vanilla Scp096TryNotToCryAbility.Update calls the very same
+            // ServerValidate / FpcBacktracker as ServerProcessCmd. Rechecking
+            // with history alone rejects a freshly confirmed, valid wall
+            // claim before the server catches up with ordinary in-flight FPC.
+            if let Some(claim) = self.scp096.get(&conn).and_then(|s| s.active_cry_claim())
+                && self.waypoints.has(claim.waypoint)
+            {
+                let eye = me.camera.position[1] - me.position[1];
+                let claimed = self.waypoints.world(&claim);
+                me.recent = self.backtrack_bounds(conn, me.position, eye, claimed, now, 0.1);
+            }
             // The charge's box: the hub's position + offset, the box's reach as the radius.
             let charging = self.scp096.get(&conn).is_some_and(|s| s.is_charging());
             let pry_sphere = self
@@ -557,6 +600,28 @@ impl Session {
     ) -> Vec<Log> {
         match action {
             Action::Rpc { index, payload, to } => {
+                if super::scp_trace()
+                    && let Some(p) = self.scp096_params.as_ref()
+                {
+                    if index == p.state
+                        && let [rage, ability] = payload.as_slice()
+                    {
+                        eprintln!(
+                            "SCP-096 Zoom conn={owner} now={now:.3} rpc=state rage={rage} ability={ability}"
+                        );
+                    } else if index == p.charge {
+                        let mut r = mirror_proto::NetworkReader::new(&payload);
+                        if let (Ok(cooldown_end), Ok(_), Ok(charge_end)) =
+                            (r.read_f64(), r.read_f64(), r.read_f64())
+                        {
+                            eprintln!(
+                                "SCP-096 Zoom conn={owner} now={now:.3} rpc=charge cooldown_end={cooldown_end:.3} charge_end={charge_end:.3}"
+                            );
+                        }
+                    } else if index == p.prygate {
+                        eprintln!("SCP-096 Zoom conn={owner} now={now:.3} rpc=pry-gate");
+                    }
+                }
                 self.send_subroutine(owner, index, payload, &to, players, server, now);
                 Vec::new()
             }
@@ -660,18 +725,21 @@ impl Session {
                     .get(&owner)
                     .map_or(crate::roles::role::NONE, |r| r.role);
                 if let Some(doors) = doors {
+                    let target_before = doors.target_state(world, key);
                     if !doors.try_pry_gate(world, server, key, now, player_role) {
                         return Vec::new();
                     }
                     let opened = doors.target_state(world, key);
-                    self.pending_world_events.push(
-                        crate::session::admin::PendingWorldEvent::DoorInteracted {
-                            conn: owner,
-                            door_net_id: key.0,
-                            collider_id: -1,
-                            opened,
-                        },
-                    );
+                    if target_before != opened {
+                        self.pending_world_events.push(
+                            crate::session::admin::PendingWorldEvent::DoorInteracted {
+                                conn: owner,
+                                door_net_id: key.0,
+                                collider_id: -1,
+                                opened,
+                            },
+                        );
+                    }
                 } else {
                     self.pending_door_ops.push(crate::doors::DoorOp::PryGate {
                         door: key,

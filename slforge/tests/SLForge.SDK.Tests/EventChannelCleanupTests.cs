@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using SLForge.SDK.Events;
 
 internal static unsafe partial class Program
@@ -38,8 +39,46 @@ internal static unsafe partial class Program
         Check(callbacks.SequenceEqual(new[] { 7, -7 }) && notifications.SequenceEqual(new[] { true, true, true, false }),
             "clear publishes the empty snapshot before draining and stale token disposal does not republish");
 
+        DisposedDoorSubscriptionReleasesRetiredPlugin();
         GenerationChannelOwnershipTests();
         RetiredInFlightHandlerDrains();
+    }
+
+    private static void DisposedDoorSubscriptionReleasesRetiredPlugin()
+    {
+        // A caller may retain the already disposed public IDisposable beyond plugin retirement.
+        foreach (bool clearFirst in new[] { false, true })
+        {
+            var (token, plugin) = CreateDisposedDoorSubscription(clearFirst);
+            try
+            {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                Check(!plugin.IsAlive, "disposed DoorInteracted token must not root the retired plugin");
+            }
+            finally { GC.KeepAlive(token); }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (IDisposable, WeakReference) CreateDisposedDoorSubscription(bool clearFirst)
+    {
+        var plugin = new CountingPlugin();
+        int deliveries = 0;
+        var token = plugin.Events.Facility.DoorInteracted(_ => deliveries++);
+        var channel = plugin.EventChannels.DoorInteractedChannel;
+        var value = new DoorInteractedEvent(1, 17, 42, 7, 77, 2, true);
+        channel.Publish(value);
+        Check(deliveries == 1 && channel.HasSubscribers, "live public DoorInteracted subscription delivers once");
+
+        if (clearFirst) plugin.ClearEventSubscriptions();
+        token.Dispose();
+        if (!clearFirst) plugin.ClearEventSubscriptions();
+        token.Dispose(); // A stale or already disposed token remains idempotent.
+        channel.Publish(value);
+        Check(deliveries == 1 && !channel.HasSubscribers, "retired DoorInteracted subscription cannot receive another event");
+        return (token, new WeakReference(plugin));
     }
 
     private static void RetiredInFlightHandlerDrains()

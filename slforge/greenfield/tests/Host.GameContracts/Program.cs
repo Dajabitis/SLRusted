@@ -30,6 +30,11 @@ internal static unsafe partial class Program
             }
             return;
         }
+        if (args is ["--native-plugin-cost-encoding"])
+        {
+            NativePluginCostEncodingContracts.Run();
+            return;
+        }
         if (args is ["--sidecar-admission", ..])
         {
             ProductionStartupContracts.RunSidecarAdmission(args);

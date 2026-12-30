@@ -239,6 +239,37 @@ impl PlayerFactory {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_stub_with_invisible_effect() -> Self {
+        let mut factory = Self::test_stub();
+        factory
+            .effects
+            .push(crate::effects::Effect::Invisible.script().into());
+        factory
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_stub_with_scp1576_effect() -> Self {
+        let mut factory = Self::test_stub();
+        factory
+            .effects
+            .push(crate::effects::Effect::Scp1576.script().into());
+        factory
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_stub_with_scp1344_effect() -> Self {
+        let mut factory = Self::test_stub();
+        factory.effects = [
+            crate::effects::Effect::Scp1344,
+            crate::effects::Effect::Blindness,
+        ]
+        .into_iter()
+        .map(|effect| effect.script().to_owned())
+        .collect();
+        factory
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_stub_with_strangled_effect() -> Self {
         let mut factory = Self::test_stub();
         factory
@@ -253,6 +284,15 @@ impl PlayerFactory {
         factory
             .effects
             .push(crate::effects::Effect::Grappled.script().into());
+        factory
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_stub_with_grapple_and_hexed_effects() -> Self {
+        let mut factory = Self::test_stub_with_grappled_effect();
+        factory
+            .effects
+            .push(crate::effects::Effect::Hexed.script().into());
         factory
     }
 

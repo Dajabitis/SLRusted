@@ -120,6 +120,20 @@ pub struct DoorAnimation {
     pub compiled_curves: Option<DoorCompiledCurves>,
     #[serde(default)]
     pub state: Option<DoorStateTransforms>,
+    /// An Animator-driven transient pry that does not change TargetState.
+    #[serde(default)]
+    pub pry: Option<DoorPryAnimation>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DoorPryAnimation {
+    pub clip: DoorCompiledClip,
+    /// Normalized time at the transition back to closed.
+    pub exit_time: f32,
+    /// Fixed-duration exit transition, in seconds.
+    pub exit_duration: f32,
+    /// Normalized entry time in the closed clip when returning.
+    pub close_offset: f32,
 }
 
 /// Native Animator clip data; private game-derived values are extracted locally.
@@ -245,6 +259,9 @@ pub struct DoorData {
 pub struct ColliderTarget {
     pub script: String,
     pub object: String,
+    /// Whether the authored component reference resolves to this identity root.
+    #[serde(default)]
+    pub same_identity_root: bool,
 }
 
 /// An `InteractableCollider` of a networked object.

@@ -71,6 +71,32 @@ public sealed class LifecycleTests
         Assert.Equal(0, registry.Count, "revoked lease is no longer tracked");
     }
 
+    [Test("Unload_DisposedMiddleLease_IsNotRetainedForRevokePass")]
+    public void Unload_DisposedMiddleLease_IsNotRetainedForRevokePass()
+    {
+        var registry = new GenerationLeaseRegistry(GenerationId.FromValue("alpha", 1));
+        var revoked = new List<string>();
+        var first = registry.Register("first", () => revoked.Add("first"));
+        var middle = registry.Register("middle", () => revoked.Add("middle"));
+        var last = registry.Register("last", () => revoked.Add("last"));
+
+        middle.Dispose();
+        Assert.Equal(2, registry.Count, "only the live leases remain registered");
+        registry.RevokeAll();
+
+        Assert.SequenceEqual(new[] { "middle", "last", "first" }, revoked,
+            "explicit disposal runs once and remaining leases revoke in reverse registration order");
+        Assert.Equal(2L, registry.RevocationCount, "the unload pass attempts only the two remaining live leases");
+        Assert.Equal(GenerationLeaseRevokeReason.DisposedByOwner, middle.RevokeReason, "dispose reason is preserved");
+        Assert.Equal(GenerationLeaseRevokeReason.GenerationUnloaded, first.RevokeReason, "first remaining lease is unloaded");
+        Assert.Equal(GenerationLeaseRevokeReason.GenerationUnloaded, last.RevokeReason, "last remaining lease is unloaded");
+        Assert.Equal(0, registry.Count, "all leases have left the ledger");
+
+        registry.RevokeAll();
+        Assert.Equal(2L, registry.RevocationCount, "the unload pass remains idempotent");
+        Assert.Equal(3, revoked.Count, "no revoke action runs twice");
+    }
+
     [Test("Unload_LeaseRegisteredAfterRevoke_IsRevokedImmediately")]
     public void Unload_LeaseRegisteredAfterRevoke_IsRevokedImmediately()
     {

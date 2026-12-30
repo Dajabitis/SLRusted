@@ -280,6 +280,8 @@ mod deployment;
 pub mod dialogs;
 mod disarming;
 mod dummies;
+#[cfg(test)]
+mod emergency_generator_qa;
 mod facility;
 mod firearms;
 mod flyby;
@@ -289,6 +291,7 @@ pub mod intercom;
 mod jailbird;
 pub mod landline;
 mod marshmallow;
+mod metal_gate;
 mod microhid;
 mod movement;
 mod objectives;
@@ -312,6 +315,7 @@ mod scp330;
 mod scp914;
 mod scp939;
 mod scp953;
+mod scp953_voice;
 mod scp_throwables;
 mod seasonal_objects;
 pub mod spectating;
@@ -617,6 +621,12 @@ pub struct Session {
     pub(crate) order: Vec<ConnectionId>,
     /// Players whose `Start` has not sent them the role pack yet.
     pending_pack: Vec<ConnectionId>,
+    /// First late Spectator transition, after the initial roster's owner send stage.
+    /// Each entry is scoped to the current player identity, not just a reusable conn.
+    pending_late_spectators: Vec<(ConnectionId, u32, u64)>,
+    /// Per-offline-round queued ordinary client round-start notice,
+    /// scoped to the current player identity; never a second server round start.
+    round_started_notified: HashMap<ConnectionId, u32>,
     /// Applying roles and other gameplay startup on the next lobby tick.
     started_at: Option<f64>,
     /// `RoundStart.RoundStartTimestamp`: the display clock starts at Timer=-1,
@@ -708,6 +718,8 @@ pub struct Session {
     /// The cola state: conflict explosions on their timers and the previous tick positions.
     cola: cola::Colas,
     pub(crate) spectating: spectating::Spectating,
+    /// Opt-in diagnostics only: the first position packet after a late Spectator transition.
+    spectator_trace_pending_fpc: HashSet<ConnectionId>,
     pub(crate) disarming: crate::disarming::Disarming,
     voice: Voice,
     /// SCP-173's prefab data, when roles.json has it; without it SCP-173 has no abilities.
@@ -753,12 +765,14 @@ pub struct Session {
     scp939_cloud_template: Option<ObjectTemplate>,
     scp939_cloud_ids: HashMap<ConnectionId, u32>,
     scp953_params: Option<crate::scp953::Scp953Params>,
+    scp953_voice: Option<crate::scp953::voice::Template>,
     /// RA's process-lifetime override, independent of the reloadable setting.
     scp953_admin_grapple_extra_time: Option<f32>,
     scp953_admin_infinite_essence: bool,
     chaoscar_params: Option<crate::chaoscar::ChaosCarParams>,
     scp953: HashMap<ConnectionId, crate::scp953::Scp953>,
     scp953_prefab: Option<crate::scp953::physics::GrapplePrefab>,
+    scp953_pb2_prefab: Option<crate::scp953::pb2_attachment::Prefab>,
     scp953_serial_clock: u16,
     scp953_simulators: std::collections::BTreeMap<u16, crate::scp953::physics::Simulator>,
     scp953_snapshot_receivers: HashMap<ConnectionId, u32>,
@@ -830,7 +844,7 @@ pub struct Session {
     /// `Scp3114InitialRagdollSpawner._ragdollsSpawned`, reset each round.
     pub(crate) scp3114_initial_ragdolls_done: bool,
     /// SCP-3114 actions queued by `on_disconnected` (no world/server there).
-    pub(crate) pending_scp3114_actions: Vec<(ConnectionId, crate::scp3114::Action)>,
+    pub(crate) pending_scp3114_actions: Vec<(ConnectionId, u64, crate::scp3114::Action)>,
     /// Retired strangle victims awaiting an identity-checked effect release.
     scp3114_pending_retired_targets: Vec<(ConnectionId, i32, u32)>,
     /// Ragdolls destroyed by cleanup; the wearers are revealed on the next update.
@@ -872,6 +886,7 @@ pub struct Session {
     pub(crate) physics: Option<PhysicsWorld>,
     /// Static collider indices for the stock Surface barbed wire in the current physics world.
     barbed_wire_triggers: Vec<usize>,
+    metal_gates: metal_gate::MetalGates,
     /// Surface room identity with HelicopterSequenceAnimator.
     ntf_animator: Option<(u32, ObjectTemplate)>,
     ntf_return_at: Option<f64>,
@@ -1005,6 +1020,8 @@ impl Session {
             trace_note: "none",
             order: vec![HOST_CONNECTION],
             pending_pack: Vec::new(),
+            pending_late_spectators: Vec::new(),
+            round_started_notified: HashMap::new(),
             started_at: None,
             round_clock_started_at: None,
             reserve_last_sent: HashMap::new(),
@@ -1056,6 +1073,7 @@ impl Session {
             scp018_damaged: HashMap::new(),
             cola: cola::Colas::default(),
             spectating: Default::default(),
+            spectator_trace_pending_fpc: HashSet::new(),
             disarming: Default::default(),
             voice: Voice::default(),
             scp173_params: None,
@@ -1083,11 +1101,13 @@ impl Session {
             scp939_cloud_ids: HashMap::new(),
             detached_scp939_clouds: Vec::new(),
             scp953_params: None,
+            scp953_voice: None,
             scp953_admin_grapple_extra_time: None,
             scp953_admin_infinite_essence: false,
             chaoscar_params: None,
             scp953: HashMap::new(),
             scp953_prefab: None,
+            scp953_pb2_prefab: None,
             scp953_serial_clock: 0,
             scp953_simulators: Default::default(),
             scp953_snapshot_receivers: HashMap::new(),
@@ -1152,6 +1172,7 @@ impl Session {
             ragdoll_records: HashMap::new(),
             physics: None,
             barbed_wire_triggers: Vec::new(),
+            metal_gates: Default::default(),
             ntf_animator: None,
             ntf_return_at: None,
             deployment: None,
@@ -1446,6 +1467,22 @@ impl Session {
         Ok(())
     }
 
+    /// Select the versioned PB2 data when present; never silently fall back
+    /// to the incompatible legacy rig if either PB2 file is incomplete.
+    pub fn load_scp953_data(&mut self, world: &std::path::Path) -> std::io::Result<&'static str> {
+        if world.join("grapple-pose-pb2-v1.json").try_exists()?
+            || world.join("grapple-attachment-pb2-v1.json").try_exists()?
+        {
+            self.scp953_pb2_prefab = Some(crate::scp953::pb2_attachment::Prefab::load(world)?);
+            self.scp953_prefab = None;
+            Ok("PB2 Animator attachment")
+        } else {
+            self.load_scp953_rig(&world.join("grapple-rig-v2.json"))?;
+            self.scp953_pb2_prefab = None;
+            Ok("legacy rigidbody rig")
+        }
+    }
+
     /// Enables SCP-953's abilities.
     pub fn set_scp953(&mut self, mut params: crate::scp953::Scp953Params) {
         params.grapple_extra_decision_time = self.scp953_grapple_extra_decision_time();
@@ -1566,6 +1603,7 @@ impl Session {
                     .then_some(index)
             })
             .collect();
+        self.metal_gates.bind_physics(&physics);
         self.physics = Some(physics);
         self.pit_contacts.clear();
         self.pose_chambers();
@@ -1818,6 +1856,7 @@ impl Session {
                 trigger: false,
                 progress: if open { 1.0 } else { 0.0 },
                 exact: if open { 1.0 } else { 0.0 },
+                pry_elapsed: None,
             };
             if self.door_states.insert(net_id, state) != Some(state) {
                 physics.set_group_enabled(net_id, !open);
@@ -3025,6 +3064,8 @@ impl Session {
         self.friendly_fire
             .on_player_added(conn, self.simulation_now);
         self.order.push(conn);
+        self.pending_late_spectators.retain(|(c, _, _)| *c != conn);
+        self.round_started_notified.remove(&conn);
         self.pending_pack.push(conn);
         self.pending_firearm_sync.push(conn);
         // `AFKManager.AddPlayer`: a running stopwatch for every non-host player
@@ -3195,6 +3236,12 @@ impl Session {
         self.scp079_net_ids.insert(conn, net_id);
     }
 
+    /// Diagnostic for the stock spectator lifecycle; off unless explicitly enabled.
+    fn spectator_trace_enabled() -> bool {
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *TRACE.get_or_init(|| std::env::var("SLRUSTED_SPECTATOR_TRACE").as_deref() == Ok("1"))
+    }
+
     /// `SpectatorNetworking.SpectatedNetIdSyncMessage`: apply the observer's selected target.
     pub fn on_spectated_net_id(
         &mut self,
@@ -3205,12 +3252,21 @@ impl Session {
         now: f64,
     ) -> bool {
         if !server.is_ready(conn) {
+            if Self::spectator_trace_enabled() {
+                eprintln!("spectator trace {now:.3}: target conn={conn} ignored=not_ready");
+            }
             return true;
         }
         let Ok(net_id) = spectating::Spectating::read_target(payload) else {
+            if Self::spectator_trace_enabled() {
+                eprintln!("spectator trace {now:.3}: target conn={conn} refused=malformed");
+            }
             return false;
         };
         let Some(observer_role) = self.roles.get(&conn).copied() else {
+            if Self::spectator_trace_enabled() {
+                eprintln!("spectator trace {now:.3}: target conn={conn} ignored=no_role");
+            }
             return true;
         };
         let target_conn = self.order.iter().copied().find(|&target| {
@@ -3231,6 +3287,28 @@ impl Session {
             .spectating
             .set_target(conn, observer_role, net_id, target_allowed)
             .unwrap_or(false);
+        if Self::spectator_trace_enabled() {
+            let result = if accepted {
+                match (target_conn, target_allowed) {
+                    (_, Some(true)) => "accepted_visible_target",
+                    (_, Some(false)) => "accepted_overwatch_hidden_target",
+                    (None, _) if net_id == 0 => "accepted_clear",
+                    (None, _) => "accepted_unresolved",
+                    (Some(_), _) => "accepted_non_spectatable",
+                }
+            } else if !matches!(observer_role.role, role::SPECTATOR | role::OVERWATCH) {
+                "ignored_observer_role"
+            } else if target_allowed == Some(false) {
+                "ignored_hidden_target"
+            } else {
+                "ignored"
+            };
+            eprintln!(
+                "spectator trace {now:.3}: target conn={conn} observer_role={} target_net={net_id} previous_net={} result={result}",
+                observer_role.role,
+                previous.unwrap_or(0),
+            );
+        }
         if accepted && previous != Some(net_id) && conn >= 0 {
             let previous_target = previous.and_then(|previous_net_id| {
                 self.order.iter().copied().find(|&candidate| {
@@ -3380,14 +3458,27 @@ impl Session {
             .ok_or_else(|| format!("no pickup template for item {}", pickup.item_type))?;
         let inv = self.inventories.as_mut().ok_or("no item data")?;
         let serial = inv.next_serial();
-        let mut object = crate::pickups::instantiate_pickup(
+        if serial == 0 {
+            return Err("item serial space exhausted".into());
+        }
+        if !inv.reserve_pickup_serial(serial) {
+            return Err(format!(
+                "item serial {serial} is already reserved for a live pickup"
+            ));
+        }
+        let mut object = match crate::pickups::instantiate_pickup(
             &self.schema,
             &template,
             pickup,
             serial,
             &self.waypoints,
-        )
-        .map_err(|e| e.to_string())?;
+        ) {
+            Ok(object) => object,
+            Err(error) => {
+                inv.release_pickup_serial(serial);
+                return Err(error.to_string());
+            }
+        };
         let sync = match state {
             PickupSpawnState::Default | PickupSpawnState::Scp914(None) => None,
             PickupSpawnState::Scp914(Some(ammo)) => Some((
@@ -3405,15 +3496,17 @@ impl Session {
             )),
         };
         if let Some((script, field, value)) = sync {
-            set_sync_var(
+            if let Err(error) = set_sync_var(
                 &self.schema,
                 &template,
                 &mut object,
                 script,
                 field,
                 json!(value),
-            )
-            .map_err(|e| e.to_string())?;
+            ) {
+                inv.release_pickup_serial(serial);
+                return Err(error.to_string());
+            }
         }
         if matches!(state, PickupSpawnState::Scp914(_)) {
             inv.initialize_pickup(serial, pickup.item_type, crate::firearms::AddReason::Scp914);
@@ -3454,6 +3547,54 @@ impl Session {
         self.lockers.handles(net_id)
     }
 
+    /// `Locker.VerificationRule` (`RaycastDistanceVerification` via `StandardDistanceVerification`):
+    /// play state and reach first, SCP-268 cancellation next, camera linecast last.
+    /// A collision world is required before interaction verification.
+    pub fn verify_locker(
+        &mut self,
+        conn: ConnectionId,
+        id: u32,
+        point: [f32; 3],
+        players: &Players,
+        world: &mut World,
+    ) -> bool {
+        let Some(role) = self.role(conn) else {
+            return false;
+        };
+        if self.physics().is_none()
+            || !self.can_interact(conn)
+            || self.interactions_blocked(conn)
+            || crate::geometry::length(crate::geometry::sub(role.position, point))
+                > crate::doors::MAX_DISTANCE
+        {
+            return false;
+        }
+        // `StandardDistanceVerification._cancel268`: disabled after the early gates and reach
+        // check, before `RaycastDistanceVerification`'s linecast.
+        self.effects
+            .disable(conn, crate::effects::Effect::Invisible, players, world);
+        let Some(physics) = self.physics() else {
+            return false;
+        };
+        let origin = self.camera(conn, &role).position;
+        let delta = crate::geometry::sub(point, origin);
+        let distance = crate::geometry::length(delta);
+        if !distance.is_finite() {
+            return false;
+        }
+        let dir = crate::geometry::normalized(delta);
+        let filter = sl_physics::Filter::solid(physics.layers().mask(&[
+            "Default",
+            "Glass",
+            "Door",
+            "InteractableNoPlayerCollision",
+        ]));
+        physics.raycast(origin, dir, distance, filter).is_none()
+            || physics
+                .sphere_cast(origin, 0.025, dir, 5.0, filter)
+                .is_some_and(|hit| hit.owner == id)
+    }
+
     /// A player uses a locker chamber; its first opening unlocks the items inside and spawns
     /// the ones held back.
     #[allow(clippy::too_many_arguments)]
@@ -3462,11 +3603,19 @@ impl Session {
         conn: ConnectionId,
         net_id: u32,
         collider_id: u8,
+        players: &Players,
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
     ) -> LockerInteraction {
         if !self.can_interact(conn) {
+            return LockerInteraction::Ignored;
+        }
+        // `Locker.VerificationRule` / `PedestalScpLocker` are `RaycastDistanceVerification`.
+        let Some(point) = self.lockers.chamber_point(net_id, collider_id) else {
+            return LockerInteraction::Ignored;
+        };
+        if !self.verify_locker(conn, net_id, point, players, world) {
             return LockerInteraction::Ignored;
         }
         let role = self.roles.get(&conn).copied().unwrap_or_default();
@@ -5468,11 +5617,6 @@ impl Session {
         match event {
             crate::scp1576::Event::Transmitting(conn) => {
                 // `ServerOnUsingCompleted`: `Effect.ServerSetState(1, 32f)`.
-                if let Some((serial, item_type)) =
-                    self.inventories.as_ref().and_then(|inv| inv.current(conn))
-                {
-                    self.dispatch_item_use_completed(conn, serial, item_type);
-                }
                 self.effects.set_state(
                     conn,
                     Status::Scp1576,
@@ -5482,6 +5626,16 @@ impl Session {
                     players,
                     world,
                 );
+                if let Some((serial, item_type)) =
+                    self.inventories.as_ref().and_then(|inv| inv.current(conn))
+                {
+                    if players.factory.effect_available(Status::Scp1576.script())
+                        && self.effects.active(conn, Status::Scp1576, simulation_now)
+                    {
+                        self.dispatch_item_use_activated(conn, serial, item_type);
+                    }
+                    self.dispatch_item_use_completed(conn, serial, item_type);
+                }
             }
             crate::scp1576::Event::Stop(conn, serial) => {
                 // `Scp1576Item.ServerStopTransmitting`.
@@ -5716,6 +5870,7 @@ impl Session {
                     .collect()
             });
         for event in finished {
+            self.scp953_voice_cassie(event, players, server, now);
             if matches!(event, crate::cassie::Finished::Recontain) {
                 logs.extend(self.on_recontainment_countdown_finished(players, world, server, now));
                 continue;
@@ -5857,6 +6012,9 @@ impl Session {
                 );
             }
             motor.receive(data.movement_state, data.position, data.custom);
+            if let Some(scp953) = self.scp953.get_mut(&conn) {
+                scp953.on_movement_input(data.movement_state);
+            }
             if let Some((h, v)) = data.rotation {
                 state.rot_h = h;
                 state.rot_v = v;
@@ -5974,6 +6132,8 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
+        self.spectator_trace_pending_fpc.remove(&conn);
+        self.metal_gates.forget_player(conn);
         self.teammate_outlines.forget(conn);
         self.custom_zones.forget_applied(conn);
         self.clear_custom_effects_on_disconnect(conn);
@@ -6099,6 +6259,7 @@ impl Session {
             | admin::PendingWorldEvent::WarheadDetonated => true,
         });
         self.scp1576.reset(conn);
+        self.scp1576.forget_receiver(conn);
         self.scp268.reset(conn);
         self.generators.clear_activator(conn);
         if self.scp914_activator == Some(conn) {
@@ -6187,8 +6348,9 @@ impl Session {
                     let mut out = Vec::new();
                     state.on_player_removed(&p, &self.context(now), conn, now, &mut out);
                     self.scp3114.insert(owner, state);
+                    let epoch = self.plugin_player_incarnation(owner);
                     for action in out {
-                        self.pending_scp3114_actions.push((owner, action));
+                        self.pending_scp3114_actions.push((owner, epoch, action));
                     }
                 }
             }
@@ -6204,7 +6366,7 @@ impl Session {
             damaged.remove(&conn);
         }
         self.scp018_damaged.retain(|_, damaged| !damaged.is_empty());
-        self.pending_scp3114_actions.retain(|(c, _)| *c != conn);
+        self.pending_scp3114_actions.retain(|(c, _, _)| *c != conn);
         self.history.remove(&conn);
         self.hitbox_motion.remove(&conn);
         self.x_screen_edges.remove(&conn);
@@ -6233,6 +6395,8 @@ impl Session {
         self.pending_stats.retain(|c| *c != conn);
         self.order.retain(|c| *c != conn);
         self.pending_pack.retain(|c| *c != conn);
+        self.pending_late_spectators.retain(|(c, _, _)| *c != conn);
+        self.round_started_notified.remove(&conn);
         self.reserve_last_sent.remove(&conn);
     }
 
@@ -6290,6 +6454,19 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Option<Log> {
+        if Self::spectator_trace_enabled() && !players.is_dummy(conn) {
+            eprintln!(
+                "spectator trace {now:.3}: ready conn={conn} mirror_ready={} world_player={} current_role={} round_started={} round_elapsed={:.3} pending_pack={}",
+                server.is_ready(conn),
+                players
+                    .get(conn)
+                    .is_some_and(|hub| world.player(conn) == Some(hub.net_id)),
+                self.roles.get(&conn).map_or(role::NONE, |state| state.role),
+                self.round_started(),
+                self.started_at.map_or(-1.0, |t| (now - t).max(0.0)),
+                self.pending_pack.contains(&conn),
+            );
+        }
         self.teammate_outlines.on_ready(conn);
         self.send_locker_late_join(conn, server, now);
         self.send_landline_initial(conn, players, server, now);
@@ -6319,8 +6496,10 @@ impl Session {
         self.send_gravities(conn, players, server, now);
         // SCP-079's `OnPlayerAdded` handlers: the new client gets the current state.
         self.scp079_send_initial(conn, players, server, now);
-        // `Scp3114Identity.OnPlayerAdded`: the identity of every SCP-3114 so far.
-        self.send_scp3114_identities(conn, players, server, now);
+        // The client must first know the subroutine owner's SCP-3114 role.
+        if !self.pending_pack.contains(&conn) {
+            self.send_scp3114_identities(conn, players, server, now);
+        }
         // `FpcScaleController.OnPlayerAdded`: every FPC player's scale.
         self.send_scales(conn, players, server, now);
         if self.started_at.is_none() || self.roles.get(&conn).is_some_and(PlayerRole::is_alive) {
@@ -6341,6 +6520,75 @@ impl Session {
         } else {
             role::SPECTATOR
         };
+        if r == role::SPECTATOR && !players.is_dummy(conn) {
+            // PlayerRolesNetUtils.HandleSpawnedPlayer sends the initial roster
+            // before RoleAssigner.CheckLateJoin. The stock spectator builds its
+            // target list when the local role changes. Sending the roster
+            // afterward would initialize that role again and reset its tracker.
+            if self
+                .roles
+                .get(&conn)
+                .is_some_and(|state| state.role == role::SPECTATOR)
+                || self
+                    .pending_late_spectators
+                    .iter()
+                    .any(|(c, _, _)| *c == conn)
+            {
+                return None;
+            }
+            if server.is_ready(conn)
+                && let Some(hub) = players.get(conn)
+                && world.player(conn) == Some(hub.net_id)
+                && let Some(index) = self
+                    .pending_pack
+                    .iter()
+                    .position(|&pending| pending == conn)
+            {
+                self.pending_pack.remove(index);
+                self.send_pending_join_pack(conn, players, world, server, now);
+                if !self.config.online_mode
+                    && self
+                        .role(conn)
+                        .is_some_and(|state| state.role == role::NONE)
+                {
+                    // ReferenceHub.Start sends the roster; RoleAssigner.CheckLateJoin
+                    // is a later ready lifecycle event. Keep that distinction in the
+                    // offline join path, where both events otherwise occur in the same
+                    // owner callback/batch. The owner loop sends queued network data
+                    // before gameplay update. No extra round-start RPC or forced target.
+                    let queued_at_send_tick = server.last_send_stats().tick;
+                    self.pending_late_spectators
+                        .push((conn, hub.net_id, queued_at_send_tick));
+                    if Self::spectator_trace_enabled() {
+                        eprintln!(
+                            "spectator trace {now:.3}: late_role_deferred conn={conn} send_tick={queued_at_send_tick}"
+                        );
+                    }
+                    return None;
+                }
+            }
+        }
+        self.assign_late_role(conn, r, duplicate_dummy, players, world, server, now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assign_late_role(
+        &mut self,
+        conn: ConnectionId,
+        r: i8,
+        duplicate_dummy: bool,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<Log> {
+        let first_offline_spectator = !self.config.online_mode
+            && !players.is_dummy(conn)
+            && r == role::SPECTATOR
+            && self
+                .role(conn)
+                .is_some_and(|state| state.role == role::NONE)
+            && !self.role_started_at.contains_key(&conn);
         let reason = if duplicate_dummy {
             "late_join_duplicate_dummy"
         } else if r == role::CLASS_D {
@@ -6362,10 +6610,96 @@ impl Session {
             return None;
         }
         let r = self.role(conn)?.role;
+        if first_offline_spectator && r == role::SPECTATOR {
+            self.notify_late_spectator_round_started(conn, players, world, server, now);
+        }
+        if Self::spectator_trace_enabled() && !players.is_dummy(conn) {
+            eprintln!("spectator trace {now:.3}: late_role_committed conn={conn} role={r}");
+            if r == role::SPECTATOR {
+                self.spectator_trace_pending_fpc.insert(conn);
+            }
+        }
         if r != role::SPECTATOR {
             self.record_round_spawn(conn);
         }
         Some(format!("connection {conn} joined late: role {r}"))
+    }
+
+    /// Compatibility notice for a newly initialized offline Spectator in an
+    /// already-running round. Stock SpectatorTargetTracker.OnRoundStarted sets
+    /// up the local UI even if its OnRoleChanged ran before RoundSummary.Start.
+    /// The other CharacterClassManager.OnRoundStarted subscribers in the
+    /// supported shared game code (RoleAssigner, SkyboxHubert and timed door)
+    /// are server-only. This is a recipient-local ordinary client event, not
+    /// an invocation of start_round, and never an imposed spectator target.
+    fn notify_late_spectator_round_started(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if self.config.online_mode
+            || !self.round_started()
+            || !server.is_ready(conn)
+            || self.pending_pack.contains(&conn)
+            || self
+                .role(conn)
+                .is_none_or(|state| state.role != role::SPECTATOR)
+        {
+            return;
+        }
+        let Some(hub) = players.get(conn) else {
+            return;
+        };
+        if world.player(conn) != Some(hub.net_id)
+            || self.round_started_notified.get(&conn) == Some(&hub.net_id)
+        {
+            return;
+        }
+        let Some(summary) = self.summary.as_ref().filter(|s| s.end.playing()) else {
+            return;
+        };
+        let Some(host) = players.host() else {
+            return;
+        };
+        let Some(host_object) = world.get(host.net_id) else {
+            return;
+        };
+        if !host_object.observers().any(|observer| observer == conn)
+            || !world
+                .get(summary.net_id)
+                .is_some_and(|object| object.observers().any(|observer| observer == conn))
+            || players
+                .factory
+                .get(host_object, CLASS_MANAGER, "RoundStarted")
+                != Some(&[1][..])
+        {
+            return;
+        }
+        let Some(component_index) = players.factory.component_index(CLASS_MANAGER) else {
+            return;
+        };
+        world.send_target_rpc(
+            server,
+            RemoteCall {
+                net_id: host.net_id,
+                component_index,
+                function_hash: function_hash(RPC_ROUND_STARTED),
+                payload: Vec::new(),
+            },
+            Some(conn),
+            RELIABLE,
+            now,
+        );
+        // A reliable enqueue failure closes the connection via the existing path.
+        if server.is_ready(conn) {
+            self.round_started_notified.insert(conn, hub.net_id);
+            if Self::spectator_trace_enabled() {
+                eprintln!("spectator trace {now:.3}: late_round_state_notice conn={conn}");
+            }
+        }
     }
 
     /// Attach the Facility's `RoundSummary` scene identity.
@@ -7327,19 +7661,7 @@ impl Session {
         // Dummies have a PlayerHub but no Mirror recipient. Their server-side setup has
         // already run; these two queues only prepare messages for the addressed client.
         for conn in std::mem::take(&mut self.pending_pack) {
-            if !server.has_connection(conn) {
-                self.scp953_pending_snapshots.remove(&conn);
-                self.deferred_scp953_roles.remove(&conn);
-                continue;
-            }
-            self.sync_deadman_to(conn, server, now);
-            self.send_role_pack(conn, players, server, now);
-            self.send_teammate_outlines(conn, world, server, now);
-            if let Some(hunt) = self.deferred_scp953_roles.remove(&conn) {
-                self.send_scp953_roles(conn, players, server, now, hunt);
-            }
-            self.flush_scp953_snapshot(conn, players, server, now);
-            self.send_mimic_points(conn, players, server, now);
+            self.send_pending_join_pack(conn, players, world, server, now);
         }
         for conn in std::mem::take(&mut self.pending_firearm_sync) {
             if !server.has_connection(conn) {
@@ -7354,6 +7676,38 @@ impl Session {
                 for (_, message) in inv.armor_snapshots(players) {
                     server.send_packed(conn, &message, RELIABLE, now);
                 }
+            }
+        }
+        // The owner loop polls network send before gameplay, but a Mirror send
+        // interval may not be due yet. Wait for a real subsequent send tick, not
+        // merely an owner frame. Revalidate the identity and current
+        // role so a disconnect, reused connection or operator role change cannot
+        // apply an old transition.
+        for (conn, net_id, queued_at_send_tick) in std::mem::take(&mut self.pending_late_spectators)
+        {
+            if world.player(conn) != Some(net_id)
+                || !players.get(conn).is_some_and(|hub| hub.net_id == net_id)
+                || !self
+                    .role(conn)
+                    .is_some_and(|state| state.role == role::NONE)
+            {
+                continue;
+            }
+            if !server.is_ready(conn) || server.last_send_stats().tick == queued_at_send_tick {
+                self.pending_late_spectators
+                    .push((conn, net_id, queued_at_send_tick));
+                continue;
+            }
+            if Self::spectator_trace_enabled() {
+                eprintln!(
+                    "spectator trace {now:.3}: late_role_released conn={conn} queued_send_tick={queued_at_send_tick} current_send_tick={}",
+                    server.last_send_stats().tick
+                );
+            }
+            if let Some(log) =
+                self.assign_late_role(conn, role::SPECTATOR, false, players, world, server, now)
+            {
+                logs.push(log);
             }
         }
         #[cfg(feature = "profiling")]
@@ -7528,7 +7882,7 @@ impl Session {
         #[cfg(feature = "profiling")]
         let pickup_span = sl_profiling::begin(sl_profiling::scopes::PICKUP_DYNAMICS);
         self.update_pickup_dynamics(world, server, now, simulation_dt);
-        self.simulate_scp953(simulation_dt);
+        self.simulate_scp953(now, simulation_dt);
         self.publish_scp939_pickup_ripples(players, server);
         #[cfg(feature = "profiling")]
         drop(pickup_span);
@@ -7585,7 +7939,13 @@ impl Session {
             logs.extend(self.run_action(owner, a, players, world, server, now));
         }
         self.scp3114_finish_retired_targets(players, world);
-        for (owner, a) in std::mem::take(&mut self.pending_scp3114_actions) {
+        for (owner, epoch, a) in std::mem::take(&mut self.pending_scp3114_actions) {
+            if epoch == 0
+                || self.plugin_player_incarnation(owner) != epoch
+                || !self.scp3114.contains_key(&owner)
+            {
+                continue;
+            }
             logs.extend(self.run_scp3114_action(owner, a, players, world, server, now));
         }
         for net_id in std::mem::take(&mut self.pending_scp3114_ragdoll_removals) {
@@ -7596,12 +7956,20 @@ impl Session {
             self.update_last_human_target(players, world);
             logs.extend(self.update_abilities(players, world, server, now));
             logs.extend(self.update_scp0492(players, world, server, now, dt));
-            logs.extend(self.update_scp096(players, world, server, now, dt));
+        }
+        // Stock SCP-096 Update runs every frame. Rage uses Unity's scaled
+        // delta; charge/pry deadlines still use their absolute clock in Context.
+        logs.extend(self.update_scp096(players, world, server, now, motor_dt));
+        if tick {
             logs.extend(self.update_scp106(players, world, server, doors, now, dt));
             logs.extend(self.update_scp939(players, world, server, now, dt));
         }
         // SCP-953's role timers/contacts advance on every owner frame.
         logs.extend(self.update_scp953(players, world, server, now, dt));
+        self.update_scp953_voice(players, world, server, now, motor_dt);
+        if simulation_dt > 0.0 {
+            self.refresh_metal_gates(world, server, now);
+        }
         if tick {
             logs.extend(self.update_tantrums(players, world, server, now, dt));
             logs.extend(self.update_escapes(players, world, server, ready_clients, now));
@@ -7717,6 +8085,15 @@ impl Session {
             }
             for ((receiver, _), packet) in ready_clients.iter().zip(packets) {
                 server.send_packed(*receiver, packet.bytes(), RELIABLE, now);
+                if !self.spectator_trace_pending_fpc.is_empty()
+                    && self.spectator_trace_pending_fpc.remove(receiver)
+                {
+                    eprintln!(
+                        "spectator trace {now:.3}: initial_fpc_queued conn={receiver} entries={} mirror_ready={}",
+                        packet.entry_count(),
+                        server.is_ready(*receiver),
+                    );
+                }
             }
         } else {
             for &(receiver, _) in ready_clients {
@@ -7729,6 +8106,15 @@ impl Session {
                     packet.reset(self.network.fpc_position_id, 0),
                 );
                 server.send_packed(receiver, packet.bytes(), RELIABLE, now);
+                if !self.spectator_trace_pending_fpc.is_empty()
+                    && self.spectator_trace_pending_fpc.remove(&receiver)
+                {
+                    eprintln!(
+                        "spectator trace {now:.3}: initial_fpc_queued conn={receiver} entries={} mirror_ready={}",
+                        packet.entry_count(),
+                        server.is_ready(receiver),
+                    );
+                }
             }
         }
         true
@@ -7781,6 +8167,7 @@ impl Session {
         let mut logs = vec!["the round has started".to_owned()];
         self.round_ended_dispatched = false;
         self.started_at = Some(now);
+        self.round_started_notified.clear();
         // The next round is a new SCP-953 player-added lifetime. A snapshot that
         // was deferred for the previous round's pending pack must not be sent
         // after the new round starts.
@@ -7809,6 +8196,19 @@ impl Session {
                     payload: Vec::new(),
                 };
                 world.send_rpc(server, call, true, RELIABLE, now);
+                // Record actual recipients of the normal start for this round.
+                // A late Ready for the same existing identity cannot replay it.
+                if !self.config.online_mode
+                    && let Some(object) = world.get(host.net_id)
+                {
+                    for conn in object.observers().filter(|&conn| server.is_ready(conn)) {
+                        if let Some(hub) = players.get(conn)
+                            && world.player(conn) == Some(hub.net_id)
+                        {
+                            self.round_started_notified.insert(conn, hub.net_id);
+                        }
+                    }
+                }
             }
         }
         // RoleAssigner.OnRoundStarted, for players without a living role.
@@ -8056,6 +8456,7 @@ impl Session {
             state.spawn_reason = crate::roles::change_reason::NONE;
         }
         before_commit(self, r, world, server);
+        self.metal_gates.forget_player(conn);
         self.teammate_outlines.retire_model(conn);
         // `RoleSpawnpointManager.SetPosition` / `InventoryItemProvider.RoleChanged`:
         // each named bit gates exactly one effect, independently of the others.
@@ -8111,13 +8512,14 @@ impl Session {
                     if state.target.is_some_and(|t| t.victim == conn) {
                         let mut out = Vec::new();
                         state.on_player_removed(&p, &self.context(now), conn, now, &mut out);
+                        let epoch = self.plugin_player_incarnation(owner);
                         for action in out {
                             // Role reset above already released this target's effect. A
                             // deferred disable could clear a fresh hold acquired in this
                             // same event batch; preserve the old owner's terminal RPC.
                             if !matches!(&action, crate::scp3114::Action::Strangled { victim, enabled: false } if *victim == conn)
                             {
-                                self.pending_scp3114_actions.push((owner, action));
+                                self.pending_scp3114_actions.push((owner, epoch, action));
                             }
                         }
                     }
@@ -8214,6 +8616,7 @@ impl Session {
             state.position = [0.0, 6000.0, 0.0];
             state.yaw = 0.0;
         }
+        self.pending_late_spectators.retain(|(c, _, _)| *c != conn);
         self.roles.insert(conn, state);
         self.sync_card_owner(conn);
         self.sync_round_target_count(world);
@@ -8318,6 +8721,7 @@ impl Session {
             let mut state953 =
                 crate::scp953::Scp953::spawn(now, scp953_spawn_disguise.unwrap_or(p.reveal_index));
             state953.init_unlocks(p);
+            state953.voice.start(now);
             self.scp953.insert(conn, state953);
         }
         self.scp1507.remove(&conn);
@@ -8442,6 +8846,12 @@ impl Session {
                 RELIABLE,
                 now,
             );
+            if receiver == conn && r == role::SPECTATOR && Self::spectator_trace_enabled() {
+                eprintln!(
+                    "spectator trace {now:.3}: self_role_queued conn={conn} role={r} mirror_ready={}",
+                    server.is_ready(conn),
+                );
+            }
         }
         if r == role::SPECTATOR {
             self.send_wave_state(conn, server, None, now);
@@ -9454,6 +9864,7 @@ impl Session {
                 .find(|&c| players.get(c).is_some_and(|p| p.net_id == att.net_id))
         });
         let attacker_role = attacker_conn.and_then(|conn| self.roles.get(&conn).map(|r| r.role));
+        self.scp953_voice_kill(victim, attacker_conn, state.role, kill, players, server, now);
         // DeathAlarmTrigger observes the live victim and attacker's current role before teardown.
         self.facility.on_alarm_death(
             state.role,
@@ -10336,6 +10747,11 @@ impl Session {
                     self.on_scp096_damaged(victim, attacker, players, world, server, now);
                 }
                 if role == role::SCP_953 {
+                    if handler.has_cassie_attacker_handler() {
+                        self.scp953_voice_pain(
+                            victim, &stats, health_dealt, hume_dealt, players, server, now,
+                        );
+                    }
                     let standard = !matches!(handler.kind, Kind::Universal { .. });
                     self.on_scp953_damaged(
                         victim,
@@ -11021,6 +11437,77 @@ impl Session {
         }
     }
 
+    /// Deliver the existing initial role snapshot and dependent messages once,
+    /// after the recipient's identity exists and before a late spectator role change.
+    fn send_pending_join_pack(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if !server.has_connection(conn) {
+            self.scp953_pending_snapshots.remove(&conn);
+            self.deferred_scp953_roles.remove(&conn);
+            return;
+        }
+        self.sync_deadman_to(conn, server, now);
+        self.send_role_pack(conn, players, server, now);
+        if Self::spectator_trace_enabled() && players.get(conn).is_some() {
+            let mut role_count = 0;
+            let mut spectatable = 0;
+            let mut dummy_spectatable = 0;
+            let mut hidden_spectatable = 0;
+            let mut observed_spectatable = 0;
+            let mut fpc_sources = 0;
+            for &peer in &self.order {
+                let Some(hub) = players.get(peer) else {
+                    continue;
+                };
+                role_count += 1;
+                if !self
+                    .roles
+                    .get(&peer)
+                    .is_some_and(|r| crate::roles::is_spectatable(r.role))
+                {
+                    continue;
+                }
+                spectatable += 1;
+                dummy_spectatable += usize::from(players.is_dummy(peer));
+                hidden_spectatable += usize::from(self.spectating.is_hidden(peer));
+                observed_spectatable += usize::from(
+                    world
+                        .get(hub.net_id)
+                        .is_some_and(|object| object.observers().any(|receiver| receiver == conn)),
+                );
+                fpc_sources += usize::from(self.fpc.contains_key(&peer));
+            }
+            let host_round_started = players
+                .host()
+                .and_then(|host| world.get(host.net_id))
+                .and_then(|object| players.factory.get(object, CLASS_MANAGER, "RoundStarted"))
+                .is_some_and(|value| value == [1]);
+            eprintln!(
+                "spectator trace {now:.3}: roster_queued conn={conn} mirror_ready={} own_role={} round_started={} round_elapsed={:.3} host_round_started={host_round_started} summary_present={} roles={role_count} spectatable={spectatable} dummy_spectatable={dummy_spectatable} hidden_spectatable={hidden_spectatable} world_observed_spectatable={observed_spectatable} fpc_sources={fpc_sources}",
+                server.is_ready(conn),
+                self.roles.get(&conn).map_or(role::NONE, |state| state.role),
+                self.round_started(),
+                self.started_at.map_or(-1.0, |t| (now - t).max(0.0)),
+                self.summary.is_some(),
+            );
+        }
+        if server.is_ready(conn) {
+            self.send_scp3114_identities(conn, players, server, now);
+        }
+        self.send_teammate_outlines(conn, world, server, now);
+        if let Some(hunt) = self.deferred_scp953_roles.remove(&conn) {
+            self.send_scp953_roles(conn, players, server, now, hunt);
+        }
+        self.flush_scp953_snapshot(conn, players, server, now);
+        self.send_mimic_points(conn, players, server, now);
+    }
+
     /// `PlayerRolesNetUtils.HandleSpawnedPlayer`: every player's role for a new player.
     fn send_role_pack(
         &self,
@@ -11185,6 +11672,278 @@ mod view_yaw_tests {
         Session::new(Default::default(), schema, roles, waypoints, None, 20)
     }
 
+    // These local controller fixtures have no original prefab, wire component order,
+    // or PB2 data-root admission. The 4.0 s use length is the existing controller
+    // test duration, independently equal to the admitted item 49 ordinary field.
+    struct Scp1576UseFixture {
+        session: Session,
+        players: Players,
+        world: World,
+        server: MirrorServer,
+        serial: u16,
+        incarnation: u64,
+        phases: Arc<std::sync::Mutex<Vec<u8>>>,
+        _subscriptions: [sl_plugin_api::SubscriptionId; 4],
+    }
+
+    impl Scp1576UseFixture {
+        fn new(with_effect: bool) -> Self {
+            use crate::inventory::{Inventories, ItemData, category, item};
+
+            let mut session = test_session();
+            let mut players = Players::test_roster(&[(1, 10)]);
+            if with_effect {
+                players.factory = crate::player::PlayerFactory::test_stub_with_scp1576_effect();
+            }
+            let mut world = World::new();
+            let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+            session.on_player_added(1);
+            session.roles.get_mut(&1).unwrap().role = role::CLASS_D;
+            let incarnation = session.plugin_player_incarnation(1);
+            assert_ne!(incarnation, 0);
+            // No extracted stock object is loaded. These two public ItemData fields
+            // suffice for the real inventory and headset use state machine.
+            let mut data = ItemData::default();
+            data.categories.insert(item::SCP1576, category::SCP_ITEM);
+            data.scp1576_use_time = 4.0;
+            session.set_inventories(Inventories::new(data));
+            server.on_connected(1, 0.0);
+            server.set_ready(1);
+            let serial = session
+                .inventories_mut()
+                .unwrap()
+                .give(1, item::SCP1576, 1, &players, &mut world, &mut server, 0.0)
+                .unwrap();
+            assert_ne!(serial, 0);
+            assert_eq!(
+                session.on_select_item(
+                    1,
+                    &serial.to_le_bytes(),
+                    &players,
+                    &mut world,
+                    &mut server,
+                    0.0
+                ),
+                Some((serial, item::SCP1576))
+            );
+            let phases = Arc::new(std::sync::Mutex::new(Vec::new()));
+            macro_rules! watch {
+                ($event:ident, $phase:literal) => {{
+                    let phases = phases.clone();
+                    server
+                        .plugin_events()
+                        .subscribe::<sl_plugin_api::$event>(move |row| {
+                            assert_eq!(
+                                (
+                                    row.connection_id,
+                                    row.net_id,
+                                    row.player_id,
+                                    row.player_incarnation,
+                                    row.serial,
+                                    row.item_type
+                                ),
+                                (1, 10, 1, incarnation, u32::from(serial), item::SCP1576)
+                            );
+                            phases.lock().unwrap().push($phase);
+                        })
+                        .unwrap()
+                }};
+            }
+            let subscriptions = [
+                watch!(ItemUseStarted, 17),
+                watch!(ItemUseActivated, 18),
+                watch!(ItemUseCompleted, 19),
+                watch!(ItemUseCancelled, 20),
+            ];
+            Self {
+                session,
+                players,
+                world,
+                server,
+                serial,
+                incarnation,
+                phases,
+                _subscriptions: subscriptions,
+            }
+        }
+
+        fn request(&mut self, start: bool, wall: f64, level: f64) {
+            let [lo, hi] = self.serial.to_le_bytes();
+            assert!(self.session.on_usable_with_simulation(
+                1,
+                &[u8::from(!start), lo, hi],
+                &mut self.server,
+                wall,
+                level
+            ));
+        }
+
+        fn update(&mut self, wall: f64, level: f64) {
+            self.session.simulation_now = level;
+            self.session.update_scp1576(
+                &self.players,
+                &mut self.world,
+                &mut self.server,
+                wall,
+                level,
+            );
+        }
+
+        fn drain(&mut self, phases: &[u8]) {
+            self.session
+                .drain_pending_events(&mut self.server, &self.players);
+            assert_eq!(std::mem::take(&mut *self.phases.lock().unwrap()), phases);
+        }
+    }
+
+    #[test]
+    fn scp1576_use_activates_once_only_when_the_effect_commits() {
+        use crate::inventory::item;
+        for with_effect in [true, false] {
+            let mut f = Scp1576UseFixture::new(with_effect);
+            f.request(true, 0.0, 0.0);
+            f.drain(&[17]);
+            f.request(false, 1.0, 0.25); // Before completion, cancel is ignored.
+            f.update(2.1, 0.5); // Warning window is not activation.
+            f.drain(&[]);
+            f.request(true, 2.2, 0.6); // Duplicate start is ignored.
+            f.update(3.9, 0.9);
+            f.drain(&[]);
+            assert!(!f.session.effects.active(1, Status::Scp1576, 0.9));
+            f.update(4.0, 1.0); // Wall-based use; level time controls the effect.
+            assert!(
+                f.phases.lock().unwrap().is_empty(),
+                "post facts must await owner drain"
+            );
+            assert_eq!(
+                f.session.effects.active(1, Status::Scp1576, 1.0),
+                with_effect
+            );
+            assert_eq!(
+                f.session.effects.time_left(1, Status::Scp1576, 1.0),
+                with_effect.then_some(32.0)
+            );
+            assert_eq!(
+                f.session.inventories().unwrap().current(1),
+                Some((f.serial, item::SCP1576))
+            );
+            // RED: before the fix, valid activation queues only Completed.
+            // An unavailable effect must still complete, without phantom Activated.
+            f.drain(if with_effect { &[18, 19] } else { &[19] });
+            f.update(4.0, 1.0);
+            f.drain(&[]);
+            f.update(4.1, 1.1);
+            f.drain(&[]);
+            f.request(false, 4.2, 1.2); // After completion, cancellation stops transmission.
+            f.update(4.2, 1.2);
+            f.drain(&[]); // Preserve historical Stop semantics; no new use fact.
+            assert!(!f.session.effects.active(1, Status::Scp1576, 1.2));
+            assert!((f.session.scp1576.cooldown(f.serial, 1.2) - 120.0).abs() < 1e-10);
+            assert!(
+                f.session
+                    .inventory_items(1)
+                    .contains(&(f.serial, item::SCP1576))
+            );
+            f.request(true, 4.3, 1.3); // Cooldown refusal must not activate or complete.
+            f.update(4.3, 1.3);
+            f.drain(&[]);
+        }
+    }
+
+    #[test]
+    fn scp1576_disconnect_forgets_receiver_immediately() {
+        use crate::scp1576::Hub;
+
+        let mut session = test_session();
+        let hubs = [
+            Hub {
+                conn: 1,
+                alive: true,
+                fpc: true,
+                position: [0.0; 3],
+                transmitting: true,
+            },
+            Hub {
+                conn: 2,
+                alive: true,
+                fpc: true,
+                position: [1.0, 0.0, 0.0],
+                transmitting: false,
+            },
+            Hub {
+                conn: 3,
+                alive: true,
+                fpc: true,
+                position: [2.0, 0.0, 0.0],
+                transmitting: false,
+            },
+        ];
+        session.scp1576.revalidate(&hubs);
+        assert!(session.scp1576.is_receiver(2));
+        assert!(session.scp1576.is_receiver(3));
+        session.on_disconnected(2, None);
+        assert!(!session.scp1576.is_receiver(2));
+        assert!(session.scp1576.is_receiver(3));
+        session.scp1576.revalidate(&[hubs[0], hubs[2]]);
+        assert!(!session.scp1576.is_receiver(2));
+        assert!(session.scp1576.is_receiver(3));
+        session.on_player_added(2);
+        session.scp1576.revalidate(&hubs);
+        assert!(session.scp1576.is_receiver(2));
+    }
+
+    #[test]
+    fn scp1576_abort_and_reconnect_do_not_deliver_phantom_activation() {
+        // Real holster path interrupts the in-progress headset use.
+        let mut f = Scp1576UseFixture::new(true);
+        f.request(true, 0.0, 0.0);
+        f.drain(&[17]);
+        assert_eq!(
+            f.session
+                .on_select_item(1, &[0, 0], &f.players, &mut f.world, &mut f.server, 1.0),
+            Some((0, -1))
+        );
+        f.update(4.1, 4.1);
+        f.drain(&[]);
+        assert!(!f.session.effects.active(1, Status::Scp1576, 4.1));
+
+        // The same reset helper that role changes/death call, before use completion.
+        let mut f = Scp1576UseFixture::new(true);
+        f.request(true, 0.0, 0.0);
+        f.drain(&[17]);
+        f.session
+            .reset_scp1576(1, &f.players, &mut f.world, &mut f.server, 1.0);
+        f.session.roles.get_mut(&1).unwrap().role = role::SPECTATOR;
+        f.update(4.1, 4.1);
+        f.drain(&[]);
+        assert!(!f.session.effects.active(1, Status::Scp1576, 4.1));
+
+        // After real completion but before the owner drain, departure must not
+        // deliver queued use facts to a replacement connection/incarnation.
+        let mut f = Scp1576UseFixture::new(true);
+        f.request(true, 0.0, 0.0);
+        f.drain(&[17]);
+        f.update(4.0, 4.0);
+        assert!(f.session.effects.active(1, Status::Scp1576, 4.0));
+        let pending = &f.session.inventories().unwrap().pending_item_uses;
+        assert!(
+            pending
+                .iter()
+                .any(|e| e.phase == 2 && e.incarnation == f.incarnation)
+        );
+        assert!(f.phases.lock().unwrap().is_empty());
+        f.session.on_disconnected(1, Some(10));
+        f.server.on_disconnected(1);
+        f.players = Players::test_roster(&[(1, 90)]);
+        f.players.factory = crate::player::PlayerFactory::test_stub_with_scp1576_effect();
+        f.session.on_player_added(1);
+        f.server.on_connected(1, 4.1);
+        f.server.set_ready(1);
+        assert_ne!(f.session.plugin_player_incarnation(1), f.incarnation);
+        f.drain(&[]);
+        assert!(!f.session.effects.active(1, Status::Scp1576, 4.1));
+    }
+
     #[test]
     fn locker_waypoint_remains_active_until_cooldown_and_native_motion_finish() {
         let mut session = test_session();
@@ -11336,6 +12095,109 @@ mod view_yaw_tests {
             session
                 .effects
                 .time_left(conn, Status::MovementBoost, 100.0),
+            Some(10.0)
+        );
+    }
+
+    #[test]
+    fn white_candy_positive_plugin_duration_uses_owner_simulation_clock() {
+        // Both normal and SDK/RA paths must expire on the clock consumed by
+        // the owner effects update, even after scaled time diverges from wall time.
+        let mut session = test_session();
+        let (ordinary, plugin) = (1, 2);
+        let mut players = Players::test_roster(&[(ordinary, 10), (plugin, 20)]);
+        players.factory = crate::player::PlayerFactory::test_stub_for_white_candy_clock();
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        session.on_player_added(ordinary);
+        session.on_player_added(plugin);
+        session.simulation_now = 10.0;
+        session.effects.advance(10.0, &players, &mut world);
+
+        assert!(session.enable_effect(ordinary, "WhiteCandy", 25.0, &players, &mut world));
+        assert!(session.plugin_set_effect(
+            plugin,
+            "WhiteCandy",
+            1,
+            25.0,
+            &players,
+            &mut world,
+            &mut server,
+            100.0,
+        ));
+        assert!(session.plugin_set_effect(
+            plugin,
+            "MovementBoost",
+            1,
+            10.0,
+            &players,
+            &mut world,
+            &mut server,
+            100.0,
+        ));
+        assert_eq!(
+            session
+                .effects
+                .time_left(plugin, Status::MovementBoost, 100.0),
+            Some(10.0)
+        );
+        assert_eq!(
+            session
+                .effects
+                .time_left(ordinary, Status::WhiteCandy, 10.0),
+            Some(25.0)
+        );
+        assert_eq!(
+            session.effects.time_left(plugin, Status::WhiteCandy, 10.0),
+            Some(25.0),
+            "positive WhiteCandy plugin duration must start on owner simulation clock"
+        );
+        for conn in [ordinary, plugin] {
+            assert_eq!(session.effects.intensity(conn, Status::WhiteCandy), 1);
+            assert_eq!(session.effects.intensity(conn, Status::TemporaryBypass), 0);
+        }
+
+        session.simulation_now = 34.5;
+        session.effects.advance(34.5, &players, &mut world);
+        for conn in [ordinary, plugin] {
+            assert_eq!(session.effects.intensity(conn, Status::WhiteCandy), 1);
+            assert_eq!(session.effects.intensity(conn, Status::TemporaryBypass), 0);
+        }
+
+        session.simulation_now = 35.0;
+        session.effects.advance(35.0, &players, &mut world);
+        for conn in [ordinary, plugin] {
+            assert_eq!(session.effects.intensity(conn, Status::WhiteCandy), 0);
+            assert_eq!(session.effects.intensity(conn, Status::TemporaryBypass), 2);
+            assert_eq!(
+                session
+                    .effects
+                    .time_left(conn, Status::TemporaryBypass, 35.0),
+                Some(3.0)
+            );
+        }
+
+        session.simulation_now = 37.5;
+        session.effects.advance(37.5, &players, &mut world);
+        for conn in [ordinary, plugin] {
+            assert_eq!(session.effects.intensity(conn, Status::TemporaryBypass), 2);
+        }
+        session.simulation_now = 38.0;
+        session.effects.advance(38.0, &players, &mut world);
+        for conn in [ordinary, plugin] {
+            assert_eq!(session.effects.intensity(conn, Status::TemporaryBypass), 0);
+            assert_eq!(
+                session
+                    .effects
+                    .time_left(conn, Status::TemporaryBypass, 38.0),
+                None
+            );
+        }
+        // No change to existing unrelated external effect timing.
+        assert_eq!(
+            session
+                .effects
+                .time_left(plugin, Status::MovementBoost, 100.0),
             Some(10.0)
         );
     }
@@ -12374,6 +13236,345 @@ mod view_yaw_tests {
 }
 
 #[cfg(test)]
+mod emergency_release_reachability_tests {
+    use super::*;
+    use sl_physics::{Layers, PhysicsWorld, Placement, Shape, math::Affine};
+
+    /// Own synthetic ordinary gameplay geometry, not an extracted stock button or map.
+    /// The real dispatch calls verify_release before pressing an emergency release.
+    #[test]
+    fn emergency_release_normal_physical_button_accepts_clear_path_and_refuses_occlusion() {
+        let mut session = super::view_yaw_tests::test_session();
+        let mut world = World::new();
+        let conn = 1;
+        let players = Players::test_roster(&[(conn, 10)]);
+        session.on_player_added(conn);
+        let role = session.roles.get_mut(&conn).unwrap();
+        role.role = role::CLASS_D;
+        role.position = [0.0; 3];
+        session.fpc.insert(conn, FpcState::default());
+        assert!(session.can_interact(conn));
+
+        let role = session.role(conn).unwrap();
+        let origin = session.camera(conn, &role).position;
+        let point = [origin[0] + 1.0, origin[1], origin[2]];
+        let button = 17;
+        let slab = |offset: f32, owner: u32| -> Placement {
+            let pose = Affine([
+                [0.2, 0.0, 0.0, origin[0] + offset],
+                [0.0, 0.8, 0.0, origin[1]],
+                [0.0, 0.0, 0.8, origin[2]],
+            ]);
+            (Shape::Box, pose, 0, false, 0, owner)
+        };
+        let physics = |placed: Vec<Placement>| {
+            PhysicsWorld::new(
+                Layers {
+                    names: vec!["Default".into()],
+                    collision_matrix: vec![1],
+                },
+                Vec::new(),
+                placed,
+            )
+        };
+
+        // A clear path and then the intended button's own collider both permit interaction.
+        session.set_physics(physics(Vec::new()), &world);
+        assert!(session.verify_release(conn, button, point, &players, &mut world));
+        session.set_physics(physics(vec![slab(1.0, button)]), &world);
+        assert!(session.verify_release(conn, button, point, &players, &mut world));
+
+        // A different solid in front of that same button must block interaction.
+        session.set_physics(physics(vec![slab(0.5, 0), slab(1.0, button)]), &world);
+        assert!(!session.verify_release(conn, button, point, &players, &mut world));
+    }
+
+    /// `EmergencyDoorRelease.VerificationRule` is `RaycastDistanceVerification.Default`, whose
+    /// base `StandardDistanceVerification` has `_cancel268 = true`: after the early gates and the
+    /// `2.42 * 1.4` m reach check, `ServerCanInteract` disables SCP-268 `Invisible` before the
+    /// linecast/spherecast. A failed raycast or a locked/unready door therefore keeps the
+    /// cancellation; an early refusal or an out-of-range click does not cancel it.
+    #[test]
+    fn emergency_release_cancels_invisible_in_range_before_raycast_only() {
+        use crate::effects::Effect;
+
+        let mut session = super::view_yaw_tests::test_session();
+        let mut world = World::new();
+        let conn = 1;
+        let mut players = Players::test_roster(&[(conn, 10)]);
+        players.factory = crate::player::PlayerFactory::test_stub_with_invisible_effect();
+        session.on_player_added(conn);
+        let role = session.roles.get_mut(&conn).unwrap();
+        role.role = role::CLASS_D;
+        role.position = [0.0; 3];
+        session.fpc.insert(conn, FpcState::default());
+        assert!(session.can_interact(conn));
+        assert!(!session.interactions_blocked(conn));
+
+        let role = session.role(conn).unwrap();
+        let origin = session.camera(conn, &role).position;
+        let point = [origin[0] + 1.0, origin[1], origin[2]];
+        let button = 17;
+        let slab = |offset: f32, owner: u32| -> Placement {
+            let pose = Affine([
+                [0.2, 0.0, 0.0, origin[0] + offset],
+                [0.0, 0.8, 0.0, origin[1]],
+                [0.0, 0.0, 0.8, origin[2]],
+            ]);
+            (Shape::Box, pose, 0, false, 0, owner)
+        };
+        let physics = |placed: Vec<Placement>| {
+            PhysicsWorld::new(
+                Layers {
+                    names: vec!["Default".into()],
+                    collision_matrix: vec![1],
+                },
+                Vec::new(),
+                placed,
+            )
+        };
+        let arm_invisible = |session: &mut Session, world: &mut World| {
+            session
+                .effects
+                .set_state(conn, Effect::Invisible, 1, 0.0, 0.0, &players, world);
+            assert_eq!(session.effects.intensity(conn, Effect::Invisible), 1);
+        };
+
+        // In range with a clear path: verification accepts and SCP-268 is cancelled.
+        session.set_physics(physics(Vec::new()), &world);
+        arm_invisible(&mut session, &mut world);
+        assert!(session.verify_release(conn, button, point, &players, &mut world));
+        assert_eq!(session.effects.intensity(conn, Effect::Invisible), 0);
+
+        // In range but occluded: the raycast refuses, yet PB2 already cancelled SCP-268.
+        session.set_physics(physics(vec![slab(0.5, 0), slab(1.0, button)]), &world);
+        arm_invisible(&mut session, &mut world);
+        assert!(!session.verify_release(conn, button, point, &players, &mut world));
+        assert_eq!(session.effects.intensity(conn, Effect::Invisible), 0);
+
+        // Out of reach: StandardDistanceVerification returns before `_cancel268`.
+        session.set_physics(physics(Vec::new()), &world);
+        arm_invisible(&mut session, &mut world);
+        let far = [origin[0] + 4.0, origin[1], origin[2]];
+        assert!(!session.verify_release(conn, button, far, &players, &mut world));
+        assert_eq!(session.effects.intensity(conn, Effect::Invisible), 1);
+
+        // Early refusal (no first-person module): also before `_cancel268`.
+        session.fpc.remove(&conn);
+        assert!(!session.can_interact(conn));
+        arm_invisible(&mut session, &mut world);
+        assert!(!session.verify_release(conn, button, point, &players, &mut world));
+        assert_eq!(session.effects.intensity(conn, Effect::Invisible), 1);
+    }
+}
+
+#[cfg(test)]
+mod locker_verification_tests {
+    use super::*;
+    use sl_mapgen::pickups::LockerRef;
+    use sl_physics::{Layers, PhysicsWorld, Placement, Shape, math::Affine};
+    use sl_proto::templates::{BehaviourTemplate, ColliderData, ColliderTarget};
+    use sl_proto::ObjectTemplate;
+
+    /// Synthetic ordinary locker geometry, not an extracted stock locker: one chamber,
+    /// one interactable point 1 m in front of the camera axis.
+    fn locker_session(physics: PhysicsWorld) -> (Session, World, u32, [f32; 3]) {
+        use mirror_proto::component::{ComponentState, SyncVars};
+        use sl_mapgen::data::{ChamberData, LockerData};
+        let mut session = super::view_yaw_tests::test_session();
+        let mut world = World::new();
+        let conn = 1;
+        session.on_player_added(conn);
+        session.roles.get_mut(&conn).unwrap().role = role::CLASS_D;
+        session.roles.get_mut(&conn).unwrap().position = [0.0; 3];
+        session.fpc.insert(conn, FpcState::default());
+        assert!(session.can_interact(conn));
+
+        let role = session.role(conn).unwrap();
+        let origin = session.camera(conn, &role).position;
+        let point = [origin[0] + 1.0, origin[1], origin[2]];
+
+        let template = ObjectTemplate {
+            scene_id: 0,
+            asset_id: 900,
+            server_only: false,
+            object: "TestLocker".into(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: vec![ColliderData {
+                collider_id: 0,
+                target: Some(ColliderTarget {
+                    script: "MapGeneration.Distributors.Locker".into(),
+                    same_identity_root: false,
+                    object: "TestLocker".into(),
+                }),
+                point: [point[0], point[1], point[2]],
+                path: "TestLocker".into(),
+                elevator_panel: None,
+            }],
+            behaviours: vec![BehaviourTemplate {
+                script: "MapGeneration.Distributors.Locker".into(),
+                path: "TestLocker".into(),
+                enabled: true,
+                state: ComponentState::new(SyncVars::new(vec![1], vec![vec![0; 8]]), 1),
+                custom_serialize: None,
+                unset: Vec::new(),
+                sync_vars: vec![("OpenedChambers".into(), "System.UInt16".into())],
+                effects: Vec::new(),
+                settings: Default::default(),
+                door: None,
+                blast: None,
+                elevator: None,
+                airlock: None,
+                decontamination: Vec::new(),
+            }],
+        };
+        let mut spawn_server = MirrorServer::new(sl_net::ServerConfig::default());
+        let net_id = world.spawn(
+            &mut spawn_server,
+            crate::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        let chamber = ChamberData {
+            script: "MapGeneration.Distributors.LockerChamber".into(),
+            path: "TestLocker".into(),
+            acceptable_items: Vec::new(),
+            required_permissions: 0,
+            spawn_on_first_opening: false,
+            has_animator: true,
+            use_multiple_spawnpoints: false,
+            animation_time: 0.0,
+            spawnpoint: None,
+            spawnpoints: Vec::new(),
+            spawnpoint_overrides: Vec::new(),
+        };
+        let data = LockerData {
+            script: "MapGeneration.Distributors.Locker".into(),
+            loot: Vec::new(),
+            min_chambers_to_fill: 0,
+            max_chambers_to_fill: 0,
+            global_limits: Vec::new(),
+            chambers: vec![chamber],
+            hid_door: None,
+        };
+        assert!(session.lockers_mut().add(
+            net_id,
+            LockerRef::Room { room: 0, locker: 0 },
+            &data,
+            &template,
+            [0.0; 3],
+            [0.0, 0.0, 0.0, 1.0],
+            "test-locker",
+        ));
+        session.set_physics(physics, &world);
+        (session, world, net_id, point)
+    }
+
+    fn physics_with(slabs: &[(f32, u32)]) -> PhysicsWorld {
+        // The camera sits 0.628 m above the feet point in this fixture (see the
+        // emergency-release tests); place occluders on the camera→point axis.
+        let placed: Vec<Placement> = slabs
+            .iter()
+            .map(|&(offset, owner)| {
+                let pose = Affine([
+                    [0.2, 0.0, 0.0, offset],
+                    [0.0, 0.8, 0.0, 0.628],
+                    [0.0, 0.0, 0.8, 0.0],
+                ]);
+                (Shape::Box, pose, 0, false, 0, owner)
+            })
+            .collect();
+        PhysicsWorld::new(
+            Layers {
+                names: vec!["Default".into()],
+                collision_matrix: vec![1],
+            },
+            Vec::new(),
+            placed,
+        )
+    }
+
+    #[test]
+    fn locker_requires_collision_world_before_state_change() {
+        use crate::lockers::LockerInteraction;
+        let conn = 1;
+        let (mut session, mut world, net_id, _) = locker_session(physics_with(&[]));
+        let players = Players::test_roster(&[(conn, 10)]);
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let before = world.get(net_id).unwrap().components[0]
+            .state()
+            .sync_vars
+            .get(0).to_vec();
+        let events_before = session.pending_world_events.len();
+
+        session.physics = None;
+        assert!(session.physics().is_none());
+        assert_eq!(
+            session.locker_interact(conn, net_id, 0, &players, &mut world, &mut server, 0.0),
+            LockerInteraction::Ignored
+        );
+        assert_eq!(
+            world.get(net_id).unwrap().components[0]
+                .state()
+                .sync_vars
+                .get(0),
+            before
+        );
+        assert_eq!(session.pending_world_events.len(), events_before);
+    }
+
+    /// PB2 `Locker.VerificationRule` is `RaycastDistanceVerification.Default`: an in-range
+    /// click whose camera line is blocked by another solid must not toggle the chamber.
+    /// (The release-button analogue is `emergency_release_*` above.)
+    #[test]
+    fn occluded_locker_click_is_ignored_but_clear_path_toggles() {
+        use crate::lockers::LockerInteraction;
+        let conn = 1;
+        let (mut session, mut world, net_id, point) = locker_session(physics_with(&[]));
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        assert!(session.verify_locker(conn, net_id, point, &Players::test_roster(&[(conn, 10)]), &mut world));
+        let players_1 = Players::test_roster(&[(conn, 10)]);
+        assert_eq!(
+            session.locker_interact(conn, net_id, 0, &players_1, &mut world, &mut server, 0.0),
+            LockerInteraction::Toggled { chamber: 0, open: true, unlock: vec![], spawn: vec![] }
+        );
+
+        let (mut session, mut world, net_id, point) = locker_session(physics_with(&[]));
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let players = Players::test_roster(&[(conn, 10)]);
+        session.set_physics(physics_with(&[(0.5, 999)]), &world);
+        assert!(!session.verify_locker(conn, net_id, point, &players, &mut world));
+        assert_eq!(
+            session.locker_interact(conn, net_id, 0, &players, &mut world, &mut server, 0.0),
+            LockerInteraction::Ignored
+        );
+    }
+
+    /// `StandardDistanceVerification` (via `RaycastDistanceVerification`) disables SCP-268
+    /// after the reach check and before the linecast, even when the click then fails.
+    #[test]
+    fn locker_click_cancels_invisible_in_range_even_when_occluded() {
+        use crate::effects::Effect;
+        let conn = 1;
+        let (mut session, mut world, net_id, point) = locker_session(physics_with(&[(0.5, 999)]));
+        let mut players = Players::test_roster(&[(conn, 10)]);
+        players.factory = crate::player::PlayerFactory::test_stub_with_invisible_effect();
+        session.on_player_added(conn);
+        session.roles.get_mut(&conn).unwrap().role = role::CLASS_D;
+        session.roles.get_mut(&conn).unwrap().position = [0.0; 3];
+        session.fpc.insert(conn, FpcState::default());
+        assert!(session.can_interact(conn));
+        session.effects.set_state(conn, Effect::Invisible, 1, 0.0, 0.0, &players, &mut world);
+        assert_eq!(session.effects.intensity(conn, Effect::Invisible), 1);
+        assert!(!session.verify_locker(conn, net_id, point, &players, &mut world));
+        assert_eq!(session.effects.intensity(conn, Effect::Invisible), 0);
+    }
+}
+
+#[cfg(test)]
 mod pry_gate_tests {
     use super::*;
 
@@ -12694,6 +13895,94 @@ mod pry_gate_tests {
         ));
     }
 
+    /// The DoorInteracted after-only SDK route reports a target transition, not
+    /// merely an accepted pry. Exercise both real command paths with a synthetic
+    /// configurable PryableDoor and keep the successful pry itself unchanged.
+    fn pry_gate_interaction_edge(live: bool) {
+        use crate::scp096::{ability_state, rage_state};
+        use std::sync::Mutex;
+        for open_on_prying in [false, true] {
+            let (mut session, mut world, mut doors, mut server, key) =
+                fixture_with_pry_sibling(open_on_prying, Vec::new(), true);
+            session.on_player_added(1);
+            session.sync_door_physics(&world, &doors);
+            let (players, message) = live_pry_actor(&mut session, &mut server, key);
+            let player = players.get(1).unwrap();
+            let incarnation = session.plugin_player_incarnation(1);
+            assert_ne!(incarnation, 0);
+            assert_eq!(key.1, 1);
+            assert_eq!(doors.target_states(&world, key.0), vec![false, false]);
+            let before = doors.pryable_gate_at(&world, key).unwrap();
+            assert!(!before.target_state && before.can_pry);
+            let received = Arc::new(Mutex::new(Vec::new()));
+            let observed = Arc::clone(&received);
+            let _watch = server
+                .plugin_events()
+                .subscribe::<sl_plugin_api::DoorInteracted>(move |row| {
+                    observed.lock().unwrap().push(*row);
+                })
+                .unwrap();
+
+            let logs = session
+                .on_scp096_subroutine(
+                    1,
+                    &message,
+                    &players,
+                    &mut world,
+                    &mut server,
+                    1.0,
+                    if live { Some(&mut doors) } else { None },
+                )
+                .unwrap();
+            assert!(!logs.is_empty());
+            if live {
+                assert!(session.pending_door_ops.is_empty());
+            } else {
+                assert_eq!(session.pending_door_ops.len(), 1);
+                session.flush_door_ops_with(&mut world, &mut doors, Some(&mut server), None, 1.0);
+                assert!(session.pending_door_ops.is_empty());
+            }
+            let after = doors.pryable_gate_at(&world, key).unwrap();
+            assert_eq!(after.target_state, open_on_prying);
+            assert!(!after.can_pry, "successful pry must consume cooldown");
+            assert_eq!(
+                doors.target_states(&world, key.0),
+                vec![false, open_on_prying]
+            );
+            assert_eq!(
+                session.scp096_phase_bytes(1),
+                Some((rage_state::ENRAGED, ability_state::PRYING_GATE))
+            );
+            session.drain_world_events(&mut server, &players);
+            let expected = if open_on_prying {
+                vec![sl_plugin_api::DoorInteracted {
+                    connection_id: 1,
+                    net_id: player.net_id,
+                    player_id: player.player_id,
+                    player_incarnation: incarnation,
+                    door_net_id: key.0,
+                    collider_id: -1,
+                    opened: true,
+                }]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(*received.lock().unwrap(), expected);
+            session.drain_world_events(&mut server, &players);
+            assert_eq!(*received.lock().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn live_pry_route26_requires_target_transition() {
+        pry_gate_interaction_edge(true);
+    }
+
+    #[test]
+    fn deferred_pry_route26_requires_target_transition() {
+        pry_gate_interaction_edge(false);
+    }
+
     #[test]
     fn live_pry_command_refused_by_door_never_confirms_or_emits_event() {
         use crate::scp096::{ability_state, rage_state};
@@ -12781,6 +14070,359 @@ mod scp3114_departure_tests {
         (session, players, world)
     }
 
+    /// Decode exactly the two ordinary existing subroutine outputs for the
+    /// surviving/replaced owner from one ready observer's actual send batch.
+    #[derive(Debug, PartialEq)]
+    enum DeferredChokeFact {
+        Terminal(i32, i8),
+        Kill(i32, i8),
+        Sync(i32, i8, f64),
+    }
+
+    struct DeferredChokeFixture {
+        session: Session,
+        players: Players,
+        world: World,
+        server: MirrorServer,
+        params: crate::scp3114::Scp3114Params,
+        rng: rand::rngs::StdRng,
+    }
+
+    impl DeferredChokeFixture {
+        fn roster(owner_net: u32) -> Players {
+            let mut players = Players::test_roster(&[(1, owner_net), (2, 20), (3, 30), (4, 40)]);
+            players.factory = crate::player::PlayerFactory::test_stub_with_strangled_effect();
+            players
+        }
+
+        fn new(owners: &[ConnectionId], published: bool) -> Self {
+            use rand::SeedableRng;
+            let params = crate::scp3114::tests::params();
+            let mut f = Self {
+                session: super::view_yaw_tests::test_session(),
+                players: Self::roster(10),
+                world: World::new(),
+                server: MirrorServer::new(sl_net::ServerConfig::default()),
+                params,
+                rng: rand::rngs::StdRng::seed_from_u64(3114),
+            };
+            f.session.waypoints = Waypoints::from_net_ids(vec![(5, [0.0; 3])]);
+            f.session.set_scp3114(f.params.clone());
+            for conn in [1, 2, 3, 4] {
+                f.session.on_player_added(conn);
+                f.server.on_connected(conn, 0.0);
+                f.server.set_ready(conn);
+                let state = f.session.roles.get_mut(&conn).unwrap();
+                state.role = if owners.contains(&conn) {
+                    role::SCP_3114
+                } else {
+                    role::CLASS_D
+                };
+                state.position = if conn == 2 { [0.0, 0.0, 1.0] } else { [0.0; 3] };
+                f.session.fpc.insert(conn, Default::default());
+                f.session.health.insert(
+                    conn,
+                    Health {
+                        health: 100.0,
+                        max_health: 100.0,
+                        ..Health::default()
+                    },
+                );
+                let handle = f.players.get(conn).unwrap();
+                f.session
+                    .set_scp079_ids(conn, handle.player_id, handle.net_id);
+                assert_ne!(f.session.plugin_player_incarnation(conn), 0);
+            }
+            for &owner in owners {
+                // Precondition only: a previously disguised owner. The reveal,
+                // subsequent hold, audio, role changes and drain are actual
+                // Session paths, not fabricated target/audio/queue state.
+                let mut state = crate::scp3114::Scp3114::spawn(&f.params, 0.0);
+                state.status = crate::scp3114::DisguiseStatus::Active;
+                f.session.scp3114.insert(owner, state);
+                f.command(owner, f.params.reveal, Vec::new());
+                let mut request = NetworkWriter::new();
+                crate::fpc::write_player_id(&mut request, f.players.get(2).unwrap().player_id);
+                crate::waypoints::RelativePosition::NONE.write(&mut request);
+                crate::waypoints::RelativePosition::NONE.write(&mut request);
+                f.command(owner, f.params.strangle_index, request.into_bytes());
+                assert_eq!(f.session.scp3114[&owner].target.unwrap().victim, 2);
+            }
+            assert!(f.session.scp3114_strangle_victim(2));
+            assert!(f.facts(4.0).is_empty());
+            if published {
+                let held = f.frame(4.125);
+                assert_eq!(held.len(), owners.len());
+                for &owner in owners {
+                    let player = f.players.get(owner).unwrap().player_id;
+                    assert_eq!(
+                        held.iter()
+                            .filter(|fact| matches!(
+                                fact,
+                                DeferredChokeFact::Sync(id, role::SCP_3114, time)
+                                    if *id == player && time.is_finite() && *time > 4.125
+                            ))
+                            .count(),
+                        1
+                    );
+                }
+            }
+            f
+        }
+
+        fn command(&mut self, owner: ConnectionId, index: u8, payload: Vec<u8>) {
+            let mut w = NetworkWriter::new();
+            SubroutineMessage {
+                index,
+                target: self.players.get(owner).unwrap().player_id,
+                role: role::SCP_3114,
+                payload,
+            }
+            .write(&mut w);
+            self.session
+                .on_subroutine(
+                    owner,
+                    w.as_bytes(),
+                    &self.players,
+                    &mut self.world,
+                    &mut self.server,
+                    4.0,
+                )
+                .unwrap();
+        }
+
+        fn facts(&mut self, now: f64) -> Vec<DeferredChokeFact> {
+            use crate::scp3114::{TEST_CHOKE_KILL, TEST_CHOKE_SYNC, strangle_rpc};
+            self.server.flush(now);
+            let mut facts = Vec::new();
+            while let Some(tx) = self.server.poll_transmit() {
+                if tx.conn != 4 {
+                    continue;
+                }
+                for packet in mirror_proto::unbatch(&tx.data).unwrap().1 {
+                    let (id, payload) = mirror_proto::unpack(packet).unwrap();
+                    if id != message_id(crate::subroutines::SUBROUTINE_MESSAGE) {
+                        continue;
+                    }
+                    let msg = SubroutineMessage::read(&mut NetworkReader::new(payload)).unwrap();
+                    if !matches!(msg.target, 1 | 3) {
+                        continue;
+                    }
+                    let mut reader = NetworkReader::new(&msg.payload);
+                    if msg.index == self.params.strangle_index
+                        && msg.payload.first() == Some(&strangle_rpc::TARGET_KILLED)
+                    {
+                        assert_eq!(reader.read_u8().unwrap(), strangle_rpc::TARGET_KILLED);
+                        assert!(reader.read_f64().unwrap().is_finite());
+                        assert!(reader.read_f64().unwrap().is_finite());
+                        assert_eq!(reader.remaining(), 0);
+                        facts.push(DeferredChokeFact::Terminal(msg.target, msg.role));
+                    } else if msg.index == self.params.strangle_audio
+                        && msg.payload.first() == Some(&TEST_CHOKE_SYNC)
+                    {
+                        assert_eq!(reader.read_u8().unwrap(), TEST_CHOKE_SYNC);
+                        let kill_time = reader.read_f64().unwrap();
+                        assert_eq!(reader.remaining(), 0);
+                        facts.push(DeferredChokeFact::Sync(msg.target, msg.role, kill_time));
+                    } else if msg.index == self.params.strangle_audio
+                        && msg.payload.first() == Some(&TEST_CHOKE_KILL)
+                    {
+                        assert_eq!(reader.read_u8().unwrap(), TEST_CHOKE_KILL);
+                        crate::waypoints::RelativePosition::read(&mut reader).unwrap();
+                        assert_eq!(reader.remaining(), 0);
+                        facts.push(DeferredChokeFact::Kill(msg.target, msg.role));
+                    }
+                }
+            }
+            facts
+        }
+
+        fn frame(&mut self, now: f64) -> Vec<DeferredChokeFact> {
+            self.session.update_with_simulation(
+                &self.players,
+                &mut self.world,
+                &mut self.server,
+                &[],
+                now,
+                now,
+                0.125,
+            );
+            self.facts(now)
+        }
+
+        fn role_change(&mut self, conn: ConnectionId, new_role: i8, now: f64) {
+            assert!(self.session.set_role_with_flags(
+                conn,
+                new_role,
+                0,
+                &self.players,
+                &mut self.world,
+                &mut self.server,
+                now,
+                &mut self.rng,
+            ));
+        }
+
+        fn victim_role_change(&mut self) {
+            self.role_change(2, role::SCIENTIST, 4.25);
+            assert!(!self.session.scp3114_strangle_victim(2));
+            assert!(self.facts(4.25).is_empty());
+        }
+
+        fn expected(owner: i32) -> Vec<DeferredChokeFact> {
+            vec![
+                DeferredChokeFact::Terminal(owner, role::SCP_3114),
+                DeferredChokeFact::Sync(owner, role::SCP_3114, 0.0),
+            ]
+        }
+
+        fn retired_owner_absent(facts: &[DeferredChokeFact]) -> bool {
+            facts.iter().all(|fact| match fact {
+                DeferredChokeFact::Terminal(owner, _)
+                | DeferredChokeFact::Kill(owner, _)
+                | DeferredChokeFact::Sync(owner, ..) => *owner != 1,
+            })
+        }
+    }
+
+    #[test]
+    fn lethal_strangle_does_not_refresh_audio_after_death() {
+        for published in [true, false] {
+            let mut f = DeferredChokeFixture::new(&[1], published);
+            // The generic fixture has no team metadata. Populate the ordinary enemy
+            // teams so the regular damage handler can accept the strangle tick.
+            let roles = [(role::SCP_3114, team::SCPS), (role::CLASS_D, team::CLASS_D)]
+                .map(|(role, team)| {
+                    serde_json::from_value(serde_json::json!({
+                        "role": role,
+                        "team": team,
+                        "object": "TestRole",
+                        "active": true,
+                    }))
+                    .unwrap()
+                });
+            f.session.spawnpoints = crate::spawnpoints::RoleSpawnpoints::new(
+                &roles,
+                &Default::default(),
+                &mut f.rng,
+            );
+            assert!(is_enemy(f.session.team_of(1), f.session.team_of(2)));
+            // Put a lethal damage tick on the same frame as the next eligible sync.
+            f.session.last_update.get_or_insert(4.0);
+            f.session.health.get_mut(&2).unwrap().health = 0.1;
+            let facts = f.frame(4.375);
+            assert_eq!(f.session.roles[&2].role, role::SPECTATOR);
+            assert!(f.session.scp3114[&1].target.is_none());
+            assert!(!f.session.scp3114_strangle_victim(2));
+            let mut expected = vec![
+                DeferredChokeFact::Kill(1, role::SCP_3114),
+                DeferredChokeFact::Terminal(1, role::SCP_3114),
+            ];
+            if published {
+                expected.push(DeferredChokeFact::Sync(1, role::SCP_3114, 0.0));
+            }
+            assert_eq!(facts, expected, "previously published: {published}");
+            assert!(f.frame(4.5).is_empty());
+        }
+    }
+
+    #[test]
+    fn unrelated_victim_death_ends_hold_without_strangle_kill_audio() {
+        let mut f = DeferredChokeFixture::new(&[1], true);
+        let (outcome, _) = f.session.deal_damage(
+            2,
+            DamageHandler::universal(crate::damage::KILL, crate::damage::translation::UNKNOWN),
+            None,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            4.25,
+        );
+        assert_eq!(outcome, Outcome::Death);
+        assert_eq!(f.session.roles[&2].role, role::SPECTATOR);
+        assert!(f.session.scp3114[&1].target.is_none());
+        assert!(!f.session.scp3114_strangle_victim(2));
+        assert_eq!(f.frame(4.375), DeferredChokeFixture::expected(1));
+        assert!(f.frame(4.5).is_empty());
+    }
+
+    #[test]
+    fn victim_role_change_orders_terminal_before_choke_stop() {
+        for published in [false, true] {
+            let mut f = DeferredChokeFixture::new(&[1], published);
+            f.victim_role_change();
+            assert!(f.session.scp3114[&1].target.is_none());
+            let expected = if published {
+                DeferredChokeFixture::expected(1)
+            } else {
+                vec![DeferredChokeFact::Terminal(1, role::SCP_3114)]
+            };
+            assert_eq!(f.frame(4.375), expected);
+            assert!(f.frame(4.5).is_empty());
+        }
+    }
+
+    #[test]
+    fn victim_disconnect_orders_terminal_before_choke_stop() {
+        let mut f = DeferredChokeFixture::new(&[1], true);
+        f.session.on_disconnected(2, Some(20));
+        f.server.on_disconnected(2);
+        assert!(f.session.scp3114[&1].target.is_none());
+        assert!(!f.session.scp3114_strangle_victim(2));
+        assert!(f.facts(4.25).is_empty());
+        assert_eq!(f.frame(4.375), DeferredChokeFixture::expected(1));
+        assert!(f.frame(4.5).is_empty());
+    }
+
+    #[test]
+    fn replaced_owner_drops_old_deferred_choke_terminal() {
+        let mut f = DeferredChokeFixture::new(&[1, 3], true);
+        f.victim_role_change();
+        let old_epoch = f.session.plugin_player_incarnation(1);
+        f.role_change(1, role::CLASS_D, 4.26);
+        f.role_change(1, role::SCP_3114, 4.27);
+        assert_ne!(f.session.plugin_player_incarnation(1), old_epoch);
+        assert!(f.session.scp3114[&1].target.is_none());
+        assert!(f.facts(4.27).is_empty());
+        let facts = f.frame(4.375);
+        assert!(
+            DeferredChokeFixture::retired_owner_absent(&facts),
+            "previous owner epoch terminal leaked: {facts:?}"
+        );
+        assert_eq!(facts, DeferredChokeFixture::expected(3));
+        assert!(f.frame(4.5).is_empty());
+    }
+
+    #[test]
+    fn disconnected_owner_rejoin_drops_old_deferred_terminal() {
+        let mut f = DeferredChokeFixture::new(&[1, 3], true);
+        f.victim_role_change();
+        let old_epoch = f.session.plugin_player_incarnation(1);
+        f.session.on_disconnected(1, Some(10));
+        f.server.on_disconnected(1);
+        f.players = DeferredChokeFixture::roster(110);
+        f.session.on_player_added(1);
+        f.server.on_connected(1, 4.26);
+        f.server.set_ready(1);
+        f.role_change(1, role::SCP_3114, 4.27);
+        assert_ne!(f.session.plugin_player_incarnation(1), old_epoch);
+        assert!(f.session.scp3114[&1].target.is_none());
+        assert!(f.facts(4.27).is_empty());
+        let facts = f.frame(4.375);
+        assert!(DeferredChokeFixture::retired_owner_absent(&facts));
+        // Existing disconnect cleanup is the RED control; a surviving owner's
+        // terminal must still be sent once. The two positive tests separately
+        // require its exact terminal/stop pair on GREEN.
+        assert_eq!(
+            facts
+                .iter()
+                .filter(|fact| matches!(fact, DeferredChokeFact::Terminal(3, role::SCP_3114)))
+                .count(),
+            1
+        );
+        assert!(f.frame(4.5).is_empty());
+    }
+
     #[test]
     fn retired_owner_releases_strangled_only_after_last_live_hold() {
         let (mut session, players, mut world) = setup();
@@ -12833,7 +14475,7 @@ mod scp3114_departure_tests {
         assert_eq!(session.roles[&2].role, role::SCIENTIST);
         assert!(session.scp3114[&1].target.is_none());
         assert!(!session.scp3114_strangle_victim(2));
-        assert!(session.pending_scp3114_actions.iter().any(|(owner, action)| {
+        assert!(session.pending_scp3114_actions.iter().any(|(owner, _, action)| {
             *owner == 1 && matches!(action, crate::scp3114::Action::Rpc { payload, .. } if payload.first().copied() == Some(crate::scp3114::strangle_rpc::TARGET_KILLED))
         }));
         // Another owner acquires the same surviving connection's new role before
@@ -12851,11 +14493,221 @@ mod scp3114_departure_tests {
             0.1,
         );
         assert!(session.scp3114_strangle_victim(2));
-        for (owner, action) in std::mem::take(&mut session.pending_scp3114_actions) {
+        for (owner, _, action) in std::mem::take(&mut session.pending_scp3114_actions) {
             session.run_scp3114_action(owner, action, &players, &mut world, &mut server, 0.1);
         }
         assert_eq!(session.scp3114[&3].target, Some(fresh_target));
         assert!(session.scp3114_strangle_victim(2));
+    }
+
+    #[test]
+    fn ordinary_cancel_preserves_another_live_strangle_hold() {
+        let (mut session, players, mut world) = setup();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        for conn in [1, 2, 3] {
+            server.on_connected(conn, 0.0);
+            server.set_ready(conn);
+        }
+        let index = session.scp3114_params.as_ref().unwrap().strangle_index;
+        let mut cancel = NetworkWriter::new();
+        SubroutineMessage {
+            index,
+            target: players.get(1).unwrap().player_id,
+            role: role::SCP_3114,
+            payload: Vec::new(),
+        }
+        .write(&mut cancel);
+        session
+            .on_subroutine(1, cancel.as_bytes(), &players, &mut world, &mut server, 0.1)
+            .unwrap();
+        assert!(session.scp3114[&1].target.is_none());
+        assert_eq!(session.scp3114[&3].target.unwrap().victim, 2);
+        assert!(session.scp3114_strangle_victim(2));
+
+        let mut cancel = NetworkWriter::new();
+        SubroutineMessage {
+            index,
+            target: players.get(3).unwrap().player_id,
+            role: role::SCP_3114,
+            payload: Vec::new(),
+        }
+        .write(&mut cancel);
+        session
+            .on_subroutine(3, cancel.as_bytes(), &players, &mut world, &mut server, 0.2)
+            .unwrap();
+        assert!(session.scp3114[&3].target.is_none());
+        assert!(!session.scp3114_strangle_victim(2));
+    }
+
+    #[test]
+    fn disguise_requires_live_unclaimed_corpse_at_completion() {
+        use mirror_proto::component::{ComponentState, SyncVars};
+        use sl_proto::templates::{BehaviourTemplate, Templates};
+
+        // The real Ragdolls::spawn / World / Session command and update entry
+        // points, with a tiny fixture-free corpse prefab and no game assets.
+        #[derive(Debug)]
+        enum CorpseState {
+            Live,
+            Cleanup,
+            Destroyed,
+            Converted,
+        }
+        let roles =
+            serde_json::from_value::<Vec<crate::spawnpoints::HumanRoleData>>(serde_json::json!([{
+                "role": role::CLASS_D, "team": crate::roles::team::CLASS_D,
+                "object": "ClassD", "active": true,
+                "ragdoll": {"script": "BasicRagdoll", "object": "Ragdoll"}
+            }]))
+            .unwrap();
+        let mut templates = Templates::default();
+        templates.prefabs.insert(
+            1,
+            ObjectTemplate {
+                scene_id: 0,
+                asset_id: 1,
+                server_only: false,
+                object: "Ragdoll".into(),
+                local_scale: [1.0; 3],
+                local_position: [0.0; 3],
+                local_rotation: [0.0, 0.0, 0.0, 1.0],
+                net_id_waypoint: false,
+                colliders: vec![],
+                behaviours: vec![BehaviourTemplate {
+                    script: "BasicRagdoll".into(),
+                    path: "Ragdoll".into(),
+                    enabled: true,
+                    state: ComponentState::new(SyncVars::new(vec![1], vec![vec![]]), 0),
+                    custom_serialize: None,
+                    unset: vec![],
+                    sync_vars: vec![("Info".into(), "RagdollData".into())],
+                    effects: vec![],
+                    settings: HashMap::new(),
+                    door: None,
+                    blast: None,
+                    elevator: None,
+                    airlock: None,
+                    decontamination: vec![],
+                }],
+            },
+        );
+        for corpse_state in [
+            CorpseState::Live,
+            CorpseState::Cleanup,
+            CorpseState::Destroyed,
+            CorpseState::Converted,
+        ] {
+            let mut session = super::view_yaw_tests::test_session();
+            let params = crate::scp3114::tests::params();
+            session.waypoints = Waypoints::from_net_ids(vec![(5, [0.0; 3])]);
+            session.set_ragdolls(Ragdolls::new(&roles, &templates));
+            session.order = vec![1];
+            session.roles.insert(
+                1,
+                PlayerRole {
+                    role: role::SCP_3114,
+                    ..PlayerRole::default()
+                },
+            );
+            session
+                .scp3114
+                .insert(1, crate::scp3114::Scp3114::spawn(&params, 0.0));
+            session.set_scp3114(params.clone());
+            let players = Players::test_roster(&[(1, 10)]);
+            let mut world = World::new();
+            let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+            server.on_connected(1, 0.0);
+            server.set_ready(1);
+            let net_id = session
+                .ragdolls
+                .spawn(
+                    &mut world,
+                    &mut server,
+                    &session.waypoints,
+                    &DeadPlayer {
+                        conn: 2,
+                        player_id: 2,
+                        role: role::CLASS_D,
+                        nickname: "corpse".into(),
+                        position: [0.0; 3],
+                        yaw: 0.0,
+                        velocity: [0.0; 3],
+                    },
+                    &DamageHandler::universal(100.0, 0),
+                    0.0,
+                )
+                .unwrap();
+            session.ragdolls_alive.push((net_id, 0.0));
+            let mut target = NetworkWriter::new();
+            target.write_u32(net_id).write_u8(0);
+            let mut command = NetworkWriter::new();
+            SubroutineMessage {
+                index: params.disguise,
+                target: players.get(1).unwrap().player_id,
+                role: role::SCP_3114,
+                payload: target.into_bytes(),
+            }
+            .write(&mut command);
+            session
+                .on_subroutine(
+                    1,
+                    command.as_bytes(),
+                    &players,
+                    &mut world,
+                    &mut server,
+                    1.0,
+                )
+                .unwrap();
+            assert!(!session.scp3114[&1].disguised());
+            assert_eq!(
+                session.scp3114[&1].pending_disguise_ref(),
+                Some((net_id, 0))
+            );
+            match corpse_state {
+                CorpseState::Live => {}
+                CorpseState::Cleanup => {
+                    assert_eq!(session.cleanup_ragdolls(1, &mut world, &mut server, 5.9), 1);
+                    assert!(session.pending_scp3114_ragdoll_removals.contains(&net_id));
+                    assert!(world.get(net_id).is_none());
+                }
+                CorpseState::Destroyed => {
+                    // A World destruction before this owner frame, with the
+                    // Ragdolls record still present (the normal SCP-049 path).
+                    world.destroy(&mut server, net_id, 5.9);
+                    assert!(world.get(net_id).is_none());
+                    assert!(session.ragdolls.info(net_id).is_some());
+                }
+                CorpseState::Converted => {
+                    // Another holder completed the existing conversion first.
+                    session
+                        .ragdolls
+                        .convert_to_bones(&mut world, &session.waypoints, net_id)
+                        .unwrap();
+                }
+            }
+            // Exactly the production update preceding the queued removal drain.
+            session.update_scp3114(&players, &mut world, &mut server, 6.1, 0.2);
+            assert!(session.scp3114[&1].pending_disguise_ref().is_none());
+            if matches!(corpse_state, CorpseState::Live) {
+                assert!(session.scp3114[&1].disguised());
+                assert_eq!(session.scp3114[&1].ragdoll, Some((net_id, 0)));
+                assert!(
+                    session
+                        .ragdolls
+                        .info(net_id)
+                        .unwrap()
+                        .handler
+                        .is_skin_steal()
+                );
+            } else {
+                assert!(
+                    !session.scp3114[&1].disguised(),
+                    "unavailable corpse: {corpse_state:?}"
+                );
+                assert!(session.scp3114[&1].ragdoll.is_none());
+                assert!(session.scp3114[&1].strangle_timer.is_ready(6.1));
+            }
+        }
     }
 
     #[test]
@@ -12910,6 +14762,547 @@ mod scp953_late_join_tests {
 
     fn roster() -> Players {
         Players::test_roster(&[(1, 10), (2, 20), (3, 30), (4, 40)])
+    }
+
+    #[test]
+    #[ignore = "requires the private, freshly extracted PB2 grapple pair"]
+    fn pb2_grapple_data_drives_owner_tick_and_terminal_root() {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("SLRUSTED_PB2_GRAPPLE_WORLD").expect("explicit PB2 data root"),
+        );
+        let mut session = session_with_grapple();
+        assert_eq!(session.load_scp953_data(&root).unwrap(), "PB2 Animator attachment");
+        let reveal = session.scp953_params.as_ref().unwrap().reveal_index;
+        session.scp953.get_mut(&1).unwrap().disguise = reveal;
+        session.roles.get_mut(&1).unwrap().position = [8., 5., 4.];
+        let prefab = session.scp953_pb2_prefab.as_ref().unwrap();
+        let sim = crate::scp953::physics::Simulator::spawn_pb2(prefab, 1);
+        let initial = sim.root().unwrap();
+        assert!(sim.bodies().is_none());
+        session.scp953_simulators.insert(7, sim);
+        session.simulate_scp953(0.1, 0.02);
+        let first = session.scp953_simulator_root(7).unwrap();
+        assert_ne!(initial, first);
+        assert!(first.0.into_iter().all(f32::is_finite));
+        session.roles.get_mut(&1).unwrap().position[0] += 1.;
+        session.simulate_scp953(0.2, 0.02);
+        let last = session.scp953_simulator_root(7).unwrap();
+        assert_ne!(last, first);
+        session.scp953_simulators.get_mut(&7).unwrap().finish_drag(fate::ABANDONED);
+        session.roles.get_mut(&1).unwrap().position[0] += 5.;
+        session.simulate_scp953(0.3, 0.02);
+        assert_eq!(session.scp953_simulator_root(7), Some(last));
+    }
+
+    #[test]
+    #[ignore = "requires the private, freshly extracted PB2 grapple pair"]
+    fn pb2_remote_pounce_waits_for_one_stock_client_hit() {
+        use crate::scp953::{grapple_request, pounce_state};
+
+        const SPAWN: &str = "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer+SimulatorSpawnMessage";
+        let root = std::path::PathBuf::from(
+            std::env::var_os("SLRUSTED_PB2_GRAPPLE_WORLD").expect("explicit PB2 data root"),
+        );
+        let mut session = session_with_grapple();
+        assert_eq!(
+            session.load_scp953_data(&root).unwrap(),
+            "PB2 Animator attachment"
+        );
+        let owner_position = [10.0, 0.0, 0.0];
+        let victim_position = [10.75, 0.0, 0.0];
+        session.roles.get_mut(&1).unwrap().position = owner_position;
+        let victim = session.roles.get_mut(&2).unwrap();
+        victim.role = role::CLASS_D;
+        victim.position = victim_position;
+        let far_victim = session.roles.get_mut(&3).unwrap();
+        far_victim.role = role::CLASS_D;
+        far_victim.position = [30.0, 0.0, 0.0];
+        session.waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        session.fpc.insert(2, FpcState::default());
+        session.fpc.insert(3, FpcState::default());
+        let params = session.scp953_params.as_ref().unwrap();
+        let index = params.grapple;
+        let mut owner = Scp953::spawn(0.0, params.reveal_index);
+        owner.essence = 50.0;
+        owner.pounce_state = pounce_state::TRIGGERED;
+        owner.pounce_prev_pos = owner_position;
+        owner.next_serial = Some(7);
+        session.scp953.insert(1, owner);
+        let mut players = roster();
+        players.factory = crate::player::PlayerFactory::test_stub_with_grapple_and_hexed_effects();
+        let mut world = World::new();
+        let mut server = connected_server();
+        for victim in [2, 3] {
+            session
+                .effects
+                .enable_until_disabled(victim, Status::Hexed, 0.0, &players, &mut world);
+        }
+
+        // The extracted PB2 prefab is selected on the production owner tick.
+        // On the old path this overlap already commits and the actual command
+        // then sends GrappleFail, which destroys the local player's simulator.
+        session.update_scp953(&players, &mut world, &mut server, 0.1, 0.01);
+        assert!(session.scp953[&1].grapple_victim().is_none());
+        assert!(!session.scp953_grappled(2));
+        assert!(session.scp953_simulators.is_empty());
+        assert_eq!(session.scp953[&1].next_serial, Some(7));
+
+        let claim = |victim_id: i32, pos: [f32; 3], waypoints: &Waypoints| {
+            let mut payload = NetworkWriter::new();
+            payload.write_u8(grapple_request::HIT_GRAPPLE);
+            waypoints.relative(owner_position).write(&mut payload);
+            crate::fpc::write_player_id(&mut payload, victim_id);
+            waypoints.relative(pos).write(&mut payload);
+            let mut packet = NetworkWriter::new();
+            owner_rpc(index, payload.into_bytes()).write(&mut packet);
+            packet.into_bytes()
+        };
+        let far_claim = claim(3, [30.0, 0.0, 0.0], &session.waypoints);
+        session
+            .on_subroutine(1, &far_claim, &players, &mut world, &mut server, 0.11)
+            .unwrap();
+        let grapple_replies = |server: &mut MirrorServer, now| {
+            messages(server, now)
+                .iter()
+                .filter(|(conn, _)| *conn == 1)
+                .filter_map(|(_, packet)| subroutine_rpc(packet))
+                .filter(|rpc| rpc.index == index)
+                .map(|rpc| rpc.payload[0])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            grapple_replies(&mut server, 0.11),
+            [grapple_request::GRAPPLE_FAIL]
+        );
+        assert_eq!(session.scp953[&1].next_serial, Some(7));
+
+        let valid_claim = claim(2, victim_position, &session.waypoints);
+        session
+            .on_subroutine(1, &valid_claim, &players, &mut world, &mut server, 0.12)
+            .unwrap();
+        // Equivalent receipt for a retransmitted same-victim action: no second
+        // confirmation, spawn, damage or false cancellation.
+        session
+            .on_subroutine(1, &valid_claim, &players, &mut world, &mut server, 0.13)
+            .unwrap();
+        let packets = messages(&mut server, 0.13);
+        let owner_replies: Vec<_> = packets
+            .iter()
+            .filter(|(conn, _)| *conn == 1)
+            .filter_map(|(_, packet)| subroutine_rpc(packet))
+            .filter(|rpc| rpc.index == index)
+            .map(|rpc| rpc.payload[0])
+            .collect();
+        assert_eq!(owner_replies, [grapple_request::HIT_GRAPPLE]);
+        assert_eq!(
+            packets
+                .iter()
+                .filter(|(conn, packet)| *conn == 2 && id_of(packet) == message_id(SPAWN))
+                .count(),
+            1
+        );
+        assert_eq!(session.scp953[&1].grapple_victim(), Some(2));
+        assert_eq!(session.scp953[&1].grapple.as_ref().unwrap().serial, 7);
+        assert!(session.scp953_grappled(2));
+        assert_eq!(session.scp953_simulators.len(), 1);
+        assert!(session.scp953_simulators[&7].bodies().is_none());
+
+        // The committed command, not the pre-claim prediction, enables drag.
+        session.update_scp953(&players, &mut world, &mut server, 0.14, 0.01);
+        assert_eq!(session.roles[&2].position, owner_position);
+    }
+
+    #[test]
+    #[ignore = "requires the private, freshly extracted PB2 grapple pair"]
+    fn pb2_dummy_pounce_still_detects_the_hit_on_the_owner_tick() {
+        use crate::scp953::pounce_state;
+
+        let root = std::path::PathBuf::from(
+            std::env::var_os("SLRUSTED_PB2_GRAPPLE_WORLD").expect("explicit PB2 data root"),
+        );
+        let data = root.parent().expect("PB2 data directory");
+        let schema = Arc::new(sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap());
+        let templates = sl_proto::Templates::load(&schema, &root.join("identities.json")).unwrap();
+        let factory =
+            crate::player::PlayerFactory::new(schema, &templates, Default::default(), 0).unwrap();
+        let mut players = Players::new(factory, String::new());
+        let mut world = World::new();
+        let mut server = connected_server();
+        let (owner, _) = players
+            .spawn_dummy(&mut world, &mut server, "Fox", 0.0)
+            .unwrap();
+        let (victim, _) = players
+            .spawn_dummy(&mut world, &mut server, "Victim", 0.0)
+            .unwrap();
+        assert!(players.is_dummy(owner));
+
+        let mut session = super::view_yaw_tests::test_session();
+        session.set_scp953(crate::scp953::test_params());
+        assert_eq!(
+            session.load_scp953_data(&root).unwrap(),
+            "PB2 Animator attachment"
+        );
+        session.waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        session.order = vec![owner, victim];
+        let owner_position = [10.0, 0.0, 0.0];
+        let victim_position = [10.75, 0.0, 0.0];
+        for (conn, role, position) in [
+            (owner, role::SCP_953, owner_position),
+            (victim, role::CLASS_D, victim_position),
+        ] {
+            session.roles.insert(
+                conn,
+                PlayerRole {
+                    role,
+                    position,
+                    ..PlayerRole::default()
+                },
+            );
+            session.fpc.insert(conn, FpcState::default());
+        }
+        let params = session.scp953_params.as_ref().unwrap();
+        let mut fox = Scp953::spawn(0.0, params.reveal_index);
+        fox.essence = 50.0;
+        fox.pounce_state = pounce_state::TRIGGERED;
+        fox.pounce_prev_pos = owner_position;
+        fox.next_serial = Some(7);
+        session.scp953.insert(owner, fox);
+        session
+            .effects
+            .enable_until_disabled(victim, Status::Hexed, 0.0, &players, &mut world);
+
+        session.update_scp953(&players, &mut world, &mut server, 0.1, 0.01);
+        assert_eq!(session.scp953[&owner].grapple_victim(), Some(victim));
+        assert!(session.scp953_grappled(victim));
+        assert_eq!(session.roles[&victim].position, owner_position);
+        assert_eq!(session.scp953_simulators.len(), 1);
+    }
+
+    #[test]
+    fn automatic_pounce_initializes_simulator_at_victim_before_drag() {
+        use crate::scp953::pounce_state;
+        use serde_json::json;
+        use sl_physics::data::{ColliderFile, WorldBuilder};
+
+        let mut session = session_with_grapple();
+        let owner_position = [10.0, 0.0, 0.0];
+        let victim_position = [10.75, 0.0, 0.0];
+        session.roles.get_mut(&1).unwrap().position = owner_position;
+        let victim = session.roles.get_mut(&2).unwrap();
+        victim.role = role::CLASS_D;
+        victim.position = victim_position;
+        session.waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        session.fpc.insert(2, FpcState::default());
+        let mut owner = Scp953::spawn(0.0, 0);
+        owner.pounce_state = pounce_state::TRIGGERED;
+        owner.pounce_prev_pos = owner_position;
+        owner.next_serial = Some(7);
+        session.scp953.insert(1, owner);
+
+        // Deliberately minimal, local test rig: exercise the real Simulator::spawn
+        // entry point and read its first frame, not PB2 authored geometry, joint
+        // values, timing or physical parity. No solver step is performed here.
+        let map: ColliderFile = serde_json::from_value(json!({
+            "layers": ["Default", "Ragdoll"], "collision_matrix": [3, 3],
+            "meshes": [], "terrains": [], "prefabs": {},
+            "dynamics": {"gravity": [0, -9.81, 0], "fixed_step": 0.02, "pickups": {}}
+        }))
+        .unwrap();
+        session.physics = Some(WorldBuilder::new(&map).build_with_dynamics().unwrap());
+        let zero = json!({"x": 0, "y": 0, "z": 0});
+        let mut nodes = Vec::new();
+        let mut components = Vec::new();
+        let mut bodies = Vec::new();
+        for id in 1..=11 {
+            nodes.push(json!({
+                "id": id, "parent": (id != 1).then_some(1),
+                "pos": [0, 0, 0], "rot": [0, 0, 0, 1], "scale": [1, 1, 1]
+            }));
+            bodies.push(100 + id);
+            components.push(json!({"id": 100 + id, "node": id, "type": "Rigidbody",
+                "values": {"m_UseGravity": false, "m_Mass": 1, "m_ImplicitTensor": true,
+                    "m_LinearDamping": 0, "m_AngularDamping": 0}}));
+            components.push(json!({"id": 200 + id, "node": id, "type": "SphereCollider",
+                "values": {"m_Center": zero, "m_Radius": 0.1}}));
+            if id != 1 {
+                components.push(
+                    json!({"id": 300 + id, "node": id, "type": "ConfigurableJoint",
+                    "values": {"m_ConnectedBody": {"m_PathID": 101},
+                        "m_Axis": {"x": 1, "y": 0, "z": 0},
+                        "m_SecondaryAxis": {"x": 0, "y": 1, "z": 0},
+                        "m_Anchor": zero, "m_ConnectedAnchor": zero,
+                        "m_EnableCollision": false,
+                        "m_TargetRotation": {"x": 0, "y": 0, "z": 0, "w": 1},
+                        "m_SlerpDrive": {"positionSpring": 0, "positionDamper": 0},
+                        "m_AngularXMotion": 0, "m_AngularYMotion": 0, "m_AngularZMotion": 0}}),
+                );
+            }
+        }
+        session.scp953_prefab = Some(
+            serde_json::from_value(json!({
+                "nodes": nodes, "components": components, "materials": {},
+                "AllRigidbodies": bodies, "RootRigidbody": 101, "JointsToLimpify": [],
+                "CollidersToRemovePhysicsMaterials": [], "pounce_attachments": [[]],
+                "dragger": {"Stiffness": 0, "Damping": 0, "MaxAcceleration": 0,
+                    "SofteningDistance": 1, "SofteningExponent": 1}, "pause_drag": 0
+            }))
+            .unwrap(),
+        );
+
+        let mut players = roster();
+        players.factory = crate::player::PlayerFactory::test_stub_with_grapple_and_hexed_effects();
+        let mut world = World::new();
+        let mut server = connected_server();
+        session
+            .effects
+            .enable_until_disabled(2, Status::Hexed, 0.0, &players, &mut world);
+        assert!(session.effects.active(2, Status::Hexed, 0.0));
+        session.update_scp953(&players, &mut world, &mut server, 0.1, 0.01);
+        assert_eq!(session.scp953[&1].grapple_victim(), Some(2));
+        assert_eq!(session.scp953[&1].pounce_state, pounce_state::LAND_GRAPPLE);
+        assert!(session.scp953_grappled(2));
+        assert_eq!(session.scp953_simulators.len(), 1);
+        // RED on the old path: drag already replaced victim_position with owner_position.
+        assert_eq!(
+            session.scp953_simulators[&7].root().unwrap().0,
+            victim_position
+        );
+        assert_eq!(session.roles[&2].position, owner_position);
+
+        // The next frame continues ordinary drag without reinitializing the simulator.
+        let next_position = [11.0, 0.0, 0.0];
+        session.roles.get_mut(&1).unwrap().position = next_position;
+        session.update_scp953(&players, &mut world, &mut server, 0.2, 0.01);
+        assert_eq!(session.roles[&2].position, next_position);
+        assert_eq!(session.scp953_simulators.len(), 1);
+        assert_eq!(
+            session.scp953_simulators[&7].root().unwrap().0,
+            victim_position
+        );
+    }
+
+    fn grapple_disguise_fixture() -> (Session, Players, World, MirrorServer, [u32; 4]) {
+        use crate::inventory::{Inventories, ItemData, category, item};
+        use crate::scp953::{grapple_decision, pounce_state};
+        use mirror_proto::component::{ComponentState, SyncVars};
+        use sl_proto::templates::BehaviourTemplate;
+
+        fn pickup(
+            session: &mut Session,
+            world: &mut World,
+            server: &mut MirrorServer,
+            item_type: i32,
+            serial: u16,
+        ) -> u32 {
+            // Local test-only state consumed by the ordinary Searches::register
+            // path; not an extracted stock prefab or a PB2 geometry claim.
+            let mut info = NetworkWriter::new();
+            info.write_i8(item_type as i8)
+                .write_u16(serial)
+                .write_f32(1.0)
+                .write_u8(0);
+            let template = ObjectTemplate {
+                scene_id: 0,
+                asset_id: 0,
+                server_only: false,
+                object: "TestPickup".into(),
+                local_scale: [1.0; 3],
+                local_position: [0.0; 3],
+                local_rotation: [0.0, 0.0, 0.0, 1.0],
+                net_id_waypoint: false,
+                colliders: Vec::new(),
+                behaviours: vec![BehaviourTemplate {
+                    script: "TestPickup".into(),
+                    path: String::new(),
+                    enabled: true,
+                    state: ComponentState::new(SyncVars::new(vec![1], vec![info.into_bytes()]), 0),
+                    custom_serialize: None,
+                    unset: Vec::new(),
+                    sync_vars: vec![("Info".into(), "TestPickupInfo".into())],
+                    effects: Vec::new(),
+                    settings: HashMap::new(),
+                    door: None,
+                    blast: None,
+                    elevator: None,
+                    airlock: None,
+                    decontamination: Vec::new(),
+                }],
+            };
+            let id = world.spawn(server, crate::objects::instantiate(&template), None, 0.0);
+            session.register_pickup(world, id, &template);
+            assert_eq!(session.searches.pickup_serial(id), Some(serial));
+            id
+        }
+
+        let mut session = session_with_grapple();
+        let players = roster();
+        let mut world = World::new();
+        let mut server = connected_server();
+        session.roles.get_mut(&2).unwrap().role = role::CLASS_D;
+        let items = serde_json::json!({"items": [
+            {"item_type": item::MEDKIT, "script": "TestMedkit", "category": category::MEDICAL,
+             "tier_flags": 8, "fields": {"Rarity": 0}},
+            {"item_type": item::COIN, "script": "TestBlockedItem", "category": category::NONE,
+             "tier_flags": 16, "fields": {"Rarity": 0}}
+        ]});
+        session.set_inventories(Inventories::new(
+            ItemData::parse(&items.to_string()).unwrap(),
+        ));
+        session.inventories_mut().unwrap().grant_loadout(
+            1,
+            role::SCP_953,
+            &players,
+            &mut world,
+            &mut server,
+            0.0,
+        );
+        let valid = pickup(&mut session, &mut world, &mut server, item::MEDKIT, 71);
+        let blocked = pickup(&mut session, &mut world, &mut server, item::COIN, 72);
+        let missing = pickup(&mut session, &mut world, &mut server, item::MEDKIT, 73);
+        let unrelated = pickup(&mut session, &mut world, &mut server, item::MEDKIT, 74);
+        session.searches.remove_tracked(missing);
+        world.destroy(&mut server, missing, 0.0);
+        let params = crate::scp953::test_params();
+        let mut owner = Scp953::spawn(0.0, params.reveal_index);
+        owner.init_unlocks(&params);
+        owner.essence = 50.0;
+        owner.pounce_state = pounce_state::LAND_GRAPPLE;
+        let mut grapple = session.scp953[&1].grapple.clone().unwrap();
+        grapple.decision = grapple_decision::NOT_DECIDED;
+        grapple.dropped = vec![valid, blocked, missing];
+        owner.grapple = Some(grapple);
+        session.scp953.insert(1, owner);
+        assert!(session.inventories().unwrap().items(1).is_empty());
+        assert!(session.inventories().unwrap().can_collect(1, item::MEDKIT));
+        (
+            session,
+            players,
+            world,
+            server,
+            [valid, blocked, missing, unrelated],
+        )
+    }
+
+    fn finish_grapple_disguise(
+        session: &mut Session,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+    ) -> f64 {
+        use crate::scp953::{grapple_decision, grapple_request, pounce_state};
+        let p = crate::scp953::test_params();
+        session
+            .on_scp953_subroutine(
+                1,
+                &owner_rpc(
+                    p.grapple,
+                    vec![grapple_request::DECISION_MADE, grapple_decision::DISGUISE],
+                ),
+                players,
+                world,
+                server,
+                1.0,
+            )
+            .unwrap();
+        let g = session.scp953[&1].grapple.as_ref().unwrap();
+        assert_eq!(g.decision, grapple_decision::DISGUISE);
+        let delay = g.apply_delay;
+        let half = (delay * 0.5) as f32;
+        // A different simulator or victim must not consume this handoff.
+        session.run_scp953_action(
+            1,
+            crate::scp953::Action::FateChanged {
+                serial: 8,
+                fate: fate::DISGUISED,
+                victim: 2,
+            },
+            players,
+            world,
+            server,
+            1.0,
+        );
+        assert_eq!(session.scp953[&1].grapple.as_ref().unwrap().serial, 7);
+        let before = 1.0 + f64::from(half);
+        session.update_scp953(players, world, server, before, half);
+        assert_eq!(session.scp953[&1].pounce_state, pounce_state::LAND_GRAPPLE);
+        assert_eq!(session.scp953[&1].disguise, p.reveal_index);
+        assert!(session.inventories().unwrap().items(1).is_empty());
+        let remaining = session.scp953[&1].grapple.as_ref().unwrap().apply_delay;
+        let step = (remaining + 0.125) as f32;
+        let terminal = before + f64::from(step);
+        // No victim health/rig is supplied in this local test; the real session
+        // handles the terminal action while damage is declined, as in the
+        // surviving-victim lifecycle control. No dynamic Animator claim.
+        assert!(!session.health.contains_key(&2));
+        session.update_scp953(players, world, server, terminal, step);
+        assert!(session.scp953[&1].grapple.is_none());
+        assert_eq!(session.scp953[&1].pounce_state, pounce_state::NONE);
+        assert_eq!(session.scp953[&1].disguise, p.reveal_index);
+        assert!(session.inventories().unwrap().items(1).is_empty());
+        terminal
+    }
+
+    #[test]
+    fn disguise_grapple_retains_valid_pickups_until_apply() {
+        let (mut session, players, mut world, mut server, [valid, blocked, missing, unrelated]) =
+            grapple_disguise_fixture();
+        let terminal = finish_grapple_disguise(&mut session, &players, &mut world, &mut server);
+        assert!(world.get(valid).is_some());
+        session.update_scp953(&players, &mut world, &mut server, terminal + 0.2, 0.2);
+        let owner = &session.scp953[&1];
+        assert_eq!(owner.disguise, 0);
+        assert_eq!(owner.stolen_nickname.as_deref(), Some("victim"));
+        assert_eq!(
+            session.inventories().unwrap().items(1),
+            vec![(71, crate::inventory::item::MEDKIT)]
+        );
+        assert!(world.get(valid).is_none());
+        assert!(session.searches.pickup_item(valid).is_none());
+        assert!(world.get(blocked).is_some());
+        assert!(world.get(missing).is_none());
+        assert!(world.get(unrelated).is_some());
+        session.update_scp953(&players, &mut world, &mut server, terminal + 0.4, 0.2);
+        assert_eq!(session.inventories().unwrap().items(1).len(), 1);
+    }
+
+    #[test]
+    fn superseded_or_departed_grapple_disguise_never_collects_pickups() {
+        use crate::scp953::disguise_request;
+        for depart in [false, true] {
+            let (mut session, players, mut world, mut server, [valid, _, _, _]) =
+                grapple_disguise_fixture();
+            let terminal = finish_grapple_disguise(&mut session, &players, &mut world, &mut server);
+            if depart {
+                session.on_disconnected(1, Some(10));
+                assert!(!session.scp953.contains_key(&1));
+            } else {
+                // A manual self-disguise supersedes the pending victim disguise,
+                // even though it requests the same disguise index.
+                let mut payload = NetworkWriter::new();
+                payload.write_i32(0).write_u8(disguise_request::MENU_SELF);
+                session
+                    .on_scp953_subroutine(
+                        1,
+                        &owner_rpc(
+                            crate::scp953::test_params().polymorphic,
+                            payload.into_bytes(),
+                        ),
+                        &players,
+                        &mut world,
+                        &mut server,
+                        terminal + 0.1,
+                    )
+                    .unwrap();
+            }
+            session.update_scp953(&players, &mut world, &mut server, terminal + 0.2, 0.2);
+            assert!(world.get(valid).is_some());
+            assert!(session.inventories().unwrap().items(1).is_empty());
+            if !depart {
+                let owner = &session.scp953[&1];
+                assert_eq!(owner.disguise, 0);
+                assert!(owner.stolen_nickname.is_none());
+            }
+        }
     }
 
     #[test]
@@ -13381,5 +15774,231 @@ mod scp953_late_join_tests {
             0,
             "round start leaked an SCP-953 snapshot from the previous round"
         );
+    }
+}
+
+#[cfg(test)]
+mod pickup_serial_reservation_tests {
+    use super::*;
+    use crate::inventory::{Inventories, ItemData, item};
+    use mirror_proto::component::{ComponentState, SyncVars};
+    use rand::rngs::mock::StepRng;
+    use serde_json::json;
+    use sl_proto::ObjectTemplate;
+    use sl_proto::templates::BehaviourTemplate;
+
+    const PICKUP_INFO: &str = "InventorySystem.Items.Pickups.PickupSyncInfo";
+    const PICKUP_SERIALIZER: &str =
+        "InventorySystem.Items.Pickups.PickupSyncInfoSerializer::WritePickupSyncInfo";
+
+    fn pickup_session() -> Session {
+        let schema = Arc::new(
+            serde_json::from_value(json!({
+                "messages": [],
+                "behaviours": [],
+                "generated_writers": {},
+                "writers": { (PICKUP_INFO): PICKUP_SERIALIZER }
+            }))
+            .unwrap(),
+        );
+        let spawnpoints = RoleSpawnpoints::new(&[], &Default::default(), &mut StepRng::new(0, 0));
+        let mut session = Session::new(
+            Default::default(),
+            schema,
+            spawnpoints,
+            Waypoints::from_net_ids(vec![(1, [0.0; 3])]),
+            None,
+            20,
+        );
+        session.set_inventories(Inventories::new(ItemData::default()));
+        let template = ObjectTemplate {
+            scene_id: 0,
+            asset_id: 2,
+            server_only: false,
+            object: "TestMedkitPickup".into(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: vec![BehaviourTemplate {
+                script: "InventorySystem.Items.Pickups.ItemPickupBase".into(),
+                path: "TestMedkitPickup".into(),
+                enabled: true,
+                state: ComponentState::new(SyncVars::new(vec![1], vec![vec![0; 8]]), 1),
+                custom_serialize: None,
+                unset: Vec::new(),
+                sync_vars: vec![("Info".into(), PICKUP_INFO.into())],
+                effects: Vec::new(),
+                settings: Default::default(),
+                door: None,
+                blast: None,
+                elevator: None,
+                airlock: None,
+                decontamination: Vec::new(),
+            }],
+        };
+        session.add_pickup_template(item::MEDKIT, template, Some(0.5));
+        session
+    }
+
+    fn spawned_medkit() -> sl_mapgen::pickups::SpawnedPickup {
+        sl_mapgen::pickups::SpawnedPickup {
+            item_type: item::MEDKIT,
+            position: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            weight: Some(0.5),
+            locked: false,
+            source: sl_mapgen::pickups::PickupSource::Spawnpoint("test".into()),
+            deferred: None,
+        }
+    }
+
+    #[test]
+    fn wrap_skips_live_floor_pickup_and_reuses_after_destroy() {
+        let mut session = pickup_session();
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let pickup = spawned_medkit();
+
+        let first = session
+            .place_pickup(&pickup, &mut world, &mut server, 0.0)
+            .unwrap();
+        assert_eq!(session.searches.pickup_serial(first), Some(1));
+
+        let mut cursor = 0;
+        for _ in 0..65000 {
+            cursor = session.inventories.as_mut().unwrap().next_serial();
+        }
+        assert_eq!(cursor, 65001);
+
+        let second = session
+            .place_pickup(&pickup, &mut world, &mut server, 0.0)
+            .unwrap();
+        let second_serial = session.searches.pickup_serial(second).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(session.searches.pickup_serial(first), Some(1));
+        assert_eq!(
+            second_serial, 2,
+            "allocator wrap aliased a live floor pickup instead of skipping its serial"
+        );
+
+        assert!(session.plugin_destroy_pickup(first, &mut world, &mut server, 0.1));
+        for _ in 0..64999 {
+            cursor = session.inventories.as_mut().unwrap().next_serial();
+        }
+        assert_eq!(cursor, 65001);
+        let third = session
+            .place_pickup(&pickup, &mut world, &mut server, 0.2)
+            .unwrap();
+        assert_eq!(session.searches.pickup_serial(third), Some(1));
+    }
+
+    #[test]
+    fn place_pickup_fails_closed_when_serial_space_is_exhausted() {
+        let mut session = pickup_session();
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        {
+            let inv = session.inventories.as_mut().unwrap();
+            for serial in 1..=65001 {
+                assert!(inv.reserve_pickup_serial(serial));
+            }
+        }
+        let error = session
+            .place_pickup(&spawned_medkit(), &mut world, &mut server, 0.0)
+            .unwrap_err();
+        assert!(error.contains("exhausted"), "{error}");
+    }
+
+    #[test]
+    fn failed_placement_releases_its_serial_reservation() {
+        let mut session = pickup_session();
+        // A template without an `Info` sync var cannot be instantiated as a pickup.
+        let broken = ObjectTemplate {
+            scene_id: 0,
+            asset_id: 3,
+            server_only: false,
+            object: "BrokenCoinPickup".into(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: vec![BehaviourTemplate {
+                script: "InventorySystem.Items.Pickups.ItemPickupBase".into(),
+                path: "BrokenCoinPickup".into(),
+                enabled: true,
+                state: ComponentState::new(SyncVars::new(vec![1], vec![vec![0; 8]]), 1),
+                custom_serialize: None,
+                unset: Vec::new(),
+                sync_vars: Vec::new(),
+                effects: Vec::new(),
+                settings: Default::default(),
+                door: None,
+                blast: None,
+                elevator: None,
+                airlock: None,
+                decontamination: Vec::new(),
+            }],
+        };
+        session.add_pickup_template(item::COIN, broken, Some(0.5));
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let coin = sl_mapgen::pickups::SpawnedPickup {
+            item_type: item::COIN,
+            position: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            weight: Some(0.5),
+            locked: false,
+            source: sl_mapgen::pickups::PickupSource::Spawnpoint("test".into()),
+            deferred: None,
+        };
+        assert!(session.place_pickup(&coin, &mut world, &mut server, 0.0).is_err());
+        // The failed placement attempted serial 1; its reservation must not leak.
+        let inv = session.inventories.as_mut().unwrap();
+        assert!(inv.reserve_pickup_serial(1));
+        inv.release_pickup_serial(1);
+    }
+
+    fn carried_medkit_fixture() -> (Session, Players, World, MirrorServer, u16) {
+        let mut session = pickup_session();
+        let mut data = ItemData::default();
+        data.categories.insert(item::MEDKIT, crate::inventory::category::MEDICAL);
+        session.set_inventories(Inventories::new(data));
+        let players = Players::test_roster(&[(1, 10)]);
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let serial = session.inventories.as_mut().unwrap()
+            .give(1, item::MEDKIT, 1, &players, &mut world, &mut server, 0.0)
+            .unwrap();
+        assert_eq!(session.inventories.as_ref().unwrap().items(1), vec![(serial, item::MEDKIT)]);
+        (session, players, world, server, serial)
+    }
+
+    fn drop_carried_medkit(
+        session: &mut Session,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        serial: u16,
+    ) -> Option<u32> {
+        session.searches.drop_item(
+            1, serial, [0.0; 3], session.inventories.as_mut().unwrap(),
+            players, world, server, 0.0, &session.waypoints, 0,
+        )
+    }
+
+    #[test]
+    fn rejected_carried_release_rolls_back_drop_reservation_then_retries() {
+        let (mut session, players, mut world, mut server, serial) = carried_medkit_fixture();
+        session.inventories.as_mut().unwrap().use_lock(serial, Some(false));
+        assert!(drop_carried_medkit(&mut session, &players, &mut world, &mut server, serial).is_none());
+        assert_eq!(session.inventories.as_ref().unwrap().items(1), vec![(serial, item::MEDKIT)]);
+        session.inventories.as_mut().unwrap().use_lock(serial, None);
+        let id = drop_carried_medkit(&mut session, &players, &mut world, &mut server, serial).unwrap();
+        assert!(session.inventories.as_ref().unwrap().items(1).is_empty());
+        assert_eq!(session.searches.pickup_serial(id), Some(serial));
+        assert!(!session.inventories.as_mut().unwrap().reserve_pickup_serial(serial));
     }
 }

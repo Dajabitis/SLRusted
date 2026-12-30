@@ -169,6 +169,7 @@ fn fixture_inner(assign_roles: bool, with_params: bool, with_rig: bool) -> Optio
     session.set_ragdolls(Ragdolls::new(&roles, &templates));
     let items_json = std::fs::read_to_string(&paths[5]).unwrap();
     session.set_inventories(Inventories::new(ItemData::parse(&items_json).unwrap()));
+    session.set_grenade_templates(&templates);
     for conn in [1, 2] {
         server.on_connected(conn, 0.0);
         players
@@ -312,6 +313,160 @@ impl Fixture {
         // Reveal transition (0.8 s) at 60 Hz frames.
         self.step_frames(cmd_at, 60);
         cmd_at + 1.0
+    }
+}
+
+#[test]
+fn disguised_scp953_throw_retires_the_grenade_and_can_equip_another_item() {
+    let Some(mut f) = require(fixture_bare(true)) else {
+        return;
+    };
+    f.world.on_ready(&mut f.server, 1, 0.1);
+    f.session.set_role(
+        1,
+        role::SCP_953,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.5,
+        &mut f.rng,
+    );
+    assert!(
+        !f.session.inventory_items(1).is_empty(),
+        "human disguise loadout"
+    );
+    let grenade = item::GRENADE_HE;
+    let inv = f.session.inventories_mut().unwrap();
+    inv.give(1, grenade, 1, &f.players, &mut f.world, &mut f.server, 2.0);
+    let serial = inv
+        .items(1)
+        .into_iter()
+        .find(|&(_, item)| item == grenade)
+        .unwrap()
+        .0;
+    assert!(
+        inv.select(1, &serial.to_le_bytes(), &f.players, &mut f.world)
+            .is_some()
+    );
+
+    let mut begin = NetworkWriter::new();
+    begin.write_u16(serial).write_u8(0);
+    assert!(f.session.on_throwable(
+        1,
+        begin.as_bytes(),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.0,
+    ));
+    let mut confirm = NetworkWriter::new();
+    confirm
+        .write_u16(serial)
+        .write_u8(2)
+        .write_bytes(&[0, 0, 0, 127]);
+    f.session
+        .waypoints_relative([0.0, 1.5, 0.0])
+        .write(&mut confirm);
+    for _ in 0..3 {
+        confirm.write_f32(0.0);
+    }
+    let before = f.world.objects().count();
+    assert!(f.session.on_throwable(
+        1,
+        confirm.as_bytes(),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        4.0,
+    ));
+    assert_eq!(
+        f.world.objects().count(),
+        before + 1,
+        "throw must spawn a projectile"
+    );
+    f.update(5.0);
+    let remaining = f.session.inventory_items(1);
+    assert!(remaining.iter().all(|&(other, _)| other != serial));
+    let other = remaining.first().expect("another item remains").0;
+    assert!(
+        f.session
+            .inventories_mut()
+            .unwrap()
+            .select(1, &other.to_le_bytes(), &f.players, &mut f.world,)
+            .is_some(),
+        "throw must release the equipped-item lock"
+    );
+    assert_eq!(f.session.inventory_current(1), other);
+}
+
+#[test]
+fn revealed_scp953_keeps_fox_hunt_and_uses_the_reveal_movement_package() {
+    let Some(mut f) = fixture_inner(true, true, false) else {
+        fixture_guard::missing("SCP-953 PB2 movement fixtures");
+        return;
+    };
+    let t = f.reveal(2.0);
+    f.command(1, f.params.fox_hunt, &[], t + 0.1);
+    place(&mut f.session, 1, 0.0, 0);
+    f.step_frames(t + 0.1, 96);
+    // KeySubroutine becomes pressable again after the transition and grace period.
+    // The client can send the toggle again although its Sneak input never released.
+    f.command(1, f.params.fox_hunt, &[], t + 1.72);
+    f.step_frames(t + 1.72, 54);
+    f.update(t + 2.7);
+    assert_eq!(
+        f.session.fpc_state(1).unwrap().movement_state,
+        sl_game::motor::state::WALKING,
+        "the revealed PB2 package has no separate sneak speed"
+    );
+    f.session
+        .on_ready_client(1, &f.players, &mut f.world, &mut f.server, t + 2.7);
+    let hunt_messages: Vec<_> = f
+        .messages(t + 2.7)
+        .into_iter()
+        .filter_map(|(to, packet)| {
+            let (id, body) = unpack(&packet).ok()?;
+            if to != 1 || id != message_id(sl_game::subroutines::SUBROUTINE_MESSAGE) {
+                return None;
+            }
+            let rpc = SubroutineMessage::read(&mut NetworkReader::new(body)).ok()?;
+            (rpc.index == f.params.fox_hunt && rpc.role == role::SCP_953)
+                .then(|| rpc.payload.first().copied())
+                .flatten()
+        })
+        .collect();
+    assert_eq!(
+        hunt_messages.last(),
+        Some(&1),
+        "holding C must not toggle Fox Hunt off after the transition"
+    );
+    let mut released = NetworkWriter::new();
+    SyncData {
+        movement_state: sl_game::motor::state::WALKING,
+        position: None,
+        rotation: None,
+        custom: false,
+    }
+    .write(&mut released);
+    assert!(f.session.on_fpc_from_client(1, released.as_bytes()));
+    place(&mut f.session, 1, 0.0, 0);
+    f.command(1, f.params.fox_hunt, &[], t + 2.8);
+    f.server.flush(t + 2.8);
+    let leave_hunt = f.messages(t + 2.8);
+    for recipient in [1, 2] {
+        assert!(
+            leave_hunt.iter().any(|(to, packet)| {
+                let (id, body) = unpack(packet).unwrap();
+                if *to != recipient || id != message_id(sl_game::subroutines::SUBROUTINE_MESSAGE) {
+                    return false;
+                }
+                let rpc = SubroutineMessage::read(&mut NetworkReader::new(body)).unwrap();
+                rpc.role == role::SCP_953
+                    && rpc.index == f.params.fox_hunt
+                    && rpc.payload.first() == Some(&0)
+            }),
+            "a new C press after release must leave Fox Hunt for {recipient}"
+        );
     }
 }
 
@@ -586,6 +741,288 @@ fn pb2_live_pounce_and_disguise_without_terminal_rig() {
     );
 }
 
+#[test]
+#[ignore = "requires the local stock PB2 world and grapple attachment pair"]
+fn pb2_remote_fox_grapples_a_dummy_from_a_bounded_client_snapshot() {
+    check_pb2_remote_fox_grapple(false);
+}
+
+#[test]
+#[ignore = "requires locally exported PB2 voice metadata and the stock PB2 grapple pair"]
+fn pb2_scp953_voice_owner_and_observer_receive_native_ids_once() {
+    check_pb2_remote_fox_grapple(true);
+}
+
+fn check_pb2_remote_fox_grapple(check_voice: bool) {
+    use sl_game::scp953::{grapple_request, pounce_state};
+    use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Trial {
+        Open,
+        Wall,
+        OutsideForecast,
+    }
+    let arena = |wall_z: Option<f32>| {
+        let mut geometry = vec![(
+            Shape::Box,
+            Affine::translation([0.0, -0.5, 0.0]).then(&Affine::scaling([32.0, 1.0, 32.0])),
+            0,
+            false,
+            0,
+            0,
+        )];
+        if let Some(z) = wall_z {
+            geometry.push((
+                Shape::Box,
+                Affine::translation([0.0, 1.5, z]).then(&Affine::scaling([4.0, 3.0, 0.1])),
+                0,
+                false,
+                0,
+                0,
+            ));
+        }
+        PhysicsWorld::new(
+            Layers {
+                names: vec![
+                    "Default".into(),
+                    "Player".into(),
+                    "Door".into(),
+                    "Glass".into(),
+                ],
+                collision_matrix: vec![15; 4],
+            },
+            vec![],
+            geometry,
+        )
+    };
+    let trials: &[Trial] = if check_voice {
+        &[Trial::Open]
+    } else {
+        &[Trial::Open, Trial::Wall, Trial::OutsideForecast]
+    };
+    for &trial in trials {
+        let mut f = fixture_inner(true, true, false).expect("PB2 schema, roles and identities");
+        assert_eq!(
+            f.session
+                .load_scp953_data(&scp_fixtures::root().join("world"))
+                .unwrap(),
+            "PB2 Animator attachment"
+        );
+        for conn in [1, 2] {
+            f.world.on_ready(&mut f.server, conn, 0.6);
+            f.session
+                .on_ready_client(conn, &f.players, &mut f.world, &mut f.server, 0.6);
+        }
+        let voice_messages = |packets: &[(ConnectionId, Vec<u8>)]| {
+            let mut messages: Vec<_> = packets
+                .iter()
+                .filter_map(|(to, packet)| {
+                    let (kind, body) = unpack(packet).unwrap();
+                    if kind != message_id(sl_game::subroutines::SUBROUTINE_MESSAGE) {
+                        return None;
+                    }
+                    let rpc = SubroutineMessage::read(&mut NetworkReader::new(body)).unwrap();
+                    (rpc.role == role::SCP_953 && rpc.index == 22).then_some((*to, rpc.payload))
+                })
+                .collect();
+            messages.sort_by_key(|(to, _)| *to);
+            messages
+        };
+        let mut fixture_time = 0.7;
+        if check_voice {
+            let path = std::path::PathBuf::from(
+                std::env::var_os("SLRUSTED_PB2_VOICE_WORLD").expect("private PB2 voice metadata"),
+            );
+            f.update(0.6);
+            assert!(f.session.load_scp953_voice(&path).unwrap());
+            f.update(0.85);
+            assert!(voice_messages(&f.messages(0.85)).is_empty());
+            f.update(1.1);
+            let intro = voice_messages(&f.messages(1.1));
+            assert_eq!(intro.iter().map(|(to, _)| *to).collect::<Vec<_>>(), [1, 2]);
+            for (_, payload) in intro {
+                assert_eq!(payload.len(), 5);
+                assert_eq!(payload[..2], [4, 0]);
+                assert!((28..=31).contains(&u16::from_le_bytes([payload[2], payload[3]])));
+            }
+            fixture_time = 21.1;
+            f.update(fixture_time);
+            assert!(voice_messages(&f.messages(fixture_time)).is_empty());
+        }
+        let (dummy, victim) = f
+            .players
+            .spawn_dummy(&mut f.world, &mut f.server, "Dummy", fixture_time)
+            .unwrap();
+        f.session.on_player_added(dummy);
+        f.session.set_role(
+            dummy,
+            role::CLASS_D,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            fixture_time,
+            &mut f.rng,
+        );
+        assert!(f.players.is_dummy(dummy) && !f.players.is_dummy(1));
+        f.session.set_physics(arena(None), &f.world);
+        let mut t = f.reveal(fixture_time + 0.3);
+        f.session.set_role(
+            2,
+            role::SPECTATOR,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            t,
+            &mut f.rng,
+        );
+        let y = sl_game::spawnpoints::base_role(&f.roles, i32::from(role::SCP_953))
+            .unwrap()
+            .movement
+            .as_ref()
+            .unwrap()
+            .height
+            * 0.5;
+        let dummy_z = if trial == Trial::OutsideForecast {
+            5.0
+        } else {
+            1.15
+        };
+        assert!(f.session.teleport(1, [0.0, y, 0.0], &mut f.server, t));
+        assert!(
+            f.session
+                .teleport(dummy, [0.0, 0.9, dummy_z], &mut f.server, t)
+        );
+        let mut look = NetworkWriter::new();
+        SyncData {
+            movement_state: sl_game::motor::state::WALKING,
+            position: None,
+            rotation: Some((0, 32768)),
+            custom: false,
+        }
+        .write(&mut look);
+        assert!(f.session.on_fpc_from_client(1, look.as_bytes()));
+        t += 0.1;
+        f.update(t);
+        f.command(1, f.params.fox_hunt, &[], t);
+        f.step_frames(t, 90);
+        t += 90.0 / 60.0;
+        assert!(
+            f.session
+                .effect_intensity_for_test(dummy, "CustomPlayerEffects.Hexed")
+                > 0
+        );
+        f.command(1, f.params.pounce, &[1, 0], t);
+        f.step_frames(t, 110);
+        t += 110.0 / 60.0;
+        f.command(1, f.params.pounce, &[1, 1], t);
+        t += 1.0 / 60.0;
+        f.update(t);
+        f.server.flush(t);
+        let own_replies = |packets: &[(ConnectionId, Vec<u8>)], index| {
+            packets
+                .iter()
+                .filter_map(|(to, packet)| {
+                    let (kind, body) = unpack(packet).unwrap();
+                    if *to != 1 || kind != message_id(sl_game::subroutines::SUBROUTINE_MESSAGE) {
+                        return None;
+                    }
+                    let rpc = SubroutineMessage::read(&mut NetworkReader::new(body)).unwrap();
+                    (rpc.index == index && rpc.role == role::SCP_953).then_some(rpc.payload)
+                })
+                .collect::<Vec<_>>()
+        };
+        let triggered = f.messages(t);
+        assert!(
+            own_replies(&triggered, f.params.pounce)
+                .iter()
+                .any(|rpc| rpc.last() == Some(&pounce_state::TRIGGERED)),
+            "stock held/request RPCs must trigger the server motor, not directly set the test state"
+        );
+        let reserved = own_replies(&triggered, f.params.grapple)
+            .into_iter()
+            .find(|rpc| rpc.first() == Some(&grapple_request::NEXT_SIMULATOR_SERIAL))
+            .expect("server advertised a simulator during charge");
+        let serial = u16::from_le_bytes(reserved[1..3].try_into().unwrap());
+        let start = f.session.role(1).unwrap().position;
+        let victim_pos = f.session.role(dummy).unwrap().position;
+        assert!((victim_pos[2] - start[2]) > f.params.grapple_overall_tolerance);
+        let owner_claim = [start[0], start[1], victim_pos[2] - 0.72];
+        if trial == Trial::Wall {
+            f.session.set_physics(arena(Some(0.25)), &f.world);
+        }
+        let mut claim = NetworkWriter::new();
+        claim.write_u8(grapple_request::HIT_GRAPPLE);
+        f.session.waypoints_relative(owner_claim).write(&mut claim);
+        write_player_id(&mut claim, victim.player_id);
+        f.session.waypoints_relative(victim_pos).write(&mut claim);
+
+        // Hit arrives before the movement sample carrying the predicted position.
+        t += 0.001;
+        f.command(1, f.params.grapple, claim.as_bytes(), t);
+        if trial == Trial::Open {
+            // Same-victim duplicate cannot reset the prediction or spawn again.
+            f.command(1, f.params.grapple, claim.as_bytes(), t);
+        }
+        f.server.flush(t);
+        let response = f.messages(t);
+        let replies = own_replies(&response, f.params.grapple);
+        if check_voice {
+            let events = voice_messages(&response);
+            assert_eq!(events.iter().map(|(to, _)| *to).collect::<Vec<_>>(), [1, 2]);
+            for (_, payload) in events {
+                assert_eq!(payload.len(), 5);
+                assert_eq!(payload[..4], [5, 0, 41, 0], "stock lead grapple take");
+            }
+        }
+        let expected = if trial == Trial::Open {
+            grapple_request::HIT_GRAPPLE
+        } else {
+            grapple_request::GRAPPLE_FAIL
+        };
+        assert_eq!(
+            replies.iter().map(|rpc| rpc[0]).collect::<Vec<_>>(),
+            [expected],
+            "{trial:?}"
+        );
+        let spawns = response.iter().filter_map(|(to, packet)| {
+            let (id, body) = unpack(packet).unwrap();
+            (*to == 2 && id == message_id(
+                "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer+SimulatorSpawnMessage",
+            )).then_some(body)
+        }).collect::<Vec<_>>();
+        if trial == Trial::Open {
+            assert_eq!(spawns.len(), 1);
+            let mut reader = NetworkReader::new(spawns[0]);
+            assert_eq!(reader.read_u32().unwrap(), f.players.get(1).unwrap().net_id);
+            assert_eq!(reader.read_u32().unwrap(), victim.net_id);
+            assert_eq!(
+                reader.read_u16().unwrap(),
+                serial,
+                "observer and owner prediction use the advertised serial"
+            );
+            f.update(t + 1.0 / 60.0);
+            assert!(
+                f.session
+                    .effect_intensity_for_test(dummy, "CustomPlayerEffects.Grappled")
+                    > 0
+            );
+            assert_eq!(
+                f.session.role(dummy).unwrap().position,
+                f.session.role(1).unwrap().position
+            );
+        } else {
+            assert!(spawns.is_empty());
+            assert_eq!(
+                f.session
+                    .effect_intensity_for_test(dummy, "CustomPlayerEffects.Grappled"),
+                0
+            );
+            assert_eq!(f.session.role(dummy).unwrap().position, victim_pos);
+        }
+    }
+}
+
 fn check_grapple_with_fixture(choice: u8, final_fate: u8, input: Option<Fixture>) {
     let Some(mut f) = require(input) else {
         return;
@@ -660,16 +1097,16 @@ fn check_grapple_with_fixture(choice: u8, final_fate: u8, input: Option<Fixture>
             > 0,
         "fox hunt must hex the victim in range"
     );
-    // Fox hunt off (manual exit cooldown applies, transition 0.5 s).
-    f.command(1, f.params.fox_hunt, &[], t);
-    f.step_frames(t, 45);
-    t += 0.75;
-    // Charge the pounce (Zoom held) for the full 1.5 s.
+    // Keep Fox Hunt on while charging with Zoom held.
     let mut hold = NetworkWriter::new();
     hold.write_bool(true).write_bool(false);
     f.command(1, f.params.pounce, hold.as_bytes(), t);
-    f.step_frames(t, 110);
-    t += 110.0 / 60.0;
+    f.step_frames(t, 2);
+    t += 2.0 / 60.0;
+    // The original client can send a new C key-down while C is still held.
+    f.command(1, f.params.fox_hunt, &[], t);
+    f.step_frames(t, 108);
+    t += 108.0 / 60.0;
     // Request the trigger (Shoot) while still holding.
     let mut req = NetworkWriter::new();
     req.write_bool(true).write_bool(true);
@@ -1035,11 +1472,7 @@ fn grapple_hexed_victim(f: &mut Fixture, start: f64) -> Option<f64> {
             > 0,
         "fox hunt must hex the victim in range"
     );
-    // Fox hunt off (manual exit cooldown applies, transition 0.5 s).
-    f.command(1, f.params.fox_hunt, &[], t);
-    f.step_frames(t, 45);
-    t += 0.75;
-    // Charge the pounce (Zoom held) for the full 1.5 s.
+    // Charge the pounce with Fox Hunt active.
     let mut hold = NetworkWriter::new();
     hold.write_bool(true).write_bool(false);
     f.command(1, f.params.pounce, hold.as_bytes(), t);
@@ -1617,9 +2050,6 @@ fn grapple_hexed_victim_second(f: &mut Fixture, start: f64) -> (f64, u16) {
             > 0,
         "fox hunt must hex the victim in range"
     );
-    f.command(3, f.params.fox_hunt, &[], t);
-    f.step_frames(t, 45);
-    t += 0.75;
     let mut hold = NetworkWriter::new();
     hold.write_bool(true).write_bool(false);
     f.command(3, f.params.pounce, hold.as_bytes(), t);
