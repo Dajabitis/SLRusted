@@ -210,6 +210,23 @@ pub fn managed_loader(
     bind_component(nethost, assembly, config, None, None)
 }
 
+/// Lets CoreCLR give this thread a signal stack of its own. It keeps one that is there, and the one
+/// of Rust's standard library is too small for its handler: every `NullReferenceException` of a
+/// plugin, which starts as a SIGSEGV, ended the server.
+fn leave_signal_stack() {
+    #[cfg(unix)]
+    {
+        let none = libc::stack_t {
+            ss_sp: std::ptr::null_mut(),
+            ss_flags: libc::SS_DISABLE,
+            ss_size: 0,
+        };
+        // SAFETY: no signal handler is running here, and the standard library unmaps its stack
+        // on its own when the thread ends.
+        unsafe { libc::sigaltstack(&none, std::ptr::null_mut()) };
+    }
+}
+
 fn bind_component(
     nethost: &Path,
     assembly: &Path,
@@ -224,6 +241,7 @@ fn bind_component(
             .lock()
             .map_err(|_| "host initialization lock poisoned")?;
         if HOST.get().is_none() {
+            leave_signal_stack();
             // SAFETY: this is an explicitly supplied official nethost library; the handle is
             // retained for process lifetime, as required by the .NET hosting contract.
             let library =
@@ -307,5 +325,24 @@ fn bind_component(
             .map_err(|e| e.to_string())?
             .get_delegate_loader_for_assembly(assembly)
             .map_err(|e| e.to_string()),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod signal_stack_tests {
+    #[test]
+    fn dotnet_finds_no_signal_stack_that_is_too_small_for_it() {
+        std::thread::spawn(|| {
+            super::leave_signal_stack();
+            // SAFETY: only reads the state of this thread.
+            let now = unsafe {
+                let mut now = std::mem::zeroed::<libc::stack_t>();
+                libc::sigaltstack(std::ptr::null(), &mut now);
+                now
+            };
+            assert_ne!(now.ss_flags & libc::SS_DISABLE, 0);
+        })
+        .join()
+        .unwrap();
     }
 }
