@@ -48,6 +48,12 @@ are hard to take over:
 rustfmt --edition 2024 --config skip_children=true path/to/file.rs
 ```
 
+### License
+
+What you send is under the license of the part you change: [GPL-3.0](LICENSE) with the
+[exception for plugins](PLUGIN-EXCEPTION.md) for the server, MIT for the SLForge SDK, the plugin templates and the LabAPI
+bridge. Send only what you may give away like that.
+
 ### Never commit
 
 - Game files, decompiled code or the `data` folder

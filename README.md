@@ -33,7 +33,7 @@ This builds the server and starts it. `./slrusted.sh help` shows the rest.
 ## Fixes from the original
 
 They come from its [`beta`](https://github.com/klo344343/SLRusted/tree/beta) branch, not from `main`. The last ones
-were taken on 31 December 2026, up to [`a5649508`](https://github.com/klo344343/SLRusted/commit/a56495089755e2cbb5aa2e43c89f73385e59284f).
+were taken on 1 January 2027, up to [`8f2635a2`](https://github.com/klo344343/SLRusted/commit/8f2635a2fe3b7fd46ef43ebcb2b7e443fe3e9438).
 
 ## Documentation
 
@@ -55,3 +55,14 @@ were taken on 31 December 2026, up to [`a5649508`](https://github.com/klo344343/
 | [Security](SECURITY.md) | Reporting security problems in private |
 | [Changelog](CHANGELOG.md) | What has changed |
 | [Archive](docs/archive/README.md) | Old reports and plans |
+
+## License
+
+| Part | License |
+| --- | --- |
+| The server | [GPL-3.0](LICENSE), with an [exception for plugins](PLUGIN-EXCEPTION.md) |
+| [SLForge SDK](docs/SLFORGE-SDK-LICENSE.md), plugin templates and the [LabAPI bridge](slforge/labapi/LICENSE) | MIT |
+| Your plugins | Any you like |
+
+You may run and change the server without publishing anything. Who gives it to others, changed or not, has to give them
+the source too. SCP: Secret Laboratory belongs to Northwood Studios, and nothing of it is in this repository.
