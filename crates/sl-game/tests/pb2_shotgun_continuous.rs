@@ -669,3 +669,617 @@ fn pb2_shotgun_continuous_normal_play_trace() {
         "CONTINUOUS TRACE PASS: 20 live rounds, 20 cosmetic spent shells, 4 reloads incl. cancel, wire counts and conservation; not original Unity client acceptance"
     );
 }
+
+// Independent stock client projection, fed the real Rust server's ordinary
+// owner RPCs in FIFO order. No socket, loss, reordering or game process. This
+// does not execute the Unity renderer; it models its exact HUD integer and
+// shared prediction logic (also present in the 14.2.8 client decompilation).
+mod client_delivery {
+    use super::*;
+    use sl_game::firearms::attachments::param;
+    use std::collections::VecDeque;
+
+    #[derive(Clone, Copy, Debug)]
+    struct Mode {
+        pulls: i32,
+        rate: f32,
+    }
+    impl Mode {
+        fn cooldown(self) -> f32 {
+            0.167 / self.rate
+        }
+        fn pump_duration(self) -> f32 {
+            0.4 / self.rate
+        }
+        fn event_ticks(self) -> u32 {
+            (5.0 / 25.0 / (1.5 * self.rate) * HZ as f32).ceil() as u32
+        }
+    }
+    #[derive(Clone, Copy, Debug)]
+    enum FrameOrder {
+        MessagesFirst,
+        AnimationFirst,
+    }
+
+    // Exact 15.0 FullAutoRateLimiter (also identical in 14.2.8): triggering
+    // while active ADDS the cooldown; it does not restart the existing timer.
+    #[derive(Default)]
+    struct Rate {
+        remaining: f32,
+        last_was_ready: bool,
+    }
+    impl Rate {
+        fn ready(&self) -> bool {
+            self.remaining <= 0.0
+        }
+        fn update(&mut self) {
+            if self.ready() {
+                self.last_was_ready = true;
+            } else {
+                self.last_was_ready = false;
+                self.remaining -= 1.0 / HZ as f32;
+            }
+        }
+        fn trigger(&mut self, cooldown: f32) {
+            if self.last_was_ready {
+                self.remaining = cooldown;
+            } else {
+                self.remaining += cooldown;
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct DoublePrediction {
+        tick: u32,
+        auth: Counts,
+        projected: Counts,
+    }
+    #[derive(Default)]
+    struct Owner {
+        wire: Wire,
+        // Per-field native ClientPredictedValue, timer = RTT+.25, expiry is
+        // strict greater-than (ClientRequestTimer.TimedOut).
+        tube: Option<(i32, u32)>,
+        chamber: Option<(i32, u32)>,
+        hammers: Option<(i32, u32)>,
+        draw_ready: u32,
+        delay_timer: Rate,
+        pump_timer: Rate,
+        pump_scheduled: bool,
+        pump_event: Option<u32>,
+        fire_ready: u32,
+        local_pumps: u32,
+        last_pull: Option<u32>,
+        last_auth_pump: Option<u32>,
+        local_fire_events: i32,
+        local_dry_clicks: i32,
+        schedule_receipts: i32,
+        double_predictions: Vec<DoublePrediction>,
+    }
+    impl Owner {
+        fn value(predicted: Option<(i32, u32)>, synced: i32, tick: u32) -> i32 {
+            predicted
+                .filter(|(_, deadline)| tick <= *deadline)
+                .map_or(synced, |(value, _)| value)
+        }
+        fn projected(&self, tick: u32) -> Counts {
+            Counts {
+                tube: Self::value(self.tube, self.wire.counts.tube, tick),
+                chamber: Self::value(self.chamber, self.wire.counts.chamber, tick),
+                hammers: Self::value(self.hammers, self.wire.counts.hammers, tick),
+            }
+        }
+        fn ttl(delay: u32) -> u32 {
+            30 + 2 * delay
+        }
+        fn can_fire(&self, tick: u32) -> bool {
+            tick >= self.draw_ready
+                && self.pump_timer.ready()
+                && !self.pump_scheduled
+                && tick >= self.fire_ready
+                && !self.wire.reload_active
+                && self.projected(tick).hammers != 0
+        }
+        fn schedule(&mut self, tick: u32, mode: Mode, shots: u8, source: &str) {
+            let before = self.delay_timer.remaining;
+            self.pump_scheduled = true;
+            self.delay_timer.trigger(f32::from(shots) * mode.cooldown());
+            eprintln!(
+                "  {source} SchedulePumping tick={tick} shots={shots} remaining={before:.4}->{:.4}",
+                self.delay_timer.remaining
+            );
+        }
+        fn local_frame(&mut self, tick: u32, delay: u32, mode: Mode) {
+            self.delay_timer.update();
+            self.pump_timer.update();
+            if self.pump_scheduled && self.delay_timer.ready() {
+                self.pump_scheduled = false;
+                self.pump_timer.trigger(mode.pump_duration());
+                self.pump_event = Some(tick + mode.event_ticks());
+            }
+            if self.pump_event != Some(tick) {
+                return;
+            }
+            self.pump_event = None;
+            if self.wire.reload_active {
+                return;
+            } // stock local Pump guard
+            self.local_pumps += 1;
+            let before = self.projected(tick);
+            let chamber = before.tube.min(2);
+            let deadline = tick + Self::ttl(delay);
+            // Exact stock Pump: cock both, set predicted chamber from current
+            // predicted magazine, subtract that chamber count from same magazine.
+            self.hammers = Some((2, deadline));
+            self.chamber = Some((chamber, deadline));
+            self.tube = Some((before.tube - chamber, deadline));
+            let after = self.projected(tick);
+            if self
+                .last_pull
+                .zip(self.last_auth_pump)
+                .is_some_and(|(pull, auth)| auth >= pull)
+                && before == self.wire.counts
+                && before.chamber == 2
+                && before.hammers == 2
+                && after.total() < before.total()
+            {
+                self.double_predictions.push(DoublePrediction {
+                    tick,
+                    auth: before,
+                    projected: after,
+                });
+                eprintln!(
+                    "  EXTRA HUD DROP at actual local Pump tick={tick}: synced={:?}, HUD {} -> {}",
+                    before,
+                    before.total(),
+                    after.total()
+                );
+            }
+            eprintln!(
+                "  owner Pump tick={tick}: projected {:?}->{:?}, authoritative {:?}",
+                before, after, self.wire.counts
+            );
+        }
+        fn pull(&mut self, tick: u32, delay: u32, mode: Mode) -> i32 {
+            assert!(self.can_fire(tick));
+            let before = self.projected(tick);
+            self.last_pull = Some(tick);
+            let pulls = before.hammers.min(mode.pulls);
+            let live = before.chamber.min(pulls);
+            let deadline = tick + Self::ttl(delay);
+            self.hammers = Some((before.hammers - pulls, deadline));
+            self.chamber = Some((before.chamber - live, deadline));
+            self.fire_ready = tick + (mode.cooldown() * HZ as f32).ceil() as u32;
+            // Native ShootOneBarrel: Fire trigger/BulletShotEvent ONLY for
+            // each locally predicted live chamber; dry still sends shot command.
+            self.local_fire_events += live;
+            self.local_dry_clicks += pulls - live;
+            if before.hammers == pulls && self.wire.counts.tube > 0 {
+                self.schedule(tick, mode, live as u8, "owner predicted");
+                // Native UpdateClient precedes _pumpingDelayTimer.Update in
+                // this same EquipUpdate, even on the zero-delay path.
+                self.delay_timer.update();
+            }
+            eprintln!(
+                "  owner LMB tick={tick} predicted_live={live} dry={} HUD {} -> {}",
+                pulls - live,
+                before.total(),
+                self.projected(tick).total()
+            );
+            live
+        }
+        fn receive(&mut self, tick: u32, mode: Mode, payload: &[u8]) {
+            let before_sync = self.wire.counts;
+            let before_display = self.projected(tick);
+            match payload {
+                [ACTION, 0, c, h] => {
+                    self.wire.counts.chamber = i32::from(*c);
+                    self.wire.counts.hammers = i32::from(*h);
+                }
+                [ACTION, 3, n] => {
+                    self.schedule_receipts += 1;
+                    self.schedule(tick, mode, *n, "server RPC");
+                }
+                [MAGAZINE, lo, hi, a, b, c, d] => {
+                    assert_eq!(u16::from_le_bytes([*lo, *hi]), SERIAL);
+                    let raw = i32::from_le_bytes([*a, *b, *c, *d]);
+                    assert!(raw > 0);
+                    self.wire.counts.tube = raw - 1;
+                }
+                [RELOADER, 0] => {
+                    self.wire.reload_active = true;
+                    self.wire.reload_flag = true;
+                }
+                [RELOADER, 2] => {
+                    self.wire.reload_active = false;
+                    self.wire.reload_flag = false;
+                }
+                [RELOADER, 3] => {}
+                [RELOADER, 4, 0, n] => self.wire.loadable = Some(i32::from(*n)),
+                [RELOADER, 4, 1] => self.wire.reload_flag = false,
+                _ => panic!("unexpected modeled owner payload {payload:?}"),
+            }
+            // Per RPC callback: log transient split tuple, not a rendered frame.
+            eprintln!(
+                "  recv tick={tick} {payload:?}: sync {:?}->{:?}, projected {:?}->{:?}",
+                before_sync,
+                self.wire.counts,
+                before_display,
+                self.projected(tick)
+            );
+        }
+    }
+    struct Batch {
+        sent: u32,
+        received: u32,
+        counts: (i32, i32, bool),
+        pump: bool,
+        messages: Vec<Vec<u8>>,
+    }
+    struct Input {
+        received: u32,
+        data: Vec<u8>,
+    }
+    struct Replay {
+        fa: Firearms,
+        bank: Bank,
+        owner: Owner,
+        tick: u32,
+        delay: u32,
+        order: FrameOrder,
+        mode: Mode,
+        out: VecDeque<Batch>,
+        input: VecDeque<Input>,
+        shot_cmd: Vec<u8>,
+        fired: i32,
+        observer_events: i32,
+        actual_dry: i32,
+        predicted_dry_on_live: i32,
+        last_hud: Option<i32>,
+        hud_samples: Vec<(u32, i32)>,
+    }
+    impl Replay {
+        fn now(&self) -> f64 {
+            f64::from(self.tick) / HZ
+        }
+        fn server_counts(&self) -> (i32, i32, bool) {
+            let gun = self.fa.get(SERIAL).unwrap();
+            (gun.magazine_ammo(), gun.chambered(), gun.cocked())
+        }
+        fn emit(&mut self, effects: Vec<Effect>, before: (i32, i32, bool)) {
+            let mut messages = Vec::new();
+            for effect in effects {
+                match effect {
+                    Effect::Rpc {
+                        to: To::All | To::Owner,
+                        payload,
+                    } => {
+                        if payload
+                            .first()
+                            .is_some_and(|id| [ACTION, RELOADER, MAGAZINE].contains(id))
+                        {
+                            messages.push(payload);
+                        }
+                    }
+                    Effect::Rpc {
+                        to: To::AllButOwner,
+                        payload,
+                    } if matches!(payload.as_slice(), [ACTION, 2, ..]) => {
+                        let expected: &[u8] = if self.mode.pulls == 2 {
+                            &[1, 0]
+                        } else {
+                            if before.1 == 2 { &[1] } else { &[0] }
+                        };
+                        assert_eq!(&payload[2..], expected, "stock observer barrel sequence");
+                        self.observer_events += (payload.len() - 2) as i32;
+                    }
+                    Effect::Shot(shot) => {
+                        assert_eq!(shot.bullets, self.mode.pulls);
+                        self.fired += shot.bullets;
+                        eprintln!(
+                            "  server accepted live tick={} rounds={} committed={}",
+                            self.tick, shot.bullets, self.fired
+                        );
+                    }
+                    Effect::DryFired => self.actual_dry += 1,
+                    _ => {}
+                }
+            }
+            let counts = self.server_counts();
+            assert_eq!(
+                counts.0 + counts.1 + self.bank.0 + self.fired,
+                INITIAL_TOTAL
+            );
+            assert_eq!(self.fired, self.observer_events);
+            if !messages.is_empty() {
+                self.out.push_back(Batch {
+                    sent: self.tick,
+                    received: self.tick + self.delay,
+                    counts,
+                    pump: counts.1 > before.1 && counts.0 < before.0,
+                    messages,
+                });
+            }
+        }
+        fn receive_due(&mut self) {
+            while self.out.front().is_some_and(|b| b.received <= self.tick) {
+                let batch = self.out.pop_front().unwrap();
+                for message in &batch.messages {
+                    self.owner.receive(self.tick, self.mode, message);
+                }
+                let c = self.owner.wire.counts;
+                assert_eq!(
+                    (c.tube, c.chamber, c.hammers != 0),
+                    batch.counts,
+                    "FIFO reconciliation send={} receive={}",
+                    batch.sent,
+                    self.tick
+                );
+                if batch.pump {
+                    self.owner.last_auth_pump = Some(self.tick);
+                }
+            }
+        }
+        fn step(&mut self) {
+            self.tick += 1;
+            let now = self.now();
+            while self.input.front().is_some_and(|i| i.received <= self.tick) {
+                let input = self.input.pop_front().unwrap();
+                let before = self.server_counts();
+                let effects = self
+                    .fa
+                    .on_command(SERIAL, &input.data, &mut self.bank, now)
+                    .unwrap();
+                self.emit(effects, before);
+            }
+            let before = self.server_counts();
+            let effects = self.fa.update(SERIAL, &mut self.bank, now);
+            self.emit(effects, before);
+            match self.order {
+                FrameOrder::MessagesFirst => {
+                    self.receive_due();
+                    self.owner.local_frame(self.tick, self.delay, self.mode);
+                }
+                FrameOrder::AnimationFirst => {
+                    self.owner.local_frame(self.tick, self.delay, self.mode);
+                    self.receive_due();
+                }
+            }
+            // Actual stock AmmoCounterExtension.LateUpdate reads combined
+            // provider.Total = predicted tube + chamber; MagazineModule own
+            // PredictedDisplayAmmo is default. It writes only changed integers.
+            let hud = self.owner.projected(self.tick).total();
+            self.hud_samples.push((self.tick, hud));
+            if self.last_hud != Some(hud) {
+                eprintln!(
+                    "  HUD frame tick={} {:?}->{hud}, sync={:?}, server={:?}",
+                    self.tick,
+                    self.last_hud,
+                    self.owner.wire.counts,
+                    self.server_counts()
+                );
+                self.last_hud = Some(hud);
+            }
+        }
+        fn advance(&mut self, n: u32) {
+            for _ in 0..n {
+                self.step();
+            }
+        }
+        fn until(&mut self, mut pred: impl FnMut(&Self) -> bool, max: u32, label: &str) {
+            for _ in 0..max {
+                if pred(self) {
+                    return;
+                }
+                self.step();
+            }
+            assert!(pred(self), "timed out {label} at tick {}", self.tick);
+        }
+        fn pull(&mut self) {
+            self.until(|r| r.owner.can_fire(r.tick), 300, "normal local LMB ready");
+            let expected = self.fired + self.mode.pulls;
+            let predicted = self.owner.pull(self.tick, self.delay, self.mode);
+            // Input happens after prior server frame, with ordinary FIFO delay.
+            self.input.push_back(Input {
+                received: self.tick + self.delay.max(1),
+                data: self.shot_cmd.clone(),
+            });
+            self.until(
+                |r| r.fired >= expected || r.actual_dry > 0,
+                80,
+                "normal accepted LMB",
+            );
+            assert_eq!(self.fired, expected);
+            assert_eq!(self.actual_dry, 0);
+            if predicted < self.mode.pulls {
+                self.predicted_dry_on_live += self.mode.pulls - predicted;
+                eprintln!(
+                    "  OWNER LOCAL DRY without Fire/BulletShotEvent but server accepted {} live round(s)",
+                    self.mode.pulls
+                );
+            }
+        }
+        fn pair(&mut self) {
+            for _ in 0..(2 / self.mode.pulls) {
+                self.pull();
+            }
+        }
+        fn wait_pump(&mut self, old: u32) {
+            self.until(
+                |r| r.owner.local_pumps > old,
+                300,
+                "local animation Pump callback",
+            );
+            assert_eq!(self.owner.local_pumps, old + 1);
+        }
+        fn settle(&mut self, expected: i32) {
+            self.advance(Owner::ttl(self.delay) + self.delay + 2);
+            assert!(self.input.is_empty() && self.out.is_empty());
+            assert_eq!(
+                self.owner.projected(self.tick).total(),
+                expected,
+                "HUD must recover after native TTL"
+            );
+            assert_eq!(self.owner.wire.counts.total(), expected);
+            assert_eq!(self.server_counts().0 + self.server_counts().1, expected);
+        }
+    }
+    fn fixture() -> FirearmTemplates {
+        let data =
+            PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").expect("set exact PB2 data root"));
+        let raw = std::fs::read(data.join("world/items.json")).expect("PB2 items fixture");
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&raw)),
+            "9fdb83c39c0cfb86b82ee192623f10110bca158a77bb5ad28f4c0296a1e83640"
+        );
+        FirearmTemplates::parse(std::str::from_utf8(&raw).unwrap()).unwrap()
+    }
+    fn scenario(pulls: i32, delay: u32, order: FrameOrder, fast_last: bool) -> (usize, i32) {
+        let templates = fixture();
+        let shotgun = templates.get(item::GUN_SHOTGUN).unwrap();
+        // Exact prefab attachment: name44=ShotgunSingleShot, name45=ShotgunDoubleShot.
+        let name = if pulls == 2 { 45 } else { 44 };
+        let index = shotgun
+            .attachment_table
+            .attachments
+            .iter()
+            .position(|a| a.name_id == name)
+            .expect("PB2 shot-mode attachment");
+        assert_eq!(
+            shotgun.attachment_table.attachment_sync_ids[index],
+            if pulls == 2 { 27 } else { 26 }
+        );
+        let code = shotgun.validate_code(1 << index);
+        assert_ne!(code & (1 << index), 0);
+        let rate = shotgun
+            .attachment_table
+            .value(code, param::FIRE_RATE_MULTIPLIER, 0);
+        assert_eq!(rate, if pulls == 2 { 0.75 } else { 1.0 });
+        assert_eq!(
+            shotgun
+                .attachment_table
+                .value(code, param::AMMO_CONSUMPTION_MULTIPLIER, 0),
+            pulls as f32
+        );
+        let shot_cmd = shotgun.trigger_command();
+        let mode = Mode { pulls, rate };
+        eprintln!(
+            "SCENARIO mode={mode:?} delay_ticks={delay} RTT_ms={:.1} order={order:?} fast_last={fast_last}",
+            2.0 * f64::from(delay) / HZ * 1000.0
+        );
+        let mut r = Replay {
+            fa: Firearms::new(templates),
+            bank: Bank(INITIAL_RESERVE),
+            owner: Owner::default(),
+            tick: 0,
+            delay,
+            order,
+            mode,
+            out: VecDeque::new(),
+            input: VecDeque::new(),
+            shot_cmd,
+            fired: 0,
+            observer_events: 0,
+            actual_dry: 0,
+            predicted_dry_on_live: 0,
+            last_hud: None,
+            hud_samples: Vec::new(),
+        };
+        let effects = r.fa.on_added(
+            SERIAL,
+            item::GUN_SHOTGUN,
+            AddReason::AdminCommand,
+            code,
+            &mut r.bank,
+        );
+        r.emit(effects, (0, 0, false));
+        r.advance(delay.max(1)); // item already in inventory before normal draw
+        assert_eq!(r.owner.wire.counts.tube, 14);
+        let before = r.server_counts();
+        let now = r.now();
+        let effects = r.fa.on_equipped(SERIAL, now);
+        r.emit(effects, before);
+        r.owner.draw_ready = r.tick + 173; // initial Equip frame36/25
+        r.owner.pump_event = Some(r.tick + 96); // initial Pump frame20/25
+        r.advance(300);
+        assert_eq!(r.owner.projected(r.tick).total(), 14);
+        // Six live pairs take the authoritatively loaded count 14→12→...→2.
+        // Each physical pump transfers two from tube without changing total.
+        for expected in [12, 10, 8, 6, 4, 2] {
+            let old = r.owner.local_pumps;
+            r.pair();
+            r.wait_pump(old);
+            assert_eq!(r.owner.wire.counts.total(), expected);
+            if expected != 2 || !fast_last {
+                let local_tick = r.tick;
+                r.settle(expected);
+                // Log exact rendered integer samples surrounding Pump and TTL.
+                let changed: Vec<_> = r
+                    .hud_samples
+                    .iter()
+                    .copied()
+                    .filter(|(t, _)| *t >= local_tick && *t <= r.tick)
+                    .fold(Vec::new(), |mut v, x| {
+                        if v.last().is_none_or(|(_, last)| *last != x.1) {
+                            v.push(x);
+                        }
+                        v
+                    });
+                eprintln!("  expected stable HUD={expected}, observed model sequence={changed:?}");
+            }
+        }
+        // In the fast variant pull at the actual owner PumpIdle edge, not at
+        // an arbitrary server time. For a stale chamber=0 prediction this is
+        // a native dry click with no local Fire/BulletShotEvent, but live server.
+        r.pair();
+        r.settle(0);
+        assert_eq!(r.fired, 14);
+        assert_eq!(r.observer_events, 14);
+        assert_eq!(r.actual_dry, 0);
+        assert_eq!(r.server_counts(), (0, 0, false));
+        for v in &r.owner.double_predictions {
+            eprintln!(
+                "  modeled extra HUD drop tick={} {}→{} auth={:?} predicted={:?}",
+                v.tick,
+                v.auth.total(),
+                v.projected.total(),
+                v.auth,
+                v.projected
+            );
+        }
+        eprintln!(
+            "SUMMARY mode={mode:?} delay={delay} order={order:?} fast_last={fast_last}: owner schedule RPCs={} extra HUD drops={} dry-predicted live={} local Fire={} actual rounds={}",
+            r.owner.schedule_receipts,
+            r.owner.double_predictions.len(),
+            r.predicted_dry_on_live,
+            r.owner.local_fire_events,
+            r.fired
+        );
+        (r.owner.double_predictions.len(), r.predicted_dry_on_live)
+    }
+
+    #[test]
+    #[ignore = "requires exact privately admitted PB2 items fixture"]
+    fn pb2_shotgun_owner_hud_pump_replay() {
+        let mut failures = Vec::new();
+        for pulls in [1, 2] {
+            for delay in [0, 4, 9] {
+                for order in [FrameOrder::MessagesFirst, FrameOrder::AnimationFirst] {
+                    for fast_last in [false, true] {
+                        let (drops, dry) = scenario(pulls, delay, order, fast_last);
+                        if drops != 0 || dry != 0 {
+                            failures.push((pulls, delay, order, fast_last, drops, dry));
+                        }
+                    }
+                }
+            }
+        }
+        // An intentional RED on stock-like duplicate owner scheduling, if
+        // reproduced: only a local modeled defect, never Unity acceptance.
+        assert!(
+            failures.is_empty(),
+            "owner HUD/predicted Fire divergence: {failures:?}"
+        );
+    }
+}
