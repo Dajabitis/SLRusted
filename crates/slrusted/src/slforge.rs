@@ -1840,13 +1840,13 @@ impl Runtime {
         self.costs().map_or(0, |costs| costs.total_ns())
     }
 
-    /// What each plugin did since the last call, for `spark`.
-    pub(crate) fn take_recent_costs(&self) -> Vec<sl_metrics::spark::Cost> {
+    /// What each plugin did since the last call, for `rspark`.
+    pub(crate) fn take_recent_costs(&self) -> Vec<sl_metrics::rspark::Cost> {
         let Some(costs) = self.costs() else {
             return Vec::new();
         };
         costs.take_recent(
-            |plugin, operation, calls, total_ns, max_ns| sl_metrics::spark::Cost {
+            |plugin, operation, calls, total_ns, max_ns| sl_metrics::rspark::Cost {
                 plugin: plugin.to_owned(),
                 operation: operation.to_owned(),
                 calls,

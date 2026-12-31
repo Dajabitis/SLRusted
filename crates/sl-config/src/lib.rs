@@ -184,9 +184,9 @@ report_interval = 0
 # Only 127.0.0.1 / ::1 binds are accepted; nothing is sent anywhere by the server itself.
 prometheus_bind = ""
 
-[spark]
-# The spark command: TPS, how long a tick takes and what each plugin takes of it. Reports are made
-# in the folder spark of the app folder. A change needs a restart.
+[rspark]
+# The rspark command: TPS, how long a tick takes and what each plugin takes of it. Reports are made
+# in the folder rspark of the app folder. A change needs a restart.
 enabled = true
 
 [inventory]
@@ -580,7 +580,7 @@ pub struct Config {
     pub inventory: Inventory,
     pub ff_detector: FriendlyFire,
     pub metrics: MetricsSettings,
-    pub spark: SparkSettings,
+    pub rspark: RsparkSettings,
     pub runtime: RuntimeSettings,
     pub slforge: SlForgeSettings,
 }
@@ -679,14 +679,14 @@ pub struct MetricsSettings {
     pub prometheus_bind: String,
 }
 
-/// The `spark` command and its measurements.
+/// The `rspark` command and its measurements.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-pub struct SparkSettings {
+pub struct RsparkSettings {
     pub enabled: bool,
 }
 
-impl Default for SparkSettings {
+impl Default for RsparkSettings {
     fn default() -> Self {
         Self { enabled: true }
     }

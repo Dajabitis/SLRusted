@@ -18,13 +18,13 @@ fn game(ns: u64) -> Pieces {
 }
 
 /// A tick every 20 ms from `start`, so 50 TPS.
-fn run(spark: &mut Spark, start: Instant, ticks: u64, busy: impl Fn(u64) -> u64, costs: &[Cost]) {
+fn run(rspark: &mut Rspark, start: Instant, ticks: u64, busy: impl Fn(u64) -> u64, costs: &[Cost]) {
     for tick in 1..=ticks {
         let now = start + Duration::from_millis(tick * 20);
-        spark.pass(game(busy(tick)));
-        spark.tick(now, costs.to_vec());
-        if spark.is_second_over(now) {
-            spark.second(now, Health::default());
+        rspark.pass(game(busy(tick)));
+        rspark.tick(now, costs.to_vec());
+        if rspark.is_second_over(now) {
+            rspark.second(now, Health::default());
         }
     }
 }
@@ -32,27 +32,27 @@ fn run(spark: &mut Spark, start: Instant, ticks: u64, busy: impl Fn(u64) -> u64,
 #[test]
 fn a_tick_has_the_time_of_every_pass_since_the_last_one() {
     let start = Instant::now();
-    let mut spark = Spark::new(start, 60);
-    spark.pass([MS, 2 * MS, 0, 0, 0, 0, 0]);
-    spark.pass([0, 0, 3 * MS, 0, 0, 0, 0]);
-    spark.tick(start + Duration::from_millis(16), Vec::new());
-    spark.tick(start + Duration::from_millis(32), Vec::new());
-    let busy: Vec<u64> = spark.ticks.iter().map(|tick| tick.busy_ns).collect();
+    let mut rspark = Rspark::new(start, 60);
+    rspark.pass([MS, 2 * MS, 0, 0, 0, 0, 0]);
+    rspark.pass([0, 0, 3 * MS, 0, 0, 0, 0]);
+    rspark.tick(start + Duration::from_millis(16), Vec::new());
+    rspark.tick(start + Duration::from_millis(32), Vec::new());
+    let busy: Vec<u64> = rspark.ticks.iter().map(|tick| tick.busy_ns).collect();
     assert_eq!(busy, [6 * MS, 0]);
 }
 
 #[test]
 fn tps_and_tick_times_are_those_of_the_window() {
     let start = Instant::now();
-    let mut spark = Spark::new(start, 50);
+    let mut rspark = Rspark::new(start, 50);
     // A minute of 2 ms ticks, but 9 ms in the last ten seconds and once 40 ms.
     let busy = |tick| match tick {
         1000 => 40 * MS,
         2501.. => 9 * MS,
         _ => 2 * MS,
     };
-    run(&mut spark, start, 3000, busy, &[]);
-    let text = spark.tps_text(start + Duration::from_secs(60), false);
+    run(&mut rspark, start, 3000, busy, &[]);
+    let text = rspark.tps_text(start + Duration::from_secs(60), false);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines[1],
@@ -69,16 +69,16 @@ fn tps_and_tick_times_are_those_of_the_window() {
 #[test]
 fn labapi_plugins_are_apart_from_the_bridge_that_runs_them() {
     let start = Instant::now();
-    let mut spark = Spark::new(start, 50);
+    let mut rspark = Rspark::new(start, 50);
     let costs = [
         cost(LABAPI_BRIDGE, "owner_work", 1, 5 * MS, 5 * MS),
         cost("LabAPI/BetterCoin", "PlayerFlippedCoin", 2, 3 * MS, 2 * MS),
         cost("LabAPI/BetterCoin", "Loop", 1, MS, MS),
         cost("admintools", "tick", 1, 2 * MS, 2 * MS),
     ];
-    run(&mut spark, start, 100, |_| 10 * MS, &costs);
+    run(&mut rspark, start, 100, |_| 10 * MS, &costs);
     assert_eq!(
-        spark.plugins_text(),
+        rspark.plugins_text(),
         "Plugins in the last minute, per tick:\n\
          - BetterCoin: 4.00 ms (20.0%), longest 2.00 ms in PlayerFlippedCoin\n\
          - admintools: 2.00 ms (10.0%), longest 2.00 ms in tick\n\
@@ -90,59 +90,59 @@ fn labapi_plugins_are_apart_from_the_bridge_that_runs_them() {
 #[test]
 fn plugins_of_more_than_a_minute_ago_are_forgotten() {
     let start = Instant::now();
-    let mut spark = Spark::new(start, 50);
+    let mut rspark = Rspark::new(start, 50);
     run(
-        &mut spark,
+        &mut rspark,
         start,
         50,
         |_| MS,
         &[cost("old", "tick", 1, MS, MS)],
     );
-    assert!(spark.plugins_text().contains("- old:"));
+    assert!(rspark.plugins_text().contains("- old:"));
     let later = start + Duration::from_secs(1);
-    run(&mut spark, later, 50 * 61, |_| MS, &[]);
+    run(&mut rspark, later, 50 * 61, |_| MS, &[]);
     assert_eq!(
-        spark.plugins_text(),
+        rspark.plugins_text(),
         "No plugin did anything in the last minute."
     );
-    assert_eq!(spark.seconds.len(), PLUGIN_SECONDS + 1);
+    assert_eq!(rspark.seconds.len(), PLUGIN_SECONDS + 1);
 }
 
 #[test]
 fn a_recording_ends_by_itself_and_only_one_runs() {
     let start = Instant::now();
-    let mut spark = Spark::new(start, 50);
+    let mut rspark = Rspark::new(start, 50);
     assert_eq!(
-        spark.start(start, Some(Duration::from_secs(2))),
+        rspark.start(start, Some(Duration::from_secs(2))),
         Ok(Duration::from_secs(2))
     );
-    assert!(spark.start(start, None).is_err());
-    run(&mut spark, start, 99, |_| MS, &[]);
-    assert!(spark.is_recording() && spark.take_report().is_none());
+    assert!(rspark.start(start, None).is_err());
+    run(&mut rspark, start, 99, |_| MS, &[]);
+    assert!(rspark.is_recording() && rspark.take_report().is_none());
     run(
-        &mut spark,
+        &mut rspark,
         start + Duration::from_millis(1980),
         1,
         |_| MS,
         &[],
     );
-    assert!(!spark.is_recording());
-    let report = spark.take_report().expect("the recording is over");
+    assert!(!rspark.is_recording());
+    let report = rspark.take_report().expect("the recording is over");
     assert_eq!(report.recording.ticks.len(), 100);
     assert_eq!(report.lasted, Duration::from_secs(2));
 
     let long = Duration::from_secs(1 << 40);
-    assert_eq!(spark.start(start, Some(long)), Ok(LONGEST_RECORDING));
-    assert!(spark.cancel() && !spark.stop(start) && spark.take_report().is_none());
+    assert_eq!(rspark.start(start, Some(long)), Ok(LONGEST_RECORDING));
+    assert!(rspark.cancel() && !rspark.stop(start) && rspark.take_report().is_none());
 }
 
 fn report(busy: impl Fn(u64) -> u64, costs: &[Cost]) -> String {
     let start = Instant::now();
-    let mut spark = Spark::new(start, 50);
-    spark.start(start, None).unwrap();
-    run(&mut spark, start, 500, busy, costs);
-    spark.stop(start + Duration::from_secs(10));
-    spark.take_report().unwrap().html(&Heading {
+    let mut rspark = Rspark::new(start, 50);
+    rspark.start(start, None).unwrap();
+    run(&mut rspark, start, 500, busy, costs);
+    rspark.stop(start + Duration::from_secs(10));
+    rspark.take_report().unwrap().html(&Heading {
         date: "31.12.2026 04:00".to_owned(),
         version: "1.0".to_owned(),
     })
@@ -215,17 +215,17 @@ fn names_of_plugins_cannot_bring_their_own_html() {
 #[test]
 fn a_second_without_ticks_is_in_the_chart_and_a_long_recording_fits_in_it() {
     let start = Instant::now();
-    let mut spark = Spark::new(start, 1);
-    spark.start(start, None).unwrap();
+    let mut rspark = Rspark::new(start, 1);
+    rspark.start(start, None).unwrap();
     for second in [0, 1, 5, 3599] {
-        spark.pass(game(MS));
-        spark.tick(start + Duration::from_secs(second), Vec::new());
+        rspark.pass(game(MS));
+        rspark.tick(start + Duration::from_secs(second), Vec::new());
     }
-    let recording = spark.recording.as_ref().unwrap();
+    let recording = rspark.recording.as_ref().unwrap();
     assert_eq!(recording.points.len(), 3600);
     assert_eq!(recording.points[3].ticks, 0);
-    spark.stop(start + Duration::from_secs(3600));
-    let html = spark.take_report().unwrap().html(&Heading {
+    rspark.stop(start + Duration::from_secs(3600));
+    let html = rspark.take_report().unwrap().html(&Heading {
         date: String::new(),
         version: String::new(),
     });
@@ -235,18 +235,18 @@ fn a_second_without_ticks_is_in_the_chart_and_a_long_recording_fits_in_it() {
 #[test]
 fn the_table_goes_from_the_tick_to_the_methods_of_a_plugin() {
     let start = Instant::now();
-    let mut spark = Spark::new(start, 50);
-    spark.start(start, None).unwrap();
+    let mut rspark = Rspark::new(start, 50);
+    rspark.start(start, None).unwrap();
     for second in 1..=2 {
-        spark.pass([6 * MS, 0, 0, 0, 4 * MS, 0, 0]);
+        rspark.pass([6 * MS, 0, 0, 0, 4 * MS, 0, 0]);
         let costs = vec![
             cost("LabAPI/BetterCoin", "Events.OnDeath()", 2, 3 * MS, 2 * MS),
             cost("LabAPI/BetterCoin", "Events.Loop()", 1, MS, MS),
         ];
-        spark.tick(start + Duration::from_secs(second), costs);
+        rspark.tick(start + Duration::from_secs(second), costs);
     }
-    spark.stop(start + Duration::from_secs(2));
-    let html = spark.take_report().unwrap().html(&Heading {
+    rspark.stop(start + Duration::from_secs(2));
+    let html = rspark.take_report().unwrap().html(&Heading {
         date: String::new(),
         version: String::new(),
     });
@@ -331,14 +331,14 @@ fn methods_of_slforge_plugins_are_named_and_count_once() {
 #[test]
 fn plugins_of_labapi_and_slforge_are_in_groups_of_their_own() {
     let start = Instant::now();
-    let mut spark = Spark::new(start, 50);
-    spark.start(start, None).unwrap();
+    let mut rspark = Rspark::new(start, 50);
+    rspark.start(start, None).unwrap();
     for second in 1..=2 {
-        spark.pass([MS, 0, 0, 0, 9 * MS, 0, 0]);
-        spark.tick(start + Duration::from_secs(second), both_hosts());
+        rspark.pass([MS, 0, 0, 0, 9 * MS, 0, 0]);
+        rspark.tick(start + Duration::from_secs(second), both_hosts());
     }
-    spark.stop(start + Duration::from_secs(2));
-    let html = spark.take_report().unwrap().html(&Heading {
+    rspark.stop(start + Duration::from_secs(2));
+    let html = rspark.take_report().unwrap().html(&Heading {
         date: String::new(),
         version: String::new(),
     });
@@ -398,15 +398,15 @@ fn the_chart_names_what_a_tick_may_take_without_hiding_a_number_of_its_axis() {
 #[test]
 fn the_network_opens_to_receiving_and_sending() {
     let start = Instant::now();
-    let mut spark = Spark::new(start, 50);
-    spark.start(start, None).unwrap();
+    let mut rspark = Rspark::new(start, 50);
+    rspark.start(start, None).unwrap();
     for second in 1..=2 {
-        spark.pass([4 * MS, 0, 2 * MS, 0, 0, 0, 0]);
-        spark.pass([0, 0, MS, 3 * MS, 0, 0, 0]);
-        spark.tick(start + Duration::from_secs(second), Vec::new());
+        rspark.pass([4 * MS, 0, 2 * MS, 0, 0, 0, 0]);
+        rspark.pass([0, 0, MS, 3 * MS, 0, 0, 0]);
+        rspark.tick(start + Duration::from_secs(second), Vec::new());
     }
-    spark.stop(start + Duration::from_secs(2));
-    let html = spark.take_report().unwrap().html(&Heading {
+    rspark.stop(start + Duration::from_secs(2));
+    let html = rspark.take_report().unwrap().html(&Heading {
         date: String::new(),
         version: String::new(),
     });

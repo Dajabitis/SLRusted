@@ -1,13 +1,13 @@
-//! The answers of the `spark` commands.
+//! The answers of the `rspark` commands.
 
 use std::fmt::Write as _;
 use std::time::Instant;
 
 use super::plugins::{Usages, add_usage, rows};
-use super::{Spark, WINDOWS};
+use super::{Rspark, WINDOWS};
 
-impl Spark {
-    /// The text of `spark tps`.
+impl Rspark {
+    /// The text of `rspark tps`.
     pub fn tps_text(&self, now: Instant, idle: bool) -> String {
         let up = now.saturating_duration_since(self.started.unwrap_or(now));
         let mut out = format!("TPS (the server aims for {}):", self.tickrate);
@@ -42,7 +42,7 @@ impl Spark {
         out
     }
 
-    /// The text of `spark health`.
+    /// The text of `rspark health`.
     pub fn health_text(&self) -> String {
         let health = &self.health;
         let or_unknown =
@@ -64,7 +64,7 @@ impl Spark {
         )
     }
 
-    /// The text of `spark plugins`.
+    /// The text of `rspark plugins`.
     pub fn plugins_text(&self) -> String {
         let mut usages = Usages::new();
         let mut ticks = 0;

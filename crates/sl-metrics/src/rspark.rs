@@ -1,4 +1,4 @@
-//! `spark`: what a tick of the server spends its time on, and which plugin takes how much of it.
+//! `rspark`: what a tick of the server spends its time on, and which plugin takes how much of it.
 //! The idea is that of spark by lucko for Minecraft; the code is not.
 //!
 //! The game loop tells about every pass and every tick. The last minutes are always kept, and a
@@ -20,13 +20,13 @@ pub use recording::Report;
 use recording::{LONGEST_RECORDING, Recording};
 pub use report::Heading;
 
-/// The windows of `spark tps`.
+/// The windows of `rspark tps`.
 const WINDOWS: [(&str, Duration); 3] = [
     ("10 s", Duration::from_secs(10)),
     ("1 min", Duration::from_secs(60)),
     ("5 min", Duration::from_secs(300)),
 ];
-/// What `spark plugins` looks back at.
+/// What `rspark plugins` looks back at.
 const PLUGIN_SECONDS: usize = 60;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -51,7 +51,7 @@ struct Second {
 }
 
 #[derive(Debug)]
-pub struct Spark {
+pub struct Rspark {
     /// The first tick.
     started: Option<Instant>,
     tickrate: u32,
@@ -65,7 +65,7 @@ pub struct Spark {
     finished: Option<Report>,
 }
 
-impl Spark {
+impl Rspark {
     pub fn new(now: Instant, tickrate: u32) -> Self {
         Self {
             started: None,
@@ -161,7 +161,7 @@ impl Spark {
     /// Records until [`Self::stop`], or for `length`, which is an hour at most.
     pub fn start(&mut self, now: Instant, length: Option<Duration>) -> Result<Duration, String> {
         if self.is_recording() {
-            return Err("Already recording. Use \"spark profiler stop\" first.".to_owned());
+            return Err("Already recording. Use \"rspark profiler stop\" first.".to_owned());
         }
         let length = length.unwrap_or(LONGEST_RECORDING).min(LONGEST_RECORDING);
         self.recording = Some(Recording {

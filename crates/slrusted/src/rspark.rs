@@ -1,9 +1,9 @@
-//! Feeds `spark` from the game loop and writes its reports.
+//! Feeds `rspark` from the game loop and writes its reports.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use sl_metrics::spark::{Cost, Heading, Piece, Pieces, Report};
+use sl_metrics::rspark::{Cost, Heading, Piece, Pieces, Report};
 
 use crate::slforge::Runtime;
 
@@ -49,18 +49,18 @@ pub(crate) fn costs(slforge: Option<&Runtime>) -> Vec<Cost> {
 
 /// On a thread of its own, so that the players do not feel it.
 pub(crate) fn write(report: Report, app_folder: &Path) {
-    let folder = app_folder.join("spark");
+    let folder = app_folder.join("rspark");
     let written = std::thread::Builder::new()
-        .name("spark report".to_owned())
+        .name("rspark report".to_owned())
         .spawn(move || match write_to(&report, &folder) {
-            Ok(file) => crate::log(format!("spark: the report is {}", file.display())),
+            Ok(file) => crate::log(format!("rspark: the report is {}", file.display())),
             Err(error) => crate::log(format!(
-                "spark: the report could not be written to {}: {error}",
+                "rspark: the report could not be written to {}: {error}",
                 folder.display()
             )),
         });
     if let Err(error) = written {
-        crate::log(format!("spark: the report could not be made: {error}"));
+        crate::log(format!("rspark: the report could not be made: {error}"));
     }
 }
 

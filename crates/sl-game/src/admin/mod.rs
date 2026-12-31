@@ -164,8 +164,8 @@ pub struct ServerInfo {
     pub crypto_debug: bool,
     /// The permissions plugins told about, for `perm permissions`.
     pub declared_permissions: Option<fn() -> Vec<DeclaredPermission>>,
-    /// What the `spark` command shows; `None` when it is turned off.
-    pub spark: Option<std::rc::Rc<std::cell::RefCell<sl_metrics::spark::Spark>>>,
+    /// What the `rspark` command shows; `None` when it is turned off.
+    pub rspark: Option<std::rc::Rc<std::cell::RefCell<sl_metrics::rspark::Rspark>>>,
 }
 
 /// The gameplay config keys `BanCommand` and `BanPlayer` read.
@@ -238,7 +238,7 @@ impl Default for ServerInfo {
             translations: None,
             crypto_debug: false,
             declared_permissions: None,
-            spark: None,
+            rspark: None,
         }
     }
 }

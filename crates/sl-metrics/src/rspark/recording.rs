@@ -1,4 +1,4 @@
-//! What is kept for a report while `spark profiler` records.
+//! What is kept for a report while `rspark profiler` records.
 
 use std::time::{Duration, Instant};
 

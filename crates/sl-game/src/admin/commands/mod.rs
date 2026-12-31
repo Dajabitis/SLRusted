@@ -12,8 +12,8 @@ pub mod gameplay;
 pub mod map_editor;
 pub mod perm;
 pub mod players;
+pub mod rspark;
 pub mod shared;
-pub mod spark;
 pub mod toys;
 
 use super::command::{CommandDef, Registry};
@@ -168,7 +168,7 @@ pub const REMOTE_ADMIN: &[&str] = &[
     "TeleportTreeCommand",
     // SLRusted's own commands, after the game's.
     "SLRusted.MapEditorCommand",
-    "SLRusted.SparkCommand",
+    "SLRusted.RsparkCommand",
 ];
 
 /// `GameConsoleCommandHandler.LoadGeneratedCommands` order.
@@ -223,7 +223,7 @@ pub const GAME_CONSOLE: &[&str] = &[
     "SLRusted.DecontaminationTimeCommand",
     "SLRusted.RoleTraceCommand",
     "SLRusted.MapEditorCommand",
-    "SLRusted.SparkCommand",
+    "SLRusted.RsparkCommand",
 ];
 
 /// `ClientCommandHandler.LoadGeneratedCommands` order.
@@ -260,7 +260,7 @@ pub fn all() -> Vec<Entry> {
     out.extend(facility::commands());
     out.extend(toys::commands());
     out.extend(map_editor::commands());
-    out.extend(spark::commands());
+    out.extend(rspark::commands());
     out
 }
 

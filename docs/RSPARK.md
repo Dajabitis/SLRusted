@@ -1,19 +1,22 @@
-# spark
+# rspark
 
 Shows what the server is busy with and which plugin takes how much of it. The idea is that of
 [spark by lucko](https://spark.lucko.me/) for Minecraft. The code is not, and problems with this one do not belong there.
 
 | Command | Shows |
 |---|---|
-| `spark tps` | TPS and how long a tick takes, for the last 10 seconds, minute and 5 minutes |
-| `spark health` | CPU, memory, players and objects |
-| `spark plugins` | How long each plugin takes, in the last minute |
-| `spark profiler start [seconds]` | Records for a report, for an hour at most |
-| `spark profiler stop` / `cancel` | Ends it with or without a report |
+| `rspark tps` | TPS and how long a tick takes, for the last 10 seconds, minute and 5 minutes |
+| `rspark health` | CPU, memory, players and objects |
+| `rspark plugins` | How long each plugin takes, in the last minute |
+| `rspark profiler start [seconds]` | Records for a report, for an hour at most |
+| `rspark profiler stop` / `cancel` | Ends it with or without a report |
 
-They work in the server console and, for those with the permission `ra.spark`, in the Remote Admin.
+`profiler` is another name for `rspark`, so `profiler tps` works too. `profiler start`, `profiler stop` and
+`profiler cancel` do not need the word twice.
 
-A report is one HTML file in `<app folder>/spark`. It opens in any browser, is sent nowhere, and has no names, ids or
+They work in the server console and, for those with the permission `ra.rspark`, in the Remote Admin.
+
+A report is one HTML file in `<app folder>/rspark`. It opens in any browser, is sent nowhere, and has no names, ids or
 addresses of players in it.
 
 It has a chart of the tick time, where that time went, and the slowest ticks. Rows with an arrow open: Plugins to those of
@@ -37,7 +40,7 @@ mean when the pointer is on them.
 ## Turning it off
 
 ```toml
-[spark]
+[rspark]
 enabled = false
 ```
 
