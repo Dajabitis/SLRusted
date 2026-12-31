@@ -58,7 +58,6 @@ impl ItemContact {
         self.net_id
             .cmp(&other.net_id)
             .then_with(|| self.other_item.cmp(&other.other_item))
-            .then_with(|| self.other_map.cmp(&other.other_map))
             .then_with(|| {
                 self.position
                     .iter()
@@ -67,6 +66,7 @@ impl ItemContact {
                     .find(|ordering| ordering.is_ne())
                     .unwrap_or(Ordering::Equal)
             })
+            .then_with(|| self.other_map.cmp(&other.other_map))
     }
 }
 
