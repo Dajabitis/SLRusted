@@ -53,7 +53,7 @@
 ## Alpha 5 · Windows x64 release candidate 36a42348 · 14 December 2026
 
 - Recorded all five corrected regressions in the strict workspace log. The paired capture matched 582/582 map objects with 713 identical components; 45 known component differences remain excluded.
-- Cargo reported 2,402 ok, 0 failed and 9 ignored. Fourteen `ok` results returned early. The [release candidate guide](docs/RELEASE-CANDIDATE.md) identifies each skip, the missing fixture or scenario, the tested executable and its SHA-256.
+- Cargo reported 2,402 ok, 0 failed and 9 ignored. Fourteen `ok` results returned early. The [release candidate guide](docs/archive/pb1/RELEASE-CANDIDATE.md) identifies each skip, the missing fixture or scenario, the tested executable and its SHA-256.
 - Both offline SLForge modes started and exited cleanly. Multiplayer passed 92/92 steps three times on seed 424242 (276/276 total). This is a local candidate; original-client acceptance is still pending.
 
 ## Alpha 5 · Dedicated 15.0 Public Beta 1 reference update
@@ -76,7 +76,7 @@
 
 - Keep ABI 22 and public signatures; avoid unused damage snapshots on an empty native bus and redundant stack materialization in optimized handlers.
 - Share immutable identity fields and use borrowed lookup in the warmed timing sink. Keep generation, owner, validation, cancellation and rollback checks.
-- Add [comparative fanout measurements and caveats](docs/SLFORGE-DAMAGE-MEASUREMENTS.md) and a [proposal for generated service wrappers](docs/SLFORGE-NATIVE-WRAPPER-PLAN.md). No runtime migration.
+- Add [comparative fanout measurements and caveats](docs/archive/slforge/SLFORGE-DAMAGE-MEASUREMENTS.md) and a [proposal for generated service wrappers](docs/archive/slforge/SLFORGE-NATIVE-WRAPPER-PLAN.md). No runtime migration.
 
 ## SLForge public SDK · unpublished, 2026-12-14
 

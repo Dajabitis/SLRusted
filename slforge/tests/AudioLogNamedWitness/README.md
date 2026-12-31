@@ -13,7 +13,7 @@ It reuses the existing Named optional export `HostAudioLogPlaybackStartedV1`,
    exact Named SDK2 / `SLForge.InProcess` closure. Build
    `AudioLogNamedWitness.csproj` with `/p:SLForgeSdkPath=<exact SDK DLL>`.
 2. Use the updated PB1 fixture data whose AudioLog prefab has real
-   `_clipSkipSeconds` and `_audioDuration` (`docs/PB1-AUDIO-LOG.md`). Older
+   `_clipSkipSeconds` and `_audioDuration` (`docs/archive/pb1/PB1-AUDIO-LOG.md`). Older
    identities without those fields fail the fixture's stock timing assertion.
 3. For each case (`active`, `idle`, `off`), use a fresh isolated fixture root:
    `plugins/witness.local.audio-log-named/` contains only the witness DLL and

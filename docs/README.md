@@ -20,8 +20,33 @@ Current public entry point for the `0.1.0-beta.1` / SCP:SL 15.0 PB2 development 
 ## Core developers and contributors
 
 - [Contributing](../CONTRIBUTING.md) and [architecture](ARCHITECTURE.md).
-- [Concurrency](CONCURRENCY.md), [custom worlds](CUSTOM-WORLD.md), [unified build](UNIFIED-BUILD.md).
-- [Roadmap](ROADMAP.md), [changelog](../CHANGELOG.md), [status and evidence](../STATUS.md), and [history](HISTORY.md).
+- [Custom worlds](CUSTOM-WORLD.md), [unified build](UNIFIED-BUILD.md), and [engineering references](reference/README.md).
+- [Roadmap](ROADMAP.md), [changelog](../CHANGELOG.md), and [status and evidence](../STATUS.md).
 - [Security and responsible reporting](../SECURITY.md).
 
-Treat dated alpha, PB1, benchmarking and NextGen design reports as historical or research-specific evidence unless the current status explicitly admits them. If a guide and current code disagree, prefer the current code and verified tests; report the discrepancy.
+## Documentation layout and research records
+
+| Location | Purpose |
+| --- | --- |
+| [docs/](README.md) | Stable public guides, current contracts and compatibility references |
+| [dx/](dx/README.md) | Plugin development and migration guides |
+| [dx/status/](dx/status/ACCEPTANCE.md) | Developer-experience qualification records |
+| [reference/](reference/README.md) | Network and optional tooling implementation notes |
+| [archive/](archive/README.md) | Dated PB1, PB2 and SLForge engineering records |
+| [bench/](bench/METHODOLOGY.md) | Benchmark methodology, plans and measured evidence |
+| [lab/](lab/API-COVERAGE.md) | Experimental lab coverage and runbooks |
+| [nextgen/](nextgen/PROJECT-STATE.md) | NextGen design, plans and stage-specific evidence |
+| [proposals/](proposals/) | Unmerged research proposals; not shipped behavior |
+| [HISTORY.md](HISTORY.md) | Legacy paths, historical documents retained for source/tool references |
+
+The root also retains established contract files, machine-readable ledgers and SDK packaging inputs. Their paths are part of existing tooling or published references; filenames alone do not establish current support. The [Alpha 5 concurrency audit](CONCURRENCY.md) is historical, not a current scheduler guarantee.
+
+Treat dated alpha, PB1, benchmarking and NextGen design reports as historical or research-specific evidence unless current status explicitly admits them. If a guide and current code disagree, prefer the current code and verified tests; report the discrepancy.
+
+## Maintaining the documentation
+
+- Update the existing guide that owns a subject; start new operator or plugin documentation from the relevant section above.
+- Put dated research and old candidate results under the scoped archive or existing research directory rather than the root.
+- Keep generated contracts, SDK packaging inputs and evidence referenced by tools at their established paths unless their consumers are deliberately updated.
+- Link to a specific source revision for historical claims and distinguish planned, source-only, tested and client-confirmed behavior.
+- Do not publish private game data, credentials, raw private traces or local evidence bundles.

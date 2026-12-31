@@ -26,7 +26,7 @@ of StickyFire or CustomEffectsAndItems.
 
 ## Acceptance (pending on this pilot revision)
 
-The previously verified [embedded scene lifecycle](../../../docs/09_CONTRACT_LEDGER.md#standard-damage-patch--linked-scene-acceptance-15-dec-2026)
+The previously verified [embedded scene lifecycle](../../../docs/archive/slforge/09_CONTRACT_LEDGER.md#standard-damage-patch--linked-scene-acceptance-15-dec-2026)
 proves owner-scene updates and generation retirement. The existing
 `run-scene.ps1 -Nethost <local-net8-nethost.dll> -Data <pinned-PB1-data>`
 gate now links this exact source and tests it in-memory with real CoreCLR,

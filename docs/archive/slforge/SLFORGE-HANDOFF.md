@@ -4,8 +4,8 @@
 
 Рабочий каталог `D:\SLRusted-events-expansion`, ветка
 `feature/slforge-events-expansion`, база до смены интерфейса `f9b19464`.
-Текущий HEAD проверяйте через `git rev-parse HEAD`. [Первый плагин](../slforge/README.md),
-[контракт и миграция](SLFORGE.md), [проверенные результаты](../STATUS.md).
+Текущий HEAD проверяйте через `git rev-parse HEAD`. [Первый плагин](../../../slforge/README.md),
+[контракт и миграция](../../SLFORGE.md), [проверенные результаты](../../../STATUS.md).
 Старые каталоги, ABI и команды из заметок ниже не являются текущей инструкцией.
 
 - Собирайте сервер, хост, SDK и плагины из одного среза. Managed ABI **22**,
@@ -21,7 +21,7 @@
   к проверенной очистке активного мира. Rust-модули подключаются статически.
 - Используйте только `D:\SLRusted-build-cache\target` и `--jobs 2`, без параллельных
   тяжёлых сборок. Windows: существующие зависимости .NET 8, локальные данные
-  15.0 и настоящий `nethost.dll`. См. [проверки](SLFORGE.md#проверка-публичного-sdk).
+  15.0 и настоящий `nethost.dll`. См. [проверки](../../SLFORGE.md#проверка-публичного-sdk).
   Проверка SDK с имитированными вызовами и прогон через серверное ядро дают
   разные гарантии. Ни то ни другое не подтверждает приёмку клиентом.
 
@@ -44,7 +44,7 @@ Get-Item target | Select-Object FullName,Target
 Get-PSDrive C,D
 ~~~
 
-Прочитай AGENTS.md в alpha3, STATUS.md, PLAN.md, docs/ARCHITECTURE.md и [спецификацию SLForge](SLFORGE.md), особенно §§ 3, 4, 7–10. Владелец отдельно поручил начать SLForge в рабочей ветке. Статус Phase 2 не менялся. Для навигации сначала используй codebase-memory-mcp, обнови индекс alpha3 после правок. Общайся с владельцем по-русски, код и README пиши по-английски.
+Прочитай AGENTS.md в alpha3, STATUS.md, PLAN.md, docs/ARCHITECTURE.md и [спецификацию SLForge](../../SLFORGE.md), особенно §§ 3, 4, 7–10. Владелец отдельно поручил начать SLForge в рабочей ветке. Статус Phase 2 не менялся. Для навигации сначала используй codebase-memory-mcp, обнови индекс alpha3 после правок. Общайся с владельцем по-русски, код и README пиши по-английски.
 
 ## Поручение владельца
 
@@ -127,7 +127,7 @@ run-inprocess.ps1 включает дополнительный release-бенч
 
 - 77 типизированных событий: ID 74–77 занимают последние четыре бита маски u64. Для следующего события нужен второй блок с версионированием, а не переиспользование существующих битов.
 - Managed ABI **21**, GameplayApiV1 **75** слотов, fingerprint `fnv1a64:25dfe5b38367c677`. Пересобрать SDK и хост вместе.
-- Custom Effects: [контракт и примеры Rust и C#](SLFORGE.md#53-custom-effects-implemented-server-extension-2026-12-14). Одна регистрация типа переживает перезапуск раунда, но живые экземпляры и таймеры не переносятся. Проверка реального использования предмета и регенерации: `sl-game --test custom_items` и `slforge/tests/run-gameplay.ps1`.
+- Custom Effects: [контракт и примеры Rust и C#](../../SLFORGE.md#53-custom-effects-implemented-server-extension-2026-12-14). Одна регистрация типа переживает перезапуск раунда, но живые экземпляры и таймеры не переносятся. Проверка реального использования предмета и регенерации: `sl-game --test custom_items` и `slforge/tests/run-gameplay.ps1`.
 - Консоль: `slforge list | info <id> | status | costs | load <dir> | enable <dir> | disable <id> | reload <id> | unload <id> | drain` (enable/disable — алиасы без персистентности).
 - Известные предсуществующие падения strict workspace (не ночные регрессии, подтверждено на 4fa4bf6): effects schema count 78≠77 и oracle layouts — лечатся alpha5sync-данными; ntf_flight оба теста — нет deployment-настроек в локальных identities.json (нужна регенерация данных владельцем); guard loadout timing (348.94 vs 349.0) — ds-sync timing.
 - Воспроизведение gate: `cargo fmt --all -- --check`, workspace clippy `-D warnings`, strict workspace (env см. выше в файле), `dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests` (375 assertions), `slforge/tests/run-gameplay.ps1 -Nethost <dotnet packs path>`, bench `SLFORGE_BENCH=1 dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests`.
