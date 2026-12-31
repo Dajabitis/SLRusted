@@ -1,0 +1,26 @@
+name: Idea
+description: Something the server should be able to do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should it do
+      description: Also say what you need it for. There may be a way already.
+    validations:
+      required: true
+  - type: dropdown
+    id: vanilla
+    attributes:
+      label: Does a normal SCP:SL server have it?
+      options:
+        - "Yes, it is missing here"
+        - "No, it would be new"
+        - I don't know
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example
+      description: A plugin or another server that does it, a picture, or how the command could look.

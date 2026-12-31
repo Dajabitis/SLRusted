@@ -51,5 +51,7 @@ were taken on 31 December 2026, up to [`a5649508`](https://github.com/klo344343/
 | [SLForge plugin guides](docs/dx/README.md) | Events, commands, configuration, packaging and moving from LabAPI or EXILED |
 | [Architecture](docs/ARCHITECTURE.md) | How the code is laid out |
 | [Operations](docs/OPERATIONS.md) | Building, testing and packaging in detail |
+| [Contributing](CONTRIBUTING.md) | Reporting bugs and changing the code |
+| [Security](SECURITY.md) | Reporting security problems in private |
 | [Changelog](CHANGELOG.md) | What has changed |
 | [Archive](docs/archive/README.md) | Old reports and plans |
