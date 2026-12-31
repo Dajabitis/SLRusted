@@ -46,6 +46,8 @@ pub const DAMAGE_IMMUNITY_TIME: f64 = 3.0;
 #[derive(Clone, Debug)]
 pub struct Scp1509Template {
     pub melee_damage: f32,
+    /// PB2 Scp1509Item._secondaryTargetDamage (20, including breakable glass).
+    pub secondary_target_damage: f32,
     pub melee_delay: f32,
     pub melee_cooldown: f32,
     pub shield_regen: f32,
@@ -62,8 +64,12 @@ pub struct Scp1509Template {
 impl Scp1509Template {
     pub fn parse(item: &serde_json::Value) -> Option<Self> {
         let f = &item["fields"];
+        let melee_damage = float(field(f, "MeleeDamage"))?;
         Some(Self {
-            melee_damage: float(field(f, "MeleeDamage"))?,
+            melee_damage,
+            // Older data did not serialize this separately.
+            secondary_target_damage: float(field(f, "_secondaryTargetDamage"))
+                .unwrap_or(melee_damage / 2.0),
             melee_delay: float(field(f, "_meleeDelay"))?,
             melee_cooldown: float(field(f, "_meleeCooldown"))?,
             shield_regen: float(field(f, "ShieldRegenRate"))?,
