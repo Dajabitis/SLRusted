@@ -135,6 +135,7 @@ fn inventory_stacks_keep_support_on_thin_and_thick_floors() {
                 ),
             ]),
             connector_walls: HashMap::new(),
+            clutter_conflicts: Default::default(),
             primitive_meshes: HashMap::new(),
             dynamics: Some(DynamicsData {
                 gravity: [0.0, -9.81, 0.0],
