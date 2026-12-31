@@ -425,3 +425,59 @@ fn the_network_opens_to_receiving_and_sending() {
     let html = report(|_| MS, &[]);
     assert!(!html.contains("row piece"));
 }
+
+/// Seconds with 50 passes of 0.5 ms and one tick, as an idle server makes them.
+fn idle(rspark: &mut Rspark, start: Instant, passes: std::ops::Range<u64>) {
+    for pass in passes {
+        let now = start + Duration::from_millis((pass + 1) * 20);
+        rspark.pass(game(MS / 2));
+        let costs = vec![cost(LABAPI_BRIDGE, "owner_work", 1, MS / 4, MS / 4)];
+        rspark.idle_pass(now, costs, pass % 50 == 49);
+    }
+}
+
+#[test]
+fn the_passes_of_an_idle_server_are_no_long_tick() {
+    let start = Instant::now();
+    let mut rspark = Rspark::new(start, 50);
+    rspark.start(start, None).unwrap();
+    idle(&mut rspark, start, 0..500);
+    let end = start + Duration::from_secs(10);
+    let text = rspark.tps_text(end, true);
+    assert!(text.contains("1.0 TPS, a tick takes 0.50 ms"), "{text}");
+    assert!(rspark.plugins_text().contains("0.25 ms (1.2%)"));
+    rspark.stop(end);
+    let html = rspark.take_report().unwrap().html(&Heading {
+        date: String::new(),
+        version: String::new(),
+    });
+    assert!(html.contains("The server idled the whole time, as nobody was on."));
+    assert!(html.contains("<strong>idle</strong>"));
+    assert!(html.contains("<strong>0.50 ms</strong>"));
+    assert!(html.contains(">0:03, idle</text>"));
+    assert!(html.contains("0.50 ms used"));
+    assert!(!html.contains("more than the"));
+    assert!(!html.contains("<mark class=\"too-long\">0"));
+}
+
+#[test]
+fn tps_leaves_out_the_time_the_server_idled() {
+    let start = Instant::now();
+    let mut rspark = Rspark::new(start, 50);
+    rspark.start(start, None).unwrap();
+    idle(&mut rspark, start, 0..249);
+    for tick in 250..500 {
+        rspark.pass(game(2 * MS));
+        rspark.tick(start + Duration::from_millis(tick * 20 + 1), Vec::new());
+    }
+    rspark.stop(start + Duration::from_secs(10));
+    let html = rspark.take_report().unwrap().html(&Heading {
+        date: String::new(),
+        version: String::new(),
+    });
+    assert!(html.contains("The server idled for 5 s, as nobody was on."));
+    assert!(html.contains("<strong>50.0 of 50</strong>"));
+    assert!(html.contains(">0:02, idle</text>") && html.contains(">0:07, 50 TPS</text>"));
+    // Someone was on all the time.
+    assert!(!report(|_| MS, &[]).contains("class=\"idle\""));
+}

@@ -15,6 +15,9 @@ pub(super) const WORTH_NAMING: u64 = 10;
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Point {
     pub(super) ticks: u32,
+    /// The ticks, and the passes of an idle server.
+    pub(super) passes: u32,
+    pub(super) idle: bool,
     pub(super) busy_ns: u64,
     pub(super) slowest_ns: u64,
 }
@@ -46,6 +49,7 @@ pub(super) struct Recording {
     pub(super) started: Instant,
     pub(super) ends: Instant,
     pub(super) points: Vec<Point>,
+    /// How long every tick took, and every pass of an idle server.
     pub(super) ticks: Vec<u64>,
     pub(super) pieces: Pieces,
     pub(super) usages: Usages,
@@ -65,10 +69,43 @@ impl Report {
     pub fn html(&self, heading: &Heading) -> String {
         report::html(self, heading)
     }
+
+    /// How long the server idled.
+    pub(super) fn idled(&self) -> Duration {
+        let points = self.recording.points.iter().enumerate();
+        points
+            .filter(|(_, point)| point.idle)
+            .map(|(second, _)| {
+                let left = self
+                    .lasted
+                    .saturating_sub(Duration::from_secs(second as u64));
+                left.min(Duration::from_secs(1))
+            })
+            .sum()
+    }
+
+    /// The ticks per second while it did not idle, if that was long enough to tell.
+    pub(super) fn tps(&self) -> Option<f64> {
+        let awake = self.lasted.saturating_sub(self.idled()).as_secs_f64();
+        let points = self.recording.points.iter().filter(|point| !point.idle);
+        let ticks: u32 = points.map(|point| point.ticks).sum();
+        if self.idled() == Duration::ZERO {
+            Some(f64::from(ticks) / awake.max(1.0))
+        } else {
+            (awake >= 1.0).then(|| f64::from(ticks) / awake)
+        }
+    }
 }
 
 impl Recording {
-    pub(super) fn tick(&mut self, now: Instant, pieces: Pieces, costs: &[Cost]) {
+    pub(super) fn tick(
+        &mut self,
+        now: Instant,
+        pieces: Pieces,
+        costs: &[Cost],
+        is_tick: bool,
+        idle: bool,
+    ) {
         let after = now.saturating_duration_since(self.started);
         let busy_ns: u64 = pieces.iter().sum();
         // A second in which the server stood still has a point too.
@@ -77,7 +114,9 @@ impl Recording {
             self.points.resize(second + 1, Point::default());
         }
         let point = &mut self.points[second];
-        point.ticks += 1;
+        point.ticks += u32::from(is_tick);
+        point.passes += 1;
+        point.idle |= idle;
         point.busy_ns += busy_ns;
         point.slowest_ns = point.slowest_ns.max(busy_ns);
         self.ticks.push(busy_ns);

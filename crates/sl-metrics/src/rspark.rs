@@ -42,10 +42,13 @@ pub struct Health {
 struct Tick {
     at: Instant,
     busy_ns: u64,
+    /// Not one of the passes without a tick that an idle server makes.
+    is_tick: bool,
 }
 
 #[derive(Debug, Default)]
 struct Second {
+    /// With the passes of an idle server.
     ticks: u32,
     usages: Usages,
 }
@@ -92,13 +95,27 @@ impl Rspark {
     }
 
     /// The last pass had a tick. `costs` is what plugins did since the one before.
-    pub fn tick(&mut self, now: Instant, mut costs: Vec<Cost>) {
+    pub fn tick(&mut self, now: Instant, costs: Vec<Cost>) {
+        self.add(now, costs, true, false);
+    }
+
+    /// The last pass was one of an idle server. It has a tick only about once a second then, but
+    /// passes go on, and all of them together would look like one tick that took far too long.
+    pub fn idle_pass(&mut self, now: Instant, costs: Vec<Cost>, is_tick: bool) {
+        self.add(now, costs, is_tick, true);
+    }
+
+    fn add(&mut self, now: Instant, mut costs: Vec<Cost>, is_tick: bool, idle: bool) {
         take_apart(&mut costs);
         // The server may take long to start, which is not a time without ticks.
         self.started.get_or_insert(now);
         let pieces = std::mem::take(&mut self.pieces);
         let busy_ns = pieces.iter().sum();
-        self.ticks.push_back(Tick { at: now, busy_ns });
+        self.ticks.push_back(Tick {
+            at: now,
+            busy_ns,
+            is_tick,
+        });
         let longest = WINDOWS[WINDOWS.len() - 1].1;
         while self
             .ticks
@@ -119,7 +136,7 @@ impl Rspark {
             }
         }
         if let Some(recording) = &mut self.recording {
-            recording.tick(now, pieces, &costs);
+            recording.tick(now, pieces, &costs, is_tick, idle);
             if now >= recording.ends {
                 self.stop(now);
             }

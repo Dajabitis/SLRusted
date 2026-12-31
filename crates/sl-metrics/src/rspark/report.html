@@ -74,6 +74,9 @@
   .help.right .info { right: 0; left: auto; }
   .help:is(:hover, :focus-visible) .info { visibility: visible; }
 
+  .idle { margin: 18px 0 0; padding: 10px 14px; border-radius: 0 6px 6px 0; background: color-mix(in srgb, var(--long) 13%, transparent); box-shadow: inset 4px 0 var(--long); font-size: 14px; }
+  .idle b { color: var(--long); font-weight: 600; }
+
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 22px; }
   .tiles div { padding: 9px 14px; border-radius: 0 6px 6px 0; background: color-mix(in srgb, var(--color) 13%, transparent); box-shadow: inset 4px 0 var(--color); }
   .tiles small { display: block; color: var(--quiet); font-size: 13px; }
@@ -247,6 +250,7 @@
 
 <h1>Server profile</h1>
 <p class="quiet">{{date}}, {{lasted}}, SLRusted {{version}}</p>
+{{idle}}
 
 <div class="tiles">
 {{summary}}

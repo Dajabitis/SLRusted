@@ -35,6 +35,8 @@ mean when the pointer is on them.
   it too, such as what goes on after an `await`. What a Harmony patch does counts for whoever called the patched method.
 - **Network** is **receiving**, with new connections, and **sending**, with making what the players get, such as where
   everyone is. What the server does with what it received is in **Messages from players**.
+- **Idle:** with nobody on, the server makes about one tick a second on purpose. The report says so, leaves that time out
+  of the TPS, and counts each pass of the server's loop as a tick.
 - **Game** is not split further.
 
 ## Turning it off

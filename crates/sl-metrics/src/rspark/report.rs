@@ -25,6 +25,7 @@ pub(super) fn html(report: &Report, heading: &Heading) -> String {
         ("date", escape(&heading.date)),
         ("version", escape(&heading.version)),
         ("lasted", length(report.lasted.as_secs())),
+        ("idle", idle(report)),
         ("summary", summary(report)),
         ("chart", chart::chart(report)),
         ("tick", table::tick(report)),
@@ -48,17 +49,39 @@ pub(super) fn html(report: &Report, heading: &Heading) -> String {
     out
 }
 
+/// Why there were fewer ticks than there should be, when nobody was on.
+fn idle(report: &Report) -> String {
+    let idled = report.idled();
+    if idled.is_zero() {
+        return String::new();
+    }
+    let when = if report.tps().is_none() {
+        "the whole time".to_owned()
+    } else {
+        format!("for {}", length(idled.as_secs_f64().round() as u64))
+    };
+    format!(
+        "<p class=\"idle\"><b>The server idled {when}, as nobody was on.</b> It makes only a few ticks \
+         then, which is no lag. Each pass of its loop counts as a tick here. To see how busy it really \
+         gets, record while people play.</p>"
+    )
+}
+
 fn summary(report: &Report) -> String {
     let recording = &report.recording;
     let mut ticks = recording.ticks.clone();
     ticks.sort_unstable();
-    let tps = ticks.len() as f64 / report.lasted.as_secs_f64().max(1.0);
-    let mut tiles = vec![(
-        "network",
-        "TPS",
-        "Ticks the server made in a second, and how many it should make.",
-        format!("{tps:.1} of {}", report.tickrate),
-    )];
+    let (tps, tps_info) = match report.tps() {
+        Some(tps) => (
+            format!("{tps:.1} of {}", report.tickrate),
+            "Ticks the server made in a second, and how many it should make.",
+        ),
+        None => (
+            "idle".to_owned(),
+            "Nobody was on, so the server made only a few ticks, as it should.",
+        ),
+    };
+    let mut tiles = vec![("network", "TPS", tps_info, tps)];
     if !ticks.is_empty() {
         tiles.extend([
             (

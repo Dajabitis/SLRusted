@@ -5670,7 +5670,9 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             let mut rspark = rspark.borrow_mut();
             let now = Instant::now();
             rspark.pass(pass.pieces());
-            if rspark_ticked {
+            if server_info.idle {
+                rspark.idle_pass(now, rspark::costs(slforge.as_ref()), rspark_ticked);
+            } else if rspark_ticked {
                 rspark.tick(now, rspark::costs(slforge.as_ref()));
             }
             if rspark.is_second_over(now) {

@@ -24,7 +24,8 @@ const MOST_POINTS: usize = 240;
 /// A stretch of the recording: when it began, and its ticks in milliseconds.
 struct Stretch {
     second: usize,
-    tps: f64,
+    /// `None` while the server idled.
+    tps: Option<f64>,
     average: f64,
     slowest: f64,
 }
@@ -38,6 +39,8 @@ fn stretches(report: &Report) -> Vec<Stretch> {
         .enumerate()
         .map(|(index, chunk)| {
             let ticks: u32 = chunk.iter().map(|point| point.ticks).sum();
+            let passes: u32 = chunk.iter().map(|point| point.passes).sum();
+            let idle = chunk.iter().any(|point| point.idle);
             let busy: u64 = chunk.iter().map(|point| point.busy_ns).sum();
             let slowest = chunk.iter().map(|point| point.slowest_ns).max();
             let start = index * step;
@@ -49,8 +52,8 @@ fn stretches(report: &Report) -> Vec<Stretch> {
             };
             Stretch {
                 second: start,
-                tps: f64::from(ticks) / seconds,
-                average: busy as f64 / f64::from(ticks.max(1)) / 1e6,
+                tps: (!idle).then(|| f64::from(ticks) / seconds),
+                average: busy as f64 / f64::from(passes.max(1)) / 1e6,
                 slowest: slowest.unwrap_or(0) as f64 / 1e6,
             }
         })
@@ -203,11 +206,14 @@ fn tip(stretch: &Stretch, x: f64, average: f64, slowest: f64) -> String {
          <circle cx=\"{x:.1}\" cy=\"{slowest:.1}\" r=\"5\" fill=\"var(--slowest)\"/>\n        \
          <circle cx=\"{x:.1}\" cy=\"{average:.1}\" r=\"5\" fill=\"var(--average)\"/>\n        \
          <rect x=\"{left:.1}\" y=\"{TOP}\" width=\"{TIP_WIDTH}\" height=\"66\" rx=\"6\"/>\n        \
-         <text class=\"when\" x=\"{:.1}\" y=\"{:.1}\">{}, {:.0} TPS</text>\n",
+         <text class=\"when\" x=\"{:.1}\" y=\"{:.1}\">{}, {}</text>\n",
         left + 12.0,
         TOP + 19.0,
         clock(stretch.second as u64),
-        stretch.tps
+        match stretch.tps {
+            Some(tps) => format!("{tps:.0} TPS"),
+            None => "idle".to_owned(),
+        }
     );
     for (row, (name, value)) in [("slowest", stretch.slowest), ("average", stretch.average)]
         .into_iter()

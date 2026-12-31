@@ -12,17 +12,19 @@ impl Rspark {
         let up = now.saturating_duration_since(self.started.unwrap_or(now));
         let mut out = format!("TPS (the server aims for {}):", self.tickrate);
         for (name, window) in WINDOWS {
+            let mut ticks = 0;
             let mut busy: Vec<u64> = self
                 .ticks
                 .iter()
                 .rev()
                 .take_while(|tick| now.saturating_duration_since(tick.at) < window)
+                .inspect(|tick| ticks += u32::from(tick.is_tick))
                 .map(|tick| tick.busy_ns)
                 .collect();
             if busy.is_empty() {
                 continue;
             }
-            let tps = busy.len() as f64 / window.min(up).as_secs_f64().max(1.0);
+            let tps = f64::from(ticks) / window.min(up).as_secs_f64().max(1.0);
             busy.sort_unstable();
             let _ = write!(
                 out,
