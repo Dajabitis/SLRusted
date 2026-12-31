@@ -6,6 +6,8 @@ mod contact_trace;
 mod contacts;
 #[cfg(feature = "experimental-ordinary-box-soft-ccd")]
 mod experimental_soft_ccd;
+#[cfg(feature = "experimental-ordinary-moving-gravity")]
+mod experimental_moving_gravity;
 mod free_fall;
 mod geometry;
 mod pickup_sleep;
@@ -188,6 +190,8 @@ pub struct Dynamics {
     prototypes: HashMap<PrototypeKey, Prototype>,
     items: HashMap<u32, r::RigidBodyHandle>,
     inventory_falls: Vec<r::RigidBodyHandle>,
+    #[cfg(feature = "experimental-ordinary-moving-gravity")]
+    experimental_raw_falls: HashSet<r::RigidBodyHandle>,
     /// Normal pickup bodies receive the authored default angular limit. Keep this
     /// separate from inventory-only raised limits and quiet-energy eligibility.
     pickup_angular_caps: HashSet<r::RigidBodyHandle>,
@@ -348,6 +352,8 @@ impl Clone for Dynamics {
             prototypes: self.prototypes.clone(),
             items: self.items.clone(),
             inventory_falls: self.inventory_falls.clone(),
+            #[cfg(feature = "experimental-ordinary-moving-gravity")]
+            experimental_raw_falls: self.experimental_raw_falls.clone(),
             pickup_angular_caps: self.pickup_angular_caps.clone(),
             angular_limits: self.angular_limits.clone(),
             sleep_energy_times: self.sleep_energy_times.clone(),
@@ -455,6 +461,8 @@ impl Dynamics {
             prototypes: HashMap::new(),
             items: HashMap::new(),
             inventory_falls: Vec::new(),
+            #[cfg(feature = "experimental-ordinary-moving-gravity")]
+            experimental_raw_falls: HashSet::new(),
             pickup_angular_caps: HashSet::new(),
             angular_limits: HashMap::new(),
             sleep_energy_times: HashMap::new(),
@@ -1047,6 +1055,10 @@ impl Dynamics {
             let handle = self.items[&net_id];
             if self.world.bodies[handle].is_dynamic() {
                 self.pickup_angular_caps.insert(handle);
+                #[cfg(feature = "experimental-ordinary-moving-gravity")]
+                if ccd && motion.velocity != [0.0; 3] {
+                    experimental_moving_gravity::enroll(self, handle);
+                }
             }
         }
         spawned
@@ -1446,6 +1458,8 @@ impl Dynamics {
         }
         self.watched.remove(&net_id);
         self.inventory_falls.retain(|&falling| falling != handle);
+        #[cfg(feature = "experimental-ordinary-moving-gravity")]
+        self.experimental_raw_falls.remove(&handle);
         self.pickup_angular_caps.remove(&handle);
         self.angular_limits.remove(&handle);
         self.sleep_energy_times.remove(&handle);
@@ -1465,6 +1479,8 @@ impl Dynamics {
             return;
         };
         self.watched.insert(net_id);
+        #[cfg(feature = "experimental-ordinary-moving-gravity")]
+        self.experimental_raw_falls.remove(&handle); // existing watched fall owns this handle.
         let body = &self.world.bodies[handle];
         if body.is_dynamic()
             && !body.is_sleeping()
@@ -1690,6 +1706,8 @@ impl Dynamics {
         let Some(&handle) = self.items.get(&net_id) else {
             return false;
         };
+        #[cfg(feature = "experimental-ordinary-moving-gravity")]
+        experimental_moving_gravity::stop(self, handle);
         let Some(body) = self.world.bodies.get_mut(handle) else {
             return false;
         };
@@ -1727,6 +1745,8 @@ impl Dynamics {
         let Some(&handle) = self.items.get(&net_id) else {
             return false;
         };
+        #[cfg(feature = "experimental-ordinary-moving-gravity")]
+        experimental_moving_gravity::stop(self, handle);
         let Some(body) = self.world.bodies.get_mut(handle) else {
             return false;
         };
@@ -1795,6 +1815,8 @@ impl Dynamics {
 
     fn dynamic_body_mut(&mut self, net_id: u32) -> Option<&mut r::RigidBody> {
         let handle = *self.items.get(&net_id)?;
+        #[cfg(feature = "experimental-ordinary-moving-gravity")]
+        experimental_moving_gravity::stop(self, handle);
         let body = self
             .world
             .bodies
@@ -2009,6 +2031,8 @@ impl Dynamics {
             #[cfg(feature = "experimental-ordinary-box-soft-ccd")]
             experimental_soft_ccd::prepare(self);
             pickup_sleep::prepare(self, &mut energy_sleep_overrides);
+            #[cfg(feature = "experimental-ordinary-moving-gravity")]
+            let raw_fall_step = experimental_moving_gravity::prepare(self);
             for &net_id in &self.watched {
                 let Some(motion) = self.motion(net_id).filter(|motion| !motion.sleeping) else {
                     continue;
@@ -2056,12 +2080,16 @@ impl Dynamics {
             if let Some(snapshot) = contact_trace {
                 snapshot.log_after(&self.world, self.trace_step + 1);
             }
+            #[cfg(feature = "experimental-ordinary-moving-gravity")]
+            experimental_moving_gravity::prune_after(self, raw_fall_step);
             free_fall::finish(
                 &mut self.world,
                 &mut self.inventory_falls,
                 &self.transported,
             );
             pickup_sleep::finish(self, &mut energy_sleep_overrides);
+            #[cfg(feature = "experimental-ordinary-moving-gravity")]
+            experimental_moving_gravity::retain_pending(self);
             if let Some(net_id) = trace {
                 self.trace_step += 1;
                 if let Some(motion) = self.motion(net_id) {
@@ -2829,6 +2857,131 @@ mod tests {
         map
     }
 
+    #[cfg(feature = "experimental-ordinary-moving-gravity")]
+    fn moving_gravity_world(shape: r::SharedShape) -> PhysicsWorld {
+        let mut map = world();
+        let sim = map.dynamics_mut().unwrap();
+        let settings = inventory_contact_settings();
+        sim.contact_settings = Some(settings);
+        sim.world.integration_parameters.num_solver_iterations =
+            settings.solver_iterations as usize;
+        sim.world.integration_parameters.num_internal_pgs_iterations =
+            settings.solver_velocity_iterations as usize;
+        sim.world
+            .integration_parameters
+            .normalized_prediction_distance = settings.contact_offset * 2.0;
+        let part = &mut sim.prototypes.get_mut(&(ASSET, None)).unwrap().parts[0];
+        part.builder.shape = shape;
+        part.volume = part.builder.shape.mass_properties(1.0).mass();
+        map
+    }
+
+    #[cfg(feature = "experimental-ordinary-moving-gravity")]
+    #[test]
+    fn raw_moving_gravity_matches_single_step_positions_and_keeps_velocity() {
+        for shape in [
+            r::SharedShape::ball(0.1),
+            r::SharedShape::cuboid(0.13, 0.046, 0.098),
+            r::SharedShape::cuboid(0.0266, 0.0266, 0.00675),
+        ] {
+            for spin in [0., 4.] {
+                let mut map = moving_gravity_world(shape.clone());
+                let sim = map.dynamics_mut().unwrap();
+                assert!(sim.spawn_item(
+                    ID,
+                    ASSET,
+                    Motion {
+                        velocity: [1.5, 0., 0.],
+                        angular_velocity: [spin, 0., 0.],
+                        ..Motion::at([0., 3., 0.], ROTATION)
+                    },
+                    Some(0.7),
+                    true,
+                    None
+                ));
+                let handle = sim.items[&ID];
+                assert!(sim.experimental_raw_falls.contains(&handle));
+                let mut updates = Vec::new();
+                for tick in 1..=24 {
+                    sim.advance(STEP, &mut updates);
+                    let m = sim.motion(ID).unwrap();
+                    let t = tick as f32;
+                    let dt = STEP as f32;
+                    let expected_y = 3.0 - 9.81 * dt * dt * t * (t + 1.0) * 0.5;
+                    assert!(
+                        (m.position[1] - expected_y).abs() < 0.0001,
+                        "tick={tick} spin={spin}: {m:?} expected {expected_y}"
+                    );
+                    assert!((m.velocity[1] + 9.81 * dt * t).abs() < 0.00002);
+                    assert!((m.velocity[0] - 1.5).abs() < 0.00001);
+                }
+                assert!(sim.experimental_raw_falls.contains(&handle));
+                assert!(sim.world.bodies[handle].is_ccd_enabled());
+            }
+        }
+    }
+
+    #[cfg(feature = "experimental-ordinary-moving-gravity")]
+    #[test]
+    fn raw_moving_gravity_stops_on_hard_ccd_clamp_and_never_resumes() {
+        let mut map = moving_gravity_world(r::SharedShape::cuboid(0.1, 0.1, 0.1));
+        let sim = map.dynamics_mut().unwrap();
+        assert!(sim.spawn_item(
+            ID,
+            ASSET,
+            Motion {
+                velocity: [30., 0., 0.],
+                angular_velocity: [4., 0., 0.],
+                ..Motion::at([1.5, 1.3, 0.], ROTATION)
+            },
+            Some(0.7),
+            true,
+            None
+        ));
+        let handle = sim.items[&ID];
+        assert!(sim.experimental_raw_falls.contains(&handle));
+        let mut updates = Vec::new();
+        sim.advance(STEP, &mut updates);
+        assert!(!sim.experimental_raw_falls.contains(&handle));
+        assert!(!sim.inventory_falls.contains(&handle));
+        assert!(sim.motion(ID).unwrap().position[0] < 1.9);
+        for _ in 0..250 {
+            sim.advance(STEP, &mut updates);
+            let m = sim.motion(ID).unwrap();
+            assert!(m.position[0] < 1.9 && m.position[1] > 0.04, "{m:?}");
+            assert!(!sim.experimental_raw_falls.contains(&handle));
+        }
+        assert!(sim.world.bodies[handle].is_ccd_enabled());
+    }
+
+    #[cfg(feature = "experimental-ordinary-moving-gravity")]
+    #[test]
+    fn raw_moving_gravity_ownership_transfers_to_watch_and_external_impulse_ends_trial() {
+        let mut map = moving_gravity_world(r::SharedShape::ball(0.1));
+        let sim = map.dynamics_mut().unwrap();
+        let motion = Motion {
+            velocity: [1.5, 0., 0.],
+            ..Motion::at([0., 3., 0.], ROTATION)
+        };
+        assert!(sim.spawn_item(ID, ASSET, motion, Some(0.7), true, None));
+        let handle = sim.items[&ID];
+        sim.watch(ID);
+        assert!(!sim.experimental_raw_falls.contains(&handle));
+        assert_eq!(
+            sim.inventory_falls.iter().filter(|&&h| h == handle).count(),
+            1
+        );
+        assert!(sim.remove(ID));
+        assert!(sim.spawn_item(ID, ASSET, motion, Some(0.7), true, None));
+        let next = sim.items[&ID];
+        assert!(sim.experimental_raw_falls.contains(&next));
+        assert!(sim.apply_velocity_change(ID, [0., 1., 0.]));
+        assert!(!sim.experimental_raw_falls.contains(&next));
+        assert!(!sim.inventory_falls.contains(&next));
+        assert!(sim.remove(ID));
+        assert!(sim.spawn_thrown_projectile(ID, ASSET, motion, 1.));
+        assert!(!sim.experimental_raw_falls.contains(&sim.items[&ID]));
+    }
     fn attach(map: &mut PhysicsWorld, data: DynamicsData, spec: RigidBodyData, ball: Placement) {
         attach_with_executor(map, data, spec, ball, None);
     }

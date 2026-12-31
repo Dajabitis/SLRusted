@@ -19,6 +19,8 @@ sl-profiling = { workspace = true, optional = true }
 experimental-ordinary-box-soft-ccd = []
 # Additional, independently switchable lab-only PhysX friction-offset witness.
 experimental-ordinary-box-friction-offset = ["experimental-ordinary-box-soft-ccd"]
+# Local-only witness for mathematically matched, unobstructed ordinary moving drops.
+experimental-ordinary-moving-gravity = []
 physics-profiler = ["rapier3d/profiler"]
 # Independent of Rapier's own profiler and the experimental parallel feature.
 profiling = ["dep:sl-profiling", "sl-profiling/profiling"]
