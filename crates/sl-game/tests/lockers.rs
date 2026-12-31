@@ -59,25 +59,31 @@ fn lockers_pedestals_and_door_spawns() {
 
 #[test]
 fn pb2_lower_drawer_actual_two_pickup_motion_after_owner_tick() {
-    observe_locker_fixture(false, |_, _, _| {}, true, false, false);
+    observe_locker_fixture(false, |_, _, _| {}, true, false, false, false);
 }
 
 #[test]
 fn pb2_scp127_container_accepts_normal_keycard_interaction() {
-    observe_locker_fixture(false, |_, _, _| {}, false, true, false);
+    observe_locker_fixture(false, |_, _, _| {}, false, true, false, false);
 }
 
 #[test]
 #[ignore = "requires explicit admitted PB2 data with personnel-locker overlay"]
 fn pb2_surface_personnel_lockers_open_drawer_door_and_spawn_native_bundles_once() {
-    observe_locker_fixture(false, |_, _, _| {}, false, false, true);
+    observe_locker_fixture(false, |_, _, _| {}, false, false, true, false);
+}
+
+#[test]
+#[ignore = "requires explicit admitted PB2 data"]
+fn pb2_microhid_pedestal_collection_sets_native_unplug_and_pickup_sound_markers() {
+    observe_locker_fixture(false, |_, _, _| {}, false, false, false, true);
 }
 
 pub fn observe_locker_route(
     paired: bool,
     hook: impl FnMut(&mut MirrorServer, &str, Option<sl_plugin_api::LockerToggled>),
 ) {
-    observe_locker_fixture(paired, hook, false, false, false);
+    observe_locker_fixture(paired, hook, false, false, false, false);
 }
 
 fn observe_locker_fixture(
@@ -86,9 +92,10 @@ fn observe_locker_fixture(
     lower_drawer: bool,
     scp127_only: bool,
     personnel_only: bool,
+    microhid_only: bool,
 ) {
     let pinned = std::env::var_os("SLRUSTED_FACILITY_ROUTE_TEST_DATA");
-    if lower_drawer || scp127_only || personnel_only {
+    if lower_drawer || scp127_only || personnel_only || microhid_only {
         assert!(
             pinned.as_ref().is_some_and(|p| !p.is_empty()),
             "explicit PB2 data required"
@@ -193,7 +200,7 @@ fn observe_locker_fixture(
     let mut dist_rng = DotNetRandom::new(7);
     let mut structures =
         sl_mapgen::distribute_structures(&mapgen, &facility, &mut dist_rng).unwrap();
-    let ewl_fixture = if lower_drawer || scp127_only || personnel_only {
+    let ewl_fixture = if lower_drawer || scp127_only || personnel_only || microhid_only {
         None
     } else {
         let (template, ewl) = mapgen
@@ -393,7 +400,7 @@ fn observe_locker_fixture(
         "{:?}",
         distribution.warnings
     );
-    if !lower_drawer && !scp127_only && !personnel_only {
+    if !lower_drawer && !scp127_only && !personnel_only && !microhid_only {
         assert!(in_rooms.lockers > 0, "lockers built into rooms");
         assert!(placed.structures > 10 && placed.lockers > 5, "{placed:?}");
         assert!(placed.pickups > 50 && placed.waiting > 0, "{placed:?}");
@@ -446,6 +453,61 @@ fn observe_locker_fixture(
         0.0,
         &mut rng,
     );
+
+    if microhid_only {
+        let (reference, door_id) = facility.rooms.iter().enumerate().find_map(|(room, placed)| {
+            mapgen.room(&placed.room).lockers.iter().enumerate().find_map(|(locker, entry)| {
+                if !entry.active || !entry.locker.is_micro_hid_pedestal() {return None;}
+                let door = owners.get(&(room, entry.locker.hid_door.as_ref()?.clone())).copied()?;
+                Some((LockerRef::Room {room, locker}, door))
+            })
+        }).expect("stock MicroHID pedestal and linked room door");
+        let pedestal=session.lockers().net_id(reference).expect("registered MicroHID pedestal");
+        let chambers=session.lockers().chambers(pedestal);
+        assert_eq!(chambers.len(),1);
+        let [pickup]=chambers[0].2.as_slice() else {panic!("one stock MicroHID pickup")};
+        let pickup=*pickup;
+        let view=session.pickup_views(&world).into_iter().find(|p|p.net_id==pickup).unwrap();
+        assert_eq!(view.item_type,item::MICRO_HID);
+        assert_eq!(session.lockers().opened(&world,pedestal),Some(0));
+        assert!(locked(&world,&templates,pickup));
+        let serial=view.serial;
+        let draw_sync=session.inventories().unwrap().microhids.template.as_ref().unwrap().draw_sync;
+        let draw = |outbox: Vec<sl_game::inventory::Outgoing>| {
+            outbox.into_iter().filter_map(|o|match o.effect {
+                sl_game::firearms::Effect::SerialRpc {serial,item_type,payload,..}
+                    if item_type==item::MICRO_HID && payload.first()==Some(&draw_sync)=>Some((serial,payload)),
+                _=>None,
+            }).collect::<Vec<_>>()
+        };
+        let mut preference=vec![draw_sync,0];preference.extend_from_slice(&serial.to_le_bytes());
+        assert!(draw(session.inventories_mut().unwrap().take_outbox()).contains(&(0,preference.clone())),
+            "native template-scoped marker before collecting");
+        // Use the ordinary room-door-open notification to unlock the pedestal, then send
+        // an ordinary pickup search. This is not a permission or door-action regression.
+        session.on_door_opened(door_id,&mut world);
+        assert!(!locked(&world,&templates,pickup));
+        assert_eq!(session.lockers().opened(&world,pedestal),Some(0),"unlock is not unplug");
+        session.teleport(1,view.position,&mut server,10.0);
+        let mut search=NetworkWriter::new();
+        search.write_u8(1).write_u32(pickup).write_f64(10.0).write_f64(10.0);
+        assert!(session.on_search(1,mirror_proto::message_id(sl_game::pickups::SEARCH_REQUEST),search.as_bytes(),
+            &mut world,&mut server,10.0));
+        // Complete after the normal heavy-item search duration, not a bypassed search.
+        session.update(&players,&mut world,&mut server,&[],15.5);
+        assert!(world.get(pickup).is_none(),"pickup was normally collected");
+        assert_eq!(session.lockers().opened(&world,pedestal),Some(1),
+            "native BaseLocker.Update drives the unplug animation AND authored open clip from this bit");
+        assert!(session.lockers().chambers(pedestal)[0].2.is_empty());
+        let inv=session.inventories_mut().unwrap();
+        assert!(inv.items(1).contains(&(serial,item::MICRO_HID)));
+        assert!(inv.current(1).is_none(),"unplug state is delivered before selecting the item");
+        inv.take_outbox();
+        assert_eq!(inv.select_serial(1,serial,&players,&mut world),Some((serial,item::MICRO_HID)));
+        assert_eq!(draw(inv.take_outbox()),vec![(0,preference),(serial,vec![draw_sync,1])],
+            "first equip selects stock pedestal pickup sound; no unrelated audio RPC");
+        return;
+    }
 
     if let Some((reference, expected)) = personnel {
         use sl_game::geometry::{add, length, normalized, sub};

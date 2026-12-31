@@ -1017,7 +1017,7 @@ mod tests {
         assert!(matches!(
             &effects[0],
             Effect::SerialRpc { serial, payload, .. }
-                if *serial == 42 && payload == &vec![5, 0, 42, 0]
+                if *serial == 0 && payload == &vec![5, 0, 42, 0]
         ));
 
         let sync = hids.new_player_sync();
@@ -1031,6 +1031,134 @@ mod tests {
                 .all(|(_, _, payload)| payload.first() != Some(&6)),
             "WindupSyncModule has no ServerOnPlayerConnected override"
         );
+    }
+
+    #[test]
+    fn pedestal_pickup_preference_precedes_equip_once_and_expires_on_holster() {
+        let mut hids = hids();
+        let serial = 42;
+        let registration = hids.register_pickup_serial(serial);
+        assert!(matches!(
+            &registration[..],
+            [Effect::SerialRpc { serial: 0, payload, .. }] if payload.as_slice() == [5, 0, 42, 0]
+        ));
+        hids.on_added(serial, AddReason::MapPickup);
+
+        // Merely collecting or removing an unselected item is not a real holster.
+        assert!(hids.on_holstered(serial).is_empty());
+        assert!(
+            hids.new_player_sync()
+                .iter()
+                .any(|(_, _, payload)| payload.as_slice() == [5, 0, 42, 0])
+        );
+
+        let equip = hids.on_equipped(serial, 1.0);
+        assert!(matches!(
+            &equip[..],
+            [Effect::SerialRpc { serial: 0, payload: first, .. },
+             Effect::SerialRpc { serial: 42, payload: second, .. }]
+                if first.as_slice() == [5, 0, 42, 0] && second.as_slice() == [5, 1]
+        ));
+        assert!(
+            hids.new_player_sync()
+                .iter()
+                .any(|(_, _, payload)| payload.as_slice() == [5, 0, 42, 0])
+        );
+
+        let holster = hids.on_holstered(serial);
+        assert!(matches!(
+            &holster[..],
+            [Effect::SerialRpc { serial: 42, payload, .. }] if payload.as_slice() == [5, 2]
+        ));
+        assert!(
+            hids.new_player_sync()
+                .iter()
+                .all(|(_, _, payload)| payload.as_slice() != [5, 0, 42, 0])
+        );
+        let equip_again = hids.on_equipped(serial, 2.0);
+        assert!(matches!(
+            &equip_again[..],
+            [Effect::SerialRpc { serial: 42, payload, .. }] if payload.as_slice() == [5, 1]
+        ));
+
+        hids.register_pickup_serial(43);
+        hids.destroy_serial(43);
+        assert!(
+            hids.new_player_sync()
+                .iter()
+                .all(|(_, _, payload)| payload.as_slice() != [5, 0, 43, 0])
+        );
+    }
+
+    #[test]
+    fn microhid_locker_pickup_then_inventory_selection_emits_native_sound_order() {
+        use crate::inventory::{Inventories, ItemData, item};
+        use crate::players::Players;
+        use sl_net::world::World;
+        use sl_net::{MirrorServer, ServerConfig};
+
+        let mut data = ItemData::default();
+        data.categories
+            .insert(item::MICRO_HID, crate::inventory::category::SPECIAL_WEAPON);
+        data.microhid = hids().template;
+        let mut inv = Inventories::new(data);
+        let mut world = World::new();
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let players = Players::test_roster(&[(1, 10)]);
+        inv.give(1, item::COIN, 1, &players, &mut world, &mut server, 0.0)
+            .unwrap();
+        inv.take_outbox();
+
+        let serial = 42;
+        assert!(inv.reserve_pickup_serial(serial));
+        inv.microhids.register_pickup_serial(serial);
+        assert!(inv.collect_from_locker(
+            1,
+            serial,
+            item::MICRO_HID,
+            &players,
+            &mut world,
+            &mut server,
+            1.0
+        ));
+        assert!(inv.current(1).is_none());
+        let draw = |outbox: Vec<crate::inventory::Outgoing>| {
+            outbox
+                .into_iter()
+                .filter_map(|o| match o.effect {
+                    Effect::SerialRpc {
+                        serial,
+                        item_type,
+                        payload,
+                        ..
+                    } if item_type == crate::inventory::item::MICRO_HID
+                        && payload.first() == Some(&5) =>
+                    {
+                        Some((serial, payload))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            draw(inv.take_outbox()).is_empty(),
+            "collection does not play an equip sound"
+        );
+        assert_eq!(
+            inv.select_serial(1, serial, &players, &mut world),
+            Some((serial, item::MICRO_HID))
+        );
+        assert_eq!(
+            draw(inv.take_outbox()),
+            vec![(0, vec![5, 0, 42, 0]), (42, vec![5, 1])]
+        );
+        assert_eq!(inv.select_serial(1, 0, &players, &mut world), Some((0, -1)));
+        assert_eq!(draw(inv.take_outbox()), vec![(42, vec![5, 2])]);
+        assert_eq!(
+            inv.select_serial(1, serial, &players, &mut world),
+            Some((serial, item::MICRO_HID))
+        );
+        assert_eq!(draw(inv.take_outbox()), vec![(42, vec![5, 1])]);
     }
 
     #[test]
