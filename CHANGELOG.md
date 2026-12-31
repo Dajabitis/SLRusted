@@ -8,6 +8,12 @@
 
 ## Newest fixes taken from the original's beta · unpublished, 2026-12-31
 
+- On an online server, commands of a player who has not logged in yet are ignored, except for the few the game needs to join.
+- Broken or oversized network packets are dropped as a whole, and a closing connection takes no more data.
+- Joining: the limit for one address is checked before the token, a challenge belongs to the account it was made for, and players behind a trusted proxy no longer share one limit.
+- Banning someone again replaces the old ban also when the ID was written differently.
+- Northwood staff get full permissions only when their token names none and `enable_northwood_access` is on. The game needs just one of the two.
+- Remote Admin cannot write a line break into a config file, which could have added lines of its own.
 - The log says so when players could not be disconnected while the server stops.
 - `role_trace` keeps the last 4096 changes and says how many older ones are gone. It grew without an end before.
 - With the optional adaptive physics rate, a long tick no longer makes one step more than its limit.
