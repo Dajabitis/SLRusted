@@ -593,12 +593,18 @@ impl MicroHids {
             return Vec::new();
         };
         self.pickup_serials.insert(serial);
-        vec![Effect::SerialRpc {
-            serial,
+        vec![Self::pickup_serial_rpc(tmpl, serial)]
+    }
+
+    fn pickup_serial_rpc(tmpl: &MicroHidTemplate, serial: u16) -> Effect {
+        // Native ServerRegisterSerial is invoked on the item template. The outer
+        // Autosync item serial is zero; the actual pickup serial is in its payload.
+        Effect::SerialRpc {
+            serial: 0,
             item_type: crate::inventory::item::MICRO_HID,
             to: To::All,
             payload: Self::pickup_serials_payload(tmpl, &[serial]),
-        }]
+        }
     }
 
     /// `ServerOnPlayerConnected`: energy, active cycles, broken serials, pickup animations.
@@ -684,6 +690,7 @@ impl MicroHids {
         {
             self.cleared_speed.insert(serial);
         }
+        self.pickup_serials.remove(&serial);
     }
 
     pub fn on_equipped(&mut self, serial: u16, now: f64) -> Vec<Effect> {
@@ -691,8 +698,13 @@ impl MicroHids {
         inst.equipped = true;
         inst.last_update = Some(now);
         let mut out = Vec::new();
-        // `DrawAndInspectorModule.OnEquipped`: the equip/pickup sound marker.
+        // The native pickup preference is template-scoped and idempotent. Replay
+        // immediately before the first equip sound marker, in case the client
+        // was not ready or reloaded its template after pedestal registration.
         if let Some(tmpl) = &self.template {
+            if self.pickup_serials.contains(&serial) {
+                out.push(Self::pickup_serial_rpc(tmpl, serial));
+            }
             let mut w = NetworkWriter::new();
             w.write_u8(tmpl.draw_sync).write_u8(1);
             out.push(Effect::SerialRpc {
@@ -707,6 +719,10 @@ impl MicroHids {
 
     pub fn on_holstered(&mut self, serial: u16) -> Vec<Effect> {
         let mut out = Vec::new();
+        let was_equipped = self
+            .instances
+            .get(&serial)
+            .is_some_and(|inst| inst.equipped);
         if let Some(inst) = self.instances.get_mut(&serial) {
             inst.equipped = false;
             inst.input = 0;
@@ -716,6 +732,13 @@ impl MicroHids {
                 inst.phase = phase::WINDING_DOWN;
             }
         }
+        // Inventory removal also invokes this helper on never-selected items.
+        // Only a real holster emits the native audio-stop marker and removes
+        // pickup preference. The existing mechanical state cleanup above is unchanged.
+        if !was_equipped {
+            return out;
+        }
+        self.pickup_serials.remove(&serial);
         if let Some(tmpl) = &self.template {
             let mut w = NetworkWriter::new();
             w.write_u8(tmpl.draw_sync).write_u8(2);
