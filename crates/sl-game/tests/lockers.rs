@@ -491,7 +491,8 @@ fn observe_locker_fixture(
         select(&mut session, 0, &players, &mut world);
         for chamber in [0_u8,1] {
             let group = session.lockers().panel_group(id, chamber).unwrap();
-            let closed = session.physics().unwrap().group_panel_positions(group);
+            let closed: Vec<_> = session.physics().unwrap().group_panel_positions(group)
+                .into_iter().map(|(index, position, _)| (index, position)).collect();
             assert!(!closed.is_empty(), "actual personnel collider");
             approach(&mut session,chamber,&mut world,&mut server,now);
             let result = session.locker_interact(1,id,chamber,&players,&mut world,&mut server,now);
