@@ -181,21 +181,6 @@ impl Sequence {
     }
 }
 
-/// Selects the animation state an AnyState transition leads to when `trigger` fires, given the
-/// current animator parameter values, and returns that state's server event sequence. This is
-/// how the revolver/shotgun reload, unload, cock and spin branches are chosen on the server.
-pub(crate) fn triggered_sequence(
-    raw: &RawFirearm,
-    trigger: &str,
-    param: &impl Fn(&str) -> Option<f32>,
-) -> Option<Sequence> {
-    let by_hash = Sequence::by_state(&raw.events);
-    let (_, _, state) = triggered_state(raw, trigger, param, &by_hash)?;
-    let mut seq = by_hash.get(&state.hash)?.clone();
-    seq.loop_clip = state.loop_clip;
-    Some(seq)
-}
-
 /// Small compiled AnyState selector for reloads whose authored events differ by stock,
 /// role, or the synchronized random byte. Keep order as in the exported controller.
 #[derive(Clone, Debug)]

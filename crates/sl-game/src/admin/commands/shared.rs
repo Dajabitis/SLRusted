@@ -2215,7 +2215,9 @@ mod tests {
         assert!(!output.contains("2026-11-04"));
         let handlers = crate::admin::Handlers::new();
         for alias in ["buildinfo", "v", "ver", "version"] {
-            assert_eq!(handlers.remote_admin.get(alias).unwrap().name, "buildinfo");
+            // `VersionCommand` is a command of its own in the Remote Admin.
+            let remote_admin = if alias == "version" { "version" } else { "buildinfo" };
+            assert_eq!(handlers.remote_admin.get(alias).unwrap().name, remote_admin);
             assert_eq!(handlers.game_console.get(alias).unwrap().name, "buildinfo");
             assert!(handlers.client.get(alias).is_none());
         }

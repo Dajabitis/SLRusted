@@ -79,7 +79,7 @@ fn send_reload(
                 &fixture.inaccuracy_tmpl,
                 &mut inaccuracy::State::default(),
                 &fixture.audio_penalty_tmpl,
-                &mut audio_penalty::State::default(),
+                &mut audio_penalty::State,
                 7,
                 item::GUN_REVOLVER,
                 code,
