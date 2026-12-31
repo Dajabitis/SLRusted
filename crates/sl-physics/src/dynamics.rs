@@ -461,6 +461,7 @@ impl Dynamics {
             contacts: contacts::Contacts {
                 gravity: data.gravity.into(),
                 dt: data.fixed_step as f32,
+                restitution_gravity_step: None,
                 bounce_threshold: data
                     .contact_settings
                     .map(|settings| settings.bounce_threshold),
@@ -1919,6 +1920,16 @@ impl Dynamics {
                 .map(|handle| contact_trace::Step::before(&self.world, handle));
             #[cfg(feature = "profiling")]
             let _step_span = sl_profiling::begin(sl_profiling::scopes::RAPIER_STEP);
+            // With a single CCD substep (the production default), Rapier
+            // integrates the complete fixed interval before motion clamping.
+            // Do not infer the shorter intervals when multi-pass CCD is enabled,
+            // nor apply this during zero-dt cleanup calls outside this loop.
+            let params = self.world.integration_parameters;
+            let hooks = contacts::Contacts {
+                restitution_gravity_step: (params.max_ccd_substeps <= 1 && params.dt > 0.0)
+                    .then_some(self.world.gravity * params.dt),
+                ..self.contacts
+            };
             if let Some(output) = item_contacts.as_deref_mut() {
                 let first = output.len();
                 let events = contacts::ContactStarts::new(
@@ -1927,10 +1938,10 @@ impl Dynamics {
                     frame_dt * (1.0 - f64::from(t)),
                     output,
                 );
-                self.world.step_with_events(&self.contacts, &events);
+                self.world.step_with_events(&hooks, &events);
                 output[first..].sort_unstable_by(ItemContact::compare);
             } else {
-                self.world.step_with_events(&self.contacts, &());
+                self.world.step_with_events(&hooks, &());
             }
             if let Some(snapshot) = contact_trace {
                 snapshot.log_after(&self.world, self.trace_step + 1);
@@ -3747,6 +3758,44 @@ mod tests {
                     "inventory={inventory} incoming={incoming}: outgoing {actual} vs {native_outgoing}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn gravity_restitution_keeps_unmeasured_material_and_step_paths_bounded() {
+        // Fully elastic materials have special persistent-contact behavior.
+        // Multi-pass CCD may split the gravity increment; neither is adapted.
+        // A gravity-free contact has no increment to adapt.
+        for (restitution, gravity_scale, max_ccd_substeps, incoming, expected) in [
+            (1.0, 1.0, 1, 1.9, 0.0),
+            (0.6, 1.0, 2, 1.9, 0.0),
+            (0.6, 0.0, 1, 2.05, 1.23),
+            // Do not turn a sub-unit material into a restitution >= 1.
+            (0.95, 1.0, 1, 1.9, 1.805),
+        ] {
+            let mut map = world();
+            let sim = map.dynamics_mut().unwrap();
+            sim.contacts.bounce_threshold = Some(2.0);
+            sim.world.integration_parameters.max_ccd_substeps = max_ccd_substeps;
+            let part = &mut sim.prototypes.get_mut(&(ASSET, None)).unwrap().parts[0];
+            part.builder = part
+                .builder
+                .clone()
+                .restitution(restitution)
+                .restitution_combine_rule(r::CoefficientCombineRule::Max)
+                .active_hooks(r::ActiveHooks::MODIFY_SOLVER_CONTACTS);
+            let motion = Motion {
+                velocity: [0.0, -incoming, 0.0],
+                ..Motion::at([0.0, 0.2, 0.0], ROTATION)
+            };
+            assert!(sim.spawn_item(ID, ASSET, motion, Some(1.0), false, None));
+            sim.world.bodies[sim.items[&ID]].set_gravity_scale(gravity_scale, false);
+            sim.advance(STEP, &mut Vec::new());
+            let actual = sim.motion(ID).unwrap().velocity[1];
+            assert!(
+                (actual - expected).abs() < 0.002,
+                "e={restitution} g={gravity_scale} substeps={max_ccd_substeps}: {actual} vs {expected}"
+            );
         }
     }
 
