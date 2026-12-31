@@ -2529,6 +2529,135 @@ mod tests {
         assert!(walkable_normal(1.0, 1.0));
     }
 
+    // Synthetic Unity 6000.4.11f1 native-run04, exact PB2 controller dimensions.
+    // Inputs and fixtures are ordinary flat-ground walks onto continuous ramps
+    // and square steps; no game map data is required.
+    fn walk_surface_fixture(
+        physics: &sl_physics::PhysicsWorld,
+        dx: f32,
+        dz: f32,
+    ) -> Vec3 {
+        let mut input = MotorSolveInput {
+            position_epoch: 0,
+            player_incarnation: None,
+            start: [0.0, 0.96, 0.0],
+            target: None,
+            capsule: Capsule {
+                radius: 0.36,
+                height: 1.8,
+                step_offset: 0.22,
+                skin_width: 0.06,
+            },
+            center: 0.0,
+            max_speed: dx.hypot(dz),
+            jump_speed: 4.9,
+            slope_limit: 45.0,
+            gravity: [0.0, -19.6, 0.0],
+            dt: 1.0 / 60.0,
+            vertical: Vertical::default(),
+            mask: 1,
+            ground_mask: 1,
+            excluded_instances: [u32::MAX; 16],
+        };
+        for i in 0..180 {
+            input.target = Some([
+                input.start[0] + if i >= 20 { dx * input.dt } else { 0.0 },
+                input.start[1],
+                input.start[2] + if i >= 20 { dz * input.dt } else { 0.0 },
+            ]);
+            let output = solve_motor(physics, input, |_| {});
+            input.start = output.position;
+            input.vertical = output.vertical;
+        }
+        assert!(input.vertical.grounded, "{:?}", input.start);
+        input.start
+    }
+
+    fn flat_surface_fixture() -> (sl_physics::Shape, sl_physics::math::Affine, u8, bool, u32, u32) {
+        use sl_physics::{Shape, math::Affine};
+        (
+            Shape::Box,
+            Affine([
+                [32.0, 0.0, 0.0, 0.0],
+                [0.0, 0.5, 0.0, -0.25],
+                [0.0, 0.0, 16.0, 0.0],
+            ]),
+            0, false, 0, 0,
+        )
+    }
+
+    #[test]
+    fn steep_continuous_static_faces_stop_at_the_unraised_lower_sphere() {
+        use sl_physics::{Layers, PhysicsWorld, Shape, TriangleMesh, math::Affine};
+        let (s, c) = 50.0_f32.to_radians().sin_cos();
+        // Both actual face shapes share the same floor-flush ramp top plane.
+        let box_pose = Affine([
+            [4.0 * c, -0.2 * s, 0.0, 0.8 + 2.0 * c + 0.1 * s],
+            [4.0 * s, 0.2 * c, 0.0, 2.0 * s - 0.1 * c],
+            [0.0, 0.0, 8.0, 0.0],
+        ]);
+        let mesh = TriangleMesh::new(
+            vec![
+                [0.8, 0.0, -4.0], [0.8, 0.0, 4.0],
+                [0.8 + 4.0 * c, 4.0 * s, 4.0],
+                [0.8 + 4.0 * c, 4.0 * s, -4.0],
+            ],
+            vec![[0, 1, 2], [0, 2, 3]],
+        );
+        let layers = || Layers {
+            names: vec!["Player".into()],
+            collision_matrix: vec![1],
+        };
+        let box_world = PhysicsWorld::new(
+            layers(), Vec::new(),
+            vec![flat_surface_fixture(), (Shape::Box, box_pose, 0, false, 0, 0)],
+        );
+        let mesh_world = PhysicsWorld::new(
+            layers(), vec![mesh],
+            vec![flat_surface_fixture(), (Shape::Mesh(0), Affine::IDENTITY, 0, false, 0, 0)],
+        );
+        for world in [&box_world, &mesh_world] {
+            let axial = walk_surface_fixture(world, 2.0, 0.0);
+            let diagonal = walk_surface_fixture(world, 2.0, 1.0);
+            // Native axial x=.622475, diagonal x=.628810 and z=2.666667.
+            // Compare within 2 cm, not bit-identical discrete CCT contact rollback.
+            assert!((axial[0] - 0.622475).abs() < 0.02, "{axial:?}");
+            assert!((diagonal[0] - 0.628810).abs() < 0.02, "{diagonal:?}");
+            assert!((diagonal[2] - 2.666667).abs() < 1e-3, "{diagonal:?}");
+            assert!((axial[1] - 0.96).abs() < 1e-4, "{axial:?}");
+            assert!((diagonal[1] - 0.96).abs() < 1e-4, "{diagonal:?}");
+        }
+    }
+
+    #[test]
+    fn steep_face_query_must_preserve_rounded_step_progress() {
+        use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
+        for (height, expected) in [(0.15, 5.241688), (0.25, 5.116878)] {
+            let physics = PhysicsWorld::new(
+                Layers {
+                    names: vec!["Player".into()],
+                    collision_matrix: vec![1],
+                },
+                Vec::new(),
+                vec![
+                    flat_surface_fixture(),
+                    (
+                        Shape::Box,
+                        Affine([
+                            [1.0, 0.0, 0.0, 2.0],
+                            [0.0, height, 0.0, height / 2.0],
+                            [0.0, 0.0, 8.0, 0.0],
+                        ]),
+                        0, false, 0, 0,
+                    ),
+                ],
+            );
+            let p = walk_surface_fixture(&physics, 2.0, 0.0);
+            assert!((p[0] - expected).abs() < 1e-3, "{height}: {p:?}");
+            assert!((p[1] - 0.96).abs() < 1e-4, "{height}: {p:?}");
+        }
+    }
+
     #[test]
     fn horizontal_progress_is_projected_onto_the_walkable_slope() {
         use sl_physics::{Layers, PhysicsWorld, Shape, TriangleMesh, math::Affine};
