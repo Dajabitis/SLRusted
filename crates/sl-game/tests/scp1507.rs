@@ -876,6 +876,11 @@ fn trace_click(
     }
     f.send(owner, f.params.attack, w.into_bytes(), execute);
     packets.extend(received(&mut f.server, execute));
+    // MirrorServer queues subroutine RPCs until its normal 60 Hz send tick.
+    // The trigger and zero-delay execution are one 120 Hz owner frame apart;
+    // flush one actual send interval after execution, not an extra attack RPC.
+    let send_interval = 1.0 / f64::from(ServerConfig::default().send_rate);
+    packets.extend(received(&mut f.server, execute + send_interval + 0.001));
     let owner_id = f.players.get(owner).unwrap().player_id;
     let owner_role = f.session.role(owner).unwrap().role;
     [owner, 4].map(|conn| {
