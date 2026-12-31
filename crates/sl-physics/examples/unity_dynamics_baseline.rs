@@ -1,5 +1,5 @@
 //! Synthetic Unity vs production SLRusted Dynamics. No game/server process.
-//! Args: <discrete.csv> <inventory.csv> [pb2-colliders.json | --matrix]
+//! Args: <discrete.csv> <inventory.csv> [pb2-colliders.json | --matrix | --friction-lock]
 use sl_physics::{
     data::{ColliderData, ColliderFile, ContactSettings, DynamicsData, ShapeData, WorldBuilder},
     dynamics::{Dynamics, Material, Motion, RigidBodyData},
@@ -42,6 +42,7 @@ struct Case {
     friction: f32,
     mass: f32,
     angular_damping: f32,
+    constraints: u8,
     bodies: &'static [Body],
 }
 const DROP: Body = Body {
@@ -71,6 +72,7 @@ const COMMON: Case = Case {
     friction: 0.5,
     mass: 1.,
     angular_damping: 0.,
+    constraints: 0,
     bodies: &[DROP],
 };
 const MEDKIT: Case = Case {
@@ -82,6 +84,7 @@ const MEDKIT: Case = Case {
     friction: 0.6,
     mass: 0.7,
     angular_damping: 0.05,
+    constraints: 0,
     bodies: &[DROP],
 };
 const CASES: [Case; 6] = [
@@ -218,6 +221,75 @@ fn matrix_cases() -> Vec<Case> {
     cases
 }
 
+fn friction_lock_cases() -> Vec<Case> {
+    const BODIES: [[Body; 1]; 3] = [
+        [Body {
+            position: [0., 0.25, 0.],
+            velocity: [1., 0., 0.],
+        }],
+        [SLIDE],
+        [Body {
+            position: [0., 0.25, 0.],
+            velocity: [5., 0., 0.],
+        }],
+    ];
+    const NAMES: [[[&str; 3]; 3]; 2] = [
+        [
+            [
+                "friction_free_v1_f02",
+                "friction_free_v3_f02",
+                "friction_free_v5_f02",
+            ],
+            [
+                "friction_free_v1_f05",
+                "friction_free_v3_f05",
+                "friction_free_v5_f05",
+            ],
+            [
+                "friction_free_v1_f08",
+                "friction_free_v3_f08",
+                "friction_free_v5_f08",
+            ],
+        ],
+        [
+            [
+                "friction_locked_v1_f02",
+                "friction_locked_v3_f02",
+                "friction_locked_v5_f02",
+            ],
+            [
+                "friction_locked_v1_f05",
+                "friction_locked_v3_f05",
+                "friction_locked_v5_f05",
+            ],
+            [
+                "friction_locked_v1_f08",
+                "friction_locked_v3_f08",
+                "friction_locked_v5_f08",
+            ],
+        ],
+    ];
+    const FREEZE_ROTATION: u8 = 0b0111_0000; // Unity RigidbodyConstraints.FreezeRotation
+    let mut cases = Vec::with_capacity(18);
+    for (mode, constraints) in [0, FREEZE_ROTATION].into_iter().enumerate() {
+        for (f, friction) in [0.2, 0.5, 0.8].into_iter().enumerate() {
+            for (v, bodies) in BODIES.iter().enumerate() {
+                cases.push(Case {
+                    name: NAMES[mode][f][v],
+                    ticks: 240,
+                    floor: true,
+                    shape: 1,
+                    friction,
+                    constraints,
+                    bodies,
+                    ..COMMON
+                });
+            }
+        }
+    }
+    cases
+}
+
 fn material(friction: f32, restitution: f32) -> Material {
     serde_json::from_value(serde_json::json!({"friction":friction,"static_friction":friction,"restitution":restitution,"friction_combine":0,"restitution_combine":0})).unwrap()
 }
@@ -275,7 +347,7 @@ fn fixture(case: Case) -> ColliderFile {
         angular_damping: case.angular_damping,
         gravity: true,
         kinematic: false,
-        constraints: 0,
+        constraints: case.constraints,
         center_of_mass: None,
         inertia: None,
     };
@@ -377,12 +449,13 @@ fn run(
 }
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let (a, b, pb2, matrix) = match args.as_slice() {
-        [a, b] => (a, b, None, false),
-        [a, b, c] if c == "--matrix" => (a, b, None, true),
-        [a, b, c] => (a, b, Some(c), false),
+    let (a, b, pb2, matrix, friction_lock) = match args.as_slice() {
+        [a, b] => (a, b, None, false, false),
+        [a, b, c] if c == "--matrix" => (a, b, None, true, false),
+        [a, b, c] if c == "--friction-lock" => (a, b, None, false, true),
+        [a, b, c] => (a, b, Some(c), false, false),
         _ => return Err(
-            "usage: unity_dynamics_baseline <discrete.csv> <inventory.csv> [pb2-colliders.json | --matrix]"
+            "usage: unity_dynamics_baseline <discrete.csv> <inventory.csv> [pb2-colliders.json | --matrix | --friction-lock]"
                 .into(),
         ),
     };
@@ -393,6 +466,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     writeln!(inventory, "{HEADER}")?;
     let cases = if matrix {
         matrix_cases()
+    } else if friction_lock {
+        friction_lock_cases()
     } else {
         CASES.to_vec()
     };
