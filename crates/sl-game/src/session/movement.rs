@@ -15,7 +15,7 @@ use crate::effects::Effect as Status;
 use crate::geometry::{Vec3, dot, normalized, scale, sub};
 use crate::motor::{
     Capsule, Crouch, DEFAULT_GRAVITY, Follow, OVERRIDE_COOLDOWN, Stamina, StaminaSettings,
-    Vertical, follow, role_speed, state as movement, sweep,
+    Vertical, follow, role_speed, state as movement, sweep, walkable_normal,
 };
 use crate::players::Players;
 use crate::roles::is_human;
@@ -491,7 +491,10 @@ fn solve_motor(
                         origin,
                         capsule.radius,
                         solid,
-                        |normal| normal[1] < walkable && dot(dir, normal) < OVERLAP_OPPOSING_DOT,
+                        |normal| {
+                            !walkable_normal(normal[1], walkable)
+                                && dot(dir, normal) < OVERLAP_OPPOSING_DOT
+                        },
                     ) {
                         return Some((0.0, normal));
                     }
@@ -502,7 +505,7 @@ fn solve_motor(
                             dir,
                             max,
                             solid,
-                            |normal| normal[1] < walkable,
+                            |normal| !walkable_normal(normal[1], walkable),
                         )
                         .map(|hit| {
                             contact(&hit);
@@ -533,7 +536,7 @@ fn solve_motor(
                 [0.0, -1.0, 0.0],
                 steepest,
                 solid,
-                |normal| normal[1] >= walkable,
+                |normal| walkable_normal(normal[1], walkable),
             )
             .map(|hit| steepest - hit.distance);
         if let Some(depth) = inside {
@@ -564,7 +567,7 @@ fn solve_motor(
             let flat_distance = step + capsule.skin_width;
             if was_grounded
                 && dir < 0.0
-                && hit.normal[1] < walkable
+                && !walkable_normal(hit.normal[1], walkable)
                 && hit.distance + 1e-4 < flat_distance
             {
                 // A steep lip alongside the player is a wall, not a rising step.
@@ -578,7 +581,7 @@ fn solve_motor(
                             direction,
                             max,
                             solid,
-                            |normal| normal[1] >= walkable,
+                            |normal| walkable_normal(normal[1], walkable),
                         )
                         .map_or(flat_distance, |h| h.distance),
                 );
@@ -2451,6 +2454,79 @@ mod tests {
             solve_motor(&physics, input, |_| {}).position,
             [1.0, 0.9, 0.0]
         );
+    }
+
+    #[test]
+    fn nominal_pb2_slope_limit_is_not_walkable_but_44_99_degrees_is() {
+        use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
+
+        let walk = |angle: f32, slope_limit: f32| {
+            let (s, c) = angle.to_radians().sin_cos();
+            let floor = Affine([
+                [32.0, 0.0, 0.0, 0.0],
+                [0.0, 0.5, 0.0, -0.25],
+                [0.0, 0.0, 12.0, 0.0],
+            ]);
+            // Four-metre flat-top ramp with its lower top edge at (0.8, 0).
+            let ramp = Affine([
+                [4.0 * c, -0.2 * s, 0.0, 0.8 + 2.0 * c + 0.1 * s],
+                [4.0 * s, 0.2 * c, 0.0, 2.0 * s - 0.1 * c],
+                [0.0, 0.0, 4.0, 0.0],
+            ]);
+            let physics = PhysicsWorld::new(
+                Layers {
+                    names: vec!["Player".into()],
+                    collision_matrix: vec![1],
+                },
+                Vec::new(),
+                vec![
+                    (Shape::Box, floor, 0, false, 0, 0),
+                    (Shape::Box, ramp, 0, false, 0, 0),
+                ],
+            );
+            let mut input = MotorSolveInput {
+                position_epoch: 0,
+                player_incarnation: None,
+                start: [0.0, 0.96, 0.0],
+                target: None,
+                capsule: Capsule {
+                    radius: 0.36,
+                    height: 1.8,
+                    step_offset: 0.22,
+                    skin_width: 0.06,
+                },
+                center: 0.0,
+                max_speed: 2.0,
+                jump_speed: 4.9,
+                slope_limit,
+                gravity: [0.0, -19.6, 0.0],
+                dt: 1.0 / 60.0,
+                vertical: Vertical::default(),
+                mask: 1,
+                ground_mask: 1,
+                excluded_instances: [u32::MAX; 16],
+            };
+            for i in 0..180 {
+                input.target = Some([
+                    input.start[0] + if i >= 20 { 2.0 * input.dt } else { 0.0 },
+                    input.start[1],
+                    input.start[2],
+                ]);
+                let out = solve_motor(&physics, input, |_| {});
+                input.start = out.position;
+                input.vertical = out.vertical;
+            }
+            input.start
+        };
+        let almost = walk(44.99, 45.0);
+        assert!(almost[0] > 4.0 && almost[1] > 3.4, "{almost:?}");
+        let limit = walk(45.0, 45.0);
+        // Unity stops at x=.650883 in this scene. The sampled Rust capsule does
+        // not match that exact approach distance yet; this checks classification.
+        assert!(limit[0] < 1.0 && (limit[1] - 0.96).abs() < 1e-4, "{limit:?}");
+        let flat = walk(0.0, 0.0);
+        assert!(flat[0] > 5.3 && (flat[1] - 0.96).abs() < 1e-4, "{flat:?}");
+        assert!(walkable_normal(1.0, 1.0));
     }
 
     #[test]

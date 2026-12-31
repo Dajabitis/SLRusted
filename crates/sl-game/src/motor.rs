@@ -416,6 +416,14 @@ pub fn follow(
     Follow::Moved(sweep(current, next))
 }
 
+/// Classify a support normal at the authored slope limit conservatively. In PB2
+/// clean Unity CCT fixtures a nominal 45-degree face produces a normal just
+/// below cos(45), while our normalized shape query rounds to equality.
+/// Preserve true horizontal support even when the configured limit is zero.
+pub(crate) fn walkable_normal(normal_y: f32, cos_limit: f32) -> bool {
+    normal_y >= 1.0 || normal_y > cos_limit
+}
+
 /// How many times a horizontal move slides along what it hits.
 const SLIDE_ITERATIONS: usize = 3;
 
@@ -462,7 +470,7 @@ pub fn sweep(
             .filter_map(|y| cast([p[0], y, p[2]], dir, dist + capsule.skin_width))
             // Floors and slopes within the limit are climbed by the vertical step, not walled
             // off here.
-            .filter(|(_, normal)| normal[1] < walkable)
+            .filter(|(_, normal)| !walkable_normal(normal[1], walkable))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((t, normal)) = hit else {
             p = [p[0] + d[0], p[1], p[2] + d[2]];
