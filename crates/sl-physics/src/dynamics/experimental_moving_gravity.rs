@@ -27,8 +27,9 @@ fn eligible(body: &r::RigidBody) -> bool {
 
 pub(super) fn enroll(sim: &mut Dynamics, handle: r::RigidBodyHandle) {
     if sim.contact_settings.is_some() && eligible(&sim.world.bodies[handle]) {
-        sim.experimental_raw_falls.insert(handle);
-        sim.inventory_falls.push(handle);
+        if sim.experimental_raw_falls.insert(handle) {
+            sim.inventory_falls.push(handle);
+        }
     }
 }
 
