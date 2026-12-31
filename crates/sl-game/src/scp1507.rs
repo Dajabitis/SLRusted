@@ -39,6 +39,9 @@ const SPEED_BOOST_CAP: f32 = 1.4;
 pub const SCP1507_DAMAGE_HANDLER: u8 = 15;
 /// `DeathTranslations.Scp1507Peck`.
 pub const TRANSLATION_SCP1507_PECK: u8 = 29;
+/// 15.0 `AttackResult.MissedPlayer`: target selected but DealDamage rejected.
+/// Unlike a genuine empty swing, it still gets the final result without miss audio.
+pub(crate) const PECK_MISSED_PLAYER: u8 = 8;
 
 /// SCP-1507's prefab data: subroutine sync indices and serialized settings.
 #[derive(Clone, Debug, PartialEq)]
@@ -261,6 +264,11 @@ impl Scp1507 {
             out.push(Action::Damage { victim, handler });
         } else if !groups.is_empty() {
             out.push(Action::DoorAttack { groups });
+        } else {
+            // PB2 DamagePlayers reports an empty swing via ServerOnMissed,
+            // followed by exactly one AttackResult.None after execution.
+            // The final result drives the local and observed peck animation.
+            out.extend(self.finish_attack(p, crate::scp3114::attack_result::NONE, false, true));
         }
         self.attack_cooldown.trigger(PECK_BASE_COOLDOWN, now);
         Ok(())
@@ -280,9 +288,11 @@ impl Scp1507 {
             scale(me.camera.forward(), p.detection_offset),
         );
         let radius = p.detection_radius;
-        let mut best: Option<(f32, ConnectionId)> = None;
+        let mut best: Option<(f32, f32, ConnectionId)> = None;
         for v in viewers {
-            if !v.fpc || !crate::scp173::is_enemy_of_scps(v.team) {
+            // Exact HitboxIdentity.IsEnemy(owner, target), not an SCP-only
+            // test: neutral flamingos are enemies of SCPs but not their flock.
+            if !v.fpc || v.conn == me.conn || !crate::roles::is_enemy(me.team, v.team) {
                 continue;
             }
             let closest = closest_point_on_capsule(origin, v.position, v.height, v.radius);
@@ -295,9 +305,14 @@ impl Scp1507 {
             {
                 continue;
             }
-            let d = sqr_distance(me.camera.position, v.position);
-            if best.is_none_or(|(b, _)| d < b) {
-                best = Some((d, v.conn));
+            // SingleTargetAttackAbility.GetPrimaryTarget selects the highest
+            // camera-local GetDot, with distance only as a tie breaker.
+            let dot = primary_target_dot(&me.camera, v);
+            let distance = sqr_distance(me.camera.position, v.position);
+            if best.is_none_or(|(best_dot, best_distance, _)| {
+                dot > best_dot || (dot == best_dot && distance <= best_distance)
+            }) {
+                best = Some((dot, distance, v.conn));
             }
         }
         let mut groups = Vec::new();
@@ -313,7 +328,7 @@ impl Scp1507 {
         {
             groups.push(hit.group);
         }
-        (best.map(|(_, c)| c), groups)
+        (best.map(|(_, _, c)| c), groups)
     }
 
     /// After the session dealt the peck damage: the result RPC and the peck audio.
@@ -326,10 +341,12 @@ impl Scp1507 {
     ) -> Vec<Action> {
         let mut out = Vec::new();
         self.last_attack_result = flags;
-        out.push(self.rpc(p.attack, vec![flags]));
+        // 15.0 invokes Scp1507PeckAudio from DamagePlayers before the base
+        // ServerProcessCmd emits its single final result.
         if attacked_door || missed {
             out.push(self.rpc(p.peck_audio, vec![attacked_door as u8]));
         }
+        out.push(self.rpc(p.attack, vec![flags]));
         out
     }
 
@@ -433,6 +450,15 @@ impl Scp1507 {
     pub fn door_damage() -> f32 {
         PECK_DOOR_DAMAGE
     }
+}
+
+/// PB2 FpcExtensionMethods.GetDot: camera-local position, shrunk toward
+/// the centre by half the character radius/height, then normalized z.
+fn primary_target_dot(camera: &crate::geometry::Camera, viewer: &Viewer) -> f32 {
+    let mut local = camera.inverse_transform_point(viewer.position);
+    local[0] = crate::geometry::move_towards(local[0], 0.0, viewer.radius * 0.5);
+    local[1] = crate::geometry::move_towards(local[1], 0.0, viewer.height * 0.5);
+    crate::geometry::normalized(local)[2]
 }
 
 /// The closest point on an upright capsule to a query point.

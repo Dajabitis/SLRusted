@@ -200,15 +200,27 @@ impl Session {
                 Vec::new()
             }
             Action::Damage { victim, handler } => {
-                let (outcome, _) =
-                    self.deal_damage(victim, handler, Some(owner), players, world, server, now);
-                let flags = match outcome {
-                    Outcome::Death => crate::scp3114::attack_result::KILLED_PLAYER,
-                    Outcome::Damaged { .. } => crate::scp3114::attack_result::ATTACKED_PLAYER,
-                    Outcome::Nothing => crate::scp3114::attack_result::NONE,
+                let (outcome, _, accepted) = self.deal_damage_with_acceptance(
+                    victim,
+                    handler,
+                    Some(owner),
+                    players,
+                    world,
+                    server,
+                    now,
+                );
+                // PB2 DamagePlayer initially sets MissedPlayer and only clears
+                // it when PlayerStats.DealDamage returns true. A selected but
+                // protected target is not an empty swing: no miss audio.
+                let flags = if !accepted {
+                    crate::scp1507::PECK_MISSED_PLAYER
+                } else if outcome == Outcome::Death {
+                    crate::scp3114::attack_result::KILLED_PLAYER
+                } else {
+                    crate::scp3114::attack_result::ATTACKED_PLAYER
                 };
                 if let Some(mut state) = self.scp1507.remove(&owner) {
-                    let out = state.finish_attack(&p, flags, false, flags == 0);
+                    let out = state.finish_attack(&p, flags, false, false);
                     self.scp1507.insert(owner, state);
                     for action in out {
                         self.run_scp1507_action(owner, action, players, world, server, now);
