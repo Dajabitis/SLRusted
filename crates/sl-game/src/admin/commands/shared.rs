@@ -1,8 +1,7 @@
 //! `CommandSystem.Commands.Shared` and `CommandSystem.Commands.Console`: the commands the
 //! Remote Admin, the server console and the game console share, and the console-only ones.
 //!
-//! Not ported: `IpCommand` (asks the Central Server), `AudioPoolDebug` (the Unity audio pool
-//! is client-side), and the other client-only debug commands.
+//! Unity rendering commands remain local to the game client.
 
 use sl_admin::PermissionsHandler;
 use sl_admin::config_file::{GAME_BUILD_TIMESTAMP, GAME_VERSION};
@@ -164,6 +163,27 @@ pub fn commands() -> Vec<Entry> {
                 build_info,
             )
             .aliases(&["v", "ver", "version"]),
+        ),
+        Entry::new(
+            "VersionCommand",
+            CommandDef::new("version", "Returns the version of the server.", version),
+        ),
+        Entry::new(
+            "IpCommand",
+            CommandDef::new("ip", "Returns the IP seen by the Central Server.", reported_ip)
+                .aliases(&["whatismyip", "myip"]),
+        ),
+        Entry::new(
+            "NetworkStatusCommand",
+            CommandDef::new("networkstatus", "Shows the dedicated server network state.", network_status)
+                .aliases(&["netstat", "networkstat", "netstatus", "netstats"])
+                .hidden(),
+        ),
+        Entry::new(
+            "AudioPoolDebug",
+            CommandDef::new("audiopooldebug", "Reports Unity audio pool availability.", audio_pool_debug)
+                .aliases(&["audiopoolingdebug"])
+                .usage(&["Force refresh (bool, Optional)"]),
         ),
         Entry::new(
             "BufferSizeCommand",
@@ -1022,6 +1042,50 @@ fn build_info(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
             ctx.schema.game_version.as_deref(),
             ctx.session.config.active_holiday,
         ),
+    )
+}
+
+fn version(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
+    let game_version = ctx.schema.game_version.as_deref().unwrap_or(GAME_VERSION);
+    (
+        true,
+        format!(
+            "Server Version: {game_version} (SLRusted {})",
+            env!("CARGO_PKG_VERSION")
+        ),
+    )
+}
+
+fn reported_ip(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if !matches!(sender, Sender::Console) {
+        return (
+            false,
+            "Use the local server console to request the public IP.".to_owned(),
+        );
+    }
+    ctx.requests.central_ip_lookup = true;
+    (true, "Central Server IP lookup requested.".to_owned())
+}
+
+fn network_status(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
+    let mut connections = 0;
+    let mut ready = 0;
+    for conn in ctx.server.connections() {
+        connections += 1;
+        ready += usize::from(ctx.server.is_ready(conn));
+    }
+    (
+        true,
+        format!(
+            "Headless server (no Unity client session)\nConnected peers: {connections}\nReady peers: {ready}"
+        ),
+    )
+}
+
+fn audio_pool_debug(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
+    (
+        true,
+        "Unity audio pooling is unavailable on this headless server.".to_owned(),
     )
 }
 

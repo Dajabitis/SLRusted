@@ -1152,6 +1152,38 @@ impl Scp953 {
         curve_eval(&p.pounce_jump_over_pitch, self.pounce_pitch)
     }
 
+    pub(crate) fn start_grapple(
+        &mut self,
+        p: &Scp953Params,
+        owner: ConnectionId,
+        victim: ConnectionId,
+        next_serial: u16,
+        out: &mut Vec<Action>,
+    ) {
+        self.next_serial = None;
+        self.grapple = Some(GrappleState {
+            victim,
+            serial: next_serial,
+            decision: grapple_decision::NOT_DECIDED,
+            elapsed: 0.0,
+            apply_delay: 0.0,
+            dropped: Vec::new(),
+            victim_role: 0,
+            victim_team: 0,
+            victim_nickname: String::new(),
+            victim_unit: 0,
+            fate_sent: fate::DRAGGED_ALIVE,
+            ragdoll_serial: 0,
+        });
+        self.set_pounce_state(p, pounce_state::LAND_GRAPPLE, out);
+        out.push(Action::GrappleInit { victim });
+        let mut w = NetworkWriter::new();
+        w.write_u8(grapple_request::HIT_GRAPPLE)
+            .write_u16(next_serial)
+            .write_f32(TIME_TO_DECIDE + p.grapple_extra_decision_time);
+        out.push(self.rpc(p.grapple, w.into_bytes(), Recipients::Only(vec![owner])));
+    }
+
     /// `Scp953GrappleHandler.ClientSendHit` validated server-side (also driven by the
     /// motor overlap): returns whether the hit landed as a grapple.
     #[allow(clippy::too_many_arguments)]
@@ -1187,29 +1219,7 @@ impl Scp953 {
         }
         let grapple_ok = wants_grapple && victim.hexed && victim.alive && victim.fpc;
         if grapple_ok {
-            self.grapple = Some(GrappleState {
-                victim: victim.conn,
-                serial: next_serial,
-                decision: grapple_decision::NOT_DECIDED,
-                elapsed: 0.0,
-                apply_delay: 0.0,
-                dropped: Vec::new(),
-                victim_role: 0,
-                victim_team: 0,
-                victim_nickname: String::new(),
-                victim_unit: 0,
-                fate_sent: fate::DRAGGED_ALIVE,
-                ragdoll_serial: 0,
-            });
-            self.set_pounce_state(p, pounce_state::LAND_GRAPPLE, out);
-            out.push(Action::GrappleInit {
-                victim: victim.conn,
-            });
-            let mut w = NetworkWriter::new();
-            w.write_u8(grapple_request::HIT_GRAPPLE)
-                .write_u16(next_serial)
-                .write_f32(TIME_TO_DECIDE + p.grapple_extra_decision_time);
-            out.push(self.rpc(p.grapple, w.into_bytes(), Recipients::Only(vec![me.conn])));
+            self.start_grapple(p, me.conn, victim.conn, next_serial, out);
             true
         } else {
             out.push(Action::HumeGain(POUNCE_HIT_HUME_BONUS));

@@ -198,6 +198,7 @@ pub struct SoundEmissionRanges {
 pub struct MicroHidTemplate {
     pub raw: serde_json::Value,
     mobility: MobilityModifiers,
+    movement: Option<(u8, f32)>,
     /// Sync ids of the subcomponents the server writes.
     pub energy_sync: u8,
     pub cycle_sync: u8,
@@ -214,6 +215,7 @@ impl MicroHidTemplate {
     pub fn parse(item: &serde_json::Value) -> Option<Self> {
         let mut mobility = MobilityModifiers::default();
         let mut sound_ranges = None;
+        let mut movement = None;
         let mut ids = HashMap::new();
         if let Some(components) = item["subcomponents"].as_array() {
             for (i, component) in components.iter().enumerate() {
@@ -222,8 +224,10 @@ impl MicroHidTemplate {
                 ids.insert(script.to_owned(), i as u8);
                 match script {
                     "InventorySystem.Items.MicroHID.Modules.MovementSpeedModule" => {
-                        mobility.movement_speed_limit =
-                            float(&fields["_movementSpeedLimit"]).unwrap_or(f32::MAX);
+                        movement = Some((
+                            i as u8,
+                            float(&fields["_movementSpeedLimit"]).unwrap_or(f32::MAX),
+                        ));
                     }
                     MOVEMENT_PENALTY_MODULE => {
                         // `WeightPercentage` is zero when the item isn't a `Firearm`.
@@ -249,6 +253,7 @@ impl MicroHidTemplate {
         Some(Self {
             raw: item.clone(),
             mobility,
+            movement,
             energy_sync: id(".EnergyManagerModule"),
             cycle_sync: id(".CycleSyncModule"),
             broken_sync: id(".BrokenSyncModule"),
@@ -272,11 +277,28 @@ impl MicroHidTemplate {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SpeedModifier {
+    pub active: bool,
+    pub multiplier: f32,
+    pub limit: f32,
+}
+
+impl SpeedModifier {
+    fn write(self, writer: &mut NetworkWriter) {
+        writer
+            .write_bool(self.active)
+            .write_f32(self.multiplier)
+            .write_f32(self.limit);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Instance {
     pub energy: f32,
     pub broken: bool,
     pub equipped: bool,
+    pub(crate) speed: Option<SpeedModifier>,
     /// `CycleController._phase` / `LastFiringMode`.
     pub phase: u8,
     pub mode: u8,
@@ -314,6 +336,7 @@ impl Default for Instance {
             energy: 1.0,
             broken: false,
             equipped: false,
+            speed: None,
             phase: phase::STANDBY,
             mode: mode::PRIMARY_FIRE,
             windup: 0.0,
@@ -391,6 +414,7 @@ pub struct MicroHids {
     pub instances: HashMap<u16, Instance>,
     /// `DrawAndInspectorModule.PickupAnimSerials`, registered by Micro-HID pedestals.
     pickup_serials: BTreeSet<u16>,
+    cleared_speed: BTreeSet<u16>,
 }
 
 impl MicroHids {
@@ -399,6 +423,7 @@ impl MicroHids {
             template,
             instances: HashMap::new(),
             pickup_serials: BTreeSet::new(),
+            cleared_speed: BTreeSet::new(),
         }
     }
 
@@ -410,6 +435,53 @@ impl MicroHids {
         self.instances.get_mut(&serial)
     }
 
+    fn speed_payload(sync: u8, serial: u16, modifier: Option<SpeedModifier>) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        w.write_u8(sync)
+            .write_u16(serial)
+            .write_bool(modifier.is_none());
+        if let Some(modifier) = modifier {
+            modifier.write(&mut w);
+        }
+        w.into_bytes()
+    }
+
+    pub(crate) fn set_speed(
+        &mut self,
+        serial: u16,
+        modifier: Option<SpeedModifier>,
+    ) -> Option<Effect> {
+        let (sync, _) = self.template.as_ref()?.movement?;
+        let instance = self.instances.get_mut(&serial)?;
+        instance.speed = modifier;
+        self.cleared_speed.remove(&serial);
+        Some(Effect::SerialRpc {
+            serial,
+            item_type: crate::inventory::item::MICRO_HID,
+            to: To::All,
+            payload: Self::speed_payload(sync, serial, modifier),
+        })
+    }
+
+    pub(crate) fn clear_removed_speeds(&mut self) -> Vec<Effect> {
+        let Some((sync, _)) = self
+            .template
+            .as_ref()
+            .and_then(|template| template.movement)
+        else {
+            return Vec::new();
+        };
+        std::mem::take(&mut self.cleared_speed)
+            .into_iter()
+            .map(|serial| Effect::SerialRpc {
+                serial,
+                item_type: crate::inventory::item::MICRO_HID,
+                to: To::All,
+                payload: Self::speed_payload(sync, serial, None),
+            })
+            .collect()
+    }
+
     /// `MicroHIDItem.AllowHolster`: only in Standby.
     pub fn allow_holster(&self, serial: u16) -> bool {
         self.instances
@@ -418,13 +490,26 @@ impl MicroHids {
     }
 
     pub fn mobility_modifiers(&self, serial: u16) -> MobilityModifiers {
-        if self
+        if let Some(instance) = self
             .instances
             .get(&serial)
-            .is_some_and(|inst| inst.equipped)
+            .filter(|instance| instance.equipped)
             && let Some(template) = &self.template
         {
-            return template.mobility;
+            let mut mobility = template.mobility;
+            if let Some((_, default_limit)) = template.movement {
+                let modifier = instance.speed.unwrap_or(SpeedModifier {
+                    active: true,
+                    multiplier: 1.0,
+                    limit: default_limit,
+                });
+                if modifier.active {
+                    mobility.movement_speed_multiplier *= modifier.multiplier;
+                    mobility.movement_speed_limit =
+                        mobility.movement_speed_limit.min(modifier.limit);
+                }
+            }
+            return mobility;
         }
         MobilityModifiers::default()
     }
@@ -528,6 +613,13 @@ impl MicroHids {
         w.write_u8(tmpl.energy_sync);
         let mut serials: Vec<u16> = self.instances.keys().copied().collect();
         serials.sort_unstable();
+        if let Some((sync, _)) = tmpl.movement {
+            for serial in &serials {
+                if let Some(speed) = self.instances[serial].speed {
+                    out.push((0, item, Self::speed_payload(sync, *serial, Some(speed))));
+                }
+            }
+        }
         for serial in &serials {
             let inst = &self.instances[serial];
             w.write_u16(*serial).write_u8((inst.energy * 255.0) as u8);
@@ -585,7 +677,13 @@ impl MicroHids {
     /// World pickups and inventory items share the same `serial`: removing from inventory on drop
     /// keeps the instance state (`energy`, `broken`); `destroy_serial` deletes it permanently.
     pub fn destroy_serial(&mut self, serial: u16) {
-        self.instances.remove(&serial);
+        if self
+            .instances
+            .remove(&serial)
+            .is_some_and(|instance| instance.speed.is_some())
+        {
+            self.cleared_speed.insert(serial);
+        }
     }
 
     pub fn on_equipped(&mut self, serial: u16, now: f64) -> Vec<Effect> {
@@ -873,6 +971,7 @@ mod tests {
         let template = MicroHidTemplate {
             raw: serde_json::Value::Null,
             mobility: MobilityModifiers::default(),
+            movement: Some((7, 5.4)),
             energy_sync: 1,
             cycle_sync: 2,
             broken_sync: 3,
@@ -882,6 +981,32 @@ mod tests {
             sound_ranges: None,
         };
         MicroHids::new(Some(template))
+    }
+
+    #[test]
+    fn movement_override_replays_and_clears_on_item_destruction() {
+        let mut hids = hids();
+        hids.on_equipped(42, 0.0);
+        let speed = SpeedModifier {
+            active: true,
+            multiplier: 0.5,
+            limit: 3.0,
+        };
+        let effect = hids.set_speed(42, Some(speed)).unwrap();
+        let Effect::SerialRpc { payload, .. } = effect else {
+            panic!("expected a serial update")
+        };
+        assert_eq!(hids.mobility_modifiers(42).movement_speed_limit, 3.0);
+        assert_eq!(hids.mobility_modifiers(42).movement_speed_multiplier, 0.5);
+        assert!(
+            hids.new_player_sync()
+                .into_iter()
+                .any(|(serial, _, data)| serial == 0 && data == payload)
+        );
+        hids.destroy_serial(42);
+        assert!(matches!(hids.clear_removed_speeds().as_slice(),
+            [Effect::SerialRpc { serial: 42, payload, .. }] if payload == &[7, 42, 0, 1]));
+        assert!(hids.clear_removed_speeds().is_empty());
     }
 
     #[test]

@@ -932,6 +932,7 @@ fn group_subcommands() -> Registry {
         )
         .usage(&["Group Name", "Color"]),
         CommandDef::new("settag", "Sets the badge text for a group.", group_set_tag)
+            .aliases(&["setag"])
             .usage(&["Group Name", "Tag"]),
     ])
 }
@@ -1134,6 +1135,6 @@ mod tests {
             "To execute this command provide at least 2 arguments!\nUsage: unban [id/ip] [AuthID/IP Address] "
         );
         assert!(pm_subcommands().get("gr").is_some());
-        assert!(group_subcommands().get("settag").is_some());
+        assert_eq!(group_subcommands().get("setag").unwrap().name, "settag");
     }
 }
