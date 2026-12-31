@@ -10,7 +10,8 @@ use rapier3d::{
 use sl_physics::{
     bvh::Bvh,
     math::{
-        Aabb, Vec3, add, closest_on_triangle, cross, dot, normalized, ray_triangle, scale, sub,
+        Aabb, Vec3, add, closest_on_triangle, cross, dot, length, normalized, ray_triangle, scale,
+        sub,
     },
 };
 use std::io::{BufWriter, Write};
@@ -113,6 +114,34 @@ impl Grid {
         });
         best
     }
+    fn sweep(&self, o: Vec3, d: Vec3, r: f32, max: f32) -> Option<(f32, Vec3, Vec3)> {
+        let d = normalized(d);
+        let inv = d.map(|v| 1. / v);
+        let mut best: Option<(f32, Vec3, Vec3)> = None;
+        self.bvh.ray_padded(o, d, [r; 3], max, |i, lim| {
+            let tile = self.tiles[i as usize];
+            if tile.bounds.ray_padded([r; 3], o, inv, lim).is_none() {
+                return Some(lim);
+            }
+            self.tris(tile, |tri| {
+                let limit = best.map_or(lim, |h| lim.min(h.0));
+                if triangle_bounds(&tri)
+                    .ray_padded([r; 3], o, inv, limit)
+                    .is_some()
+                {
+                    let [a, b, c] = tri;
+                    if let Some(hit) = sphere_triangle(o, r, d, limit, a, b, c, false, false)
+                        && best.is_none_or(|old| hit.0 < old.0)
+                    {
+                        best = Some(hit);
+                    }
+                }
+                true
+            });
+            Some(best.map_or(lim, |h| lim.min(h.0)))
+        });
+        best
+    }
     fn overlaps(&self, o: Vec3, r: f32) -> bool {
         let query = Aabb {
             min: o.map(|x| x - r),
@@ -138,6 +167,147 @@ impl Grid {
         hit
     }
 }
+// Narrow-phase functions copied unchanged from same-base production lib.rs for this isolated
+// benchmark only. Future production integration must use the existing shared functions.
+/// The closest point of segment `a b` to `p`.
+fn closest_on_segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
+    let ab = sub(b, a);
+    let len2 = dot(ab, ab);
+    if len2 <= 0.0 {
+        return a;
+    }
+    let t = (dot(sub(p, a), ab) / len2).clamp(0.0, 1.0);
+    add(a, scale(ab, t))
+}
+
+/// Entry distance of a ray (unit `dir`) into a sphere from outside.
+fn ray_sphere(origin: Vec3, dir: Vec3, center: Vec3, radius: f32) -> Option<f32> {
+    let oc = sub(origin, center);
+    let c = dot(oc, oc) - radius * radius;
+    if c <= 0.0 {
+        return None;
+    }
+    let b = dot(oc, dir);
+    let disc = b * b - c;
+    if disc < 0.0 || b > 0.0 {
+        return None;
+    }
+    Some(-b - disc.sqrt())
+}
+
+/// Entry distance of a ray (unit `dir`) into a capsule from outside.
+fn ray_capsule(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, radius: f32) -> Option<f32> {
+    let r2 = radius * radius;
+    let start = sub(origin, closest_on_segment(origin, a, b));
+    if dot(start, start) <= r2 {
+        return None;
+    }
+    let mut best: Option<f32> = None;
+    let mut take = |t: f32| {
+        if t >= 0.0 && best.is_none_or(|b| t < b) {
+            best = Some(t);
+        }
+    };
+    // The cylinder between the caps.
+    let axis = sub(b, a);
+    let len = length(axis);
+    if len > 1e-6 {
+        let n = scale(axis, 1.0 / len);
+        let oa = sub(origin, a);
+        let d_perp = sub(dir, scale(n, dot(dir, n)));
+        let o_perp = sub(oa, scale(n, dot(oa, n)));
+        let qa = dot(d_perp, d_perp);
+        let qb = 2.0 * dot(o_perp, d_perp);
+        let qc = dot(o_perp, o_perp) - r2;
+        let disc = qb * qb - 4.0 * qa * qc;
+        if qa > 1e-12 && disc >= 0.0 {
+            let t = (-qb - disc.sqrt()) / (2.0 * qa);
+            let along = dot(add(oa, scale(dir, t)), n);
+            if (0.0..=len).contains(&along) {
+                take(t);
+            }
+        }
+    }
+    for c in [a, b] {
+        if let Some(t) = ray_sphere(origin, dir, c, radius) {
+            take(t);
+        }
+    }
+    best
+}
+
+/// The AABB of one triangle. The mesh BVH culls leaves; this tighter per-triangle test keeps
+/// thin and diagonal triangles out of the exact ray/sphere math inside a visited leaf.
+fn triangle_bounds([a, b, c]: &[Vec3; 3]) -> Aabb {
+    Aabb {
+        min: std::array::from_fn(|i| a[i].min(b[i]).min(c[i])),
+        max: std::array::from_fn(|i| a[i].max(b[i]).max(c[i])),
+    }
+}
+
+/// Entry of a swept sphere (unit `dir`) into one triangle within `limit`: distance, contact point
+/// and world normal.
+#[allow(clippy::too_many_arguments)]
+fn sphere_triangle(
+    origin: Vec3,
+    radius: f32,
+    dir: Vec3,
+    limit: f32,
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    mirrored: bool,
+    initial_overlap: bool,
+) -> Option<(f32, Vec3, Vec3)> {
+    let (b, c) = if mirrored { (c, b) } else { (b, c) };
+    let n = normalized(cross(sub(b, a), sub(c, a)));
+    if n == [0.0; 3] {
+        return None;
+    }
+    let r2 = radius * radius;
+    let p0 = closest_on_triangle(origin, a, b, c);
+    let d0 = sub(origin, p0);
+    if dot(d0, d0) <= r2 {
+        if initial_overlap
+            && (dot(sub(origin, a), n) >= 0.0
+                || (dot(n, dir) < 0.0 && dot(sub(p0, origin), dir) > 0.0))
+        {
+            return Some((0.0, p0, scale(dir, -1.0)));
+        }
+        return None;
+    }
+    if dot(n, dir) >= 0.0 {
+        return None;
+    }
+    // Interior hit on the shifted front face (always precedes any edge capsule).
+    let shifted = sub(origin, scale(n, radius));
+    if let Some((t, true)) = ray_triangle(shifted, dir, a, b, c) {
+        return (t <= limit).then(|| (t, add(shifted, scale(dir, t)), n));
+    }
+    // Boundary hit on the three edge capsules (including the three corner spheres).
+    let mut best: Option<(f32, Vec3, Vec3)> = None;
+    for (u, v) in [(a, b), (b, c), (c, a)] {
+        let cur = best.map_or(limit, |(bt, _, _)| bt);
+        if let Some(t) = ray_capsule(origin, dir, u, v, radius)
+            && t <= cur
+        {
+            let center = add(origin, scale(dir, t));
+            let p = closest_on_segment(center, u, v);
+            let normal = normalized(sub(center, p));
+            best = Some((t, p, if normal == [0.0; 3] { n } else { normal }));
+        } else if initial_overlap {
+            let p = closest_on_segment(origin, u, v);
+            let sd = sub(origin, p);
+            if dot(sd, sd) <= r2
+                && (dot(sub(origin, a), n) >= 0.0 || dot(sub(p, origin), dir) > 0.0)
+            {
+                return Some((0.0, p, scale(dir, -1.0)));
+            }
+        }
+    }
+    best
+}
+
 fn grid() -> Vec<i16> {
     let mut h = vec![0; RES * RES];
     for line in include_str!("terrain_heights.csv").lines().skip(1) {
@@ -204,7 +374,7 @@ fn main() -> std::io::Result<()> {
         match p[1] {
             "ray" => {
                 let hit = compact.cast(o, [0., -1., 0.], max);
-                output(&mut w, &p, "compact-grid-ray-overlap", hit.is_some(), hit)?;
+                output(&mut w, &p, "compact-grid", hit.is_some(), hit)?;
                 let ray = Ray::new(
                     r::Vector::new(o[0] - 4., o[1], o[2] - 6.),
                     r::Vector::new(0., -1., 0.),
@@ -223,27 +393,99 @@ fn main() -> std::io::Result<()> {
             "overlap" => output(
                 &mut w,
                 &p,
-                "compact-grid-ray-overlap",
+                "compact-grid",
                 compact.overlaps(o, radius),
                 None,
             )?,
-            "sweep" => {}
+            "sweep" => {
+                let hit = compact.sweep(o, [0., -1., 0.], radius, max);
+                output(&mut w, &p, "compact-grid", hit.is_some(), hit)?;
+            }
             _ => unreachable!(),
         }
     }
-    // Full-sized *synthetic* grid allocation, no dense vertices/triangles. Broad-phase
-    // tiles only; tiny repeatable sanity query, not a TPS benchmark.
-    let large = Grid::new(1025, vec![8000; 1025 * 1025], [0.142, 4., 0.142]);
-    let probe = large
-        .cast([72.31, 5., 65.82], [0., -1., 0.], 10.)
-        .expect("large flat grid ray");
-    assert!((probe.0 - (5. - 8000. / DEN * 4.)).abs() < 1e-4);
-    eprintln!(
-        "synthetic grid samples={} height_bytes={} tiles={} tile_bytes={} (BVH not included), no dense vertices or triangles",
-        large.h.len(),
-        large.h.len() * std::mem::size_of::<i16>(),
-        large.tiles.len(),
-        large.tiles.capacity() * std::mem::size_of::<Tile>()
-    );
+    benchmark();
     w.flush()
+}
+
+fn benchmark() {
+    use std::time::Instant;
+    const N: usize = 1025;
+    const SPACING: f32 = 0.142;
+    let build_start = Instant::now();
+    let heights = (0..N)
+        .flat_map(|z| (0..N).map(move |x| (6000 + 5 * x + 3 * z) as i16))
+        .collect();
+    let large = Grid::new(N, heights, [SPACING, 4., SPACING]);
+    let build_ms = build_start.elapsed().as_secs_f64() * 1000.;
+    let sx = 5.0 * 4.0 / DEN / SPACING;
+    let sz = 3.0 * 4.0 / DEN / SPACING;
+    let intercept = 6000.0 * 4.0 / DEN;
+    let normal = normalized([-sx, 1., -sz]);
+    let nlen = (1.0 + sx * sx + sz * sz).sqrt();
+    let plane = |x: f32, z: f32| intercept + sx * x + sz * z;
+    let mut max_error = [0.0_f32; 3];
+    let mut max_normal_error = [0.0_f32; 3];
+    let mut timings = [0.0_f64; 4];
+    // 1024 of each ordinary query class, separated timing. Deterministic interior positions:
+    // off-axis rays and sweeps remain far from the large heightfield edges.
+    for class in 0..4 {
+        let start = Instant::now();
+        for i in 0..1024_u32 {
+            let x = (25.23 + ((i * 73 + 19) % 970) as f32) * SPACING;
+            let z = (25.71 + ((i * 173 + 31) % 970) as f32) * SPACING;
+            let y = plane(x, z);
+            let d = if class == 0 {
+                [0., -1., 0.]
+            } else {
+                normalized([
+                    if i % 2 == 0 { 0.21 } else { -0.21 },
+                    -1.,
+                    if i % 3 == 0 { 0.13 } else { -0.13 },
+                ])
+            };
+            if class == 3 {
+                let hit = large.overlaps([x, y + if i % 2 == 0 { 0.04 } else { 0.15 }, z], 0.08);
+                assert_eq!(hit, i % 2 == 0, "large overlap fixture {i}");
+            } else {
+                let o = [x, y + 2., z];
+                let r = if class == 2 { 0.08 } else { 0. };
+                let expected = (r * nlen - 2.) / (d[1] - sx * d[0] - sz * d[2]);
+                let result = if class == 2 {
+                    large.sweep(o, d, r, 5.)
+                } else {
+                    large.cast(o, d, 5.)
+                }
+                .expect("interior plane collision");
+                let err = (result.0 - expected).abs();
+                let normal_err = length(sub(result.1, normal));
+                max_error[class] = max_error[class].max(err);
+                max_normal_error[class] = max_normal_error[class].max(normal_err);
+                assert!(err < 0.001, "class {class} row {i} error {err}");
+                assert!(
+                    normal_err < 0.01,
+                    "class {class} row {i} normal error {normal_err}"
+                );
+            }
+        }
+        timings[class] = start.elapsed().as_secs_f64() * 1000.;
+    }
+    let hbytes = large.h.capacity() * std::mem::size_of::<i16>();
+    let tiles = large.tiles.capacity() * std::mem::size_of::<Tile>();
+    // Existing Bvh source: 32-byte node, median splits to <=8 items per leaf. With 16,384
+    // distinct tiles this produces 4095 nodes. Validated source-derived bytes; not an RSS claim.
+    let bvh_est = 4095 * 32;
+    eprintln!(
+        "synthetic grid samples={} height_bytes={} tiles={} tile_bytes={} bvh_est_bytes={} retained_est_bytes={} build_ms={:.3}",
+        large.h.len(),
+        hbytes,
+        large.tiles.len(),
+        tiles,
+        bvh_est,
+        hbytes + tiles + bvh_est,
+        build_ms
+    );
+    eprintln!(
+        "queries=4096 vertical=1024 inclined=1024 sweep=1024 overlap=1024 times_ms={timings:?} max_distance_error_m={max_error:?} max_normal_vector_error={max_normal_error:?}"
+    );
 }
