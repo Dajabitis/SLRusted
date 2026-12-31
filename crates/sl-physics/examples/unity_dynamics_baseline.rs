@@ -361,6 +361,7 @@ fn fixture(case: Case) -> ColliderFile {
             (format!("pickup:{ASSET}"), vec![collider(shape, mat)]),
         ]),
         connector_walls: HashMap::new(),
+        clutter_conflicts: Default::default(),
         primitive_meshes: HashMap::new(),
         dynamics: Some(DynamicsData {
             gravity: [0., -9.8100004196167, 0.],

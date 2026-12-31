@@ -201,6 +201,7 @@ fn fixture(case: Case) -> ColliderFile {
             (format!("pickup:{ASSET}"), parts),
         ]),
         connector_walls: HashMap::new(),
+        clutter_conflicts: Default::default(),
         primitive_meshes: HashMap::new(),
         dynamics: Some(DynamicsData {
             gravity: [0., -G, 0.],
