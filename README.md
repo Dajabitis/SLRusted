@@ -12,18 +12,18 @@ It is unofficial, not affiliated with Northwood Studios, and contains no game fi
 > [!WARNING]
 > My additions in this fork are vibe-coded: AI writes the code. It gets checked, but there can be bugs.
 
-- **LabAPI plugins:** simple ones run, with Harmony patches too. Bigger ones may still miss something. [What works](slforge/labapi/README.md)
-- **SLForge:** more events and functions for plugins, plugins from ZIP files, permissions shared with LabAPI. [Guide](slforge/README.md)
-- **Map editor:** built into the server and compatible with ProjectMER, with a Tool Gun and OBJ import. [Guide](docs/MAP-EDITOR.md)
-- **Ranks and permissions:** the `perm` command, like [LuckPerms](https://luckperms.net/). It replaces the ranks from `config_remoteadmin.txt`. [Commands](docs/PERMISSIONS.md)
-- **Profiler:** the `rspark` command shows TPS and what slows the server down, down to the methods of each plugin, and makes an HTML report. Like [spark](https://spark.lucko.me/) for Minecraft. [Guide](docs/RSPARK.md)
-- **Game panels:** an egg for Pterodactyl, Pelican and Calagopus. [Guide](docs/EGG.md)
-- **Fixes:** bugs found while playing and testing. [Changes](CHANGELOG.md)
+- **LabAPI plugins:** simple ones run, with Harmony patches too. Bigger ones may still miss something.
+- **SLForge:** more events and functions for plugins, plugins from ZIP files, permissions shared with LabAPI.
+- **Map editor:** built into the server and compatible with ProjectMER, with a Tool Gun and OBJ import.
+- **Ranks and permissions:** the `perm` command, like [LuckPerms](https://luckperms.net/). It replaces the ranks from `config_remoteadmin.txt`.
+- **Profiler:** the `rspark` command shows TPS and what slows the server down, down to the methods of each plugin, and makes an HTML report. Like [spark](https://spark.lucko.me/) for Minecraft.
+- **Game panels:** an egg for Pterodactyl, Pelican and Calagopus.
+- **Fixes:** bugs found while playing and testing.
 
 ## Start
 
 You need [Rust](https://rustup.rs), `cargo install rust-script` and a `data` folder made from your own copy of
-the game. [How to make it](docs/OPERATIONS.md) For plugins you also need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+the game. [How to make it](docs/OPERATIONS.md#2-private-data-generation) For plugins you also need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 - Linux: `./slrusted.sh`
 - Windows: `slrusted.bat`
@@ -33,4 +33,23 @@ This builds the server and starts it. `./slrusted.sh help` shows the rest.
 ## Fixes from the original
 
 They come from its [`beta`](https://github.com/klo344343/SLRusted/tree/beta) branch, not from `main`. The last ones
-were taken on 31 December 2026, up to [`06052463`](https://github.com/klo344343/SLRusted/commit/06052463f7a1279068f609dc6b10f164e59a7553).
+were taken on 31 December 2026, up to [`a5649508`](https://github.com/klo344343/SLRusted/commit/a56495089755e2cbb5aa2e43c89f73385e59284f).
+
+## Documentation
+
+| Guide | Purpose |
+| --- | --- |
+| [Game data](docs/OPERATIONS.md#2-private-data-generation) | Making the `data` folder from your copy of the game |
+| [Configuration](docs/OPERATIONS.md#3-local-startup-and-configuration) | Starting the server and its settings |
+| [Game panels](docs/EGG.md) | Installing and updating with the egg |
+| [Ranks and permissions](docs/PERMISSIONS.md) | The `perm` command |
+| [Map editor](docs/MAP-EDITOR.md) | Maps, schematics, the Tool Gun and OBJ import |
+| [Custom worlds](docs/CUSTOM-WORLD.md) | Building a world without the facility |
+| [Profiler](docs/RSPARK.md) | Finding what slows the server down |
+| [LabAPI plugins](slforge/labapi/README.md) | Installing them and what works |
+| [SLForge](slforge/README.md) | First steps with SLForge plugins |
+| [SLForge plugin guides](docs/dx/README.md) | Events, commands, configuration, packaging and moving from LabAPI or EXILED |
+| [Architecture](docs/ARCHITECTURE.md) | How the code is laid out |
+| [Operations](docs/OPERATIONS.md) | Building, testing and packaging in detail |
+| [Changelog](CHANGELOG.md) | What has changed |
+| [Archive](docs/archive/README.md) | Old reports and plans |
