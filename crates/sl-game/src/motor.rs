@@ -4,7 +4,7 @@
 //!
 //! The original moves a `CharacterController` toward the received position every frame. Here the
 //! server's position follows the received one horizontally at the role's speed and stops at walls
-//! (a linecast at the capsule's center); vertically it falls with gravity, jumps when the client
+//! (a sampled capsule sweep); vertically it falls with gravity, jumps when the client
 //! asks to and stands on what a sphere cast below the capsule finds, stepping up as far as the
 //! controller's step offset allows.
 
@@ -424,6 +424,7 @@ const SLIDE_ITERATIONS: usize = 3;
 /// `cast` sweeps a sphere of the capsule's radius from an origin along a direction within a
 /// distance and returns the hit distance and normal. The lowest sphere is swept from the step
 /// offset up, so steps and the floor do not stop the move (the vertical step climbs them).
+/// If the end spheres leave a gap, also sample the interior of the capsule segment.
 pub fn sweep(
     from: Vec3,
     to: Vec3,
@@ -441,12 +442,24 @@ pub fn sweep(
             break;
         }
         let dir = [d[0] / dist, 0.0, d[2] / dist];
-        let low = (step_offset).min(2.0 * half);
-        let origins = [[p[0], p[1] - half + low, p[2]], [p[0], p[1] + half, p[2]]];
+        let low = step_offset.min(2.0 * half);
+        let lower_y = p[1] - half + low;
+        let upper_y = p[1] + half;
+        let span = (upper_y - lower_y).max(0.0);
+        // Two end spheres alone leave a gap in standing PB2 capsules. Add the
+        // minimum interior samples needed to cover the centerline, with a bound
+        // for unusual role scales. This is still an approximation at the seams.
+        let segments = if capsule.radius > 0.0 {
+            ((span / (2.0 * capsule.radius)).ceil() as usize).clamp(1, 15)
+        } else {
+            1
+        };
+        let interior = (1..segments).map(|i| lower_y + span * (i as f32 / segments as f32));
         let walkable = slope_limit.to_radians().cos();
-        let hit = origins
-            .iter()
-            .filter_map(|&o| cast(o, dir, dist + capsule.skin_width))
+        let hit = [lower_y, upper_y]
+            .into_iter()
+            .chain(interior)
+            .filter_map(|y| cast([p[0], y, p[2]], dir, dist + capsule.skin_width))
             // Floors and slopes within the limit are climbed by the vertical step, not walled
             // off here.
             .filter(|(_, normal)| normal[1] < walkable)
