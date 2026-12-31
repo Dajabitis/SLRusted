@@ -14,7 +14,7 @@ use crate::effects::Effect as Status;
 use crate::geometry::{Vec3, dot, normalized, scale, sub};
 use crate::motor::{
     Capsule, Crouch, DEFAULT_GRAVITY, Follow, OVERRIDE_COOLDOWN, Stamina, StaminaSettings,
-    Vertical, follow, role_speed, state as movement, sweep, walkable_normal,
+    Vertical, follow, role_speed, state as movement, sweep_with_ground_face, walkable_normal,
 };
 use crate::players::Players;
 use crate::roles::is_human;
@@ -470,13 +470,29 @@ fn solve_motor(
             let body_y = from[1] - center;
             let body_from = [from[0], body_y, from[2]];
             let body_to = [to[0], body_y, to[2]];
-            let moved = sweep(
+            let moved = sweep_with_ground_face(
                 body_from,
                 body_to,
                 &capsule,
                 step,
                 slope_limit,
-                |origin, dir, max| {
+                vertical.grounded,
+                |origin, dir, max, face| {
+                    if face {
+                        return physics
+                            .sphere_cast_static_face_with_normal(
+                                origin,
+                                capsule.radius,
+                                dir,
+                                max,
+                                solid,
+                                |normal| normal[1] > 0.0 && !walkable_normal(normal[1], walkable),
+                            )
+                            .map(|hit| {
+                                contact(&hit);
+                                (hit.distance, hit.normal)
+                            });
+                    }
                     // `sphere_cast` ignores a sphere that starts overlapped, so an opposing
                     // non-walkable overlap is a zero-distance hit and wins over any farther
                     // cast hit on this sphere; a walkable floor deeper than the wall does
@@ -2136,6 +2152,7 @@ fn write_fall_damage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::motor::sweep;
 
     #[test]
     fn scp3114_disguise_holds_movement_until_cancel() {

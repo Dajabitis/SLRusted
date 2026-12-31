@@ -441,6 +441,24 @@ pub fn sweep(
     slope_limit: f32,
     mut cast: impl FnMut(Vec3, Vec3, f32) -> Option<(f32, Vec3)>,
 ) -> Vec3 {
+    sweep_with_ground_face(
+        from, to, capsule, step_offset, slope_limit, false,
+        |o, d, max, _| cast(o, d, max),
+    )
+}
+
+/// The extra unraised sphere is enabled only for grounded player movement. Its
+/// callback must return genuine nonwalkable static face contacts, never a
+/// rounded edge/corner or moving panel. All other samples retain their order.
+pub(crate) fn sweep_with_ground_face(
+    from: Vec3,
+    to: Vec3,
+    capsule: &Capsule,
+    step_offset: f32,
+    slope_limit: f32,
+    grounded: bool,
+    mut cast: impl FnMut(Vec3, Vec3, f32, bool) -> Option<(f32, Vec3)>,
+) -> Vec3 {
     let half = capsule.half();
     let mut p = from;
     let mut d = [to[0] - from[0], 0.0, to[2] - from[2]];
@@ -467,7 +485,9 @@ pub fn sweep(
         let hit = [lower_y, upper_y]
             .into_iter()
             .chain(interior)
-            .filter_map(|y| cast([p[0], y, p[2]], dir, dist + capsule.skin_width))
+            .map(|y| (y, false))
+            .chain((grounded && low > 0.0).then_some((p[1] - half, true)))
+            .filter_map(|(y, face)| cast([p[0], y, p[2]], dir, dist + capsule.skin_width, face))
             // Floors and slopes within the limit are climbed by the vertical step, not walled
             // off here.
             .filter(|(_, normal)| !walkable_normal(normal[1], walkable))

@@ -37,6 +37,7 @@ type MeshSweep = fn(&TriangleMesh, &Instance, Vec3, f32, Vec3, f32) -> Option<(f
 #[derive(Clone, Copy)]
 enum SphereMeshMode {
     Standard,
+    StaticFace,
     Prediction,
     Reference,
     Hybrid,
@@ -567,6 +568,24 @@ fn sphere_triangle(
     mirrored: bool,
     initial_overlap: bool,
 ) -> Option<(f32, Vec3, Vec3)> {
+    sphere_triangle_mode(
+        origin, radius, dir, limit, a, b, c, mirrored, initial_overlap, false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sphere_triangle_mode(
+    origin: Vec3,
+    radius: f32,
+    dir: Vec3,
+    limit: f32,
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    mirrored: bool,
+    initial_overlap: bool,
+    face_only: bool,
+) -> Option<(f32, Vec3, Vec3)> {
     let (b, c) = if mirrored { (c, b) } else { (b, c) };
     let n = normalized(cross(sub(b, a), sub(c, a)));
     if n == [0.0; 3] {
@@ -591,6 +610,9 @@ fn sphere_triangle(
     let shifted = sub(origin, scale(n, radius));
     if let Some((t, true)) = ray_triangle(shifted, dir, a, b, c) {
         return (t <= limit).then(|| (t, add(shifted, scale(dir, t)), n));
+    }
+    if face_only {
+        return None;
     }
     // Boundary hit on the three edge capsules (including the three corner spheres).
     let mut best: Option<(f32, Vec3, Vec3)> = None;
@@ -2807,6 +2829,23 @@ impl PhysicsWorld {
         initial_overlap: bool,
         accepts_normal: impl Fn(Vec3) -> bool,
     ) -> Option<(f32, Vec3, Vec3)> {
+        self.sphere_instance_mode(
+            inst, origin, radius, dir, limit, initial_overlap, false, accepts_normal,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sphere_instance_mode(
+        &self,
+        inst: &Instance,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        limit: f32,
+        initial_overlap: bool,
+        face_only: bool,
+        accepts_normal: impl Fn(Vec3) -> bool,
+    ) -> Option<(f32, Vec3, Vec3)> {
         let inv_dir = dir.map(|v| 1.0 / v);
         let hit = match inst.shape {
             Shape::Mesh(m) => {
@@ -2829,7 +2868,7 @@ impl PhysicsWorld {
                         return Some(lim);
                     }
                     let [a, b, c] = corners.map(|v| inst.transform.point(v));
-                    if let Some((dist, point, normal)) = sphere_triangle(
+                    if let Some((dist, point, normal)) = sphere_triangle_mode(
                         origin,
                         radius,
                         dir,
@@ -2839,6 +2878,7 @@ impl PhysicsWorld {
                         c,
                         inst.mirrored,
                         initial_overlap,
+                        face_only,
                     ) && accepts_normal(normal)
                     {
                         if dist == 0.0 {
@@ -2876,7 +2916,7 @@ impl PhysicsWorld {
                     {
                         continue;
                     }
-                    if let Some(hit) = sphere_triangle(
+                    if let Some(hit) = sphere_triangle_mode(
                         origin,
                         radius,
                         dir,
@@ -2886,6 +2926,7 @@ impl PhysicsWorld {
                         tri[2],
                         inst.mirrored,
                         initial_overlap,
+                        face_only,
                     ) && accepts_normal(hit.2)
                         && best.is_none_or(|(bt, _, _)| hit.0 < bt)
                     {
@@ -2955,6 +2996,20 @@ impl PhysicsWorld {
         mesh_mode: SphereMeshMode,
         accepts_normal: impl Fn(Vec3) -> bool,
     ) -> Option<Hit> {
+        // The extra motor face sample is deliberately confined to ordinary static
+        // geometry. Body colliders, grouped/animated panels and triggers retain
+        // the existing contact path.
+        let face_only = matches!(mesh_mode, SphereMeshMode::StaticFace);
+        if face_only
+            && (index >= self.instances.len()
+                || inst.group != 0
+                || !inst.panel_motions.is_empty()
+                || inst.panel_center != [0.0; 3]
+                || self.is_trigger(inst)
+                || !matches!(inst.shape, Shape::Box | Shape::Mesh(_)))
+        {
+            return None;
+        }
         if !self.active(index, inst, mask)
             || inst
                 .bounds
@@ -2964,7 +3019,7 @@ impl PhysicsWorld {
             return None;
         }
         let mesh_sweep = match mesh_mode {
-            SphereMeshMode::Standard => None,
+            SphereMeshMode::Standard | SphereMeshMode::StaticFace => None,
             SphereMeshMode::Prediction => Some(prediction_sweep::sweep_mesh as MeshSweep),
             SphereMeshMode::Reference => Some(physx_sphere_reference::sweep_mesh as MeshSweep),
             SphereMeshMode::Hybrid => Some(prediction_sweep::sweep_mesh_hybrid as MeshSweep),
@@ -2982,13 +3037,14 @@ impl PhysicsWorld {
                 limit,
             )
         } else {
-            self.sphere_instance(
+            self.sphere_instance_mode(
                 inst,
                 origin,
                 radius,
                 dir,
                 limit,
                 initial_overlap,
+                face_only,
                 accepts_normal,
             )
         }?;
@@ -3043,6 +3099,9 @@ impl PhysicsWorld {
             }
             Some(limit)
         });
+        if matches!(mesh_mode, SphereMeshMode::StaticFace) {
+            return;
+        }
         self.walk_dynamic(
             max,
             |bounds, limit| bounds.ray_padded(pad, origin, inv_dir, limit).is_some(),
@@ -3323,6 +3382,41 @@ impl PhysicsWorld {
         best
     }
 
+    /// First front-face contact of a swept sphere with ungrouped, unanimated
+    /// static Box/Mesh geometry. Unlike the ordinary sphere cast this narrow
+    /// query intentionally excludes rounded edge/corner contacts and initial
+    /// overlap. Used for the grounded controller's nonwalkable slope sample.
+    pub fn sphere_cast_static_face_with_normal(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        max: f32,
+        filter: impl Into<Filter>,
+        accepts_normal: impl Fn(Vec3) -> bool,
+    ) -> Option<Hit> {
+        if radius <= 0.0 {
+            return None;
+        }
+        let mut best: Option<Hit> = None;
+        self.walk_sphere(
+            origin,
+            radius,
+            normalized(dir),
+            max,
+            filter.into(),
+            false,
+            SphereMeshMode::StaticFace,
+            accepts_normal,
+            |hit| {
+                if best.is_none_or(|b| hit.distance < b.distance) {
+                    best = Some(hit);
+                }
+                best.map_or(max, |b| b.distance)
+            },
+        );
+        best
+    }
     /// `Physics.SphereCastAll`: every collider the sphere hits moving along `dir` within `max`
     /// (the closest hit per collider), sorted by `distance`. Colliders already overlapping the
     /// sphere at `origin` are included at `distance = 0.0` with `normal = -dir`.
