@@ -180,6 +180,45 @@ pub(super) struct Contacts {
     pub dt: f32,
     pub bounce_threshold: Option<f32>,
     pub legacy_patch_friction: bool,
+    /// A complete gravity increment, only supplied for a real, unsplit step.
+    pub restitution_gravity_step: Option<r::Vector>,
+}
+
+impl Contacts {
+    fn simple_gravity_closing_speed(
+        &self,
+        first: Option<&r::RigidBody>,
+        second: Option<&r::RigidBody>,
+        normal: r::Vector,
+        approach: f32,
+    ) -> Option<f32> {
+        let gravity_step = self.restitution_gravity_step?;
+        let translating = |body: &r::RigidBody| {
+            body.is_dynamic()
+                && !body.is_sleeping()
+                && body.locked_axes().is_empty()
+                && body.linear_damping() == 0.0
+                && body.angvel() == r::Vector::ZERO
+                && body.user_force() == r::Vector::ZERO
+                && body.user_torque() == r::Vector::ZERO
+        };
+        let fixed = |body: Option<&r::RigidBody>| body.is_none_or(|body| body.is_fixed());
+        // Only a single translating, gravity-driven dynamic body against a
+        // fixed surface: this is the measured native contact class. Two-body,
+        // moving/rotating, constrained, damped, and forced impacts retain the
+        // existing solver model.
+        let relative_delta = match (first, second) {
+            (Some(body), other) if translating(body) && fixed(other) => {
+                -gravity_step * body.gravity_scale()
+            }
+            (other, Some(body)) if fixed(other) && translating(body) => {
+                gravity_step * body.gravity_scale()
+            }
+            _ => return None,
+        };
+        let corrected = approach - relative_delta.dot(normal);
+        (approach > 0.0 && corrected.is_finite()).then_some(corrected)
+    }
 }
 
 impl r::PhysicsHooks for Contacts {
@@ -219,9 +258,33 @@ impl r::PhysicsHooks for Contacts {
             .map(|point| delta_velocity(point.anchor1, point.anchor2));
         if *contact.restitution > 0.0
             && let Some(min_speed) = self.bounce_threshold
-            && velocity.clone().all(|v| -v.dot(normal) < min_speed)
         {
-            *contact.restitution = 0.0;
+            // PhysX samples the normal speed after the whole step's gravity
+            // increment, whereas Rapier seeds its restitution target using
+            // the prepare-time velocity. The native sphere-floor matrix
+            // confirms both the threshold and rebound magnitude. Preserve
+            // multi-contact manifolds and the special e >= 1 material path.
+            let simple = (*contact.restitution < 1.0 && contact.solver_contacts.len() == 1)
+                .then(|| velocity.clone().next().unwrap())
+                .and_then(|v| {
+                    let approach = -v.dot(normal);
+                    self.simple_gravity_closing_speed(first_body, second_body, normal, approach)
+                        .map(|corrected| (approach, corrected))
+                });
+            if let Some((approach, corrected)) = simple {
+                if corrected < min_speed {
+                    *contact.restitution = 0.0;
+                } else {
+                    let coefficient = *contact.restitution * (corrected / approach);
+                    // A coefficient >= 1 changes Rapier's persistent-contact
+                    // behavior; never manufacture one from a sub-unit material.
+                    if coefficient.is_finite() && (0.0..1.0).contains(&coefficient) {
+                        *contact.restitution = coefficient;
+                    }
+                }
+            } else if velocity.clone().all(|v| -v.dot(normal) < min_speed) {
+                *contact.restitution = 0.0;
+            }
         }
         let static1 = f32::from_bits(first.user_data as u32);
         let static2 = f32::from_bits(second.user_data as u32);
