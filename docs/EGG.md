@@ -17,10 +17,18 @@ If the installation failed, Start prints `install.log` with the reason.
 
 | Variable | Default | What it does |
 |---|---|---|
+| `REPO_URL` | `https://github.com/Dajabitis/SLRusted` | The link of the repository SLRusted comes from, for example your own fork. It can be on GitHub, GitLab, Gitea or Forgejo. The server runs what it downloads, so only use a repository you trust. |
 | `CHANNEL` | `release` | `release` is the newest version with a number, `nightly` the build of the newest commit, which can have bugs. |
 | `AUTO_UPDATE` | off | Gets the newest version of the channel at every start and restart. |
-| `USER_UPLOAD` | off | Nothing comes from GitHub: upload your own `slrusted.zip` to the main folder and press **Reinstall**. The two above do nothing then. |
+| `USER_UPLOAD` | off | Nothing comes from the repository: upload your own `slrusted.zip` to the main folder and press **Reinstall**. The three above do nothing then. |
 | `STEAM_BRANCH` | `public-beta` | The branch of the dedicated server that `data` is made from. |
+
+Another repository has to be public and needs releases with `slrusted.zip` and `slrusted.zip.sha256`; the code alone is
+not enough. A fork on GitHub makes them with the workflows below, once Actions are turned on in it. Elsewhere, add them
+to a release yourself: `./slrusted.sh package` makes the first in `dist`, and `sha256sum slrusted.zip > slrusted.zip.sha256`
+there the second. The channel `nightly` is a prerelease with the tag `nightly`. On GitLab the files are links of the
+release with the `direct_asset_path` `/slrusted.zip` and `/slrusted.zip.sha256`, and as it has no prereleases, the newest
+release is also what `release` gets.
 
 ## Update
 
@@ -30,7 +38,7 @@ another build. To have it made anew, delete the `data` folder before the Reinsta
 
 `AUTO_UPDATE` never keeps the server from starting:
 
-- When GitHub cannot be reached, the installed version starts.
+- When the repository cannot be reached, the installed version starts.
 - When a new version ends before "Server started", the next start goes back to the one before and waits for a newer one.
 - A version that needs new `data` is not installed; the console says to press **Reinstall**.
 

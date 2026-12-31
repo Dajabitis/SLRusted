@@ -35,9 +35,10 @@ if [ -f "$state/trial" ]; then
 fi
 
 [ "${AUTO_UPDATE:-0}" = 1 ] && [ "${USER_UPLOAD:-0}" != 1 ] || exit 0
+valid_repo || exit 0
 
-if ! sum=$(newest); then
-    say "GitHub cannot be reached or has no $channel, starting the installed version"
+if ! newest; then
+    say "$repo cannot be reached or has no $channel, starting the installed version"
     exit 0
 fi
 is() { [ "$(cat "$state/$1" 2>/dev/null)" = "$sum" ]; }
@@ -55,7 +56,7 @@ fi
 if [ "$(cat "$state/channel" 2>/dev/null)" != "$channel" ]; then
     say "The channel is now $channel, so this can be an older version than before"
 fi
-say "Downloading the newest $channel"
+say "Downloading the newest $channel from $repo"
 new=$state/new
 rm -rf "$new" "$state/previous"
 mkdir "$new" "$state/previous"

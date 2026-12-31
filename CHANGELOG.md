@@ -3,7 +3,7 @@
 ## Releases on GitHub and an egg that updates itself · unpublished, 2026-12-31
 
 - GitHub builds the package for game panels: `nightly` after every commit on `dev`, and versions with a number at the press of a button. Both also have the server program for Windows, without the part for plugins.
-- The egg downloads SLRusted by itself. `CHANNEL` chooses between `release` and `nightly`.
+- The egg downloads SLRusted by itself. `CHANNEL` chooses between `release` and `nightly`, and `REPO_URL` takes the link of another repository, such as a fork, also on GitLab, Gitea or Forgejo.
 - `AUTO_UPDATE` gets the newest version at every start. It goes back to the version before when the new one does not start.
 - `USER_UPLOAD` installs a package that you upload, as before.
 

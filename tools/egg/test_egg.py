@@ -20,6 +20,7 @@ CURL = """#!/bin/bash
 while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift;; http*) url=$1;; esac; shift; done
 echo "$url" >>"$GITHUB/requests"
 file=$GITHUB/${url#https://github.com/Dajabitis/SLRusted/releases/}
+file=${file/https:\\/\\//}
 [ -f "$file" ] || exit 22
 if [ -n "${out:-}" ]; then cp "$file" "$out"; else cat "$file"; fi
 """
@@ -206,6 +207,60 @@ class Egg(unittest.TestCase):
         text = self.start(AUTO_UPDATE="1")
         self.assertIn("can be an older version", text)
         self.assertIn("running numbered", text)
+
+    def test_another_repository(self):
+        self.publish("ours")
+        places = {
+            "https://github.com/Some-One/My.Server_2": "releases/latest/download",
+            "https://gitea.example:3000/someone/server": "releases/download/latest",
+            "https://gitlab.example/group/sub/server": "-/releases/permalink/latest/downloads",
+        }
+        for repo, place in places.items():
+            with self.subTest(repo):
+                name = repo.split("/")[2].split(":")[0]
+                self.publish(name, f"{repo.removeprefix('https://')}/{place}")
+                self.install(REPO_URL=repo)
+                self.assertVersion(name)
+                text = self.start(AUTO_UPDATE="1")
+                self.assertIn("from https://github.com/Dajabitis/SLRusted", text)
+                self.assertVersion("ours")
+                self.assertIn(f"running {name}", self.start(AUTO_UPDATE="1", REPO_URL=f"{repo}.git"))
+                self.assertIn("This is the newest", self.start(AUTO_UPDATE="1", REPO_URL=f"{repo}/"))
+        # A server from before the variable existed does not have it.
+        self.assertIn("running ours", self.start(AUTO_UPDATE="1", REPO_URL=""))
+
+    def test_nightly_of_another_repository(self):
+        places = {"gitea.example": "releases/download/nightly", "gitlab.example": "-/releases/nightly/downloads"}
+        for host, place in places.items():
+            with self.subTest(host):
+                self.publish(host, f"{host}/a/b/{place}")
+                self.install(REPO_URL=f"https://{host}/a/b", CHANNEL="nightly")
+                self.assertVersion(host)
+
+    def test_a_page_is_no_checksum(self):
+        self.publish("one")
+        self.install()
+        page = self.github / "gitlab.example/a/b/-/releases/permalink/latest/downloads/slrusted.zip.sha256"
+        page.parent.mkdir(parents=True)
+        page.write_text("<html>Sign in</html>")
+        text = self.start(AUTO_UPDATE="1", REPO_URL="https://gitlab.example/a/b")
+        self.assertIn("cannot be reached or has no release", text)
+        self.assertIn("running one", text)
+
+    def test_refuses_what_is_no_link(self):
+        wrong = ("SLRusted", "Dajabitis/SLRusted", "http://github.com/a/b", "https://github.com/a", "file:///etc/passwd",
+                 "https://me:secret@github.com/a/b", "https://github.com/a/b?x=/", "https://github.com/a/b c",
+                 "https://$(id)/a/b", "git@github.com:a/b.git")
+        for repo in wrong:
+            with self.subTest(repo):
+                self.assertIn("REPO_URL has to be", self.install(REPO_URL=repo))
+        self.assertEqual(self.requests(), [])
+        self.assertIn("REPO_URL has to be", self.start(), "the console says why nothing starts")
+        self.publish("one")
+        self.install()
+        text = self.start(AUTO_UPDATE="1", REPO_URL="SLRusted")
+        self.assertIn("REPO_URL has to be", text)
+        self.assertIn("running one", text)
 
 
 if __name__ == "__main__":

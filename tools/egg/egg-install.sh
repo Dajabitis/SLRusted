@@ -11,20 +11,20 @@ cd /mnt/server || exit 1
             channel=upload
             sum=$(sha256sum "$zip" | cut -d' ' -f1)
         fi
-    else
+    elif valid_repo; then
         [ ! -f slrusted.zip ] || echo "The uploaded slrusted.zip is not used, because User upload is off."
-        echo "Downloading SLRusted from GitHub ($channel)"
+        echo "Downloading SLRusted from $repo ($channel)"
         # Nightly is replaced after every commit, so its two files can differ for a moment.
         for try in 1 2 3; do
             [ "$try" = 1 ] || sleep 10
-            if sum=$(newest) && download .download.zip "$sum" 1200; then
+            if newest && download .download.zip "$sum" 1200; then
                 zip=.download.zip
                 break
             fi
         done
         if [ -z "$zip" ]; then
-            echo "GitHub did not give it. Try Reinstall later, choose the channel nightly if there is no release"
-            echo "yet, or turn on User upload and upload slrusted.zip."
+            echo "It is not there. Try Reinstall later, choose the channel nightly if there is no release"
+            echo "yet, check REPO_URL, or turn on User upload and upload slrusted.zip."
         fi
     fi
 

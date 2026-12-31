@@ -1,21 +1,39 @@
 # Shared by the egg, which has this file inside, install.sh and update.sh.
 
-releases=https://github.com/Dajabitis/SLRusted/releases
+repo=${REPO_URL:-https://github.com/Dajabitis/SLRusted}
+repo=${repo%/}
+repo=${repo%.git}
 channel=${CHANNEL:-release}
+# Where the files of a release are. GitHub, Gitea with Forgejo, and GitLab each have their own
+# addresses, and only the first is known by its name, as anyone can run the others.
 case $channel in
-    nightly) from=$releases/download/nightly ;;
-    # GitHub never takes a prerelease for the latest.
-    *) from=$releases/latest/download ;;
+    nightly) places=(releases/download/nightly -/releases/nightly/downloads) ;;
+    # GitHub and Gitea never take a prerelease for the latest. GitLab has none.
+    *) places=(releases/latest/download releases/download/latest -/releases/permalink/latest/downloads) ;;
 esac
+[[ $repo != https://github.com/* ]] || places=("${places[0]}")
 # What update.sh has to remember between two starts.
 state=.update
 
-# The checksum of the newest package, which also tells it from the others.
+valid_repo() {
+    [[ $repo =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+){2,}$ ]] && return 0
+    echo "REPO_URL has to be the link of a repository, such as https://github.com/Dajabitis/SLRusted, and not \"$repo\"."
+    return 1
+}
+
+# Sets sum to the checksum of the newest package, which also tells it from the others, and from to
+# where it is.
 newest() {
-    local sum
-    sum=$(curl -fsSL --connect-timeout 10 --max-time 30 "$from/slrusted.zip.sha256") || return 1
-    sum=${sum%% *}
-    [[ $sum =~ ^[0-9a-f]{64}$ ]] && echo "$sum"
+    local place
+    for place in "${places[@]}"; do
+        from=$repo/$place
+        # Without -S, as a place that is not there is no error.
+        sum=$(curl -fsL --connect-timeout 10 --max-time 30 "$from/slrusted.zip.sha256") || continue
+        sum=${sum%% *}
+        # A page that asks to sign in is no checksum.
+        [[ $sum =~ ^[0-9a-f]{64}$ ]] && return 0
+    done
+    return 1
 }
 
 # download <file> <checksum> <seconds>

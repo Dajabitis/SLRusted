@@ -35,13 +35,18 @@ egg = {
         "entrypoint": "bash",
     }},
     "variables": [
+        variable("Repository", "REPO_URL", "https://github.com/Dajabitis/SLRusted",
+                 "Link of the repository SLRusted comes from: GitHub, GitLab, Gitea or Forgejo, with releases. The "
+                 "server runs what it downloads, so only use one you trust. Press Reinstall after a change.",
+                 "required|url|starts_with:https://|max:200"),
         variable("Channel", "CHANNEL", "release",
                  "release: the newest version with a number. nightly: the newest build of every commit, which can "
                  "have bugs. Press Reinstall after a change.", "required|string|in:release,nightly"),
         variable("Auto update", "AUTO_UPDATE", "0",
                  "On: gets the newest version of the channel at every start and restart.", "required|boolean"),
         variable("User upload", "USER_UPLOAD", "0",
-                 "On: nothing comes from GitHub. Upload your own slrusted.zip to the main folder and press Reinstall.",
+                 "On: nothing comes from the repository. Upload your own slrusted.zip to the main folder and press "
+                 "Reinstall.",
                  "required|boolean"),
         variable("Steam branch", "STEAM_BRANCH", "public-beta",
                  "Branch of the SCP:SL dedicated server the game data comes from.", "required|string|max:40"),
