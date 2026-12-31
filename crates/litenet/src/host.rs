@@ -1372,6 +1372,14 @@ impl Host {
         );
     }
 
+    fn accepts_datagram_size(size: usize) -> bool {
+        size <= MAX_PACKET_SIZE
+    }
+
+    fn accepts_merged_member(property: Property) -> bool {
+        property != Property::Merged
+    }
+
     /// Handles one received datagram.
     pub fn receive(&mut self, from: SocketAddr, data: &[u8], now: Instant) {
         #[cfg(feature = "profiling")]
@@ -1380,7 +1388,7 @@ impl Host {
             m.datagrams_in.inc();
             m.bytes_in.add(data.len() as u64);
         }
-        if data.is_empty() || !verify(data) {
+        if !Self::accepts_datagram_size(data.len()) || !verify(data) {
             return;
         }
         let packet = Packet(data.to_vec());
@@ -1668,15 +1676,12 @@ impl Host {
         let Some(peer) = self.peers[id as usize].as_mut() else {
             return;
         };
-        if matches!(
-            peer.state,
-            ConnectionState::Outgoing | ConnectionState::Disconnected
-        ) {
-            return;
-        }
         let property = packet.property().expect("verified");
-        if property == Property::ShutdownOk {
-            peer.acknowledge_shutdown();
+        if peer.state != ConnectionState::Connected {
+            if peer.state == ConnectionState::ShutdownRequested && property == Property::ShutdownOk
+            {
+                peer.acknowledge_shutdown();
+            }
             return;
         }
         if packet.connection_number() != peer.connection_number {
@@ -1715,23 +1720,22 @@ impl Host {
                 let mut at = 1;
                 let mut inner = Vec::new();
                 while at < packet.len() {
-                    if at + 2 > packet.len() {
-                        break;
+                    if packet.len() - at < 2 {
+                        return;
                     }
                     let size = read_u16(&packet.0, at) as usize;
-                    if size == 0 {
-                        break;
-                    }
                     at += 2;
-                    if packet.len() - at < size {
-                        break;
+                    if size == 0 || packet.len() - at < size {
+                        return;
                     }
-                    let p = Packet(packet.0[at..at + size].to_vec());
-                    if !p.verify() {
-                        break;
+                    let frame = &packet.0[at..at + size];
+                    if !verify(frame)
+                        || !Property::from_byte(frame[0]).is_some_and(Self::accepts_merged_member)
+                    {
+                        return;
                     }
                     at += size;
-                    inner.push(p);
+                    inner.push(Packet(frame.to_vec()));
                 }
                 for p in inner {
                     self.process_packet(id, p, now);
@@ -2581,6 +2585,26 @@ mod graceful_close_clock_tests {
             Vec::new(),
             observed,
         );
+    }
+
+    #[test]
+    fn ingress_admits_only_supported_sizes_and_merge_members() {
+        assert!(Host::accepts_datagram_size(MAX_PACKET_SIZE));
+        assert!(!Host::accepts_datagram_size(MAX_PACKET_SIZE + 1));
+        assert!(Host::accepts_merged_member(Property::Unreliable));
+        assert!(Host::accepts_merged_member(Property::ReliableMerged));
+        assert!(!Host::accepts_merged_member(Property::Merged));
+    }
+
+    #[test]
+    fn closing_peer_ignores_application_data_and_accepts_shutdown_ack() {
+        let (mut host, started) = fixture();
+        let data = Packet::new(Property::Unreliable, 1);
+        host.receive(ADDR, &data.0, started);
+        assert!(host.poll_event().is_none());
+        let ack = Packet::new(Property::ShutdownOk, 0);
+        host.receive(ADDR, &ack.0, started);
+        assert_eq!(host.peer_state(0), Some(ConnectionState::Disconnected));
     }
 
     #[test]
