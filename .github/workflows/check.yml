@@ -67,5 +67,7 @@ jobs:
         run: dotnet build slforge/greenfield/SLForge.Host.Game -c Release --nologo
       - name: LabAPI bridge
         run: dotnet build slforge/labapi/SLForge.LabApi -c Release --nologo
+      - name: LabAPI bridge leaves nothing in memory
+        run: dotnet run -c Release --project slforge/labapi/SLForge.LabApi.Tests
       - name: Schema extractor
         run: dotnet build tools/schema-extract -c Release --nologo

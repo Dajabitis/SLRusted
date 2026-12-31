@@ -24,6 +24,13 @@ namespace LabApi.Features.Permissions
             [typeof(Permissions.Providers.DefaultPermissionsProvider)] = new Permissions.Providers.DefaultPermissionsProvider(),
         };
 
+        /// <summary>Leaves only the server's own, when the plugins go.</summary>
+        internal static void Forget()
+        {
+            foreach (Type added in Providers.Keys.Where(type => type != typeof(Permissions.Providers.DefaultPermissionsProvider)).ToArray())
+                Providers.Remove(added);
+        }
+
         public static void RegisterProvider<T>() where T : IPermissionsProvider, new() => Providers.TryAdd(typeof(T), new T());
         public static void UnregisterProvider<T>() where T : IPermissionsProvider, new() => Providers.Remove(typeof(T));
         public static IPermissionsProvider? GetProvider<T>() where T : IPermissionsProvider, new() => Providers.GetValueOrDefault(typeof(T));

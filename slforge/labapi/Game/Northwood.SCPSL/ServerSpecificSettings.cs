@@ -609,12 +609,12 @@ public static class ServerSpecificSettingsSync
     /// <summary>The plugins are gone, so players lose the settings.</summary>
     internal static void Clear()
     {
-        if (!_isUsed)
-            return;
-        DefinedSettings = null;
         SendOnJoinFilter = null;
         ServerOnSettingValueReceived = null;
         ServerOnStatusReceived = null;
+        if (!_isUsed)
+            return;
+        DefinedSettings = null;
         Received.Clear();
         Statuses.Clear();
         _isUsed = false;

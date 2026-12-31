@@ -197,6 +197,15 @@ public class Timing
     }
 
     public static int KillCoroutines() => Each(_ => true, End);
+
+    /// <summary>Ends them all, when the plugins go. No update comes any more that would drop the ended ones.</summary>
+    internal static void Clear()
+    {
+        KillCoroutines();
+        Active.Clear();
+        _condition = null;
+    }
+
     public static int KillCoroutines(CoroutineHandle handle)
     {
         if (!ById.TryGetValue(handle.Id, out Coroutine? found))

@@ -114,8 +114,11 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         _newcomers = null;
         MainThread.Forget();
         Corpses.Stop();
-        Timing.KillCoroutines();
+        Timing.Clear();
         UnityEngine.Scene.Clear();
+        Interactables.Interobjects.DoorUtils.DoorEvents.Forget();
+        Mirror.NetworkServer.OnErrorEvent = null;
+        global::LabApi.Features.Permissions.PermissionsManager.Forget();
         PlayerRoles.Spectating.SpectatableVisibilityManager.ForgetAll();
         try
         {

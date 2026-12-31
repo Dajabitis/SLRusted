@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Reflection;
 using System.Runtime.Loader;
 using LabApi.Features.Console;
@@ -113,7 +114,33 @@ internal static class HarmonyPatches
             .Where(patch => AssemblyLoadContext.GetLoadContext(patch.From) == plugins).Select(patch => patch.Owner).Append(OwnId).Distinct()];
         foreach (string owner in owners)
             Harmony.GetMethod("UnpatchAll", [typeof(string)])!.Invoke(Activator.CreateInstance(Harmony, owner), [owner]);
+        ForgetUnpatched();
         _harmony = null;
         PatchedMethods.Refresh();
     }
+
+    /// <summary>
+    /// Harmony keeps the methods it has patched, and what it made of them, after the patches are gone. It
+    /// outlives the plugins and the bridge, so that would hold both in memory after every reload.
+    /// </summary>
+    private static void ForgetUnpatched()
+    {
+        IDictionary state = Kept("HarmonySharedState", "state");
+        IDictionary originals = Kept("HarmonySharedState", "originals");
+        IDictionary detours = Kept("PatchTools", "detours");
+        HashSet<MethodBase> patched = [.. Patched().Where(method => PatchesOf(method).Any())];
+        foreach (MethodBase method in detours.Keys.Cast<MethodBase>().Where(method => !patched.Contains(method)).ToArray())
+        {
+            ((IDisposable)detours[method]!).Dispose();
+            detours.Remove(method);
+        }
+        foreach (MethodBase method in state.Keys.Cast<MethodBase>().Where(method => !patched.Contains(method)).ToArray())
+            state.Remove(method);
+        // The key is what runs in place of the method.
+        foreach (object running in originals.Keys.Cast<object>().Where(running => !patched.Contains((MethodBase)originals[running]!)).ToArray())
+            originals.Remove(running);
+    }
+
+    private static IDictionary Kept(string type, string field) =>
+        (IDictionary)_harmony!.GetType($"HarmonyLib.{type}", throwOnError: true)!.GetField(field, BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
 }

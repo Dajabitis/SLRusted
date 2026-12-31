@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Not copied: the test loads the bridge the way the server does, from its own folder. -->
+    <ProjectReference Include="../SLForge.LabApi/SLForge.LabApi.csproj" Private="false" />
+    <ProjectReference Include="../LabApi/LabApi.csproj" Private="false" />
+    <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" />
+    <PackageReference Include="Lib.Harmony" Version="2.4.2" ExcludeAssets="runtime" PrivateAssets="all" />
+    <AssemblyMetadata Include="BridgeFolder" Value="$(MSBuildThisFileDirectory)../SLForge.LabApi/bin/$(Configuration)/$(TargetFramework)" />
+  </ItemGroup>
+</Project>

@@ -154,7 +154,8 @@ Sizes are multiplied axis by axis, so a turned child of a stretched parent is no
 ## Harmony
 
 Plugins get Harmony 2.4.2, carried inside `SLForge.LabApi.dll` (MIT, Andreas Pardeike). It is loaded once
-and stays until the server stops; the patches of plugins are taken back on a reload.
+and stays until the server stops; the patches of plugins are taken back on a reload. Harmony then forgets the
+methods, or it would keep the old plugins in memory. `SLForge.LabApi.Tests` checks that a reload frees them.
 
 The game's code does not run here, so a patch only does something on a method that the server calls
 on purpose:

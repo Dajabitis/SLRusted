@@ -8,6 +8,7 @@ using LabApi.Loader.Features.Paths;
 using LabApi.Loader.Features.Plugins;
 using LabApi.Loader.Features.Plugins.Configuration;
 using LabApi.Loader.Features.Plugins.Enums;
+using LabApi.Loader.Features.Yaml;
 using SdkPlugin = sdk::SLForge.SDK.Plugin;
 
 namespace SLForge.LabApi;
@@ -120,6 +121,7 @@ internal sealed class PluginLoader(SdkPlugin.IPluginCommands commands)
                 HarmonyPatches.Remove(_assemblies);
         }
         catch (Exception e) { Log("ERROR", $"Some Harmony patches could not be taken back: {Explain(e)}"); }
+        YamlConfigParser.Forget();
         _assemblies?.Unload();
         _assemblies = null;
     }

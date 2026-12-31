@@ -11,7 +11,10 @@ namespace LabApi.Loader.Features.Yaml
 {
     public static class YamlConfigParser
     {
-        public static ISerializer Serializer { get; } = new SerializerBuilder()
+        private static ISerializer? _serializer;
+        private static IDeserializer? _deserializer;
+
+        public static ISerializer Serializer => _serializer ??= new SerializerBuilder()
             .WithEmissionPhaseObjectGraphVisitor(visitor => new CommentsObjectGraphVisitor(visitor.InnerVisitor))
             .WithTypeInspector(inspector => new CommentGatheringTypeInspector(inspector))
             .WithNamingConvention(UnderscoredNamingConvention.Instance)
@@ -23,7 +26,7 @@ namespace LabApi.Loader.Features.Yaml
             .WithTypeConverter(new CustomQuaternionConverter())
             .Build();
 
-        public static IDeserializer Deserializer { get; } = new DeserializerBuilder()
+        public static IDeserializer Deserializer => _deserializer ??= new DeserializerBuilder()
             .WithNamingConvention(UnderscoredNamingConvention.Instance)
             .IgnoreUnmatchedProperties()
             .IgnoreFields()
@@ -32,6 +35,13 @@ namespace LabApi.Loader.Features.Yaml
             .WithTypeConverter(new CustomColorConverter())
             .WithTypeConverter(new CustomQuaternionConverter())
             .Build();
+
+        /// <summary>Both remember the types they have seen, which keeps unloaded plugins in memory.</summary>
+        internal static void Forget()
+        {
+            _serializer = null;
+            _deserializer = null;
+        }
     }
 
     /// <summary>A mapping of named numbers, such as <c>x: 1</c>.</summary>

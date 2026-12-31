@@ -1,5 +1,10 @@
 # Changelog
 
+## Reloading LabAPI plugins frees their memory · unpublished, 2026-12-31
+
+- `slforge reload slforge.labapi` no longer leaves the old bridge and plugins in memory. With nine plugins the server grew by 268 MB in 20 reloads, and now by 35 MB, most of it in the first ones.
+- What a plugin leaves behind is dropped when it is unloaded: coroutines, permission providers, and handlers of door, settings and network error events.
+
 ## More fixes taken from the original's beta · unpublished, 2026-12-30
 
 - A grenade that another explosion sets off keeps the motion the blast gave it. It stopped in the air before.
