@@ -1,5 +1,5 @@
 //! Synthetic Unity vs production SLRusted Dynamics. No game/server process.
-//! Args: <discrete.csv> <inventory.csv> [pb2-colliders.json]
+//! Args: <discrete.csv> <inventory.csv> [pb2-colliders.json | --matrix]
 use sl_physics::{
     data::{ColliderData, ColliderFile, ContactSettings, DynamicsData, ShapeData, WorldBuilder},
     dynamics::{Dynamics, Material, Motion, RigidBodyData},
@@ -117,6 +117,107 @@ const CASES: [Case; 6] = [
     },
     MEDKIT,
 ];
+fn matrix_cases() -> Vec<Case> {
+    const BOUNCE_BODIES: [[Body; 1]; 3] = [
+        [Body {
+            position: [0., 1., 0.],
+            velocity: [0.; 3],
+        }],
+        [DROP],
+        [Body {
+            position: [0., 4., 0.],
+            velocity: [0.; 3],
+        }],
+    ];
+    const BOUNCE_NAMES: [[&str; 3]; 3] = [
+        ["bounce_h1_r03", "bounce_h2_r03", "bounce_h4_r03"],
+        ["bounce_h1_r06", "bounce_h2_r06", "bounce_h4_r06"],
+        ["bounce_h1_r09", "bounce_h2_r09", "bounce_h4_r09"],
+    ];
+    const THRESHOLD_BODIES: [[Body; 1]; 5] = [
+        [Body {
+            position: [0., 0.35, 0.],
+            velocity: [0.; 3],
+        }],
+        [Body {
+            position: [0., 0.50, 0.],
+            velocity: [0.; 3],
+        }],
+        [Body {
+            position: [0., 0.25, 0.],
+            velocity: [0., -1.7, 0.],
+        }],
+        [Body {
+            position: [0., 0.25, 0.],
+            velocity: [0., -1.9, 0.],
+        }],
+        [Body {
+            position: [0., 0.25, 0.],
+            velocity: [0., -2.05, 0.],
+        }],
+    ];
+    const THRESHOLD_NAMES: [&str; 5] = [
+        "bounce_near_threshold_low",
+        "bounce_near_threshold_high",
+        "bounce_contact_v17",
+        "bounce_contact_v19",
+        "bounce_contact_v205",
+    ];
+    const SLIDE_BODIES: [[Body; 1]; 3] = [
+        [Body {
+            position: [0., 0.25, 0.],
+            velocity: [1., 0., 0.],
+        }],
+        [SLIDE],
+        [Body {
+            position: [0., 0.25, 0.],
+            velocity: [5., 0., 0.],
+        }],
+    ];
+    const SLIDE_NAMES: [[&str; 3]; 3] = [
+        ["slide_v1_f02", "slide_v3_f02", "slide_v5_f02"],
+        ["slide_v1_f05", "slide_v3_f05", "slide_v5_f05"],
+        ["slide_v1_f08", "slide_v3_f08", "slide_v5_f08"],
+    ];
+    let mut cases = Vec::with_capacity(23);
+    for (r, restitution) in [0.3, 0.6, 0.9].into_iter().enumerate() {
+        for (h, bodies) in BOUNCE_BODIES.iter().enumerate() {
+            cases.push(Case {
+                name: BOUNCE_NAMES[r][h],
+                ticks: 180,
+                floor: true,
+                restitution,
+                bodies,
+                ..COMMON
+            });
+        }
+    }
+    for (i, bodies) in THRESHOLD_BODIES.iter().enumerate() {
+        cases.push(Case {
+            name: THRESHOLD_NAMES[i],
+            ticks: 90,
+            floor: true,
+            restitution: 0.6,
+            bodies,
+            ..COMMON
+        });
+    }
+    for (f, friction) in [0.2, 0.5, 0.8].into_iter().enumerate() {
+        for (v, bodies) in SLIDE_BODIES.iter().enumerate() {
+            cases.push(Case {
+                name: SLIDE_NAMES[f][v],
+                ticks: 240,
+                floor: true,
+                shape: 1,
+                friction,
+                bodies,
+                ..COMMON
+            });
+        }
+    }
+    cases
+}
+
 fn material(friction: f32, restitution: f32) -> Material {
     serde_json::from_value(serde_json::json!({"friction":friction,"static_friction":friction,"restitution":restitution,"friction_combine":0,"restitution_combine":0})).unwrap()
 }
@@ -276,11 +377,12 @@ fn run(
 }
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let (a, b, pb2) = match args.as_slice() {
-        [a, b] => (a, b, None),
-        [a, b, c] => (a, b, Some(c)),
+    let (a, b, pb2, matrix) = match args.as_slice() {
+        [a, b] => (a, b, None, false),
+        [a, b, c] if c == "--matrix" => (a, b, None, true),
+        [a, b, c] => (a, b, Some(c), false),
         _ => return Err(
-            "usage: unity_dynamics_baseline <discrete.csv> <inventory.csv> [pb2-colliders.json]"
+            "usage: unity_dynamics_baseline <discrete.csv> <inventory.csv> [pb2-colliders.json | --matrix]"
                 .into(),
         ),
     };
@@ -289,7 +391,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut inventory = BufWriter::new(File::create(b)?);
     writeln!(discrete, "{HEADER}")?;
     writeln!(inventory, "{HEADER}")?;
-    for case in CASES {
+    let cases = if matrix {
+        matrix_cases()
+    } else {
+        CASES.to_vec()
+    };
+    for case in cases {
         let data = fixture(case);
         run(&mut discrete, &data, case, ASSET, None, false)?;
         run(&mut inventory, &data, case, ASSET, None, true)?;
