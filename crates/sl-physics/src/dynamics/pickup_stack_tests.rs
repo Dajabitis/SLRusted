@@ -83,6 +83,7 @@ fn box_collider(layer: u8, center: [f32; 3], size: [f32; 3]) -> ColliderData {
         material: Default::default(),
         attachments: Vec::new(),
         wall_panel: None,
+        keycard_reader: None,
         animated: None,
         shape: ShapeData::Box { center, size },
     }
