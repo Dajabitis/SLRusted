@@ -70,6 +70,8 @@ mod slforge;
 mod startup_profile_arg;
 mod tick_runtime;
 mod tps;
+#[cfg(windows)]
+mod windows_shutdown_signal;
 
 const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
 const SERVER_SCENE_MESSAGE: &str =
@@ -2671,6 +2673,12 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         log::set_max_level(log::LevelFilter::Debug);
     }
     let _ = CONSOLE_FEED.set(Mutex::new(Vec::new()));
+    #[cfg(windows)]
+    if let Err(error) = windows_shutdown_signal::install() {
+        // A non-console launcher may not support console events. The ordinary
+        // quit command still works, so do not abort an otherwise valid startup.
+        log(format!("Windows console shutdown handler unavailable: {error}"));
+    }
     if let Some(logger) = LOGGER.get() {
         logger.add_output(Box::new(|text, _| {
             if let Some(feed) = CONSOLE_FEED.get() {
@@ -5517,6 +5525,10 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         #[cfg(unix)]
         {
             requests.shutdown |= shutdown_signal.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        #[cfg(windows)]
+        {
+            requests.shutdown |= windows_shutdown_signal::requested();
         }
         for (name, args) in std::mem::take(&mut requests.central_commands) {
             let sent = match &listing {
