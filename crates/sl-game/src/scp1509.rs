@@ -35,6 +35,18 @@ pub mod msg {
 
 /// `TolerantAbilityCooldown`'s default tolerance.
 const ATTACK_TOLERANCE: f64 = 0.2;
+
+/// Local A/B QA only, deliberately off by default. PB2 predicts attack sounds
+/// in the owner viewmodel before the server result arrives. Suppressing the
+/// owner's world confirmation can also hide a late/unpredicted flesh sound;
+/// this is an audible experiment, not a proven stock-parity correction.
+fn qa_owner_audio_disabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("SLRUSTED_SCP1509_OWNER_AUDIO_QA").as_deref() == Ok("1")
+    })
+}
+
 /// `Scp1509Item.RevivedPlayerMaxHP` / `RevivedPlayerMaxAHP`.
 pub const REVIVED_MAX_HP: f32 = 75.0;
 pub const REVIVED_MAX_AHP: f32 = 25.0;
@@ -177,13 +189,22 @@ impl Scp1509s {
     }
 
     fn rpc(serial: u16, header: u8, extra: impl FnOnce(&mut NetworkWriter)) -> Effect {
+        Self::rpc_to(serial, header, To::All, extra)
+    }
+
+    fn rpc_to(
+        serial: u16,
+        header: u8,
+        to: To,
+        extra: impl FnOnce(&mut NetworkWriter),
+    ) -> Effect {
         let mut w = NetworkWriter::new();
         w.write_u8(header);
         extra(&mut w);
         Effect::SerialRpc {
             serial,
             item_type: crate::inventory::item::SCP1509,
-            to: To::All,
+            to,
             payload: w.into_bytes(),
         }
     }
@@ -322,9 +343,33 @@ impl Scp1509s {
         } else {
             msg::ATTACK_PERFORMED_HIT_MISSED
         };
-        out.push(Self::rpc(serial, header, |w| {
-            w.write_bool(hit_player && play_audio);
-        }));
+        Self::route_attack_feedback(
+            serial, header, hit_player && play_audio, qa_owner_audio_disabled(), out,
+        );
+    }
+
+    fn route_attack_feedback(
+        serial: u16,
+        header: u8,
+        play_audio: bool,
+        owner_audio_qa: bool,
+        out: &mut Vec<Effect>,
+    ) {
+        // Only a true Flesh world-confirmation is split. Each recipient still
+        // receives exactly one identical result kind with its own audio bool.
+        // The trigger, hitmarker, damage, and all other item RPCs are unchanged.
+        if owner_audio_qa && header == msg::ATTACK_PERFORMED_HIT_FLESH && play_audio {
+            out.push(Self::rpc_to(serial, header, To::Owner, |w| {
+                w.write_bool(false);
+            }));
+            out.push(Self::rpc_to(serial, header, To::AllButOwner, |w| {
+                w.write_bool(true);
+            }));
+        } else {
+            out.push(Self::rpc(serial, header, |w| {
+                w.write_bool(play_audio);
+            }));
+        }
     }
 
     /// `AlwaysUpdate`: broadcast a changed CanResurrect status.
@@ -474,5 +519,41 @@ pub fn respawn_role_with_counts(
             }
         }
         _ => respawn_role_for(killer_role, victim_role, victim_team),
+    }
+}
+
+#[cfg(test)]
+mod owner_audio_qa_tests {
+    use super::*;
+
+    fn routed(header: u8, audio: bool, qa: bool) -> Vec<(To, Vec<u8>)> {
+        let mut out = Vec::new();
+        Scp1509s::route_attack_feedback(41, header, audio, qa, &mut out);
+        out.into_iter()
+            .map(|event| match event {
+                Effect::SerialRpc {
+                    serial, item_type, to, payload,
+                } => {
+                    assert_eq!(serial, 41);
+                    assert_eq!(item_type, crate::inventory::item::SCP1509);
+                    (to, payload)
+                }
+                _ => panic!("unexpected feedback event"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn owner_audio_qa_splits_only_the_confirmed_flesh_bool() {
+        let flesh = msg::ATTACK_PERFORMED_HIT_FLESH;
+        assert_eq!(routed(flesh, true, false), vec![(To::All, vec![flesh, 1])]);
+        assert_eq!(
+            routed(flesh, true, true),
+            vec![(To::Owner, vec![flesh, 0]), (To::AllButOwner, vec![flesh, 1])]
+        );
+        for header in [flesh, msg::ATTACK_PERFORMED_HIT_WALL, msg::ATTACK_PERFORMED_HIT_MISSED] {
+            assert_eq!(routed(header, false, false), routed(header, false, true));
+            assert_eq!(routed(header, false, true), vec![(To::All, vec![header, 0])]);
+        }
     }
 }
