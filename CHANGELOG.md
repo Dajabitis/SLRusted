@@ -1,5 +1,16 @@
 # Changelog
 
+## More fixes taken from the original's beta · unpublished, 2026-12-31
+
+- The shotgun can be used after its draw and after a cancelled reload at the moment its animation allows it.
+- The shotgun no longer shows its owner empty rounds after quick shots. The game itself does that differently.
+- Players are stopped by thin obstacles at the height of their chest, such as rails. They could walk through them.
+- An item that is pushed or moved does not fall asleep again at once.
+- Touching slanted boxes and shots along the edge of a box are worked out exactly.
+- A dummy in a turning elevator turns with it.
+- Doors keep their open state when the collision world is replaced.
+- The height of the eyes comes from the game data. Data made before this keeps the old formula.
+
 ## Models and slanted schematics in the map editor · unpublished, 2026-12-31
 
 - `mp objimport` makes one primitive of almost every triangle instead of two. A fox of 782 triangles takes 868 objects, not 1510. Import a model again with `overwrite` to get this.

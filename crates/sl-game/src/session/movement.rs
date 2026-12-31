@@ -2399,6 +2399,7 @@ mod tests {
             mask: 1,
             ground_mask: 1,
             excluded_instances: [u32::MAX; 16],
+            roles: 0,
         };
         let actual = solve_motor(&physics, input, |_| {}).position;
         let stop = 0.85 - capsule.radius - capsule.skin_width;
