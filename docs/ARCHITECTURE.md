@@ -24,7 +24,7 @@ At 120 requested TPS the nominal tick budget is 8.33 ms. Report p50/p95/p99, mis
 | `crates/sl-config` | TOML, vanilla-style config and runtime profile |
 | `crates/sl-admin`, `sl-console` | permissions, RA/console, query, admin stores and logs |
 | `crates/sl-plugin-api` | trusted statically registered synchronous Rust events |
-| `crates/slforge-inprocess`, `slforge-modules` | host/ABI and registered module services |
+| `crates/slforge-host`, `slforge-modules` | host/ABI and registered module services |
 | `crates/sl-worker-pool`, `sl-dependencies`, `sl-scheduler`, `sl-multirate` | worker preparation, dependency order, clocks |
 | `crates/sl-profiling`, `sl-metrics`, `sl-monitor`, `sl-telemetry` | profiling, metrics and monitor transport |
 | `crates/sl-voice` | minimal separate crate; active routing in `sl-game/src/voice.rs` |

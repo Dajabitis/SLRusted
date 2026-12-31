@@ -1,10 +1,13 @@
 # Build, operations and verification
 
+> **Current public entry point:** [Getting started](GETTING_STARTED.md), [Game data](DATA.md), and [Compatibility](COMPATIBILITY.md) describe the `06052463` PB2 runtime milestone and current operator-facing guidance. The detailed notes below include earlier qualification and internal research workflows; use their exact dates, prerequisites and evidence scopes rather than treating every historical guard as a current release blocker. The current game data includes newly authored personnel-locker and connector-clutter metadata; update the private data alongside the source.
+
+
 The project remains experimental. Use the exact source SHA and matching private data for each run. See [STATUS](../STATUS.md) for candidate identity; this guide is not a proof that a command was executed in the documentation update.
 
 ## 1. Prerequisites and source snapshot
 
-Pinned Rust toolchain from `rust-toolchain.toml` (archive says 1.99.1), native linker/compiler, .NET 8 SDK for managed tools/SLForge, Python with UnityPy and TypeTreeGeneratorAPI for extraction. Reuse an existing platform-compatible Cargo target with `--jobs 2`; check D: space. Do not create ten caches for ten agents. The received RAR is not a full Git checkout: its `.git` points outside the archive, and workspace member `fuzz` is missing. Restore missing tracked files from the actual checkout; do not edit Cargo membership or bump version to work around an incomplete copy. Existing Windows build outputs/venvs in the private archive are not portable Linux artifacts.
+Use the pinned Rust toolchain from `rust-toolchain.toml` (1.99.1 in the current revision), a native linker/compiler, the matching .NET SDK for managed tools/SLForge, and Python with UnityPy and TypeTreeGeneratorAPI for extraction. Use a complete Git checkout, not a partial source or artifact archive. Reuse a platform-compatible Cargo target when appropriate and limit build concurrency on constrained machines. Restore missing tracked files from the actual checkout rather than editing workspace membership or versions. Windows build outputs and virtual environments are not portable Linux artifacts.
 
 ```sh
 cargo build --locked --release -p slrusted --jobs 2
@@ -150,11 +153,12 @@ do not change the game installation, copy PB1 data, or name a partial report sch
    files are staged together at a new private destination with provenance and hashes.
    This is independent of the positive server startup and original-client QA.
 
-There is no established authorized complete PB2 source for the mandatory game message,
-behaviour and serialization families and stock scene/prefab/nested templates in these
-scoped receipts. The historic full exporter was not executed under the current ordinary
-scope, so a PB2 failure of that tool is not established by missing-file negative tests.
-Do not claim readiness based on a report, parser acceptance or source-only classification.
+The historical scoped receipts in this section did not themselves establish a complete,
+authorized PB2 schema and identity source. They must not be used as complete runtime
+data. The later operator-admitted same-build data set was used for local PB2 gameplay
+qualification, including the current milestone. That does not distribute the files or
+make the historical fragments complete. Do not claim readiness based on a report, parser
+acceptance or source-only classification.
 
 ## 3. Local startup and configuration
 
@@ -183,7 +187,7 @@ refresh_keys = false
 .\slrusted.exe --offline --bind 127.0.0.1 --port 7777 --tickrate 120 --config slrusted.toml --data data -appdatapath AppData
 ```
 
-Linux: `./slrusted` with the same flags. Use `quit` (Linux also SIGINT/SIGTERM). The source launcher `Start-SLRusted.ps1` includes historical profile-specific binary paths; when using it pass explicit `-BinaryPath`, `-ConfigPath`, `-DataPath`, `-AppDataPath`, `-Offline`, `-Tickrate 120` and `-Port` rather than assuming old Round45/52/53 binaries exist. Do not accidentally enable public listing. Online tests need separately authorized scope; offline smoke cannot demonstrate online authentication. Default source bind/online mode may be broader than loopback.
+Linux: `./slrusted` with the same flags. Use `quit`; Linux SIGINT/SIGTERM and Windows Ctrl+C/Ctrl+Break route to graceful shutdown. Windows console close is best-effort; hard kills cannot guarantee client notification. The source launcher `Start-SLRusted.ps1` includes historical profile-specific binary paths; when using it pass explicit `-BinaryPath`, `-ConfigPath`, `-DataPath`, `-AppDataPath`, `-Offline`, `-Tickrate 120` and `-Port` rather than assuming old Round45/52/53 binaries exist. Do not accidentally enable public listing. Online tests need separately authorized scope; offline smoke cannot demonstrate online authentication. Default source bind/online mode may be broader than loopback.
 
 If restricted Query roles are needed, set `query_hardened_delegation: true` in the gameplay config before starting the Query listener. The missing setting or explicit `false`/`default` retains legacy delegation. Any other parsed value leaves the protection on. The running listener keeps this choice until the next server start; it is independent of `query_permissions_extended`, which controls how live Query masks react to reload. Hardened delegation uses only permissions shared by the issuing and acting roles and caps kick power at the lower value. It refuses missing or unshared authority and does not inherit a signed moderation identity. Query remains disabled by default; enabling this policy does not start the listener or replace network isolation.
 

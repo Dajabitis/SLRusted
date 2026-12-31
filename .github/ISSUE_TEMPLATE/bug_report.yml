@@ -1,0 +1,50 @@
+name: Beta bug report
+description: Report an ordinary gameplay, compatibility, or tooling regression.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: "Use the security policy for security-sensitive reports. Do not post credentials, private assets, personal logs, or exploit payloads."
+  - type: input
+    id: revision
+    attributes:
+      label: SLRusted version and source revision
+      description: "Output from --version, or the exact commit."
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: SCP:SL client / Dedicated build
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Server platform
+      options:
+        - Windows x86-64
+        - Linux x86-64
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed behavior
+      description: "Describe a safe, ordinary-gameplay case and whether it also occurs on the matching original Dedicated server."
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: "Map/room, plugins, relevant non-sensitive diagnostic lines, screenshots, data provenance, or a prior working revision. Redact personal information."
+    validations:
+      required: false

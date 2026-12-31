@@ -1,4 +1,6 @@
-# SLForge current alpha contract
+# SLForge current managed contract
+
+> Public beta note (1 January 2027): the current managed SDK assembly/API versions remain 2.0.0.0 / 2. This contract describes the managed API boundary and historical qualification; it is not a claim that every NextGen event or plugin feature is available. See the [public compatibility guide](COMPATIBILITY.md) and [developer guides](dx/README.md).
 
 Date: 2026-12-22. This is the current single-version SLForge C# SDK/Host contract after the
 breaking compatibility cleanup. It applies to **SDK assembly generation `2.0.0.0`** and

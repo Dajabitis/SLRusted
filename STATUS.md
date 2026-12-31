@@ -1,5 +1,10 @@
 # SLRusted — актуальное состояние
 
+## Public beta checkpoint — 31 December 2026 / 1 January 2027
+
+The runtime milestone `06052463f7a1279068f609dc6b10f164e59a7553` was published to `beta` after 56 commits from `a25fea32`; the main branch was not changed. The current version is `0.1.0-beta.1`, targeting Dedicated 15.0 PB2 build `27538155` (`78f82a89`). Read [current public compatibility and evidence](docs/COMPATIBILITY.md) for the current scoped acceptance and [getting started](docs/GETTING_STARTED.md) for installation. The detailed sections below document earlier milestones and reviews; they are not newer than this checkpoint merely because they appear in this file.
+
+
 ## PB2 performance PR 2 review
 
 - Reviewed PR 2 at 46ae5ed7 on beta 8941fff9. Preserved all four PR commits, resolved the changelog conflict, invalidated door-room raycast cache when physics identity/revision changes, kept only currently parented toys, and released pending replication changes on scene reload.
