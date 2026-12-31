@@ -149,14 +149,66 @@ pub struct RoomIdentifier {
 }
 
 impl Facility {
+    /// Effective checkpoint name. PB2 has two HCZ-side checkpoint instances sharing
+    /// an authored nametag and overlapping CheckpointPartNamer search regions.
+    /// Preserve valid native assignments; if both resolve to one name (or a part is
+    /// outside both regions), assign A/B by their authored south-to-north order.
+    /// Only this known two-part prefab is corrected, never arbitrary named doors.
+    fn checkpoint_name<'a>(&'a self, data: &'a MapGenData, room: usize) -> Option<&'a str> {
+        const A: &str = "CHECKPOINT_EZ_HCZ_A";
+        const B: &str = "CHECKPOINT_EZ_HCZ_B";
+        let is_pair = |r: &SpawnedRoom| {
+            let t = data.room(&r.room);
+            matches!(
+                t.prefab.as_str(),
+                "HCZ_EZ_Checkpoint Part" | "HCZ_EZ_Checkpoint Part Christmas"
+            ) && [A, B]
+                .iter()
+                .all(|name| t.checkpoint_parts.iter().any(|part| part.name == *name))
+        };
+        let current = &self.rooms[room];
+        let native = |r: &SpawnedRoom| data.room(&r.room).checkpoint_name(r.position);
+        if !is_pair(current) {
+            return native(current);
+        }
+        let mut parts = self.rooms.iter().enumerate().filter(|(_, r)| is_pair(r));
+        let (Some((first_index, first)), Some((second_index, second)), None) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return native(current);
+        };
+        if matches!(
+            (native(first), native(second)),
+            (Some(A), Some(B)) | (Some(B), Some(A))
+        ) {
+            return native(current);
+        }
+        let a_index = if first.position[2] <= second.position[2] {
+            first_index
+        } else {
+            second_index
+        };
+        Some(if room == a_index { A } else { B })
+    }
+
+    /// Door tags used by the server's named-door registry and spawn deferral.
+    pub fn room_door_tags<'a>(
+        &'a self,
+        data: &'a MapGenData,
+        room: usize,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+        data.room(&self.rooms[room].room)
+            .door_tags_with_checkpoint(self.checkpoint_name(data, room))
+    }
+
     /// Keep prefab ownership separate so nested rooms never duplicate network objects.
     pub fn room_identifiers(&self, data: &MapGenData) -> Vec<RoomIdentifier> {
         let mut result = Vec::with_capacity(self.rooms.len());
-        for r in &self.rooms {
+        for (index, r) in self.rooms.iter().enumerate() {
             let template = data.room(&r.room);
             result.push(RoomIdentifier {
-                object: template
-                    .checkpoint_name(r.position)
+                object: self
+                    .checkpoint_name(data, index)
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("{}(Clone)", r.prefab)),
                 name: r.name,
