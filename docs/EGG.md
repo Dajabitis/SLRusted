@@ -30,8 +30,11 @@ If the installation failed, Start prints `install.log` with the reason.
 ## Update
 
 Upload the new `slrusted.zip` and press **Reinstall**. `slrusted.toml`, `slforge.toml`, configs, plugins
-and maps stay. The game is downloaded again only when the package makes `data` in another way or from
-another build. To have it made anew, delete the `data` folder before the Reinstall.
+and maps stay. A `data` folder that is there stays too, also one you have uploaded yourself. It is made anew only
+when a file is missing or the package is for another build of the game.
+
+A newer package can read more from the game; `install.log` says so. To get that, delete the `data` folder before the
+Reinstall.
 
 A package supports one build of the game. When Steam already gives a newer one, the installation stops
 and says so; it needs a package made for that build. `VERSION` and `BUILD` in

@@ -25,9 +25,26 @@ if [ -d AppData ]; then
     fi
 fi
 
-# The data depends only on these files, which also name the supported build of the game.
-made_from=$(cat extract/*.py extract/requirements.txt extract/schema-extract | sha256sum)
+# Data of the supported build of the game stays, also when it was uploaded or an older package made it.
+build=$(sed -n 's/^BUILD = //p' extract/make_data.py)
+extractors=$(cat extract/*.py extract/requirements.txt extract/schema-extract | sha256sum)
 stamp=data/world/.made-from
+
+# The build the data is from. Without a note of it, that is the one all packages supported before it was noted.
+data_build() {
+    local noted
+    noted=$(sed -n 's/^build //p' "$stamp" 2>/dev/null) || true
+    echo "${noted:-27538155}"
+}
+
+# Every file that make_data.py makes is there.
+data_complete() {
+    local name
+    [ -s data/schema/schema.json ] || return 1
+    for name in $(sed -n '/^WORLD = (/,/)/p' extract/make_data.py | grep -o '"[a-z_]*"' | tr -d '"'); do
+        [ -s "data/world/$name.json" ] || { echo "data/world/$name.json is missing"; return 1; }
+    done
+}
 
 make_data() {
     say "Installing Python"
@@ -53,11 +70,14 @@ make_data() {
 
     say "Making the data folder"
     "$work/venv/bin/python" -I extract/make_data.py "$work/game" "$root/data" "$root/extract/schema-extract"
-    echo "$made_from" >"$stamp"
+    printf 'build %s\n%s\n' "$build" "$extractors" >"$stamp"
 }
 
-if [ -f data/schema/schema.json ] && [ "$(cat "$stamp" 2>/dev/null)" = "$made_from" ]; then
-    say "The data folder is up to date"
+if data_complete && [ "$(data_build)" = "$build" ]; then
+    say "The data folder is there and stays"
+    if ! grep -qxF "$extractors" "$stamp" 2>/dev/null; then
+        echo "This package may read more from the game. To get that, delete the data folder and press Reinstall."
+    fi
 else
     make_data
 fi

@@ -1,5 +1,10 @@
 # Changelog
 
+## Reinstall on a panel keeps the game data · unpublished, 2026-12-31
+
+- **Reinstall** no longer downloads the game and makes `data` again when it is there, also when you uploaded it yourself. It did so after almost every update. It is made anew only when a file is missing or the package is for another build of the game.
+- When a package can read more from the game, `install.log` says so. Delete the `data` folder before the Reinstall to get that.
+
 ## Log lines of LabAPI plugins · unpublished, 2026-12-31
 
 - A line of a LabAPI plugin starts with `[LabAPI] [BetterCoin]`, and the plugin's name is there once, also when the plugin writes it itself.
