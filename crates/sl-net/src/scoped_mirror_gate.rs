@@ -56,6 +56,7 @@ fn scoped_owner_gate_mirror_guard_retires_only_exact_terminal_generation() {
     let mut mirror = MirrorServer::new(ServerConfig::default());
     assert!(mirror.on_stamped_owner_connected(11, old, 0.0));
     assert_eq!(mirror.poll_event(), Some(ServerEvent::Connected(11)));
+    mirror.set_ready(11);
 
     assert_eq!(
         host.stage_owner_ordered_head(old, 0, packed(Message::AddPlayer), &mut book),

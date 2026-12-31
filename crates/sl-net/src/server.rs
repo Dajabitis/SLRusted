@@ -1144,9 +1144,17 @@ impl MirrorServer {
                 c.last_message_time = now;
                 return true;
             }
+            Ok(Some(Message::Ready)) if c.ready => {
+                c.last_message_time = now;
+                return true;
+            }
             Ok(Some(Message::Ready)) => {
                 c.ready = true;
                 ServerEvent::Ready(conn)
+            }
+            Ok(Some(Message::AddPlayer)) if !c.ready => {
+                c.last_message_time = now;
+                return true;
             }
             Ok(Some(Message::AddPlayer)) => ServerEvent::AddPlayer(conn),
             // `NetworkServer.OnCommandMessage`: scene transitions can leave commands in flight.
@@ -1558,6 +1566,52 @@ mod tests {
             );
         }
         out
+    }
+
+    #[test]
+    fn join_events_follow_ready_state_and_reset_on_not_ready() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        server.on_connected(1, 0.0);
+        assert_eq!(server.poll_event(), Some(ServerEvent::Connected(1)));
+
+        let command = RemoteCall {
+            net_id: 1,
+            component_index: 0,
+            function_hash: 1,
+            payload: vec![],
+        };
+        server.on_data(
+            1,
+            &batch(&[Message::AddPlayer, Message::Command(command.clone())]),
+            0.1,
+        );
+        assert!(server.poll_event().is_none());
+        assert!(!server.is_ready(1));
+
+        server.on_data(
+            1,
+            &batch(&[
+                Message::Ready,
+                Message::Ready,
+                Message::AddPlayer,
+                Message::Command(command.clone()),
+            ]),
+            0.2,
+        );
+        assert_eq!(server.poll_event(), Some(ServerEvent::Ready(1)));
+        assert_eq!(server.poll_event(), Some(ServerEvent::AddPlayer(1)));
+        assert_eq!(
+            server.poll_event(),
+            Some(ServerEvent::Command {
+                conn: 1,
+                call: command
+            })
+        );
+        assert!(server.poll_event().is_none());
+
+        server.set_not_ready(1, 0.3);
+        server.on_data(1, &batch(&[Message::Ready]), 0.4);
+        assert_eq!(server.poll_event(), Some(ServerEvent::Ready(1)));
     }
 
     #[test]

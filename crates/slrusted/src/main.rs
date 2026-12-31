@@ -4043,6 +4043,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                         }
                     }
                 }
+                // Mirror readiness permits bootstrap traffic. Gameplay and Remote Admin
+                // commands on an online server require a fully authenticated identity.
+                ServerEvent::Command { conn, ref call }
+                    if config.network.online
+                        && auth.user_id(conn).is_none()
+                        && ![set_nick_hash, tag_preferences_hash, aspect_ratio_hash]
+                            .contains(&call.function_hash) => {}
                 ServerEvent::Command { conn, call }
                     if call.function_hash == doors.command_hash()
                         && call.payload.len() >= 4
