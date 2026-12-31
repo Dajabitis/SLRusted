@@ -4,7 +4,7 @@ name: Check
 # need the data folder, which must never be uploaded here.
 on:
   push:
-    branches: [dev]
+    branches: [dev, "feature/**"]
     paths-ignore: ["**.md"]
   pull_request:
     branches: [dev]
@@ -52,7 +52,10 @@ jobs:
           cargo test --locked --no-fail-fast
           -p litenet -p mirror-proto -p sl-net -p sl-auth -p sl-crypto
           -p sl-admin -p sl-config -p sl-console -p sl-map-editor
-          -p sl-plugin-api -p slforge-modules
+          -p sl-plugin-api -p slforge-modules -p slforge-host
+          -p sl-physics -p sl-mapgen -p sl-world -p sl-proto
+          -p sl-metrics -p sl-monitor -p sl-telemetry -p sl-profiling
+          -p sl-multirate -p sl-scheduler -p sl-worker-pool -p sl-dependencies
 
   managed:
     name: SLForge and LabAPI
