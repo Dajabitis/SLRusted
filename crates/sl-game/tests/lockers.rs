@@ -491,8 +491,8 @@ fn observe_locker_fixture(
         select(&mut session, 0, &players, &mut world);
         for chamber in [0_u8,1] {
             let group = session.lockers().panel_group(id, chamber).unwrap();
-            let closed: Vec<_> = session.physics().unwrap().group_panel_positions(group)
-                .into_iter().map(|(index, position, _)| (index, position)).collect();
+            let closed: Vec<_> = session.physics().unwrap().group_panel_poses(group)
+                .into_iter().map(|(index, position, rotation, _)| (index, position, rotation)).collect();
             assert!(!closed.is_empty(), "actual personnel collider");
             approach(&mut session,chamber,&mut world,&mut server,now);
             let result = session.locker_interact(1,id,chamber,&players,&mut world,&mut server,now);
@@ -517,25 +517,35 @@ fn observe_locker_fixture(
             }
             assert_eq!(session.locker_interact(1,id,chamber,&players,&mut world,&mut server,now+0.2),
                 LockerInteraction::Ignored,"authored one-second chamber lock");
-            session.lockers_mut().update(2.0);
-            session.sync_locker_physics();
-            let moved = session.physics().unwrap().group_panel_positions(group);
-            assert!(closed.iter().zip(&moved).any(|(a,b)| a.0==b.0 && length(sub(a.1,b.1))>1e-3),
-                "actual door/drawer geometry moves");
+            // The first Animator update only starts the transition; advance
+            // ordinary owner frames rather than one giant synthetic elapsed step.
+            for _ in 0..132 {
+                session.lockers_mut().update(1.0 / 120.0);
+                session.sync_locker_physics();
+            }
+            let moved = session.physics().unwrap().group_panel_poses(group);
+            assert!(closed.iter().zip(&moved).any(|(a,b)| {
+                let rotation_dot = a.2.iter().zip(b.2).map(|(x,y)| x*y).sum::<f32>().abs();
+                a.0 == b.0 && (length(sub(a.1,b.1)) > 1e-3 || rotation_dot < 0.99999)
+            }), "actual door/drawer geometry moves: chamber={chamber} from={closed:?} to={moved:?}");
             now += 1.2;
             approach(&mut session,chamber,&mut world,&mut server,now);
             assert!(matches!(session.locker_interact(1,id,chamber,&players,&mut world,&mut server,now),
                 LockerInteraction::Toggled{open:false,..}));
-            session.lockers_mut().update(2.0);
-            session.sync_locker_physics();
+            for _ in 0..132 {
+                session.lockers_mut().update(1.0 / 120.0);
+                session.sync_locker_physics();
+            }
             now += 1.2;
             approach(&mut session,chamber,&mut world,&mut server,now);
             let reopened = session.locker_interact(1,id,chamber,&players,&mut world,&mut server,now);
             assert!(matches!(&reopened, LockerInteraction::Toggled{open:true,spawn,..} if spawn.is_empty()));
             assert_eq!(session.lockers().chambers(id)[usize::from(chamber)].2,content,
                 "same world pickup identities after reopening");
-            session.lockers_mut().update(2.0);
-            session.sync_locker_physics();
+            for _ in 0..132 {
+                session.lockers_mut().update(1.0 / 120.0);
+                session.sync_locker_physics();
+            }
             now += 1.2;
         }
         assert_eq!(session.lockers().opened(&world,id),Some(3));
