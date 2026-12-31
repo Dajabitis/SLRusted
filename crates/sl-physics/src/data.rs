@@ -83,6 +83,9 @@ pub struct ColliderData {
     #[serde(default)]
     pub identity_source: Option<String>,
     pub path: String,
+    /// A native keycard reader on this exact collider GameObject, if exported.
+    #[serde(default)]
+    pub keycard_reader: Option<u8>,
     #[serde(default)]
     pub material: Material,
     /// A collider on an attachment exists when at least one bit of each ancestor mask is set.
@@ -641,6 +644,7 @@ impl<'a> WorldBuilder<'a> {
                 panel_motions,
                 panel_center,
                 path: c.path.clone(),
+                keycard_reader: c.keycard_reader,
             });
         }
         Ok(Some(out))

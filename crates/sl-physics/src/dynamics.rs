@@ -30,7 +30,7 @@ use crate::math::Vec3;
 use crate::{
     Body, ColliderPlacement, Layers, PhysicsWorld, TriangleMesh, make_instance, scaled_placement,
 };
-pub use contacts::ItemContact;
+pub use contacts::{ItemContact, MapContact};
 use geometry::{Shapes, pose};
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -194,6 +194,8 @@ pub struct Dynamics {
     /// existing `time_until_sleep`.
     sleep_energy_times: HashMap<r::RigidBodyHandle, f32>,
     groups: HashMap<u32, Vec<r::ColliderHandle>>,
+    /// Exact exported identity for a static or chamber collider, separate from solver friction.
+    map_contacts: HashMap<r::ColliderHandle, MapContact>,
     /// Map collider handle → its index in `PhysicsWorld::instances`, so animated door panels
     /// slide the rigid-body collider with the query-world one.
     collider_instance: HashMap<r::ColliderHandle, usize>,
@@ -340,6 +342,7 @@ impl Clone for Dynamics {
             angular_limits: self.angular_limits.clone(),
             sleep_energy_times: self.sleep_energy_times.clone(),
             groups: self.groups.clone(),
+            map_contacts: self.map_contacts.clone(),
             collider_instance: self.collider_instance.clone(),
             body_collider_instance: self.body_collider_instance.clone(),
             panel_colliders: self.panel_colliders.clone(),
@@ -445,6 +448,7 @@ impl Dynamics {
             angular_limits: HashMap::new(),
             sleep_energy_times: HashMap::new(),
             groups: HashMap::new(),
+            map_contacts: HashMap::new(),
             collider_instance: HashMap::new(),
             body_collider_instance: HashMap::new(),
             panel_colliders: HashSet::new(),
@@ -546,6 +550,8 @@ impl Dynamics {
                 }
             }
             sim.collider_instance.insert(handle, index);
+            sim.map_contacts
+                .insert(handle, MapContact::from_instance(inst, None, index));
         }
         for body in &map.bodies {
             sim.insert_chamber(
@@ -626,6 +632,8 @@ impl Dynamics {
                     Some(body_handle),
                 );
                 self.body_collider_instance.insert(collider, k);
+                self.map_contacts
+                    .insert(collider, MapContact::from_instance(&inst, Some(body.id), k));
                 if inst.group != 0 {
                     self.groups.entry(inst.group).or_default().push(collider);
                     if !inst.panel_motions.is_empty() || inst.panel_center != [0.0; 3] {
@@ -677,6 +685,7 @@ impl Dynamics {
         }
         for handle in self.world.bodies[old.body].colliders().to_vec() {
             self.body_collider_instance.remove(&handle);
+            self.map_contacts.remove(&handle);
             self.panel_colliders.remove(&handle);
         }
         self.world.remove_body(old.body);
@@ -1953,6 +1962,7 @@ impl Dynamics {
                 let first = output.len();
                 let events = contacts::ContactStarts::new(
                     &self.items,
+                    &self.map_contacts,
                     frame_dt * (1.0 - f64::from(t)),
                     output,
                 );
@@ -2470,6 +2480,18 @@ mod tests {
             };
             assert_eq!(contact.net_id, ID);
             assert_eq!(contact.other_item, None);
+            assert_eq!(
+                contact.other_map,
+                Some(MapContact {
+                    group: GROUP,
+                    owner: 0,
+                    layer: DEFAULT,
+                    body: None,
+                    instance: 0,
+                    keycard_reader: None,
+                })
+            );
+            assert!(contact.linear_relative_velocity[1] < -2.0, "{contact:?}");
             assert_eq!(contact.mass, 2.0);
             assert!(contact.position[1].abs() < 0.03, "{contact:?}");
             assert!(contact.normal[1] > 0.99, "{contact:?}");

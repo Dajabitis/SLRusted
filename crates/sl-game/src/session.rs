@@ -297,6 +297,7 @@ mod movement;
 mod objectives;
 mod outlines;
 pub(crate) use outlines::AdminOutline;
+mod pickup_glass;
 mod pit_death;
 mod pocket_dimension;
 mod scp021_j;
@@ -1838,6 +1839,7 @@ impl Session {
             }
         }
         Self::sample_chambers(&self.elevators, dynamics, &mut self.waypoints);
+        self.publish_pickup_glass_damage(world);
         self.activate_dropped_throwables(world, server, now);
         for (id, motion) in self.runtime.physics_updates.drain(..) {
             if let Some(serial) =

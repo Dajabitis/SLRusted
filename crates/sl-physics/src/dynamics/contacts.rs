@@ -4,17 +4,51 @@ use rapier3d::prelude as r;
 
 use crate::math::Vec3;
 
+/// Exact collision-world placement of the other collider (never inferred by distance).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MapContact {
+    pub group: u32,
+    pub owner: u32,
+    pub layer: u8,
+    /// None for static placement, or the dynamic body's id.
+    pub body: Option<u32>,
+    /// Static instance index, or local placement index on body.
+    pub instance: usize,
+    /// Exported KeycardButton/CheckpointKeycardButton ColliderId on this GameObject.
+    pub keycard_reader: Option<u8>,
+}
+
+impl MapContact {
+    pub(super) fn from_instance(
+        instance: &crate::Instance,
+        body: Option<u32>,
+        index: usize,
+    ) -> Self {
+        Self {
+            group: instance.group,
+            owner: instance.owner,
+            layer: instance.layer,
+            body,
+            instance: index,
+            keycard_reader: instance.keycard_reader,
+        }
+    }
+}
+
 /// A solid Rapier collider pair that started touching, from an item's perspective.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ItemContact {
     pub net_id: u32,
     pub other_item: Option<u32>,
+    pub other_map: Option<MapContact>,
     pub mass: f32,
     pub position: Vec3,
     /// Points from the other collider toward this item.
     pub normal: Vec3,
     /// Item velocity minus the other body's velocity at the contact before solving.
     pub relative_velocity: Vec3,
+    /// Difference of rigid-body linear velocities (Unity Collision.relativeVelocity).
+    pub linear_relative_velocity: Vec3,
     /// Scaled time from this fixed step to the end of the dynamics update.
     pub seconds_before_update: f64,
 }
@@ -24,6 +58,7 @@ impl ItemContact {
         self.net_id
             .cmp(&other.net_id)
             .then_with(|| self.other_item.cmp(&other.other_item))
+            .then_with(|| self.other_map.cmp(&other.other_map))
             .then_with(|| {
                 self.position
                     .iter()
@@ -37,6 +72,7 @@ impl ItemContact {
 
 pub(super) struct ContactStarts<'a> {
     items: &'a HashMap<u32, r::RigidBodyHandle>,
+    map_contacts: &'a HashMap<r::ColliderHandle, MapContact>,
     seconds_before_update: f64,
     output: Mutex<&'a mut Vec<ItemContact>>,
 }
@@ -44,11 +80,13 @@ pub(super) struct ContactStarts<'a> {
 impl<'a> ContactStarts<'a> {
     pub(super) fn new(
         items: &'a HashMap<u32, r::RigidBodyHandle>,
+        map_contacts: &'a HashMap<r::ColliderHandle, MapContact>,
         seconds_before_update: f64,
         output: &'a mut Vec<ItemContact>,
     ) -> Self {
         Self {
             items,
+            map_contacts,
             seconds_before_update,
             output: Mutex::new(output),
         }
@@ -92,6 +130,9 @@ impl r::EventHandler for ContactStarts<'_> {
             sides[side].map_or(r::Vector::ZERO, |body| body.velocity_at_point(point))
         };
         let relative = velocity(0, first) - velocity(1, second);
+        let linear = |side: usize| sides[side].map_or(r::Vector::ZERO, |body| body.linvel());
+        let linear_relative = linear(0) - linear(1);
+        let collider_handles = [pair.collider1, pair.collider2];
         for (side, normal, relative_velocity) in [
             (0, -manifold.normal, relative),
             (1, manifold.normal, -relative),
@@ -103,10 +144,17 @@ impl r::EventHandler for ContactStarts<'_> {
                     .push(ItemContact {
                         net_id,
                         other_item: ids[1 - side],
+                        other_map: self.map_contacts.get(&collider_handles[1 - side]).copied(),
                         mass: body.mass(),
                         position: position.to_array(),
                         normal: normal.to_array(),
                         relative_velocity: relative_velocity.to_array(),
+                        linear_relative_velocity: (if side == 0 {
+                            linear_relative
+                        } else {
+                            -linear_relative
+                        })
+                        .to_array(),
                         seconds_before_update: self.seconds_before_update,
                     });
             }

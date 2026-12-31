@@ -197,6 +197,7 @@ pub struct Instance {
     pub(crate) panel_center: Vec3,
     /// Hierarchy path of the collider's GameObject in its prefab (diagnostics).
     pub path: String,
+    pub keycard_reader: Option<u8>,
 }
 
 /// A collider to place: shape, transform (identity for spheres and capsules, which are in world
@@ -217,6 +218,7 @@ pub struct ColliderPlacement {
     pub(crate) panel_center: Vec3,
     /// Hierarchy path of the collider's GameObject in its prefab (diagnostics).
     pub(crate) path: String,
+    pub(crate) keycard_reader: Option<u8>,
 }
 
 impl ColliderPlacement {
@@ -258,6 +260,7 @@ impl From<Placement> for ColliderPlacement {
             panel_motions: Vec::new(),
             panel_center: [0.0; 3],
             path: String::new(),
+            keycard_reader: None,
         }
     }
 }
@@ -761,6 +764,7 @@ fn make_instance(meshes: &[TriangleMesh], placement: &ColliderPlacement) -> Opti
         panel_closed: transform,
         panel_center: placement.panel_center,
         path: placement.path.clone(),
+        keycard_reader: placement.keycard_reader,
     })
 }
 
@@ -833,6 +837,22 @@ fn posed(pose: &Affine, p: &ColliderPlacement) -> ColliderPlacement {
 }
 
 impl PhysicsWorld {
+    /// Resolve the exact collider placement named by a contact in this world.
+    pub fn map_contact_path(&self, contact: &dynamics::MapContact) -> Option<&str> {
+        if let Some(body_id) = contact.body {
+            self.bodies
+                .iter()
+                .find(|body| body.id == body_id)?
+                .local
+                .get(contact.instance)
+                .map(|placement| placement.path.as_str())
+        } else {
+            self.instances
+                .get(contact.instance)
+                .map(|instance| instance.path.as_str())
+        }
+    }
+
     pub fn new(layers: Layers, meshes: Vec<TriangleMesh>, placed: Vec<Placement>) -> Self {
         Self::from_placements(layers, meshes, placed.into_iter().map(Into::into))
     }
