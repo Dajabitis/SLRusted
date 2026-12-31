@@ -203,7 +203,7 @@ pub struct ClockMetrics {
     pub late_deliveries: u64,
     /// Fixed steps still waiting for a future poll. A counter, not a queue.
     pub backlog: u64,
-    /// Cumulative newly-deferred deadlines; equal to the lifetime sum of backlog increments.
+    /// Cumulative newly-deferred deadlines, even while older backlog drains.
     pub deferred_steps: u64,
     /// Cumulative resyncs of this clock.
     pub resyncs: u64,
@@ -548,9 +548,10 @@ impl SystemClock {
             issued += 1;
         }
 
-        let newly_deferred = due_total
-            .saturating_sub(self.last_due_total)
-            .saturating_sub(u128::from(issued));
+        // Older backlog can consume the whole catch-up allowance. Count only
+        // newly elapsed deadlines that remain after the final delivered step.
+        let newly_deferred =
+            due_total.saturating_sub(self.last_due_total.max(u128::from(self.tick)));
         self.last_due_total = due_total;
         if newly_deferred > 0 {
             let newly_deferred = newly_deferred.min(u64::MAX as u128) as u64;
@@ -829,6 +830,49 @@ mod tests {
                 step: 3,
             }
         );
+    }
+
+    #[test]
+    fn fixed_clock_counts_new_misses_while_draining_older_backlog() {
+        let mut clock = fixed(100, 3);
+        let mut out = Vec::new();
+        let mut sequence = 0;
+        let polls: &[(u64, &[u64], u64, u64)] = &[
+            (70, &[1, 2, 3], 4, 4),
+            (80, &[4, 5, 6], 2, 5),
+            (110, &[7, 8, 9], 2, 7),
+            (110, &[10, 11], 0, 7),
+            (110, &[], 0, 7),
+            (120, &[12], 0, 7),
+        ];
+        for &(millis, expected_steps, backlog, total_deferred) in polls {
+            let now = Timestamp::from_duration(Duration::from_millis(millis));
+            clock.poll(
+                now,
+                Timestamp::ZERO,
+                Timestamp::ZERO,
+                &mut sequence,
+                &mut out,
+            );
+            let steps: Vec<_> = out
+                .drain(..)
+                .map(|due| match due.reason {
+                    DueReason::FixedStep { step, .. } => step,
+                    other => panic!("expected fixed step, got {other:?}"),
+                })
+                .collect();
+            assert_eq!(steps, expected_steps, "poll at {millis} ms");
+            let metrics = clock.metrics(now);
+            assert_eq!(metrics.backlog, backlog, "poll at {millis} ms");
+            assert_eq!(
+                metrics.missed_deadlines, total_deferred,
+                "missed deadlines at {millis} ms",
+            );
+            assert_eq!(
+                metrics.deferred_steps, total_deferred,
+                "deferred steps at {millis} ms",
+            );
+        }
     }
 
     #[test]
