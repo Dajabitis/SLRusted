@@ -107,6 +107,9 @@ pub struct MovementData {
     pub step_offset: f32,
     #[serde(default = "default_skin_width")]
     pub skin_width: f32,
+    /// PB2 `CharacterControllerSettingsPreset.CameraOffset`, below capsule top.
+    #[serde(default)]
+    pub camera_offset: Option<f32>,
     /// `CharacterModel.Hitboxes`: the `HitboxType` of each.
     #[serde(default)]
     pub hitboxes: Vec<u8>,
@@ -288,6 +291,30 @@ mod metadata_tests {
     use super::*;
 
     #[test]
+    fn role_camera_height_uses_pb2_preset_and_retains_legacy_fallback() {
+        use crate::roles::{role, team};
+
+        let mut data = serde_json::json!({
+            "role": role::SCP_096, "team": team::SCPS, "object": "Test model", "active": true,
+            "movement": {"script": "Scp096MovementModule", "height": 1.95, "radius": 0.36,
+                         "walk_speed": 4.2, "sprint_speed": 7.5}
+        });
+        let runtime_height = |source| {
+            let roles = [serde_json::from_value::<HumanRoleData>(source).unwrap()];
+            RoleSpawnpoints::new(&roles, &Default::default(), &mut rand::thread_rng())
+                .stats(i32::from(role::SCP_096))
+                .unwrap()
+                .camera_height()
+        };
+        let legacy = runtime_height(data.clone());
+        assert!((legacy - 0.703).abs() < 1e-6);
+        data["movement"]["camera_offset"] = serde_json::json!(0.20);
+        let pb2 = runtime_height(data);
+        assert!((pb2 - 0.775).abs() < 1e-6);
+        assert!((pb2 - legacy - 0.072).abs() < 1e-6);
+    }
+
+    #[test]
     fn old_role_exports_report_missing_flamingo_relocation() {
         let ids = [
             crate::roles::role::FLAMINGO,
@@ -362,6 +389,8 @@ pub struct RoleStats {
     pub slope_limit: f32,
     pub step_offset: f32,
     pub skin_width: f32,
+    /// PB2 authored camera offset; earlier exports use the legacy formula.
+    pub camera_offset: Option<f32>,
     /// SCP armor efficacy (every hitbox).
     pub armor: Option<i32>,
     /// The index in `CharacterModel.Hitboxes` of the first hitbox of each `HitboxType` (body,
@@ -377,9 +406,12 @@ pub struct RoleStats {
 }
 
 impl RoleStats {
-    /// `FpcStateProcessor`: the camera pivot above the position, standing.
+    /// `FirstPersonMovementModule.UpdateCameraOffset`: standing camera pivot.
     pub fn camera_height(&self) -> f32 {
-        self.height / 2.0 - self.radius + 0.088
+        match self.camera_offset.filter(|offset| offset.is_finite()) {
+            Some(offset) => self.height / 2.0 - offset,
+            None => self.height / 2.0 - self.radius + 0.088,
+        }
     }
 }
 
@@ -749,6 +781,7 @@ impl RoleSpawnpoints {
                     slope_limit: r.movement.as_ref().map_or(45.0, |m| m.slope_limit),
                     step_offset: r.movement.as_ref().map_or(0.3, |m| m.step_offset),
                     skin_width: r.movement.as_ref().map_or(0.08, |m| m.skin_width),
+                    camera_offset: r.movement.as_ref().and_then(|m| m.camera_offset),
                     armor: r.armor_efficacy,
                     hitbox_index: std::array::from_fn(|t| {
                         r.movement
