@@ -215,7 +215,7 @@ impl ReliableChannel {
             return ReceivePosition::Outside;
         }
         let relative = relative_sequence(seq, self.remote_window_start);
-        if relative_sequence(seq, self.remote_sequence) > WINDOW_SIZE as i32
+        if relative_sequence(seq, self.remote_sequence) >= WINDOW_SIZE as i32
             || relative < 0
             || relative >= WINDOW_SIZE as i32 * 2
         {
@@ -682,6 +682,29 @@ impl ReliableChannel {
 )]
 mod receive_reorder_ack_tests {
     use super::*;
+
+    #[test]
+    fn receive_window_is_half_open_across_sequence_wrap() {
+        let mut channel = ReliableChannel::new(true, 2);
+        for front in [0, MAX_SEQUENCE - 1] {
+            channel.remote_sequence = front;
+            channel.remote_window_start = front;
+            let at = |offset| (front + offset) % MAX_SEQUENCE;
+            assert!(matches!(
+                channel.receive_position(at(0)),
+                ReceivePosition::Fresh(0)
+            ));
+            assert!(matches!(
+                channel.receive_position(at(WINDOW_SIZE as i32 - 1)),
+                ReceivePosition::Fresh(_)
+            ));
+            assert!(matches!(
+                channel.receive_position(at(WINDOW_SIZE as i32)),
+                ReceivePosition::Outside
+            ));
+            assert_eq!(channel.remote_window_start, front);
+        }
+    }
 
     #[test]
     fn receive_reorder_credit_withheld_leaves_ack_state_unchanged() {
