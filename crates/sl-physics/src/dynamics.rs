@@ -2554,7 +2554,7 @@ mod tests {
                 .collect();
             assert!(!manifests.is_empty(), "gap={gap}");
             assert!(body.is_ccd_enabled());
-            assert!(body.linvel().y > -5.3, "normal response missing gap={gap}");
+            assert!(body.linvel().y > -5.0, "normal response missing gap={gap}");
             if separated {
                 assert!(manifests.iter().all(|m| m.data.friction == 0.0));
                 assert!((body.linvel().x - 3.).abs() < 1e-5, "early drag gap={gap}");
