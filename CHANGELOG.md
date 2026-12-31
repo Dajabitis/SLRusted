@@ -7,6 +7,8 @@
 - Restore distinct CHECKPOINT_EZ_HCZ_A/B names and retain the SCP-953 containment correction. Restore the native MicroHID pedestal pickup sound-preference marker and its first-equip lifetime; the audible stand unplug itself still needs an original-client check.
 - Correct ordinary pickup collisions with breakable glass: resolve the exact window group rather than its containing room. Preserve the stock impact eligibility and window health.
 - Correct SCP-1507 and SCP-1509 gameplay feedback paths. For SCP-1509, suppress the duplicate world confirmation clip only for its owner; spectators and other recipients keep the ordinary confirmation, and hitmarkers are unchanged. The previous audio routing is available for comparison with `SLRUSTED_SCP1509_OWNER_AUDIO_QA=0`.
+- Respect stock room/connector clutter conflicts during facility generation so colliders of identified conflicting decorative subtrees do not remain in the server scene. Regenerate admitted collider data with the new extractor; old data without the metadata remains supported.
+- Send the native shutdown notification to ready clients during a graceful stop, rather than a round-restart message. Handle documented Windows console control events on a best-effort basis; forced termination cannot guarantee delivery.
 - Keep the measured zero-spin pickup experiment behind the explicit Cargo feature `sl-physics/experimental-ordinary-zero-spin-qa`, off by default. The experiment improves ordinary floor settling in controlled and client observations but does not yet match raised releases or oblique wall contacts. Do not treat it as full PhysX parity or enable it by default.
 
 ## Gameplay fixes · unpublished, 2026-12-30
