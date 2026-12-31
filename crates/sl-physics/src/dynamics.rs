@@ -1388,6 +1388,8 @@ impl Dynamics {
             self.compound_pickups,
         );
         Self::set_pickup_mass_properties(&mut self.world, body, proto.body, mass, None);
+        #[cfg(feature = "experimental-ordinary-zero-spin-qa")]
+        experimental_zero_spin_qa::cancel(self, body);
         self.dirty = true;
         true
     }
@@ -2075,6 +2077,8 @@ impl Dynamics {
             pickup_sleep::finish(self, &mut energy_sleep_overrides);
             #[cfg(feature = "experimental-ordinary-moving-gravity")]
             experimental_moving_gravity::retain_pending(self);
+            #[cfg(feature = "experimental-ordinary-zero-spin-qa")]
+            experimental_zero_spin_qa::prune(self);
             if let Some(net_id) = trace {
                 self.trace_step += 1;
                 if let Some(motion) = self.motion(net_id) {
