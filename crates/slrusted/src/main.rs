@@ -78,13 +78,18 @@ const SERVER_SCENE_MESSAGE: &str =
 /// (`GenerateLevel(false)`), so a custom world is built only from scene objects and toys.
 const GENERATION_DISABLED_SEED: i32 = -1;
 const ROUND_RESTART_MESSAGE: &str = "RoundRestarting.RoundRestartMessage";
+/// Stock PB2 `ServerShutdown.Shutdown` sends the empty notice to ready clients
+/// on the reliable-unordered channel, not a regular round restart.
+const SERVER_SHUTDOWN_MESSAGE: &str = "ServerShutdown+ServerShutdownMessage";
+const SERVER_SHUTDOWN_CHANNEL: u8 = 4;
 /// `RoundRestartType.RegularRestart`: only the type byte follows.
 const REGULAR_RESTART: u8 = 0;
 /// `RoundRestartType.ServerRebootRestart`: a delay byte follows.
 const SERVER_REBOOT_RESTART: u8 = 1;
 /// `RoundRestartType.RedirectRestart`: a u16 port and a delay byte follow.
 const REDIRECT_RESTART: u8 = 2;
-/// `Shutdown.InternalShutdown`: the game quits after six waits of 100 ms.
+/// `Shutdown.InternalShutdown`: the game waits at least six times for 100 ms.
+/// Keep a bounded delivery window for the shutdown notification as well.
 const QUIT_DELAY: Duration = Duration::from_millis(600);
 
 /// `unity_version` of the extractor's `world_manifest.json`, when the file is present.
@@ -107,9 +112,9 @@ fn disconnect_players(driver: &mut NetDriver) {
     }
 }
 
-/// Players told to come back leave by themselves (`ClientRoundRestartOperation.InitOperation`).
-/// A disconnect that overtakes that would end their reconnecting, so only those still here
-/// after [`QUIT_DELAY`] are disconnected.
+/// Give the client time to process its shutdown or reconnect notice before transport closure.
+/// A disconnect that overtakes a reconnect message would end reconnecting, so only those
+/// still here after [`QUIT_DELAY`] are disconnected.
 fn let_players_leave(driver: &mut NetDriver) {
     struct Leaving;
     impl NetHandler for Leaving {
@@ -158,6 +163,32 @@ fn start_again(program: &Path) -> std::io::Error {
     match command.status() {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(error) => error,
+    }
+}
+
+/// `ServerShutdown.Shutdown`: notify only ready clients and send no payload.
+fn queue_server_shutdown_notice(server: &mut MirrorServer, now: f64) {
+    let mut connections = Vec::new();
+    server.ready_connections(&mut connections);
+    let msg = pack(message_id(SERVER_SHUTDOWN_MESSAGE), &[]);
+    for conn in connections {
+        server.send_packed(conn, &msg, SERVER_SHUTDOWN_CHANNEL, now);
+    }
+}
+
+fn finish_server_shutdown(driver: &mut NetDriver) {
+    #[cfg(not(feature = "network-thread-experiment"))]
+    let_players_leave(driver);
+    #[cfg(feature = "network-thread-experiment")]
+    match driver.shutdown(Duration::from_secs(2)) {
+        Ok(report) => log(format!(
+            "network shutdown: {} reliable bytes outstanding, {} discarded bytes, {} rejected reliable commands, deadline expired: {}",
+            report.outstanding_reliable_bytes,
+            report.discarded_reliable_bytes,
+            report.rejected_reliable_commands,
+            report.deadline_expired
+        )),
+        Err(error) => log(format!("network shutdown failed: {error}")),
     }
 }
 
@@ -5496,32 +5527,14 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         }
         let restart_server = std::mem::take(&mut requests.restart_server);
         if std::mem::take(&mut requests.shutdown) || restart_server {
-            // ServerShutdown: players are told the server is going down (a full restart
-            // without reconnecting).
+            // Shutdown.Quit: a separate notice, not the message of a round restart.
             send_code(if restart_server {
                 OutputCode::ExitActionRestart
             } else {
                 OutputCode::ExitActionShutdown
             });
-            let payload = vec![REGULAR_RESTART];
-            let msg = pack(message_id(ROUND_RESTART_MESSAGE), &payload);
-            let connections: Vec<_> = driver.mirror.connections().collect();
-            for conn in connections {
-                driver.mirror.send_packed(conn, &msg, RELIABLE, now);
-            }
-            #[cfg(not(feature = "network-thread-experiment"))]
-            disconnect_players(&mut driver);
-            #[cfg(feature = "network-thread-experiment")]
-            match driver.shutdown(Duration::from_secs(2)) {
-                Ok(report) => log(format!(
-                    "network shutdown: {} reliable bytes outstanding, {} discarded bytes, {} rejected reliable commands, deadline expired: {}",
-                    report.outstanding_reliable_bytes,
-                    report.discarded_reliable_bytes,
-                    report.rejected_reliable_commands,
-                    report.deadline_expired
-                )),
-                Err(error) => log(format!("network shutdown failed: {error}")),
-            }
+            queue_server_shutdown_notice(&mut driver.mirror, now);
+            finish_server_shutdown(&mut driver);
             if let Ok(lines) = admin_data.logs.flush() {
                 forward_query_logs(query_server.as_ref(), &lines);
             }
@@ -5605,17 +5618,19 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     p.push(restart_delay_byte(0.0));
                     p
                 } else {
-                    vec![REGULAR_RESTART]
+                    Vec::new()
                 };
-                let msg = pack(message_id(ROUND_RESTART_MESSAGE), &payload);
-                let connections: Vec<_> = driver.mirror.connections().collect();
-                for conn in connections {
-                    driver.mirror.send_packed(conn, &msg, RELIABLE, now);
-                }
                 if restart || port != 0 {
+                    // Restart and redirection deliberately suppress the shutdown notice.
+                    let msg = pack(message_id(ROUND_RESTART_MESSAGE), &payload);
+                    let connections: Vec<_> = driver.mirror.connections().collect();
+                    for conn in connections {
+                        driver.mirror.send_packed(conn, &msg, RELIABLE, now);
+                    }
                     let_players_leave(&mut driver);
                 } else {
-                    disconnect_players(&mut driver);
+                    queue_server_shutdown_notice(&mut driver.mirror, now);
+                    finish_server_shutdown(&mut driver);
                 }
                 if let Ok(lines) = admin_data.logs.flush() {
                     forward_query_logs(query_server.as_ref(), &lines);
@@ -6133,6 +6148,36 @@ mod data_build_tests {
         assert_eq!(data_unity_version(&dir.join("absent.json")), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn pb2_graceful_shutdown_notifies_ready_clients_without_round_restart() {
+    let mut server = MirrorServer::new(ServerConfig::default());
+    for conn in [1, 2, 3] {
+        server.on_connected(conn, 0.0);
+    }
+    server.set_ready(1);
+    server.set_ready(3);
+    queue_server_shutdown_notice(&mut server, 1.0);
+    server.flush(1.0);
+    let expected = message_id("ServerShutdown+ServerShutdownMessage");
+    let mut recipients = Vec::new();
+    while let Some(tx) = server.poll_transmit() {
+        let (_, messages) = mirror_proto::unbatch(&tx.data).unwrap();
+        for bytes in messages {
+            let (id, payload) = mirror_proto::unpack(bytes).unwrap();
+            assert_ne!(id, message_id(ROUND_RESTART_MESSAGE));
+            if id == expected {
+                assert!(payload.is_empty());
+                assert_eq!(tx.channel, 4);
+                assert_eq!(tx.delivery, sl_net::server::CHANNELS[4]);
+                recipients.push(tx.conn);
+            }
+        }
+    }
+    recipients.sort_unstable();
+    assert_eq!(recipients, [1, 3]);
+    assert_eq!(server.connections().count(), 3); // disconnect follows delivery window
 }
 
 #[test]
