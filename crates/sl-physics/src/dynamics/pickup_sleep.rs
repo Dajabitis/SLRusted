@@ -6,6 +6,13 @@ use super::Dynamics;
 
 pub(super) type Override = (r::RigidBodyHandle, f32);
 
+fn ordinary_pickup(sim: &Dynamics, handle: r::RigidBodyHandle, body: &r::RigidBody) -> bool {
+    // spawn_item registers normal pickup rigid bodies here, including ones
+    // with an initial throw velocity. The separate active projectile spawn
+    // and special watched pickups keep their existing motion lifecycle.
+    sim.pickup_angular_caps.contains(&handle) && !sim.watched.contains(&(body.user_data as u32))
+}
+
 fn below_threshold(body: &r::RigidBody, threshold: f32) -> bool {
     let mass = body.mass();
     body.is_enabled()
@@ -24,11 +31,10 @@ pub(super) fn prepare(sim: &mut Dynamics, overrides: &mut Vec<Override>) {
         if quiet_seconds < required
             || sim.transported.contains(&handle)
             || sim.inside_chamber_waypoint(handle)
-            || !sim
-                .world
-                .bodies
-                .get(handle)
-                .is_some_and(|body| below_threshold(body, settings.sleep_energy_threshold))
+            || !sim.world.bodies.get(handle).is_some_and(|body| {
+                ordinary_pickup(sim, handle, body)
+                    && below_threshold(body, settings.sleep_energy_threshold)
+            })
         {
             continue;
         }
@@ -63,13 +69,10 @@ pub(super) fn finish(sim: &mut Dynamics, overrides: &mut Vec<Override>) {
         return;
     }
     let required = r::RigidBodyActivation::default_time_until_sleep();
-    for &handle in sim.angular_limits.keys() {
-        if sim
-            .world
-            .bodies
-            .get(handle)
-            .is_some_and(|body| below_threshold(body, threshold))
-        {
+    for &handle in &sim.pickup_angular_caps {
+        if sim.world.bodies.get(handle).is_some_and(|body| {
+            ordinary_pickup(sim, handle, body) && below_threshold(body, threshold)
+        }) {
             let time = sim.sleep_energy_times.entry(handle).or_insert(0.0);
             *time = (*time + sim.fixed_step as f32).min(required);
         } else {
