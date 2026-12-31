@@ -186,6 +186,9 @@ pub struct Dynamics {
     prototypes: HashMap<PrototypeKey, Prototype>,
     items: HashMap<u32, r::RigidBodyHandle>,
     inventory_falls: Vec<r::RigidBodyHandle>,
+    /// Normal pickup bodies receive the authored default angular limit. Keep this
+    /// separate from inventory-only raised limits and quiet-energy eligibility.
+    pickup_angular_caps: HashSet<r::RigidBodyHandle>,
     /// Per-body angular velocity limits for ordinary inventory bodies: the extracted
     /// `max_angular_speed`, raised to the spawn spin when a throw exceeds it
     /// (`Inventory.CmdDropItem` raises `maxAngularVelocity` the same way). PhysX clamps
@@ -343,6 +346,7 @@ impl Clone for Dynamics {
             prototypes: self.prototypes.clone(),
             items: self.items.clone(),
             inventory_falls: self.inventory_falls.clone(),
+            pickup_angular_caps: self.pickup_angular_caps.clone(),
             angular_limits: self.angular_limits.clone(),
             sleep_energy_times: self.sleep_energy_times.clone(),
             groups: self.groups.clone(),
@@ -449,6 +453,7 @@ impl Dynamics {
             prototypes: HashMap::new(),
             items: HashMap::new(),
             inventory_falls: Vec::new(),
+            pickup_angular_caps: HashSet::new(),
             angular_limits: HashMap::new(),
             sleep_energy_times: HashMap::new(),
             groups: HashMap::new(),
@@ -1027,7 +1032,7 @@ impl Dynamics {
         ccd: bool,
         item_and_attachments: Option<(i32, u32)>,
     ) -> bool {
-        self.spawn_with_mass_properties(
+        let spawned = self.spawn_with_mass_properties(
             net_id,
             asset_id,
             motion,
@@ -1035,7 +1040,14 @@ impl Dynamics {
             ccd,
             item_and_attachments,
             None,
-        )
+        );
+        if spawned {
+            let handle = self.items[&net_id];
+            if self.world.bodies[handle].is_dynamic() {
+                self.pickup_angular_caps.insert(handle);
+            }
+        }
+        spawned
     }
 
     /// An ordinary inventory drop (not a throw or a projectile).
@@ -1077,26 +1089,50 @@ impl Dynamics {
         true
     }
 
-    /// PhysX clamps angular velocity during velocity integration, before contacts are
-    /// solved. Applying the per-body limit here keeps contact impulses within the
-    /// step from being pre-clamped, matching the native traces (the limit is exceeded
-    /// only on contact steps and restored on the next one).
-    fn clamp_angular_velocities(&mut self) {
-        if self.angular_limits.is_empty() {
+    /// PhysX clamps the damped angular velocity before solving contacts. Rapier
+    /// applies damping at solver writeback. For an overspeed pickup, apply the
+    /// cap now and suppress only this step's already-accounted angular damping.
+    /// Do not cap the solver's contact impulses: the next step handles them.
+    fn clamp_angular_velocities(&mut self, overrides: &mut Vec<(r::RigidBodyHandle, f32)>) {
+        let Some(settings) = self.contact_settings else {
             return;
-        }
-        let limits: Vec<(r::RigidBodyHandle, f32)> =
-            self.angular_limits.iter().map(|(h, l)| (*h, *l)).collect();
-        for (handle, limit) in limits {
-            let Some(body) = self.world.bodies.get_mut(handle) else {
-                continue;
-            };
-            if !body.is_dynamic() || body.is_sleeping() {
-                continue;
-            }
-            let w = body.angvel();
-            if w.length_squared() > limit * limit {
-                body.set_angvel(w.normalize() * limit, false);
+        };
+        let default_limit = settings.max_angular_speed;
+        let dt = self.world.integration_parameters.dt;
+        let mut capped: Vec<_> = self
+            .pickup_angular_caps
+            .iter()
+            .filter_map(|&handle| {
+                let body = self.world.bodies.get(handle)?;
+                if !body.is_dynamic() || body.is_sleeping() {
+                    return None;
+                }
+                let limit = self
+                    .angular_limits
+                    .get(&handle)
+                    .copied()
+                    .unwrap_or(default_limit);
+                if !limit.is_finite() || limit <= 0.0 {
+                    return None;
+                }
+                let damping = body.angular_damping();
+                let damped = body.angvel() / (1.0 + dt * damping);
+                (damped.length_squared() > limit * limit).then_some((
+                    body.user_data,
+                    handle,
+                    limit,
+                    damping,
+                ))
+            })
+            .collect();
+        // Only actual overspeed bodies are marked modified; use stable pickup order.
+        capped.sort_unstable_by_key(|(id, _, _, _)| *id);
+        for (_, handle, limit, damping) in capped {
+            let body = &mut self.world.bodies[handle];
+            body.set_angvel(body.angvel().normalize() * limit, false);
+            if damping != 0.0 {
+                body.set_angular_damping(0.0);
+                overrides.push((handle, damping));
             }
         }
     }
@@ -1408,6 +1444,7 @@ impl Dynamics {
         }
         self.watched.remove(&net_id);
         self.inventory_falls.retain(|&falling| falling != handle);
+        self.pickup_angular_caps.remove(&handle);
         self.angular_limits.remove(&handle);
         self.sleep_energy_times.remove(&handle);
         self.world.remove_body(handle);
@@ -1920,6 +1957,7 @@ impl Dynamics {
         let phase = self.phase.clone();
         let lease = phase.as_deref().map(ComputePhase::rapier);
         let mut energy_sleep_overrides = Vec::new();
+        let mut angular_damping_overrides = Vec::new();
         for step in 1..=steps {
             let cabin_trace = trace
                 .filter(|_| trace_elevator())
@@ -1945,7 +1983,7 @@ impl Dynamics {
                     }
                 }
             }
-            self.clamp_angular_velocities();
+            self.clamp_angular_velocities(&mut angular_damping_overrides);
             pickup_sleep::prepare(self, &mut energy_sleep_overrides);
             for &net_id in &self.watched {
                 let Some(motion) = self.motion(net_id).filter(|motion| !motion.sleeping) else {
@@ -1985,6 +2023,11 @@ impl Dynamics {
                 output[first..].sort_unstable_by(ItemContact::compare);
             } else {
                 self.world.step_with_events(&hooks, &());
+            }
+            for (handle, damping) in angular_damping_overrides.drain(..) {
+                if let Some(body) = self.world.bodies.get_mut(handle) {
+                    body.set_angular_damping(damping);
+                }
             }
             if let Some(snapshot) = contact_trace {
                 snapshot.log_after(&self.world, self.trace_step + 1);
@@ -3393,6 +3436,67 @@ mod tests {
         assert_eq!(p.num_internal_pgs_iterations, 1);
         assert!((p.normalized_max_corrective_velocity - 10.0).abs() < 1e-6);
         assert!((p.normalized_prediction_distance - 0.02).abs() < 1e-6);
+    }
+
+    #[test]
+    fn native_default_pickup_angular_cap_preserves_raised_throw_and_sleep_eligibility() {
+        // Unity 6000.4.11f1 native-run04:
+        // initial spin12, damping .05 => default cap7 on step1, 6.993 on step2.
+        // Inventory throw raises its limit to12 => 11.988, 11.976012.
+        for (inventory, expected) in [(false, [7.0, 6.993]), (true, [11.988, 11.976012])] {
+            let mut map = world();
+            let sim = map.dynamics_mut().unwrap();
+            sim.contact_settings = Some(inventory_contact_settings());
+            sim.contacts.bounce_threshold = Some(2.0);
+            let spec = &mut sim.prototypes.get_mut(&(ASSET, None)).unwrap().body;
+            spec.gravity = false;
+            spec.angular_damping = 0.05;
+            let mut start = Motion::at([0.0, 10.0, 0.0], ROTATION);
+            start.angular_velocity = [0.0, 12.0, 0.0];
+            if inventory {
+                assert!(sim.spawn_inventory_drop(ID, ASSET, start, None, None));
+            } else {
+                assert!(sim.spawn_item(ID, ASSET, start, None, false, None));
+            }
+            let handle = sim.items[&ID];
+            // Only ordinary inventory drops participate in authored quiet-energy tracking.
+            assert_eq!(sim.angular_limits.contains_key(&handle), inventory);
+            let damping = sim.world.bodies[handle].angular_damping();
+            assert_eq!(sim.motion(ID).unwrap().angular_velocity[1], 12.0);
+            for (step, want) in expected.into_iter().enumerate() {
+                sim.advance(STEP, &mut Vec::new());
+                let motion = sim.motion(ID).unwrap();
+                assert!(
+                    (motion.angular_velocity[1] - want).abs() < 0.0001,
+                    "inventory={inventory}, step={}, actual={:?}, expected={want}",
+                    step + 1,
+                    motion.angular_velocity
+                );
+                assert_eq!(
+                    sim.world.bodies[handle].angular_damping(),
+                    damping,
+                    "per-step clamp must not persistently change damping"
+                );
+                assert!(!motion.sleeping);
+                assert_eq!(sim.angular_limits.contains_key(&handle), inventory);
+            }
+        }
+    }
+
+    #[test]
+    fn projectile_path_does_not_inherit_the_generic_pickup_limit() {
+        let mut map = world();
+        let sim = map.dynamics_mut().unwrap();
+        sim.contact_settings = Some(inventory_contact_settings());
+        sim.contacts.bounce_threshold = Some(2.0);
+        let spec = &mut sim.prototypes.get_mut(&(ASSET, None)).unwrap().body;
+        spec.gravity = false;
+        spec.angular_damping = 0.05;
+        let mut start = Motion::at([0.0, 10.0, 0.0], ROTATION);
+        start.angular_velocity = [0.0, 12.0, 0.0];
+        assert!(sim.spawn_thrown_projectile(ID, ASSET, start, 1.0));
+        sim.advance(STEP, &mut Vec::new());
+        assert!((sim.motion(ID).unwrap().angular_velocity[1] - 11.988).abs() < 0.0001);
     }
 
     #[test]
