@@ -6,6 +6,9 @@ mod contact_trace;
 mod contacts;
 mod free_fall;
 mod geometry;
+mod pickup_sleep;
+#[cfg(test)]
+mod pickup_stack_tests;
 pub(crate) use geometry::shape_pose;
 pub mod grapple;
 mod parallel;
@@ -1093,11 +1096,6 @@ impl Dynamics {
         }
     }
 
-    /// PhysX puts a body to sleep when its kinetic energy per unit mass stays below
-    /// the extracted `sleep_energy_threshold`. Rapier's own gate (farthest-point
-    /// drift below 0.05 m/s for 0.5 s) keeps slowly rolling/sliding inventory bodies
-    /// awake long after the native body froze; the sustained duration here remains
-    /// Rapier's existing `time_until_sleep`.
     /// Whether the body currently sits inside some chamber's movable waypoint bounds.
     fn inside_chamber_waypoint(&self, handle: r::RigidBodyHandle) -> bool {
         let Some(body) = self.world.bodies.get(handle) else {
@@ -1112,55 +1110,6 @@ impl Dynamics {
             start.translation.distance_squared(position) <= bounds.radius_squared
                 && bounds.contains(start.inverse_transform_point(position))
         })
-    }
-
-    fn update_energy_sleep(&mut self) {
-        let Some(settings) = self.contact_settings else {
-            return;
-        };
-        let threshold = settings.sleep_energy_threshold;
-        if !threshold.is_finite() || threshold <= 0.0 || self.angular_limits.is_empty() {
-            return;
-        }
-        let required = r::RigidBodyActivation::default_time_until_sleep();
-        let handles: Vec<r::RigidBodyHandle> = self.angular_limits.keys().copied().collect();
-        for handle in handles {
-            let energy = {
-                let Some(body) = self.world.bodies.get_mut(handle) else {
-                    self.sleep_energy_times.remove(&handle);
-                    continue;
-                };
-                if !body.is_dynamic() || body.is_sleeping() {
-                    self.sleep_energy_times.remove(&handle);
-                    continue;
-                }
-                let mass = body.mass();
-                if mass > 0.0 {
-                    body.kinetic_energy() / mass
-                } else {
-                    f32::INFINITY
-                }
-            };
-            if energy < threshold {
-                let time = self.sleep_energy_times.entry(handle).or_insert(0.0);
-                *time += self.fixed_step as f32;
-                if *time >= required {
-                    self.sleep_energy_times.remove(&handle);
-                    // A body resting inside a chamber's waypoint is carried by the
-                    // chamber's kinematic transport; manually sleeping it makes the
-                    // solver integrate gravity without a contact impulse once the
-                    // chamber stops, and the body sinks through the cabin floor.
-                    // Rapier's own activation sleep handles such bodies correctly.
-                    if !self.inside_chamber_waypoint(handle)
-                        && let Some(body) = self.world.bodies.get_mut(handle)
-                    {
-                        body.sleep();
-                    }
-                }
-            } else {
-                self.sleep_energy_times.remove(&handle);
-            }
-        }
     }
 
     /// `ThrowableItem.PropelBody` sets the Unity rigid body's centre of mass to its local origin.
@@ -1916,6 +1865,7 @@ impl Dynamics {
         let trace = traced_item();
         let phase = self.phase.clone();
         let lease = phase.as_deref().map(ComputePhase::rapier);
+        let mut energy_sleep_overrides = Vec::new();
         for step in 1..=steps {
             let cabin_trace = trace
                 .filter(|_| trace_elevator())
@@ -1942,6 +1892,7 @@ impl Dynamics {
                 }
             }
             self.clamp_angular_velocities();
+            pickup_sleep::prepare(self, &mut energy_sleep_overrides);
             for &net_id in &self.watched {
                 let Some(motion) = self.motion(net_id).filter(|motion| !motion.sleeping) else {
                     continue;
@@ -1979,7 +1930,7 @@ impl Dynamics {
                 &mut self.inventory_falls,
                 &self.transported,
             );
-            self.update_energy_sleep();
+            pickup_sleep::finish(self, &mut energy_sleep_overrides);
             if let Some(net_id) = trace {
                 self.trace_step += 1;
                 if let Some(motion) = self.motion(net_id) {
