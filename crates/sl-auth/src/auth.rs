@@ -324,12 +324,9 @@ fn check_bans(
             .map_err(|_| AuthError::IpMismatch)?;
         let client_ip = client_ip.to_canonical();
         let token_ip = token_ip.to_canonical();
-        let same_family = client_ip.is_ipv4() == token_ip.is_ipv4();
-        if same_family {
-            let local = ctx.skip_enforcement_for_local && is_local(&client_ip.to_string());
-            if !local && client_ip != token_ip {
-                return Err(AuthError::IpMismatch);
-            }
+        let local = ctx.skip_enforcement_for_local && is_local(&client_ip.to_string());
+        if !local && client_ip != token_ip {
+            return Err(AuthError::IpMismatch);
         }
     }
     Ok(if token.bypass_bans { None } else { mute })

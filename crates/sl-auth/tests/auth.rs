@@ -447,9 +447,9 @@ fn bans_and_ip_enforcement() {
         )
         .is_ok()
     );
-    assert!(
-        s.run(|_| {}, |c| c.client_address = "2001:db8::1").is_ok(),
-        "different families are not compared"
+    assert_eq!(
+        err(s.run(|_| {}, |c| c.client_address = "2001:db8::1")),
+        AuthError::IpMismatch
     );
 }
 
