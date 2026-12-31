@@ -160,13 +160,15 @@ impl Trace {
                 events.push(format!("observer-shot {ids:?}"));
             }
             [ACTION, 3, n] => {
-                assert_eq!(to, To::All);
+                assert_eq!(to, if *n > 0 { To::AllButOwner } else { To::All });
                 self.schedules.push((self.tick, *n));
-                // DBB_pump event Pump is frame 5/25, speed 1.5; stock delay
-                // uses the number actually fired times 0.167s.
-                self.prediction.pump_at =
-                    Some(self.now() + f64::from(*n) * 0.167 + 5.0 / 25.0 / 1.5);
-                events.push(format!("schedule-pump {n}"));
+                // Positive-delay live input already predicted the local pump.
+                // Only an authoritative recovery schedule reaches the owner.
+                if to == To::All {
+                    self.prediction.pump_at =
+                        Some(self.now() + f64::from(*n) * 0.167 + 5.0 / 25.0 / 1.5);
+                }
+                events.push(format!("schedule-pump {n} to {to:?}"));
             }
             [MAGAZINE, lo, hi, a, b, c, d] => {
                 assert_eq!(to, To::All);
@@ -417,6 +419,11 @@ impl Trace {
         let old_fired = self.fired;
         let now = self.now();
         self.prediction.shoot(self.wire.counts, now);
+        // Native PullTrigger locally schedules on the last cocked barrel
+        // when tube ammo is present. DBB_pump event frame5/25 at speed1.5.
+        if chamber_before == 1 && tube > 0 {
+            self.prediction.pump_at = Some(now + 0.167 + 5.0 / 25.0 / 1.5);
+        }
         let cmd = self.shot_cmd.clone();
         self.cmd("LMB normal pull", &cmd);
         self.step();
@@ -934,6 +941,7 @@ mod client_delivery {
         shot_cmd: Vec<u8>,
         fired: i32,
         observer_events: i32,
+        observer_schedules: i32,
         actual_dry: i32,
         predicted_dry_on_live: i32,
         last_hud: Option<i32>,
@@ -961,6 +969,17 @@ mod client_delivery {
                         {
                             messages.push(payload);
                         }
+                    }
+                    Effect::Rpc {
+                        to: To::AllButOwner,
+                        payload,
+                    } if matches!(payload.as_slice(), [ACTION, 3, _]) => {
+                        assert_eq!(payload[2], self.mode.pulls as u8);
+                        self.observer_schedules += 1;
+                        eprintln!(
+                            "  observer-only schedule tick={} shots={}",
+                            self.tick, payload[2]
+                        );
                     }
                     Effect::Rpc {
                         to: To::AllButOwner,
@@ -1199,6 +1218,7 @@ mod client_delivery {
             shot_cmd,
             fired: 0,
             observer_events: 0,
+            observer_schedules: 0,
             actual_dry: 0,
             predicted_dry_on_live: 0,
             last_hud: None,
@@ -1254,6 +1274,10 @@ mod client_delivery {
         r.settle(0);
         assert_eq!(r.fired, 14);
         assert_eq!(r.observer_events, 14);
+        // The six actual pump cycles retain their original observer schedule
+        // and never echo a positive delay to the predicting owner.
+        assert_eq!(r.observer_schedules, 6);
+        assert_eq!(r.owner.schedule_receipts, 0);
         assert_eq!(r.actual_dry, 0);
         assert_eq!(r.server_counts(), (0, 0, false));
         for v in &r.owner.double_predictions {
@@ -1293,8 +1317,9 @@ mod client_delivery {
                 }
             }
         }
-        // An intentional RED on stock-like duplicate owner scheduling, if
-        // reproduced: only a local modeled defect, never Unity acceptance.
+        // RED on stock-like duplicate owner scheduling was recorded before
+        // the compatibility correction. This is still only a local modeled
+        // HUD/animation contract, never original Unity acceptance.
         assert!(
             failures.is_empty(),
             "owner HUD/predicted Fire divergence: {failures:?}"

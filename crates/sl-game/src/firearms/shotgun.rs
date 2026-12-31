@@ -457,6 +457,15 @@ struct ReloadJob {
     next: usize,
 }
 
+/// Only a positive-delay pump derived from a normal queued live trigger
+/// duplicates the owning client's own prediction. Server-driven recovery
+/// still has to publish the authoritative schedule to every client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PumpScheduleSource {
+    PredictedLiveTrigger,
+    Authoritative,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     Start,
@@ -916,7 +925,19 @@ impl State {
         // Stock PullTrigger can schedule a zero-delay pump even when the
         // final hammer clicked on an empty chamber; do not strand live tube ammo.
         if self.cocked <= 0 && self.magazine_ammo() > 0 {
-            self.schedule_pumping(tmpl, table, code, ctx, fired, out);
+            self.schedule_pumping(
+                tmpl,
+                table,
+                code,
+                ctx,
+                fired,
+                if fired > 0 {
+                    PumpScheduleSource::PredictedLiveTrigger
+                } else {
+                    PumpScheduleSource::Authoritative
+                },
+                out,
+            );
         }
         // `ServerResync` after every pull.
         out.push(tmpl.resync_rpc(self.chambered, self.cocked));
@@ -974,6 +995,7 @@ impl State {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn schedule_pumping(
         &mut self,
         tmpl: &Template,
@@ -981,6 +1003,7 @@ impl State {
         code: u32,
         ctx: &OwnerContext,
         shots_fired: i32,
+        source: PumpScheduleSource,
         out: &mut Vec<Effect>,
     ) {
         self.pump_scheduled = true;
@@ -988,8 +1011,21 @@ impl State {
         let mut w = NetworkWriter::new();
         sub(&mut w, tmpl.action, msg::SCHEDULE_PUMP);
         w.write_u8(shots_fired.clamp(0, 255) as u8);
+        // Compatibility correction (deliberately differs from stock 15.0's
+        // AllClients schedule RPC): the normal local PullTrigger has already
+        // scheduled this positive delay. The stock client *adds* an echoed
+        // delay to its active FullAutoRateLimiter, so its later Pump predicts
+        // against already-updated tube ammo and may show phantom empty rounds.
+        // Keep the authoritative schedule and all observers, including
+        // spectators. Zero-shot/forced schedules must still reach the owner.
+        // Stock backtrack carries no client prediction acknowledgment, so
+        // this suppresses the redundant positive-delay echo on normal live
+        // trigger input, not a general resynchronization protocol.
         out.push(Effect::Rpc {
-            to: To::All,
+            to: match source {
+                PumpScheduleSource::PredictedLiveTrigger => To::AllButOwner,
+                PumpScheduleSource::Authoritative => To::All,
+            },
             payload: w.into_bytes(),
         });
     }
@@ -1341,7 +1377,15 @@ impl State {
                 self.emit_stop(tmpl, now, out);
                 // `DBB_reloadEnd` chains into the first-draw pump when nothing is chambered.
                 if !unloading && chambered == 0 && tube > 0 {
-                    self.schedule_pumping(tmpl, table, code, ctx, 0, out);
+                    self.schedule_pumping(
+                        tmpl,
+                        table,
+                        code,
+                        ctx,
+                        0,
+                        PumpScheduleSource::Authoritative,
+                        out,
+                    );
                 }
                 return;
             }
@@ -1497,6 +1541,99 @@ mod tests {
             },
             out,
         );
+    }
+
+    #[test]
+    fn shotgun_live_trigger_schedule_omits_only_predicted_owner_echo() {
+        for shots in [1, 2] {
+            let tmpl = Template {
+                action: 2,
+                barrels: 2,
+                shots_per_pull: shots,
+                cooldown_after_shot: 0.167,
+                ..Template::default()
+            };
+            let mut s = State {
+                magazine: 3,
+                chambered: shots,
+                cocked: shots,
+                ..State::default()
+            };
+            let mut out = Vec::new();
+            pull(&mut s, &tmpl, &mut out);
+            assert!(s.pump_scheduled);
+            assert!((s.pump_delay - shots as f32 * 0.167).abs() < 1e-6);
+            assert_eq!(
+                (s.chambered, s.cocked, s.spent_shells),
+                (0, 0, shots as usize)
+            );
+            assert_eq!(s.magazine_ammo(), 2);
+            let schedules: Vec<_> = out
+                .iter()
+                .filter_map(|e| match e {
+                    Effect::Rpc { to, payload }
+                        if payload.starts_with(&[2, msg::SCHEDULE_PUMP]) =>
+                    {
+                        Some((*to, payload.as_slice()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                schedules,
+                vec![(To::AllButOwner, &[2, msg::SCHEDULE_PUMP, shots as u8][..])]
+            );
+            assert!(out.iter().any(|e| matches!(e, Effect::Rpc { to: To::All, payload } if payload == &[2, msg::RESYNC_ONE, 0, 0])));
+            assert!(
+                out.iter()
+                    .any(|e| matches!(e, Effect::Shot(shot) if shot.bullets == shots))
+            );
+        }
+    }
+
+    #[test]
+    fn shotgun_authoritative_reload_recovery_keeps_owner_schedule() {
+        // Legacy fixture without the reload-pickup chain or Stop event uses
+        // an authoritative zero-delay pump after the end clip. No local
+        // trigger prediction can be assumed on this path.
+        let tmpl = Template {
+            action: 2,
+            reloader: 7,
+            capacity: 6,
+            ..Template::default()
+        };
+        let mut s = State {
+            magazine: 3,
+            reload: Some(ReloadJob {
+                unloading: false,
+                cancelled: false,
+                cancel_wait_next_loop: false,
+                stage: Stage::End,
+                started: 0.0,
+                speed: 1.0,
+                sequence: Sequence {
+                    length: 0.1,
+                    ..Sequence::default()
+                },
+                next: 0,
+            }),
+            ..State::default()
+        };
+        let mut out = Vec::new();
+        s.update_reload(
+            &tmpl,
+            &AttachmentTable::default(),
+            1,
+            0,
+            &mut EmptyReserve,
+            &OwnerContext::default(),
+            0.11,
+            &mut out,
+        );
+        assert!(s.reload.is_none() && s.pump_scheduled);
+        assert_eq!(s.pump_delay, 0.0);
+        assert_eq!(s.magazine_ammo(), 2);
+        assert!(out.iter().any(|e| matches!(e, Effect::Rpc { to: To::All, payload } if payload == &[2, msg::SCHEDULE_PUMP, 0])));
     }
 
     #[test]
