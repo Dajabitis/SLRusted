@@ -16,13 +16,14 @@ It is unofficial, not affiliated with Northwood Studios, and contains no game fi
 - **SLForge:** more events and functions for plugins, plugins from ZIP files, permissions shared with LabAPI. [Guide](slforge/README.md)
 - **Map editor:** built into the server and compatible with ProjectMER, with a Tool Gun and OBJ import. [Guide](docs/MAP-EDITOR.md)
 - **Ranks and permissions:** the `perm` command, like [LuckPerms](https://luckperms.net/). It replaces the ranks from `config_remoteadmin.txt`. [Commands](docs/PERMISSIONS.md)
+- **Profiler:** the `rspark` command shows TPS and what slows the server down, down to the methods of each plugin, and makes an HTML report. Like [spark](https://spark.lucko.me/) for Minecraft. [Guide](docs/RSPARK.md)
 - **Game panels:** an egg for Pterodactyl, Pelican and Calagopus. [Guide](docs/EGG.md)
 - **Fixes:** bugs found while playing and testing. [Changes](CHANGELOG.md)
 
 ## Start
 
 You need [Rust](https://rustup.rs), `cargo install rust-script` and a `data` folder made from your own copy of
-the game. [How to make it](docs/OPERATIONS.md)
+the game. [How to make it](docs/OPERATIONS.md) For plugins you also need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 - Linux: `./slrusted.sh`
 - Windows: `slrusted.bat`
