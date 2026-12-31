@@ -11,7 +11,7 @@ fn still_eligible(sim: &Dynamics, handle: r::RigidBodyHandle) -> bool {
         return false;
     };
     sim.contact_settings.is_some()
-        && sim.world.integration_parameters.max_ccd_substeps <= 1
+        && sim.world.integration_parameters.max_ccd_substeps == 1
         && body.is_enabled()
         && body.is_dynamic()
         && !body.is_sleeping()
@@ -23,6 +23,7 @@ fn still_eligible(sim: &Dynamics, handle: r::RigidBodyHandle) -> bool {
         && body.user_torque() == r::Vector::ZERO
         && !sim.watched.contains(&(body.user_data as u32))
         && !sim.transported.contains(&handle)
+        && !sim.inside_chamber_waypoint(handle)
         && body.colliders().len() == 1
         && body
             .colliders()
