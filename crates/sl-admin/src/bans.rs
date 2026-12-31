@@ -134,7 +134,7 @@ impl BanDetails {
 
     /// `BanHandler.CheckExpiration` without side effects: the ban is still running at `now`.
     pub fn is_active(&self, now_ticks: i64) -> bool {
-        time::validate_timestamp(self.expires, now_ticks, 0)
+        self.expires > now_ticks
     }
 }
 
@@ -378,12 +378,15 @@ impl BanHandler {
             replace_unsafe_characters(&one_line(&ban.original_name).replace(';', ":"));
         ban.issuer = replace_unsafe_characters(&one_line(&ban.issuer).replace(';', ":"));
         ban.reason = one_line(&ban.reason).replace(';', ":");
-        ban.id = one_line(&ban.id);
-        if self.get_bans(ban_type)?.iter().any(|b| b.id == ban.id) {
-            self.remove_ban(&ban.id, ban_type)?;
+        ban.id = one_line(&ban.id).replace(';', ":").trim().to_owned();
+        if ban_type == BanType::UserId && !ban.id.contains('@') {
+            ban.id.push_str("@steam");
         }
         let store = self.store_mut(ban_type);
         let mut lines = store.read()?;
+        lines.retain(|line| {
+            BanDetails::parse(line, ban_type).is_none_or(|entry| entry.id != ban.id)
+        });
         lines.push(ban.to_line());
         store.write(lines.iter().filter(|l| !fileio::is_blank_line(l)))?;
         Ok(true)
@@ -570,6 +573,34 @@ mod tests {
         assert_eq!(BanType::from_i32(-1), None);
         assert_eq!(BanType::from_i32(7), Some(BanType::UserId));
         assert_eq!(BanType::from_i32(1), Some(BanType::Ip));
+    }
+
+    #[test]
+    fn ban_expiry_uses_numeric_order() {
+        let date = now();
+        let ticks = time::ticks_from_datetime(date);
+        let mut ban = BanDetails::new("Player", "player@steam", 60, "reason", "issuer", date);
+        for expiry in [i64::MIN, ticks - 1, ticks] {
+            ban.expires = expiry;
+            assert!(!ban.is_active(ticks));
+        }
+        for expiry in [ticks + 1, i64::MAX] {
+            ban.expires = expiry;
+            assert!(ban.is_active(ticks));
+        }
+    }
+
+    #[test]
+    fn reissuing_a_ban_matches_the_persisted_id() {
+        let date = now();
+        let mut handler = BanHandler::in_memory();
+        for (id, reason) in [("guest;profile", "old"), ("guest:profile@steam", "new")] {
+            let ban = BanDetails::new("Player", id, 60, reason, "Issuer", date);
+            handler.issue_ban(ban, BanType::UserId).unwrap();
+        }
+        let bans = handler.get_bans(BanType::UserId).unwrap();
+        assert_eq!(bans.len(), 1);
+        assert_eq!(bans[0].reason, "new");
     }
 
     #[test]
