@@ -3714,6 +3714,43 @@ mod tests {
     }
 
     #[test]
+    fn gravity_contact_restitution_matches_post_gravity_threshold_and_speed() {
+        // Measured on Unity 6000.4.11f1 with the exported PB2 physics settings:
+        // a ball initially touching a static floor has three incoming speeds
+        // straddling the 2 m/s bounce threshold after the gravity increment.
+        for inventory in [false, true] {
+            for (incoming, native_outgoing) in [(1.7, 0.0), (1.9, 1.25772), (2.05, 1.34772)] {
+                let mut map = world();
+                let sim = map.dynamics_mut().unwrap();
+                sim.contacts.bounce_threshold = Some(2.0);
+                let part = &mut sim.prototypes.get_mut(&(ASSET, None)).unwrap().parts[0];
+                part.builder = part
+                    .builder
+                    .clone()
+                    .restitution(0.6)
+                    .restitution_combine_rule(r::CoefficientCombineRule::Max)
+                    .active_hooks(r::ActiveHooks::MODIFY_SOLVER_CONTACTS);
+                let motion = Motion {
+                    velocity: [0.0, -incoming, 0.0],
+                    ..Motion::at([0.0, 0.2, 0.0], ROTATION)
+                };
+                let spawned = if inventory {
+                    sim.spawn_inventory_drop(ID, ASSET, motion, Some(1.0), None)
+                } else {
+                    sim.spawn_item(ID, ASSET, motion, Some(1.0), false, None)
+                };
+                assert!(spawned);
+                sim.advance(STEP, &mut Vec::new());
+                let actual = sim.motion(ID).unwrap().velocity[1];
+                assert!(
+                    (actual - native_outgoing).abs() < 0.002,
+                    "inventory={inventory} incoming={incoming}: outgoing {actual} vs {native_outgoing}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn suppresses_small_bounces_and_preserves_large_rebounds() {
         let mut map = world();
         let sim = map.dynamics_mut().unwrap();
